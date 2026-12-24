@@ -23,6 +23,7 @@ export {
   createMessageTimes,
   presentReply,
   presentSender,
+  presentVia,
   type MessageTimes,
   type ReplyPresentation,
   type SenderPresentation,
@@ -37,7 +38,9 @@ export {
   type MessageRowHandlers,
   type MessageRowViewProps,
 } from "./MessageRowView"
-export { MessageActionsMenu, MessageActionsRegion, QuickActions } from "./RowActions"
+export { MessageActionsMenu, MessageActionsRegion } from "./RowActions"
+// Not an export of the view itself: what this file names is in the first download.
+export type { QuickActionsProps } from "./QuickActions"
 export {
   FindHighlights,
   findOccurrences,
@@ -48,7 +51,6 @@ export {
 } from "./find"
 export {
   CONTENT_SLOT_SECTIONS,
-  CONTENT_SLOTS,
   planContent,
   slottedContent,
   type ContentPlan,

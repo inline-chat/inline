@@ -10,7 +10,7 @@
 
 import type { ReadSignal } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
-import { Avatar, Button, Dialog, PopoverContent, sx, TextField } from "@inline/ui/solid"
+import { Avatar, Button, Dialog, PopoverContent, sx, TextField, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -91,9 +91,10 @@ function ForwardPicker(props: {
           {(chat) => (
             <li>
               <button type="button" onClick={() => pick(chat)} {...stylex.attrs(styles.chatRow)}>
-                <Avatar name={chat.title} seed={chat.avatar.seed} src={chat.avatar.photoUrl} transparent={chat.avatar.photoTransparent} size="small" />
+                <Show when={chat.avatar} fallback={<ThreadAvatar size={20} emoji={chat.emoji} reply={chat.reply} bare />}>
+                  {(person) => <Avatar name={chat.title} seed={person().seed} src={person().photoUrl} transparent={person().photoTransparent} size="small" />}
+                </Show>
                 <span dir="auto" {...stylex.attrs(styles.chatTitle)}>
-                  {chat.emoji ? `${chat.emoji} ` : ""}
                   {chat.title}
                 </span>
               </button>

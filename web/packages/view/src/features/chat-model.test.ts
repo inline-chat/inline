@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { Intent, MessageRow } from "@inline/core-protocol"
 import { rowKey, sentMessageRowId } from "@inline/core-protocol"
-import type { ChatID } from "@inline/ids"
+import { spaceId as sid, type ChatID } from "@inline/ids"
 import { message } from "@inline/reactive/testing"
 import { ChatModel, composerOutcome } from "./chat-model"
 import { DraftSaves } from "./drafts"
@@ -93,6 +93,31 @@ describe("ChatModel", () => {
     s.endpoint.patch({ rows: upserts(userRow(9, "Grace", { lastName: "Hopper", bot: true })) })
     await s.flush()
     expect(s.model.header.peek()).toMatchObject({ title: "Grace Hopper", isDirect: true, peerIsBot: true })
+  })
+
+  it("says where a thread lives: its space, and the chat of the message it answers", async () => {
+    const s = setup()
+    const place = () => s.model.header.peek().place
+    expect(place()).toBeUndefined()
+    s.endpoint.patch({ rows: upserts(chatRow(5, { spaceId: sid(9) })) })
+    await s.flush()
+    // Nothing to name until the space is here.
+    expect(place()).toBeUndefined()
+    s.endpoint.patch({ rows: upserts({ kind: "space", id: sid(9), name: "Work" }) })
+    await s.flush()
+    expect(place()).toEqual({ space: { id: sid(9), name: "Work" } })
+
+    s.endpoint.patch({ rows: upserts(chatRow(5, { spaceId: sid(9), parentChatId: cid(6), parentMessageId: mid(3) })) })
+    await s.flush()
+    expect(place()?.parent).toEqual({ chatId: cid(6), messageId: mid(3), title: "Thread" })
+    s.endpoint.patch({ rows: upserts(chatRow(6, { peerUserId: uid(9) }), userRow(9, "Grace", { lastName: "Hopper" })) })
+    await s.flush()
+    expect(place()?.parent?.title).toBe("Grace Hopper")
+
+    // A direct chat says nothing of the kind.
+    s.endpoint.patch({ rows: upserts(chatRow(5, { spaceId: sid(9), peerUserId: uid(9) })) })
+    await s.flush()
+    expect(place()).toBeUndefined()
   })
 
   it("shows a send in the list in the same task and keeps its key when the core confirms it", async () => {

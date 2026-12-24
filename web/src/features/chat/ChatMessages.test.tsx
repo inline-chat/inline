@@ -94,12 +94,35 @@ describe("createRenderItem", () => {
     expect(mounted.container.querySelector(".file .fileIcon")).not.toBeNull()
   })
 
+  it("draws an album as one message: a box for its pictures and a card for each file, then the album's own views", () => {
+    const photo = (id: string) => ({ kind: "photo", photo: { id, sizes: [{ type: "f", width: 1200, height: 800 }] } })
+    const media = [photo("1"), photo("2"), { kind: "document", document: { id: "5", fileName: "Brief.pdf", size: 2_048 } }]
+    const album = media.map((item, index) => ({ ...row(index === 1 ? "From the offsite" : ""), id: `7:${index}`, media: item }) as unknown as MessageRow)
+    const env = signal<unknown>(undefined)
+    const chunk = signal<unknown>(undefined)
+    const render = renderItem({ content: { env, chunk, previews: new PreviewUrls() } as unknown as ChatContent })
+    mounted = mount(() => render(() => ({ ...messageItem(""), row: album[0]!, album })))
+    const { container } = mounted
+    expect(container.querySelectorAll("[data-message-row]")).toHaveLength(1)
+    expect([container.querySelectorAll(".media").length, container.querySelectorAll(".file").length]).toEqual([1, 1])
+    expect(container.textContent).toContain("Brief.pdf")
+    expect(container.textContent).toContain("From the offsite")
+
+    const AlbumSlotView = (props: { rows: readonly MessageRow[]; slot: string }) => <i data-album={props.slot}>{props.rows.length}</i>
+    update(() => {
+      env.set({})
+      chunk.set({ AlbumSlotView })
+    })
+    expect([...container.querySelectorAll("[data-album]")].map((view) => [view.getAttribute("data-album"), view.textContent])).toEqual([["picture", "3"], ["file", "3"]])
+    expect(container.querySelector(".media, .file")).toBeNull()
+  })
+
   it("keeps the other pictures and files of an album whose caption is translated", () => {
     const photo = (id: string) => ({ kind: "photo", photo: { id, sizes: [{ type: "f", width: 1200, height: 800 }] } })
     const media = [photo("1"), photo("2"), { kind: "document", document: { id: "5", fileName: "Brief.pdf", size: 2_048 } }]
     const album = media.map((item, index) => ({ ...row(index === 1 ? "Vom Ausflug" : ""), id: `7:${index}`, media: item }) as unknown as MessageRow)
     const views = {
-      AlbumGridView: (props: { rows: readonly MessageRow[] }) => <i data-album={props.rows.length} />,
+      AlbumSlotView: (props: { rows: readonly MessageRow[]; slot: string }) => <i data-album={props.slot}>{props.rows.length}</i>,
       ContentSlotView: (props: { slot: string }) => <i data-single={props.slot} />,
     }
     const content = { env: signal({}), chunk: signal(views), previews: new PreviewUrls() } as unknown as ChatContent
@@ -110,7 +133,7 @@ describe("createRenderItem", () => {
     mounted = mount(() => render(() => ({ ...messageItem(""), row: album[0]!, album })))
     const drawn = () => [...mounted!.container.querySelectorAll("[data-album], [data-single]")].map((view) => view.outerHTML)
     const before = drawn()
-    expect(before).toContain('<i data-album="3"></i>')
+    expect(before).toEqual(['<i data-album="picture">3</i>', '<i data-album="file">3</i>'])
     update(() => version.set(1))
     expect(mounted.container.textContent).toContain("From the trip")
     expect(drawn()).toEqual(before)

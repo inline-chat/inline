@@ -11,7 +11,7 @@ const item = (extra: Partial<SidebarItem> = {}): SidebarItem => ({
   dialogId: "1" as DialogID,
   chatId: "1" as ChatID,
   title: "Launch",
-  avatar: { kind: "chat", chatId: "1" as ChatID, seed: "Launch" },
+  avatar: { kind: "chat", chatId: "1" as ChatID },
   preview: { kind: "none" },
   unreadCount: 0,
   unreadMark: false,
@@ -168,12 +168,12 @@ describe("actions", () => {
 })
 
 describe("avatarFace", () => {
-  it("caches initials and colors per name and seed", () => {
+  it("caches the letter and colors per name and seed", () => {
     const before = avatarCacheSize()
     const a = avatarFace("Ada Lovelace", "Ada Lovelace")
-    expect(a.initials).toBe("AL")
+    expect(a.letter).toBe("A")
     expect(avatarFace("Ada Lovelace", "Ada Lovelace")).toBe(a)
     expect(avatarCacheSize()).toBe(before + 1)
-    expect(avatarFace("ليلى حسن", "ليلى حسن").initials).toBe("لح")
+    expect(avatarFace("ليلى حسن", "ليلى حسن").letter).toBe("ل")
   })
 })

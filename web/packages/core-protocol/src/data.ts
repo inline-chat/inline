@@ -226,6 +226,8 @@ export type AttachmentInfo = {
   waveform?: Uint8Array
   /** A tiny JPEG (a few hundred bytes) for a photo or video's first frame. */
   preview?: Uint8Array
+  /** Whether some part of a photo is see-through, by the server's rule. */
+  transparent?: boolean
 }
 
 export type UploadProgress = {

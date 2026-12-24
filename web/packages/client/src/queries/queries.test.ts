@@ -10,7 +10,7 @@ import { MessageEntity_Type } from "@inline-chat/protocol/core"
 import { chatId, dialogId, messageId, spaceId, userId, type ChatID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { Db } from "../database"
-import { DbObjectKind, messageKey, MessageSendingStatus, type Dialog, type Message } from "../database/models"
+import { DbObjectKind, messageKey, MessageSendingStatus, type Chat, type Dialog, type Message } from "../database/models"
 import { computeQuery, type QueryAccount, type QueryEnv } from "./compute"
 import { QueryContext } from "./context"
 import { diffList, plainEqual } from "./diff"
@@ -275,6 +275,30 @@ describe("QueryContext", () => {
     context.publish(env, changes(), false)
     expect(messages).toHaveLength(2)
     expect(spaces(messages[1])).toEqual([])
+  })
+
+  it("brings a chat with its space and the chat it answers, though no sidebar lists them", () => {
+    const { db, env, messages, context } = setup()
+    db.insert({ kind: DbObjectKind.Space, id: spaceId(9), name: "Work", creator: true, date: 1 })
+    db.insert({ kind: DbObjectKind.User, id: userId(7), firstName: "Ana" })
+    db.insert({ kind: DbObjectKind.Chat, id: chatId(1), peerUserId: userId(7) } as Chat)
+    db.insert({
+      kind: DbObjectKind.Chat,
+      id: chatId(2),
+      title: "Reply",
+      spaceId: spaceId(9),
+      parentChatId: chatId(1),
+      parentMessageId: messageId(4),
+    } as Chat)
+    context.subscribe(1, { kind: "chat", chatId: chatId(2) }, {}, true)
+    context.publish(env, [], false)
+    const [first] = messages
+    const rows = first?.kind === "snapshot" ? first.snapshot.rows : []
+    expect(rows.find((row) => row.kind === "space")).toMatchObject({ id: "9", name: "Work" })
+    expect(rows.find((row) => row.kind === "chat" && row.id === chatId(1))).toMatchObject({ peerUserId: "7" })
+    expect(rows.find((row) => row.kind === "user")).toMatchObject({ firstName: "Ana" })
+    const lists = first?.kind === "snapshot" ? first.snapshot.lists : []
+    expect(lists.flatMap((list) => ("keys" in list ? list.keys : []))).toEqual([rowKey("chat", chatId(2))])
   })
 
   it("builds a row again only when its object changed", () => {

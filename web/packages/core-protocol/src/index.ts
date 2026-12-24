@@ -362,7 +362,7 @@ export type QueryDescriptor =
   | { kind: "sidebar"; mode: "inbox" | "all" | "archived"; spaceId?: SpaceID }
   /** A contiguous window of message rows, oldest first, with a window resource. */
   | { kind: "chatWindow"; chatId: ChatID; anchor: WindowAnchor }
-  /** The chat row; with it, the chat's dialog row when it is on the device (not in the list). */
+  /** The chat row; with it, the rows of its dialog, its space and its parent chat that are on the device (not in the list). */
   | { kind: "chat"; chatId: ChatID }
   | { kind: "user"; userId: UserID }
   | { kind: "draft"; chatId: ChatID }

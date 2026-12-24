@@ -14,7 +14,7 @@ import {
   TabsController,
   ToggleController,
 } from "@inline/ui"
-import { Avatar, Badge, Button, CheckIcon, ChevronIcon, CloseIcon, Combobox, ContextMenuArea, Dialog, IconButton, Kbd, LazyMenuContent, Listbox, MenuButton, PopoverContent, Progress, ScrollArea, Separator, SplitView, Switch, sx, Tabs, TextField, ToastRegion, ToggleButton } from "@inline/ui/solid"
+import { Avatar, Badge, Button, CheckIcon, ChevronIcon, CloseIcon, Combobox, ContextMenuArea, Dialog, IconButton, Kbd, LazyMenuContent, Listbox, MenuButton, PopoverContent, Progress, ScrollArea, Separator, SplitView, Switch, sx, Tabs, TextField, ThreadAvatar, ToastRegion, ToggleButton } from "@inline/ui/solid"
 import * as stylex from "@stylexjs/stylex"
 import type { JSX } from "@solidjs/web"
 import { For, Repeat, Show } from "solid-js"
@@ -213,9 +213,23 @@ export function DisplaySection() {
       </Row>
       <Row>
         <State label="Avatar sizes">
+          <Avatar name="Ada Lovelace" size="mini" />
           <Avatar name="Ada Lovelace" size="small" />
+          <Avatar name="Ada Lovelace" size="medium" />
           <Avatar name="Ada Lovelace" />
           <Avatar name="Ada Lovelace" size="large" />
+          <Avatar name="Ada Lovelace" size="hero" />
+        </State>
+        <State label="Thread pictures: emoji, thread, reply thread">
+          <For each={[22, 30, 88]}>
+            {(size) => (
+              <>
+                <ThreadAvatar size={size} emoji="🚀" bare={size === 22} />
+                <ThreadAvatar size={size} bare={size === 22} />
+                <ThreadAvatar size={size} reply bare={size === 22} />
+              </>
+            )}
+          </For>
         </State>
         <State label="Avatar photos: a cutout shows whole, others in a circle">
           <Avatar name="Cutout" src={avatarCutout} size="small" />

@@ -15,9 +15,12 @@ export const size = stylex.defineVars({
   sidebarMaxWidth: "340px",
   icon: "16px",
   iconSmall: "12px",
+  avatarMini: "16px",
   avatarSmall: "20px",
+  avatarMedium: "24px",
   avatar: "28px",
   avatarLarge: "40px",
+  avatarHero: "88px",
   separatorHitArea: "8px",
   focusRingWidth: "3px",
 })

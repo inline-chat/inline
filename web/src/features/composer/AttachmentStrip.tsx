@@ -35,21 +35,20 @@ export function AttachmentStrip(props: { attachments: ComposerAttachments }) {
 }
 
 /**
- * "Attach files": opens the system file picker. Sits at the start of the
- * composer's row, the size of the send button.
+ * "Attach files": opens the system file picker. Enabled while editing a
+ * message, as on the Mac (its menu button is enabled while `canMutateDraft`):
+ * the files wait in the strip and go with the next message; Save sends only
+ * the edit.
  */
-export function AttachButton(props: { attachments: ComposerAttachments; disabled?: boolean }) {
+export function AttachButton(props: { attachments: ComposerAttachments; style?: stylex.StyleXStyles }) {
   let input: HTMLInputElement | undefined
   return (
     <>
       <IconButton
         label="Attach files"
         icon={<AttachIcon />}
-        disabled={props.disabled}
-        // Keep the caret in the editor when pressed with a pointer.
-        onMouseDown={(event) => event.preventDefault()}
         onClick={() => input?.click()}
-        style={styles.attach}
+        style={props.style}
       />
       <input
         ref={(element) => (input = element)}
@@ -93,15 +92,6 @@ export function DropOverlay(props: { target: DropTarget; label?: string }) {
 export const useDropTarget = (target: DropTarget) => attach(target)
 
 const styles = stylex.create({
-  attach: {
-    flexShrink: 0,
-    inlineSize: "28px",
-    blockSize: "28px",
-    marginBlock: "3px",
-    marginInlineStart: "3px",
-    borderRadius: radius.pill,
-    color: color.secondaryLabel,
-  },
   overlay: {
     position: "absolute",
     inset: 0,

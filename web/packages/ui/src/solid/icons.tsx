@@ -56,6 +56,24 @@ export const DotIcon = (props: IconProps) => (
   </Svg>
 )
 
+/** A thread: a speech bubble with its tail in the middle. */
+export const ThreadIcon = (props: IconProps) => (
+  <Svg {...props}>
+    <path
+      fill="currentColor"
+      stroke="none"
+      d="M5.5 1.8h5a4.6 4.6 0 0 1 4.6 4.6v1.5a4.6 4.6 0 0 1-4.6 4.6h-.35l-1.42 2.1a.88.88 0 0 1-1.46 0l-1.42-2.1H5.5A4.6 4.6 0 0 1 .9 7.9V6.4a4.6 4.6 0 0 1 4.6-4.6z"
+    />
+  </Svg>
+)
+
+/** A thread that answers a message; mirrored in right to left. */
+export const ReplyThreadIcon = (props: IconProps) => (
+  <Svg {...props} style={[styles.mirror, props.style]}>
+    <path stroke-width={2} d="M2.6 3v4.3a2.6 2.6 0 0 0 2.6 2.6h7.6M9.9 6.7l3.2 3.2-3.2 3.2" />
+  </Svg>
+)
+
 const styles = stylex.create({
   icon: { flexShrink: 0, display: "block" },
   mirror: { transform: { default: null, ":dir(rtl)": "scaleX(-1)" } },

@@ -123,7 +123,7 @@ export type ActionHooks = {
 }
 
 /** The icons the message row views draw (`MessageActionIcon` in `web/src/features/message`). */
-export type MessageRowActionIcon = "reply" | "react" | "copy" | "copyLink" | "edit" | "delete" | "resend"
+export type MessageRowActionIcon = "reply" | "replyInThread" | "react" | "copy" | "copyLink" | "edit" | "delete" | "resend"
 
 /**
  * One action of a message row, in the shape the row views take
@@ -459,10 +459,11 @@ export class SessionActions {
    * (`MessageActionsController`'s `actionsFor`). Reads the row and the hooks
    * tracked, so a menu built in a computed follows them.
    *
-   * Order (Mac `createMessageMenu`): Reply, Edit, Add Reaction…; Copy
-   * Message Link, Copy Text; Resend, then Cancel or Delete. Only what applies
-   * to the row is listed: a message still sending has Copy Text and Cancel; a
-   * failed one Copy Text, Resend and Delete.
+   * Order (Mac `createMessageMenu`): Reply, Quote, Reply in Thread or Open
+   * Thread, Edit, Add Reaction…; Forward…, Pin; Copy Message Link, Copy
+   * Text, Copy Image, Save; Select, Resend, then Cancel or Delete. Only what
+   * applies to the row is listed: a message still sending has Copy Text and
+   * Cancel; a failed one Copy Text, Resend and Delete.
    */
   actionsFor = (rowId: MessageRowId): readonly MessageRowAction[] => {
     const store = this.#options.client.store
@@ -490,8 +491,9 @@ export class SessionActions {
       add({
         id: "replyThread",
         label: row.replies ? "Open Thread" : "Reply in Thread",
-        icon: "reply",
+        icon: "replyInThread",
         group: "reply",
+        quick: true,
         enabled: true,
         run: () => void this.replyInThread(target),
       })

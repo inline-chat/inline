@@ -126,12 +126,12 @@ Framework-free, pure and total like the text model. Input is a `MessageRow` (or 
 | Export | What it does |
 | --- | --- |
 | `mediaFrame(row, options)` | What the first frame draws of a message's media, before the content chunk is there: the box and its blurred preview, a file's name and size, a voice message's length |
-| `mediaModel(row, { availableWidth, style, locale })` | The same with what the finished rows draw besides (`file-details.ts`, not in the first download): `photo`, `video`, `gif`, `document`, `voice` or `nudge` model: box, blurred preview JPEG, sticker and no-bubble flags, duration badge, document and voice rows |
+| `mediaModel(row, { availableWidth, style, locale })` | The same with what the finished rows draw besides (`file-details.ts`, not in the first download): `photo`, `video`, `gif`, `document`, `voice` or `nudge` model: box, blurred preview JPEG, sticker and no-bubble flags (a photo without a caption has no bubble when some of it is see-through: `PhotoInfo.transparent`, or for a photo the server has not looked at, a PNG), duration badge, document and voice rows |
 | `fitMedia(w, h, options)`, `singleMediaBox(media, options)` | The Mac's `calculatePhotoSize`: aspect-fit into a square `min(320, available)` box, 40 minimum, no upscale unless captioned in bubble style; stickers 120; minimal style 350 x 300 |
 | `richImageBox(dims, available)`, `albumLayout(dims[])`, `groupedMediaLayout(rows)` | Rich image (at most 420 x 420, unknown 240 x 180) and the album strip (height 126, items 96 to 220 wide, ratio 0.2 to 5, 4/3 default, 6 apart, 1 to 10 items). Grouped media messages reuse the strip: the Mac has no grouped-message mosaic |
 | `bestPhotoSize(photo)`, `photoVariantFor(photo, box, pixelRatio)` | The Mac's best size; the smallest size that covers the box at the pixel ratio, else the best |
 | `strippedJpeg(bytes)`, `strippedSize(bytes)` | The `s` size to a JPEG (the Mac's header, height at byte 145, width at 147, `FF D9`); cached per input object |
-| `formatFileSize(bytes, locale)`, `formatDuration(s)`, `fileIcon(mime, name)`, `waveformBars(samples)` | `ByteCountFormatter` `.file` style (decimal; KB 0, MB 1, GB 2 decimals), `m:ss` / `h:mm:ss`, icon category, 48 bars in [0.12, 1] |
+| `formatFileSize(bytes, locale)`, `formatDuration(s)`, `fileIcon(mime, name)`, `voiceBarCount({ width, durationText })`, `waveformBars(samples, count)` | `ByteCountFormatter` `.file` style (decimal; KB 0, MB 1, GB 2 decimals), `m:ss` / `h:mm:ss`, icon category; how many bars fit between a voice note's button and its time, and their heights from 0 to 1 (Mac `VoiceWaveformBars`: against the note's own quiet and loud parts, so a quiet recording still shows its shape) |
 
 ### Rich blocks (`src/blocks/`)
 
@@ -150,7 +150,7 @@ Framework-free, pure and total like the text model. Input is a `MessageRow` (or 
 | Export | What it does |
 | --- | --- |
 | `attachmentModels(row, { style })` | URL previews and external tasks in order; unknown kinds left out |
-| `urlPreviewModel(preview)`, `prefersLargeMedia`, `largePreviewMediaHeight` | The Mac's large-or-compact rule, title and source fallbacks, " • " subtitle, 110 / 420 character description caps, 260 (bubble) or 350 (minimal) wide, X style, author row for YouTube and X. `link` is set only for a safe web link; external streams too; embeds are never framed |
+| `urlPreviewModel(preview)`, `prefersLargeMedia` | The Mac's large-or-compact rule (what the server asks for; a video with a picture when it says nothing), title and source fallbacks, " • " subtitle, 110 / 420 character description caps, 260 (bubble) or 350 (minimal) wide, a post on X as its words (`body`), with or without a picture, and the author's line for YouTube and X. `link` is set only for a safe web link; external streams too; embeds are never framed |
 | `externalTaskModel(task)`, `externalTaskHeadline(model, name)` | "Ada created a Linear issue", "Ada will do", "Unassigned"; "Untitled" |
 | `buttonRowsModel(actions, claimed)`, `buttonsById(actions, ids)`, `buttonModel`, `grantReason(requirement, names)` | Button behaviors (`callback`, `copy`, `openUrl` with a `SafeLink`, `openLink`, `compose` trimmed to 1 to 4000 characters, `unavailable` with "This action isn’t available"), confirm dialogs, the Mac's grant wording |
 

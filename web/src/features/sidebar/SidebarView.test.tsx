@@ -351,8 +351,9 @@ describe("SidebarView", () => {
     scrollTo(40 * 40)
     const lite = handle.snapshot()!.lite
     expect(lite).toBeGreaterThan(0)
-    // Lite: the avatar's color and the title, no preview line.
+    // Lite: the picture and the title, no badge or preview line.
     const row = rowOf(42)!
+    expect(row.querySelector("svg")).not.toBeNull()
     expect(row.textContent).toBe("Chat 42")
     expect(row.getAttribute("aria-label")).toBe("Chat 42")
     expect(counter.counts()).toEqual(handle.snapshot()!.slots > slots ? { "sidebar:row": handle.snapshot()!.slots - slots } : {})
@@ -364,8 +365,8 @@ describe("SidebarView", () => {
     }, 5_000)
     expect(rowOf(42)).toBe(row)
     expect(row.getAttribute("aria-label")).toBe("Chat 42, 1 unread")
-    // Initials, title, badge.
-    expect(row.textContent).toBe("C4Chat 421")
+    // Title and badge.
+    expect(row.textContent).toBe("Chat 421")
     expect(counter.total()).toBe(0)
   })
 
@@ -398,7 +399,7 @@ describe("SidebarView", () => {
     const [density, setDensity] = createSignal<SidebarDensity>("standard")
     mounted = mount(() => <SidebarView model={model} os="mac" handle={handle} density={density()} />)
     const before = rowOf(1)
-    expect(before?.textContent).toBe("C1Chat 1")
+    expect(before?.textContent).toBe("Chat 1")
     counter.reset()
     setDensity("compact")
     flush()
@@ -417,6 +418,46 @@ describe("SidebarView", () => {
     update(() => density.set("standard"))
     // Taller rows: fewer fit.
     expect(handle.snapshot()!.slots).toBeLessThan(slots)
+  })
+
+  it("sets the pinned chats apart with a line, and \"New thread\" stands below it, not in the list", () => {
+    mounted.unmount()
+    const pressed = vi.fn()
+    mounted = mount(() => <SidebarView model={model} os="mac" handle={handle} onNewThread={pressed} />)
+    const line = () => mounted.container.querySelector<HTMLElement>(".separator")
+    const newThread = () => [...mounted.container.querySelectorAll("button")].find((button) => button.textContent === "New thread")!
+    const pins = () => options().filter((row) => row.querySelector(".pin")).length
+    const place = (element: HTMLElement) => element.style.transform
+    // Nothing pinned: on top, with no line.
+    expect(line()).toBeNull()
+    expect(place(newThread())).toBe("translateY(6px)")
+    expect(place(rowOf(1)!)).toBe("translateY(46px)")
+    expect(newThread().closest('[role="listbox"]')).toBeNull()
+    newThread().click()
+    expect(pressed).toHaveBeenCalledTimes(1)
+
+    counter.reset()
+    deliver([dialog(1, { pinned: true }), dialog(2, { pinned: true })])
+    expect(counter.total()).toBe(0)
+    expect(place(rowOf(2)!)).toBe("translateY(46px)")
+    expect(place(line()!)).toBe("translateY(86px)")
+    expect(place(newThread())).toBe("translateY(100px)")
+    expect(place(rowOf(3)!)).toBe("translateY(140px)")
+    // The line says it, so the rows need no pin.
+    expect(pins()).toBe(0)
+    expect(rowOf(1)?.getAttribute("aria-label")).toContain("pinned")
+
+    // Among all chats no line sets them apart.
+    update(() => model.setMode("all"))
+    const all = endpoint.posted.findLast((command) => command.kind === "subscribe" && command.query.kind === "sidebar")
+    update(() => {
+      endpoint.patch({ lists: [{ sub: (all as { sub: SubId }).sub, op: "replace", keys: dialogs.map(rowKeyOf) }] })
+      time.frame()
+    })
+    expect(line()).toBeNull()
+    expect(place(newThread())).toBe("translateY(6px)")
+    expect(place(rowOf(3)!)).toBe("translateY(126px)")
+    expect(pins()).toBe(2)
   })
 
   it("keeps keyboard focus in the list when the focused chat closes", async () => {

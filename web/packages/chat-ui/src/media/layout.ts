@@ -44,7 +44,7 @@ export const mediaMetrics = {
   albumMinRatio: 0.2,
   albumMaxRatio: 5,
   /** Corner radius of a media bubble (`messageBubbleCornerRadius - 1`). */
-  cornerRadius: 13,
+  cornerRadius: 14,
 } as const
 
 export type MediaFitOptions = {

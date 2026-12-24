@@ -6,9 +6,19 @@
  * returns identical objects, which keeps memoized rows from re-rendering.
  */
 
-import type { MessageRow, UserRow } from "@inline/core-protocol"
+import type { MessageRow, UserRow, ViaInfo } from "@inline/core-protocol"
 import type { MessageID, UserID } from "@inline/ids"
-import { personPhoto, type PersonPhoto, previewText, type TimeFormatter, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
+import {
+  personPhoto,
+  type PersonPhoto,
+  previewText,
+  type TimeFormatter,
+  userAvatarSeed,
+  userDisplayName,
+  userShortName,
+  viaModel,
+  type ViaModel,
+} from "@inline/chat-ui"
 import { avatarStyle } from "@inline/ui"
 
 // ---------------------------------------------------------------------------
@@ -18,7 +28,7 @@ export type SenderPresentation = {
   readonly userId: UserID
   /** The name over a run of messages: first name, else username, else "User" (Mac `shortDisplayName`). */
   readonly name: string
-  /** Full name, for the avatar's accessible name and initials. */
+  /** Full name, for the avatar's accessible name and letter. */
   readonly fullName: string
   /** Avatar seed (Apple clients' rule); drives the avatar color. */
   readonly seed: string
@@ -94,6 +104,25 @@ export const presentReply = (
     missing: false,
   }
   replies.set(replied, { sender, value })
+  return value
+}
+
+// ---------------------------------------------------------------------------
+// Sent via
+
+const vias = new WeakMap<ViaInfo, { sender: string | undefined; bot: string | undefined; value: ViaModel }>()
+
+/**
+ * "Sent via Codex", for a message an agent or a bot sent for its sender.
+ * `bot` is the bot's own row when it is known: its name now wins over the one
+ * the message came with. Cached per message copy.
+ */
+export const presentVia = (via: ViaInfo, sender: SenderPresentation | undefined, bot: UserRow | undefined): ViaModel => {
+  const names = { sender: sender?.name, bot: bot ? userShortName(bot) : undefined }
+  const cached = vias.get(via)
+  if (cached && cached.sender === names.sender && cached.bot === names.bot) return cached.value
+  const value = viaModel(via, { ...(names.sender ? { sender: names.sender } : {}), ...(names.bot ? { botName: names.bot } : {}) })
+  vias.set(via, { ...names, value })
   return value
 }
 

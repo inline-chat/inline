@@ -6,8 +6,8 @@
  * context menu's target, its compose activity) directly, so a change to one
  * chat updates that row's text and attributes and runs no component, and a
  * reorder touches no row binding: the controller positions rows from
- * outside. While the list scrolls fast, a row entering is drawn lite (avatar
- * color and title) and filled in when scrolling settles.
+ * outside. While the list scrolls fast, a row entering is drawn lite (the
+ * picture without a photo, and the title) and filled in when scrolling settles.
  *
  * The row element itself never changes for a slot (empty, loading, lite and
  * full are attributes and children of the same element), so the controller's
@@ -25,12 +25,12 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import type { AvatarInput, SidebarItem, SidebarPreview } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import { AvatarPhoto, CloseIcon, sx } from "@inline/ui/solid"
+import { AvatarPhoto, CloseIcon, keepFocus, sx, ThreadAvatar } from "@inline/ui/solid"
 import { Match, Show, Switch } from "solid-js"
 import type { SidebarActivityStatus } from "./activity"
 import { avatarFace } from "./avatar"
-import { PinIcon } from "./icons"
-import { badgeText, DRAFT_LABEL, rowLabel } from "./labels"
+import { NewThreadIcon, PinIcon } from "./icons"
+import { badgeText, DRAFT_LABEL, NEW_THREAD_LABEL, rowLabel } from "./labels"
 import type { SidebarController } from "./sidebar-controller"
 
 /** Mac `UnreadBadgeStyle`: a trailing count, or a leading dot. */
@@ -51,6 +51,7 @@ export function SidebarRow(props: SidebarRowProps) {
   const contextTarget = () => props.controller.contextTargetOf(view().key).get()
   const compact = () => !props.controller.metrics.showsPreview
   const dot = () => props.unreadStyle === "dot"
+  const pinMark = () => props.controller.pinMarks.get() && item()?.pinned === true
   /** The item while the row is drawn lite; undefined otherwise. */
   const lite = () => (view().lite ? item() : undefined)
   /** The item while the row is drawn in full; undefined while empty, loading or lite. */
@@ -88,14 +89,7 @@ export function SidebarRow(props: SidebarRowProps) {
         <Match when={lite()}>
           {(current) => (
             <>
-              <span
-                aria-hidden="true"
-                {...sx(
-                  styles.avatar,
-                  compact() ? styles.avatarCompact : styles.avatarStandard,
-                  faceColors(current().title, current().avatar.seed),
-                )}
-              />
+              <SidebarAvatar avatar={current().avatar} title={current().title} compact={compact()} lite />
               <div aria-hidden="true" {...stylex.attrs(styles.text)}>
                 <span dir="auto" {...stylex.attrs(styles.title)}>
                   {current().title}
@@ -122,14 +116,14 @@ export function SidebarRow(props: SidebarRowProps) {
                   <Show
                     when={compact()}
                     fallback={
-                      <Show when={!current().hasUnread && current().pinned}>
+                      <Show when={!current().hasUnread && pinMark()}>
                         <PinIcon style={styles.pin} />
                       </Show>
                     }
                   >
                     <span {...stylex.attrs(styles.trailing)}>
                       <Show when={activity()}>{(status) => <ActivityIndicator kind={status().kind} />}</Show>
-                      <Trailing item={current()} showCount={!dot()} />
+                      <Trailing item={current()} showCount={!dot()} pin={pinMark()} />
                     </span>
                   </Show>
                 </div>
@@ -140,7 +134,7 @@ export function SidebarRow(props: SidebarRowProps) {
                     </Show>
                     <Show when={current().hasUnread}>
                       <span {...stylex.attrs(styles.trailing)}>
-                        <Trailing item={current()} showCount={!dot()} />
+                        <Trailing item={current()} showCount={!dot()} pin={pinMark()} />
                       </span>
                     </Show>
                   </div>
@@ -160,8 +154,30 @@ export function SidebarRow(props: SidebarRowProps) {
   )
 }
 
+/**
+ * "New thread" among the rows, drawn like one (Mac `SidebarNativeNavigationRowView`):
+ * the pencil where they have a picture. A button over the list, which may hold only options.
+ */
+export function NewThreadRow(props: { controller: SidebarController; onPress: () => void }) {
+  const compact = () => !props.controller.metrics.showsPreview
+  return (
+    <button
+      ref={attach(props.controller.newThread)}
+      type="button"
+      onMouseDown={keepFocus}
+      onClick={() => props.onPress()}
+      {...sx(styles.row, compact() ? styles.rowCompact : styles.rowStandard, styles.newThread)}
+    >
+      <span aria-hidden="true" {...sx(styles.avatar, compact() ? styles.avatarCompact : styles.avatarStandard)}>
+        <NewThreadIcon />
+      </span>
+      <span {...stylex.attrs(styles.title)}>{NEW_THREAD_LABEL}</span>
+    </button>
+  )
+}
+
 /** The trailing accessory: the unread count (or a dot for a mark), else a pin. */
-function Trailing(props: { item: SidebarItem; showCount: boolean }) {
+function Trailing(props: { item: SidebarItem; showCount: boolean; pin: boolean }) {
   const tone = () => (props.item.prominent ? styles.prominentFill : styles.mutedFill)
   return (
     <Switch>
@@ -171,7 +187,7 @@ function Trailing(props: { item: SidebarItem; showCount: boolean }) {
       <Match when={props.item.hasUnread && props.showCount}>
         <span {...sx(styles.markDot, props.item.prominent ? styles.prominentFill : styles.mutedDot)} />
       </Match>
-      <Match when={!props.item.hasUnread && props.item.pinned}>
+      <Match when={!props.item.hasUnread && props.pin}>
         <PinIcon style={styles.pin} />
       </Match>
     </Switch>
@@ -244,52 +260,36 @@ function ActivityIndicator(props: { kind: SidebarActivityStatus["kind"] }) {
 }
 
 /**
- * A user's photo or initials on their color, or a thread's emoji (bare in
- * compact rows, as on the Mac) or initials. The box has its size before any
- * image loads.
+ * A person's photo or letter on their color, or a thread's emoji or symbol
+ * (bare in compact rows, as on the Mac). The box has its size before any
+ * image loads; `lite` leaves the photo out.
  */
-export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compact: boolean }) {
+export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compact: boolean; lite?: boolean }) {
   const sizeStyle = () => (props.compact ? styles.avatarCompact : styles.avatarStandard)
-  const photoUrl = () => (props.avatar.kind === "user" ? props.avatar.photoUrl : undefined)
-  const photoTransparent = () => (props.avatar.kind === "user" ? props.avatar.photoTransparent : undefined)
-  const emoji = () => (props.avatar.kind === "chat" ? props.avatar.emoji : undefined)
-  const face = () => avatarFace(props.title, props.avatar.seed)
+  const person = () => (props.avatar.kind === "user" ? props.avatar : undefined)
+  const thread = () => (props.avatar.kind === "chat" ? props.avatar : undefined)
+  const face = () => avatarFace(props.title, person()?.seed ?? "")
+  const faceColors = () => dynamic.colors(face().colors.gradientTop, face().colors.background, face().colors.border)
   return (
     <Switch
       fallback={
-        <span
-          aria-hidden="true"
-          {...sx(styles.avatar, sizeStyle(), styles.initials, faceColors(props.title, props.avatar.seed))}
-        >
-          {face().initials}
+        <span aria-hidden="true" {...sx(styles.avatar, sizeStyle(), styles.letter, faceColors())}>
+          {face().letter}
         </span>
       }
     >
-      <Match when={photoUrl()}>
+      <Match when={thread()}>
+        {(picture) => <ThreadAvatar size={props.compact ? 22 : 30} emoji={picture().emoji} reply={picture().reply} bare={props.compact} />}
+      </Match>
+      <Match when={props.lite ? undefined : person()?.photoUrl}>
         {(url) => (
           <span aria-hidden="true" {...sx(styles.avatar, sizeStyle(), styles.avatarPhoto)}>
-            <AvatarPhoto src={url()} transparent={photoTransparent()} loading="lazy" />
-          </span>
-        )}
-      </Match>
-      <Match when={emoji()}>
-        {(glyph) => (
-          <span
-            aria-hidden="true"
-            {...sx(styles.avatar, sizeStyle(), props.compact ? styles.emojiBare : styles.emojiBackground)}
-          >
-            {glyph()}
+            <AvatarPhoto src={url()} transparent={person()?.photoTransparent} loading="lazy" />
           </span>
         )}
       </Match>
     </Switch>
   )
-}
-
-/** The avatar's gradient for a name and seed (cached per name in `avatar.ts`). */
-const faceColors = (name: string, seed: string) => {
-  const { colors } = avatarFace(name, seed)
-  return dynamic.colors(colors.gradientTop, colors.background, colors.border)
 }
 
 const bob = stylex.keyframes({
@@ -399,6 +399,17 @@ const styles = stylex.create({
   },
   rowStandard: { height: "39px" },
   rowCompact: { height: "29px" },
+  newThread: {
+    // Over the list, which covers its place; under a dragged row.
+    zIndex: 1,
+    // A button is as wide as its text unless told.
+    inlineSize: "calc(100% - 16px)",
+    paddingBlock: 0,
+    borderWidth: 0,
+    color: color.secondaryLabel,
+    fontFamily: "inherit",
+    textAlign: "start",
+  },
   empty: { display: "none" },
   selected: {
     backgroundColor: {
@@ -517,20 +528,13 @@ const styles = stylex.create({
     justifyContent: "center",
     overflow: "hidden",
     borderRadius: radius.pill,
-    lineHeight: 1,
   },
-  avatarStandard: { width: "30px", height: "30px", fontSize: "12px" },
-  avatarCompact: { width: "22px", height: "22px", fontSize: "9px" },
+  // The letter is 0.55 of the circle (Mac `InitialsCircle`), on a line as tall as the circle, which centers it.
+  avatarStandard: { width: "30px", height: "30px", fontSize: "16.5px", lineHeight: "30px" },
+  avatarCompact: { width: "22px", height: "22px", fontSize: "12.1px", lineHeight: "22px" },
   // The photo draws its own shape.
   avatarPhoto: { overflow: "visible", borderRadius: 0 },
-  emojiBackground: { backgroundColor: color.quaternaryLabel, fontSize: "16px" },
-  emojiBare: { fontSize: "16px" },
-  initials: {
-    color: "#ffffff",
-    fontWeight: font.weightSemibold,
-    letterSpacing: "0.02em",
-    forcedColorAdjust: "none",
-  },
+  letter: { color: "#ffffff", forcedColorAdjust: "none" },
 })
 
 const dynamic = stylex.create({

@@ -6,9 +6,9 @@
  * the parts (`scroller`, `listbox`, `slotPart(i)`).
  *
  * What it reads from the model, and nothing else: `items` (the core's
- * order; never reordered here), `item(key)`, `selectedChatId`,
- * `dialogByChat`, `mode`, `prominentUnread`, and it calls `open` and
- * `setMode`.
+ * order; never reordered here) with `listMode` and `pinnedCount`,
+ * `item(key)`, `selectedChatId`, `dialogByChat`, `mode`, `prominentUnread`,
+ * and it calls `open` and `setMode`.
  *
  * Rows are positioned here, imperatively (`transform`, `aria-posinset`,
  * `tabindex`), so a reorder moves elements without rendering a row body.
@@ -50,9 +50,12 @@ import {
   contentHeight,
   DEFAULT_OVERSCAN,
   firstIndexBelow,
+  listGap,
+  NO_GAP,
   NO_UNREAD_BELOW,
   rowMetrics,
   rowTop,
+  sameGap,
   sameRange,
   sameUnreadBelow,
   scrollToReveal,
@@ -61,6 +64,7 @@ import {
   visibleRange,
   windowKeys,
   type IndexRange,
+  type ListGap,
   type RowMetrics,
   type SidebarDensity,
   type UnreadBelow,
@@ -81,7 +85,7 @@ import { TitleTypeahead } from "./typeahead"
 /** The part of `SidebarModel` the list uses. */
 export type SidebarSource = Pick<
   SidebarModel,
-  "items" | "item" | "selectedChatId" | "dialogByChat" | "prominentUnread" | "open" | "mode" | "setMode"
+  "items" | "listMode" | "pinnedCount" | "item" | "selectedChatId" | "dialogByChat" | "prominentUnread" | "open" | "mode" | "setMode"
 > &
   Partial<Pick<SidebarModel, "warm">>
 
@@ -111,6 +115,8 @@ export const sidebarReorder = new Lazy(() => import("./reorder"))
 export type SidebarControllerOptions = {
   readonly model: SidebarSource
   readonly density?: SidebarDensity
+  /** Whether the list has a "New thread" row (the view draws it, in `gap`). Default false. */
+  readonly newThread?: boolean
   /**
    * True once the core answered the list for the current mode. Until then an
    * empty list is "loading", never "empty", and a mode switch keeps showing
@@ -199,6 +205,10 @@ export class SidebarController {
   readonly slotKeys: ReadSignal<SlotKeys>
   /** How many recycled rows the list renders. Grows with the window; rarely shrinks. */
   readonly slotCount: ReadSignal<number>
+  /** The room between the rows for the line under the pinned chats and for "New thread". */
+  readonly gap: ReadSignal<ListGap>
+  /** Whether a pinned chat's row says so with a pin: where no line sets them apart. */
+  readonly pinMarks: ReadSignal<boolean>
   readonly contentHeight: ReadSignal<number>
   /** Prominent unread rows below the viewport. Tracking starts after the first paint. */
   readonly unreadBelow: ReadSignal<UnreadBelow>
@@ -239,6 +249,8 @@ export class SidebarController {
   readonly #disposers: Dispose[] = []
   /** The keys as the model has them, and how a drag shows them (`reorder.ts`). */
   readonly #listed: ReadSignal<readonly RowKey[]>
+  /** The gap with that many pinned chats. */
+  readonly #gapOf: (pinned: number) => ListGap
   readonly #arranged = signal<Arrangement | undefined>(undefined)
   #endDrag: Dispose | undefined
   #scroller: HTMLElement | null = null
@@ -270,12 +282,16 @@ export class SidebarController {
 
     // A mode switch empties the model's list until the core answers; keep the
     // previous list on screen meanwhile instead of flashing empty.
-    let held: readonly RowKey[] = this.model.items.peek()
-    this.#listed = computed(() => {
-      const keys = this.model.items.get()
-      if (keys.length > 0 || this.#ready.get()) held = keys
+    const model = this.model
+    const listOf = (keys: readonly RowKey[]) => ({ keys, mode: model.listMode.get(), pinned: model.pinnedCount.get() })
+    let held = untracked(() => listOf(model.items.get()))
+    const list = computed(() => {
+      const next = listOf(model.items.get())
+      if (next.keys.length > 0 || this.#ready.get()) held = next
       return held
     })
+    this.#listed = computed(() => list.get().keys)
+    this.#gapOf = (pinned) => listGap({ mode: list.get().mode, pinned, rowHeight, newThread: options.newThread ?? false })
     this.displayKeys = computed(
       () => {
         const keys = this.#listed.get()
@@ -289,6 +305,19 @@ export class SidebarController {
       return this.#ready.get() ? "empty" : "loading"
     })
     this.busy = computed(() => !this.#ready.get())
+    this.gap = computed(
+      () => {
+        const status = this.status.get()
+        if (status !== "list" && status !== "empty") return NO_GAP
+        const { keys, pinned } = list.get()
+        // A dragged chat counts on the side of the line where it shows.
+        const moved = this.#arranged.get()?.moved
+        const crossed = moved ? Number(moved.pinned) - Number(keys.slice(0, pinned).includes(moved.key)) : 0
+        return this.#gapOf(pinned + crossed)
+      },
+      { equals: sameGap },
+    )
+    this.pinMarks = computed(() => list.get().mode !== "inbox")
     this.#index = computed(() => {
       const map = new Map<RowKey, number>()
       const keys = this.displayKeys.get()
@@ -317,6 +346,7 @@ export class SidebarController {
           this.displayKeys.get().length,
           rowHeight,
           overscan,
+          this.gap.get(),
         ),
       { equals: sameRange },
     )
@@ -341,7 +371,7 @@ export class SidebarController {
       })
       return map
     })
-    this.contentHeight = computed(() => contentHeight(this.displayKeys.get().length, rowHeight))
+    this.contentHeight = computed(() => contentHeight(this.displayKeys.get().length, rowHeight, this.gap.get()))
 
     // Every prominent unread row's index, counted off the critical path: it
     // reads every item, and every item depends on the selection, so a
@@ -353,7 +383,7 @@ export class SidebarController {
         const indices = this.#unreadIndices.get()
         if (indices.length === 0) return NO_UNREAD_BELOW
         const viewport = { scrollTop: this.#scrollTop.get(), height: this.#viewportHeight.get() }
-        return unreadBelow(indices, firstIndexBelow(viewport, rowHeight))
+        return unreadBelow(indices, firstIndexBelow(viewport, rowHeight, this.gap.get()))
       },
       { equals: sameUnreadBelow },
     )
@@ -370,13 +400,14 @@ export class SidebarController {
       onLoadError: () => this.#contextKey.set(undefined),
     })
 
-    // Position, number and tab-index every mounted row when the list or the
-    // count changes. No row binding runs for this.
+    // Position, number and tab-index every mounted row when the list, the
+    // count or the gap changes. No row binding runs for this.
     this.#disposers.push(
       effect(() => {
         const slotKeys = this.slotKeys.get()
         const index = this.#index.get()
         const count = this.displayKeys.get().length
+        this.gap.get()
         untracked(() => {
           const current = this.currentKey.peek()
           slotKeys.forEach((key, slot) => {
@@ -551,6 +582,10 @@ export class SidebarController {
     attach: (element) => this.contextMenu.target.attach(element),
   })
 
+  /** What stands in the gap: the line, and "New thread" below it. Placed here, as the rows are. */
+  readonly line: Part = { attach: (element) => this.#attachInGap(element, () => 0) }
+  readonly newThread: Part = { attach: (element) => this.#attachInGap(element, (gap) => gap.line) }
+
   // MARK: Commands
 
   /** Focus the current row (the "focus sidebar" command). */
@@ -692,7 +727,7 @@ export class SidebarController {
     const target = this.unreadBelow.peek().target
     if (target === undefined) return false
     const rowHeight = this.metrics.rowHeight
-    const top = rowTop(target, rowHeight)
+    const top = rowTop(target, rowHeight, this.gap.peek())
     const plan = unreadScrollPlan({
       currentOffset: this.#scrollTop.peek(),
       targetTop: top,
@@ -793,6 +828,7 @@ export class SidebarController {
       { scrollTop: this.#scrollTop.peek(), height: this.#viewportHeight.peek() },
       this.displayKeys.peek().length,
       this.metrics.rowHeight,
+      this.gap.peek(),
     )
     if (top !== undefined) this.#scrollTo(top)
   }
@@ -851,7 +887,7 @@ export class SidebarController {
     const lifted = arranged?.lifted === key
     // Rows make room for a dragged one, which is under the pointer; an element that starts to show another chat is simply there.
     element.style.transition = arranged && !lifted && element.dataset.sidebarKey === key ? arranged.glide : ""
-    if (!lifted) element.style.transform = `translateY(${rowTop(position, this.metrics.rowHeight)}px)`
+    if (!lifted) element.style.transform = `translateY(${rowTop(position, this.metrics.rowHeight, this.gap.peek())}px)`
     element.id = `${this.listId}-${key}`
     element.dataset.sidebarKey = key
     element.setAttribute("aria-posinset", String(position + 1))
@@ -875,6 +911,15 @@ export class SidebarController {
       // A trimmed slot that had focus: keep focus in the list.
       if (hadFocus && !this.#disposed) queueMicrotask(() => this.#restoreFocus())
     }
+  }
+
+  #attachInGap(element: HTMLElement, below: (gap: ListGap) => number): Dispose {
+    return effect(() => {
+      const gap = this.gap.get()
+      // It makes room for a dragged row as the rows do.
+      element.style.transition = this.#arranged.get()?.glide ?? ""
+      element.style.transform = `translateY(${rowTop(gap.at, this.metrics.rowHeight) + below(gap)}px)`
+    })
   }
 
   /** Fast scrolling ended: fill lite rows in, a few per frame, visible ones first. */
@@ -903,6 +948,7 @@ export class SidebarController {
       this.displayKeys.peek().length,
       this.metrics.rowHeight,
       0,
+      this.gap.peek(),
     )
     const index = this.#index.peek()
     const order = [...lite]
@@ -1055,6 +1101,8 @@ export class SidebarController {
         keys: this.#listed,
         item: (key: RowKey) => this.model.item(key).peek(),
         rowHeight: this.metrics.rowHeight,
+        pinned: this.model.pinnedCount,
+        gapOf: this.#gapOf,
         scroller,
         listbox: element,
         element: (key: RowKey) => this.#elementOf(key),

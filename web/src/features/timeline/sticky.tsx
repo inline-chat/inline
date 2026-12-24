@@ -36,6 +36,9 @@ export const HEADER_GAP = 7
 /** Mac `TimelineDatePill.height`. */
 export const HEADER_HEIGHT = 20
 
+/** What a lifted pin keeps free above the edge: the gap under a message whose bubble ends its row. */
+const PIN_GAP = 1
+
 /** Longest walk through rows by item kind; a span longer than this is treated as starting above the rendered rows. */
 const MAX_WALK = 120
 
@@ -159,9 +162,8 @@ export const createStickyChrome = (
     }
     const rect = pin.getBoundingClientRect()
     const restBottom = rect.bottom + (lifted.get(pin) ?? 0)
-    // The gap the row keeps under the pin at rest, kept at the edge too.
-    const below = lastRow.element.getBoundingClientRect().bottom - restBottom
-    setLift(pin, pinLift({ restBottom, height: rect.height, edge: usableBottom - below, spanTop }))
+    // Not the whole room under it: buttons and reactions stand below their bubble, and the pin beside the bubble.
+    setLift(pin, pinLift({ restBottom, height: rect.height, edge: usableBottom - PIN_GAP, spanTop }))
     return pin
   }
 

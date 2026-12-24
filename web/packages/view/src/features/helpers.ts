@@ -53,10 +53,18 @@ export const chatTitle = (chat: ChatRow | undefined, peer: UserRow | undefined, 
   return "Chat"
 }
 
-/** What an avatar view needs: a user's photo and seed, or a chat's emoji and seed. */
+/** A thread's picture: its emoji, else a symbol, which differs for a thread that answers a message. */
+export type ThreadPicture = { readonly emoji?: string; readonly reply?: true }
+
+export const threadPicture = (chat: ChatRow | undefined): ThreadPicture => ({
+  ...(chat?.emoji ? { emoji: chat.emoji } : {}),
+  ...(chat?.parentMessageId !== undefined ? { reply: true } : {}),
+})
+
+/** What an avatar view needs: a user's photo and color seed, or a thread's picture. */
 export type AvatarInput =
   | ({ readonly kind: "user"; readonly userId: UserID; readonly seed: string } & PersonPhoto)
-  | { readonly kind: "chat"; readonly chatId: ChatID; readonly seed: string; readonly emoji?: string }
+  | ({ readonly kind: "chat"; readonly chatId: ChatID } & ThreadPicture)
 
 export const chatAvatar = (
   chatId: ChatID,
@@ -72,10 +80,5 @@ export const chatAvatar = (
       ...personPhoto(peer),
     }
   }
-  return {
-    kind: "chat",
-    chatId,
-    seed: chat?.title?.trim() || "New thread",
-    ...(chat?.emoji ? { emoji: chat.emoji } : {}),
-  }
+  return { kind: "chat", chatId, ...threadPicture(chat) }
 }

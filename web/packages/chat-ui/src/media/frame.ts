@@ -16,7 +16,7 @@ export type VisualMediaModel = {
   readonly kind: "photo" | "video" | "gif"
   readonly box: Box
   readonly sticker: boolean
-  /** Draw without a bubble background: stickers, and PNG photos without a caption. */
+  /** Draw without a bubble background: stickers, and see-through photos without a caption. */
   readonly noBubble: boolean
   /** A JPEG to show blurred until the real bytes arrive. Never for stickers. */
   readonly preview: Uint8Array | undefined
@@ -52,7 +52,7 @@ export type VoiceFrame = {
   /** Samples of 0 to 255; `waveformBars` makes the bars. */
   readonly waveform: Uint8Array | undefined
   readonly sizeText: string
-  /** Row size (Mac `Theme` voice bubble). */
+  /** Row size (Mac `VoiceMessageView`): wider the longer the note. */
   readonly width: number
   readonly height: number
 }
@@ -99,6 +99,9 @@ const documentFrame = (document: DocumentInfo, key: string, locale: FormatLocale
   }
 }
 
+/** A voice note's one line: the play button, the waveform's bars and the time (Mac `VoiceMessageView.Look`). */
+export const voiceMetrics = { height: 28, button: 20, gap: 10, waveformHeight: 20, bar: 2, barGap: 2 } as const
+
 const voiceFrame = (voice: VoiceInfo, key: string, locale: FormatLocale): VoiceFrame => ({
   kind: "voice",
   key,
@@ -106,8 +109,8 @@ const voiceFrame = (voice: VoiceInfo, key: string, locale: FormatLocale): VoiceF
   duration: voice.duration,
   waveform: voice.waveform,
   sizeText: formatFileSize(voice.size, locale),
-  width: 216,
-  height: 44,
+  width: Math.round(Math.min(132 + Math.max(voice.duration, 0) * 6, 240)),
+  height: voiceMetrics.height,
 })
 
 /** The media of a row for its first frame; undefined when it has none. */
@@ -134,7 +137,8 @@ export const mediaFrame = (
           kind: "photo",
           box,
           sticker,
-          noBubble: sticker || (media.photo.format === "png" && !hasCaption),
+          // A PNG the server hasn't checked is taken to be see-through (Mac `isTransparentPhotoMessage`).
+          noBubble: sticker || (!hasCaption && (media.photo.transparent ?? media.photo.format === "png")),
           preview: sticker ? undefined : previewOf(media.photo),
           photo: media.photo,
           video: undefined,

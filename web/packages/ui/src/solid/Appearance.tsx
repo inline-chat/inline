@@ -14,8 +14,8 @@ import { THEME_IDS, THEME_TITLES, type ThemeId } from "../theme/catalog"
 import type { AppearanceController } from "../theme/controller"
 import {
   type Appearance,
-  LINE_SPACING_STEPS,
-  lineSpacingTitle,
+  LINE_HEIGHT_STEPS,
+  lineHeightTitle,
   type MessageFont,
   type SidebarItemSize,
 } from "../theme/settings"
@@ -177,7 +177,7 @@ export function TextSizeStepper(props: { controller: AppearanceController }) {
   )
 }
 
-const LINE_SPACING_OPTIONS = LINE_SPACING_STEPS.map((value) => ({ value, label: lineSpacingTitle(value) }))
+const LINE_SPACING_OPTIONS = LINE_HEIGHT_STEPS.map((value) => ({ value, label: lineHeightTitle(value) }))
 const SIDEBAR_OPTIONS: readonly SegmentOption<SidebarItemSize>[] = [
   { value: "compact", label: "Compact" },
   { value: "standard", label: "Standard" },
@@ -191,15 +191,15 @@ const FONT_OPTIONS: readonly SegmentOption<MessageFont>[] = [
 const lineSpacingOptions = (value: number): readonly SegmentOption<number>[] =>
   LINE_SPACING_OPTIONS.some((o) => o.value === value)
     ? LINE_SPACING_OPTIONS
-    : [...LINE_SPACING_OPTIONS, { value, label: lineSpacingTitle(value) }].sort((a, b) => a.value - b.value)
+    : [...LINE_SPACING_OPTIONS, { value, label: lineHeightTitle(value) }].sort((a, b) => a.value - b.value)
 
 export function LineSpacingControl(props: { controller: AppearanceController }) {
   return (
     <SegmentedControl
       label="Line spacing"
-      options={lineSpacingOptions(props.controller.lineSpacing.get())}
-      value={props.controller.lineSpacing.get()}
-      onChange={(next) => props.controller.setLineSpacing(next)}
+      options={lineSpacingOptions(props.controller.lineHeight.get())}
+      value={props.controller.lineHeight.get()}
+      onChange={(next) => props.controller.setLineHeight(next)}
     />
   )
 }

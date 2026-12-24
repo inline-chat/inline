@@ -45,7 +45,7 @@ export type MemberActionState =
 /** What the confirmation asks (the Mac's words). */
 export type RemoveQuestion = {
   readonly key: RowKey
-  readonly title: "Remove participant?" | "Remove group access?"
+  readonly title: "Remove from this thread?" | "Remove group access?"
   readonly text: string
   readonly confirm: "Remove"
 }
@@ -68,7 +68,7 @@ export type MemberActions = {
   readonly canManage: ReadSignal<boolean>
   /** Whether a row offers Remove. */
   canRemove(key: RowKey): boolean
-  /** The list the pane shows: the core's, with pending adds and without pending removals. */
+  /** The list the pane shows, in the Mac's order (`rankOf`): the core's, with pending adds and without pending removals. */
   readonly ids: ReadSignal<readonly RowKey[]>
   /** People already in the chat or being added (the picker leaves them out). */
   readonly excluded: ReadSignal<ReadonlySet<UserID>>
@@ -87,6 +87,21 @@ const idle: MemberActionState = { kind: "idle" }
 
 const names = (items: readonly string[]): string =>
   items.length <= 2 ? items.join(" and ") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
+
+/** The Mac's order (`ChatInfoParticipantsTab`): groups, then you, owners, admins, people and bots; each by name. */
+const rankOf = (item: ParticipantItem | undefined): number => {
+  if (item === undefined) return 6
+  if (item.kind === "group") return 0
+  if (item.isViewer) return 1
+  return item.role === "owner" ? 2 : item.role === "admin" ? 3 : item.bot ? 5 : 4
+}
+const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })
+const inOrder = (keys: readonly RowKey[], itemOf: (key: RowKey) => ParticipantItem | undefined): readonly RowKey[] =>
+  keys
+    .map((key) => ({ key, item: itemOf(key) }))
+    // A stable sort: two of one name stay in the core's order.
+    .sort((a, b) => rankOf(a.item) - rankOf(b.item) || byName.compare(a.item?.name ?? "", b.item?.name ?? ""))
+    .map(({ key }) => key)
 
 export const createMemberActions = (options: MemberActionsOptions): MemberActions => {
   const { client, chatId, viewerId, participants, clock } = options
@@ -146,7 +161,7 @@ export const createMemberActions = (options: MemberActionsOptions): MemberAction
         // Shown as the person's own row until the core's grant row arrives.
         if (store.row("user", userId).get()) extra.push(rowKey("user", userId))
       }
-      return extra.length === 0 ? shown : [...shown, ...extra]
+      return inOrder([...shown, ...extra], (key) => participants.member(key).get())
     },
     { equals: plainEqual },
   )
@@ -165,7 +180,7 @@ export const createMemberActions = (options: MemberActionsOptions): MemberAction
   const tell = (next: MemberActionState) => {
     state.set(next)
     if (next.kind === "failed" || next.kind === "uncertain") options.onNotice?.(next.notice)
-    else if (next.kind === "done") options.onNotice?.({ kind: "done", title: "Participants", text: next.text })
+    else if (next.kind === "done") options.onNotice?.({ kind: "done", title: "Members", text: next.text })
   }
 
   const withoutAll = <T>(set: ReadonlySet<T>, values: readonly T[]): ReadonlySet<T> => {
@@ -217,11 +232,11 @@ export const createMemberActions = (options: MemberActionsOptions): MemberAction
     if (!item) return
     question.set(
       item.kind === "user"
-        ? { key, title: "Remove participant?", text: `Remove ${item.name} from this chat?`, confirm: "Remove" }
+        ? { key, title: "Remove from this thread?", text: `${item.name} will lose access unless a group still gives it.`, confirm: "Remove" }
         : {
             key,
             title: "Remove group access?",
-            text: `Remove ${item.name} from this chat? Members may still have access through direct participants, parent access, or another group.`,
+            text: `Remove ${item.name} from this thread? Members may still have access directly, through the parent thread, or through another group.`,
             confirm: "Remove",
           },
     )

@@ -6,7 +6,7 @@
  * recorded WebM); nothing is fetched.
  *
  * Query parameters set the starting state for screenshots:
- *   lab-content.html?appearance=dark&theme=pink&dir=rtl
+ *   lab-content.html?appearance=dark&theme=pink&dir=rtl&own=1 (own: every row is the viewer's own message)
  *
  * Controls for automation: `globalThis.__contentLabControl` (see README).
  * The block counts come from the content views' `debug.onBlockRender` hook;
@@ -24,8 +24,18 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import { render } from "@solidjs/web"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { createTimeFormatter } from "@inline/chat-ui"
-import { type ContentEnv, MessageContent, ServiceRow } from "../../features/content"
-import { CONTENT_SLOT_SECTIONS, createMessageTimes, type MessageRowContext, MessageRowSignalView, presentSender, slottedContent } from "../../features/message"
+import { AlbumFiles, AlbumGrid, type ContentEnv, MessageContent, ServiceRow } from "../../features/content"
+import {
+  CONTENT_SLOT_SECTIONS,
+  createMessageTimes,
+  type MessageRowContext,
+  MessageRowSignalView,
+  planContent,
+  presentSender,
+  presentVia,
+  type ReplyPresentation,
+  slottedContent,
+} from "../../features/message"
 import { userById } from "./fixtures"
 import { ContentLab, STREAM_ROW_ID } from "./lab-model"
 
@@ -41,7 +51,7 @@ const startTheme = params.get("theme")
 if (startTheme && (THEME_IDS as readonly string[]).includes(startTheme)) appearance.setTheme(startTheme as ThemeId)
 document.documentElement.dir = params.get("dir") === "rtl" ? "rtl" : "ltr"
 
-const lab = new ContentLab()
+const lab = new ContentLab({ own: params.get("own") === "1" })
 const times = createMessageTimes(createTimeFormatter())
 
 // ---------------------------------------------------------------------------
@@ -97,24 +107,36 @@ const contextFor = (env: ContentEnv): MessageRowContext => {
       times,
       isDM: false,
       handlers: env.handlers,
-      content: slottedContent((message, slot) => <MessageContent message={message()} env={env} sections={CONTENT_SLOT_SECTIONS[slot]} />),
+      content: slottedContent(
+        (message, slot) => {
+          const album = lab.album(message().id)
+          if (album && slot === "picture") return <AlbumGrid rows={album} env={env} />
+          if (album && slot === "file") return <AlbumFiles rows={album} env={env} />
+          return <MessageContent message={message()} env={env} sections={CONTENT_SLOT_SECTIONS[slot]} />
+        },
+        (row) => planContent(row, lab.album(row.id)),
+      ),
     }
     contexts.set(env, context)
   }
   return context
 }
 
-function LabRow(props: { rowId: MessageRowId; title: string; context: MessageRowContext }) {
+function LabRow(props: { rowId: MessageRowId; title: string; reply?: ReplyPresentation | undefined; context: MessageRowContext }) {
   // The sender of the row's first version, built once per row (rows keep their ID).
   const sender = createMemo(() => {
     const initial = lab.row(props.rowId).peek()
     const user = initial && !initial.out ? userById.get(initial.fromId) : undefined
     return user ? presentSender(user) : undefined
   })
+  const via = createMemo(() => {
+    const via = lab.row(props.rowId).peek()?.via
+    return via && presentVia(via, sender(), via.kind === "bot" ? userById.get(via.botUserId) : undefined)
+  })
   return (
     <figure {...stylex.attrs(styles.fixture)}>
       <figcaption {...stylex.attrs(styles.caption)}>{props.title}</figcaption>
-      <MessageRowSignalView row={lab.row(props.rowId)} firstInGroup lastInGroup context={props.context} sender={sender()} />
+      <MessageRowSignalView row={lab.row(props.rowId)} firstInGroup lastInGroup context={props.context} sender={sender()} reply={props.reply} via={via()} />
     </figure>
   )
 }
@@ -131,7 +153,7 @@ function Gallery(props: { context: MessageRowContext }) {
                 {section.title}
               </h2>
               <For each={section.fixtures}>
-                {(fixture) => <LabRow rowId={fixture.row.id} title={fixture.title} context={props.context} />}
+                {(fixture) => <LabRow rowId={fixture.row.id} title={fixture.title} reply={fixture.reply} context={props.context} />}
               </For>
             </section>
           )}

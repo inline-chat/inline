@@ -3,8 +3,11 @@ import { describe, expect, it } from "vitest"
 import {
   contentHeight,
   firstIndexBelow,
+  LINE_HEIGHT,
   LIST_PADDING,
+  listGap,
   lowerBound,
+  NO_GAP,
   rowMetrics,
   rowTop,
   scrollToReveal,
@@ -43,6 +46,52 @@ describe("visibleRange", () => {
   it("stays bounded for any list length", () => {
     const range = visibleRange({ scrollTop: 123_456, height: 900 }, 1_000_000, 30, 8)
     expect(range.last - range.first).toBeLessThanOrEqual(Math.ceil(900 / 30) + 1 + 16)
+  })
+})
+
+describe("the gap for the line and \"New thread\"", () => {
+  const gap = (mode: "inbox" | "all" | "archived", pinned: number, newThread = true) => listGap({ mode, pinned, rowHeight: 40, newThread })
+
+  it("is under the pinned chats among the open ones, on top among all, and nowhere in the archive", () => {
+    expect(gap("inbox", 3)).toEqual({ at: 3, line: LINE_HEIGHT, size: LINE_HEIGHT + 40 })
+    expect(gap("inbox", 0)).toEqual({ at: 0, line: 0, size: 40 })
+    expect(gap("all", 3)).toEqual({ at: 0, line: 0, size: 40 })
+    expect(gap("archived", 3)).toEqual(NO_GAP)
+    expect(gap("inbox", 3, false)).toEqual({ at: 3, line: LINE_HEIGHT, size: LINE_HEIGHT })
+    expect(gap("all", 3, false).size).toBe(0)
+  })
+
+  it("moves the rows below it, and gives an empty list its height", () => {
+    const below = gap("inbox", 3)
+    expect([0, 2, 3, 4].map((index) => rowTop(index, 40, below))).toEqual([6, 86, 126 + 54, 166 + 54])
+    expect(contentHeight(10, 40, below)).toBe(400 + 54 + 2 * LIST_PADDING)
+    expect(contentHeight(0, 40, gap("inbox", 0))).toBe(40 + 2 * LIST_PADDING)
+  })
+
+  it("the rows on screen, and the first one below, are the ones that stand there", () => {
+    const count = 30
+    for (const at of [0, 1, 7, 29, 30]) {
+      for (const size of [0, 14, 44, 54]) {
+        const below = { at, line: 0, size }
+        const tops = Array.from({ length: count }, (_, index) => rowTop(index, 40, below))
+        for (let scrollTop = 0; scrollTop < contentHeight(count, 40, below); scrollTop += 3) {
+          const bottom = scrollTop + 200
+          const { first, last } = visibleRange({ scrollTop, height: 200 }, count, 40, 0, below)
+          const shown = tops.flatMap((top, index) => (top + 40 > scrollTop && top < bottom ? [index] : []))
+          expect({ scrollTop, shown: tops.slice(first, last).length }).toEqual({ scrollTop, shown: shown.length })
+          if (shown.length > 0) expect(first).toBe(shown[0])
+          const next = tops.findIndex((top) => top >= bottom)
+          expect(Math.min(count, firstIndexBelow({ scrollTop, height: 200 }, 40, below))).toBe(next < 0 ? count : next)
+        }
+      }
+    }
+  })
+
+  it("comes along when the row under it is revealed upwards, so the first chat brings the top of the list", () => {
+    const viewport = { scrollTop: 900, height: 400 }
+    expect(scrollToReveal(3, viewport, 100, 40, gap("inbox", 3))).toBe(rowTop(3, 40) - LIST_PADDING)
+    expect(scrollToReveal(4, viewport, 100, 40, gap("inbox", 3))).toBe(rowTop(4, 40, gap("inbox", 3)) - LIST_PADDING)
+    expect(scrollToReveal(0, viewport, 100, 40, gap("all", 0))).toBe(0)
   })
 })
 

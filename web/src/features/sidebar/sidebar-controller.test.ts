@@ -16,7 +16,7 @@ import { SidebarModel } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
 import { basicActions } from "./actions"
 import { SidebarHandle } from "./handle"
-import { rowTop } from "./geometry"
+import { LINE_HEIGHT, NO_GAP, rowTop } from "./geometry"
 import { SidebarController } from "./sidebar-controller"
 
 const cid = (n: number) => String(n) as ChatID
@@ -38,7 +38,7 @@ const chat = (n: number, extra: Partial<ChatRow> = {}): ChatRow => ({ kind: "cha
 const user = (n: number, firstName: string): UserRow => ({ kind: "user", id: uid(n), firstName })
 const upserts = (rows: Row[]) => rows.map((row) => ({ op: "upsert" as const, row }))
 
-const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean> } = {}) => {
+const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean>; newThread?: boolean } = {}) => {
   const time = manualTime()
   const scheduler = createScheduler({ clock: time, frames: time.frames, idleSource: time.idleSource })
   const endpoint = scriptedEndpoint()
@@ -55,6 +55,7 @@ const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean> } = {}) 
     handle,
     overscan: 2,
     initialViewportHeight: 406,
+    ...(options.newThread ? { newThread: true } : {}),
     // The menu's code without its view: what the kit's chunk gives the controller.
     menuKit: new Lazy<MenuKitCore>(async () => ({ ContextMenuController })),
     ...(options.ready === undefined ? {} : { ready: computed(() => ready.get()) }),
@@ -210,6 +211,39 @@ describe("SidebarController", () => {
     s.ready.set(true)
     expect(s.controller.displayKeys.peek()).toEqual(dialogs.slice(0, 2).map(rowKeyOf))
     expect(s.controller.busy.peek()).toBe(false)
+  })
+
+  it("leaves room for the line and \"New thread\" once there is a list, by the mode of the list on screen", () => {
+    const s = setup({ ready: false, newThread: true })
+    expect(s.controller.gap.peek()).toEqual(NO_GAP)
+    const chats = [dialog(1, { pinned: true }), dialog(2), dialog(3)]
+    s.deliver([...chats, ...[1, 2, 3].map((n) => chat(n))], chats)
+    s.ready.set(true)
+    const open = { at: 1, line: LINE_HEIGHT, size: LINE_HEIGHT + 40 }
+    expect(s.controller.gap.peek()).toEqual(open)
+    expect(s.controller.contentHeight.peek()).toBe(3 * 40 + LINE_HEIGHT + 40 + 12)
+    expect(s.controller.pinMarks.peek()).toBe(false)
+    // The list of open chats stays until all chats are here, as it was.
+    s.ready.set(false)
+    s.controller.setMode("all")
+    expect(s.controller.gap.peek()).toEqual(open)
+    expect(s.controller.pinMarks.peek()).toBe(false)
+    s.deliver([], chats, "all")
+    s.ready.set(true)
+    expect(s.controller.gap.peek()).toEqual({ at: 0, line: 0, size: 40 })
+    expect(s.controller.pinMarks.peek()).toBe(true)
+  })
+
+  it("has a \"New thread\" row when there is no chat, but not while that is not known", () => {
+    const failed = signal(false)
+    const s = setup({ ready: false, failed, newThread: true })
+    expect(s.controller.contentHeight.peek()).toBe(0)
+    failed.set(true)
+    expect(s.controller.gap.peek()).toEqual(NO_GAP)
+    failed.set(false)
+    s.ready.set(true)
+    expect(s.controller.status.peek()).toBe("empty")
+    expect(s.controller.gap.peek()).toEqual({ at: 0, line: 0, size: 40 })
   })
 
   it("says the chats could not be loaded, never that there are none", () => {

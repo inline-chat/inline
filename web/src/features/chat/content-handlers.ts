@@ -65,10 +65,6 @@ export const contentNames = (peekRow: ChatContentOptions["peekRow"]): ContentNam
       const from = fromId !== undefined ? user(fromId) : undefined
       return from ? userShortName(from) : undefined
     },
-    botName: (id) => {
-      const row = user(id)
-      return row ? userShortName(row) : undefined
-    },
   }
 }
 

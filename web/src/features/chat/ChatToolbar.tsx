@@ -1,8 +1,8 @@
 /**
  * The trailing end of a chat's title strip (Mac `Features/Chat/Toolbar`):
- * for a thread, the first participants' faces and their count, which open
- * Chat Info; and the chat's notifications, a bell that shows the chat's mode
- * (follow the account, all, mentions, none) and changes it from its menu.
+ * for a thread, the first participants' faces, which open Chat Info; and the
+ * chat's notifications, a bell that shows the chat's mode (follow the
+ * account, all, mentions, none) and changes it from its menu.
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
@@ -12,7 +12,6 @@ import { createDerivedModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
 import { Avatar, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
-import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { AccountSession, ChatModel } from "@inline/view/features"
@@ -128,13 +127,10 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
                 <For each={people().users}>
                   {(user, index) => (
                     <span {...sx(styles.face, index() > 0 && styles.faceOverlap)}>
-                      <Avatar name={userDisplayName(user)} seed={userAvatarSeed(user)} src={user.photoUrl} transparent={user.photoTransparent} size="small" />
+                      <Avatar name={userDisplayName(user)} seed={userAvatarSeed(user)} src={user.photoUrl} transparent={user.photoTransparent} size="medium" />
                     </span>
                   )}
                 </For>
-              </span>
-              <span aria-hidden="true" {...stylex.attrs(styles.count)}>
-                {people().count}
               </span>
             </button>
           </Show>
@@ -219,9 +215,8 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   faces: { display: "flex", alignItems: "center" },
-  // Three faces and a count of two digits.
-  peoplePlace: { display: "flex", justifyContent: "flex-end", minInlineSize: "76px" },
+  // Three faces.
+  peoplePlace: { display: "flex", justifyContent: "flex-end", minInlineSize: "68px" },
   face: { display: "flex", borderRadius: radius.pill, boxShadow: `0 0 0 1.5px ${color.windowBackground}` },
   faceOverlap: { marginInlineStart: "-6px" },
-  count: { fontSize: font.sizeCallout, fontVariantNumeric: "tabular-nums" },
 })

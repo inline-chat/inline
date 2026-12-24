@@ -319,7 +319,7 @@ describe("Toggle, Combobox, Popover, lazy menu and display", () => {
         <ScrollArea label="List">Rows</ScrollArea>
       </>
     ))
-    expect(root.textContent).toContain("AL")
+    expect(root.querySelector('[role="img"]')?.textContent).toBe("A")
     setSrc("https://example.com/a.png")
     flush()
     expect(root.querySelector("img")?.getAttribute("src")).toBe("https://example.com/a.png")

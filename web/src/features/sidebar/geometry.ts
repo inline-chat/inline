@@ -1,10 +1,12 @@
 /**
  * Geometry of the windowed sidebar list. Rows have one fixed height per
- * density (the Mac's `SidebarItemSize.rowHeight`), so every position is
- * arithmetic: no measuring, and an index maps to an offset exactly.
+ * density (the Mac's `SidebarItemSize.rowHeight`) and stand one below the
+ * other but for one gap, so every position is arithmetic: no measuring, and
+ * an index maps to an offset exactly.
  */
 
 import type { RowKey } from "@inline/core-protocol"
+import type { SidebarMode } from "@inline/view/features"
 
 export type SidebarDensity = "compact" | "standard"
 
@@ -36,10 +38,54 @@ export type IndexRange = { readonly first: number; readonly last: number }
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
-export const contentHeight = (count: number, rowHeight: number, padding = LIST_PADDING): number =>
-  count === 0 ? 0 : count * rowHeight + padding * 2
+/** The line between the pinned and the open chats, with its space (Mac `openSeparatorHeight`). */
+export const LINE_HEIGHT = 14
 
-export const rowTop = (index: number, rowHeight: number, padding = LIST_PADDING): number => padding + index * rowHeight
+/** Room above row `at` for what is not a chat: the line, `line` high (0: none), then "New thread". */
+export type ListGap = { readonly at: number; readonly line: number; readonly size: number }
+
+export const NO_GAP: ListGap = Object.freeze({ at: 0, line: 0, size: 0 })
+
+/**
+ * Where the list opens up, as on the Mac. Among the open chats: under the
+ * pinned ones, whose number is `pinned`, for the line and "New thread". Among
+ * all chats: at the top, for "New thread". Archived chats have neither.
+ */
+export const listGap = (input: {
+  readonly mode: SidebarMode
+  readonly pinned: number
+  readonly rowHeight: number
+  /** Whether the list has a "New thread" row. */
+  readonly newThread: boolean
+}): ListGap => {
+  const row = input.newThread ? input.rowHeight : 0
+  if (input.mode === "archived") return NO_GAP
+  if (input.mode === "all") return { at: 0, line: 0, size: row }
+  const line = input.pinned > 0 ? LINE_HEIGHT : 0
+  return { at: input.pinned, line, size: line + row }
+}
+
+export const sameGap = (a: ListGap, b: ListGap): boolean => a.at === b.at && a.line === b.line && a.size === b.size
+
+export const contentHeight = (count: number, rowHeight: number, gap = NO_GAP): number =>
+  count === 0 && gap.size === 0 ? 0 : count * rowHeight + gap.size + LIST_PADDING * 2
+
+export const rowTop = (index: number, rowHeight: number, gap = NO_GAP): number =>
+  LIST_PADDING + index * rowHeight + (index < gap.at ? 0 : gap.size)
+
+/** How many rows end at or above `offset`: the index of the first one below it, or cut by it. */
+const rowsEndedBy = (offset: number, rowHeight: number, gap: ListGap): number => {
+  const y = offset - LIST_PADDING
+  const ended = Math.floor(y / rowHeight)
+  return ended < gap.at ? ended : Math.max(gap.at, Math.floor((y - gap.size) / rowHeight))
+}
+
+/** How many rows start above `offset`. */
+const rowsStartedBy = (offset: number, rowHeight: number, gap: ListGap): number => {
+  const y = offset - LIST_PADDING
+  const started = Math.ceil(y / rowHeight)
+  return started <= gap.at ? started : Math.max(gap.at, Math.ceil((y - gap.size) / rowHeight))
+}
 
 /** The rows that intersect the viewport, widened by `overscan` on each side. */
 export const visibleRange = (
@@ -47,12 +93,12 @@ export const visibleRange = (
   count: number,
   rowHeight: number,
   overscan = DEFAULT_OVERSCAN,
-  padding = LIST_PADDING,
+  gap = NO_GAP,
 ): IndexRange => {
   if (count <= 0 || rowHeight <= 0) return { first: 0, last: 0 }
-  const top = viewport.scrollTop - padding
-  const first = clamp(Math.floor(top / rowHeight) - overscan, 0, count)
-  const last = clamp(Math.ceil((top + Math.max(0, viewport.height)) / rowHeight) + overscan, first, count)
+  const bottom = viewport.scrollTop + Math.max(0, viewport.height)
+  const first = clamp(rowsEndedBy(viewport.scrollTop, rowHeight, gap) - overscan, 0, count)
+  const last = clamp(rowsStartedBy(bottom, rowHeight, gap) + overscan, first, count)
   return { first, last }
 }
 
@@ -73,27 +119,28 @@ export const windowKeys = (keys: readonly RowKey[], range: IndexRange, extra?: n
 
 /**
  * The scroll offset that brings row `index` fully into view with the least
- * movement, or undefined when it is already fully visible.
+ * movement, or undefined when it is already fully visible. Upwards the row
+ * under the gap brings the gap along: the first row the top of the list.
  */
 export const scrollToReveal = (
   index: number,
   viewport: Viewport,
   count: number,
   rowHeight: number,
-  padding = LIST_PADDING,
+  gap = NO_GAP,
 ): number | undefined => {
   if (index < 0 || index >= count) return undefined
-  const max = Math.max(0, contentHeight(count, rowHeight, padding) - viewport.height)
-  const top = rowTop(index, rowHeight, padding)
+  const max = Math.max(0, contentHeight(count, rowHeight, gap) - viewport.height)
+  const top = rowTop(index, rowHeight, gap)
   const bottom = top + rowHeight
-  if (top < viewport.scrollTop) return clamp(top - padding, 0, max)
-  if (bottom > viewport.scrollTop + viewport.height) return clamp(bottom + padding - viewport.height, 0, max)
+  if (top < viewport.scrollTop) return clamp(top - LIST_PADDING - (index === gap.at ? gap.size : 0), 0, max)
+  if (bottom > viewport.scrollTop + viewport.height) return clamp(bottom + LIST_PADDING - viewport.height, 0, max)
   return undefined
 }
 
 /** The first row whose top is at or below the viewport's bottom edge. A row cut by the edge counts as visible. */
-export const firstIndexBelow = (viewport: Viewport, rowHeight: number, padding = LIST_PADDING): number =>
-  Math.max(0, Math.ceil((viewport.scrollTop + viewport.height - padding) / rowHeight))
+export const firstIndexBelow = (viewport: Viewport, rowHeight: number, gap = NO_GAP): number =>
+  Math.max(0, rowsStartedBy(viewport.scrollTop + viewport.height, rowHeight, gap))
 
 /** Index of the first value in ascending `sorted` that is >= `value`. */
 export const lowerBound = (sorted: readonly number[], value: number): number => {

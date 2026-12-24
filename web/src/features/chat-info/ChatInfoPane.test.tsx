@@ -100,6 +100,30 @@ describe("ChatInfoPane", () => {
     expect(container.textContent).toContain("You")
   })
 
+  it("adds people from the list's first row, which gives way to the picker and takes the focus back", async () => {
+    const { t, m, container } = await setup()
+    const row = () => [...container.querySelectorAll("button")].find((button) => button.textContent === "Add People")
+    // Not one of the list's options: it is a button above them.
+    expect(row()?.closest("[role=listbox]")).toBeNull()
+    update(() => row()!.click())
+    await t.flush()
+    update(() => {})
+    expect(row()).toBeUndefined()
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="Search people"]')!
+    expect(document.activeElement).toBe(field)
+    update(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))
+    expect(m.addPeople.isOpen.peek()).toBe(false)
+    expect(document.activeElement).toBe(row())
+  })
+
+  it("says who is a bot under the name, and what somebody is in the space at the row's end", async () => {
+    const { t, container } = await setup()
+    t.core.setSpaceMembers(toSpaceId("7"), [{ userId: me, role: "owner" }, { userId: uid(2), role: "admin" }, { userId: uid(3) }])
+    await t.flush()
+    update(() => {})
+    expect([...container.querySelectorAll("[data-participant]")].map((row) => row.lastElementChild?.textContent)).toEqual(["Owner", "Admin", "HelperBot"])
+  })
+
   it("switches to the media and settings tabs", async () => {
     const { t, m, container } = await setup()
     update(() => m.tabsController.select("files"))

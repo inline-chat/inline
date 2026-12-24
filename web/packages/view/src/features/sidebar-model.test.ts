@@ -63,7 +63,7 @@ describe("SidebarModel", () => {
     })
     const thread = s.sidebar.item(k2!).peek()!
     expect(thread).toMatchObject({ title: "Launch", emoji: "🚀", prominent: false, pinned: true, hasUnread: true })
-    expect(thread.avatar).toEqual({ kind: "chat", chatId: cid(2), seed: "Launch", emoji: "🚀" })
+    expect(thread.avatar).toEqual({ kind: "chat", chatId: cid(2), emoji: "🚀" })
     const untitled = s.sidebar.item(k3!).peek()!
     expect(untitled).toMatchObject({ title: "New thread", hasUnread: true, unreadMark: true, prominent: false })
   })

@@ -1,8 +1,8 @@
 # Message content views
 
-Everything a message holds beyond its text: photos, videos, GIFs, stickers, documents, voice notes, rich blocks and agent cards, link previews and external tasks, bot buttons, service rows, the forward line, "Sent via" and the reply thread summary. The views render the framework-free models from `@inline/chat-ui` (`media/`, `blocks/`, `attachments/`, `service/`) and compute nothing those models already compute. Lifecycle (decode-then-reveal, GIF playback, voice playback, forms, timers) lives in framework-free controllers here, unit-tested without a DOM.
+Everything a message holds beyond its text: photos, videos, GIFs, stickers, documents, voice notes, rich blocks and agent cards, link previews and external tasks, bot buttons, service rows, the forward line and the reply thread summary. The views render the framework-free models from `@inline/chat-ui` (`media/`, `blocks/`, `attachments/`, `service/`) and compute nothing those models already compute. Lifecycle (decode-then-reveal, GIF playback, voice playback, forms, timers) lives in framework-free controllers here, unit-tested without a DOM.
 
-Lab: `web/lab-content.html` (`src/lab/content/`). `?appearance=dark&theme=pink&dir=rtl` sets the starting state.
+Lab: `web/lab-content.html` (`src/lab/content/`). `?appearance=dark&theme=pink&dir=rtl` sets the starting state; `own=1` draws every row as the viewer's own.
 
 ## Plugging into a message row
 
@@ -24,10 +24,20 @@ The row decides which slots a message fills and where they go (`features/message
 | --- | --- | --- |
 | `MessageContent` | `message: MessageRow`, `env: ContentEnv`, `sections?: readonly ContentSection[]`, `highlightRanges?` | One per row. Creates a `RowContent` (model memo, disclosure state, buttons in flight) with `createDerivedModel` from env, row ID and tone (`message.out`), and keys everything under it on that `RowContent`. A fresh row copy rebuilds the models through `ContentMemo`; one memo per section stops an unchanged part from updating. |
 | `ServiceRow` | `message`, `env`, `itemKey?` | A whole timeline row (centered pill; transcripts start-aligned, full width). Link segments call `onServiceLink`. |
-| `ForwardLine`, `ViaLine`, `RepliesSummary` | `model`, `ctx: RowContent` | Exported for a row that places them itself. |
-| `VisualMedia`, `DocumentRow`, `VoiceRow`, `BlockImage`, `Album`, `PhotoBox` | model plus `ctx` | Media pieces. `PhotoBox` is a non-interactive photo of known size for use inside links and cards. |
+| `ForwardLine`, `RepliesSummary` | `model`, `ctx: RowContent` | Exported for a row that places them itself. The summary (Mac `ReplyThreadSummaryView`: 260 px wide, 30 high, 46 with a title) takes its colors from the text around it, so it stands in either bubble and under a sticker. |
+| `VisualMedia`, `DocumentRow`, `BlockImage`, `Album`, `PhotoBox` | model plus `ctx` | Media pieces. A photo or video of a message fills the place and takes the corners the row gives it. `PhotoBox` is a non-interactive photo of known size for use inside links and cards. |
+| `VoiceRow` (`VoiceRow.tsx`) | `model`, `raw`, `ctx`, `owner?` | The Mac's one-line voice note: play or pause, the waveform, the time. See "Voice notes". |
+| `AlbumGrid`, `AlbumFiles` | `rows`, `env` | An album drawn as one message: its pictures as a grid, its files under each other. |
 | `RichBlocks`, `BlockView` | `blocks` / `block`, `ctx` | One component per block kind. Blocks are listed by key (`<For keyed>`); a new node for a key updates that block's bindings, never recreates its view (a form keeps its answers). |
-| `FormView`, `ButtonRows`, `ActionButton`, `CardButtons`, `UrlPreviewCard`, `ExternalTaskCard`, `Attachments` | model plus `ctx` | |
+| `FormView` | model plus `ctx` | |
+| `Attachments`, `UrlPreviewCard`, `ExternalTaskCard` | model plus `ctx` | A preview asks for 260 px and fills a wider bubble; its words never make the bubble wider (`card`). Compact (40 px): picture, title, one line of details. Large: a picture or video across the top at its own ratio, 300 px high at most, then the title, the details and the author's line; a post on X as its words. A task's card stays 260 px wide. |
+| `ButtonRows`, `CardButtons` | model plus `ctx` | Rows of equal buttons as wide as the bubble above them (180 px at least), and a card's bordered ones. Why somebody cannot use a button stands once under all of them, and names the button to a screen reader. |
+
+### What the text sizes and cards follow
+
+Everything a message says is on the scale of its text (`chatText.messageFontSize`, 13 px by default): headings, code, tables, captions and the space between blocks are shares of it. Badges, cards' buttons and file rows keep their size, as on the Mac. Blocks take their direction from their own text (`block-layout.ts`); code and diffs are always left to right.
+
+Cards, callouts, forms and diffs have red, green and blue parts that an own bubble's accent would swallow, so there they stand on the gray of others' bubbles: `RowContent.onCard()` hands what is inside a `ctx` that draws for that ground (`cardOnAccent`). A muted color is a share of the text's color (`quietTone(ctx)`, `faintTone(ctx)`), never a fixed gray.
 
 ### `ContentEnv` (`createContentEnv(input)` fills defaults)
 
@@ -40,13 +50,15 @@ The row decides which slots a message fills and where they go (`features/message
 | `gif: GifPlaybackController` | new | GIFs play muted and looped while visible, the page is visible and motion is allowed. |
 | `handlers: ContentHandlers` | `{}` | See below. A missing handler disables its control. |
 | `downloads: RowDownloads` | none | Saving a row's file: `progress(rowId)` (tracked; undefined unless the file is on its way), `start(rowId, media)`, `cancel(rowId)`. The app passes the session's `FileDownloads`. Without it, and for a message that is still being sent, Download is disabled. |
-| `names: ContentNames` | `{}` | `user(id)` → `{ name, seed?, photoUrl? }` (task headlines, reply avatars, "Sent via" sender), `forwardTitle(forward)`, `botName(id)`. |
+| `names: ContentNames` | `{}` | `user(id)` → `{ name, seed?, photoUrl? }` (task headlines, reply avatars), `forwardTitle(forward)`. |
 | `me`, `canUse(grant)` | none | The viewer, for the forward target; the grant check for buttons and forms (without it everything is enabled and the server decides). |
 | `layout` | `{}` | `availableWidth` (default 420), `style` (`bubble` / `minimal`), `locale`. |
 | `text`, `links`, `now` | none | Passed to the block tree (phone links, app origins; `now()` in seconds expires task suggestions). |
 | `debug` | none | `onBlockRender(rowId, key)`, `onMediaStatus(rowId, key, status)`. Called during render; labs only. |
 
 ### Voice notes (`playback`)
+
+`VoiceRow` is 28 px high and as wide as the note is long (132 px and 6 more a second, up to 240). The bars are one SVG path, fitted between a play button and the time. The part that was played is a second copy of them, uncovered by a clip that moves in a straight line between two reports of the player. While a note that was asked for is on its way the button becomes the ring with its percentage, and "Failed" with a retry button says that it cannot be had.
 
 `VoicePlayback` (`voice-playback.ts`) owns the `<audio>` elements, so a note plays on when the timeline takes its row away, and the row shows it playing when it is back (rows are known by their ID). One note plays at a time in the whole app. It stops when the pane leaves the chat (`ChatContent` calls `stop`), because nothing on screen could pause it then, and when recording starts (`pauseAll`). A note left part-way goes on from there the next time, as long as the pane lives. Play is never disabled: a note that is not on the device (outside the auto-download limits, or one that failed) is asked for and starts when it comes.
 
@@ -97,7 +109,8 @@ Not checkable in Node; use the lab from a production build (`bunx vite build -c 
 - Code blocks, tables, diffs, albums and long commands scroll sideways inside themselves, never the page.
 - Disclosures open and close with the keyboard (Enter and Space on the summary); toggles survive streaming updates; the running one shows a live timer and a shimmer (none under reduced motion).
 - Forms: keyboard complete; one submit; the secret field is empty after a successful submit; a refused submit returns to editing with the message.
-- Buttons: the callback shows a spinner for 1.5 s; the unavailable and gated buttons are disabled with their reason visible; "Viewer can approve" enables the gated ones.
+- Buttons: the callback shows a spinner for 1.5 s; the unavailable and gated buttons are disabled, with the reasons under the rows; "Viewer can approve" enables the gated ones.
+- In an own bubble (`?own=1`, light and dark): cards, callouts, forms and diffs on gray, the rest in white tones; nothing unreadable on the accent color.
 - Voice: play, pause, seek by click and with arrow keys (mirrored in right to left); starting one note stops the other, which keeps its place. In the app, scroll a playing note far away and back: it plays on and its row shows it.
 - Production content policy: no violations in the console (blob images, media and the preview backgrounds are allowed by `img-src` and `media-src`).
 - Forced colors and `prefers-contrast: more`: cards, chips and buttons keep visible borders.

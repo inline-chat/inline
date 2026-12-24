@@ -163,6 +163,10 @@ export class SidebarModel {
    * `setMode`, the previous mode's list until the core answers the new one.
    */
   readonly items: ReadSignal<readonly RowKey[]>
+  /** The mode of the list in `items`: after `setMode` the previous one, while its list is held. */
+  readonly listMode: ReadSignal<SidebarMode>
+  /** How many chats at the top of `items` are pinned. */
+  readonly pinnedCount: ReadSignal<number>
   /**
    * True when `items` is the current mode's list as the core answered it (or
    * as the boot snapshot restored it). False on first load until the core
@@ -237,10 +241,23 @@ export class SidebarModel {
       },
       { equals: sameKeys },
     )
+    this.listMode = computed(() => {
+      const previous = this.#previous.get()
+      const held = previous && !this.#isAnswered(this.#handle.get()) ? modeOf(previous) : undefined
+      return held ?? this.#mode.get()
+    })
+    this.pinnedCount = computed(() => {
+      const keys = listed.get()
+      const isPinned = (key: RowKey | undefined) =>
+        key !== undefined && (this.#client.store.rowByKey(key).get() as DialogRow | undefined)?.pinned === true
+      let count = 0
+      while (isPinned(keys[count])) count += 1
+      return count
+    })
     // Rule 7: the inbox also shows the selected chat when it is not open or
-    // pinned, as a temporary row at the top (Mac `makeTemporaryItems`).
+    // pinned, as a temporary row above the open ones (Mac `makeTemporaryItems`).
     const temporaryKey = computed(() => {
-      if (this.#mode.get() !== "inbox") return undefined
+      if (this.listMode.get() !== "inbox") return undefined
       const chatId = this.selectedChatId.get()
       if (chatId === undefined) return undefined
       const chat = this.#client.store.rowByKey(rowKey("chat", chatId)).get() as ChatRow | undefined
@@ -254,7 +271,9 @@ export class SidebarModel {
       () => {
         const keys = listed.get()
         const extra = temporaryKey.get()
-        return extra === undefined || keys.includes(extra) ? keys : [extra, ...keys]
+        if (extra === undefined || keys.includes(extra)) return keys
+        const pinned = this.pinnedCount.get()
+        return [...keys.slice(0, pinned), extra, ...keys.slice(pinned)]
       },
       { equals: sameKeys },
     )
@@ -513,7 +532,7 @@ export class SidebarModel {
           selected: selected.get(),
           open: dialog.open,
           archived: dialog.archived,
-          temporary: this.#mode.get() === "inbox" && !dialog.open && !dialog.pinned,
+          temporary: this.listMode.get() === "inbox" && !dialog.open && !dialog.pinned,
           unreadMentionCount: dialog.unreadMentionsCount ?? 0,
           unreadReactionCount: dialog.unreadReactionsCount ?? 0,
           ...(dialog.followMode ? { followMode: dialog.followMode } : {}),

@@ -36,7 +36,7 @@ import type {
   UserGroupRow,
   UserRow,
 } from "@inline/core-protocol"
-import { rowKey } from "@inline/core-protocol"
+import { memberRowId, rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import {
   batch,
@@ -75,7 +75,7 @@ export type ParticipantItem =
       readonly bot: boolean
       /** The signed-in user ("You"). */
       readonly isViewer: boolean
-      /** Space members only, as the Mac's member list labels them: owners and admins. */
+      /** The space's owners and admins, as the Mac's member list labels them, in its private threads too once its members are here. */
       readonly role?: Exclude<MemberRole, "member">
       /** A space member who sees only the private threads they were added to ("Restricted"). */
       readonly restricted: boolean
@@ -367,10 +367,14 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
   )
 
   const members = new Map<RowKey, ReadSignal<ParticipantItem | undefined>>()
-  const userItem = (key: RowKey, user: UserRow | undefined, userId: UserID, member?: MemberRow): ParticipantItem => {
+  const roleInSpace = (userId: UserID): MemberRole | undefined => {
+    const space = spaceId.get()
+    return space === undefined ? undefined : store.row("member", memberRowId({ spaceId: space }, userId)).get()?.role
+  }
+  const userItem = (key: RowKey, user: UserRow | undefined, userId: UserID, member?: MemberRow, spaceRole?: MemberRole): ParticipantItem => {
     const name = userDisplayName(user)
     const username = user?.username?.trim().replace(/^@+/, "")
-    const role = member?.role === "owner" || member?.role === "admin" ? member.role : undefined
+    const role = spaceRole === "owner" || spaceRole === "admin" ? spaceRole : undefined
     return {
       kind: "user",
       key,
@@ -403,7 +407,8 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
               case "user":
                 return userItem(key, row, row.id)
               case "member":
-                return userItem(key, store.row("user", row.userId).get(), row.userId, row)
+                // A thread's own list says who was added, not what they are in the space.
+                return userItem(key, store.row("user", row.userId).get(), row.userId, row, row.spaceId === undefined ? roleInSpace(row.userId) : row.role)
               case "userGroup":
                 return {
                   kind: "group",

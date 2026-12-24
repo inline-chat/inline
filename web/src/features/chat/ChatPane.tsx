@@ -394,8 +394,9 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
       translation,
     }),
   )
-  // "Message Dena" in a direct chat, as on the Mac.
+  // "Message Dena" in a direct chat and "Reply" in a reply thread, as on the Mac.
   const placeholder = () => {
+    if (chat.model.chat.get()?.parentMessageId !== undefined) return "Reply"
     const peer = isDM() ? (session.client.store.row("user", peerUserId() ?? "").get() as UserRow | undefined) : undefined
     return peer?.firstName ? `Message ${peer.firstName}` : "Message"
   }
@@ -404,6 +405,8 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
     const surfaceState = shell.surface.get()
     return surfaceState.kind === "banner" && surfaceState.banner === "storageFull"
   }
+  const openMessage = (chatId: ChatID, messageId: MessageID) =>
+    void session.workspace.openInPane(paneId, { kind: "message", chatId, messageId })
   return (
     <div ref={attach(drop)} {...stylex.attrs(styles.pane)}>
       <TitleStrip
@@ -429,12 +432,14 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
           chat={chat}
           localTime={localTime().text}
           onOpenInfo={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
+          onOpenSpace={(spaceId) => void session.workspace.openInPane(paneId, { kind: "space", spaceId, page: "members" })}
+          onOpenParent={openMessage}
         />
       </TitleStrip>
       <ThreadAnchorBar
         store={session.client.store}
         chatId={chat.chatId}
-        onOpen={(parentChatId, messageId) => void session.workspace.openInPane(paneId, { kind: "message", chatId: parentChatId, messageId })}
+        onOpen={openMessage}
       />
       <PinnedBar
         store={session.client.store}
@@ -789,7 +794,6 @@ const styles = stylex.create({
     flexShrink: 0,
     inlineSize: "28px",
     blockSize: "28px",
-    marginBlock: "3px",
     borderRadius: radius.pill,
     color: color.secondaryLabel,
   },

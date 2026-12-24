@@ -9,7 +9,8 @@ const picture = (type: string, bytes: Bytes = type === "image/jpeg" ? jpeg() : t
 /** A codec for a picture of this size. A copy's bytes follow its pixels and quality. */
 const codecFor = (
   image: { width: number; height: number } | undefined,
-  options: { transparent?: boolean; bytesPerPixel?: number; encodesAs?: string } = {},
+  /** `transparent: "barely"`: some pixels are, too few or too little to show in a sample of the picture. */
+  options: { transparent?: boolean | "barely"; bytesPerPixel?: number; encodesAs?: string } = {},
 ) => {
   const encodes: { width: number; height: number; type: string; quality: number | undefined }[] = []
   let open = 0
@@ -20,7 +21,7 @@ const codecFor = (
       return { ...image, close: () => void (open -= 1) }
     },
     draw: (_image, width, height) => ({
-      isTransparent: () => options.transparent ?? false,
+      isTransparent: (below = 255) => options.transparent === true || (options.transparent === "barely" && below === 255 && width > 32),
       async encode(type, quality) {
         encodes.push({ width, height, type, quality })
         return new Blob([new Uint8Array(Math.ceil(width * height * (options.bytesPerPixel ?? 0.01) * (quality ?? 1)))], { type: options.encodesAs ?? type })
@@ -55,6 +56,18 @@ describe("a photo", () => {
       expect(await seeThrough.prepare(picture(type))).toMatchObject({ kind: "photo", mimeType: "image/png", width: 2560 })
       expect(seeThrough.photos()).toEqual([{ width: 2560, height: 853, type: "image/png", quality: undefined }])
     }
+  })
+
+  it("says whether it is see-through, by the server's rule: a few stray or soft pixels do not count", async () => {
+    const says = async (type: string, transparent: boolean | "barely") => {
+      const photo = await codecFor({ width: 800, height: 600 }, { transparent }).prepare(picture(type))
+      return photo.kind === "photo" && [photo.mimeType, photo.transparent]
+    }
+    expect(await says("image/png", true)).toEqual(["image/png", true])
+    expect(await says("image/png", "barely")).toEqual(["image/png", false])
+    expect(await says("image/webp", false)).toEqual(["image/jpeg", false])
+    // A small opaque screenshot goes as it is, a PNG.
+    expect(await says("image/png", false)).toEqual(["image/png", false])
   })
 
   it("from a camera gives up a little quality to go in one part, and none when that does not help", async () => {

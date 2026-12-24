@@ -87,6 +87,14 @@ describe("media", () => {
     expect(result.hasUnsupportedContent).toBeUndefined()
   })
 
+  it("says whether a photo is see-through only when the server has looked", () => {
+    const transparent = (extra: Partial<Photo>) => {
+      const { media } = row(proto({ media: { media: { oneofKind: "photo", photo: { photo: { ...photo(), ...extra } } } } }))
+      return media?.kind === "photo" ? media.photo.transparent : "no photo"
+    }
+    expect([transparent({ transparent: true }), transparent({ transparent: false }), transparent({})]).toEqual([true, false, undefined])
+  })
+
   it("marks a sticker photo", () => {
     const result = row(proto({ isSticker: true, media: { media: { oneofKind: "photo", photo: { photo: photo() } } } }))
     expect(result.media).toMatchObject({ kind: "photo", sticker: true })

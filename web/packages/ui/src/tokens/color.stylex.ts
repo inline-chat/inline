@@ -77,6 +77,10 @@ export const color = stylex.defineVars({
   rowSelected: "light-dark(rgb(0 0 0 / 0.07), rgb(255 255 255 / 0.1))",
   badge: "light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.16))",
 
+  // Behind a thread's emoji or symbol (Mac `ThreadIconView`), and a space's letter (`SpaceAvatar`)
+  threadIcon: "light-dark(rgb(0 0 0 / 0.065), rgb(255 255 255 / 0.14))",
+  spaceIcon: "rgb(142 142 147 / 0.15)",
+
   // Accent ("System" preset: primary 0x00A7F8 light, 0x0A84FF dark)
   accent: "light-dark(#00a7f8, #0a84ff)",
   accentHover: "light-dark(#009be6, #2190ff)",
@@ -106,5 +110,8 @@ export const color = stylex.defineVars({
   // Chat bubbles (Theme.messageBubble*)
   bubble: "light-dark(#00a7f8, #0a84ff)",
   secondaryBubble: "light-dark(#ececec, #2e2e2e)",
+  // The buttons under a bot's bubble (Mac `MessageActionButtonView`): the bubble's gray, a step off it.
+  bubbleButton: "light-dark(#eeeeee, #4f4f4f)",
+  bubbleButtonHover: "light-dark(#e8e8e8, #4c4c4c)",
   secondaryBubbleText: "light-dark(rgb(0 0 0 / 0.85), #ffffff)",
 })

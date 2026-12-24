@@ -136,18 +136,28 @@ function ComboboxPopup(props: { controller: ComboboxController; emptyText: strin
   )
 }
 
-/** Tabs with their panels. `renderPanel` is called for the selected tab only. */
+/**
+ * Tabs with their panels. `renderPanel` is called for the selected tab only.
+ * `wide`: the strip is as wide as the panels, its tabs share that width, and
+ * it stays at the top of the page while a long panel scrolls under it.
+ */
 export function Tabs(props: {
   controller: TabsController
   tabs: ReadonlyArray<{ id: string; label: string }>
   renderPanel: (id: string) => JSX.Element
+  wide?: boolean
 }) {
   const ids = () => props.tabs.map((tab) => tab.id)
   const label = (id: string) => props.tabs.find((tab) => tab.id === id)?.label ?? ""
   return (
     <div {...stylex.attrs(styles.tabs)}>
-      <div ref={both(attach(props.controller.list), attach(revealSelectedTab(props.controller)))} {...stylex.attrs(styles.tabList)}>
-        <For each={ids()}>{(id) => <Tab controller={props.controller} id={id} label={label(id)} />}</For>
+      <div {...stylex.attrs(styles.tabBar, !!props.wide && styles.tabBarWide)}>
+        <div
+          ref={both(attach(props.controller.list), attach(revealSelectedTab(props.controller)))}
+          {...stylex.attrs(styles.tabList, !!props.wide && styles.tabListWide)}
+        >
+          <For each={ids()}>{(id) => <Tab controller={props.controller} id={id} label={label(id)} wide={!!props.wide} />}</For>
+        </div>
       </div>
       <For each={ids()}>
         {(id) => (
@@ -161,12 +171,18 @@ export function Tabs(props: {
 }
 
 /** `id` is fixed for the tab's life (tabs are keyed by it). */
-function Tab(props: { controller: TabsController; id: string; label: string }) {
+function Tab(props: { controller: TabsController; id: string; label: string; wide: boolean }) {
   return (
     <button
       type="button"
       ref={attach(props.controller.tab(props.id))}
-      {...sx(styles.tab, shared.focusRing, styles.tabRing, props.controller.isSelected(props.id).get() && styles.tabSelected)}
+      {...sx(
+        styles.tab,
+        props.wide && styles.tabWide,
+        shared.focusRing,
+        styles.tabRing,
+        props.controller.isSelected(props.id).get() && styles.tabSelected,
+      )}
     >
       {props.label}
     </button>
@@ -240,12 +256,21 @@ const styles = stylex.create({
   status: { paddingInline: space.md, paddingBlock: space.sm, color: color.secondaryLabel, fontSize: font.sizeCallout },
   error: { color: color.red },
   tabs: { display: "flex", flexDirection: "column", gap: space.md, minInlineSize: 0 },
+  tabBar: { display: "flex", minInlineSize: 0 },
+  // Its margins take back the padding, which covers what scrolls under the strip.
+  tabBarWide: {
+    position: "sticky",
+    insetBlockStart: 0,
+    zIndex: 1,
+    paddingBlock: space.md,
+    marginBlock: `calc(-1 * ${space.md})`,
+    backgroundColor: color.windowBackground,
+  },
   // Narrower than its tabs, the strip scrolls sideways (`revealSelectedTab` keeps the selected one in view).
   tabList: {
-    display: "inline-flex",
-    alignSelf: "flex-start",
+    display: "flex",
     boxSizing: "border-box",
-    maxInlineSize: "100%",
+    minInlineSize: 0,
     overflowX: "auto",
     overscrollBehaviorX: "contain",
     scrollbarWidth: "none",
@@ -255,6 +280,9 @@ const styles = stylex.create({
     borderRadius: radius.control,
     backgroundColor: color.controlTrack,
   },
+  tabListWide: { flexGrow: 1 },
+  // One width for all while the longest fits, then each its own.
+  tabWide: { flexGrow: 1, flexBasis: 0, minInlineSize: "max-content" },
   tab: {
     flexShrink: 0,
     whiteSpace: "nowrap",

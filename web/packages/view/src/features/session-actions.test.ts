@@ -263,6 +263,16 @@ describe("message row actions", () => {
     expect(actions.filter((a) => a.quick).map((a) => a.id)).toEqual(["react"])
   })
 
+  it("has the Mac's hover buttons when the app can open a thread: Reply in Thread, or Open Thread, then Add Reaction", async () => {
+    const s = await setup()
+    s.session.attachActions({ ...s.hooks, open: () => {} })
+    const quick = () => s.session.actions.actionsFor(theirs.id).flatMap((a) => (a.quick ? [[a.label, a.icon]] : []))
+    expect(quick()).toEqual([["Reply in Thread", "replyInThread"], ["Add Reaction…", "react"]])
+    s.endpoint.patch({ rows: upserts({ ...theirs, replies: { chatId: cid(9), replyCount: 2, hasUnread: false, recentReplierUserIds: [] } } as never) })
+    await s.flush()
+    expect(quick()[0]).toEqual(["Open Thread", "replyInThread"])
+  })
+
   it("lists someone else's message without Edit", async () => {
     const s = await setup({ platform: { os: "windows", surface: "browser" } })
     s.session.attachActions(s.hooks)

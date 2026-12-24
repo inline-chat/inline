@@ -4,7 +4,7 @@ import type { HostEvent, HostListener, ItemKey } from "@inline/timeline"
 import { describe, expect, it } from "vitest"
 import { REST_MS } from "./reader-motion"
 import { createStickyChrome, HEADER_GAP, HEADER_HEIGHT, headerStays, headerTop, ownTitleHides, pinLift } from "./sticky"
-import { DAY_PILL_ATTRIBUTE } from "./sticky-attributes"
+import { DAY_PILL_ATTRIBUTE, PIN_ATTRIBUTE } from "./sticky-attributes"
 import { CONTENT_ATTRIBUTE, type TimelineSurface } from "./surface"
 
 describe("the sticky avatar", () => {
@@ -27,6 +27,59 @@ describe("the sticky avatar", () => {
 
   it("rises freely when its group started above the rendered rows", () => {
     expect(pinLift({ restBottom: 5000, height: 36, edge: 600, spanTop: Number.NEGATIVE_INFINITY })).toBe(4400)
+  })
+})
+
+describe("a sender's avatar over a list", () => {
+  it("stands on the edge while its place is below it, whatever is under its bubble", () => {
+    const box = (element: HTMLElement, top: number, height: number) => {
+      element.getBoundingClientRect = () => {
+        const lift = Number(/translateY\((-?[\d.]+)px\)/.exec(element.style.transform)?.[1] ?? 0)
+        return { top: top + lift, bottom: top + lift + height, height } as DOMRect
+      }
+    }
+    const root = document.createElement("div")
+    const scroller = document.createElement("div")
+    const content = document.createElement("div")
+    const header = document.createElement("div")
+    content.setAttribute(CONTENT_ATTRIBUTE, "")
+    scroller.append(content)
+    root.append(scroller, header)
+    // Two messages of one sender. The second has a bubble of 100 and, under it, 60 of buttons.
+    const pin = document.createElement("span")
+    pin.setAttribute(PIN_ATTRIBUTE, "")
+    box(pin, 270, 30)
+    const keys = ["m0", "m1"]
+    for (const [index, key] of keys.entries()) {
+      const row = document.createElement("div")
+      row.dataset.timelineKey = key
+      box(row, index * 200, index === 0 ? 200 : 160)
+      if (index === 1) row.append(pin)
+      content.append(row)
+    }
+    const surface = {
+      controller: { hidden: signal(false), mode: signal("following") },
+      keys: signal(keys),
+      item: (key: ItemKey) => signal({ key, kind: "message", dayKey: "d1", firstInGroup: key === "m0", lastInGroup: key === "m1" }),
+      element: () => scroller,
+      insets: () => ({ top: 0, bottom: 0 }),
+      subscribe: () => () => {},
+    } as unknown as TimelineSurface
+    let frame: (() => void) | undefined
+    const chrome = createStickyChrome(surface, { request: (fn) => ((frame = () => fn(0)), () => (frame = undefined)) })
+    const stop = chrome.part(header)
+    /** Where the pin's bottom is with the visible part ending at `edge`. */
+    const bottomAt = (edge: number) => {
+      box(scroller, 0, edge)
+      scroller.dispatchEvent(new Event("scroll"))
+      frame?.()
+      return pin.getBoundingClientRect().bottom
+    }
+    // Its place is 300: in sight at 340 with only its buttons cut off, and past the edge at 250.
+    expect(bottomAt(340)).toBe(300)
+    expect(bottomAt(250)).toBe(249)
+    expect(bottomAt(20)).toBe(30)
+    stop()
   })
 })
 

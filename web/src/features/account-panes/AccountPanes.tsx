@@ -19,10 +19,11 @@ import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDo
 import { computed, effect, untracked, type ReadSignal, type Signal } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
-import { Avatar, Button, IconButton, LazyMenuContent, sx, TextField } from "@inline/ui/solid"
+import { Avatar, Button, ChevronDownIcon, IconButton, LazyMenuContent, sx, TextField } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
+import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { Destination } from "@inline/view"
 import type { AccountSession } from "@inline/view/features"
@@ -63,17 +64,32 @@ const refocusAfterFailure = (form: HTMLFormElement, field: string) => {
   if (input instanceof HTMLInputElement) input.focus()
 }
 
-function Page(props: { title: string; description?: JSX.Element; children: JSX.Element }) {
+/** `title`: only where it says more than the pane's own bar. */
+function Page(props: { title?: string; description?: JSX.Element; children: JSX.Element }) {
   return (
     <div {...stylex.attrs(styles.page)}>
       <div {...stylex.attrs(styles.column)}>
-        <h1 {...stylex.attrs(styles.title)}>{props.title}</h1>
+        <Show when={props.title}>
+          <h1 {...stylex.attrs(styles.title)}>{props.title}</h1>
+        </Show>
         <Show when={props.description}>
           <p {...stylex.attrs(styles.description)}>{props.description}</p>
         </Show>
         {props.children}
       </div>
     </div>
+  )
+}
+
+/** The platform's own menu, drawn as the kit's text field (`styles.select` on the select). */
+function SelectFrame(props: { children: JSX.Element }) {
+  return (
+    <span {...stylex.attrs(styles.selectFrame)}>
+      {props.children}
+      <span aria-hidden="true" {...stylex.attrs(styles.selectArrow)}>
+        <ChevronDownIcon size={12} />
+      </span>
+    </span>
   )
 }
 
@@ -121,7 +137,7 @@ export function NewThreadPane(props: Common & { form: NewThreadForm; spaceId?: S
     onChatOpened?.()
   }
   return (
-    <Page title="New Thread">
+    <Page>
       <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form)}>
         <TextField
           ref={attach(focusOnMount)}
@@ -138,24 +154,26 @@ export function NewThreadPane(props: Common & { form: NewThreadForm; spaceId?: S
         />
         <label {...stylex.attrs(styles.field)}>
           <span {...stylex.attrs(styles.label)}>Where</span>
-          <select
-            name="space"
-            disabled={busy()}
-            onChange={(event) => props.form.choose(event.currentTarget.value === "home" ? undefined : (event.currentTarget.value as SpaceID))}
-            {...stylex.attrs(styles.select)}
-          >
-            <option value="home" selected={props.form.where.get() === undefined}>
-              Home (only people you add)
-            </option>
-            {/* The form's space is selected once its option arrives with the list. */}
-            <For each={props.form.spaces.spaces.get()}>
-              {(row) => (
-                <option value={String(row.id)} selected={row.id === props.form.where.get()}>
-                  {row.name} (everyone in the space)
-                </option>
-              )}
-            </For>
-          </select>
+          <SelectFrame>
+            <select
+              name="space"
+              disabled={busy()}
+              onChange={(event) => props.form.choose(event.currentTarget.value === "home" ? undefined : (event.currentTarget.value as SpaceID))}
+              {...stylex.attrs(styles.select)}
+            >
+              <option value="home" selected={props.form.where.get() === undefined}>
+                Home (only people you add)
+              </option>
+              {/* The form's space is selected once its option arrives with the list. */}
+              <For each={props.form.spaces.spaces.get()}>
+                {(row) => (
+                  <option value={String(row.id)} selected={row.id === props.form.where.get()}>
+                    {row.name} (everyone in the space)
+                  </option>
+                )}
+              </For>
+            </select>
+          </SelectFrame>
         </label>
         <Show when={props.form.where.get() === undefined}>
           <div {...stylex.attrs(styles.field)}>
@@ -197,7 +215,7 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
     if (joined && presence.here) workspace.replace(joinedDestination(joined.spaceId))
   }
   return (
-    <Page title="Create a Space" description="A space is where your team's threads live. Invite people once it's made.">
+    <Page description="A space is where your team's threads live. Invite people once it's made.">
       <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form)}>
         <TextField
           ref={attach(focusOnMount)}
@@ -892,20 +910,22 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
                 // The server moves private threads only.
                 fallback={<p {...stylex.attrs(styles.description)}>Make it private to move it to Home.</p>}
               >
-                <label {...stylex.attrs(styles.description)}>
-                  Move to{" "}
-                  <select name="space" disabled={busy()}>
-                    <option value="home" defaultSelected={current() === undefined}>
-                      Home
-                    </option>
-                    <For each={targets()}>
-                      {(row) => (
-                        <option value={row.id} defaultSelected={row.id === current()}>
-                          {row.name}
-                        </option>
-                      )}
-                    </For>
-                  </select>
+                <label {...stylex.attrs(styles.field)}>
+                  <span {...stylex.attrs(styles.label)}>Move to</span>
+                  <SelectFrame>
+                    <select name="space" disabled={busy()} {...stylex.attrs(styles.select)}>
+                      <option value="home" defaultSelected={current() === undefined}>
+                        Home
+                      </option>
+                      <For each={targets()}>
+                        {(row) => (
+                          <option value={row.id} defaultSelected={row.id === current()}>
+                            {row.name}
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                  </SelectFrame>
                 </label>
                 <div {...stylex.attrs(styles.actions, styles.start)}>
                   <Button type="submit" disabled={busy()}>
@@ -1315,7 +1335,7 @@ export function BotsSection(props: Common) {
   )
 }
 
-/** A bot's picture: its user row's photo (asked for while shown), else initials. */
+/** A bot's picture: its user row's photo (asked for while shown), else its letter. */
 function BotAvatar(props: { session: AccountSession; userId: UserID; name: string }) {
   // Bot rows are keyed by user ID, so the bot is fixed for this avatar's life.
   const user = createModel(() => new SubscribedUser(props.session, props.userId))
@@ -1452,18 +1472,36 @@ const styles = stylex.create({
   },
   short: { maxInlineSize: 160 },
   field: { display: "flex", flexDirection: "column", gap: space.xs },
-  label: { fontSize: font.sizeCallout, fontWeight: font.weightMedium, color: color.label },
+  // As the kit's text field labels itself.
+  label: { fontSize: font.sizeCallout, fontWeight: font.weightMedium, color: color.secondaryLabel },
+  selectFrame: { position: "relative", display: "flex" },
   select: {
-    blockSize: 30,
-    paddingInline: space.sm,
+    boxSizing: "border-box",
+    appearance: "none",
+    flexGrow: 1,
+    minInlineSize: 0,
+    blockSize: size.control,
+    paddingInlineStart: space.md,
+    paddingInlineEnd: space.xxxl,
     borderRadius: radius.control,
     borderWidth: 1,
     borderStyle: "solid",
     borderColor: color.controlBorder,
-    backgroundColor: color.control,
+    backgroundColor: color.textBackground,
     color: color.label,
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
+    textOverflow: "ellipsis",
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+  },
+  selectArrow: {
+    position: "absolute",
+    insetBlock: 0,
+    insetInlineEnd: space.md,
+    display: "inline-flex",
+    alignItems: "center",
+    color: color.secondaryLabel,
+    pointerEvents: "none",
   },
   actions: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: space.sm },
   start: { justifyContent: "flex-start" },

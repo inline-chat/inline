@@ -4,7 +4,7 @@ import * as stylex from "@stylexjs/stylex"
 import { sx } from "./styles"
 import type { JSX } from "@solidjs/web"
 import { Show } from "solid-js"
-import { avatarStyle, initials } from "../avatar/avatar"
+import { avatarLetter, avatarStyle } from "../avatar/avatar"
 import { AvatarPhoto } from "./AvatarPhoto"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
@@ -24,11 +24,11 @@ export function Badge(props: { children?: JSX.Element; count?: number; max?: num
   )
 }
 
-export type AvatarSize = "small" | "regular" | "large"
+export type AvatarSize = "mini" | "small" | "medium" | "regular" | "large" | "hero"
 
 /**
- * A person or chat image, falling back to initials on the Apple apps'
- * color for `seed` (see avatarSeed). The image reserves its box before it loads.
+ * A person's photo, or their letter on the Apple apps' color for `seed`
+ * (see avatarSeed). A thread's picture is `ThreadAvatar`. The image reserves its box before it loads.
  * `transparent` says whether the photo is see-through, when that is known.
  */
 export function Avatar(props: {
@@ -51,7 +51,7 @@ export function Avatar(props: {
         !props.src && dynamic.avatarColors(palette().gradientTop, palette().background, palette().border),
       )}
     >
-      <Show when={props.src} fallback={<span aria-hidden="true">{initials(props.name)}</span>}>
+      <Show when={props.src} fallback={<span aria-hidden="true">{avatarLetter(props.name)}</span>}>
         {(src) => <AvatarPhoto src={src()} transparent={props.transparent} />}
       </Show>
     </span>
@@ -148,7 +148,6 @@ const styles = stylex.create({
     overflow: "hidden",
     borderRadius: radius.pill,
     color: "#ffffff",
-    fontWeight: font.weightSemibold,
     userSelect: "none",
     backgroundColor: color.controlTrack,
   },
@@ -218,10 +217,14 @@ const badgeTones = stylex.create({
   danger: { backgroundColor: color.red, color: color.onAccent },
 })
 
+// The letter is 0.55 of the circle, as on the Mac (`InitialsCircle`), on a line as tall as the circle, which centers it.
 const avatarSizes = stylex.create({
-  small: { width: size.avatarSmall, height: size.avatarSmall, fontSize: "8px" },
-  regular: { width: size.avatar, height: size.avatar, fontSize: font.sizeSubheadline },
-  large: { width: size.avatarLarge, height: size.avatarLarge, fontSize: font.sizeTitle3 },
+  mini: { width: size.avatarMini, height: size.avatarMini, fontSize: "8.8px", lineHeight: size.avatarMini },
+  small: { width: size.avatarSmall, height: size.avatarSmall, fontSize: "11px", lineHeight: size.avatarSmall },
+  medium: { width: size.avatarMedium, height: size.avatarMedium, fontSize: "13.2px", lineHeight: size.avatarMedium },
+  regular: { width: size.avatar, height: size.avatar, fontSize: "15.4px", lineHeight: size.avatar },
+  large: { width: size.avatarLarge, height: size.avatarLarge, fontSize: "22px", lineHeight: size.avatarLarge },
+  hero: { width: size.avatarHero, height: size.avatarHero, fontSize: "48px", lineHeight: size.avatarHero },
 })
 
 const dynamic = stylex.create({

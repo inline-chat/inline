@@ -83,10 +83,12 @@ describe("AppearanceController: applying to the root", () => {
     controller.setTextSize(15)
     expect(root.properties.get("--message-font-size")).toBe("15px")
     expect(root.properties.get("--emoji-large")).toBe(`${Math.round((64 * 15 * 1000) / 13) / 1000}px`)
-    controller.setLineSpacing(1.5)
-    expect(root.properties.get("--message-line-spacing")).toBe("1.5")
+    expect(root.properties.get("--message-line-height")).toBe("19px")
+    controller.setLineHeight(1.55)
+    expect(root.properties.get("--message-line-height")).toBe("23px")
     controller.resetTextSize()
-    controller.setLineSpacing(1)
+    expect(root.properties.get("--message-line-height")).toBe("20px")
+    controller.setLineHeight(1.28)
     expect(root.properties.size).toBe(0)
   })
 
@@ -213,10 +215,10 @@ describe("AppearanceController: settings and persistence", () => {
     expect(controller.textSize.get()).toBe(32)
     controller.setTextSize(2)
     expect(controller.textSize.get()).toBe(10)
-    controller.setLineSpacing(3)
-    expect(controller.lineSpacing.get()).toBe(2)
-    controller.setLineSpacing(0.5)
-    expect(controller.lineSpacing.get()).toBe(1)
+    controller.setLineHeight(3)
+    expect(controller.lineHeight.get()).toBe(2)
+    controller.setLineHeight(0.5)
+    expect(controller.lineHeight.get()).toBe(1.2)
   })
 
   it("steps text size through the Mac app's steps, with limits and reset", () => {
@@ -246,9 +248,9 @@ describe("AppearanceController: settings and persistence", () => {
   })
 
   it("restores message text defaults and all defaults", () => {
-    const { controller, storage } = setup({ version: 1, theme: "pastel", textSize: 20, lineSpacing: 1.3, messageFont: "monospace" })
+    const { controller, storage } = setup({ version: 1, theme: "pastel", textSize: 20, lineHeight: 1.4, messageFont: "monospace" })
     controller.resetMessageText()
-    expect(controller.settings.get()).toMatchObject({ theme: "pastel", textSize: 13, lineSpacing: 1, messageFont: "system" })
+    expect(controller.settings.get()).toMatchObject({ theme: "pastel", textSize: 13, lineHeight: 1.28, messageFont: "system" })
     controller.reset()
     expect(controller.settings.get()).toEqual(DEFAULT_APPEARANCE_SETTINGS)
     expect(stored(storage)).toEqual(DEFAULT_APPEARANCE_SETTINGS)
@@ -317,12 +319,12 @@ describe("AppearanceController: boot record", () => {
 
 describe("typographyVariables", () => {
   it("is empty at the defaults", () => {
-    expect(Object.values(typographyVariables(13, 1)).every((v) => v === undefined)).toBe(true)
+    expect(Object.values(typographyVariables(13, 1.28)).every((v) => v === undefined)).toBe(true)
   })
 
   it("scales emoji with the text size like ChatTypography", () => {
-    expect(typographyVariables(26, 1)).toMatchObject({ messageFontSize: "26px", emojiLarge: "128px", emojiMedium: "84px", emojiSmall: "36px" })
-    expect(typographyVariables(13, 1.15)).toMatchObject({ messageFontSize: undefined, messageLineSpacing: "1.15" })
+    expect(typographyVariables(26, 1.28)).toMatchObject({ messageFontSize: "26px", messageLineHeight: "33px", emojiLarge: "128px", emojiMedium: "84px", emojiSmall: "36px" })
+    expect(typographyVariables(13, 1.4)).toMatchObject({ messageFontSize: undefined, messageLineHeight: "18px" })
   })
 })
 

@@ -7,7 +7,7 @@
  */
 import type { SendOutcome } from "@inline/composer"
 import { userId } from "@inline/ids"
-import { manualTime } from "@inline/reactive"
+import { manualTime, signal } from "@inline/reactive"
 import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ComposerSuggestion } from "./autocomplete"
@@ -46,22 +46,28 @@ afterEach(() => {
   expect(reports).toEqual([])
 })
 
-const setup = () => {
-  model = createComposerModel({
+type Voice = NonNullable<ComposerModel["voice"]>
+
+const createModel = (options: { voice?: Voice; accept?: boolean } = {}) =>
+  (model = createComposerModel({
     autocompleteChunk: autocompleteChunk,
     clock: manualTime(),
     safeUrl: (url) => url,
     platform: "mac",
-    send: () => new Promise<SendOutcome>(() => {}),
+    send: () => (options.accept ? Promise.resolve<SendOutcome>({ status: "accepted" }) : new Promise<SendOutcome>(() => {})),
     suggest: (trigger) => (trigger.kind === "mention" ? rows(trigger.query) : []),
-  })
-  const view = model
+    ...(options.voice ? { voice: options.voice } : {}),
+  }))
+
+const setup = () => {
+  const view = createModel()
   mounted = mount(() => <ComposerView model={view} placeholder="Message Ada" />)
   return view
 }
 
 const surface = () => mounted!.container.querySelector<HTMLElement>("[aria-placeholder]")!
-const sendButton = () => mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Send"], button[aria-label="Save"]')!
+const button = (label: string) => mounted!.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+const sendButton = () => (button("Send") ?? button("Save"))!
 
 describe("ComposerView", () => {
   it("hands the editor element to the surface and labels it", () => {
@@ -114,5 +120,77 @@ describe("ComposerView", () => {
     update(() => view.composer.insertText("l"))
     expect(options().map((option) => option.textContent)).toEqual(["Alan Turing"])
     expect(options()[0]).toBe(alan)
+  })
+
+  it("keeps the caller's control at the end of the field until there is something to send", () => {
+    const view = createModel()
+    mounted = mount(() => <ComposerView model={view} trailing={<button type="button" aria-label="Emoji" />} />)
+    const emoji = button("Emoji")!
+    const away = () => emoji.parentElement!.className.includes("trailingAway")
+    expect(button("Send")).toBeNull()
+    expect(away()).toBe(false)
+    update(() => view.composer.insertText("hello"))
+    expect(button("Send")?.getAttribute("aria-disabled")).toBe("false")
+    expect(away()).toBe(true)
+    update(() => view.composer.undo())
+    expect(button("Send")).toBeNull()
+    expect(away()).toBe(false)
+    expect(button("Emoji")).toBe(emoji)
+  })
+
+  it("Send pressed with the keyboard leaves the focus in the composer", async () => {
+    const view = createModel({ accept: true })
+    mounted = mount(() => <ComposerView model={view} trailing={<button type="button" aria-label="Emoji" />} />)
+    update(() => view.composer.insertText("hello"))
+    update(() => button("Send")!.focus())
+    update(() => button("Send")!.click())
+    await vi.waitFor(() => {
+      update(() => {})
+      expect(button("Send")).toBeNull()
+    })
+    expect(document.activeElement).toBe(surface())
+  })
+
+  it("the microphone stays beside the field, idle while something is written, and a recording takes the whole width", async () => {
+    const state = signal<"idle" | "recording">("idle")
+    const start = vi.fn(async () => state.set("recording"))
+    const voice = {
+      recorder: { state, elapsed: signal(2_400), level: signal(0) },
+      error: signal(null),
+      start,
+      cancel: () => state.set("idle"),
+      send: async () => true,
+    } as unknown as Voice
+    const view = createModel({ voice })
+    mounted = mount(() => <ComposerView model={view} trailing={<button type="button" aria-label="Emoji" />} />)
+    const editor = surface()
+    const mic = () => button("Record Voice Message")
+    expect(mic()?.disabled).toBe(false)
+    update(() => view.composer.insertText("hello"))
+    expect(mic()?.disabled).toBe(true)
+    update(() => view.composer.undo())
+    expect(mic()?.disabled).toBe(false)
+
+    update(() => mic()!.click())
+    expect(start).toHaveBeenCalledOnce()
+    expect(mic()).toBeNull()
+    expect(button("Send Voice Message")).not.toBeNull()
+    expect(mounted.container.querySelector("[role=timer]")?.textContent).toBe("0:02")
+    // The editor waits, out of sight, with its element and its model.
+    expect(surface()).toBe(editor)
+    expect(editor.parentElement?.className).toContain("away")
+    await Promise.resolve()
+    expect(document.activeElement).toBe(button("Cancel Recording"))
+
+    // A browser gives focus to nothing that is out of sight.
+    let drawn: boolean | undefined
+    editor.addEventListener("focus", () => (drawn = !editor.parentElement?.className.includes("away")))
+    update(() => button("Cancel Recording")!.click())
+    await Promise.resolve()
+    expect(mic()).not.toBeNull()
+    expect(button("Send Voice Message")).toBeNull()
+    expect(editor.parentElement?.className).not.toContain("away")
+    expect(document.activeElement).toBe(editor)
+    expect(drawn).toBe(true)
   })
 })

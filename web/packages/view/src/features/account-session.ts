@@ -152,9 +152,9 @@ export type ProvisionalExportOptions = {
 
 /**
  * The rows a row needs to be drawn that are not in a list, for the boot
- * snapshot: a dialog its chat, peer and draft; a chat its peer and last
- * message; a message its sender, and its chat and draft (the header and
- * composer of the chat the window belongs to).
+ * snapshot: a dialog its chat, peer and draft; a chat its peer, space, parent
+ * chat and last message; a message its sender, and its chat and draft (the
+ * header and composer of the chat the window belongs to).
  */
 export const relatedRowKeys = (row: Row): RowKey[] => {
   switch (row.kind) {
@@ -167,6 +167,8 @@ export const relatedRowKeys = (row: Row): RowKey[] => {
     case "chat":
       return [
         ...(row.peerUserId ? [rowKey("user", row.peerUserId)] : []),
+        ...(row.spaceId ? [rowKey("space", row.spaceId)] : []),
+        ...(row.parentChatId ? [rowKey("chat", row.parentChatId)] : []),
         ...(row.lastMessageId ? [rowKey("message", receivedMessageRowId(row.id, row.lastMessageId))] : []),
         ...(row.lastMessageRowId ? [rowKey("message", row.lastMessageRowId)] : []),
       ]

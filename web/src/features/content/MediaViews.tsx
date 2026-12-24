@@ -1,10 +1,15 @@
 /**
- * Photos, videos, GIFs, stickers, block images, albums, documents and voice
- * notes. Every box has its final size from the model before a byte loads:
+ * Photos, videos, GIFs, stickers, block images, albums and documents (voice
+ * notes: `VoiceRow.tsx`). Every box has its final size from the model before a byte loads:
  * width from the model, height from its aspect ratio (so a narrow column
  * scales it down without reflow later). The blurred preview paints from the
  * row's bytes at once; the image fades in after it decodes, inside the same
  * box. Loading and failing never change the box.
+ *
+ * A message's photo, video or GIF fills the place the row gives it at the
+ * bubble's edges, with the row's corners. It asks for its own width; words
+ * can make the bubble wider, and the picture then stands whole in the middle
+ * of its blurred preview.
  *
  * Elements are handed to their controllers with `attach`. A media box keeps
  * its element when its source changes (`attachCurrent`: the old source lets
@@ -21,8 +26,6 @@ import {
   type DocumentRowModel,
   type ImageNode,
   type VisualMediaModel,
-  type VoiceRowModel,
-  formatDuration,
 } from "@inline/chat-ui"
 import type { MediaContent, PhotoInfo } from "@inline/core-protocol"
 import { attach, attachCurrent, createDerivedModel } from "@inline/reactive/solid"
@@ -36,8 +39,9 @@ import type { JSX } from "@solidjs/web"
 import { type Accessor, createMemo, For, Show, untrack } from "solid-js"
 import { displayFileName, splitFileName } from "./file-name"
 import type { GifPlaybackController } from "./gif-playback"
-import { FileKindIcon, ImageOffIcon, PauseIcon, PlayIcon, RetryIcon } from "./icons"
+import { FileKindIcon, ImageOffIcon, PlayIcon, RetryIcon } from "./icons"
 import { RevealController, type RevealStatus } from "./reveal"
+import { quietTone } from "./RichText"
 import type { RowContent } from "./row-content"
 import { listShownPhoto } from "./shown-photos"
 import {
@@ -50,9 +54,8 @@ import {
 } from "./sources"
 import { downloadSizeText, showsUpload } from "./transfer"
 import { DownloadButton, DownloadOverlay, UploadOverlay } from "./TransferViews"
-import type { VoiceNote } from "./voice-playback"
 
-const MEDIA_RADIUS = "13px" // mediaMetrics.cornerRadius
+const MEDIA_RADIUS = "14px" // mediaMetrics.cornerRadius
 
 // ---------------------------------------------------------------------------
 // The layered box: preview, image, overlays
@@ -165,7 +168,8 @@ function ImageLayers(props: {
   preview: Uint8Array | undefined
   reveal: RevealController
   status: RevealStatus
-  fit: "cover" | "contain"
+  /** `whole`: all of the image, in the middle, in the shape of a `styles.framed` box. */
+  fit: "cover" | "contain" | "whole"
   label?: string | undefined
 }) {
   return (
@@ -184,6 +188,7 @@ function ImageLayers(props: {
             {...stylex.attrs(
               styles.layer,
               props.fit === "contain" ? styles.contain : styles.cover,
+              props.fit === "whole" && styles.whole,
               styles.image,
               props.status === "loaded" && styles.shown,
               reveal.unfaded && styles.instant,
@@ -225,9 +230,9 @@ export function PhotoBox(props: {
   photo: PhotoInfo | undefined
   preview: Uint8Array | undefined
   box: Box
-  /** `aspect`: the width, and the height from the ratio (scales in a narrow column). `fixed`: both. */
-  sizing: "aspect" | "fixed"
-  radius?: "media" | "small" | "none"
+  /** `fill`: as wide as its place, with the box's ratio and at most 300px high. `fixed`: the box itself. */
+  sizing: "fill" | "fixed"
+  radius: "control" | "round" | "none"
   children?: JSX.Element
 }) {
   const image = createRevealedImage(() => ({ ctx: props.ctx, mediaKey: props.mediaKey, photo: props.photo, box: props.box }))
@@ -237,8 +242,8 @@ export function PhotoBox(props: {
       data-media-box={props.mediaKey}
       {...sx(
         styles.box,
-        props.sizing === "fixed" ? dynamic.fixed(props.box.width, props.box.height) : boxStyle(props.box),
-        props.radius === "small" ? styles.roundedSmall : props.radius === "none" ? null : styles.rounded,
+        props.sizing === "fixed" ? dynamic.fixed(props.box.width, props.box.height) : dynamic.fill(props.box.width, props.box.height),
+        props.radius === "control" ? styles.roundedControl : props.radius === "round" ? styles.round : null,
         styles.surface,
       )}
     >
@@ -248,11 +253,11 @@ export function PhotoBox(props: {
   )
 }
 
-/** The play glyph over a video thumbnail. */
-export function PlayBadge() {
+/** The play glyph over a video's picture: in a circle on a link's large card, over the whole thumbnail of a small one. */
+export function PlayBadge(props: { place: "card" | "thumbnail" }) {
   return (
-    <span aria-hidden="true" {...stylex.attrs(styles.play)}>
-      <PlayIcon size={18} />
+    <span aria-hidden="true" {...sx(styles.play, props.place === "card" ? styles.playOnCard : styles.playOnThumbnail)}>
+      <PlayIcon size={14} />
     </span>
   )
 }
@@ -268,6 +273,8 @@ export function VisualMedia(props: {
   /** An album tile: fill the tile the grid places, with no corners of its own (the grid rounds its outer ones). */
   fill?: boolean
 }) {
+  /** In a bubble it fills the place the row gives it. */
+  const framed = () => !props.fill && !props.media.noBubble && !props.media.sticker
   const label = () =>
     props.media.sticker ? "Sticker" : props.media.kind === "photo" ? "Photo" : props.media.kind === "gif" ? "GIF" : "Video"
   const noun = () => label().toLowerCase()
@@ -300,8 +307,8 @@ export function VisualMedia(props: {
       data-media-kind={props.media.kind}
       {...sx(
         styles.box,
-        props.fill ? styles.fill : boxStyle(props.media.box),
-        !props.media.sticker && !props.fill && styles.rounded,
+        props.fill ? styles.fill : framed() ? dynamic.framed(props.media.box.width, props.media.box.height) : boxStyle(props.media.box),
+        framed() ? styles.framed : !props.media.sticker && !props.fill && styles.rounded,
         !props.media.noBubble && styles.surface,
       )}
     >
@@ -317,9 +324,9 @@ export function VisualMedia(props: {
           preview={props.media.preview}
           reveal={image.reveal()}
           status={image.status()}
-          fit={props.media.sticker ? "contain" : "cover"}
+          fit={props.media.sticker ? "contain" : framed() ? "whole" : "cover"}
         />
-        <Show when={gifSource()}>{(source) => <GifLayer ctx={props.ctx} source={source()} />}</Show>
+        <Show when={gifSource()}>{(source) => <GifLayer ctx={props.ctx} source={source()} whole={framed()} />}</Show>
         {props.media.kind === "video" && !upload() && !download() && (
           <span aria-hidden="true" {...stylex.attrs(styles.play)}>
             <PlayIcon size={18} />
@@ -365,7 +372,7 @@ const gifPart =
   }
 
 /** A GIF's muted, looping video over its thumbnail. Not mounted under reduced motion. */
-function GifLayer(props: { ctx: RowContent; source: MediaSource }) {
+function GifLayer(props: { ctx: RowContent; source: MediaSource; whole: boolean }) {
   const url = createMemo(() => readyUrl(props.source.state.get()))
   const reveal = createDerivedModel(() => {
     const next = url()
@@ -385,6 +392,7 @@ function GifLayer(props: { ctx: RowContent; source: MediaSource }) {
           {...sx(
             styles.layer,
             styles.cover,
+            props.whole && styles.whole,
             styles.image,
             reveal.status.get() === "loaded" && styles.shown,
             reveal.instant && styles.instant,
@@ -432,7 +440,7 @@ export function BlockImage(props: { image: ImageNode; ctx: RowContent; fixed?: b
       )}
     >
       {props.image.state === "unavailable" ? (
-        <span role="img" aria-label={props.image.alt ?? "Image unavailable"} {...stylex.attrs(styles.cover, styles.unavailable)}>
+        <span role="img" aria-label={props.image.alt ?? "Image unavailable"} {...sx(styles.cover, styles.unavailable, quietTone(props.ctx))}>
           <ImageOffIcon />
         </span>
       ) : (
@@ -508,7 +516,7 @@ export function DocumentRow(props: {
       ref={attachCurrent<HTMLDivElement>(() => holdPart(revealed.source()))}
       data-media-box={props.model.key}
       data-media-kind="document"
-      {...sx(styles.documentRow, dynamic.documentHeight(props.model.height, props.model.minWidth))}
+      {...sx(styles.documentRow, dynamic.documentRow(props.model.height, props.model.minWidth))}
     >
       <Show
         when={thumbnail()}
@@ -554,134 +562,11 @@ export function DocumentRow(props: {
 }
 
 // ---------------------------------------------------------------------------
-// Voice note
-
-export function VoiceRow(props: {
-  model: VoiceRowModel & { readonly key: string }
-  raw: MediaContent
-  ctx: RowContent
-  owner?: MediaOwner | undefined
-}) {
-  const source = createMemo(() => {
-    const voice = props.raw.kind === "voice" ? props.raw.voice : undefined
-    return voice ? props.ctx.env.sources.voice(voice, props.owner) : pendingSource
-  })
-  // The player is the list's, not the row's: the note plays on when the row is scrolled away.
-  const player = () => props.ctx.env.playback
-  const note = (): VoiceNote => ({
-    key: props.ctx.rowId,
-    source: source(),
-    duration: props.model.duration,
-    sending: props.owner?.attachmentId !== undefined,
-  })
-  const status = () => player().statusOf(props.ctx.rowId)
-  const position = () => player().positionOf(props.ctx.rowId)
-  const duration = () => player().durationOf({ key: props.ctx.rowId, duration: props.model.duration })
-  const playing = () => status() === "playing" || status() === "loading"
-  const progress = () => (duration() > 0 ? Math.min(1, position() / duration()) : 0)
-  const outgoing = () => props.ctx.tone === "outgoing"
-  const failed = () => status() === "failed" || (status() === "idle" && source().state.get().status === "failed")
-  const time = () => (playing() || position() > 0 ? formatDuration(position()) : props.model.durationText)
-
-  const seekFromPointer: JSX.EventHandler<HTMLSpanElement, PointerEvent> = (event) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    if (rect.width <= 0) return
-    const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
-    const fraction = rtl ? (rect.right - event.clientX) / rect.width : (event.clientX - rect.left) / rect.width
-    player().seek(note(), fraction)
-  }
-  const seekFromKey: JSX.EventHandler<HTMLSpanElement, KeyboardEvent> = (event) => {
-    const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
-    const step = event.key === "ArrowRight" ? (rtl ? -0.05 : 0.05) : event.key === "ArrowLeft" ? (rtl ? 0.05 : -0.05) : 0
-    if (event.key === "Home") player().seek(note(), 0)
-    else if (event.key === "End") player().seek(note(), 1)
-    else if (step !== 0) player().seek(note(), progress() + step)
-    else return
-    event.preventDefault()
-  }
-
-  return (
-    <div
-      ref={attachCurrent<HTMLDivElement>(() => holdPart(source()))}
-      data-media-box={props.model.key}
-      data-media-kind="voice"
-      {...sx(styles.voiceRow, dynamic.fixed(props.model.width, props.model.height))}
-    >
-      <button
-        type="button"
-        aria-label={failed() ? "Couldn’t play. Try again" : playing() ? "Pause voice message" : "Play voice message"}
-        onClick={() => player().toggle(note())}
-        {...sx(styles.voiceButton, outgoing() && styles.voiceButtonOutgoing)}
-      >
-        {failed() ? <RetryIcon /> : playing() ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
-      </button>
-      <span
-        role="slider"
-        tabindex={0}
-        aria-label="Playback position"
-        aria-valuemin={0}
-        aria-valuemax={Math.round(duration())}
-        aria-valuenow={Math.round(position())}
-        aria-valuetext={`${formatDuration(position())} of ${formatDuration(duration())}`}
-        onPointerDown={seekFromPointer}
-        onKeyDown={seekFromKey}
-        {...stylex.attrs(styles.waveform)}
-      >
-        <Waveform bars={props.model.bars} progress={progress()} outgoing={outgoing()} />
-      </span>
-      <span {...sx(styles.voiceTime, outgoing() ? styles.onAccentSecondary : styles.secondary)}>{time()}</span>
-    </div>
-  )
-}
-
-/** 48 bars as SVG rectangles: no per-bar styles, the played part in the accent. */
-function Waveform(props: { bars: readonly number[]; progress: number; outgoing: boolean }) {
-  const played = () => Math.round(props.progress * props.bars.length)
-  return (
-    <svg
-      viewBox={`0 0 ${props.bars.length * 3} 24`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-      {...stylex.attrs(styles.waveSvg)}
-    >
-      {/* Bars are positional. */}
-      <For each={props.bars} keyed={false}>
-        {(bar, index) => {
-          const height = () => Math.max(2, bar() * 24)
-          return (
-            <rect
-              x={index * 3}
-              y={(24 - height()) / 2}
-              width={2}
-              height={height()}
-              rx={1}
-              {...sx(
-                props.outgoing
-                  ? index < played()
-                    ? styles.barOutgoingPlayed
-                    : styles.barOutgoing
-                  : index < played()
-                    ? styles.barPlayed
-                    : styles.bar,
-              )}
-            />
-          )
-        }}
-      </For>
-    </svg>
-  )
-}
-
-// ---------------------------------------------------------------------------
-
-/** Wraps media so the row's content slot keeps a consistent gap. */
-export function MediaFrame(props: { children: JSX.Element }) {
-  return <div {...stylex.attrs(styles.frame)}>{props.children}</div>
-}
 
 const styles = stylex.create({
   fill: { inlineSize: "100%", blockSize: "100%", maxInlineSize: "none" },
-  frame: { display: "flex", flexDirection: "column", gap: space.xs, minInlineSize: 0 },
+  // All of the width there is, as tall as that makes it, up to the tallest picture (mediaMetrics.maxSide).
+  framed: { display: "grid", inlineSize: "100%", maxBlockSize: "320px", borderRadius: "inherit" },
   box: {
     position: "relative",
     display: "block",
@@ -692,7 +577,8 @@ const styles = stylex.create({
     isolation: "isolate",
   },
   rounded: { borderRadius: MEDIA_RADIUS },
-  roundedSmall: { borderRadius: radius.small },
+  roundedControl: { borderRadius: radius.control },
+  round: { borderRadius: radius.pill },
   surface: { backgroundColor: `color-mix(in srgb, ${color.label} 8%, transparent)` },
   layer: { position: "absolute", inset: 0, inlineSize: "100%", blockSize: "100%" },
   preview: {
@@ -703,6 +589,8 @@ const styles = stylex.create({
   },
   cover: { position: "absolute", inset: 0, inlineSize: "100%", blockSize: "100%", objectFit: "cover" },
   contain: { objectFit: "contain" },
+  // As tall as its box and in the picture's own shape: the whole of a box in that shape, else the middle of it.
+  whole: { inlineSize: "auto", maxInlineSize: "100%", marginInline: "auto", aspectRatio: "inherit" },
   image: {
     opacity: 0,
     transitionProperty: "opacity",
@@ -722,6 +610,8 @@ const styles = stylex.create({
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
     outlineOffset: "-2px",
     borderRadius: "inherit",
+    // For the image in it.
+    aspectRatio: "inherit",
   },
   retry: {
     position: "absolute",
@@ -758,6 +648,8 @@ const styles = stylex.create({
     color: color.onAccent,
     pointerEvents: "none",
   },
+  playOnCard: { inlineSize: "34px", blockSize: "34px" },
+  playOnThumbnail: { inlineSize: "100%", blockSize: "100%", borderRadius: 0 },
   badge: {
     position: "absolute",
     insetBlockStart: space.sm,
@@ -773,12 +665,7 @@ const styles = stylex.create({
     fontVariantNumeric: "tabular-nums",
     pointerEvents: "none",
   },
-  unavailable: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    color: color.secondaryLabel,
-  },
+  unavailable: { display: "flex", alignItems: "center", justifyContent: "center" },
   albumScroller: {
     maxInlineSize: "100%",
     overflowX: "auto",
@@ -787,12 +674,14 @@ const styles = stylex.create({
     overscrollBehaviorX: "contain",
   },
   albumStrip: { display: "flex", gap: "6px" },
+  // Asks for the model's width, or more for a longer name, without holding it: a narrower bubble shortens the name.
   documentRow: {
-    display: "flex",
+    display: "grid",
+    gridTemplateColumns: "auto minmax(0, 1fr) auto",
+    gridTemplateRows: "0 1fr",
     alignItems: "center",
-    gap: space.md,
-    maxInlineSize: "100%",
-    boxSizing: "border-box",
+    columnGap: space.md,
+    "::before": { content: "''", gridColumn: "1 / -1", maxInlineSize: "100%" },
   },
   documentThumbnail: { inlineSize: "70px", blockSize: "70px", borderRadius: "8px" },
   fileIcon: {
@@ -807,7 +696,7 @@ const styles = stylex.create({
     color: color.onAccent,
   },
   fileIconOutgoing: { backgroundColor: color.onAccent, color: color.accent },
-  documentText: { display: "flex", flexDirection: "column", flexGrow: 1, minInlineSize: 0, gap: "1px" },
+  documentText: { display: "flex", flexDirection: "column", minInlineSize: 0, gap: "1px" },
   fileName: {
     display: "flex",
     minInlineSize: 0,
@@ -822,52 +711,18 @@ const styles = stylex.create({
   secondary: { color: color.secondaryLabel },
   onAccentSecondary: { color: `color-mix(in srgb, ${color.onAccent} 75%, transparent)` },
   onAccentControl: { color: color.onAccent },
-  voiceRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: space.md,
-    maxInlineSize: "100%",
-    boxSizing: "border-box",
-  },
-  voiceButton: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-    inlineSize: "32px",
-    blockSize: "32px",
-    padding: 0,
-    borderStyle: "none",
-    borderRadius: radius.pill,
-    backgroundColor: color.accent,
-    color: color.onAccent,
-    cursor: { default: "pointer", ":disabled": "default" },
-    opacity: { default: 1, ":disabled": 0.5 },
-    outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
-    outlineOffset: "2px",
-  },
-  voiceButtonOutgoing: { backgroundColor: color.onAccent, color: color.accent },
-  waveform: {
-    display: "block",
-    flexGrow: 1,
-    minInlineSize: 0,
-    blockSize: "24px",
-    cursor: "pointer",
-    borderRadius: radius.small,
-    outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
-    touchAction: "none",
-  },
-  waveSvg: { display: "block", inlineSize: "100%", blockSize: "100%", transform: { default: null, ":dir(rtl)": "scaleX(-1)" } },
-  bar: { fill: `color-mix(in srgb, ${color.label} 30%, transparent)` },
-  barPlayed: { fill: color.accent },
-  barOutgoing: { fill: `color-mix(in srgb, ${color.onAccent} 45%, transparent)` },
-  barOutgoingPlayed: { fill: color.onAccent },
-  voiceTime: { flexShrink: 0, fontSize: font.sizeCallout, fontVariantNumeric: "tabular-nums", minInlineSize: "32px" },
 })
 
 const dynamic = stylex.create({
   /** Width from the model; height follows the aspect ratio, so a narrower column scales the box. */
   box: (width: number, height: number) => ({ inlineSize: `${width}px`, aspectRatio: `${width} / ${height}` }),
+  /** Asks for the model's width (a track counts for a bubble's width, `inline-size: 100%` does not) without holding it. */
+  framed: (width: number, height: number) => ({
+    gridTemplateColumns: `minmax(0, ${width}px)`,
+    aspectRatio: `${width} / ${height}`,
+  }),
   fixed: (width: number, height: number) => ({ inlineSize: `${width}px`, blockSize: `${height}px` }),
-  documentHeight: (height: number, minWidth: number) => ({ blockSize: `${height}px`, minInlineSize: `${minWidth}px` }),
+  // URLPreviewAttachmentLayout.largeMediaMaxHeight.
+  fill: (width: number, height: number) => ({ inlineSize: "100%", aspectRatio: `${width} / ${height}`, maxBlockSize: "300px" }),
+  documentRow: (height: number, width: number) => ({ blockSize: `${height}px`, "::before": { inlineSize: `${width}px` } }),
 })

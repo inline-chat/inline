@@ -16,6 +16,23 @@ export function PinIcon(props: IconProps) {
   )
 }
 
+/** A square with a pencil, for "New thread" (Mac `square.and.pencil`). */
+export function NewThreadIcon(props: IconProps) {
+  return (
+    <svg width={props.size ?? 16} height={props.size ?? 16} viewBox="0 0 16 16" fill="none" aria-hidden="true" {...stylex.attrs(props.style)}>
+      <path
+        stroke="currentColor"
+        stroke-width="1.06"
+        d="M10.4 3.35H4.7a2.6 2.6 0 0 0-2.6 2.6v5.3a2.6 2.6 0 0 0 2.6 2.6H10a2.6 2.6 0 0 0 2.6-2.6V5.7"
+      />
+      <path
+        fill="currentColor"
+        d="m12.5 2.65.85.85-6.15 6.15-1.25.55a.12.12 0 0 1-.16-.16l.56-1.24zM12.85 2.3l.5-.5a.6.6 0 0 1 .85.85l-.5.5z"
+      />
+    </svg>
+  )
+}
+
 /** The "unread below" arrow (Mac `arrow.down`). */
 export function ArrowDownIcon(props: IconProps) {
   return (

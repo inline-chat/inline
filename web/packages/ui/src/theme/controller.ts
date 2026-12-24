@@ -15,10 +15,12 @@ import type { ThemeId, Variant } from "./catalog"
 import {
   type Appearance,
   type AppearanceSettings,
-  clampLineSpacing,
+  clampLineHeight,
   clampTextSize,
   DEFAULT_APPEARANCE_SETTINGS,
+  DEFAULT_LINE_HEIGHT,
   DEFAULT_TEXT_SIZE,
+  lineAdvance,
   type MessageFont,
   type MessageStyle,
   nextLargerTextSize,
@@ -70,7 +72,7 @@ export interface AppearanceBinding {
   readonly messageFont: Record<MessageFont, string>
   readonly vars: {
     readonly messageFontSize: string
-    readonly messageLineSpacing: string
+    readonly messageLineHeight: string
     readonly emojiLarge: string
     readonly emojiMedium: string
     readonly emojiSmall: string
@@ -90,10 +92,10 @@ export const EMOJI_SIZES = { large: 64, medium: 42, small: 18 } as const
 
 const DARK_QUERY = "(prefers-color-scheme: dark)"
 
-/** The CSS variable values for a text size and line spacing; `undefined` means the token default. */
-export function typographyVariables(textSize: number, lineSpacing: number): {
+/** The CSS variable values for a text size and line height; `undefined` means the token default. */
+export function typographyVariables(textSize: number, lineHeight: number): {
   messageFontSize?: string
-  messageLineSpacing?: string
+  messageLineHeight?: string
   emojiLarge?: string
   emojiMedium?: string
   emojiSmall?: string
@@ -103,7 +105,7 @@ export function typographyVariables(textSize: number, lineSpacing: number): {
   const scaleEmoji = (base: number) => (sized ? `${round((base * textSize) / DEFAULT_TEXT_SIZE)}px` : undefined)
   return {
     messageFontSize: sized ? `${textSize}px` : undefined,
-    messageLineSpacing: lineSpacing !== 1 ? String(lineSpacing) : undefined,
+    messageLineHeight: sized || lineHeight !== DEFAULT_LINE_HEIGHT ? `${lineAdvance(textSize, lineHeight)}px` : undefined,
     emojiLarge: scaleEmoji(EMOJI_SIZES.large),
     emojiMedium: scaleEmoji(EMOJI_SIZES.medium),
     emojiSmall: scaleEmoji(EMOJI_SIZES.small),
@@ -137,7 +139,7 @@ export class AppearanceController {
   readonly canIncreaseTextSize: ReadSignal<boolean>
   readonly canDecreaseTextSize: ReadSignal<boolean>
   readonly isDefaultTextSize: ReadSignal<boolean>
-  readonly lineSpacing: ReadSignal<number>
+  readonly lineHeight: ReadSignal<number>
   readonly messageFont: ReadSignal<MessageFont>
   readonly sidebarItemSize: ReadSignal<SidebarItemSize>
   readonly messageStyle: ReadSignal<MessageStyle>
@@ -173,7 +175,7 @@ export class AppearanceController {
     this.appearance = field("appearance")
     this.theme = field("theme")
     this.textSize = field("textSize")
-    this.lineSpacing = field("lineSpacing")
+    this.lineHeight = field("lineHeight")
     this.messageFont = field("messageFont")
     this.sidebarItemSize = field("sidebarItemSize")
     this.messageStyle = field("messageStyle")
@@ -229,7 +231,7 @@ export class AppearanceController {
       element.setAttribute(ROOT_ATTRIBUTES.resolvedAppearance, resolved)
       element.setAttribute(ROOT_ATTRIBUTES.theme, settings.theme)
 
-      const values = typographyVariables(settings.textSize, settings.lineSpacing)
+      const values = typographyVariables(settings.textSize, settings.lineHeight)
       for (const [name, property] of Object.entries(binding.vars) as Array<[keyof typeof values, string]>) {
         const value = values[name]
         if (value === undefined) element.style.removeProperty(property)
@@ -313,9 +315,9 @@ export class AppearanceController {
     this.update({ textSize: DEFAULT_TEXT_SIZE })
   }
 
-  setLineSpacing(lineSpacing: number): void {
-    if (!Number.isFinite(lineSpacing)) return
-    this.update({ lineSpacing: clampLineSpacing(lineSpacing) })
+  setLineHeight(lineHeight: number): void {
+    if (!Number.isFinite(lineHeight)) return
+    this.update({ lineHeight: clampLineHeight(lineHeight) })
   }
 
   setMessageFont(messageFont: MessageFont): void {
@@ -345,7 +347,7 @@ export class AppearanceController {
   /** Restore Defaults for the message text (font, size, line spacing), like the Mac settings footer. */
   resetMessageText(): void {
     const d = DEFAULT_APPEARANCE_SETTINGS
-    this.update({ messageFont: d.messageFont, textSize: d.textSize, lineSpacing: d.lineSpacing })
+    this.update({ messageFont: d.messageFont, textSize: d.textSize, lineHeight: d.lineHeight })
   }
 
   /** Every setting back to its default. */
@@ -372,7 +374,7 @@ export class AppearanceController {
 
   private accepts(key: keyof AppearancePatch, value: unknown, parsed: AppearanceSettings): boolean {
     // The parser normalizes numbers (clamping) and legacy names; accept those.
-    if (key === "textSize" || key === "lineSpacing") return typeof value === "number" && Number.isFinite(value)
+    if (key === "textSize" || key === "lineHeight") return typeof value === "number" && Number.isFinite(value)
     return Object.is(parsed[key], value)
   }
 

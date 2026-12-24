@@ -25,7 +25,7 @@ The UI lab (`web/lab-ui.html`, source in `web/src/lab/ui/`) renders every primit
 | Toggle, Switch | `ToggleController` | `ToggleButton`, `Switch` | APG Button (toggle), Switch |
 | SplitView | `SplitViewController` | `SplitView` | APG Window Splitter |
 | Toast | `ToastQueue`, `toastPlacement` | `ToastRegion` | status / alert live regions |
-| Kbd, Badge, Avatar, Progress, Separator, ScrollArea | `avatarStyle`, `initials`, `avatarSeed` | same names | |
+| Kbd, Badge, Avatar, ThreadAvatar, Progress, Separator, ScrollArea | `avatarStyle`, `avatarLetter`, `avatarSeed` | same names | |
 
 ### Controller API shape
 
@@ -49,7 +49,7 @@ Key exports, by primitive:
 - **Dialog**: `new DialogController({ modal?, role?, presentation?, closeOnBackdropPress?, closeOnEscape?, initialFocus?, onClose? })`; `content` (the `<dialog>`), `surface`, `title`, `description` parts; `open()`, `close(reason)`. `createSheet(options)`. Layout (`Dialog` view): a dialog is centered (`margin: auto`, which the shared layer reset removes, so the dialog style restores it); a sheet keeps that but sits at the top (`margin-block-start: 0`); both are `min(480px, 100vw - 32px)` wide and never taller than `100dvh - 32px`: the surface holds the same bound, the header, description and footer keep their size and the body scrolls. Pinned by `src/solid/layout-rules.test.ts`.
 - **Listbox**: `new ListboxController({ items, selectionMode, selected?, selectionFollowsFocus?, onAction?, platform? })`; `root` and `passiveRoot` (for a combobox popup) parts, `option(id)`; `selection` is a `SelectionModel` (`replace`, `toggle`, `extendTo`, `selectAll`, `clear`, `set`).
 - **Combobox**: `new ComboboxController({ items + filter | load, debounce?, selectionMode?, onCommit?, openOnFocus? })`; `input`, `popup` parts, `listbox` (its `passiveRoot` and `option(id)` parts); `query`, `results`, `status` signals.
-- **Tabs**: `new TabsController({ tabs, selected?, activation?, orientation? })`; `list`, `tab(id)`, `panel(id)` parts.
+- **Tabs**: `new TabsController({ tabs, selected?, activation?, orientation? })`; `list`, `tab(id)`, `panel(id)` parts. The view's `wide` makes the strip as wide as its panels and keeps it at the top while a long panel scrolls (Chat Info).
 - **Toggle**: `new ToggleController({ kind: "button" | "switch", pressed?, disabled?, onChange? })`; `root` part.
 - **SplitView**: `new SplitViewController({ panes, orientation?, initial?, onChange?, step? })`; `root`, `pane(id)`, `separator(index)` parts; `size(id)`, `isCollapsed(id)` signals; `state()` returns plain data to persist and `initial` restores it.
 - **Toast**: `new ToastQueue({ max?, duration?, clock?, label?, offset? })`; `show(input)` returns an ID (reuse it to replace in place; `input.description` is a second line that wraps), `dismiss(id)`, `pause()`, `resume()`; `region` part; `visible` signal.

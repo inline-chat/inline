@@ -221,6 +221,7 @@ export const photoInfo = (value: unknown): PhotoInfo | undefined => {
     id: photoId,
     ...opt("date", date != null && date > 0 ? date : undefined),
     ...opt("format", enumValue(photoFormat, photo.format)),
+    ...opt("transparent", flag(photo.transparent)),
     ...opt("fileUniqueId", nonEmpty(photo.fileUniqueId)),
     sizes,
     ...opt("stripped", thumb),

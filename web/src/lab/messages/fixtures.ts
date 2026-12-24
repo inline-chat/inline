@@ -242,9 +242,9 @@ const blockText = "Release plan\nShip the web app to everyone on Thursday, after
 
 /**
  * One message for each placement: media above the text (a photo with a
- * caption), a link preview and "Sent via" below it, bot buttons and a reply
- * summary under the bubble, a sticker and a PNG without a caption with no
- * bubble, and rich blocks that replace the row's text.
+ * caption), a link preview and a reply summary below it ("Sent via" stands
+ * with the time), bot buttons under the bubble, a sticker and a PNG without a
+ * caption with no bubble, and rich blocks that replace the row's text.
  */
 export const contentRows = (): MessageRow[] =>
   build(

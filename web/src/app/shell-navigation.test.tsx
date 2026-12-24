@@ -486,7 +486,7 @@ describe("Rename Thread", () => {
     expect([title().value, title().selectionStart, title().selectionEnd]).toEqual(["Ops", 0, 3])
 
     update(() => find<HTMLElement>('[role="tab"]').click())
-    expect(tab()).toBe("Participants")
+    expect(tab()).toBe("Members")
     await rename()
     expect(tab()).toBe("Settings")
     expect(document.activeElement).toBe(title())
@@ -517,7 +517,7 @@ describe("Rename Thread", () => {
     open(chat("6"))
     mounted = mount(() => <PaneArea services={info} shell={shell} />)
     open({ kind: "chatInfo", chatId: chatId("5") })
-    expect(tab()).toBe("Participants")
+    expect(tab()).toBe("Members")
     expect(shell.renaming.peek()).toBeUndefined()
   })
 })

@@ -299,6 +299,8 @@ const styles = stylex.create({
     position: "relative",
     isolation: "isolate",
     overflow: "hidden",
+    // What a row shows beside its bubble goes by the list's width (`message/RowActions.tsx`).
+    containerType: "inline-size",
     minWidth: 0,
     minHeight: 0,
     blockSize: "100%",

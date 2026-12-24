@@ -12,7 +12,7 @@
 
 import { attach, createModel } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
-import { AvatarPhoto, Kbd, Progress, sx } from "@inline/ui/solid"
+import { AvatarPhoto, Kbd, Progress, sx, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -22,7 +22,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import type { AsyncSectionState, QuickSearchEmptyState, QuickSearchItem, QuickSearchSection } from "@inline/view/quick-search"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
-import { QuickSearchPaletteController, type RowVisual } from "./palette-controller"
+import { QuickSearchPaletteController, type RowVisual, type Visual } from "./palette-controller"
 import { sameItem, type TextSegment } from "./present"
 import type { QuickSearchWiring } from "./wiring"
 
@@ -170,8 +170,6 @@ function Segments(props: { segments: readonly TextSegment[] }) {
   )
 }
 
-type Visual<K extends RowVisual["kind"]> = Extract<RowVisual, { kind: K }>
-
 function RowIcon(props: { visual: RowVisual }) {
   const as = <K extends RowVisual["kind"]>(kind: K) => (props.visual.kind === kind ? (props.visual as Visual<K>) : undefined)
   return (
@@ -184,22 +182,25 @@ function RowIcon(props: { visual: RowVisual }) {
             </span>
           )}
         </Match>
-        <Match when={as("emoji")}>
-          {(visual) => <span {...stylex.attrs(styles.avatar, styles.circle, styles.emoji)}>{visual().emoji}</span>}
+        <Match when={as("thread")}>
+          {(visual) => <ThreadAvatar size={24} emoji={visual().emoji} reply={visual().reply} />}
         </Match>
-        <Match when={as("initials")}>
+        <Match when={as("letter")}>
           {(visual) => (
             <span
               {...sx(
                 styles.avatar,
-                visual().shape === "square" ? styles.square : styles.circle,
-                styles.initials,
+                styles.circle,
+                styles.letter,
                 dynamic.avatarColors(visual().colors.gradientTop, visual().colors.background, visual().colors.border),
               )}
             >
-              {visual().initials}
+              {visual().letter}
             </span>
           )}
+        </Match>
+        <Match when={as("space")}>
+          {(visual) => <span {...stylex.attrs(styles.avatar, styles.space)}>{visual().letter}</span>}
         </Match>
         <Match when={as("command")}>
           <span {...stylex.attrs(styles.avatar, styles.circle, styles.glyph)}>
@@ -461,11 +462,19 @@ const styles = stylex.create({
     boxSizing: "border-box",
   },
   circle: { borderRadius: radius.pill },
-  square: { borderRadius: radius.control },
   // The photo draws its own shape.
   photo: { overflow: "visible" },
-  emoji: { fontSize: "15px", lineHeight: 1, backgroundColor: color.controlHover },
-  initials: { color: "#ffffff", fontSize: font.sizeFootnote, fontWeight: font.weightSemibold, forcedColorAdjust: "none" },
+  // The letter is 0.55 of the circle (Mac `InitialsCircle`).
+  letter: { color: "#ffffff", fontSize: "13.2px", lineHeight: "24px", forcedColorAdjust: "none" },
+  // A space's square (Mac `SpaceAvatar`): a third of its size as the radius, never a person's colors.
+  space: {
+    borderRadius: "8px",
+    color: color.secondaryLabel,
+    backgroundColor: color.spaceIcon,
+    fontSize: "13.2px",
+    fontWeight: font.weightSemibold,
+    lineHeight: "24px",
+  },
   glyph: { color: color.secondaryLabel, backgroundColor: color.controlHover },
   text: {
     display: "flex",

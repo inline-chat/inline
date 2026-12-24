@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import { buttonRowsModel, buttonsById, grantReason, unavailableActionText } from "./buttons"
 import { externalTaskHeadline, externalTaskModel } from "./external-task"
 import { attachmentModels } from "./model"
-import { largePreviewMediaHeight, urlPreviewModel } from "./url-preview"
+import { urlPreviewModel } from "./url-preview"
 
 const id = "1" as InlineID
 const photo: PhotoInfo = { id: "9" as PhotoID, sizes: [{ type: "c", width: 320, height: 160, cdnUrl: "https://cdn/c" }] }
@@ -51,16 +51,15 @@ describe("URL previews", () => {
     ).toBe("compact")
     const large = urlPreviewModel(preview({ url: "https://a.example", photo, mediaType: "video" }))
     expect(large.media?.aspect).toBe(2)
-    expect(large.media && largePreviewMediaHeight(large.media, 260)).toBe(130)
   })
 
   it("caps descriptions at 110 (compact) or 420 (large) characters", () => {
     const long = "x".repeat(500)
-    expect(urlPreviewModel(preview({ url: "https://a.example", description: long })).description).toBe(`${"x".repeat(110)}...`)
+    expect(urlPreviewModel(preview({ url: "https://a.example", description: long })).subtitle).toBe(`${"x".repeat(107)}...`)
     expect(
       urlPreviewModel(preview({ url: "https://a.example", description: long, photo, layout: { hasLargeMedia: true, showLargeMedia: true } }))
-        .description,
-    ).toBe(`${"x".repeat(420)}...`)
+        .subtitle,
+    ).toBe(`${"x".repeat(417)}...`)
   })
 
   it("never links an unsafe URL, and never plays an unsafe stream", () => {
@@ -84,9 +83,52 @@ describe("URL previews", () => {
     expect(urlPreviewModel(preview({ url: "mailto:a@b.c" })).link).toBeUndefined()
   })
 
-  it("uses the X style without a title", () => {
-    const model = urlPreviewModel(preview({ url: "https://x.com/a/1", provider: "x", title: "ignored", description: "post", author: "Ada" }))
-    expect(model).toMatchObject({ style: "x", title: undefined, description: "post", author: { name: "Ada" } })
+  it("shows a post on X whole, with or without a picture, and its author under it", () => {
+    const post = { url: "https://x.com/a/status/1", provider: "x", title: "Ada (@ada) on X", description: "First line\nSecond line", author: "Ada" }
+    const shown = { hasLargeMedia: true, showLargeMedia: true }
+    const model = urlPreviewModel(preview({ ...post, layout: shown }))
+    expect(model).toMatchObject({ layout: "large", title: undefined, subtitle: undefined, body: "First line\nSecond line", source: "X" })
+    expect(model.author).toEqual({ name: "Ada", photo: undefined, preview: undefined })
+    expect(model.media).toBeUndefined()
+    expect(urlPreviewModel(preview({ ...post, layout: shown, photo })).media?.kind).toBe("image")
+    // One of several links: a small card like any other.
+    expect(urlPreviewModel(preview({ ...post, layout: { hasLargeMedia: true, showLargeMedia: false } }))).toMatchObject({
+      layout: "compact",
+      title: "Ada (@ada) on X",
+      subtitle: "X • First line\nSecond line",
+      body: undefined,
+      author: undefined,
+    })
+    // An article has a title of its own.
+    expect(urlPreviewModel(preview({ ...post, title: "On rows", mediaType: "article", layout: shown }))).toMatchObject({
+      title: "On rows",
+      subtitle: "First line\nSecond line",
+      body: undefined,
+    })
+  })
+
+  it("names a video's channel under the words, and then not its site beside them", () => {
+    const talk = { url: "https://youtu.be/x", provider: "youtube", title: "Talk", description: "About rows", mediaType: "video" as const, photo }
+    expect(urlPreviewModel(preview({ ...talk, author: "Inline", duration: 75 }))).toMatchObject({
+      layout: "large",
+      subtitle: "1:15 • About rows",
+      source: "YouTube",
+      author: { name: "Inline" },
+    })
+    expect(urlPreviewModel(preview(talk))).toMatchObject({ subtitle: "YouTube • About rows", author: undefined })
+    // The stream's own length, when it has one.
+    const embed = { kind: "embed" as const, url: "https://www.youtube.com/embed/x", duration: 90 }
+    expect(urlPreviewModel(preview({ ...talk, media: embed, duration: 75 })).subtitle).toBe("YouTube • 1:30 • About rows")
+  })
+
+  it("keeps a place for a video without a picture", () => {
+    const video = { url: "https://a.example", title: "Talk", mediaType: "video" as const }
+    expect(urlPreviewModel(preview(video))).toMatchObject({ layout: "compact", media: { kind: "video", photo: undefined } })
+    expect(urlPreviewModel(preview({ ...video, layout: { hasLargeMedia: true, showLargeMedia: true } }))).toMatchObject({
+      layout: "large",
+      media: { kind: "video", aspect: 16 / 9 },
+    })
+    expect(urlPreviewModel(preview({ url: "https://a.example", title: "Page" })).media).toBeUndefined()
   })
 })
 

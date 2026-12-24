@@ -50,8 +50,10 @@ export type ChatCandidate = {
   readonly title: string
   readonly subtitle?: string
   readonly emoji?: string
-  /** The sidebar's avatar for the chat: its colour seed, and the person's photo. */
-  readonly avatar: { readonly seed: string } & PersonPhoto
+  /** A thread that answers a message; its symbol differs. */
+  readonly reply?: true
+  /** The person of a direct chat: their color seed and photo. */
+  readonly avatar?: { readonly seed: string } & PersonPhoto
   /** Set for a direct chat. */
   readonly peerUserId?: UserID
   readonly spaceId?: SpaceID
@@ -144,11 +146,8 @@ export const chatCandidate = (input: ChatCandidateInput): ChatCandidate => {
     title,
     ...(subtitle !== undefined ? { subtitle } : {}),
     ...(chat?.emoji ? { emoji: chat.emoji } : {}),
-    avatar:
-      peerUserId !== undefined
-        ? { seed: userAvatarSeed(peer), ...personPhoto(peer) }
-        : { seed: trimmed(chat?.title) ?? "New thread" },
-    ...(peerUserId !== undefined ? { peerUserId } : {}),
+    ...(chat?.parentMessageId !== undefined ? { reply: true } : {}),
+    ...(peerUserId !== undefined ? { peerUserId, avatar: { seed: userAvatarSeed(peer), ...personPhoto(peer) } } : {}),
     ...(spaceId !== undefined ? { spaceId } : {}),
     ...(chat?.parentChatId !== undefined ? { parentChatId: chat.parentChatId } : {}),
     pinned: dialog?.pinned ?? false,

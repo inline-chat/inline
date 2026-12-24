@@ -148,6 +148,7 @@ export const localMedia = (attachment: AttachmentInfo): MediaContent | undefined
             photo: {
               id: local,
               ...(attachment.mimeType === "image/png" ? { format: "png" as const } : attachment.mimeType === "image/jpeg" ? { format: "jpeg" as const } : {}),
+              ...(attachment.transparent !== undefined ? { transparent: attachment.transparent } : {}),
               sizes: [{ type: "f", width: attachment.width, height: attachment.height, size: attachment.size }],
               ...(attachment.preview ? { preview: attachment.preview } : {}),
             },

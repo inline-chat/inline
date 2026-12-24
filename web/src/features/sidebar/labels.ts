@@ -10,6 +10,8 @@ export const badgeText = (count: number): string => (count > 99 ? "99+" : String
 
 export const DRAFT_LABEL = "Draft:"
 
+export const NEW_THREAD_LABEL = "New thread"
+
 export const modeLabels: Record<SidebarMode, string> = {
   inbox: "Open Chats",
   all: "All Chats",

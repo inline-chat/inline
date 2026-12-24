@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, test } from "vitest"
-import { avatarPaletteIndex, avatarSeed, avatarStyle, initials } from "../avatar/avatar"
+import { avatarLetter, avatarPaletteIndex, avatarSeed, avatarStyle, firstCharacter } from "../avatar/avatar"
 import { click, h, mount } from "../testing/dom"
 import { ToggleController } from "./controller"
 
@@ -40,13 +40,14 @@ describe("avatar", () => {
     expect(avatarStyle("A").background).toMatch(/^rgb\(/)
   })
 
-  test("seed and initials", () => {
+  test("seed and letter", () => {
     expect(avatarSeed({ firstName: " Ada ", lastName: "Lovelace" })).toBe("Ada Lovelace")
     expect(avatarSeed({ email: "grace@example.com" })).toBe("grace")
     expect(avatarSeed({})).toBe("User")
-    expect(initials("ada lovelace")).toBe("AL")
-    expect(initials("Grace Brewster Hopper")).toBe("GH")
-    expect(initials("👩🏽‍💻 Dev")).toBe("👩🏽‍💻D")
-    expect(initials("  ")).toBe("")
+    expect(avatarLetter("ada lovelace")).toBe("A")
+    expect(avatarLetter(" émile")).toBe("É")
+    expect(avatarLetter("👩🏽‍💻 Dev")).toBe("👩🏽‍💻")
+    expect(avatarLetter("  ")).toBe("")
+    expect(firstCharacter("🗓️ plans")).toBe("🗓️")
   })
 })

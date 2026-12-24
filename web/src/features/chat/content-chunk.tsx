@@ -7,8 +7,11 @@
 
 import type { MessageRow } from "@inline/core-protocol"
 import type { JSX } from "@solidjs/web"
-import { AlbumGrid, createContentEnv, MessageContent, ServiceRow, type ContentEnv } from "../content"
+import { Show } from "solid-js"
+import { AlbumFiles, AlbumGrid, createContentEnv, MessageContent, ServiceRow, type ContentEnv } from "../content"
 import { CONTENT_SLOT_SECTIONS, type ContentSlot, type FindRanges } from "../message"
+/** The buttons beside the message under the pointer. */
+export { QuickActions } from "../message/QuickActions"
 import { serviceRowModel } from "@inline/chat-ui"
 
 export { createContentEnv }
@@ -41,9 +44,13 @@ export function ContentSlotView(props: { message: MessageRow; slot: ContentSlot;
   )
 }
 
-/** An album's grid: its photos and videos as one mosaic (Mac `MessageAlbumGridView`). */
-export function AlbumGridView(props: { rows: readonly MessageRow[]; env: ContentEnv }) {
-  return <AlbumGrid rows={props.rows} env={props.env} />
+/** What an album's messages hold: its photos and videos as one mosaic, or its files. */
+export function AlbumSlotView(props: { rows: readonly MessageRow[]; slot: ContentSlot; env: ContentEnv }) {
+  return (
+    <Show when={props.slot === "picture"} fallback={<AlbumFiles rows={props.rows} env={props.env} />}>
+      <AlbumGrid rows={props.rows} env={props.env} />
+    </Show>
+  )
 }
 
 /** Whether a message draws as a service row (a centered line) rather than a message row. */

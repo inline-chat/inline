@@ -83,7 +83,7 @@ export type ChatInfoHeader = {
   readonly title: string
   /** "Direct message", "Bot", "Private thread", "Public thread", "Subthread", "Reply thread". */
   readonly kindLabel: string
-  /** "8 participants", "3 participants, 1 group", "120 members"; absent until the list is complete. */
+  /** "8 members", "3 members, 1 group"; absent until the list is complete. */
   readonly countText?: string
   /** This device has not answered yet whether it has the list. The view waits for it, so the line appears whole. */
   readonly countPending?: boolean
@@ -156,6 +156,8 @@ export type ChatInfoModel = {
   /** Add and remove participants; `members.ids` is the list the pane shows. */
   readonly members: MemberActions
   readonly addPeople: AddPeopleModel
+  /** The list's "Add People" row, which the picker replaces: it takes the focus back when the picker closes. */
+  readonly addPeopleRow: Part
   /** The participants list's context menu: Remove where the viewer may. Rows carry `data-participant={key}`. */
   readonly participantMenu: ContextMenuController
   /** A row's actions (the context menu's items). */
@@ -227,12 +229,8 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
       const source = participants.source.get()
       let countText: string | undefined
       if (row && row.peerUserId === undefined && participants.complete.get()) {
-        countText =
-          source.kind === "space"
-            ? plural(counts.people, "member", "members")
-            : counts.groups > 0
-              ? `${plural(counts.people, "participant", "participants")}, ${plural(counts.groups, "group", "groups")}`
-              : plural(counts.people, "participant", "participants")
+        const people = plural(counts.people, "member", "members")
+        countText = source.kind !== "space" && counts.groups > 0 ? `${people}, ${plural(counts.groups, "group", "groups")}` : people
       }
       return {
         title: chatTitle(row, user, row?.peerUserId),
@@ -253,7 +251,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   ] as const
   const tabs = computed<readonly { readonly id: ChatInfoPaneTab; readonly label: string }[]>(
     () => [
-      ...(isThread.get() ? [{ id: "participants" as const, label: "Participants" }] : []),
+      ...(isThread.get() ? [{ id: "participants" as const, label: "Members" }] : []),
       ...mediaTabs,
       { id: "settings" as const, label: "Settings" },
     ],
@@ -283,10 +281,22 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     excluded: members.excluded,
     onAdd: (userIds) => members.add(userIds),
   })
+  // The picker took the row's place, and the focus with it.
+  let pickerWasOpen = false
+  const stopPicker = effect(() => {
+    if (addPeople.isOpen.get()) pickerWasOpen = true
+  })
+  const addPeopleRow: Part = {
+    attach: (element) => {
+      if (pickerWasOpen) (element as HTMLElement).focus({ preventScroll: true })
+      pickerWasOpen = false
+      return () => {}
+    },
+  }
   /** The row a secondary click or Shift+F10 was on. */
   let menuRow: RowKey | undefined
   const participantMenu = new ContextMenuController({
-    label: "Participant",
+    label: "Member",
     shouldOpen: (event) => {
       const target = event.target as Element | null
       const row = target?.closest?.("[data-participant]")?.getAttribute("data-participant") as RowKey | undefined
@@ -303,7 +313,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
       {
         type: "item",
         id: "remove",
-        label: item?.kind === "group" ? "Remove Group Access" : "Remove Participant",
+        label: item?.kind === "group" ? "Remove Group Access" : "Remove from Thread",
         destructive: true,
         onSelect: () => members.requestRemove(row),
       },
@@ -350,7 +360,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   }
   const removeDialog = new DialogController({
     role: "alertdialog",
-    label: "Remove participant",
+    label: "Remove member",
     onClose: () => members.cancelRemove(),
   })
 
@@ -372,7 +382,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     items: () => members.ids.get().map((key) => ({ id: key, label: participants.member(key).get()?.name ?? "" })),
     selectionMode: "none",
     clickRunsAction: true,
-    label: "Participants",
+    label: "Members",
     onAction: (key) => openParticipant(key),
   })
 
@@ -526,6 +536,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     settings,
     members,
     addPeople,
+    addPeopleRow,
     participantMenu,
     participantActions,
     mediaTab,
@@ -550,6 +561,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     dispose: () => {
       disposed = true
       stopScope()
+      stopPicker()
       peerSub?.unsubscribe()
       members.dispose()
       addPeople.dispose()

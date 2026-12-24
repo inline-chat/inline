@@ -16,9 +16,11 @@ import type { MediaOwner } from "./sources"
 export type ContentTone = "incoming" | "outgoing"
 
 export class RowContent {
-  readonly memo = new ContentMemo()
-  readonly disclosures = new DisclosureState()
-  readonly runner = new ActionRunner()
+  readonly memo: ContentMemo
+  readonly disclosures: DisclosureState
+  readonly runner: ActionRunner
+  readonly #row: RowContent | undefined
+  #card: RowContent | undefined
   #owner: MediaOwner | undefined
   #embedded: MediaOwner | undefined
 
@@ -28,10 +30,35 @@ export class RowContent {
     readonly tone: ContentTone,
     /** The row's message now (tracked). */
     readonly message?: () => MessageRow,
-  ) {}
+    /** `onCard`: the row whose state this shares. */
+    row?: RowContent,
+  ) {
+    this.#row = row
+    this.memo = row?.memo ?? new ContentMemo()
+    this.disclosures = row?.disclosures ?? new DisclosureState()
+    this.runner = row?.runner ?? new ActionRunner()
+  }
+
+  /**
+   * The same row for what lies on a card (an agent's card, a callout, a form,
+   * a diff). The accent color of an own bubble swallows tints, chips and
+   * buttons, so a card there has the gray of others' bubbles, and everything
+   * on it is drawn as in one.
+   */
+  onCard(): RowContent {
+    if (this.tone === "incoming") return this
+    this.#card ??= new RowContent(this.env, this.rowId, "incoming", this.message, this)
+    return this.#card
+  }
+
+  /** A card in an own bubble, which needs a ground of its own (`contentText.cardOnAccent`). */
+  get cardOnAccent(): boolean {
+    return this.#row !== undefined
+  }
 
   /** Who the photos in the row's blocks and link previews belong to. One object per message. Tracked. */
   embeddedOwner(): MediaOwner | undefined {
+    if (this.#row) return this.#row.embeddedOwner()
     const message = this.message?.()
     if (message?.messageId === undefined) return undefined
     if (this.#embedded?.messageId !== message.messageId || this.#embedded.chatId !== message.chatId) {

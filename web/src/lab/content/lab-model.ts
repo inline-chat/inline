@@ -33,6 +33,7 @@ import {
   type MediaFactory,
   mediaFixtures,
   photoId,
+  pictureFixtures,
   serviceFixtures,
   STREAM_TOTAL_WORDS,
   streamRow,
@@ -204,6 +205,7 @@ export class ContentLab {
   readonly #blobs = new Map<string, Promise<Blob | undefined>>()
   readonly #rows = new Map<MessageRowId, Signal<MessageRow>>()
   readonly #titles = new Map<MessageRowId, string>()
+  readonly #albums = new Map<MessageRowId, readonly MessageRow[]>()
   readonly #previews = new PreviewUrls()
   #sources: LabSources
   #held = false
@@ -214,15 +216,28 @@ export class ContentLab {
   #countsElement: HTMLElement | null = null
   #countsFrame = 0
 
-  constructor() {
+  /** `own`: the rows are the viewer's own, as when an agent writes in their name. */
+  constructor(options: { own?: boolean } = {}) {
     const factory = this.#factory()
-    this.sections = [
+    const sections: Section[] = [
       { id: "media", title: "Media", fixtures: mediaFixtures(factory) },
+      { id: "pictures", title: "Pictures in their bubble", fixtures: pictureFixtures(factory) },
       { id: "blocks", title: "Rich blocks and agent cards", fixtures: blockFixtures(factory) },
       { id: "attachments", title: "Attachments and buttons", fixtures: attachmentFixtures(factory) },
       { id: "headers", title: "Forward, via, reply threads", fixtures: headerFixtures() },
     ]
-    for (const section of this.sections) for (const fixture of section.fixtures) this.#add(fixture.row, fixture.title)
+    this.sections = options.own
+      ? sections.map((section) => ({
+          ...section,
+          fixtures: section.fixtures.map((fixture) => ({ ...fixture, row: { ...fixture.row, out: true, fromId: VIEWER_ID } })),
+        }))
+      : sections
+    for (const section of this.sections) {
+      for (const fixture of section.fixtures) {
+        this.#add(fixture.row, fixture.title)
+        if (fixture.album) this.#albums.set(fixture.row.id, fixture.album)
+      }
+    }
     this.services = serviceFixtures()
     for (const fixture of this.services) this.#add(fixture.row, fixture.title)
     this.#add(streamRow(STREAM_ROW_ID, this.#streamWords, this.#streamStarted), "Streaming")
@@ -234,6 +249,11 @@ export class ContentLab {
 
   row(rowId: MessageRowId): ReadSignal<MessageRow | undefined> {
     return this.#rows.get(rowId) ?? missingRow
+  }
+
+  /** The messages a row draws as one album. */
+  album(rowId: MessageRowId): readonly MessageRow[] | undefined {
+    return this.#albums.get(rowId)
   }
 
   title(rowId: MessageRowId): string {
@@ -337,10 +357,6 @@ export class ContentLab {
                   return user ? userShortName(user) : undefined
                 })()
               : undefined,
-        botName: (userId) => {
-          const user = userById.get(userId)
-          return user ? userShortName(user) : undefined
-        },
       },
       debug: {
         onBlockRender: (rowId, key) => this.#countBlock(rowId, key),
@@ -506,7 +522,8 @@ export class ContentLab {
         const stripped = options?.noStripped ? undefined : pictureStripped(picture)
         return {
           id: photoId(id),
-          ...(options?.format ? { format: options.format } : { format: "jpeg" as const }),
+          format: options?.format ?? "jpeg",
+          ...(options?.transparent !== undefined ? { transparent: options.transparent } : {}),
           sizes: sizesFor(picture, id),
           ...(stripped ? { stripped } : {}),
         }

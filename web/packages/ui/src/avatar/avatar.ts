@@ -1,5 +1,5 @@
 /**
- * Avatar color and initials, matching the Apple apps
+ * Avatar color and letter, matching the Apple apps
  * (`InlineAvatarStyle` in apple/InlineKit/Sources/InlineAvatarCore), so a
  * person has the same color on every client.
  */
@@ -90,12 +90,13 @@ export const avatarSeed = (person: { firstName?: string | null; lastName?: strin
   return last ? `${first} ${last}` : first
 }
 
-/** Up to two initials, by grapheme so emoji and combining marks stay whole. */
-export const initials = (name: string): string => {
-  const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null
-  const first = (word: string) => (segmenter ? ([...segmenter.segment(word)][0]?.segment ?? "") : (word[0] ?? ""))
-  const words = name.trim().split(/\s+/).filter(Boolean)
-  if (words.length === 0) return ""
-  const letters = words.length === 1 ? first(words[0]!) : first(words[0]!) + first(words[words.length - 1]!)
-  return letters.toLocaleUpperCase()
+let segmenter: Intl.Segmenter | null | undefined
+
+/** The first character as a person counts them: an emoji or a combining mark stays whole. */
+export const firstCharacter = (text: string): string => {
+  segmenter ??= "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null
+  return (segmenter ? segmenter.segment(text)[Symbol.iterator]().next().value?.segment : text[0]) ?? ""
 }
+
+/** What a person without a photo shows: the first letter of the name, as on the Apple apps. */
+export const avatarLetter = (name: string): string => firstCharacter(name.trim()).toLocaleUpperCase()

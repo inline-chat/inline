@@ -88,13 +88,13 @@ const watchControl = (m: ChatInfoModel, id: ControlId) => {
 }
 
 describe("chat info: header and tabs", () => {
-  it("shows a thread's title, kind, participant count and ID, with the Mac's tabs and settings last", async () => {
+  it("shows a thread's title, kind, member count and ID, with the Mac's tabs and settings last", async () => {
     const { m, stop } = await setup()
     expect(m.header.peek()).toEqual({
       title: "Launch plan",
       kindLabel: "Private thread",
-      countText: "3 participants",
-      avatar: { kind: "chat", chatId: thread.id, seed: "Launch plan", emoji: "🚀" },
+      countText: "3 members",
+      avatar: { kind: "chat", chatId: thread.id, emoji: "🚀" },
     })
     expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["participants", "media", "files", "voice", "links", "settings"])
     expect(m.tabsController.selectedId.peek()).toBe("participants")
@@ -121,7 +121,7 @@ describe("chat info: header and tabs", () => {
     await t.flush()
     expect(seen).toEqual([
       [true, undefined],
-      [false, "3 participants"],
+      [false, "3 members"],
     ])
     watch()
     stop()
@@ -173,7 +173,7 @@ describe("chat info: participants", () => {
     const opened: UserID[] = []
     const { m, stop } = await setup(thread, { opened })
     const items = m.list.items.peek()
-    expect(items.map((item) => item.label)).toEqual(["Ada Lovelace", "Helper", "Mo"])
+    expect(items.map((item) => item.label)).toEqual(["Mo", "Ada Lovelace", "Helper"])
     const ada = rowKey("member", memberRowId({ chatId: thread.id }, uid(2)))
     m.list.setActive(ada)
     expect(m.list.handleKeyDown({ key: "Enter", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false })).toBe(true)

@@ -313,6 +313,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
     let source: Blob = file
     let uploadType = mimeType
     let { width, height, preview } = intent
+    let transparent: boolean | undefined
     // Pictures and videos never tell where, when or with what they were taken; a file that cannot be read does not go.
     try {
       if (kind === "photo" && this.options.imagePreparer) {
@@ -323,6 +324,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
           width = prepared.width
           height = prepared.height
           preview = prepared.tinyPreview ?? preview
+          transparent = prepared.transparent
         } else {
           kind = "document"
           width = height = preview = undefined
@@ -349,6 +351,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(intent.duration ? { duration: Math.round(intent.duration) } : {}),
       ...(kind === "voice" && intent.waveform?.length ? { waveform: intent.waveform.slice() } : {}),
       ...(preview ? { preview } : {}),
+      ...(transparent !== undefined ? { transparent } : {}),
     }
     const stored: StoredAttachment = { id: intent.attachmentId, info, createdAt: now }
     try {

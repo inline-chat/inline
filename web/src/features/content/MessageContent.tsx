@@ -1,6 +1,6 @@
 /**
  * Everything a message holds beyond its text, for the message row's content
- * slot: the forward line, media, rich blocks, attachments, "Sent via", bot
+ * slot: the forward line, media, rich blocks, attachments, bot
  * buttons and the reply thread summary. Driven only by props: the row, and
  * an environment shared by the list (`createContentEnv`).
  *
@@ -12,6 +12,7 @@ import * as stylex from "@stylexjs/stylex"
 import type { MediaContent, MessageRow } from "@inline/core-protocol"
 import type { MediaModel } from "@inline/chat-ui"
 import { createDerivedModel } from "@inline/reactive/solid"
+import { sx } from "@inline/ui/solid"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
@@ -21,15 +22,16 @@ import { RichBlocks } from "./BlockViews"
 import { ButtonRows } from "./ButtonViews"
 import { hasContent } from "./content-memo"
 import type { ContentEnv } from "./env"
-import { DocumentRow, VisualMedia, VoiceRow } from "./MediaViews"
+import { DocumentRow, VisualMedia } from "./MediaViews"
 import { contentText } from "./RichText"
 import { RowContent } from "./row-content"
 import type { MediaOwner } from "./sources"
-import { ForwardLine, RepliesSummary, ViaLine } from "./ServiceViews"
+import { ForwardLine, RepliesSummary } from "./ServiceViews"
+import { VoiceRow } from "./VoiceRow"
 
-export type ContentSection = "forward" | "media" | "blocks" | "attachments" | "via" | "buttons" | "replies"
+export type ContentSection = "forward" | "media" | "blocks" | "attachments" | "replies" | "buttons"
 
-export const allSections: readonly ContentSection[] = ["forward", "media", "blocks", "attachments", "via", "buttons", "replies"]
+export const allSections: readonly ContentSection[] = ["forward", "media", "blocks", "attachments", "replies", "buttons"]
 
 export type MessageContentProps = {
   readonly message: MessageRow
@@ -64,8 +66,8 @@ export function MessageContent(props: MessageContentProps) {
   const rawMedia = createMemo(() => models().rawMedia)
   const blocks = createMemo(() => models().blocks?.blocks)
   const attachments = createMemo(() => models().attachments)
-  const via = createMemo(() => models().via)
   const buttons = createMemo(() => models().buttons)
+  const hasButtons = () => (props.sections ?? allSections).includes("buttons") && buttons().rows.length > 0
   const replies = createMemo(() => models().replies)
   const owner = createMemo(() => (media() ? row().mediaOwner(props.message) : undefined))
 
@@ -83,15 +85,13 @@ export function MessageContent(props: MessageContentProps) {
           <Show when={blocks()}>
             {(blocks) => (
               <div data-blocks="" {...stylex.attrs(styles.blocks, contentText.body)}>
-                <RichBlocks blocks={blocks()} ctx={ctx} />
+                <RichBlocks blocks={blocks()} place="root" ctx={ctx} />
               </div>
             )}
           </Show>
         )
       case "attachments":
         return <Attachments models={attachments()} ctx={ctx} />
-      case "via":
-        return <Show when={via()}>{(model) => <ViaLine model={model()} ctx={ctx} />}</Show>
       case "buttons":
         return <ButtonRows model={buttons()} ctx={ctx} />
       case "replies":
@@ -104,7 +104,7 @@ export function MessageContent(props: MessageContentProps) {
       {/* Keyed on the row content: every view below may treat `ctx` as fixed. */}
       <Show when={row()} keyed>
         {(ctx) => (
-          <div data-message-content={rowId()} {...stylex.attrs(styles.root)}>
+          <div data-message-content={rowId()} {...sx(styles.root, hasButtons() && styles.fill)}>
             <For each={props.sections ?? allSections}>{(name) => section(name, ctx)}</For>
           </div>
         )}
@@ -153,10 +153,14 @@ const styles = stylex.create({
     gap: space.sm,
     minInlineSize: 0,
     maxInlineSize: "100%",
+    // A picture's place in the row has the bubble's corners; the picture takes them from here.
+    borderRadius: "inherit",
     // File names, link previews and buttons are not message text: its settings change the blocks only.
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
     lineHeight: font.lineHeightTight,
   },
+  // Its slot is as wide as the bubble: buttons reach across.
+  fill: { alignSelf: "stretch" },
   blocks: { alignSelf: "stretch", minInlineSize: 0 },
 })

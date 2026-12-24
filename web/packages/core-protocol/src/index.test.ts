@@ -269,6 +269,8 @@ describe("contract-2 additions (17 November)", () => {
     const preview = new Uint8Array([0xff, 0xd8, 0xff, 0xd9])
     const photo = localMedia({ kind: "photo", fileName: "a.jpg", mimeType: "image/jpeg", size: 9, width: 4, height: 3, preview })
     expect(photo).toMatchObject({ kind: "photo", photo: { preview, sizes: [{ type: "f", width: 4, height: 3 }] } })
+    const opaque = localMedia({ kind: "photo", fileName: "a.png", mimeType: "image/png", size: 9, width: 4, height: 3, transparent: false })
+    expect(opaque).toMatchObject({ photo: { format: "png", transparent: false } })
     const video = localMedia({
       kind: "video",
       fileName: "a.mp4",

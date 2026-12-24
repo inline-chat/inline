@@ -216,7 +216,7 @@ function applyQuery(controller: typeof appearance) {
     const value = params.get(key)
     if (value) patch[key] = value
   }
-  for (const key of ["textSize", "lineSpacing"]) {
+  for (const key of ["textSize", "lineHeight"]) {
     const value = params.get(key)
     if (value) patch[key] = Number(value)
   }
@@ -345,13 +345,14 @@ const styles = stylex.create({
     paddingInline: space.lg,
     fontFamily: chatText.messageFontFamily,
     fontSize: chatText.messageFontSize,
-    lineHeight: `calc(${font.lineHeightTight} * ${chatText.messageLineSpacing})`,
+    lineHeight: chatText.messageLineHeight,
   },
   bubble: {
     maxWidth: "75%",
-    paddingBlock: "6px",
-    paddingInline: "11px",
-    borderRadius: radius.bubble,
+    paddingBlockStart: `calc(${chatText.messageFontSize} * 6 / 13)`,
+    paddingBlockEnd: `calc(${chatText.messageFontSize} * 5 / 13)`,
+    paddingInline: `calc(${chatText.messageFontSize} * 11 / 13)`,
+    borderRadius: `calc(${chatText.messageFontSize} * 15 / 13)`,
     overflowWrap: "anywhere",
   },
   otherBubble: { alignSelf: "flex-start", backgroundColor: color.secondaryBubble, color: color.secondaryBubbleText },

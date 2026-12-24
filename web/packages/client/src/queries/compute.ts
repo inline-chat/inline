@@ -376,6 +376,9 @@ export const computeQuery = (
       collect.needs(DbObjectKind.Dialog, dialogId)
       const dialog = view.get(DbObjectKind.Dialog, dialogId)
       if (dialog) collect.add(dialogRowOf(dialog))
+      // Where it lives, for the header's second line: a chat opened from a search or a link is in no sidebar.
+      if (chat.spaceId) addSpace(collect, view, chat.spaceId)
+      if (chat.parentChatId) addParent(collect, account, chat.parentChatId)
       // The pins, for the pinned bar, which goes through them one by one.
       const missing: string[] = []
       for (const pinned of chat.pinnedMessageIds ?? []) {
@@ -626,13 +629,18 @@ const sidebar = (
     else if (lastKey) missing.push(lastKey)
     const space = chat.spaceId ?? dialog.spaceId
     if (space) addSpace(collect, view, space)
-    if (chat.parentChatId) {
-      const parent = collect.chat(chat.parentChatId)
-      if (parent) collect.chatWithLast(account, parent)
-    }
+    if (chat.parentChatId) addParent(collect, account, chat.parentChatId)
   }
   if (missing.length > 0) account.wantMessages?.(missing)
   return collect.result(keys)
+}
+
+/** A thread's parent chat, with its peer for the title of a direct chat. */
+const addParent = (collect: Collector, account: QueryAccount, id: ChatID) => {
+  const parent = collect.chat(id)
+  if (!parent) return
+  collect.chatWithLast(account, parent)
+  collect.addUser(parent.peerUserId)
 }
 
 /** A chat's draft key without scanning dialogs (see `host/drafts.ts`). */

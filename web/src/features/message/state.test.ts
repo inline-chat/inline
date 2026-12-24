@@ -5,7 +5,7 @@ describe("statePresentation", () => {
   it("maps each state of an own message to the Mac glyph", () => {
     expect(statePresentation("sending", true)).toMatchObject({ glyph: "clock", tone: "muted" })
     expect(statePresentation("sent", true)).toMatchObject({ glyph: "check", tone: "muted" })
-    expect(statePresentation("failed", true)).toMatchObject({ glyph: "warning", tone: "danger" })
+    expect(statePresentation("failed", true)).toMatchObject({ glyph: "warning", tone: "danger", insteadOfTime: "Failed" })
   })
 
   it("never shows uncertain as failed or delivered", () => {

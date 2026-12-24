@@ -92,8 +92,6 @@ export type ContentNames = {
   readonly user?: (userId: UserID) => PersonPresentation | undefined
   /** Title for the forward line: the source chat's title or the original sender's short name. */
   readonly forwardTitle?: (forward: ForwardHeader) => string | undefined
-  /** A bot's current short name ("Sent via"). */
-  readonly botName?: (userId: UserID) => string | undefined
 }
 
 export type ContentLayout = {

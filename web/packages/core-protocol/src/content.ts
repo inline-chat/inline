@@ -52,6 +52,8 @@ export type PhotoInfo = {
   /** Seconds since the epoch. */
   date?: number
   format?: "jpeg" | "png"
+  /** Some part of it is see-through; unset when the server hasn't checked. */
+  transparent?: boolean
   fileUniqueId?: string
   /** Every stored size except the stripped one, in the server's order. */
   sizes: PhotoSizeInfo[]

@@ -20,9 +20,10 @@
  */
 
 import type { PersonPhoto } from "@inline/chat-ui"
-import { avatarStyle, childId, createId, DialogController, initials, type AvatarStyle, type Part } from "@inline/ui"
+import { avatarLetter, avatarStyle, childId, createId, DialogController, type AvatarStyle, type Part } from "@inline/ui"
 import { computed, effect, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { OpenIntent } from "@inline/view"
+import type { ThreadPicture } from "@inline/view/features"
 import type { QuickSearchItem, QuickSearchModel, QuickSearchSectionKind } from "@inline/view/quick-search"
 import {
   formatHitDate,
@@ -38,13 +39,16 @@ import {
 } from "./present"
 import type { QuickSearchWiring } from "./wiring"
 
-/** What a row's leading icon shows. */
+/** What a row's leading icon shows: a person's photo or letter, a thread's emoji or symbol, a space's letter, a glyph. */
 export type RowVisual =
   | { readonly kind: "photo"; readonly url: string; readonly transparent?: boolean }
-  | { readonly kind: "emoji"; readonly emoji: string }
-  | { readonly kind: "initials"; readonly initials: string; readonly colors: AvatarStyle; readonly shape: "circle" | "square" }
+  | { readonly kind: "letter"; readonly letter: string; readonly colors: AvatarStyle }
+  | ({ readonly kind: "thread" } & ThreadPicture)
+  | { readonly kind: "space"; readonly letter: string }
   | { readonly kind: "command" }
   | { readonly kind: "create" }
+
+export type Visual<K extends RowVisual["kind"]> = Extract<RowVisual, { kind: K }>
 
 /** Everything a row renders, prepared once per item object. */
 export type RowPresentation = {
@@ -83,8 +87,7 @@ export class QuickSearchPaletteController {
   readonly #options: QuickSearchPaletteControllerOptions
   readonly #active = new Map<string, ReadSignal<boolean>>()
   readonly #presentations = new WeakMap<QuickSearchItem, RowPresentation>()
-  readonly #faces = new Map<string, AvatarStyle>()
-  readonly #initials = new Map<string, string>()
+  readonly #faces = new Map<string, Visual<"letter">>()
   readonly #disposers: Dispose[] = []
   #input: HTMLInputElement | null = null
   #list: HTMLElement | null = null
@@ -361,27 +364,21 @@ export class QuickSearchPaletteController {
   // -------------------------------------------------------------------------
   // Presentation
 
-  #face(name: string, seed: string, shape: "circle" | "square"): RowVisual {
-    let colors = this.#faces.get(seed)
-    if (!colors) {
+  #face(name: string): RowVisual {
+    let face = this.#faces.get(name)
+    if (!face) {
       if (this.#faces.size >= FACE_LIMIT) this.#faces.clear()
-      colors = avatarStyle(seed)
-      this.#faces.set(seed, colors)
+      face = { kind: "letter", letter: avatarLetter(name), colors: avatarStyle(name) }
+      this.#faces.set(name, face)
     }
-    let letters = this.#initials.get(name)
-    if (letters === undefined) {
-      if (this.#initials.size >= FACE_LIMIT) this.#initials.clear()
-      letters = initials(name)
-      this.#initials.set(name, letters)
-    }
-    return { kind: "initials", initials: letters, colors, shape }
+    return face
   }
 
   #personVisual(userId: string, name: string, user?: PersonPhoto): RowVisual {
     const photo = user?.photoUrl ? user : this.quickSearch.photo(userId as never)
     return photo.photoUrl
       ? { kind: "photo", url: photo.photoUrl, transparent: photo.photoTransparent }
-      : this.#face(name, name, "circle")
+      : this.#face(name)
   }
 
   #present(item: QuickSearchItem): RowPresentation {
@@ -389,11 +386,10 @@ export class QuickSearchPaletteController {
     const subtitle = item.subtitle && item.subtitle !== item.title ? highlightSegments(item.subtitle, []) : []
     switch (item.kind) {
       case "chat": {
-        const visual: RowVisual = item.emoji
-          ? { kind: "emoji", emoji: item.emoji }
-          : item.peerUserId !== undefined
+        const visual: RowVisual =
+          item.peerUserId !== undefined
             ? this.#personVisual(item.peerUserId, item.title)
-            : this.#face(item.title, item.title, "circle")
+            : { kind: "thread", emoji: item.emoji, reply: item.reply }
         return { visual, title, secondary: subtitle, trailing: kindLabel(item), label: itemLabel(item) }
       }
       case "user":
@@ -405,7 +401,7 @@ export class QuickSearchPaletteController {
           label: itemLabel(item),
         }
       case "space":
-        return { visual: this.#face(item.title, item.title, "square"), title, secondary: [], trailing: kindLabel(item), label: itemLabel(item) }
+        return { visual: { kind: "space", letter: avatarLetter(item.title) }, title, secondary: [], trailing: kindLabel(item), label: itemLabel(item) }
       case "command": {
         const command = this.quickSearch.commands.get(item.commandId)
         const combo = command?.shortcutsFor(this.quickSearch.platform)[0]
@@ -423,8 +419,10 @@ export class QuickSearchPaletteController {
       case "createThread":
         return { visual: { kind: "create" }, title, secondary: [], trailing: kindLabel(item), label: itemLabel(item) }
       case "message": {
-        const visual =
-          item.peerUserId !== undefined ? this.#personVisual(item.peerUserId, item.title) : this.#face(item.title, item.title, "circle")
+        const visual: RowVisual =
+          item.peerUserId !== undefined
+            ? this.#personVisual(item.peerUserId, item.title)
+            : { kind: "thread", ...this.quickSearch.thread(item.chatId) }
         const date = formatHitDate(item.date, (this.#options.now ?? Date.now)())
         return {
           visual,

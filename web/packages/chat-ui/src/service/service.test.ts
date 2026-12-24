@@ -1,7 +1,8 @@
 import type { MessageRow, ServiceContent } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { forwardHeaderModel, viaModel } from "./headers"
+import { forwardHeaderModel } from "./headers"
+import { viaModel } from "./via"
 import { repliesSummaryModel } from "./replies"
 import { isTranscriptSpeech, serviceFallbackText, serviceRowModel } from "./service"
 

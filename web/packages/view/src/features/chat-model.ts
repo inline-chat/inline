@@ -85,6 +85,12 @@ export type ChatWindowState = {
 /** The inclusive range of message IDs a trimmed window keeps (`trimWindow`). */
 export type WindowKeep = { readonly from: MessageID; readonly to: MessageID }
 
+/** Where a thread lives (the Mac's breadcrumb): its space, and the chat of the message it answers. */
+export type ChatPlace = {
+  readonly space?: { readonly id: SpaceID; readonly name: string }
+  readonly parent?: { readonly chatId: ChatID; readonly messageId: MessageID; readonly title: string }
+}
+
 /** Inputs of the chat header. The subtitle also needs the session's connection display. */
 export type ChatHeader = {
   readonly chatId: ChatID
@@ -96,6 +102,8 @@ export type ChatHeader = {
   readonly peerIsBot: boolean
   readonly spaceId?: SpaceID
   readonly parentChatId?: ChatID
+  /** Absent for a direct chat, and for a thread that is in no space and answers no message. */
+  readonly place?: ChatPlace
 }
 
 /** What the timeline controller's `setReadState` takes. */
@@ -309,11 +317,25 @@ export class ChatModel {
       const id = peerUserId.get()
       return id === undefined ? undefined : store.row("user", id).get()
     })
+    const placeOf = (chat: ChatRow): ChatPlace | undefined => {
+      const space = chat.spaceId === undefined ? undefined : store.row("space", chat.spaceId).get()
+      const { parentChatId: parentId, parentMessageId: messageId } = chat
+      const parent = parentId === undefined || messageId === undefined ? undefined : { chatId: parentId, messageId }
+      if (!space && !parent) return undefined
+      const parentRow = parent && store.row("chat", parent.chatId).get()
+      const parentPeer = parentRow?.peerUserId === undefined ? undefined : store.row("user", parentRow.peerUserId).get()
+      return {
+        ...(space ? { space: { id: space.id, name: space.name } } : {}),
+        // The Mac's word while the parent is not on the device; it opens all the same.
+        ...(parent ? { parent: { ...parent, title: parentRow ? chatTitle(parentRow, parentPeer) : "Thread" } } : {}),
+      }
+    }
     this.header = computed(
       () => {
         const chat = chatRow.get()
         const peerId = peerUserId.get()
         const peer = this.peer.get()
+        const place = chat && peerId === undefined ? placeOf(chat) : undefined
         return {
           chatId,
           title: chatTitle(chat, peer, peerId),
@@ -324,6 +346,7 @@ export class ChatModel {
           peerIsBot: peer?.bot === true,
           ...(chat?.spaceId ? { spaceId: chat.spaceId } : {}),
           ...(chat?.parentChatId ? { parentChatId: chat.parentChatId } : {}),
+          ...(place ? { place } : {}),
         }
       },
       { equals: plainEqual },

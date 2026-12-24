@@ -26,8 +26,8 @@ afterEach(async () => {
 let attachmentSeq = 0
 const attachmentId = (): AttachmentId => (++attachmentSeq).toString(16).padStart(24, "0")
 
-const boot = async () => {
-  const mh = new MediaModelHost()
+const boot = async (options?: ConstructorParameters<typeof MediaModelHost>[0]) => {
+  const mh = new MediaModelHost(options)
   running.push(mh)
   mh.model.addUser(2n, "Ada")
   mh.model.addChat({ id: 10n, title: "Design", participants: [2n] })
@@ -231,6 +231,29 @@ describe("sendMedia", () => {
     const [fileUniqueId] = mh.transfers.finalized
     expect((await blobBytes(await cache.read({ fileUniqueId: fileUniqueId!, variant: "f" })))!.length).toBe(PART_SIZE * 3 + 10)
     expect(await uploadsLeft(mh)).toBe(0)
+  })
+
+  it("a photo's row says from its first frame whether the photo is see-through", async () => {
+    const see = async (alpha: number) => {
+      const mh = await boot({
+        imagePreparer: createImagePreparer({
+          decode: async () => ({ width: 800, height: 600, close: () => {} }),
+          draw: () => ({ isTransparent: (below = 255) => alpha < below, encode: async (type) => new Blob([new Uint8Array(500)], { type }) }),
+        }),
+      })
+      const id = attachmentId()
+      mh.intent("attach", { kind: "attachFile", attachmentId: id, file: new Blob([testBytes(5_000, 1) as Uint8Array<ArrayBuffer>]), fileName: "a.png", mimeType: "image/png" })
+      await mh.final("attach")
+      const clientKey = newClientKey()
+      mh.transport.hold()
+      mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey }] })[0]!)
+      await mh.until(() => row(mh, clientKey) != null, "optimistic row")
+      const { media } = row(mh, clientKey)!
+      return media?.kind === "photo" && [media.photo.format, media.photo.transparent]
+    }
+    expect(await see(0)).toEqual(["png", true])
+    // A soft edge: sent as a PNG, and shown in a bubble.
+    expect(await see(200)).toEqual(["png", false])
   })
 
   it("one attachment: optimistic row with its final size, uploaded, sent once with the media ID", async () => {

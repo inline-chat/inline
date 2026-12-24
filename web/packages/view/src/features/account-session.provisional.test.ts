@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { receivedMessageRowId, rowKeyOf, type MessageRow, type Row } from "@inline/core-protocol"
+import { spaceId } from "@inline/ids"
 import { effect, type ClientSnapshotData } from "@inline/reactive"
 import { AccountSession, relatedRowKeys } from "./account-session"
 import type { SidebarItem } from "./sidebar-model"
@@ -202,6 +203,8 @@ describe("AccountSession from a boot snapshot", () => {
     const w = world()
     expect(relatedRowKeys(w.dialogs[0]!)).toEqual(["chat:10", "user:2", "draft:10"])
     expect(relatedRowKeys(w.chats[0]!)).toEqual(["user:2", `message:${receivedMessageRowId(cid(10), mid(3))}`])
+    // The header's second line, "Space / Parent chat".
+    expect(relatedRowKeys({ kind: "chat", id: cid(11), spaceId: spaceId(9), parentChatId: cid(10) })).toEqual(["space:9", "chat:10"])
     expect(relatedRowKeys(w.messages[1]!)).toEqual(["user:2", "chat:10", "draft:10"])
     expect(relatedRowKeys(w.me)).toEqual([])
   })

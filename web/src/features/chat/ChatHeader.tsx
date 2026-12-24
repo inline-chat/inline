@@ -3,16 +3,19 @@
  * subtitle is `chatSubtitle` from the session (rule 15): typing, then "bot"
  * for a direct message with a bot. While the sidebar is hidden the connection
  * state comes first (the sidebar's status line has it otherwise). Typing and other compose activity (rule 15's second
- * place) draws as `TypingLine`: the accent color with the Mac's dots.
+ * place) draws as `TypingLine`: the accent color with the Mac's dots. With
+ * none of them a thread says where it lives: "Space / Parent chat".
  */
 
 import { peerLocalTime } from "@inline/chat-ui"
 import type { UserRow } from "@inline/core-protocol"
+import type { ChatID, MessageID, SpaceID } from "@inline/ids"
 import { computed, signal, type ReadSignal } from "@inline/reactive"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
-import type { ChatSubtitle } from "@inline/view/features"
+import { space } from "@inline/ui/tokens/space.stylex"
+import type { ChatPlace, ChatSubtitle } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { sx } from "@inline/ui/solid"
 import { Show } from "solid-js"
@@ -38,7 +41,14 @@ export const subtitleText = (subtitle: ChatSubtitle): string | undefined => {
  * `onOpenInfo`: the title opens chat info (the Mac opens it from the title
  * in the toolbar). Without it the title is plain text.
  */
-export function ChatHeader(props: { chat: OpenChat; onOpenInfo?: () => void; localTime?: ReadSignal<string | undefined> }) {
+export function ChatHeader(props: {
+  chat: OpenChat
+  onOpenInfo?: () => void
+  localTime?: ReadSignal<string | undefined>
+  onOpenSpace: (spaceId: SpaceID) => void
+  /** To the message the thread answers. */
+  onOpenParent: (chatId: ChatID, messageId: MessageID) => void
+}) {
   const header = () => props.chat.header.get()
   const subtitle = () => props.chat.subtitle.get()
   // A direct chat's quiet line: the peer's local time when it differs (Mac toolbar title).
@@ -60,7 +70,14 @@ export function ChatHeader(props: { chat: OpenChat; onOpenInfo?: () => void; loc
             </button>
           </Show>
         </h1>
-        <Show when={text()}>
+        <Show
+          when={text()}
+          fallback={
+            <Show when={header().place}>
+              {(place) => <PlaceLine place={place()} onOpenSpace={props.onOpenSpace} onOpenParent={props.onOpenParent} />}
+            </Show>
+          }
+        >
           <p role="status" {...sx(styles.subtitle, subtitle().kind === "connection" && styles.connection)}>
             <Show when={subtitle().kind === "typing"} fallback={<span dir="auto">{text()}</span>}>
               <ActivityLine chat={props.chat} />
@@ -68,6 +85,47 @@ export function ChatHeader(props: { chat: OpenChat; onOpenInfo?: () => void; loc
           </p>
         </Show>
       </div>
+    </div>
+  )
+}
+
+/** Where a thread lives (the Mac's breadcrumb): its space, then the chat of the message it answers. Each part opens. */
+function PlaceLine(props: {
+  place: ChatPlace
+  onOpenSpace: (spaceId: SpaceID) => void
+  onOpenParent: (chatId: ChatID, messageId: MessageID) => void
+}) {
+  return (
+    <div {...stylex.attrs(styles.place)}>
+      <Show when={props.place.space}>
+        {(owner) => (
+          <button
+            type="button"
+            aria-label={`Open Space ${owner().name}`}
+            onClick={() => props.onOpenSpace(owner().id)}
+            {...stylex.attrs(styles.placePart, styles.placeSpace)}
+          >
+            <span dir="auto">{owner().name}</span>
+          </button>
+        )}
+      </Show>
+      <Show when={props.place.space && props.place.parent}>
+        <span aria-hidden="true" {...stylex.attrs(styles.placeSlash)}>
+          /
+        </span>
+      </Show>
+      <Show when={props.place.parent}>
+        {(parent) => (
+          <button
+            type="button"
+            aria-label={`Open Parent Chat ${parent().title}`}
+            onClick={() => props.onOpenParent(parent().chatId, parent().messageId)}
+            {...stylex.attrs(styles.placePart)}
+          >
+            <span dir="auto">{parent().title}</span>
+          </button>
+        )}
+      </Show>
     </div>
   )
 }
@@ -159,4 +217,33 @@ const styles = stylex.create({
   connection: {
     color: color.titleTextGray,
   },
+  // The parts' padding hangs out, so their text starts under the title's.
+  place: { display: "flex", alignItems: "center", gap: space.xs, minInlineSize: 0, marginInlineStart: "-5px" },
+  placePart: {
+    display: "block",
+    flexShrink: 1,
+    minInlineSize: "3em",
+    margin: 0,
+    paddingBlock: "1px",
+    paddingInline: "5px",
+    borderWidth: 0,
+    borderRadius: "5px",
+    backgroundColor: { default: "transparent", ":hover": color.controlHover, ":active": color.controlPressed },
+    color: color.secondaryLabel,
+    fontFamily: "inherit",
+    fontSize: font.sizeSubheadline,
+    lineHeight: font.lineHeightTight,
+    textAlign: "start",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    cursor: "default",
+    outlineStyle: { default: "none", ":focus-visible": "solid" },
+    outlineWidth: 2,
+    outlineColor: color.focusRing,
+    outlineOffset: -1,
+  },
+  // Short of room, the space's name gives way first.
+  placeSpace: { flexShrink: 1000 },
+  placeSlash: { color: color.tertiaryLabel, fontSize: font.sizeSubheadline, lineHeight: font.lineHeightTight },
 })

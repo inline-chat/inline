@@ -36,9 +36,11 @@ import {
   type MessageRowHandlers,
   MessageRowSignalView,
   presentSender,
+  presentVia,
   slottedContent,
   UnreadLineRow,
 } from "../../features/message"
+import { QuickActions } from "../../features/message/QuickActions"
 import { createContentEnv, MessageContent } from "../../features/content"
 import { STREAM_ROW_ID, userById, VIEWER_ID } from "./fixtures"
 import { exposeLab, MessageLab } from "./lab-model"
@@ -155,7 +157,6 @@ const contentEnv = createContentEnv({
       const sender = presentSender(user)
       return { name: sender.fullName, seed: sender.seed, ...personPhoto(sender) }
     },
-    botName: (id) => (userById.get(id)?.username ?? undefined),
   },
 })
 
@@ -174,6 +175,7 @@ const contextFor = (isDM: boolean): MessageRowContext => {
       isDM,
       handlers,
       actions: lab.actions,
+      quickActions: () => QuickActions,
       content,
       highlightRangesFor,
       highlightText: () => highlightTextDocument,
@@ -231,6 +233,10 @@ function LabRow(props: {
   // Presentations for the row's first message, built once per row (the lab's rows keep their ID).
   const sender = createMemo(() => lab.sender(props.initial))
   const reply = createMemo(() => lab.reply(props.initial))
+  const via = createMemo(() => {
+    const { via } = props.initial
+    return via && presentVia(via, sender(), via.kind === "bot" ? userById.get(via.botUserId) : undefined)
+  })
   // The row is keyed by its ID, so its probe key is fixed for its life: read once.
   const probeKey = untrack(() => props.probeId ?? props.rowId)
   return (
@@ -243,6 +249,7 @@ function LabRow(props: {
         context={props.context}
         sender={sender()}
         reply={reply()}
+        via={via()}
         highlight={lab.highlightFor(props.rowId).get()}
       />
       <span aria-hidden="true" {...stylex.attrs(styles.badge)} />
@@ -451,10 +458,10 @@ function Lab() {
             Content
           </h2>
           <p {...stylex.attrs(styles.hint)}>
-            The real content views in the row&apos;s slots: a photo above its caption, a link preview and &quot;Sent
-            via&quot; below the text, bot buttons and a reply summary under the bubble, a sticker and a PNG without a
-            caption with no bubble, and rich blocks in place of the text (it must appear once). Media has no URL here,
-            so boxes show their reserved size.
+            The real content views in the row&apos;s slots: a photo out to the bubble&apos;s edges above its caption,
+            a link preview and a reply summary below the text, &quot;Sent via&quot; before the time, bot buttons
+            under the bubble, a sticker and a see-through picture without a caption with no bubble, and rich blocks in place of the text
+            (it must appear once). Media has no URL here, so boxes show their reserved size.
           </p>
           <ContentRows context={context()} />
         </section>

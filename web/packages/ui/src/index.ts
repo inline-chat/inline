@@ -54,7 +54,7 @@ export { normalizeText } from "./foundations/normalize-text"
 export { findTypeaheadMatch, Typeahead, type TypeaheadItem } from "./foundations/typeahead"
 
 // Controllers
-export { type AvatarStyle, avatarPalette, avatarPaletteIndex, avatarSeed, avatarStyle, initials } from "./avatar/avatar"
+export { avatarLetter, type AvatarStyle, avatarPalette, avatarPaletteIndex, avatarSeed, avatarStyle, firstCharacter } from "./avatar/avatar"
 export {
   type ComboboxOptions,
   ComboboxController,

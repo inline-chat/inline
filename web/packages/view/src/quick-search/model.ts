@@ -87,6 +87,7 @@ export type QuickSearchChatItem = ItemBase & {
   readonly peerUserId?: UserID
   readonly spaceId?: SpaceID
   readonly emoji?: string
+  readonly reply?: true
   readonly unread: boolean
 }
 
@@ -233,6 +234,7 @@ const chatItem = (candidate: ChatCandidate, section: QuickSearchSectionKind, que
   ...(candidate.peerUserId !== undefined ? { peerUserId: candidate.peerUserId } : {}),
   ...(candidate.spaceId !== undefined ? { spaceId: candidate.spaceId } : {}),
   ...(candidate.emoji !== undefined ? { emoji: candidate.emoji } : {}),
+  ...(candidate.reply ? { reply: true } : {}),
   unread: candidate.unread,
 })
 

@@ -27,7 +27,7 @@ import { ArrowDownIcon } from "./icons"
 import type { OpenIntentMap } from "./keyboard"
 import { badgeText, emptyText, LOADING_LABEL, unreadBelowLabel, unreadBelowValue } from "./labels"
 import { SidebarController, type SidebarCallbacks, type SidebarOpenEvent } from "./sidebar-controller"
-import { SidebarRow, type UnreadStyle } from "./SidebarRow"
+import { NewThreadRow, SidebarRow, type UnreadStyle } from "./SidebarRow"
 
 export type SidebarViewProps = {
   /** The session's sidebar model (`session.sidebar`). */
@@ -52,6 +52,8 @@ export type SidebarViewProps = {
    * `createComposeActivityIndex`. A change updates that row alone.
    */
   typingFor?: SidebarTypingSource
+  /** Start a thread: the "New thread" row above the open chats, or above all chats. Without it there is none. */
+  onNewThread?: () => void
   /** After a row opened its chat. Focus stays in the list unless this moves it. */
   onOpened?: (event: SidebarOpenEvent) => void
   /** Put a chat somewhere else: its row was dragged there. False when refused. Without it rows cannot be dragged. */
@@ -91,11 +93,13 @@ export function SidebarView(props: SidebarViewProps) {
   }
   // A memo: the app reads it from one of our signals, which the factory below does not track.
   const density = createMemo(() => props.density ?? "standard")
+  const newThread = createMemo(() => props.onNewThread !== undefined)
   // Rebuilt when the model, density, ready, handle, os or label change (read here, tracked).
   const controller = createDerivedModel(() => {
     const built = new SidebarController({
       model: props.model,
       density: density(),
+      newThread: newThread(),
       ...(props.ready ? { ready: props.ready } : {}),
       ...(props.failed ? { failed: props.failed } : {}),
       ...(props.handle ? { handle: props.handle } : {}),
@@ -115,7 +119,12 @@ export function SidebarView(props: SidebarViewProps) {
       {/* Keyed: a new controller is a new list (its parts hold the old one's elements). */}
       <Show when={controller()} keyed>
         {(current) => (
-          <SidebarBody controller={current} unreadStyle={props.unreadStyle ?? "count"} onRetry={props.onRetry} />
+          <SidebarBody
+            controller={current}
+            unreadStyle={props.unreadStyle ?? "count"}
+            onNewThread={props.onNewThread}
+            onRetry={props.onRetry}
+          />
         )}
       </Show>
       <Show when={footer()}>
@@ -125,11 +134,23 @@ export function SidebarView(props: SidebarViewProps) {
   )
 }
 
-function SidebarBody(props: { controller: SidebarController; unreadStyle: UnreadStyle; onRetry: (() => void) | undefined }) {
+function SidebarBody(props: {
+  controller: SidebarController
+  unreadStyle: UnreadStyle
+  onNewThread: (() => void) | undefined
+  onRetry: (() => void) | undefined
+}) {
   const status = () => props.controller.status.get()
+  const gap = () => props.controller.gap.get()
   return (
     <div {...stylex.attrs(styles.body)}>
       <div ref={attach(props.controller.scroller)} {...stylex.attrs(styles.scroller)}>
+        <Show when={gap().line > 0}>
+          <div ref={attach(props.controller.line)} aria-hidden="true" {...stylex.attrs(styles.separator)} />
+        </Show>
+        <Show when={gap().size > gap().line}>
+          <NewThreadRow controller={props.controller} onPress={() => props.onNewThread?.()} />
+        </Show>
         <SidebarList controller={props.controller} unreadStyle={props.unreadStyle} />
         <Show when={status() === "loading"}>
           <FirstLoad controller={props.controller} />
@@ -201,7 +222,7 @@ function FirstLoad(props: { controller: SidebarController }) {
 function EmptyState(props: { controller: SidebarController }) {
   const text = () => emptyText(props.controller.mode.get())
   return (
-    <div role="status" {...stylex.attrs(styles.empty)}>
+    <div role="status" {...sx(styles.empty, dynamic.below(`${40 + props.controller.gap.get().size}px`))}>
       <p {...stylex.attrs(styles.emptyTitle)}>{text().title}</p>
       <p {...stylex.attrs(styles.emptyBody)}>{text().body}</p>
     </div>
@@ -282,6 +303,18 @@ const styles = stylex.create({
       ":focus-visible": `2px solid ${color.focusRing}`,
     },
     outlineOffset: "-2px",
+  },
+  // Mac `SidebarCollectionOpenSeparatorView`: the system's separator, a little lighter, across the rows' content.
+  separator: {
+    position: "absolute",
+    insetBlockStart: "7px",
+    insetInlineStart: "19px",
+    insetInlineEnd: "7px",
+    borderBlockStartWidth: "1px",
+    borderBlockStartStyle: "solid",
+    borderBlockStartColor: color.separator,
+    opacity: 0.7,
+    pointerEvents: "none",
   },
   placeholder: {
     position: "absolute",
@@ -391,5 +424,6 @@ const styles = stylex.create({
 })
 
 const dynamic = stylex.create({
+  below: (value: string) => ({ insetBlockStart: value }),
   width: (value: string) => ({ width: value }),
 })

@@ -22,7 +22,7 @@ import { rowKey, type ChatRow, type DialogRow, type RowKey, type SpaceRow, type 
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, untracked, type Clock, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
 import { detectPlatform, type CommandRegistry, type Destination, type OpenIntent, type Platform, type ScopeId } from "@inline/view"
-import { destinationChatId, type AccountSession } from "@inline/view/features"
+import { destinationChatId, threadPicture, type AccountSession, type ThreadPicture } from "@inline/view/features"
 import {
   QuickSearchModel,
   UsageStore,
@@ -114,6 +114,8 @@ export interface QuickSearchWiring {
   perform(outcome: QuickSearchOutcome): boolean
   /** A photo URL for a person, from the rows in memory. */
   photo(userId: UserID): PersonPhoto
+  /** A thread's emoji or symbol, from the rows in memory. */
+  thread(chatId: ChatID): ThreadPicture
   /** Forget all usage (sign-out). */
   clearUsage(): void
   dispose(): void
@@ -333,6 +335,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     },
     perform,
     photo: (userId) => personPhoto(store.peekRow(rowKey("user", userId)) as UserRow | undefined),
+    thread: (chatId) => threadPicture(store.peekRow(rowKey("chat", chatId)) as ChatRow | undefined),
     clearUsage: () => usage.clear(),
     dispose: () => {
       if (disposed) return

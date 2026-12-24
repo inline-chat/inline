@@ -275,12 +275,17 @@ const styles = stylex.create({
     whiteSpace: "nowrap",
   },
   content: { display: "flex", flexDirection: "column", minBlockSize: 0, minInlineSize: 0 },
+  // The body's column, so the title starts where its cards do.
   header: {
+    boxSizing: "border-box",
     display: "flex",
     alignItems: "center",
     gap: space.md,
+    inlineSize: "100%",
+    maxInlineSize: "720px",
+    marginInline: "auto",
     paddingBlock: space.lg,
-    paddingInline: space.xxl,
+    paddingInline: { default: space.xxl, [NARROW]: space.lg },
   },
   back: { display: { default: "none", [NARROW]: "inline-flex" } },
   // The chevron points back in either direction.

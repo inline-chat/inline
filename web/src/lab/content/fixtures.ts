@@ -11,12 +11,15 @@ import type {
   EntityType,
   MessageRow,
   PhotoInfo,
+  RepliesSummary,
   TextRange,
   UserRow,
+  ViaInfo,
   VideoInfo,
   VoiceInfo,
 } from "@inline/core-protocol"
 import type { ChatID, FileID, InlineID, MessageID, PhotoID, UserID } from "@inline/ids"
+import type { ReplyPresentation } from "../../features/message"
 import type { Picture } from "./pictures"
 
 export const CHAT_ID = "88" as ChatID
@@ -39,7 +42,7 @@ export const userById = new Map(USERS.map((row) => [row.id, row]))
 export type Behavior = "fast" | "slow" | "fail" | "never" | "missing"
 
 export type MediaFactory = {
-  photo(id: string, picture: Picture, behavior: Behavior, options?: { format?: "png"; noStripped?: boolean }): PhotoInfo
+  photo(id: string, picture: Picture, behavior: Behavior, options?: { format?: "png"; transparent?: boolean; noStripped?: boolean }): PhotoInfo
   video(id: string, picture: Picture, behavior: Behavior, info: { duration: number; animated?: boolean }): VideoInfo
   voice(id: string, seconds: number, behavior: Behavior): VoiceInfo
 }
@@ -101,7 +104,13 @@ const blockMessage = (from: string, build: (t: ReturnType<typeof textBuilder>) =
 // ---------------------------------------------------------------------------
 // Media
 
-export type Fixture = { readonly title: string; readonly row: MessageRow }
+export type Fixture = {
+  readonly title: string
+  readonly row: MessageRow
+  /** The messages the row draws as one album, itself among them. */
+  readonly album?: readonly MessageRow[]
+  readonly reply?: ReplyPresentation
+}
 
 export const mediaFixtures = (media: MediaFactory): Fixture[] => [
   {
@@ -135,7 +144,7 @@ export const mediaFixtures = (media: MediaFactory): Fixture[] => [
     }),
   },
   {
-    title: "PNG without caption (no bubble background)",
+    title: "See-through picture without a caption (no bubble)",
     row: message("3", "", {
       media: {
         kind: "photo",
@@ -211,6 +220,14 @@ export const mediaFixtures = (media: MediaFactory): Fixture[] => [
   {
     title: "Own voice note",
     row: message(VIEWER_ID, "", { media: { kind: "voice", voice: media.voice("a2", 4, "fast") } }),
+  },
+  {
+    title: "Long voice note with words",
+    row: message("3", "Notes from the call, the pricing part starts at one minute", { media: { kind: "voice", voice: media.voice("a3", 105, "fast") } }),
+  },
+  {
+    title: "Voice note that cannot be had",
+    row: message("5", "", { media: { kind: "voice", voice: media.voice("a4", 20, "missing") } }),
   },
 ]
 
@@ -663,6 +680,74 @@ export const streamRow = (id: string, words: number, startedAt: number): Message
 export const STREAM_TOTAL_WORDS = STREAM_PIECES.reduce((sum, piece) => sum + piece.split(" ").length, 0)
 
 // ---------------------------------------------------------------------------
+// Pictures at the bubble's edges
+
+export const pictureFixtures = (media: MediaFactory): Fixture[] => {
+  const photo = (id: string, width: number, height: number, hue: number): Partial<MessageRow> => ({
+    media: { kind: "photo", photo: media.photo(id, { width, height, hue, label: "" }, "fast") },
+  })
+  const sticker = (id: string): Partial<MessageRow> => ({
+    media: { kind: "photo", sticker: true, photo: media.photo(id, { width: 512, height: 512, hue: 48, label: "", transparent: true }, "fast", { format: "png" }) },
+  })
+  const file = (id: string, fileName: string): Partial<MessageRow> => ({
+    media: { kind: "document", document: { id: id as FileID, fileName, mimeType: "application/pdf", size: 480_000 } },
+  })
+  const album = (title: string, from: string, text: string, items: Partial<MessageRow>[], extra: Partial<MessageRow> = {}): Fixture => {
+    const rows = items.map((item) => message(from, "", item))
+    return { title, row: { ...rows[0]!, text, ...extra }, album: rows }
+  }
+  const reactions = [
+    { emoji: "❤️", count: 3, mine: true },
+    { emoji: "👏", count: 1, mine: false },
+  ]
+  const reply: ReplyPresentation = {
+    messageId: "1000" as MessageID,
+    senderName: "Grace",
+    color: "#a259ff",
+    text: "Which one do we use for the launch post, the wide one or the square one?",
+    missing: false,
+  }
+  return [
+    { title: "Photo alone", row: message("2", "", photo("e1", 1200, 800, 20)) },
+    { title: "Own photo alone, being sent", row: message(VIEWER_ID, "", { ...photo("e2", 1200, 800, 210), state: "sending" }) },
+    { title: "Own photo alone that was not sent", row: message(VIEWER_ID, "", { ...photo("e3", 1200, 800, 100), state: "failed" }) },
+    {
+      title: "Screenshot alone, an opaque PNG",
+      row: message("6", "", { media: { kind: "photo", photo: media.photo("e14", { width: 1200, height: 760, hue: 205, label: "Screenshot" }, "fast", { format: "png", transparent: false }) } }),
+    },
+    { title: "Photo alone with reactions", row: message("3", "", { ...photo("e4", 900, 1200, 280), reactions }) },
+    { title: "Own photo alone with reactions", row: message(VIEWER_ID, "", { ...photo("e5", 1200, 900, 160), reactions }) },
+    { title: "Photo as a reply", row: message("2", "", { ...photo("e6", 700, 900, 40), replyToMessageId: "1000" as MessageID }), reply },
+    { title: "Photo as a reply, with words", row: message(VIEWER_ID, "This one, it reads better in the feed", { ...photo("e7", 1200, 900, 330), replyToMessageId: "1000" as MessageID }), reply },
+    {
+      title: "Forwarded photo with words",
+      row: message("6", "From the offsite", { ...photo("e8", 1200, 800, 60), forward: { fromPeer: { kind: "chat", chatId: "99" as ChatID }, fromMessageId: "5" as MessageID } }),
+    },
+    {
+      title: "Photo with buttons",
+      row: message("5", "", {
+        ...photo("e9", 900, 700, 120),
+        actions: [[{ actionId: "p1", text: "Use this one", style: "primary", action: { kind: "callback" } }, { actionId: "p2", text: "Try again", style: "default", action: { kind: "callback" } }]],
+      }),
+    },
+    { title: "Narrow photo under a long caption (it stands in the middle of its blurred preview)", row: message("2", "The tall one from the entrance, before the sign went up. The second try is a little sharper, I think", photo("e10", 500, 1400, 250)) },
+    { title: "Small photo with a caption", row: message("3", "The new icon", photo("e11", 64, 64, 300)) },
+    { title: "Photo with a link preview", row: message("6", "The post is out", { ...photo("e12", 1200, 800, 190), attachments: [{ kind: "urlPreview", id: "e12u" as InlineID, url: "https://example.com/notes", title: "Meeting notes", iconEmoji: "📝" }] }) },
+    { title: "Photo alone with a reply thread", row: message("2", "", { ...photo("e15", 1200, 800, 340), replies: thread(3) }) },
+    { title: "Photo sent via an agent", row: message(VIEWER_ID, "", { ...photo("e16", 1200, 800, 170), via: codex }) },
+    { title: "Sticker with a reply thread", row: message("4", "", { ...sticker("e17"), replies: thread(2) }) },
+    { title: "Own sticker with a reply thread", row: message(VIEWER_ID, "", { ...sticker("e18"), replies: thread(2) }) },
+    { title: "Sticker with reactions", row: message("4", "", { ...sticker("e13"), reactions }) },
+    album("Album of three", "2", "", [photo("f1", 1200, 800, 10), photo("f2", 800, 1200, 90), photo("f3", 1000, 1000, 200)]),
+    album("Own album with words and reactions", VIEWER_ID, "Saturday at the lake", [photo("f4", 1200, 800, 30), photo("f5", 1200, 800, 140), photo("f6", 800, 1100, 220), photo("f7", 1100, 900, 310)], { reactions }),
+    album("Album with a file", "3", "Two mockups and the brief", [photo("f8", 1200, 900, 70), photo("f9", 900, 900, 260), file("f10", "Launch brief.pdf")]),
+    album("Album of files", VIEWER_ID, "", [file("f11", "Contract.pdf"), file("f12", "Contract, signed copy for the archive.pdf")]),
+    { title: "Emoji alone with reactions", row: message("2", "🎉", { reactions }) },
+    { title: "Own emoji alone", row: message(VIEWER_ID, "👍", {}) },
+  ]
+}
+
+// ---------------------------------------------------------------------------
 // Attachments and buttons
 
 export const attachmentFixtures = (media: MediaFactory): Fixture[] => [
@@ -684,7 +769,7 @@ export const attachmentFixtures = (media: MediaFactory): Fixture[] => [
     }),
   },
   {
-    title: "Large video preview (YouTube, slow image) and an X post",
+    title: "Video link (YouTube, slow image)",
     row: message("3", "Worth a watch", {
       attachments: [
         {
@@ -698,14 +783,71 @@ export const attachmentFixtures = (media: MediaFactory): Fixture[] => [
           duration: 1265,
           mediaType: "video",
           photo: media.photo("u3p", { width: 1280, height: 720, hue: 0, label: "Video" }, "slow"),
+          layout: { hasLargeMedia: true, showLargeMedia: true },
         },
+      ],
+    }),
+  },
+  {
+    title: "Post on X, words alone",
+    row: message("2", "https://x.com/inline/status/1", {
+      attachments: [
         {
           kind: "urlPreview",
           id: "u4" as InlineID,
           url: "https://x.com/inline/status/1",
           provider: "x",
           author: "Inline",
-          description: "Web app foundation landed today. Rows paint from local data in the first frame.",
+          title: "Inline (@inline) on X",
+          description: "Web app foundation landed today.\n\nRows paint from local data in the first frame.",
+          layout: { hasLargeMedia: true, showLargeMedia: true },
+        },
+      ],
+    }),
+  },
+  {
+    title: "Own message with a post on X, its picture and its author's photo",
+    row: message(VIEWER_ID, "This is the one I meant", {
+      attachments: [
+        {
+          kind: "urlPreview",
+          id: "u6" as InlineID,
+          url: "https://x.com/inline/status/2",
+          provider: "x",
+          author: "Inline",
+          title: "Inline (@inline) on X",
+          description: "New sidebar, same speed.",
+          photo: media.photo("u6p", { width: 900, height: 1200, hue: 260, label: "Tall" }, "fast"),
+          authorPhoto: media.photo("u6a", { width: 96, height: 96, hue: 20, label: "" }, "fast"),
+          layout: { hasLargeMedia: true, showLargeMedia: true },
+        },
+      ],
+    }),
+  },
+  {
+    title: "Own message with two video links (small cards), the second without a picture",
+    row: message(VIEWER_ID, "Both talks from yesterday, the second one is the shorter of the two and starts with the demo", {
+      attachments: [
+        {
+          kind: "urlPreview",
+          id: "u7" as InlineID,
+          url: "https://www.youtube.com/watch?v=one",
+          provider: "youtube",
+          title: "Designing a desktop-grade chat client",
+          duration: 1265,
+          mediaType: "video",
+          photo: media.photo("u7p", { width: 1280, height: 720, hue: 0, label: "" }, "fast"),
+          layout: { hasLargeMedia: true, showLargeMedia: false },
+        },
+        {
+          kind: "urlPreview",
+          id: "u8" as InlineID,
+          url: "https://www.loom.com/share/two",
+          provider: "loom",
+          title: "The demo in three minutes",
+          duration: 184,
+          mediaType: "video",
+          layout: { hasLargeMedia: true, showLargeMedia: false },
         },
       ],
     }),
@@ -754,16 +896,39 @@ export const attachmentFixtures = (media: MediaFactory): Fixture[] => [
 // ---------------------------------------------------------------------------
 // Headers and service rows
 
+const codex: ViaInfo = { kind: "app", app: "codex", name: "Codex" }
+
+const thread = (count: number, extra: Partial<RepliesSummary> = {}): RepliesSummary => ({
+  kind: "reply",
+  chatId: "101" as ChatID,
+  count,
+  hasUnread: false,
+  recentUserIds: ["3", "4", "6"].slice(0, count) as UserID[],
+  ...extra,
+})
+
 export const headerFixtures = (): Fixture[] => [
   { title: "Forwarded from a chat", row: message("2", "Forwarded note", { forward: { fromPeer: { kind: "chat", chatId: "99" as ChatID }, fromMessageId: "5" as MessageID } }) },
   { title: "Forwarded from a private chat (unknown source)", row: message(VIEWER_ID, "Forwarded by me", { forward: { fromUserId: "77" as UserID } }) },
   { title: "Sent via an agent", row: message("2", "Pushed the fix.", { via: { kind: "app", app: "claude-code", name: "Claude Code" } }) },
   { title: "Sent via a bot", row: message("3", "Nightly report is ready.", { via: { kind: "bot", botUserId: "5" as UserID, name: "Reporter" } }) },
+  { title: "Own message sent via an agent", row: message(VIEWER_ID, "Pushed the fix.", { via: codex, editDate: 1_700_000_500 }) },
+  {
+    title: "Own long message sent via an agent",
+    row: message(VIEWER_ID, "Pushed the fix. The build was slow because every package ran its checks twice, once for the types and once more for the tests.", { via: codex, reactions: [{ emoji: "👍", count: 1, mine: false }] }),
+  },
+  {
+    title: "Sent via a bot with a long name",
+    row: message("3", "Done.", { via: { kind: "bot", botUserId: "404" as UserID, name: "The very thorough and slightly chatty release notes and changelog assistant for the whole company" } }),
+  },
   {
     title: "Reply thread summary (unread, three avatars)",
-    row: message("2", "Should we ship Friday?", {
-      replies: { kind: "reply", chatId: "101" as ChatID, count: 12, hasUnread: true, recentUserIds: ["3", "4", "6", "1"] as UserID[] },
-    }),
+    row: message("2", "Should we ship Friday?", { replies: thread(12, { hasUnread: true }) }),
+  },
+  { title: "Reply thread summary in your own message", row: message(VIEWER_ID, "Should we ship Friday?", { replies: thread(2, { hasUnread: true }), reactions: [{ emoji: "👍", count: 2, mine: false }] }) },
+  {
+    title: "Reply thread summary under a link preview",
+    row: message("6", "Notes from today", { attachments: [{ kind: "urlPreview", id: "h1" as InlineID, url: "https://example.com/notes", title: "Meeting notes", iconEmoji: "📝" }], replies: thread(1) }),
   },
   {
     title: "Subthread summary with a title",

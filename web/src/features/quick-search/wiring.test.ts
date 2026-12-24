@@ -199,6 +199,19 @@ describe("wireQuickSearch", () => {
     expect(titles(s)[0]).toBe("spaces:Quiet corner")
   })
 
+  it("knows a thread's picture: its emoji, else whether it answers a message", async () => {
+    const s = setup()
+    const data = standardData()
+    data.rows.push(
+      chat(13, { title: "Party", emoji: "🎉" }),
+      chat(14, { title: "Cake", parentChatId: cid(13), parentMessageId: "1" as MessageID }),
+    )
+    await s.seed(data)
+    expect(s.quickSearch.thread(cid(13))).toEqual({ emoji: "🎉" })
+    expect(s.quickSearch.thread(cid(14))).toEqual({ reply: true })
+    expect(s.quickSearch.thread(cid(11))).toEqual({})
+  })
+
   it("skips the extra lists when asked, searching the visible sidebar only", async () => {
     const s = setup({ includeAllChats: false })
     expect([...s.live().values()].filter((q) => q.kind === "sidebar")).toHaveLength(2)
