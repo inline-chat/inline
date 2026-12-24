@@ -371,6 +371,14 @@ public final class AgentWorkStateStore: ObservableObject {
     return runtimeInfos[botUserID]
   }
 
+  /// An older bridge leaves an open session as it is when a thread has nothing
+  /// picked, and may start a new one on another model than the default it
+  /// lists. There the default is a pick like any other, sent by name. So it is
+  /// for a bridge whose version the app doesn't know.
+  public func needsDefaultsByName(botUserID: Int64?) -> Bool {
+    botUserID.flatMap(runtimeInfo(botUserID:))?.returnsToDefaults != true
+  }
+
   func setDeclaresOutputMode(_ declares: Bool, botUserID: Int64) {
     guard outputModeBotUserIDs.contains(botUserID) != declares else { return }
     if declares { outputModeBotUserIDs.insert(botUserID) } else { outputModeBotUserIDs.remove(botUserID) }

@@ -2284,6 +2284,9 @@ impl Runtime {
     fn remember_permission(&self, chat_id: i64, change: &SettingsChange) {
         if change.permission_mode.is_some() {
             self.end_thread_yes(chat_id);
+            if let Err(error) = self.agent.ledger.save_thread_plans(chat_id, false) {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} plan mode not ended: {error}");
+            }
         }
         let Some(mode) = settings::permission_pick(change) else {
             return;

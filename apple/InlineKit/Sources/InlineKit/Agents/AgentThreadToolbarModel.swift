@@ -27,7 +27,7 @@ public final class AgentThreadToolbarModel: ObservableObject {
   @Published public private(set) var catalog: AgentConfigurationCatalogSnapshot?
   @Published public private(set) var context: InlineProtocol.AgentThreadContext?
   @Published public private(set) var canEditProject = false
-  @Published public private(set) var canEdit = false
+  @Published public internal(set) var canEdit = false
   @Published public private(set) var editabilityResolved = false
   @Published public private(set) var isUpdating = false
 
@@ -193,22 +193,35 @@ public final class AgentThreadToolbarModel: ObservableObject {
     return updatedContext { $0.projectID = id }
   }
 
+  private var needsDefaultsByName: Bool {
+    AgentWorkStateStore.shared.needsDefaultsByName(botUserID: context?.botUserID)
+  }
+
+  /// Picking the default clears the choice, so the thread goes on following it.
+  /// Another model starts at its own usual level. An older bridge gets both by
+  /// name.
   public func contextSelectingModel(_ id: String?) -> InlineProtocol.AgentThreadContext? {
-    updatedContext { configuration in
-      if let id { configuration.modelID = id } else { configuration.clearModelID() }
-      let nextModelID = id ?? catalog?.defaultModelID
-      if nextModelID != effectiveModelID,
-         configuration.hasReasoningEffortID,
-         let catalog,
-         catalog.compatibleReasoningEffortID(configuration.reasoningEffortID, forModelID: nextModelID) == nil
-      {
+    let id = id ?? catalog?.defaultModelID
+    let isNew = id != effectiveModelID
+    let byName = needsDefaultsByName
+    return updatedContext { configuration in
+      if let id, byName || id != catalog?.defaultModelID {
+        configuration.modelID = id
+      } else {
+        configuration.clearModelID()
+      }
+      guard isNew else { return }
+      if byName, let level = catalog?.defaultReasoningEffortID(forModelID: id) {
+        configuration.reasoningEffortID = level
+      } else {
         configuration.clearReasoningEffortID()
       }
     }
   }
 
   public func contextSelectingReasoning(_ id: String?) -> InlineProtocol.AgentThreadContext? {
-    updatedContext { configuration in
+    let id = id ?? (needsDefaultsByName ? catalog?.defaultReasoningEffortID(forModelID: effectiveModelID) : nil)
+    return updatedContext { configuration in
       if let id {
         configuration.reasoningEffortID = id
       } else {
@@ -223,13 +236,16 @@ public final class AgentThreadToolbarModel: ObservableObject {
   ) {
     guard canEdit, !isUpdating else { return }
     isUpdating = true
+    let choices = AgentThreadChoices(
+      nextContext.configuration, catalog: catalog, keepsDefaultModel: needsDefaultsByName
+    )
     Task { @MainActor [weak self] in
       defer { self?.isUpdating = false }
       do {
         try await update(nextContext)
         // The person's next new thread with this Agent starts from these.
         AgentThreadChoiceMemory().save(
-          AgentThreadChoices(nextContext.configuration),
+          choices,
           botUserID: nextContext.botUserID,
           agentID: nextContext.hasAgentID ? nextContext.agentID : nil
         )

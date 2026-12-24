@@ -21,6 +21,21 @@ public struct AgentThreadChoices: Codable, Equatable, Sendable {
     reasoningID = configuration.hasReasoningEffortID ? configuration.reasoningEffortID : nil
   }
 
+  /// What the person picked in a thread. A model's usual level is no pick:
+  /// an older bridge gets it by name with the model. Neither is the Agent's
+  /// default model, but for an older bridge.
+  init(
+    _ configuration: InlineProtocol.AgentThreadConfiguration,
+    catalog: AgentConfigurationCatalogSnapshot?,
+    keepsDefaultModel: Bool
+  ) {
+    self.init(configuration)
+    if reasoningID == catalog?.defaultReasoningEffortID(forModelID: modelID ?? catalog?.defaultModelID) {
+      reasoningID = nil
+    }
+    if !keepsDefaultModel, modelID == catalog?.defaultModelID { modelID = nil }
+  }
+
   /// A saved model as a choice. Claude's bridge used to list its default as a
   /// model called "default"; picking that was no choice of a model.
   static func pickedModelID(_ id: String?) -> String? {

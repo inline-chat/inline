@@ -40,11 +40,9 @@ struct ComposeHardwareReturnTests {
     let fixture = try makeFixture(enabled: true)
     defer { fixture.restore() }
     let peer = Peer.user(id: 9_105_021)
-    let previous = ChatState.shared.states[peer]
-    defer { ChatState.shared.states[peer] = previous }
     fixture.compose.peerId = peer
     fixture.compose.chatId = 9_105_021
-    ChatState.shared.states[peer] = .init(editingMessageId: editing ? -21 : nil)
+    if editing { fixture.compose.beginEditing(MessageTestFixtures.compactText()) }
     fixture.textView.text = "Ready to send or save"
     let send = try #require(command(in: fixture.textView, action: sendSelector))
     _ = fixture.textView.perform(sendSelector, with: send)
@@ -184,7 +182,7 @@ private final class HardwareReturnComposeView: ComposeView {
 
   override func sendTapped() {
     submitCount += 1
-    editingAtSubmission = peerId.map { ChatState.shared.getState(peer: $0).editingMessageId != nil } ?? false
+    editingAtSubmission = isEditing
   }
 }
 

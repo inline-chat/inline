@@ -61,7 +61,8 @@ struct ComposeAgentChainBar: View {
             title: title,
             automaticTitle: model.automaticModelTitle,
             options: model.modelOptions,
-            selection: model.selectedModelID,
+            defaultID: model.defaultModelID,
+            selection: model.selectedModelID ?? model.defaultModelID,
             isDisabled: !model.canEdit || model.modelOptions.isEmpty,
             tooltipPlacement: .above,
             select: model.selectModel

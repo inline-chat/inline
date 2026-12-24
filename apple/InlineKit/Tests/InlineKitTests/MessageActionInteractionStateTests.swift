@@ -68,6 +68,75 @@ struct MessageActionInteractionStateTests {
     #expect(heard.count == 2)
   }
 
+  @Test("a link answer reaches a press that has no message on screen, whichever comes first")
+  func controlAnswersOpenLinks() throws {
+    let state = MessageActionInteractionState()
+    let link = BotResponseOpenURL(url: try #require(URL(string: "https://inline.chat")), isSensitive: false)
+    var opened: [BotResponseOpenURL] = []
+    state.expectControlAnswer(7, openURL: { opened.append($0) }) { _, _ in }
+    state.finish(interactionId: 7, openURL: link)
+    state.finish(interactionId: 8, openURL: link)
+    state.expectControlAnswer(8, openURL: { opened.append($0) }) { _, _ in }
+    #expect(opened == [link, link])
+  }
+
+  @Test("a notification's press takes no answer from before it, long after it, or meant for a newer press")
+  func pressesKeepToTheirOwnAnswer() {
+    let state = MessageActionInteractionState(), window = MessageActionInteractionState.notificationAnswerWindow
+    var heard: [String] = []
+    // Another bot's answer under the same number, already waiting.
+    state.finish(interactionId: 7, toastText: "old")
+    state.expectControlAnswer(7, pressedAt: Date(), within: window) { toast, _ in heard.append(toast ?? "") }
+    #expect(heard.isEmpty)
+    state.finish(interactionId: 7, toastText: "mine")
+    #expect(heard == ["mine"])
+
+    let longAgo = Date(timeIntervalSinceNow: -window - 1)
+    state.expectControlAnswer(8, pressedAt: longAgo, within: window) { toast, _ in heard.append(toast ?? "") }
+    state.finish(interactionId: 8, toastText: "late")
+    #expect(heard == ["mine"])
+
+    // A press in a chat gets the number next, and its spinner stops.
+    let key = MessageActionInteractionState.LoadingKey(peerId: .thread(id: 1), messageId: 2, rev: 0, actionId: "ok")
+    state.expectControlAnswer(9, pressedAt: Date(), within: window) { toast, _ in heard.append(toast ?? "") }
+    #expect(state.begin(key: key))
+    state.attachInteractionId(9, for: key)
+    state.finish(interactionId: 9, toastText: "chat")
+    #expect(heard == ["mine"])
+    #expect(!state.isLoading(key: key))
+  }
+
+  @Test("a notification's press takes an answer given in time, however late catch-up brings it")
+  func pressesTakeAnswersGivenInTime() {
+    // The server's clock is a minute ahead.
+    let state = MessageActionInteractionState(serverClockOffset: { 60_000 })
+    let window = MessageActionInteractionState.notificationAnswerWindow, pressedAt = Date(timeIntervalSinceNow: -600)
+    var heard: [String] = []
+    func press(_ id: Int64) { state.expectControlAnswer(id, pressedAt: pressedAt, within: window) { toast, _ in heard.append(toast ?? "") } }
+    func recorded(_ seconds: TimeInterval) -> Date { pressedAt.addingTimeInterval(60 + seconds) }
+    press(7)
+    state.finish(interactionId: 7, toastText: "in time", caughtUpFrom: recorded(2))
+    press(8)
+    state.finish(interactionId: 8, toastText: "too late", caughtUpFrom: recorded(window + 10))
+    // The server's dates are whole seconds, so one can read as just before the press.
+    press(9)
+    state.finish(interactionId: 9, toastText: "at once", caughtUpFrom: recorded(-1))
+    #expect(heard == ["in time", "at once"])
+  }
+
+  @Test("an older answer still ends the chat's press when a notification's press shares its number")
+  func olderAnswersReachTheChat() {
+    let state = MessageActionInteractionState(serverClockOffset: { 0 })
+    let key = MessageActionInteractionState.LoadingKey(peerId: .thread(id: 1), messageId: 2, rev: 0, actionId: "ok")
+    #expect(state.begin(key: key))
+    state.attachInteractionId(9, for: key)
+    var heard: [String] = []
+    state.expectControlAnswer(9, pressedAt: Date(timeIntervalSinceNow: 60), within: 120) { toast, _ in heard.append(toast ?? "") }
+    state.finish(interactionId: 9, toastText: "chat", caughtUpFrom: Date(timeIntervalSinceNow: 1))
+    #expect(!state.isLoading(key: key))
+    #expect(heard.isEmpty)
+  }
+
   @Test("answers nothing claims are not kept forever")
   func unclaimedAnswersStayBounded() {
     let state = MessageActionInteractionState()

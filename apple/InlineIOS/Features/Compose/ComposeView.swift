@@ -168,7 +168,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     let state = peerId.map { ChatState.shared.getState(peer: $0) }
     return ComposeCommandLaunchState(
       text: textView.text ?? "",
-      isEditing: state?.editingMessageId != nil,
+      isEditing: isEditing,
       isForwarding: state?.forwardContext != nil,
       hasAttachments: !attachmentItems.isEmpty,
       hasPendingAttachments: !pendingVideoAttachments.isEmpty || hasActiveAttachmentUploads,
@@ -231,6 +231,10 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   private lazy var mentionedParticipantsAccess = MentionedParticipantsAccessManager(composeView: self)
   var autocompleteManager: ComposeAutocompleteManager?
   let draftManager: DraftManager
+  /// The message being edited here. Only this composer knows it, so leaving the chat drops the edit, and a
+  /// draft typed later is never sent as one.
+  private(set) var editingMessageId: Int64?
+  var isEditing: Bool { editingMessageId != nil }
   /// The unsent draft set aside while a message is edited in the composer. It stays the
   /// persisted draft during the edit and comes back once the edit is sent or cancelled.
   var draftBeforeEdit: NSAttributedString?
@@ -451,7 +455,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
 
     if let chatId { IntentDonationCoordinator.donateOutgoing(peerId: peerId, chatId: chatId) }
 
-    ChatState.shared.clearEditingMessageId(peer: peerId)
+    endEditing()
     ChatState.shared.clearReplyingMessageId(peer: peerId)
 
     resetComposeStateWithoutSendAnimation()
@@ -869,7 +873,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
       hasText: hasText,
       hasAttachments: !attachmentItems.isEmpty,
       hasPendingVideos: !pendingVideoAttachments.isEmpty,
-      isEditing: state?.editingMessageId != nil,
+      isEditing: isEditing,
       isForwarding: state?.forwardContext != nil,
       hasPeer: peerId != nil,
       hasChat: chatId != nil,
@@ -1190,6 +1194,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
 
       IntentDonationCoordinator.donateOutgoing(peerId: peerId, chatId: chatId)
 
+      endEditing()
       ChatState.shared.clearReplyingMessageId(peer: peerId)
       resetComposeStateWithoutSendAnimation()
       reconcileVoiceControls(animated: true)
@@ -1209,7 +1214,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     textView.resetPastedLinks()
     guard let peerId else { return }
     let state = ChatState.shared.getState(peer: peerId)
-    let isEditing = state.editingMessageId != nil
+    let editingMessageId = self.editingMessageId
+    let isEditing = editingMessageId != nil
     let forwardContext = state.forwardContext
     guard let chatId else { return }
     let hasPendingVideos = !pendingVideoAttachments.isEmpty
@@ -1428,10 +1434,10 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         )
       }
       debugSend(.init(
-        text: text ?? "", replyToMessageId: state.replyingMessageId, editingMessageId: state.editingMessageId,
+        text: text ?? "", replyToMessageId: state.replyingMessageId, editingMessageId: editingMessageId,
         randomId: ids?.randomId, temporaryMessageId: ids?.temporaryMessageId
       ))
-      if isEditing { ChatState.shared.clearEditingMessageId(peer: peerId) }
+      if isEditing { endEditing() }
       else { ChatState.shared.clearReplyingMessageId(peer: peerId) }
       clearTextOnlyComposeAfterSend(
         shouldCoordinateSendAnimationReset: coordinates, didPrepareSendAnimationPreview: prepared
@@ -1443,12 +1449,12 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     var didPrepareSendAnimationPreview = false
     var shouldCoordinateSendAnimationReset = false
 
-    if isEditing {
+    if let editingMessageId {
       mentionedParticipantsAccess.handle(entities: entities, peer: peerId, chatId: chatId)
       Task(priority: .userInitiated) { @MainActor in
         do {
           try await Api.realtime.send(.editMessage(
-            messageId: state.editingMessageId ?? 0,
+            messageId: editingMessageId,
             text: text ?? "",
             chatId: chatId,
             peerId: peerId,
@@ -1460,7 +1466,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         }
       }
 
-      ChatState.shared.clearEditingMessageId(peer: peerId)
+      endEditing()
     } else if let forwardContext {
       guard !forwardContext.messageIds.isEmpty else {
         log.error("Forward failed: empty message ids")
@@ -1544,7 +1550,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     )
     let state = ChatState.shared.getState(peer: invocationPeerId)
     guard InlineCommandRegistry.canRun(action, fromText: invocationText),
-          state.editingMessageId == nil,
+          !isEditing,
           state.forwardContext == nil,
           attachmentItems.isEmpty,
           pendingVideoAttachments.isEmpty,
@@ -1573,7 +1579,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         let currentState = ChatState.shared.getState(peer: invocationPeerId)
         let invocationIsUnchanged = (textView.text ?? "") == invocationText &&
           (textView.attributedText ?? NSAttributedString()).isEqual(to: invocationAttributedText) &&
-          currentState.editingMessageId == nil &&
+          !isEditing &&
           currentState.forwardContext == nil &&
           attachmentItems.isEmpty &&
           pendingVideoAttachments.isEmpty &&
@@ -1725,14 +1731,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   func setupChatStateObservers() {
     NotificationCenter.default.addObserver(
       self,
-      selector: #selector(handleEditingStateChange),
-      name: .init("ChatStateSetEditingCalled"),
-      object: nil
-    )
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleEditingStateChange),
-      name: .init("ChatStateClearEditingCalled"),
+      selector: #selector(handleEditRequest(_:)),
+      name: ComposeEditRequest.notification,
       object: nil
     )
     NotificationCenter.default.addObserver(
@@ -1755,13 +1755,13 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     )
     NotificationCenter.default.addObserver(
       self,
-      selector: #selector(handleForwardStateChange),
+      selector: #selector(handleForwardStateChange(_:)),
       name: .init("ChatStateSetForwardCalled"),
       object: nil
     )
     NotificationCenter.default.addObserver(
       self,
-      selector: #selector(handleForwardStateChange),
+      selector: #selector(handleForwardStateChange(_:)),
       name: .init("ChatStateClearForwardCalled"),
       object: nil
     )
@@ -1782,62 +1782,78 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     )
   }
 
-  @objc func handleEditingStateChange() {
-    guard let peerId, let chatId else { return }
+  @objc private func handleEditRequest(_ notification: Notification) {
+    guard let request = notification.object as? ComposeEditRequest, request.peer == peerId,
+          window != nil else { return }
+    beginEditing(messageId: request.messageId)
+  }
+
+  private func beginEditing(messageId: Int64) {
+    guard let chatId else { return }
+    // Without the message there is no text to edit, and Send would put the draft in its place.
+    guard let message = try? FullMessage.get(messageId: messageId, chatId: chatId) else {
+      log.error("Can't edit a message that isn't stored")
+      return
+    }
+    beginEditing(message)
+  }
+
+  func beginEditing(_ message: FullMessage) {
     autocompleteManager?.dismissCompletion()
-    let isEditing = ChatState.shared.getState(peer: peerId).editingMessageId != nil
-    updateSendButtonForEditing(isEditing)
+    // Set the draft aside (switching from one edit to another keeps the first copy)
+    // and persist it now, since the debounced save may not have run yet.
+    stopDraftSaveTimer()
+    if draftBeforeEdit == nil {
+      draftBeforeEdit = NSAttributedString(attributedString: textView.attributedText ?? NSAttributedString())
+      saveDraftIfNeeded()
+    }
+    editingMessageId = message.message.messageId
+    updateSendButtonForEditing(true)
     refreshSuggestion()
 
-    if isEditing {
-      // Set the draft aside (switching from one edit to another keeps the first copy)
-      // and persist it now, since the debounced save may not have run yet.
-      stopDraftSaveTimer()
-      if draftBeforeEdit == nil {
-        draftBeforeEdit = NSAttributedString(attributedString: textView.attributedText ?? NSAttributedString())
-        saveDraftIfNeeded()
-      }
-
-      if let messageId = ChatState.shared.getState(peer: peerId).editingMessageId,
-         let message = try? FullMessage.get(messageId: messageId, chatId: chatId)
-      {
-        // Edit as Markdown source; sending parses the markers back into entities.
-        if let text = message.message.text {
-          let configuration = ProcessEntities.Configuration(
-            font: .systemFont(ofSize: 17),
-            primaryColor: .label,
-            linkColor: linkColor,
-            convertMentionsToLink: false, // Keep as attributes for editing
-            renderPhoneNumbers: false
-          )
-
-          let attributedText = MessageMarkdown.editableText(
-            text: text,
-            entities: message.message.entities,
-            configuration: configuration
-          )
-
-          textView.attributedText = attributedText
-        } else {
-          textView.text = ""
-        }
-
-        textView.selectedRange = NSRange(location: textView.attributedText.length, length: 0)
-        textView.resetTypingAttributesToDefault()
-
-        textView.showPlaceholder(false)
-        buttonAppear()
-        DispatchQueue.main.async { [weak self] in
-          self?.updateHeight()
-        }
-      }
-    } else if draftBeforeEdit != nil {
-      // Cancel and send clear the edit text right after this notification, synchronously,
-      // so the draft goes back on the next turn of the main queue.
-      DispatchQueue.main.async { [weak self] in
-        self?.restoreDraftAfterEdit()
-      }
+    // Edit as Markdown source; sending parses the markers back into entities.
+    if let text = message.message.text {
+      let configuration = ProcessEntities.Configuration(
+        font: .systemFont(ofSize: 17),
+        primaryColor: .label,
+        linkColor: linkColor,
+        convertMentionsToLink: false, // Keep as attributes for editing
+        renderPhoneNumbers: false
+      )
+      textView.attributedText = MessageMarkdown.editableText(
+        text: text,
+        entities: message.message.entities,
+        configuration: configuration
+      )
+    } else {
+      textView.text = ""
     }
+
+    textView.selectedRange = NSRange(location: textView.attributedText.length, length: 0)
+    textView.resetTypingAttributesToDefault()
+
+    textView.showPlaceholder(false)
+    buttonAppear()
+    DispatchQueue.main.async { [weak self] in
+      self?.updateHeight()
+    }
+    updateEmbedState(animated: true)
+    updateSendButtonVisibility()
+  }
+
+  /// Ends the edit, sent or not. The draft goes back on the next turn of the main queue: cancel and send
+  /// clear the edit text right after this, synchronously.
+  private func endEditing() {
+    guard isEditing else { return }
+    editingMessageId = nil
+    autocompleteManager?.dismissCompletion()
+    updateSendButtonForEditing(false)
+    refreshSuggestion()
+    DispatchQueue.main.async { [weak self] in
+      self?.restoreDraftAfterEdit()
+    }
+    // The collection view makes room for the composer again.
+    NotificationCenter.default.post(name: .init("ChatStateClearEditingCalled"), object: nil)
     updateEmbedState(animated: true)
     updateSendButtonVisibility()
   }
@@ -1860,7 +1876,9 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     textView.becomeFirstResponder()
   }
 
-  @objc private func handleForwardStateChange() {
+  @objc private func handleForwardStateChange(_ notification: Notification) {
+    // Messages forwarded into this chat take the composer from an edit.
+    if let peerId, (notification.userInfo?["peer"] as? InlineKit.Peer) == peerId { endEditing() }
     updateEmbedState(animated: true)
     updateSendButtonVisibility()
   }
@@ -1871,14 +1889,11 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
       case .reply:
         ChatState.shared.clearReplyingMessageId(peer: peerId)
       case .edit:
-        ChatState.shared.clearEditingMessageId(peer: peerId)
+        guard isEditing else { return }
+        endEditing()
         clearEditingComposeState()
       case .forward:
         ChatState.shared.clearForwarding(peer: peerId)
-      }
-    } else {
-      if mode == .edit {
-        clearEditingComposeState()
       }
     }
 
@@ -1910,7 +1925,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     }
 
     let state = ChatState.shared.getState(peer: peerId)
-    if let editingMessageId = state.editingMessageId {
+    if let editingMessageId {
       showEmbedView(
         peerId: peerId,
         messageId: editingMessageId,
@@ -1954,8 +1969,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   }
 
   private func restoreDraftAfterEdit() {
-    guard let peerId, let draft = draftBeforeEdit else { return }
-    guard ChatState.shared.getState(peer: peerId).editingMessageId == nil else { return }
+    guard !isEditing, let draft = draftBeforeEdit else { return }
     draftBeforeEdit = nil
     autocompleteManager?.dismissCompletion()
     textView.attributedText = draft
@@ -1973,7 +1987,6 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     textView.text = ""
     textView.showPlaceholder(true)
     updateSendButtonVisibility(syncVoiceAvailability: false)
-    clearDraft()
     resetTextViewState()
     updateHeight()
   }

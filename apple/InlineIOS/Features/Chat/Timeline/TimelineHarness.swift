@@ -120,7 +120,6 @@ final class TimelineHarnessModel {
       // Chat state is saved in user defaults and the fixture's peer is the same every launch, so a reply
       // left by one run would otherwise raise the composer for the next.
       ChatState.shared.clearReplyingMessageId(peer: fixture.peer)
-      ChatState.shared.clearEditingMessageId(peer: fixture.peer)
       if uncached {
         let latency = TimelineHarnessRootView.argument("--timeline-harness-fetch-ms").flatMap(Int.init) ?? 600
         let fails = arguments.contains("--timeline-harness-fetch-fails")
@@ -256,7 +255,7 @@ private struct TimelineHarnessScreen: View {
           Button("Compose edit") {
             model.run { fixture in
               guard let id = try fixture.newestOutgoingMessageId() else { return }
-              ChatState.shared.setEditingMessageId(peer: fixture.peer, id: id)
+              ChatState.shared.editMessage(peer: fixture.peer, id: id)
             }
           }
           Button("Compose reply") {
@@ -268,7 +267,7 @@ private struct TimelineHarnessScreen: View {
           Button("Compose clear") {
             guard let peer = model.fixture?.peer else { return }
             ChatState.shared.clearReplyingMessageId(peer: peer)
-            ChatState.shared.clearEditingMessageId(peer: peer)
+            model.box.container?.composeView.dismissEmbed(mode: .edit)
           }
           // The attachment strip coming and going (a picked photo, then its thumbnail's close button).
           Button("Compose photo") { model.box.container?.debugAddComposeImage() }
@@ -349,19 +348,25 @@ private struct TimelineHarnessChat: UIViewRepresentable {
   }
 
   /// Bottom scroll-edge variants for side-by-side shots: `--timeline-harness-edge
-  /// <fade pt>,<alpha at the composer>,<alpha at the bottom>`, or `off` for no edge.
+  /// <fade pt above the composer>,<alpha at the composer>,<alpha at the bottom>`, the same in light
+  /// and dark, or `off` for no edge.
   private static func applyEdgeTuning() {
     guard let raw = TimelineHarnessRootView.argument("--timeline-harness-edge") else { return }
     var tuning = ComposeBottomEdgeView.Tuning()
     if raw == "off" {
-      tuning.composerTopAlpha = 0
+      tuning.fadeEndAlpha = 0
       tuning.bottomAlpha = 0
+      tuning.darkFadeEndAlpha = 0
+      tuning.darkBottomAlpha = 0
     } else {
       let values = raw.split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
       guard values.count == 3 else { return }
       tuning.fadeHeight = values[0]
-      tuning.composerTopAlpha = values[1]
+      tuning.fadeInset = 0
+      tuning.fadeEndAlpha = values[1]
       tuning.bottomAlpha = values[2]
+      tuning.darkFadeEndAlpha = values[1]
+      tuning.darkBottomAlpha = values[2]
     }
     ComposeBottomEdgeView.tuning = tuning
   }

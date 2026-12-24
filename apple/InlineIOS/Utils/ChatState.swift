@@ -2,13 +2,22 @@ import Foundation
 import InlineKit
 import SwiftUI
 
+/// Asks the composer open on `peer` to edit a message. The composer keeps the edit itself: it is never shared
+/// or saved, so it ends with that composer, and no later visit can send it.
+@MainActor
+struct ComposeEditRequest {
+  static let notification = Notification.Name("ChatStateSetEditingCalled")
+
+  let peer: Peer
+  let messageId: Int64
+}
+
 @MainActor
 final class ChatState: ObservableObject {
   static let shared = ChatState()
 
  public struct State {
     var replyingMessageId: Int64?
-    var editingMessageId: Int64?
     var forwardContext: ForwardContext?
   }
 
@@ -70,22 +79,13 @@ final class ChatState: ObservableObject {
     )
   }
 
-  func setEditingMessageId(peer: Peer, id: Int64) {
+  /// Starts editing a message in the composer that is on screen for the chat.
+  func editMessage(peer: Peer, id: Int64) {
     clearForwarding(peer: peer)
-    var state = getState(peer: peer)
-    state.editingMessageId = id
-    states[peer] = state
-
     NotificationCenter.default.post(
-      name: .init("ChatStateSetEditingCalled"),
-      object: nil,
-      userInfo: ["messageId": id]
+      name: ComposeEditRequest.notification,
+      object: ComposeEditRequest(peer: peer, messageId: id)
     )
-
-    // Persist in BG
-    Task(priority: .background) {
-      persistStates()
-    }
   }
 
   func clearReplyingMessageId(peer: Peer) {
@@ -99,17 +99,6 @@ final class ChatState: ObservableObject {
     }
   }
 
-  func clearEditingMessageId(peer: Peer) {
-    var state = getState(peer: peer)
-    state.editingMessageId = nil
-    states[peer] = state
-    NotificationCenter.default.post(name: .init("ChatStateClearEditingCalled"), object: nil)
-
-    Task(priority: .background) {
-      persistStates()
-    }
-  }
-
   func setForwardingMessages(
     peer: Peer,
     fromPeerId: Peer,
@@ -117,7 +106,6 @@ final class ChatState: ObservableObject {
     messageIds: [Int64]
   ) {
     clearReplyingMessageId(peer: peer)
-    clearEditingMessageId(peer: peer)
     var state = getState(peer: peer)
     state.forwardContext = ForwardContext(
       fromPeerId: fromPeerId,
@@ -129,7 +117,7 @@ final class ChatState: ObservableObject {
     NotificationCenter.default.post(
       name: .init("ChatStateSetForwardCalled"),
       object: nil,
-      userInfo: ["messageIds": messageIds]
+      userInfo: ["peer": peer, "messageIds": messageIds]
     )
 
     Task(priority: .background) {

@@ -68,7 +68,7 @@ struct AgentThreadSettingsRows: View {
         row(
           String(localized: "Folder"),
           value: projectTitle,
-          options: (model.catalog?.projects ?? []).map(AgentThreadSettingOption.init),
+          options: model.catalog?.projects ?? [],
           selectedID: model.effectiveProjectID,
           automaticTitle: nil,
           isEditable: model.canEditProject,
@@ -82,17 +82,21 @@ struct AgentThreadSettingsRows: View {
       }
 
       if let modelTitle = model.modelTitle {
+        let models = model.catalog?.models ?? []
         row(
           String(localized: "Model"),
           value: modelTitle,
-          options: (model.catalog?.models ?? []).map(AgentThreadSettingOption.init),
-          selectedID: model.explicitModelID,
-          automaticTitle: model.automaticModelTitle,
-          isEditable: model.canEdit,
-          help: nil
-        ) { id in
-          guard let context = model.contextSelectingModel(id) else { return }
-          model.performUpdate(context, using: update)
+          isEditable: model.canEdit && (model.automaticModelTitle != nil || !models.isEmpty)
+        ) {
+          AgentModelMenuRows(
+            automaticTitle: model.automaticModelTitle,
+            options: models,
+            defaultID: model.catalog?.defaultModelID,
+            selection: model.effectiveModelID
+          ) { id in
+            guard let context = model.contextSelectingModel(id) else { return }
+            model.performUpdate(context, using: update)
+          }
         }
       }
 
@@ -100,7 +104,8 @@ struct AgentThreadSettingsRows: View {
         row(
           String(localized: "Reasoning"),
           value: reasoningTitle,
-          options: (model.availableReasoningOptions ?? []).map(AgentThreadSettingOption.init),
+          options: model.availableReasoningOptions ?? [],
+          showsDescriptions: false,
           selectedID: model.explicitReasoningID,
           automaticTitle: model.automaticReasoningTitle,
           isEditable: model.canEdit,
@@ -116,7 +121,8 @@ struct AgentThreadSettingsRows: View {
   private func row(
     _ title: String,
     value: String,
-    options: [AgentThreadSettingOption],
+    options: [AgentConfigurationOption],
+    showsDescriptions: Bool = true,
     selectedID: String?,
     automaticTitle: String?,
     isEditable: Bool,
@@ -124,46 +130,33 @@ struct AgentThreadSettingsRows: View {
     select: @escaping (String?) -> Void
   ) -> some View {
     let selected = options.first(where: { $0.id == selectedID })
-    return AgentSettingsRow(title) {
-      AgentSettingsMenu(
-        value,
-        accessibilityLabel: title,
-        isEditable: isEditable && (automaticTitle != nil || !options.isEmpty)
-      ) {
-        if let automaticTitle {
-          AgentSettingsMenuItem(automaticTitle, isSelected: selectedID == nil) { select(nil) }
-          if !options.isEmpty { Divider() }
-        }
-        ForEach(options) { option in
-          AgentSettingsMenuItem(
-            option.label,
-            description: option.description,
-            isSelected: option.id == selectedID
-          ) {
-            select(option.id)
-          }
+    return row(title, value: value, isEditable: isEditable && (automaticTitle != nil || !options.isEmpty)) {
+      if let automaticTitle {
+        AgentSettingsMenuItem(automaticTitle, isSelected: selectedID == nil) { select(nil) }
+        if !options.isEmpty { Divider() }
+      }
+      ForEach(options) { option in
+        AgentSettingsMenuItem(
+          option.label,
+          description: showsDescriptions ? option.description : nil,
+          isSelected: option.id == selectedID
+        ) {
+          select(option.id)
         }
       }
-      .disabled(model.isUpdating)
     }
     .help(help ?? selected?.description ?? "")
   }
-}
 
-private struct AgentThreadSettingOption: Identifiable, Equatable {
-  let id: String
-  let label: String
-  let description: String?
-
-  init(_ option: AgentConfigurationOption) {
-    id = option.id
-    label = option.label
-    description = option.description
-  }
-
-  init(_ option: AgentModelConfigurationOption) {
-    id = option.id
-    label = option.label
-    description = option.description
+  private func row(
+    _ title: String,
+    value: String,
+    isEditable: Bool,
+    @ViewBuilder options: () -> some View
+  ) -> some View {
+    AgentSettingsRow(title) {
+      AgentSettingsMenu(value, accessibilityLabel: title, isEditable: isEditable, content: options)
+        .disabled(model.isUpdating)
+    }
   }
 }

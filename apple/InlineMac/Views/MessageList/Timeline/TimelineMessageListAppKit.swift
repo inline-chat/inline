@@ -293,6 +293,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     let button = ScrollToBottomButtonHostingView()
     button.onClick = { [weak self] in
       guard let self else { return }
+      if let reply = replyReturns.next(visible: Set(visibleMessageIDs())) {
+        focus(ScrollToMessageRequest(messageId: reply, reason: .reply))
+        return
+      }
       scrollToLatest()
       setScrollToBottomButtonShown(false)
     }
@@ -458,6 +462,19 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     }
   }
 
+  /// The messages on screen, oldest first; an album's items each.
+  private func visibleMessageIDs() -> [Int64] {
+    let layout = list.timelineLayout
+    let viewport = layout.viewport
+    var ids: [Int64] = []
+    for placement in layout.placements where placement.maxY > viewport.usableTop && placement.y < viewport.usableBottom {
+      guard let found = message(for: placement.id) else { continue }
+      let items = chatRows.album(forStableId: found.message.id)?.items ?? [found.message]
+      ids.append(contentsOf: items.map(\.message.messageId).filter { $0 > 0 })
+    }
+    return ids
+  }
+
   /// On-screen messages, so unseen mentions and replies are marked read after a short dwell (mentions arrive on
   /// others' messages, reactions on yours, so every message counts).
   private func reportVisibleActivity() {
@@ -468,15 +485,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       activityNavigator.clearVisible()
       return
     }
-    let layout = list.timelineLayout
-    let viewport = layout.viewport
-    var ids: [Int64] = []
-    for placement in layout.placements where placement.maxY > viewport.usableTop && placement.y < viewport.usableBottom {
-      guard let found = message(for: placement.id) else { continue }
-      let items = chatRows.album(forStableId: found.message.id)?.items ?? [found.message]
-      ids.append(contentsOf: items.map(\.message.messageId).filter { $0 > 0 })
-    }
-    activityNavigator.noteVisible(messageIds: ids)
+    activityNavigator.noteVisible(messageIds: visibleMessageIDs())
   }
 
   // MARK: - Reply thread side pane
@@ -1105,6 +1114,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       InlineVideoPlayback.shared.setNeedsUpdate()
       self?.updateUnreadIfNeeded()
       self?.reportPlace()
+      self?.updateReplyReturns()
       self?.updateScrollToBottomButton()
       self?.syncBubbleGradients()
       self?.schedulePlanPrefetch()
@@ -1224,6 +1234,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   /// A message newer than the synced history (a push can precede sync): the list waits at the live end and lands on
   /// it when the update that brings it is applied (the table list's `pendingArrivalMessageID`).
   private var pendingArrival: ScrollToMessageRequest?
+  /// The replies a click jumped from; the scroll button goes back to them first.
+  private var replyReturns = ReplyReturns()
   /// A return to latest is fetching, and the reader scrolled meanwhile: its last window keeps their place.
   private var latestJumpRunning = false
   private var latestInterrupted = false
@@ -1241,6 +1253,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
             ChatReadingPlaceStore.shared.clear(for: peerId)
             scrollToLatest()
           case let .scrollToMsg(request):
+            if let reply = request.replyMessageId { replyReturns.jumped(from: reply, to: request.messageId) }
             focus(request)
         }
       }
@@ -1265,6 +1278,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   /// replaced by the latest local window at once; when the cache does not reach the live end either, the server's
   /// latest page is fetched and the list lands on it.
   private func scrollToLatest() {
+    replyReturns.removeAll()
     let revision = beginJump()
     guard hasPlacedInitialRows else { return }
     let layout = list.timelineLayout
@@ -1702,6 +1716,11 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     reportedPlace = (atBottom, messageId)
     chatRows.setAtBottom(atBottom)
     if let messageId { chatRows.setHistoryAnchor(messageId) }
+  }
+
+  private func updateReplyReturns() {
+    guard !replyReturns.isEmpty, let newest = visibleMessageIDs().last else { return }
+    replyReturns.scrolled(newestVisible: newest)
   }
 
   /// Saves where the reader stopped when the newest message is off screen, clears it when it is on screen (the

@@ -27,6 +27,8 @@ struct ScrollToMessageRequest: Sendable, Equatable {
   let reason: ScrollToMessageReason
   /// Text of the message to highlight instead of the whole row, such as a search match.
   var quote: String? = nil
+  /// The reply that was clicked, when that is what asked for the jump: the scroll button goes back to it.
+  var replyMessageId: Int64? = nil
 }
 
 class ChatState {
@@ -34,12 +36,17 @@ class ChatState {
     var replyingToMsgId: Int64?
     /// Saved so an edit in progress survives a relaunch: the edited text is kept in the draft.
     var editingMsgId: Int64?
+    /// The reply an edit interrupted. It comes back with the draft when the edit is over.
+    var replyBeforeEdit: Int64?
+    var endedEdit: EndedEdit?
     var forwardContext: ForwardContext?
     var sendSilently: Bool
 
     enum CodingKeys: String, CodingKey {
       case replyingToMsgId
       case editingMsgId
+      case replyBeforeEdit
+      case endedEdit
       case forwardContext
       case sendSilently
     }
@@ -60,6 +67,8 @@ class ChatState {
       let container = try decoder.container(keyedBy: CodingKeys.self)
       replyingToMsgId = try container.decodeIfPresent(Int64.self, forKey: .replyingToMsgId)
       editingMsgId = try container.decodeIfPresent(Int64.self, forKey: .editingMsgId)
+      replyBeforeEdit = try container.decodeIfPresent(Int64.self, forKey: .replyBeforeEdit)
+      endedEdit = try container.decodeIfPresent(EndedEdit.self, forKey: .endedEdit)
       forwardContext = try container.decodeIfPresent(ForwardContext.self, forKey: .forwardContext)
       sendSilently = try container.decodeIfPresent(Bool.self, forKey: .sendSilently) ?? false
     }
@@ -68,6 +77,8 @@ class ChatState {
       var container = encoder.container(keyedBy: CodingKeys.self)
       try container.encodeIfPresent(replyingToMsgId, forKey: .replyingToMsgId)
       try container.encodeIfPresent(editingMsgId, forKey: .editingMsgId)
+      try container.encodeIfPresent(replyBeforeEdit, forKey: .replyBeforeEdit)
+      try container.encodeIfPresent(endedEdit, forKey: .endedEdit)
       try container.encodeIfPresent(forwardContext, forKey: .forwardContext)
       try container.encode(sendSilently, forKey: .sendSilently)
     }
@@ -98,6 +109,28 @@ class ChatState {
     data.sendSilently
   }
 
+  /// A reply, an edit or a forward shows in the bar over the composer.
+  var hasMessageBar: Bool {
+    data.replyingToMsgId != nil || data.editingMsgId != nil || data.forwardContext != nil
+  }
+
+  enum EndedEdit: String, Codable {
+    /// Something else took its place, such as a forward into this chat.
+    case replaced
+    /// Its message was deleted while the chat was closed.
+    case messageGone
+  }
+
+  /// An edit is over and no composer has put the draft back yet, as when the chat is closed: until then
+  /// the saved draft holds the edited text.
+  var endedEdit: EndedEdit? { data.endedEdit }
+
+  func draftReturned() {
+    guard data.endedEdit != nil else { return }
+    data.endedEdit = nil
+    save()
+  }
+
   public let replyingToMsgIdPublisher = PassthroughSubject<Int64?, Never>()
   public let editingMsgIdPublisher = PassthroughSubject<Int64?, Never>()
   public let forwardContextPublisher = PassthroughSubject<ForwardContext?, Never>()
@@ -120,23 +153,27 @@ class ChatState {
     if let loadedData = load() {
       data = loadedData
     }
-    dropEditingIfMessageIsGone()
+    endEditIfMessageIsGone(chatId: chatId)
   }
 
-  /// Forgets a saved edit whose message no longer exists locally, so send doesn't edit
-  /// a missing message. The edited text stays in the compose as a plain draft.
-  private func dropEditingIfMessageIsGone() {
+  /// Forgets an edit whose message no longer exists locally, at launch or when its chat opens again, so
+  /// send doesn't edit a missing message. The composer goes back to the draft the edit interrupted; without
+  /// one, the edited text stays in it as a plain draft.
+  func endEditIfMessageIsGone(chatId: Int64) {
     guard let editingMsgId = data.editingMsgId else { return }
     let message = try? FullMessage.get(messageId: editingMsgId, chatId: chatId)
     guard message == nil else { return }
-    data.editingMsgId = nil
-    save()
+    endEdit(reply: data.replyBeforeEdit, because: .messageGone)
   }
 
   /// Scroll to a message by ID and highlight
-  public func scrollTo(msgId: Int64, reason: ScrollToMessageReason = .unknown, quote: String? = nil) {
+  public func scrollTo(
+    msgId: Int64, reason: ScrollToMessageReason = .unknown, quote: String? = nil, fromReply replyMessageId: Int64? = nil
+  ) {
     Task { @MainActor in
-      await events.send(.scrollToMsg(ScrollToMessageRequest(messageId: msgId, reason: reason, quote: quote)))
+      await events.send(.scrollToMsg(ScrollToMessageRequest(
+        messageId: msgId, reason: reason, quote: quote, replyMessageId: replyMessageId
+      )))
     }
   }
 
@@ -149,6 +186,8 @@ class ChatState {
 
   public func setReplyingToMsgId(_ id: Int64) {
     clearForwarding()
+    // The bar holds one of them: replying ends an edit, as editing ends a reply.
+    guard data.editingMsgId == nil else { return endEdit(reply: id) }
     data.replyingToMsgId = id
     replyingToMsgIdPublisher.send(id)
     save()
@@ -174,19 +213,49 @@ class ChatState {
   }
 
   public func setEditingMsgId(_ id: Int64) {
+    // Going from one edit to another keeps the first reply, as the composer keeps the first draft.
+    let reply = data.editingMsgId == nil ? data.replyingToMsgId : data.replyBeforeEdit
     clearReplyingToMsgId()
     clearForwarding()
+    data.replyBeforeEdit = reply
     data.editingMsgId = id
     editingMsgIdPublisher.send(id)
     save()
   }
 
-  /// Clears editing message ID and publishes the event if it was set
+  /// Ends the edit, if there is one, and goes back to the reply it interrupted.
   public func clearEditingMsgId() {
+    endEdit(reply: data.replyBeforeEdit)
+  }
+
+  /// Ends the edit and leaves the composer replying to `reply`. Both are set before either is published:
+  /// the bar goes from one to the other without closing.
+  private func endEdit(reply: Int64?, because ended: EndedEdit = .replaced) {
     guard data.editingMsgId != nil else { return }
     data.editingMsgId = nil
+    data.replyBeforeEdit = nil
+    data.replyingToMsgId = reply
+    data.endedEdit = ended
     editingMsgIdPublisher.send(nil)
+    if let reply { replyingToMsgIdPublisher.send(reply) }
     save()
+  }
+
+  /// The bar's close button or Escape. An edit gives way to the reply it interrupted, which stays.
+  func closeMessageBar() {
+    if data.editingMsgId != nil {
+      clearEditingMsgId()
+    } else {
+      clearReplyingToMsgId()
+      clearForwarding()
+    }
+  }
+
+  /// Leaves the composer with no reply, edit or forward.
+  func clearMessageBar() {
+    endEdit(reply: nil)
+    clearReplyingToMsgId()
+    clearForwarding()
   }
 
   public func setForwardingMessages(
@@ -194,8 +263,8 @@ class ChatState {
     sourceChatId: Int64,
     messageIds: [Int64]
   ) {
+    endEdit(reply: nil)
     clearReplyingToMsgId()
-    clearEditingMsgId()
     data.forwardContext = ForwardContext(
       fromPeerId: fromPeerId,
       sourceChatId: sourceChatId,

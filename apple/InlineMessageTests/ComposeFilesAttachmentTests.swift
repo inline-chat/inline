@@ -166,7 +166,7 @@ struct ComposeFilesAttachmentTests {
     let compose = makeCompose(submitAttachmentSend: submissions.record)
     let gate = DocumentPreparationGate()
     if stage == "before" {
-      ChatState.shared.states[peer] = .init(editingMessageId: 138)
+      compose.beginEditing(editedMessage)
       let task = stageAttachment(compose, gate: gate, video: video) { true }
       await task.value
       #expect(compose.pendingVideoAttachments.isEmpty)
@@ -181,7 +181,7 @@ struct ComposeFilesAttachmentTests {
     if stage == "preparing" {
       compose.sendMessage()
       #expect(compose.sendButton.configuration?.showsActivityIndicator == true)
-      ChatState.shared.states[peer] = .init(editingMessageId: 138)
+      compose.beginEditing(editedMessage)
       gate.succeed(document)
       await task.value
       #expect(compose.pendingVideoAttachments.isEmpty)
@@ -190,13 +190,13 @@ struct ComposeFilesAttachmentTests {
     } else {
       gate.succeed(document)
       await task.value
-      ChatState.shared.states[peer] = .init(editingMessageId: 138)
+      compose.beginEditing(editedMessage)
       compose.sendMessage()
       #expect(compose.attachmentItems[attachmentID(video: video)] != nil)
     }
     #expect(submissions.transactions.isEmpty)
     #expect(compose.textView.text == "Review this file")
-    #expect(ChatState.shared.getState(peer: peer).editingMessageId == 138)
+    #expect(compose.editingMessageId == editedMessage.message.messageId)
   }
 
   @Test("Destination changes cancel old imports even after returning", arguments: [false, true], [false, true])
@@ -300,6 +300,11 @@ struct ComposeFilesAttachmentTests {
   }
 
   private var peer: Peer { .user(id: 9_100_137) }
+  private var editedMessage: FullMessage {
+    var message = MessageTestFixtures.compactText()
+    message.message.text = "Review this file"
+    return message
+  }
   private var fileURL: URL { URL(fileURLWithPath: "/inline-test-document.txt") }
   private var document: DocumentInfo {
     DocumentInfo(document: Document(

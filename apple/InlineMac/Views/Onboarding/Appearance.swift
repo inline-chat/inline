@@ -312,15 +312,7 @@ private struct OnboardingAppearanceControls: View {
       OnboardingChoiceSection(title: "Theme") {
         Menu {
           ForEach(AppThemePreset.allCases) { theme in
-            Button {
-              appTheme = theme
-            } label: {
-              if appTheme == theme {
-                Label(theme.title, systemImage: "checkmark")
-              } else {
-                Text(theme.title)
-              }
-            }
+            Toggle(theme.title, isOn: Binding(get: { appTheme == theme }, set: { _ in appTheme = theme }))
           }
         } label: {
           HStack(spacing: 6) {

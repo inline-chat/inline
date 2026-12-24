@@ -26,10 +26,6 @@ struct AllChatsAgentChoice: Identifiable, Equatable {
   var title: String {
     agent?.name ?? InlineKit.User(from: bot).displayName
   }
-
-  var providerTitle: String? {
-    agent == nil ? nil : InlineKit.User(from: bot).displayName
-  }
 }
 
 private struct AllChatsAgentMentionTarget: Equatable {
@@ -484,6 +480,11 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   }
 
   func selectModel(_ id: String?) {
+    // Picking the default clears the choice, so new threads go on following it.
+    // An older bridge may run another model then, so it gets the name.
+    let botUserID = selectedAgentChoice?.bot.id
+    let byName = AgentWorkStateStore.shared.needsDefaultsByName(botUserID: botUserID)
+    let id = id == agentCatalog?.defaultModelID && !byName ? nil : id
     let nextModelID = id ?? agentCatalog?.defaultModelID
     if nextModelID != effectiveModelID,
        let reasoning = selectedReasoningID,
@@ -1687,7 +1688,8 @@ private struct AllChatsComposeAccessoryView: View {
         title: title,
         automaticTitle: model.automaticModelTitle,
         options: models,
-        selection: model.selectedModelID,
+        defaultID: model.agentCatalog?.defaultModelID,
+        selection: model.effectiveModelID,
         isDisabled: model.isSubmitting,
         tooltipPlacement: tooltipPlacement,
         select: model.selectModel
@@ -1713,23 +1715,13 @@ private struct AllChatsComposeAccessoryView: View {
 
   private var agentPicker: some View {
     Menu {
-      Button {
+      AgentMenuRow(title: String(localized: "None"), isSelected: model.rememberedAgentChoiceID == nil) {
         model.selectAgent(nil)
-      } label: {
-        AgentConfigurationOptionMenuLabel(
-          title: String(localized: "None"), description: nil, isSelected: model.rememberedAgentChoiceID == nil
-        )
       }
       Divider()
       ForEach(model.agentChoices) { choice in
-        Button {
+        AgentMenuRow(title: choice.title, isSelected: model.selectedAgentChoiceID == choice.id) {
           model.selectAgent(choice.id)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: choice.title,
-            description: choice.providerTitle,
-            isSelected: model.selectedAgentChoiceID == choice.id
-          )
         }
       }
       if model.isLoadingAgentChoices {
@@ -1782,27 +1774,11 @@ struct AgentConfigurationMenu: View {
   var body: some View {
     Menu {
       if let automaticTitle {
-        Button {
-          select(nil)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: automaticTitle,
-            description: nil,
-            isSelected: selection == nil
-          )
-        }
+        AgentMenuRow(title: automaticTitle, isSelected: selection == nil) { select(nil) }
         if !options.isEmpty { Divider() }
       }
       ForEach(options) { option in
-        Button {
-          select(option.id)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: option.label,
-            description: option.description,
-            isSelected: selection == option.id
-          )
-        }
+        AgentMenuRow(title: option.label, isSelected: selection == option.id) { select(option.id) }
       }
     } label: {
       AllChatsComposePillLabel(title: showsTitle ? title : nil, systemImage: systemImage)
@@ -1827,6 +1803,8 @@ struct AgentModelConfigurationMenu: View {
   let title: String
   let automaticTitle: String?
   let options: [AgentModelConfigurationOption]
+  /// The option to mark as the agent's default.
+  var defaultID: String?
   let selection: String?
   let isDisabled: Bool
   let tooltipPlacement: InlineTooltipPlacement
@@ -1834,29 +1812,13 @@ struct AgentModelConfigurationMenu: View {
 
   var body: some View {
     Menu {
-      if let automaticTitle {
-        Button {
-          select(nil)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: automaticTitle,
-            description: nil,
-            isSelected: selection == nil
-          )
-        }
-        if !options.isEmpty { Divider() }
-      }
-      ForEach(options) { option in
-        Button {
-          select(option.id)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: option.label,
-            description: option.description,
-            isSelected: selection == option.id
-          )
-        }
-      }
+      AgentModelMenuRows(
+        automaticTitle: automaticTitle,
+        options: options,
+        defaultID: defaultID,
+        selection: selection,
+        select: select
+      )
     } label: {
       AllChatsComposePillLabel(title: title)
     }
@@ -1873,33 +1835,45 @@ struct AgentModelConfigurationMenu: View {
   }
 }
 
-@available(macOS 26.0, *)
-struct AgentConfigurationOptionMenuLabel: View {
-  let title: String
-  let description: String?
-  let isSelected: Bool
+/// The models of an Agent as menu rows: the current ones, then "More models".
+struct AgentModelMenuRows: View {
+  /// The row that goes back to the default when no listed model stands for it.
+  let automaticTitle: String?
+  let options: [AgentModelConfigurationOption]
+  let defaultID: String?
+  let selection: String?
+  let select: (String?) -> Void
 
   var body: some View {
-    if isSelected {
-      Label {
-        content
-      } icon: {
-        Image(systemName: "checkmark")
-      }
-    } else {
-      content
+    let menu = AgentModelMenu(models: options, defaultID: defaultID, selectedID: selection)
+    if let automaticTitle, defaultID == nil {
+      AgentMenuRow(title: automaticTitle, isSelected: selection == nil) { select(nil) }
+      if !options.isEmpty { Divider() }
+    }
+    rows(menu.current)
+    if !menu.more.isEmpty {
+      Divider()
+      Menu("More models") { rows(menu.more) }
     }
   }
 
-  private var content: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      Text(title)
-      if let description, !description.isEmpty {
-        Text(description)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
+  private func rows(_ items: [AgentModelMenu.Item]) -> some View {
+    ForEach(items) { item in
+      AgentMenuRow(title: item.title, isSelected: item.isSelected) { select(item.id) }
+        .badge(item.isDefault ? Text("Default") : nil)
     }
+  }
+}
+
+/// A choice in an Agent's menu. The checkmark is the menu's own: since macOS 27
+/// menus leave out images, a checkmark drawn as one too.
+struct AgentMenuRow: View {
+  let title: String
+  let isSelected: Bool
+  let action: () -> Void
+
+  var body: some View {
+    Toggle(title, isOn: Binding(get: { isSelected }, set: { _ in action() }))
   }
 }
 

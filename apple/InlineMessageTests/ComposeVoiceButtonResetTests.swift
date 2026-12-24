@@ -59,6 +59,7 @@ struct ComposeVoiceButtonResetTests {
   @Test("Command and edit clears restore microphone", arguments: [false, true])
   func otherProgrammaticClears(edit: Bool) {
     let compose = makeCompose()
+    if edit { compose.beginEditing(MessageTestFixtures.compactText()) }
     enterText(edit ? "edited message" : "/command", in: compose)
     if edit {
       compose.dismissEmbed(mode: .edit)

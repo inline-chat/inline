@@ -57,6 +57,19 @@ public struct Drafts2SendSnapshot: Sendable {
   }
 }
 
+/// A draft's text and formatting, without its attachments.
+public struct Drafts2Text: Equatable, Sendable {
+  public var text: String
+  public var entities: MessageEntities?
+
+  public init(text: String, entities: MessageEntities? = nil) {
+    self.text = text
+    self.entities = entities
+  }
+
+  var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+}
+
 public enum Drafts2AttachmentResult: Sendable {
   case pending(pendingId: String)
   case success(pendingId: String, attachment: Drafts2Attachment)
@@ -282,6 +295,7 @@ public final class Drafts2: @unchecked Sendable {
   private var pendingAttachmentIdsByPeerKey: [String: Set<String>] = [:]
   private var pendingAttachmentTasks: [String: Task<Void, Never>] = [:]
   private var attachmentObservers: [String: [UUID: Drafts2AttachmentCompletion]] = [:]
+  private var textsBeforeEdit: [String: Drafts2Text] = [:]
 
   public static let shared = Drafts2(auth: Auth.shared.handle)
 
@@ -362,6 +376,55 @@ public final class Drafts2: @unchecked Sendable {
     }
     persist(snapshot)
     return snapshot.revision
+  }
+
+  /// Keeps the text a composer held when editing a sent message took its place. The draft itself holds
+  /// the edit from then on, so both survive leaving the chat and quitting. Attachments stay in the draft.
+  public func keepTextBeforeEdit(peer: Peer, _ text: Drafts2Text) {
+    let key = Self.beforeEditKey(peer)
+    // A copy an earlier edit left behind is newer to the store than this process knows.
+    let stored = storedTextBeforeEdit(key: key)?.revision ?? 0
+    let revision = stateQueue.sync { () -> Int64 in
+      textsBeforeEdit[key] = text.isEmpty ? nil : text
+      let next = max(latestRevisionByPeerKey[key] ?? 0, stored) + 1
+      latestRevisionByPeerKey[key] = next
+      return next
+    }
+    guard !text.isEmpty else {
+      persistEmpty(peerKey: key, revision: revision)
+      return
+    }
+    var row = Drafts2Row(snapshot: Drafts2Snapshot(
+      peer: peer, text: text.text, entities: text.entities, revision: revision, updatedAt: Self.nowSeconds()
+    ))
+    row.peerKey = key
+    writer.save(row)
+  }
+
+  /// The text kept by `keepTextBeforeEdit`, once: the edit is over and the composer has it back.
+  public func takeTextBeforeEdit(peer: Peer) -> Drafts2Text? {
+    let key = Self.beforeEditKey(peer)
+    let cached = stateQueue.sync { textsBeforeEdit.removeValue(forKey: key) }
+    let stored = storedTextBeforeEdit(key: key)
+    guard cached != nil || stored != nil else { return nil }
+    let revision = stateQueue.sync { () -> Int64 in
+      let next = max(latestRevisionByPeerKey[key] ?? 0, stored?.revision ?? 0) + 1
+      latestRevisionByPeerKey[key] = next
+      return next
+    }
+    persistEmpty(peerKey: key, revision: revision)
+    return cached ?? stored.map { Drafts2Text(text: $0.text, entities: Self.normalizedEntities($0.entities)) }
+  }
+
+  private func storedTextBeforeEdit(key: String) -> Drafts2Row? {
+    // The store is read once per key: after that this process wrote whatever it holds.
+    guard stateQueue.sync(execute: { loadedPeerKeys.insert(key).inserted }) else { return nil }
+    return try? database.dbWriter.read { db in try Drafts2Row.fetchOne(db, key: key) }
+  }
+
+  /// A row of its own beside the peer's draft.
+  private static func beforeEditKey(_ peer: Peer) -> String {
+    "\(peer.toString()):before-edit"
   }
 
   @discardableResult
@@ -570,6 +633,7 @@ public final class Drafts2: @unchecked Sendable {
       cache.removeAll()
       latestRevisionByPeerKey.removeAll()
       attachmentObservers.removeAll()
+      textsBeforeEdit.removeAll()
     }
   }
 

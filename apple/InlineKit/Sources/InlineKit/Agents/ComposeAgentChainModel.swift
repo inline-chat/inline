@@ -410,6 +410,12 @@ public final class ComposeAgentChainModel: ObservableObject {
     }
   }
 
+  /// The listed model that stands for the agent's default.
+  public var defaultModelID: String? {
+    let id = source == .agentThread ? threadModel.catalog?.defaultModelID : catalog?.defaultModelID
+    return modelOptions.contains { $0.id == id } ? id : nil
+  }
+
   public var automaticModelTitle: String? {
     switch source {
     case .agentThread: threadModel.automaticModelTitle
@@ -504,6 +510,10 @@ public final class ComposeAgentChainModel: ObservableObject {
 
   // MARK: Writes (apply to this thread from the next message on)
 
+  private var needsDefaultsByName: Bool {
+    AgentWorkStateStore.shared.needsDefaultsByName(botUserID: target?.botUserID)
+  }
+
   public func selectProject(_ id: String?) {
     switch source {
     case .agentThread:
@@ -524,15 +534,13 @@ public final class ComposeAgentChainModel: ObservableObject {
       guard let context = threadModel.contextSelectingModel(id) else { return }
       threadModel.performUpdate(context, using: updateAgentContext)
     case .agentSettings:
+      var id = id ?? defaultModelID
+      if id == defaultModelID, !needsDefaultsByName { id = nil }
+      guard id != selectedModelID else { return }
       settings?.invoke(itemID: ComposeAgentSettingsItem.model, value: .string(id ?? ComposeAgentSettingsItem.defaultValue))
-      rememberChoice { [catalog] choices in
-        choices.modelID = id
-        // A reasoning level the new model lacks goes back to its default.
-        if let reasoning = choices.reasoningID, let catalog,
-           catalog.compatibleReasoningEffortID(reasoning, forModelID: id ?? catalog.defaultModelID) == nil
-        {
-          choices.reasoningID = nil
-        }
+      rememberChoice {
+        $0.modelID = id
+        $0.reasoningID = nil
       }
     case nil:
       break
@@ -545,7 +553,9 @@ public final class ComposeAgentChainModel: ObservableObject {
       guard let context = threadModel.contextSelectingReasoning(id) else { return }
       threadModel.performUpdate(context, using: updateAgentContext)
     case .agentSettings:
-      settings?.invoke(itemID: ComposeAgentSettingsItem.reasoning, value: .string(id ?? ComposeAgentSettingsItem.defaultValue))
+      let usual = catalog?.defaultReasoningEffortID(forModelID: effectiveSettingsModelID)
+      let value = id ?? (needsDefaultsByName ? usual : nil)
+      settings?.invoke(itemID: ComposeAgentSettingsItem.reasoning, value: .string(value ?? ComposeAgentSettingsItem.defaultValue))
       rememberChoice { $0.reasoningID = id }
     case nil:
       break

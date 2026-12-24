@@ -836,6 +836,24 @@ final class AppMenu: NSObject {
     next.keyEquivalentModifierMask = [.option]
     next.target = self
     menu.addItem(next)
+
+    let previousUnread = NSMenuItem(
+      title: String(localized: "Previous Unread Chat"),
+      action: #selector(prevUnreadChat(_:)),
+      keyEquivalent: String(UnicodeScalar(NSEvent.SpecialKey.upArrow.rawValue)!)
+    )
+    previousUnread.keyEquivalentModifierMask = [.option, .shift]
+    previousUnread.target = self
+    menu.addItem(previousUnread)
+
+    let nextUnread = NSMenuItem(
+      title: String(localized: "Next Unread Chat"),
+      action: #selector(nextUnreadChat(_:)),
+      keyEquivalent: String(UnicodeScalar(NSEvent.SpecialKey.downArrow.rawValue)!)
+    )
+    nextUnread.keyEquivalentModifierMask = [.option, .shift]
+    nextUnread.target = self
+    menu.addItem(nextUnread)
   }
 
   private func setupWindowMenu() {
@@ -1267,6 +1285,14 @@ final class AppMenu: NSObject {
     }
   }
 
+  @objc private func prevUnreadChat(_ sender: Any?) {
+    MainWindowOpenCoordinator.shared.navigateChat(offset: -1, unreadOnly: true)
+  }
+
+  @objc private func nextUnreadChat(_ sender: Any?) {
+    MainWindowOpenCoordinator.shared.navigateChat(offset: 1, unreadOnly: true)
+  }
+
   @objc private func performChatCommand(_ sender: NSMenuItem) {
     guard let command = ChatMenuCommand(rawValue: sender.tag) else { return }
     MainWindowOpenCoordinator.shared.performChatMenuCommand(command)
@@ -1672,6 +1698,10 @@ extension AppMenu: NSMenuItemValidation {
     if menuItem.action == #selector(toggleDockBadge(_:)) {
       menuItem.state = settings.showDockBadgeUnreadDMs ? .on : .off
       return true
+    }
+
+    if menuItem.action == #selector(prevUnreadChat(_:)) || menuItem.action == #selector(nextUnreadChat(_:)) {
+      return MainWindowOpenCoordinator.shared.canNavigateChat
     }
 
     if menuItem.action == #selector(prevChat(_:)) || menuItem.action == #selector(nextChat(_:)) {

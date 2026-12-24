@@ -34,7 +34,7 @@ final class MainWindowOpenCoordinator {
     let goForward: @MainActor () -> Void
     let canGoBack: @MainActor () -> Bool
     let canGoForward: @MainActor () -> Bool
-    var navigateChat: (@MainActor (_ offset: Int) -> Void)?
+    var navigateChat: (@MainActor (_ offset: Int, _ unreadOnly: Bool) -> Void)?
     var renameThread: (@MainActor () -> Bool)?
     var chatMenuContext: ChatMenuContext?
     var spaceMenuContext: SpaceMenuContext?
@@ -45,7 +45,7 @@ final class MainWindowOpenCoordinator {
   private var openMainWindow: (() -> Void)?
   private var openOnboardingWindow: (() -> Void)?
   private var windows: [UUID: WindowEntry] = [:]
-  private var sidebarNavigation: [UUID: @MainActor (_ offset: Int) -> Void] = [:]
+  private var sidebarNavigation: [UUID: @MainActor (_ offset: Int, _ unreadOnly: Bool) -> Void] = [:]
   private var threadRenaming: [UUID: @MainActor () -> Bool] = [:]
   private var chatMenuContexts: [UUID: ChatMenuContext] = [:]
   private var spaceMenuContexts: [UUID: SpaceMenuContext] = [:]
@@ -130,7 +130,7 @@ final class MainWindowOpenCoordinator {
 
   func registerSidebarNavigation(
     id: UUID,
-    navigate: @escaping @MainActor (_ offset: Int) -> Void
+    navigate: @escaping @MainActor (_ offset: Int, _ unreadOnly: Bool) -> Void
   ) {
     sidebarNavigation[id] = navigate
     guard var entry = windows[id] else { return }
@@ -310,12 +310,12 @@ final class MainWindowOpenCoordinator {
   }
 
   @discardableResult
-  func navigateChat(offset: Int) -> Bool {
+  func navigateChat(offset: Int, unreadOnly: Bool = false) -> Bool {
     guard let entry = activeEntry(),
           let navigateChat = entry.navigateChat
     else { return false }
 
-    navigateChat(offset)
+    navigateChat(offset, unreadOnly)
     return true
   }
 

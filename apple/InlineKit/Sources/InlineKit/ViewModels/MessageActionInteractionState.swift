@@ -59,11 +59,20 @@ public final class MessageActionInteractionState {
     let alert: MessageActionAlertContent?
     let openURL: BotResponseOpenURL?
     let caughtUpFrom: Date?
+    let receivedAt = Date()
   }
 
   private struct ControlHandler {
     let pressedAt: Date
-    let handle: @MainActor (String?, MessageActionAlertContent?) -> Void
+    /// How long after the press an answer still counts; nil is as long as the app runs.
+    let window: TimeInterval?
+    let openURL: (@MainActor (BotResponseOpenURL) -> Void)?
+    let answer: @MainActor (String?, MessageActionAlertContent?) -> Void
+
+    @MainActor func handle(_ finish: PendingFinish) {
+      answer(finish.toastText, finish.alert)
+      if let open = finish.openURL { openURL?(open) }
+    }
   }
 
   private var loading: Set<LoadingKey> = []
@@ -74,8 +83,12 @@ public final class MessageActionInteractionState {
   /// Oldest first, so the buffer of answers nothing claimed stays bounded.
   private var pendingFinishOrder: [Int64] = []
   private static let maximumPendingFinishes = 64
-  /// Answers to agent controls (Stop, Resume), which have no message button to show them.
+  /// Answers to presses with no message button to show them: agent controls (Stop, Resume) and
+  /// buttons on a notification.
   private var controlHandlers: [Int64: ControlHandler] = [:]
+  /// How long a notification's button waits for its answer. Numbers repeat between bots, so a
+  /// later answer under the same one is likely another bot's.
+  nonisolated static let notificationAnswerWindow: TimeInterval = 120
   /// How far the server's clock is ahead of this device's, once known.
   private let serverClockOffset: () -> Int64?
 
@@ -111,6 +124,8 @@ public final class MessageActionInteractionState {
       loading.remove(previousKey)
     }
 
+    // The newest press under a number gets its answer, not a notification's from before.
+    if controlHandlers[interactionId]?.window != nil { controlHandlers.removeValue(forKey: interactionId) }
     keyByInteraction[interactionId] = key
     interactionByKey[key] = interactionId
     loading.insert(key)
@@ -143,10 +158,17 @@ public final class MessageActionInteractionState {
     }
 
     if let control = controlHandlers[interactionId] {
-      guard !isAnswer(from: caughtUpFrom, before: control.pressedAt) else { return }
-      controlHandlers.removeValue(forKey: interactionId)
-      control.handle(toastText, alert)
-      return
+      if isAnswer(from: caughtUpFrom, before: control.pressedAt) {
+        // A notification's press can share its number with an earlier one in a chat, which this may answer.
+        guard control.window != nil else { return }
+      } else {
+        controlHandlers.removeValue(forKey: interactionId)
+        let finish = PendingFinish(toastText: toastText, alert: alert, openURL: openURL, caughtUpFrom: caughtUpFrom)
+        if isInWindow(finish, of: control) {
+          control.handle(finish)
+          return
+        }
+      }
     }
     guard let key = keyByInteraction[interactionId] else {
       if caughtUpFrom != nil {
@@ -173,26 +195,42 @@ public final class MessageActionInteractionState {
     return recordedAt < pressedAt.addingTimeInterval(TimeInterval(offset) / 1_000 - 5)
   }
 
+  /// Catch-up brings an answer long after the bot gave it when this device was asleep or offline,
+  /// so there the server's time counts. `isAnswer(from:before:)` rules out one from before the press.
+  private func isInWindow(_ finish: PendingFinish, of control: ControlHandler) -> Bool {
+    guard let window = control.window else { return true }
+    if let recordedAt = finish.caughtUpFrom, let offset = serverClockOffset() {
+      return recordedAt.addingTimeInterval(-TimeInterval(offset) / 1_000).timeIntervalSince(control.pressedAt) <= window
+    }
+    return (0 ... window).contains(finish.receivedAt.timeIntervalSince(control.pressedAt))
+  }
+
   private func takePendingFinish(_ interactionId: Int64, pressedAt: Date) -> PendingFinish? {
     guard let pending = pendingFinishByInteraction.removeValue(forKey: interactionId) else { return nil }
     pendingFinishOrder.removeAll { $0 == interactionId }
     return isAnswer(from: pending.caughtUpFrom, before: pressedAt) ? nil : pending
   }
 
-  /// Shows the bot's answer to an agent control (Stop, Resume) through `handler`: the reply can
-  /// arrive before or after the control call returns its interaction.
+  /// Shows the bot's answer to an agent control (Stop, Resume) or a notification's button through
+  /// `handler`: the reply can arrive before or after the call returns its interaction. With
+  /// `window`, answers from before the press or later than that after it are left out.
   public func expectControlAnswer(
     _ interactionId: Int64,
     pressedAt: Date = Date(),
+    within window: TimeInterval? = nil,
+    openURL: (@MainActor (BotResponseOpenURL) -> Void)? = nil,
     handler: @escaping @MainActor (String?, MessageActionAlertContent?) -> Void
   ) {
     guard interactionId > 0 else { return }
-    if let pending = takePendingFinish(interactionId, pressedAt: pressedAt) {
-      handler(pending.toastText, pending.alert)
+    let control = ControlHandler(pressedAt: pressedAt, window: window, openURL: openURL, answer: handler)
+    if let pending = takePendingFinish(interactionId, pressedAt: pressedAt), isInWindow(pending, of: control) {
+      control.handle(pending)
       return
     }
-    controlHandlers[interactionId] = ControlHandler(pressedAt: pressedAt, handle: handler)
-    if controlHandlers.count > Self.maximumPendingFinishes, let oldest = controlHandlers.keys.min() {
+    controlHandlers[interactionId] = control
+    if controlHandlers.count > Self.maximumPendingFinishes,
+       let oldest = controlHandlers.min(by: { $0.value.pressedAt < $1.value.pressedAt })?.key
+    {
       controlHandlers.removeValue(forKey: oldest)
     }
   }

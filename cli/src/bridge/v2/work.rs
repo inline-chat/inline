@@ -638,6 +638,7 @@ pub(crate) fn spawn(
         rename_pending: false,
         settings_pending: !thread_settings.is_empty(),
         permission_pending: false,
+        plan_pending: false,
         settings_told: false,
         settings: thread_settings,
         consider: ConsiderQueue::default(),
@@ -844,6 +845,8 @@ struct Actor {
     settings_told: bool,
     /// The agent didn't confirm the last picked permission mode yet.
     permission_pending: bool,
+    /// The thread is in plan mode and its session, just opened, isn't yet.
+    plan_pending: bool,
     /// Unaddressed messages waiting for a quiet, idle moment (spec §5.4).
     consider: ConsiderQueue,
     consider_lines: HashMap<i64, String>,
@@ -2630,6 +2633,7 @@ impl Actor {
             // still has loaded.
             let changes = session.availability();
             self.permission_pending &= changes.op(OpKind::SettingsThread).is_supported();
+            self.plan_pending = self.plans();
         }
         // A slow start (Claude Code waiting on its startup, Codex on a
         // resume) shows in the bridge logs by provider.
@@ -3173,6 +3177,7 @@ impl Actor {
                 let mode = settings::permission_pick(&change).is_some();
                 if change.permission_mode.is_some() {
                     self.permission_pending = mode;
+                    self.plan_pending = false;
                 }
                 let rest = SettingsChange {
                     permission_mode: None,
@@ -3287,28 +3292,59 @@ impl Actor {
         }
     }
 
+    /// Whether this thread is in Claude Code's plan mode.
+    fn plans(&self) -> bool {
+        self.agent.vocabulary == Vocabulary::Claude
+            && self.agent.ledger.thread_plans(self.chat_id).unwrap_or_else(|error| {
+                log::warn!(target: "inline::bridge::v2", "chat={} plan mode not read: {error}", self.chat_id);
+                false
+            })
+    }
+
+    /// Claude Code's plan mode lasts until the plan is approved. The thread
+    /// keeps it for its next session, which opens in the picked mode.
+    fn keep_plan_mode(&self, mode: &str) {
+        let plans = mode == "plan";
+        if self.agent.vocabulary != Vocabulary::Claude || self.plan_pending || self.plans() == plans
+        {
+            return;
+        }
+        if let Err(error) = self.agent.ledger.save_thread_plans(self.chat_id, plans) {
+            log::warn!(target: "inline::bridge::v2", "chat={} plan mode not saved: {error}", self.chat_id);
+        }
+    }
+
     /// Hands a picked permission mode to the held session: by itself, so
     /// that nothing else holds it back, and once, so that a later change
-    /// doesn't end plan mode. Until the agent takes it, nothing new may start:
-    /// it would run in the mode before.
+    /// doesn't end plan mode. A session that opened in a thread in plan mode
+    /// goes back to that. Until the agent takes it, nothing new may start: it
+    /// would run in the mode before.
     async fn sync_permission(&mut self) -> Result<(), String> {
-        let Some(session) = self.held_session().filter(|_| self.permission_pending) else {
+        let Some(session) = self.held_session() else {
             return Ok(());
         };
-        let change = SettingsChange {
-            permission_mode: settings::effective(&self.settings).permission_mode,
-            ..Default::default()
-        };
-        let scope = inline_agent_bridge::harness::SettingsScope::Thread;
-        if let Err(error) = session.control(Op::Settings { change, scope }).await {
-            log::warn!(target: "inline::bridge::v2", "chat={} permission mode not taken: {error}", self.chat_id);
-            return Err(format!(
-                "{} didn't take the permission mode picked for this thread ({}).",
-                self.agent.agent_name,
-                error.reason()
-            ));
+        let picked = self.permission_pending.then(|| Op::Settings {
+            change: SettingsChange {
+                permission_mode: settings::effective(&self.settings).permission_mode,
+                ..Default::default()
+            },
+            scope: inline_agent_bridge::harness::SettingsScope::Thread,
+        });
+        let plan = self.plan_pending.then(|| Op::Mode {
+            mode: inline_agent_bridge::harness::ModeId::new("plan").expect("mode id"),
+        });
+        for op in picked.into_iter().chain(plan) {
+            if let Err(error) = session.control(op).await {
+                log::warn!(target: "inline::bridge::v2", "chat={} permission mode not taken: {error}", self.chat_id);
+                return Err(format!(
+                    "{} didn't take the permission mode picked for this thread ({}).",
+                    self.agent.agent_name,
+                    error.reason()
+                ));
+            }
         }
         self.permission_pending = false;
+        self.plan_pending = false;
         Ok(())
     }
 
@@ -3437,6 +3473,9 @@ impl Actor {
         }
         let from = self.chat_id;
         self.chat_id = destination;
+        if let Err(error) = self.agent.ledger.move_thread_plans(from, destination) {
+            log::warn!(target: "inline::bridge::v2", "chat={destination} plan mode not moved: {error}");
+        }
         // The DM's reports stay in the ledger for its next work.
         self.lead_reports.clear();
         self.taken_reports.clear();
@@ -3615,6 +3654,11 @@ impl Actor {
         }
         if let Event::Item(item) = &envelope.event {
             self.bind_children(item);
+        }
+        if let Event::Settings { effective } = &envelope.event
+            && let Some(mode) = &effective.permission_mode
+        {
+            self.keep_plan_mode(mode);
         }
         match &envelope.event {
             Event::Turn { turn, phase } => match phase {
@@ -6125,6 +6169,7 @@ pub(crate) mod recovery_tests {
             rename_pending: false,
             settings_pending: !thread_settings.is_empty(),
             permission_pending: false,
+            plan_pending: false,
             settings_told: false,
             settings: thread_settings,
             consider: ConsiderQueue::default(),
