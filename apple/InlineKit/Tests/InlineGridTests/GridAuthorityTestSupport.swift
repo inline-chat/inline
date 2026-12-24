@@ -199,7 +199,7 @@ final class GridAuthorityMembershipControl {
   struct Submission {
     let method: InlineProtocol.Method
     let account: AuthAccountMutationToken
-    /// The membership a join was sent with.
+    /// The membership a join or Leave was sent with.
     var expectedMembershipID: String?
   }
 
@@ -253,8 +253,10 @@ final class GridAuthorityMembershipControl {
       case .createGridRoom, .joinGridRoom, .leaveGridRoom, .moveGridCallHere:
         let index = submissions.count
         var submission = Submission(method: transaction.method, account: account)
-        if case let .joinGridRoom(input) = Self.input(of: transaction) {
-          submission.expectedMembershipID = input.expectedMembershipID
+        switch Self.input(of: transaction) {
+          case let .joinGridRoom(input): submission.expectedMembershipID = input.expectedMembershipID
+          case let .leaveGridRoom(input): submission.expectedMembershipID = input.expectedMembershipID
+          default: break
         }
         submissions.append(submission)
         defer { completed.insert(index) }
@@ -347,17 +349,23 @@ final class GridAuthorityMembershipControl {
 }
 
 @MainActor
-func eventuallyGridAuthority(_ predicate: @escaping @MainActor () async -> Bool) async throws {
+func eventuallyGridAuthority(
+  sourceLocation: SourceLocation = #_sourceLocation,
+  _ predicate: @escaping @MainActor () async -> Bool
+) async throws {
   let deadline = ContinuousClock.now.advanced(by: .seconds(3))
   while await !predicate() {
     guard ContinuousClock.now < deadline else {
-      throw GridAuthorityTestTimeout()
+      throw GridAuthorityTestTimeout(line: sourceLocation.line)
     }
     try await Task.sleep(for: .milliseconds(5))
   }
 }
 
-private struct GridAuthorityTestTimeout: Error {}
+/// Names the line whose wait ran out.
+private struct GridAuthorityTestTimeout: Error {
+  let line: Int
+}
 
 actor GridAuthorityAudioDriver: GridAudioDriver {
   private var configurationBlocked: Bool

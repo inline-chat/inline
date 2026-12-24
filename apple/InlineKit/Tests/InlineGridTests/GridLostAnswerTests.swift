@@ -4,13 +4,15 @@ import InlineProtocol
 import Testing
 
 /// A change that gets no answer must never strand the call, block Leave or
-/// drop a later pick. These are the stuck states from the 2026-12-17 incident:
-/// a join committed while the Mac's Wi-Fi dropped its answer.
-@Suite("Grid membership repair", .serialized)
+/// drop a later pick: the newest wish is sent again. These are the stuck states
+/// from the 2026-12-17 incident, a join committed while the Mac's Wi-Fi dropped
+/// its answer. A refusal is final: the server no longer refuses a tap for
+/// naming an old call, so it means what it says.
+@Suite("Grid lost answers and refusals", .serialized)
 @MainActor
-struct GridMembershipRepairTests {
-  @Test("a join whose answer is lost is read back and admitted, never left as Resume here")
-  func lostJoinAnswerIsReadBack() async throws {
+struct GridLostAnswerTests {
+  @Test("a join whose answer is lost is sent again and admitted, never left as Resume here")
+  func lostJoinAnswerIsSentAgain() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
     do {
@@ -25,7 +27,7 @@ struct GridMembershipRepairTests {
       serve(committed, on: control)
       control.loseReply(0)
 
-      // The app reads the outcome back and repeats the same harmless claim.
+      // The app repeats the same harmless claim.
       try await eventuallyGridAuthority { control.submissions.count == 2 }
       #expect(control.submissions[1].method == .joinGridRoom)
       #expect(fixture.service.pendingMembership == .join(spaceID: 42, roomID: 8))
@@ -44,7 +46,7 @@ struct GridMembershipRepairTests {
     await fixture.close()
   }
 
-  @Test("a join that never lands is sent again once, then the next pick wins")
+  @Test("a pick made before a join's answer was lost is what goes out next")
   func pickAfterLostAnswerWins() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
@@ -60,7 +62,7 @@ struct GridMembershipRepairTests {
       fixture.service.join(roomID: 9)
       control.loseReply(0)
 
-      // The read shows the first join never landed; only the newest pick goes out.
+      // Only the newest pick goes out.
       try await eventually(fixture, control, "second claim") { control.submissions.count == 2 }
       #expect(control.submissions[1].method == .joinGridRoom)
       #expect(fixture.service.pendingMembership == .join(spaceID: 42, roomID: 9))
@@ -79,8 +81,8 @@ struct GridMembershipRepairTests {
     await fixture.close()
   }
 
-  @Test("Leave during a join that never answers goes out after the deadline")
-  func leaveDuringHungJoinIsSent() async throws {
+  @Test("Leave during a join that never answers ends the call that join made")
+  func leaveDuringHungJoinEndsItsCall() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control, membershipReplyDeadline: .milliseconds(300))
     do {
@@ -96,15 +98,117 @@ struct GridMembershipRepairTests {
       #expect(!fixture.service.hasLocalAdmission)
       #expect(ownedRoomID(fixture.service) == nil)
 
-      try await eventuallyGridAuthority { control.submissions.count == 2 }
+      // After the deadline the join is not sent again: the call the server says it made is left.
+      try await eventually(fixture, control, "leave") { control.submissions.count == 2 }
       #expect(control.submissions[1].method == .leaveGridRoom)
+      #expect(control.submissions[1].expectedMembershipID == "membership-b")
       #expect(ownedRoomID(fixture.service) == nil)
       let left = leftResult(fixture)
       serve(left, on: control)
       control.succeed(1, with: left)
-      try await eventuallyGridAuthority { !fixture.service.membershipMutationInFlight }
+      try await eventually(fixture, control, "left") { !fixture.service.membershipMutationInFlight }
       #expect(fixture.service.currentCall == nil)
       #expect(!fixture.service.hasLocalAdmission)
+      #expect(control.submissions.count == 2)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("Leave after a lost join never takes back the call your other device holds")
+  func leaveAfterLostJoinKeepsOtherDevicesCall() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control, membershipReplyDeadline: .milliseconds(300))
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+
+      fixture.service.join(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      fixture.service.leaveCurrentRoom(spaceID: 42)
+      // Meanwhile your phone holds the call.
+      serve(onAnotherDevice(fixture, membershipID: "membership-phone"), on: control)
+
+      try await eventually(fixture, control, "settled") { !fixture.service.membershipMutationInFlight }
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(control.submissions.count == 1)
+      #expect(ownedRoomID(fixture.service) == nil)
+      try await eventually(fixture, control, "the phone's call") {
+        fixture.service.currentCall?.membershipID == "membership-phone"
+      }
+      #expect(fixture.service.lastError == nil)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("Leave during a join that is then refused leaves the room you were in")
+  func refusedJoinAfterLeaveLeavesOldRoom() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8]), on: control)
+
+      fixture.service.join(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      fixture.service.leaveCurrentRoom(spaceID: 42)
+      // Room 8 refuses, so you are still in room 7 at the server.
+      control.fail(0)
+      try await eventually(fixture, control, "leave") { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .leaveGridRoom)
+      #expect(control.submissions[1].expectedMembershipID == "membership-a")
+      #expect(ownedRoomID(fixture.service) == nil)
+      #expect(fixture.service.lastError == nil)
+      let left = leftResult(fixture)
+      serve(left, on: control)
+      control.succeed(1, with: left)
+      try await eventually(fixture, control, "left") { !fixture.service.membershipMutationInFlight }
+      #expect(fixture.service.currentCall == nil)
+      #expect(ownedRoomID(fixture.service) == nil)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("a room tapped while the app finds what to leave is sent next, never stuck")
+  func pickWhileFindingWhatToLeaveIsSent() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8, 9])
+      try await fixture.enableTransferForPublicActions()
+      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8, 9]), on: control)
+
+      fixture.service.join(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      fixture.service.leaveCurrentRoom(spaceID: 42)
+      // Refused, so the app reads what this device still holds before leaving it.
+      control.fail(0)
+      try await Task.sleep(for: .milliseconds(100))
+      fixture.service.join(roomID: 9)
+      #expect(ownedRoomID(fixture.service) == 9)
+
+      // The newest tap goes out instead of the Leave.
+      try await eventually(fixture, control, "the pick") { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .joinGridRoom)
+      let joined = joinedResult(fixture, roomID: 9, membershipID: "membership-c")
+      serve(joined, on: control)
+      control.succeed(1, with: joined)
+      try await eventually(fixture, control, "admitted") { fixture.service.hasLocalAdmission }
+      #expect(!fixture.service.membershipMutationInFlight)
+      #expect(fixture.service.currentCall?.roomID == 9)
+      #expect(control.submissions.count == 2)
     } catch {
       await fixture.close()
       throw error
@@ -167,8 +271,8 @@ struct GridMembershipRepairTests {
     await fixture.close()
   }
 
-  @Test("a room picked after Leave during a repair is sent, not dropped")
-  func pickAfterLeaveDuringRepairIsSent() async throws {
+  @Test("a room picked after Leave, while waiting to send again, is sent, not dropped")
+  func pickAfterLeaveWhileWaitingIsSent() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
     do {
@@ -178,7 +282,7 @@ struct GridMembershipRepairTests {
 
       fixture.service.join(roomID: 8)
       try await eventuallyGridAuthority { control.submissions.count == 1 }
-      // Offline, so the repair waits while the user changes their mind twice.
+      // Offline, so the lost join waits while the user changes their mind twice.
       await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connecting))
       control.loseReply(0)
       try await Task.sleep(for: .milliseconds(50))
@@ -203,8 +307,8 @@ struct GridMembershipRepairTests {
     await fixture.close()
   }
 
-  @Test("a repair's send that the server refuses is read back and sent once more")
-  func refusedRepairSendIsReadAgain() async throws {
+  @Test("a refused tap is final: it comes off the screen and is not sent again")
+  func refusedTapIsFinal() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
     do {
@@ -215,57 +319,15 @@ struct GridMembershipRepairTests {
 
       fixture.service.join(roomID: 8)
       try await eventuallyGridAuthority { control.submissions.count == 1 }
-      control.loseReply(0)
-      try await eventually(fixture, control, "first resend") { control.submissions.count == 2 }
-      // The read ran before the slow original committed, so its fence is stale.
-      let landed = joinedResult(fixture, roomID: 8, membershipID: "membership-b")
-      serve(landed, on: control)
-      control.fail(1)
       #expect(ownedRoomID(fixture.service) == 8)
-      try await eventually(fixture, control, "second resend") { control.submissions.count == 3 }
-      #expect(control.submissions[2].method == .joinGridRoom)
-      #expect(control.submissions[2].expectedMembershipID == "membership-b")
-      control.succeed(2, with: landed)
-      try await eventually(fixture, control, "admission") { fixture.service.hasLocalAdmission }
-      #expect(fixture.service.lastError == nil)
-    } catch {
-      await fixture.close()
-      throw error
-    }
-    await fixture.close()
-  }
-
-  @Test("a tap that crossed the user's other device joining is sent again, and one the server means to refuse is not")
-  func refusedTapIsSentAgainOnlyIfTheCallMoved() async throws {
-    let control = GridAuthorityMembershipControl()
-    let fixture = GridAuthorityTestFixture(control: control)
-    do {
-      try await fixture.seedAccount()
-      try await fixture.admit(extraRoomIDs: [8, 9])
-      try await fixture.enableTransferForPublicActions()
-
-      // The phone takes the call, and this device taps a room before it hears about it.
-      fixture.service.join(roomID: 8)
-      try await eventuallyGridAuthority { control.submissions.count == 1 }
-      serve(onAnotherDevice(fixture, membershipID: "membership-phone"), on: control)
       control.fail(0)
-      try await eventually(fixture, control, "resend") { control.submissions.count == 2 }
-      #expect(control.submissions[1].method == .joinGridRoom)
-      #expect(control.submissions[1].expectedMembershipID == "membership-phone")
-      #expect(ownedRoomID(fixture.service) == 8)
-      let landed = joinedResult(fixture, roomID: 8, membershipID: "membership-b")
-      serve(landed, on: control)
-      control.succeed(1, with: landed)
-      try await eventually(fixture, control, "admission") { fixture.service.hasLocalAdmission }
-      #expect(fixture.service.lastError == nil)
-
-      fixture.service.join(roomID: 9)
-      try await eventuallyGridAuthority { control.submissions.count == 3 }
-      control.fail(2)
-      try await eventually(fixture, control, "the refusal") { !fixture.service.membershipMutationInFlight }
-      #expect(control.submissions.count == 3)
+      try await eventually(fixture, control, "the refusal") { fixture.service.lastError == "Refused" }
+      #expect(!fixture.service.membershipMutationInFlight)
+      #expect(ownedRoomID(fixture.service) == 7)
+      // Still said once the rooms are read again.
+      try await Task.sleep(for: .milliseconds(200))
       #expect(fixture.service.lastError == "Refused")
-      #expect(ownedRoomID(fixture.service) == 8)
+      #expect(control.submissions.count == 1)
     } catch {
       await fixture.close()
       throw error
@@ -273,8 +335,8 @@ struct GridMembershipRepairTests {
     await fixture.close()
   }
 
-  @Test("a create that made its room without answering joins that room instead of making another")
-  func landedCreateJoinsItsRoom() async throws {
+  @Test("a create whose answer is lost is sent again as the same create")
+  func lostCreateIsSentAgain() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
     do {
@@ -285,98 +347,11 @@ struct GridMembershipRepairTests {
       fixture.service.createAndJoin(spaceID: 42)
       try await eventuallyGridAuthority { control.submissions.count == 1 }
       #expect(control.submissions[0].method == .createGridRoom)
-      // The new room 50 exists with the user in it, and someone already came in.
-      var made = joinedResult(fixture, roomID: 8, membershipID: "membership-new")
-      var grid = made.grids[0]
-      let you = grid.rooms.flatMap(\.avatars).first(where: \.ownedByCurrentSession)!
-      for index in grid.rooms.indices {
-        grid.rooms[index].avatars.removeAll(where: \.ownedByCurrentSession)
-      }
-      grid.rooms.append(.with {
-        $0.id = 50
-        $0.spaceID = 42
-        $0.avatars = [you, .with { $0.user = .with { $0.id = 3 }
-          $0.membershipID = "guest"
-        }]
-      })
-      grid.currentRoomID = 50
-      var call = made.currentCall!
-      call.roomID = 50
-      made = GridRoomMutationResult(grids: [grid], credentials: nil, currentCall: call)
-      serve(made, on: control)
       control.loseReply(0)
-
-      try await eventually(fixture, control, "join the made room") { control.submissions.count == 2 }
-      #expect(control.submissions[1].method == .joinGridRoom)
-      #expect(ownedRoomID(fixture.service) == 50)
-    } catch {
-      await fixture.close()
-      throw error
-    }
-    await fixture.close()
-  }
-
-  @Test("reads cut short by reconnects do not make the repair give up")
-  func reconnectsDoNotCountAsFailedReads() async throws {
-    let control = GridAuthorityMembershipControl()
-    let fixture = GridAuthorityTestFixture(control: control)
-    do {
-      try await fixture.seedAccount()
-      try await fixture.admit(extraRoomIDs: [8])
-      try await fixture.enableTransferForPublicActions()
-      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8]), on: control)
-
-      fixture.service.join(roomID: 8)
-      try await eventuallyGridAuthority { control.submissions.count == 1 }
-      control.unansweredHomeReads = .max
-      control.loseReply(0)
-      // Each reconnect cancels the read before it and starts another.
-      for _ in 0 ..< 5 {
-        let reads = control.homeReads
-        try await eventually(fixture, control, "read started") { control.homeReads > reads || reads > 0 }
-        await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connecting))
-        Task { await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connected)) }
-        try await eventually(fixture, control, "read restarted") { control.homeReads > reads }
-        try await Task.sleep(for: .milliseconds(20))
-      }
-      #expect(fixture.service.pendingMembership == .join(spaceID: 42, roomID: 8))
-      #expect(ownedRoomID(fixture.service) == 8)
-      #expect(fixture.service.lastError == nil)
-
-      control.unansweredHomeReads = 0
-      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connecting))
-      try await fixture.goOnline()
-      try await eventually(fixture, control, "resend") { control.submissions.count == 2 }
-      #expect(control.submissions[1].method == .joinGridRoom)
-    } catch {
-      await fixture.close()
-      throw error
-    }
-    await fixture.close()
-  }
-
-  @Test("a repair read that never answers is read again after the deadline")
-  func unansweredRepairReadIsRetried() async throws {
-    let control = GridAuthorityMembershipControl()
-    let fixture = GridAuthorityTestFixture(control: control, membershipReplyDeadline: .milliseconds(200))
-    do {
-      try await fixture.seedAccount()
-      try await fixture.admit(extraRoomIDs: [8])
-      try await fixture.enableTransferForPublicActions()
-      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8]), on: control)
-
-      fixture.service.join(roomID: 8)
-      try await eventuallyGridAuthority { control.submissions.count == 1 }
-      let reads = control.homeReads
-      control.unansweredHomeReads = 1
-      control.loseReply(0)
-      try await eventually(fixture, control, "first read") { control.homeReads == reads + 1 }
-      // The connection stays up, so only the deadline can free the repair.
-      // The next read comes two seconds after it.
-      try await Task.sleep(for: .seconds(1))
-      try await eventually(fixture, control, "resend") { control.submissions.count >= 2 }
-      #expect(control.submissions[1].method == .joinGridRoom)
-      #expect(control.homeReads >= reads + 2)
+      // The server puts you back in the new room you are alone in rather than make another.
+      try await eventually(fixture, control, "the create again") { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .createGridRoom)
+      #expect(fixture.service.pendingMembership == .create(spaceID: 42))
     } catch {
       await fixture.close()
       throw error
@@ -385,7 +360,7 @@ struct GridMembershipRepairTests {
   }
 
   @Test("leaving a change whose answer was lost never shows you back in the room", arguments: [true, false])
-  func leaveStaysLeftDuringRepair(leavesBeforeLoss: Bool) async throws {
+  func leaveStaysLeftAfterLostAnswer(leavesBeforeLoss: Bool) async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
     do {
@@ -397,23 +372,30 @@ struct GridMembershipRepairTests {
       fixture.service.join(roomID: 8)
       try await eventuallyGridAuthority { control.submissions.count == 1 }
       if leavesBeforeLoss { fixture.service.leaveCurrentRoom(spaceID: 42) }
-      control.holdsNextGridRead = true
+      // Offline, so nothing goes out until the connection returns.
+      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connecting))
       control.loseReply(0)
-      try await eventually(fixture, control, "the repair's read") { control.heldGridRead != nil }
+      try await Task.sleep(for: .milliseconds(50))
       if !leavesBeforeLoss { fixture.service.leaveCurrentRoom(spaceID: 42) }
-
-      // The change landed, and the rooms are read again before the repair finishes.
-      serve(fixture.claimResult(membershipID: "membership-b", revision: 5, extraRoomIDs: [8]), on: control)
-      await fixture.service.handle(GridEvent.with { $0.changed = .with { $0.spaceIds = [42] } })
-      try await eventually(fixture, control, "the newer read") { fixture.service.grids[42]?.revision == 5 }
       #expect(fixture.service.membershipMutationInFlight)
       #expect(ownedRoomID(fixture.service) == nil)
       #expect(fixture.service.currentSessionRoom == nil)
 
-      control.releaseGridRead()
+      // The join did land. Back online the server says so, and Leave names that call.
+      serve(joinedResult(fixture, roomID: 8, membershipID: "membership-b"), on: control)
+      try await fixture.goOnline()
       try await eventually(fixture, control, "leave") { control.submissions.count == 2 }
       #expect(control.submissions[1].method == .leaveGridRoom)
+      #expect(control.submissions[1].expectedMembershipID == "membership-b")
       #expect(ownedRoomID(fixture.service) == nil)
+      #expect(fixture.service.currentSessionRoom == nil)
+      let left = leftResult(fixture)
+      serve(left, on: control)
+      control.succeed(1, with: left)
+      try await eventually(fixture, control, "left") { !fixture.service.membershipMutationInFlight }
+      #expect(fixture.service.currentCall == nil)
+      #expect(ownedRoomID(fixture.service) == nil)
+      #expect(control.submissions.count == 2)
     } catch {
       await fixture.close()
       throw error
@@ -421,61 +403,34 @@ struct GridMembershipRepairTests {
     await fixture.close()
   }
 
-  @Test("a refused tap leaves the screen even when a newer read arrived first")
-  func refusedTapIsUndoneOnANewerRead() async throws {
+  @Test("a Leave whose answer is lost goes again as it was, and you are never shown back in the room")
+  func lostLeaveAnswerIsSentAgain() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
     do {
       try await fixture.seedAccount()
       try await fixture.admit(extraRoomIDs: [8])
       try await fixture.enableTransferForPublicActions()
-      serve(fixture.claimResult(membershipID: "membership-a", revision: 20, extraRoomIDs: [8]), on: control)
-
-      fixture.service.join(roomID: 8)
-      try await eventuallyGridAuthority { control.submissions.count == 1 }
-      control.holdsNextGridRead = true
-      control.fail(0)
-      try await eventually(fixture, control, "the repair's read") { control.heldGridRead != nil }
-      serve(fixture.claimResult(membershipID: "membership-a", revision: 21, extraRoomIDs: [8]), on: control)
-      await fixture.service.handle(GridEvent.with { $0.changed = .with { $0.spaceIds = [42] } })
-      try await eventually(fixture, control, "the newer read") { fixture.service.grids[42]?.revision == 21 }
-      #expect(ownedRoomID(fixture.service) == 8)
-
-      control.releaseGridRead()
-      try await eventually(fixture, control, "the refusal") { !fixture.service.membershipMutationInFlight }
+      let inRoom = fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8])
+      serve(inRoom, on: control)
       #expect(ownedRoomID(fixture.service) == 7)
-      #expect(fixture.service.lastError != nil)
-      #expect(control.submissions.count == 1)
-    } catch {
-      await fixture.close()
-      throw error
-    }
-    await fixture.close()
-  }
 
-  @Test("a room tapped while Grid isn't answering gets its own tries")
-  func newTapGetsItsOwnTries() async throws {
-    let control = GridAuthorityMembershipControl()
-    let fixture = GridAuthorityTestFixture(control: control, membershipReplyDeadline: .milliseconds(200))
-    do {
-      try await fixture.seedAccount()
-      try await fixture.admit(extraRoomIDs: [8, 9])
-      try await fixture.enableTransferForPublicActions()
-      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8, 9]), on: control)
-
-      fixture.service.join(roomID: 8)
+      fixture.service.leaveCurrentRoom(spaceID: 42)
       try await eventuallyGridAuthority { control.submissions.count == 1 }
-      let reads = control.homeReads
-      control.unansweredHomeReads = 3
+      #expect(control.submissions[0].method == .leaveGridRoom)
+      #expect(ownedRoomID(fixture.service) == nil)
+      // The server did end the call; the answer is lost.
+      let left = leftResult(fixture)
+      serve(left, on: control)
       control.loseReply(0)
-      try await Task.sleep(for: .seconds(1))
-      try await eventually(fixture, control, "second read") { control.homeReads == reads + 2 }
-      fixture.service.join(roomID: 9)
-      try await Task.sleep(for: .seconds(1))
-      try await eventually(fixture, control, "third read") { control.homeReads == reads + 3 }
-      try await Task.sleep(for: .seconds(1))
-      try await eventually(fixture, control, "the newer tap") { control.submissions.count == 2 }
-      #expect(fixture.service.pendingMembership == .join(spaceID: 42, roomID: 9))
+      try await eventually(fixture, control, "leave again") { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .leaveGridRoom)
+      #expect(control.submissions[1].expectedMembershipID == control.submissions[0].expectedMembershipID)
+      #expect(ownedRoomID(fixture.service) == nil)
+      control.succeed(1, with: left)
+      try await eventually(fixture, control, "left") { !fixture.service.membershipMutationInFlight }
+      #expect(ownedRoomID(fixture.service) == nil)
+      #expect(fixture.service.currentCall == nil)
       #expect(fixture.service.lastError == nil)
     } catch {
       await fixture.close()
@@ -484,7 +439,35 @@ struct GridMembershipRepairTests {
     await fixture.close()
   }
 
-  @Test("giving up shows what the server last said, not the room from before", arguments: [true, false])
+  @Test("a room tapped while Grid isn't answering gets its own sends")
+  func newTapGetsItsOwnSends() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control, membershipReplyDeadline: .milliseconds(200))
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8, 9])
+      try await fixture.enableTransferForPublicActions()
+      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8, 9]), on: control)
+
+      // Room 8 gets no answer twice; the next send waits a second.
+      fixture.service.join(roomID: 8)
+      try await eventually(fixture, control, "second send") { control.submissions.count == 2 }
+      try await Task.sleep(for: .milliseconds(300))
+      fixture.service.join(roomID: 9)
+      #expect(ownedRoomID(fixture.service) == 9)
+      // Room 9 goes out instead, and gets its own sends rather than room 8's last one.
+      try await eventually(fixture, control, "the newer tap, sent again") { control.submissions.count == 4 }
+      #expect(fixture.service.pendingMembership == .join(spaceID: 42, roomID: 9))
+      #expect(fixture.service.lastError == nil)
+      #expect(fixture.service.membershipMutationInFlight)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("after three sends with no answer it gives up and shows what the server last said", arguments: [true, false])
   func givingUpShowsTheNewestRead(canReadAgain: Bool) async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control, membershipReplyDeadline: .milliseconds(200))
@@ -496,19 +479,21 @@ struct GridMembershipRepairTests {
 
       fixture.service.join(roomID: 8)
       try await eventuallyGridAuthority { control.submissions.count == 1 }
-      control.unansweredHomeReads = .max
-      control.loseReply(0)
       try await Task.sleep(for: .milliseconds(100))
+      // Meanwhile the call went to the phone.
       serve(onAnotherDevice(fixture, membershipID: "membership-phone"), on: control)
       Task { await fixture.service.handle(GridEvent.with { $0.changed = .with { $0.spaceIds = [42] } }) }
       try await Task.sleep(for: .milliseconds(100))
       #expect(ownedRoomID(fixture.service) == 8)
       if !canReadAgain { control.setupGrid = nil }
 
-      try await Task.sleep(for: .seconds(3))
-      try await eventually(fixture, control, "giving up") { !fixture.service.membershipMutationInFlight }
+      try await Task.sleep(for: .seconds(1.5))
+      try await eventually(fixture, control, "giving up") {
+        fixture.service.lastError == "Grid isn't answering. Check your connection and try again."
+      }
+      #expect(!fixture.service.membershipMutationInFlight)
+      #expect(control.submissions.count == 3)
       #expect(ownedRoomID(fixture.service) == nil)
-      #expect(fixture.service.lastError != nil)
       if canReadAgain {
         try await eventually(fixture, control, "the phone's call") {
           fixture.service.currentCall?.membershipID == "membership-phone"

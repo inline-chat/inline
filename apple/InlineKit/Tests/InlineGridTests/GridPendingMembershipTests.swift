@@ -94,8 +94,8 @@ struct GridPendingMembershipTests {
     await fixture.close()
   }
 
-  @Test("picking the room already being joined again sends nothing more")
-  func pickingBackTheJoiningRoomSendsNothingMore() async throws {
+  @Test("picking the room already being joined again sends it once more, since the call may have moved meanwhile")
+  func pickingBackTheJoiningRoomIsSentAgain() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
     do {
@@ -109,9 +109,16 @@ struct GridPendingMembershipTests {
       fixture.service.join(roomID: 8)
       #expect(ownedRoomID(fixture.service) == 8)
 
-      control.succeed(0, with: joined(fixture, roomID: 8, membershipID: "membership-b", revision: 2))
-      try await eventuallyGridAuthority { !fixture.service.membershipMutationInFlight }
-      #expect(control.submissions.count == 1)
+      let landed = joined(fixture, roomID: 8, membershipID: "membership-b", revision: 2)
+      control.succeed(0, with: landed)
+      try await eventuallyGridAuthority { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .joinGridRoom)
+      #expect(ownedRoomID(fixture.service) == 8)
+      // Nothing changed hands, so the server answers with the same call.
+      control.succeed(1, with: landed)
+      try await eventuallyGridAuthority { fixture.service.hasLocalAdmission }
+      #expect(!fixture.service.membershipMutationInFlight)
+      #expect(control.submissions.count == 2)
       #expect(ownedRoomID(fixture.service) == 8)
     } catch {
       await fixture.close()
@@ -326,8 +333,8 @@ struct GridPendingMembershipTests {
     await fixture.close()
   }
 
-  @Test("a late move you tapped away from and back to still leaves the call on the phone")
-  func lateMoveAfterTappingAwayAndBack() async throws {
+  @Test("a room tapped during a move goes out after it, even if the phone took the call meanwhile: the newest tap wins")
+  func tapDuringMoveIsSentAfterIt() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
     do {
@@ -339,14 +346,22 @@ struct GridPendingMembershipTests {
       fixture.service.enter(roomID: 8)
       fixture.service.enter(roomID: 7)
       #expect(ownedRoomID(fixture.service) == 7)
-      let phone = servePhoneCall(fixture, control, membershipID: "membership-phone-again", revision: 5)
+      // The phone takes the call before this device sends the room it tapped.
+      servePhoneCall(fixture, control, membershipID: "membership-phone-again", revision: 5)
       await readGrid(fixture)
 
       control.succeed(0, with: fixture.claimResult(membershipID: "membership-here", revision: 3, extraRoomIDs: [8]))
-      try await eventuallyGridAuthority { GridLocalCall(store: fixture.service) == .elsewhere(phone) }
-      #expect(ownedRoomID(fixture.service) == nil)
+      try await eventuallyGridAuthority { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .joinGridRoom)
+      #expect(ownedRoomID(fixture.service) == 7)
+      // The join takes the call back, and the reads after it say so.
+      let here = fixture.claimResult(membershipID: "membership-here-again", revision: 6, extraRoomIDs: [8])
+      serveOwnCall(control, here)
+      control.succeed(1, with: here)
+      try await eventuallyGridAuthority { fixture.service.hasLocalAdmission }
+      #expect(fixture.service.currentCall?.membershipID == "membership-here-again")
+      #expect(ownedRoomID(fixture.service) == 7)
       #expect(roomUserIDs(fixture.service, roomID: 7) == [1, 2])
-      #expect(control.submissions.count == 1)
     } catch {
       await fixture.close()
       throw error
@@ -379,7 +394,8 @@ struct GridPendingMembershipTests {
       let grids = answerRevision == 5 ? [try #require(control.setupGrid).grid] : claim.grids
       control.succeed(0, with: GridRoomMutationResult(grids: grids, credentials: nil, currentCall: claim.currentCall))
       try await eventuallyGridAuthority { control.submissions.count == 2 }
-      #expect(control.submissions[1].expectedMembershipID == "membership-phone")
+      // The server takes the newest join whatever call it names.
+      #expect(control.submissions[1].method == .joinGridRoom)
       #expect(ownedRoomID(fixture.service) == 8)
       // The server no longer says the phone has it.
       control.setupHome = nil
@@ -441,8 +457,8 @@ struct GridPendingMembershipTests {
     await fixture.close()
   }
 
-  @Test("a microphone opened for one room stays shut if the call went to another", arguments: [Int64(7), 8])
-  func microphoneIsForTheRoomItWasOpenedIn(phoneRoomID: Int64) async throws {
+  @Test("a move sent again after its answer was lost keeps the microphone you opened while waiting")
+  func resentMoveKeepsMicrophone() async throws {
     let control = GridAuthorityMembershipControl()
     let fixture = GridAuthorityTestFixture(control: control)
     do {
@@ -454,19 +470,41 @@ struct GridPendingMembershipTests {
       fixture.service.toggleMicrophone(spaceID: 42)
       #expect(fixture.service.media.isMicrophoneEnabled)
 
-      // The phone took the call again meanwhile, in the same room or another,
-      // so the server makes no move and the app asks again.
-      servePhoneCall(
-        fixture, control, membershipID: "membership-phone-again", revision: 5, roomID: phoneRoomID
-      )
-      var stale = fixture.claimResult(membershipID: "membership-phone", revision: 2, extraRoomIDs: [8])
-      stale.moved = false
-      control.succeed(0, with: stale)
+      control.loseReply(0)
       try await eventuallyGridAuthority { control.submissions.count == 2 }
       #expect(control.submissions[1].method == .moveGridCallHere)
-      #expect(ownedRoomID(fixture.service) == phoneRoomID)
-      #expect(fixture.service.media.isMicrophoneEnabled == (phoneRoomID == 7))
-      #expect(ownedMicrophone(fixture.service) == (phoneRoomID == 7))
+      #expect(ownedRoomID(fixture.service) == 7)
+      #expect(fixture.service.media.isMicrophoneEnabled)
+      #expect(ownedMicrophone(fixture.service) == true)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("a move answered that its call changed meanwhile is final: the call shows where it went")
+  func moveForChangedCallIsFinal() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await carryCallOnPhone(fixture, control)
+
+      fixture.service.moveCallHere()
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      // The phone switched rooms first: a new call, so the server moves nothing
+      // and answers with the rooms as they are.
+      let phone = servePhoneCall(fixture, control, membershipID: "membership-phone-again", revision: 5, roomID: 8)
+      var unmoved = GridRoomMutationResult(
+        grids: [try #require(control.setupGrid).grid], credentials: nil, currentCall: phone
+      )
+      unmoved.moved = false
+      control.succeed(0, with: unmoved)
+      try await eventuallyGridAuthority { GridLocalCall(store: fixture.service) == .elsewhere(phone) }
+      #expect(ownedRoomID(fixture.service) == nil)
+      #expect(control.submissions.count == 1)
+      #expect(fixture.service.lastError == nil)
     } catch {
       await fixture.close()
       throw error
@@ -721,6 +759,24 @@ private func servePhoneCall(
     $0.currentCall = call
   }
   return call
+}
+
+/// What the server says once a claim of this device landed.
+@MainActor
+private func serveOwnCall(_ control: GridAuthorityMembershipControl, _ claim: GridRoomMutationResult) {
+  var grid = claim.grids[0]
+  grid.callTransferEnabled = true
+  control.setupHome = .with {
+    $0.spaces = [.with { $0.spaceID = 42
+      $0.activeAvatarCount = 2
+    }]
+    if let call = claim.currentCall { $0.currentCall = call }
+    $0.callTransferEnabled = true
+  }
+  control.setupGrid = .with {
+    $0.grid = grid
+    if let call = claim.currentCall { $0.currentCall = call }
+  }
 }
 
 /// Reads the rooms the way the app does when the server says they changed.

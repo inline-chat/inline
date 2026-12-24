@@ -267,10 +267,7 @@ private final class GridStressServer {
           if let call { $0.currentCall = call }
         })
       case let .joinGridRoom(input):
-        let expected = input.expectedMembershipID
-        if let presence, presence.membershipID != expected, !(presence.room == input.roomID && presence.isThisDevice) {
-          throw Self.refusal
-        }
+        // The newest tap wins, whatever call the device last saw.
         claim(room: input.roomID, microphoneEnabled: input.microphoneEnabled, keepingCall: nil)
         return .joinGridRoom(.with {
           $0.grids = [grid]
@@ -288,7 +285,8 @@ private final class GridStressServer {
           if let call { $0.currentCall = call }
         })
       case let .moveGridCallHere(input):
-        let moves = presence?.callID == input.callID && presence?.membershipID == input.expectedMembershipID
+        // Any device may move the call while it lasts; a call that ended stays ended.
+        let moves = presence?.callID == input.callID
         if moves, let presence { claim(room: presence.room, microphoneEnabled: false, keepingCall: presence.callID) }
         return .moveGridCallHere(.with {
           $0.grids = [grid]
