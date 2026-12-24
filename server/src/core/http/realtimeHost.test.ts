@@ -110,21 +110,34 @@ const openSocket = async (authenticated: boolean, handle: () => Promise<void> = 
   await data.connection
   const send = (count: number, frame: Buffer<ArrayBuffer>) =>
     Promise.all(Array.from({ length: count }, () => transport.websocket.message(socket, frame)))
-  return { send, closes, data, warn }
+  // At most 50 wait at a time, so only the count per second matters.
+  const sendInTurn = async (count: number, frame: Buffer<ArrayBuffer>) => {
+    for (let left = count; left > 0; left -= 50) await send(Math.min(50, left), frame)
+  }
+  return { send, sendInTurn, closes, data, warn }
 }
 
 describe("raw Bun realtime transport", () => {
-  it("keeps a connection that sends 75 calls and 60 acknowledgements in a second", async () => {
-    const { send, closes, warn } = await openSocket(true)
-    await Promise.all([send(75, call), send(60, ack)])
+  it("keeps a signed-in connection that sends 250 calls and 60 acknowledgements in a second", async () => {
+    const { send, sendInTurn, closes, warn } = await openSocket(true)
+    await Promise.all([sendInTurn(250, call), send(60, ack)])
     expect(closes).toEqual([])
-    // The acknowledgements used up none of the 120 other frames.
-    await send(45, call)
+    // The acknowledgements used up none of the 600 other frames.
+    await sendInTurn(350, call)
     expect(closes).toEqual([])
     await send(1, call)
     expect(closes).toEqual([1013])
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn.mock.calls[0]?.[1]).toMatchObject({ limit: "frames per second", frames: 121, acknowledgements: 60 })
+    expect(warn.mock.calls[0]?.[1]).toMatchObject({ limit: "frames per second", frames: 601, acknowledgements: 60 })
+  })
+
+  it("closes a connection at 120 frames in a second before sign-in", async () => {
+    const { send, sendInTurn, closes, warn } = await openSocket(false)
+    await sendInTurn(120, call)
+    expect(closes).toEqual([])
+    await send(1, call)
+    expect(closes).toEqual([1013])
+    expect(warn.mock.calls[0]?.[1]).toMatchObject({ limit: "frames per second", frames: 121 })
   })
 
   it("closes on a flood of acknowledgements and logs the reason once", async () => {
@@ -163,10 +176,10 @@ describe("raw Bun realtime transport", () => {
     expect(signedOut.closes).toEqual([1013])
     // The last body in a frame is the one that is handled.
     const mixed = await openSocket(true)
-    await mixed.send(121, Buffer.concat([clientFrame({ oneofKind: "ack", ack: { msgId: 1n } }), call]))
+    await mixed.sendInTurn(601, Buffer.concat([clientFrame({ oneofKind: "ack", ack: { msgId: 1n } }), call]))
     expect(mixed.closes).toEqual([1013])
     const broken = await openSocket(true)
-    await broken.send(121, Buffer.from([0x32, 0x7f]))
+    await broken.sendInTurn(601, Buffer.from([0x32, 0x7f]))
     expect(broken.closes).toContain(1013)
   })
 

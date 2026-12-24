@@ -36,7 +36,12 @@ import {
 
 const REALTIME_PATH = "/realtime"
 export const realtimeLog = new Log("Realtime.Host")
-const MAX_FRAMES_PER_SECOND = 120
+const MAX_FRAMES_PER_SECOND_BEFORE_SIGN_IN = 120
+/**
+ * A client that starts several threads at once sends well over a hundred
+ * frames in a second. Its open calls have their own, lower limit (64).
+ */
+const MAX_FRAMES_PER_SECOND = 600
 /**
  * Nothing is done in reply to an acknowledgement, so a signed-in socket's
  * acknowledgements have their own count and do not use up the frames above or
@@ -318,11 +323,12 @@ export const makeCoreRealtimeTransport = <
           window = { start: now, count: 0, acknowledgements: 0 }
           socket.data.messageWindow = window
         }
-        const acknowledgement = socket.data.isAuthenticated?.() === true && isAcknowledgement(message)
+        const signedIn = socket.data.isAuthenticated?.() === true
+        const acknowledgement = signedIn && isAcknowledgement(message)
         const pendingFrame = acknowledgement ? 0 : 1
         if (acknowledgement) window.acknowledgements++
         else window.count++
-        const limit = window.count > MAX_FRAMES_PER_SECOND
+        const limit = window.count > (signedIn ? MAX_FRAMES_PER_SECOND : MAX_FRAMES_PER_SECOND_BEFORE_SIGN_IN)
           ? "frames per second"
           : window.acknowledgements > MAX_ACKNOWLEDGEMENTS_PER_SECOND
           ? "acknowledgements per second"
