@@ -49,6 +49,10 @@ export const scenario: Scenario = {
     const other = await proof.step("the same person on a second device (SDK) holds no call", async () => {
       const device = await anotherDevice(email, "macos")
       ctx.cleanup(() => device.close())
+      // A person without a name is asked for one when the app signs in, instead of seeing their chats.
+      await post("updateProfile", { firstName: "Person" }, device.token)
+      const me = await post<{ user: { firstName?: string; pendingSetup?: boolean } }>("getMe", {}, device.token)
+      proof.expect(me.user.firstName === "Person" && me.user.pendingSetup !== true, "the person still has no name", me.user)
       // A call left from an earlier run would be resumed by the app on launch, with its sound.
       const current = (await home(device)).currentCall
       if (current) {
