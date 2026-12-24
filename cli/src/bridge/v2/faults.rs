@@ -2177,6 +2177,45 @@ async fn a_message_after_the_bridge_stopped_waits_for_the_next_start() {
     drop(bot);
 }
 
+/// The bridge gives a stopping provider 15 seconds, and it still has to end
+/// its works and close its client in them.
+#[tokio::test(start_paused = true)]
+async fn an_offline_report_nobody_answers_does_not_hold_up_the_stop() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = asked.clone();
+    backend.handle_rpc(move |_, input| match input {
+        proto::rpc_call::Input::ReportAgentRuntime(report)
+            if report.status() == proto::AgentRuntimeStatus::Offline =>
+        {
+            seen.store(true, Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+        _ => Box::pin(std::future::ready(Err(inline_client::BackendError::new(
+            inline_client::ClientErrorCategory::Network,
+            "offline",
+        )))),
+    });
+    let bot = runtime.agent.bot.clone();
+    let mut events = bot.take_lossless_events().unwrap();
+    bot.connect(inline_client::ConnectRequest::new(
+        inline_client::AuthCredential::AccessToken {
+            token: inline_client::AuthToken::try_new("lab").unwrap(),
+        },
+    ))
+    .await
+    .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        runtime.run(&mut events, std::future::ready(())),
+    )
+    .await
+    .expect("the stop waited for the report")
+    .unwrap();
+    assert!(asked.load(Ordering::SeqCst));
+}
+
 /// Deliveries of `events` to a connected bot, as the run loop gets them.
 async fn deliveries(
     runtime: &Runtime,

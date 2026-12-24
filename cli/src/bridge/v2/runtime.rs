@@ -141,6 +141,8 @@ const CATALOG_WAIT: Duration = Duration::from_secs(3);
 const WORK_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a stopping bridge waits for its works to end what they show.
 const WORK_FINISH_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a stopping bridge tries to say that it went offline.
+const OFFLINE_REPORT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the bot's client may take to stop.
 const CLIENT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long `/status` waits for the work to name its MCP servers.
@@ -881,8 +883,9 @@ impl Runtime {
         if let Some(task) = self.beat_task.take() {
             task.abort();
         }
-        self.report_status(proto::AgentRuntimeStatus::Offline, None)
-            .await;
+        // Inline may not answer, and the steps below matter more.
+        let offline = self.report_status(proto::AgentRuntimeStatus::Offline, None);
+        let _ = tokio::time::timeout(OFFLINE_REPORT_TIMEOUT, offline).await;
         // Input still downloading stays received, so the next start says it
         // did not run.
         for (_, queue) in self.downloads.drain() {
