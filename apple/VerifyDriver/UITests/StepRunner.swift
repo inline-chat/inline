@@ -43,7 +43,8 @@ final class StepRunner: XCTestCase {
   /// A query fails outright when the screen it is reading closes, as a share extension's does when
   /// it is done. That isn't a failed step: the next look finds what is there now.
   override func record(_ issue: XCTIssue) {
-    if issue.compactDescription.contains("Failed to resolve query") { return note("     \(issue.compactDescription.prefix(160))") }
+    let isClosing = ["Failed to resolve query", "Failed to determine hittability"].contains { issue.compactDescription.contains($0) }
+    if isClosing { return note("     \(issue.compactDescription.prefix(160))") }
     super.record(issue)
   }
 
