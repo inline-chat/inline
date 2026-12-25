@@ -1056,7 +1056,7 @@ private struct ChatToolbarMoreMenu: View {
 
   var body: some View {
     Menu {
-      if peer.isPrivate {
+      if NudgeAvailability.isOffered(for: peer) {
         NudgeMenuItems(.tiles, peer: peer, chatId: chat?.id, isConfirmingUrgent: $isConfirmingUrgentNudge)
       }
 
