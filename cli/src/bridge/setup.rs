@@ -716,7 +716,7 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
             ("help", "What this bridge does"),
             ("status", "Show the ChatGPT connection"),
             ("mirror", "Show messages you type in ChatGPT here (on/off)"),
-            ("share", "Let someone else use your Dot (/unshare to stop)"),
+            ("share", "Share your Dot; for now it only answers you"),
         ]
         .into_iter()
         .enumerate()

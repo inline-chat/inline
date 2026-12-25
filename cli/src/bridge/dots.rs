@@ -42,6 +42,14 @@ const EVENT_RETRY_FOR: Duration = Duration::from_secs(5 * 60);
 /// The longest wait between two tries of a failing event.
 const EVENT_RETRY_MAX_WAIT: Duration = Duration::from_secs(30);
 
+/// Said wherever the owner shares a relayed bot (Dots, Muse, Grok Bot), for as
+/// long as the relay answers in the owner's DM only.
+pub(crate) fn owner_only_note(bot: &str) -> String {
+    format!(
+        "For now {bot} only answers you, in a direct message. Answering other people and chats is coming soon with an update."
+    )
+}
+
 /// The bot's side of the owner DM, on the bridge's `InlineClient`.
 pub(crate) struct BotDm {
     bot: InlineClient,
@@ -451,7 +459,7 @@ impl BotDm {
         }
     }
 
-    /// `/share`, `/unshare`, `/allowlist`: who else may use this Dot, kept as
+    /// `/share`, `/unshare`, `/allowlist`: who else may use this bot, kept as
     /// agent grants in Inline like the other bridges.
     async fn share_command(&self, name: &str, arguments: &str) -> InlineResult<Option<String>> {
         let remove = match name {
@@ -469,19 +477,19 @@ impl BotDm {
                 .await
                 .map_err(inline_error)?
                 .grants;
-            if grants.is_empty() {
-                return Ok(Some(
-                    "Only you can use this Dot. Add someone with /share @name.".into(),
-                ));
-            }
             let mut names = Vec::new();
             for grant in grants {
                 names.push(self.user_name(grant.user_id).await);
             }
-            return Ok(Some(format!(
-                "People who can use this Dot: {}. Remove someone with /unshare @name.",
-                names.join(", ")
-            )));
+            let note = owner_only_note("it");
+            return Ok(Some(if names.is_empty() {
+                format!("This bot isn't shared with anyone. {note}")
+            } else {
+                format!(
+                    "This bot is shared with {}. {note}\n\nRemove someone with /unshare @name.",
+                    names.join(", ")
+                )
+            }));
         }
         let mut done = Vec::new();
         for user in users {
@@ -494,11 +502,12 @@ impl BotDm {
             done.push(self.user_name(user).await);
         }
         Ok(Some(if remove {
-            format!("{} can no longer use this Dot.", done.join(", "))
+            format!("This bot is no longer shared with {}.", done.join(", "))
         } else {
             format!(
-                "{} can now use this Dot: in a DM with this bot, or by mentioning it in a chat. Their messages reach your Dot labelled with their name, and its answers go back to them.",
-                done.join(", ")
+                "This bot is shared with {}. {}",
+                done.join(", "),
+                owner_only_note("it")
             )
         }))
     }
@@ -569,6 +578,19 @@ pub(crate) fn command_user_ids(arguments: &str) -> Vec<i64> {
 impl InlineSide for BotDm {
     fn post<'a>(&'a self, post: &'a InlinePost) -> BoxFuture<'a, InlineResult<i64>> {
         Box::pin(self.send_post(self.chat_id, post))
+    }
+
+    fn first_name(&self, user_id: i64) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let given = |name: Option<String>| name.filter(|name| !name.trim().is_empty());
+            let local = self.store.user(InlineId::new(user_id)).await.ok().flatten();
+            if let Some(name) = local.and_then(|user| given(user.first_name)) {
+                return Some(name);
+            }
+            let users = super::v2::api::get_users(&self.bot, vec![user_id]).await;
+            let user = users.ok()?.into_iter().find(|user| user.id == user_id)?;
+            given(user.first_name.clone()).or_else(|| super::v2::api::display_name(&user))
+        })
     }
 
     fn post_in<'a>(
@@ -920,11 +942,14 @@ async fn server_chat_parent(bot: &InlineClient, chat_id: InlineId) -> Option<Inl
 /// Turns a candidate into a relay event when the sender may use the Dot.
 /// People need it shared with them; any chat but their own DM with the bot
 /// also needs a mention. The owner can mention it anywhere, and needs none in
-/// a subthread of their DM, which gets its own thread with the Dot.
-pub(crate) async fn admit_guest(
+/// a subthread of their DM, which gets its own thread with the Dot. While the
+/// relay answers its owner only, everyone who asks elsewhere is let through:
+/// the relay says so and doesn't ask the Dot.
+async fn admit_guest(
     bot: &InlineClient,
     store: &SqliteStore,
     dm_chat_id: InlineId,
+    answers_other_chats: bool,
     candidate: GuestCandidate,
 ) -> Option<InlineEvent> {
     let dialog = store
@@ -973,18 +998,19 @@ pub(crate) async fn admit_guest(
             text: candidate.text,
         });
     }
-    let allowed = match super::v2::api::get_agent_access(bot, 0, candidate.sender_id).await {
-        Ok(access) => {
-            access.is_owner
-                || access
-                    .operations
-                    .contains(&(inline_protocol::proto::AgentGrantOperation::Invoke as i32))
-        }
-        Err(error) => {
-            log::warn!(target: "inline::bridge::dots", "access check failed: {error}");
-            false
-        }
-    };
+    let allowed = !answers_other_chats
+        || match super::v2::api::get_agent_access(bot, 0, candidate.sender_id).await {
+            Ok(access) => {
+                access.is_owner
+                    || access
+                        .operations
+                        .contains(&(inline_protocol::proto::AgentGrantOperation::Invoke as i32))
+            }
+            Err(error) => {
+                log::warn!(target: "inline::bridge::dots", "access check failed: {error}");
+                false
+            }
+        };
     if !allowed {
         if direct {
             let mut reply = SendTextRequest::new(
@@ -1133,7 +1159,10 @@ pub(crate) async fn serve_relay(
                 }
                 let mapped = match guest_candidate(delivery.event(), dm_chat_id, owner_user_id) {
                     _ if is_older_message(delivery.event(), accept_messages_after) => None,
-                    Some(candidate) => admit_guest(bot, guest_store, dm_chat_id, candidate).await,
+                    Some(candidate) => {
+                        let others = relay.answers_other_chats();
+                        admit_guest(bot, guest_store, dm_chat_id, others, candidate).await
+                    }
                     None => relay_event(delivery.event(), dm_chat_id),
                 };
                 if let Some(event) = mapped
@@ -1585,13 +1614,14 @@ mod tests {
     }
 
     /// Runs a bridge set up at `setup` over `state` while `events` arrive,
-    /// until the agent was sent `last`.
+    /// until the agent was sent `last`. Returns what the agent was sent, and
+    /// what the bot said, by chat and the message it replied to.
     async fn bridge_run(
         state: &Path,
         setup: i64,
         events: Vec<ClientEvent>,
         last: &str,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, Vec<(i64, i64, String)>) {
         const OWNER: i64 = 100;
         let dm_chat_id = InlineId::new(42);
         let backend = inline_client::InMemoryBackend::new();
@@ -1605,6 +1635,7 @@ mod tests {
         ))
         .await
         .unwrap();
+        let mut seen = bot.subscribe();
         let bot_store = SqliteStore::open_in_memory().unwrap();
         let agent = Arc::new(NotingAgent::default());
         let relay = Arc::new(Relay::new(
@@ -1647,7 +1678,17 @@ mod tests {
             .expect("the last message reaches the agent")
             .unwrap();
         bot.shutdown().await.unwrap();
-        agent.sent.lock().unwrap().clone()
+        let mut posted = Vec::new();
+        while let Ok(event) = seen.try_recv() {
+            if let ClientEvent::MessageStored { message } = event
+                && message.is_outgoing
+                && let MessageContent::Text { text } = message.content
+            {
+                let parent = message.reply_to_message_id.map_or(0, InlineId::get);
+                posted.push((message.chat_id.get(), parent, text));
+            }
+        }
+        (agent.sent.lock().unwrap().clone(), posted)
     }
 
     fn times(sent: &[String], word: &str) -> usize {
@@ -1667,29 +1708,63 @@ mod tests {
             said(42, 4, SETUP, "at-setup"),
             said(42, 5, SETUP + 30, "before-the-start"),
         ];
-        let first = bridge_run(&state, SETUP, before_start.clone(), "before-the-start").await;
+        let (first, posted) =
+            bridge_run(&state, SETUP, before_start.clone(), "before-the-start").await;
         assert_eq!(first.len(), 2, "{first:?}");
+        assert!(posted.is_empty(), "{posted:?}");
         assert_eq!(times(&first, "at-setup"), 1);
         assert_eq!(times(&first, "before-the-start"), 1);
 
         // A restart that is handed everything again sends only what is new.
         let mut again = before_start.clone();
         again.push(said(42, 6, SETUP + 60, "after-the-restart"));
-        let second = bridge_run(&state, SETUP, again, "after-the-restart").await;
+        let (second, _) = bridge_run(&state, SETUP, again, "after-the-restart").await;
         assert_eq!(second.len(), 1, "{second:?}");
 
         // Without a saved setup time nothing is left out.
         let unknown = folder.path().join("unknown.sqlite");
-        let all = bridge_run(&unknown, 0, before_start, "before-the-start").await;
+        let (all, posted) = bridge_run(&unknown, 0, before_start, "before-the-start").await;
         for word in [
             "old-direct",
             "just-before-setup",
-            "old-elsewhere",
             "at-setup",
             "before-the-start",
         ] {
             assert_eq!(times(&all, word), 1, "{word}: {all:?}");
         }
+        assert_eq!(posted.len(), 1, "{posted:?}");
+    }
+
+    #[tokio::test]
+    async fn in_other_chats_everyone_is_told_the_bot_only_answers_its_owner() {
+        let by = |sender: i64, event: ClientEvent, mentioned: bool| {
+            let ClientEvent::MessageStored { mut message } = event else {
+                unreachable!();
+            };
+            message.sender_id = InlineId::new(sender);
+            message.metadata.mentioned = Some(mentioned);
+            ClientEvent::MessageStored { message }
+        };
+        let folder = tempfile::tempdir().unwrap();
+        // Nobody the bot is shared with: Inline isn't even asked.
+        let events = vec![
+            said(57, 1, 10, "owner-elsewhere"),
+            by(200, said(57, 2, 11, "someone-elsewhere"), true),
+            by(200, said(57, 3, 12, "not-to-the-bot"), false),
+            said(42, 4, 13, "owner-direct"),
+        ];
+        let state = folder.path().join("relay.sqlite");
+        let (sent, posted) = bridge_run(&state, 0, events, "owner-direct").await;
+        assert_eq!(sent, ["owner-direct"]);
+        let sentence = |who: &str| {
+            format!(
+                "I only answer {who} in a direct message for now. Answering here is coming soon with an update."
+            )
+        };
+        assert_eq!(
+            posted,
+            [(57, 1, sentence("you")), (57, 2, sentence("my owner")),]
+        );
     }
 
     #[test]
