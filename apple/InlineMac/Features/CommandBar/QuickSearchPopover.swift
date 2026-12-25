@@ -51,6 +51,7 @@ fileprivate enum QuickSearchLocalItem: Identifiable, Hashable {
   case registeredCommand(CommandBarItem)
   case createThread(title: String, spaceId: Int64, spaceName: String?)
   case message(InlineSearchMessageResult)
+  case filter(MessageSearchFilter, avatar: QuickSearchFilterAvatar?)
 
   var id: String {
     switch self {
@@ -74,12 +75,21 @@ fileprivate enum QuickSearchLocalItem: Identifiable, Hashable {
         "create-thread-\(spaceId)-\(title.lowercased())"
       case let .message(result):
         result.id
+      case let .filter(filter, _):
+        "filter-\(String(describing: filter))"
     }
   }
 }
 
+/// Whose picture a suggested person or chat shows.
+fileprivate enum QuickSearchFilterAvatar: Hashable {
+  case chat(InlineSearchChatResult)
+  case user(User)
+}
+
 fileprivate struct QuickSearchLocalSection: Identifiable, Hashable {
   enum Kind: String, Hashable {
+    case filters
     case suggestions
     case chats
     case otherUsers
@@ -88,6 +98,7 @@ fileprivate struct QuickSearchLocalSection: Identifiable, Hashable {
 
     var title: String {
       switch self {
+        case .filters: String(localized: "Filters")
         case .suggestions: String(localized: "Suggestions")
         case .chats: String(localized: "Chats")
         case .otherUsers: String(localized: "Other Users")
@@ -110,6 +121,9 @@ fileprivate struct QuickSearchRenderSnapshot {
     localResults: [],
     messageResults: [],
     isLoading: false,
+    olderMessagesPage: nil,
+    isLoadingOlderMessages: false,
+    needsWords: false,
     errorDescription: nil
   )
 
@@ -118,6 +132,11 @@ fileprivate struct QuickSearchRenderSnapshot {
   let localResults: [QuickSearchLocalItem]
   let messageResults: [QuickSearchLocalItem]
   let isLoading: Bool
+  /// The page of older message hits to ask for at the end of the list; nil when there are none.
+  let olderMessagesPage: Int?
+  let isLoadingOlderMessages: Bool
+  /// Filters are picked, but there is no word to search for yet.
+  let needsWords: Bool
   let errorDescription: String?
 
   var resultIDs: [String] {
@@ -331,6 +350,8 @@ fileprivate enum QuickSearchCommand: String, CaseIterable, Identifiable, Hashabl
 final class QuickSearchViewModel {
   private(set) var query: String = ""
   private(set) var selectedResultID: String?
+  /// Filters picked for the message search, in the order they were picked.
+  private(set) var filters: [MessageSearchFilter] = []
   var focusToken: UUID = .init()
   fileprivate private(set) var renderSnapshot = QuickSearchRenderSnapshot.empty
 
@@ -340,6 +361,10 @@ final class QuickSearchViewModel {
   @ObservationIgnored private var localMessages: [LocalMessageSearchResult] = []
   /// Nil until the account-wide search answers this query.
   @ObservationIgnored private var cloudMessagePage: CloudMessageSearchPage?
+  @ObservationIgnored private var olderMessagesTask: Task<Void, Never>?
+  @ObservationIgnored private var cloudMessagePageCount = 0
+  /// The filter being typed: the list suggests what it can be instead of searching.
+  @ObservationIgnored private var filterInput: MessageSearchFilterInput?
 
   @ObservationIgnored private let catalogService: CommandBarCatalogService
   @ObservationIgnored private let usageStore = QuickSearchUsageStore.shared
@@ -377,7 +402,7 @@ final class QuickSearchViewModel {
     bindCommandContext()
     rebuildLocalResults()
     selectedResultID = nil
-    runLocalProjection(query: "")
+    runLocalProjection()
     prewarmCatalog()
   }
 
@@ -385,6 +410,7 @@ final class QuickSearchViewModel {
     localProjectionTask?.cancel()
     messageSearchTask?.cancel()
     cloudMessageSearchTask?.cancel()
+    olderMessagesTask?.cancel()
     globalSearchTask?.cancel()
     catalogPrewarmTask?.cancel()
     catalogInvalidationTask?.cancel()
@@ -428,14 +454,59 @@ final class QuickSearchViewModel {
   }
 
   func updateQuery(_ value: String) {
-    let singleLineValue = Self.singleLineQuery(value)
-    guard query != singleLineValue else { return }
+    var text = Self.singleLineQuery(value)
+    guard query != text else { return }
+    let typedFilters = MessageSearchFilterInput.takeCompleted(from: &text)
+    if !typedFilters.isEmpty {
+      typedFilters.forEach(setFilter)
+      // Taking the filter out of the field moves its caret.
+      requestFocus()
+    }
     selectedResultID = renderSnapshot.resultIDs.first
-    query = singleLineValue
+    query = text
     performSearch()
   }
 
+  /// A search has one filter of each kind.
+  private func setFilter(_ filter: MessageSearchFilter) {
+    filters.removeAll { $0.key == filter.key }
+    filters.append(filter)
+  }
+
+  /// Picks a filter in place of the one being typed.
+  func addFilter(_ filter: MessageSearchFilter) {
+    setFilter(filter)
+    if let filterInput { query = filterInput.text }
+    performSearch()
+    requestFocus()
+  }
+
+  func removeFilter(_ key: MessageSearchFilter.Key) {
+    guard filters.contains(where: { $0.key == key }) else { return }
+    filters.removeAll { $0.key == key }
+    performSearch()
+    requestFocus()
+  }
+
+  /// Backspace before the first character: the last filter goes. False when there is none.
+  func removeLastFilter() -> Bool {
+    guard let last = filters.last else { return false }
+    removeFilter(last.key)
+    return true
+  }
+
+  /// Types a filter's name, so the list suggests people or chats for it.
+  func beginFilter(_ key: MessageSearchFilter.Key) {
+    let text = filterInput?.text ?? query
+    updateQuery((text.isEmpty || text.hasSuffix(" ") ? text : text + " ") + key.rawValue + ":")
+    requestFocus()
+  }
+
   func performSearch() {
+    search(suggestsFilters: true)
+  }
+
+  private func search(suggestsFilters: Bool) {
     let searchQuery = trimmedQuery
     searchGeneration &+= 1
     let generation = searchGeneration
@@ -447,14 +518,18 @@ final class QuickSearchViewModel {
     messageResults = []
     localMessages = []
     cloudMessagePage = nil
+    cloudMessagePageCount = 0
     rawGlobalResults = []
     searchError = nil
-    runLocalProjection(query: searchQuery)
+    filterInput = suggestsFilters ? MessageSearchFilterInput(query) : nil
+    runLocalProjection()
 
-    guard InlineSearchMatcher.prepare(searchQuery) != nil else { return }
+    guard filterInput == nil, InlineSearchMatcher.prepare(searchQuery) != nil else { return }
     searchMessages(query: searchQuery, generation: generation)
     searchCloudMessages(query: searchQuery, generation: generation)
-    searchGlobalUsers(query: searchQuery, generation: generation)
+    if filters.isEmpty {
+      searchGlobalUsers(query: searchQuery, generation: generation)
+    }
   }
 
   func requestFocus() {
@@ -477,6 +552,7 @@ final class QuickSearchViewModel {
 
   func reset() {
     query = ""
+    filters = []
     selectedResultID = nil
     performSearch()
   }
@@ -511,17 +587,14 @@ final class QuickSearchViewModel {
     let index = selectedIndex
     guard index >= 0 else { return false }
     if index < locals.count {
-      selectLocal(locals[index])
-    } else {
-      let index = index - locals.count
-      if messages.indices.contains(index) {
-        selectLocal(messages[index])
-      }
+      return selectLocal(locals[index])
     }
-    return true
+    let messageIndex = index - locals.count
+    guard messages.indices.contains(messageIndex) else { return false }
+    return selectLocal(messages[messageIndex])
   }
 
-  @discardableResult
+  /// True when the search is done with; picking a filter goes on with it.
   fileprivate func selectLocal(_ result: QuickSearchLocalItem) -> Bool {
     guard renderSnapshot.query == activeSearchQuery,
           renderSnapshot.localResults.contains(where: { $0.id == result.id }) ||
@@ -560,6 +633,9 @@ final class QuickSearchViewModel {
       case let .message(result):
         recordSelection(peer: result.peer)
         openMessageResult(result)
+      case let .filter(filter, _):
+        addFilter(filter)
+        return false
     }
     return true
   }
@@ -592,7 +668,7 @@ final class QuickSearchViewModel {
       let revision = await catalogService.start()
       guard Task.isCancelled == false, let self else { return }
       appliedCatalogRevision = revision
-      runLocalProjection(query: activeSearchQuery)
+      runLocalProjection()
     }
   }
 
@@ -628,7 +704,7 @@ final class QuickSearchViewModel {
       let revisionChanged = appliedCatalogRevision != revision
       appliedCatalogRevision = revision
       if revisionChanged || alwaysProject {
-        runLocalProjection(query: activeSearchQuery)
+        runLocalProjection()
       }
     }
   }
@@ -731,12 +807,24 @@ final class QuickSearchViewModel {
     return (id: spaceId, name: nil)
   }
 
+  /// The open space, unless a chat was picked: it can be anywhere.
+  private var messageSearchSpaceId: Int64? {
+    filters.contains { $0.key == .chat } ? nil : commandContext.selectedSpaceId
+  }
+
+  private var cloudMessageScope: CloudMessageSearchScope {
+    CloudMessageSearchScope(
+      spaceId: messageSearchSpaceId, includeArchived: true, filters: MessageSearchFilters(filters)
+    )
+  }
+
   private var messageSearchOptions: LocalMessageSearchOptions {
     LocalMessageSearchOptions(
-      spaceId: commandContext.selectedSpaceId,
+      spaceId: messageSearchSpaceId,
       limit: 20,
       includeArchived: true,
-      sort: .newest
+      sort: .newest,
+      filters: MessageSearchFilters(filters)
     )
   }
 
@@ -804,13 +892,13 @@ final class QuickSearchViewModel {
   private func searchCloudMessages(query: String, generation: UInt64) {
     guard LocalMessageSearch.isSearchable(query) else { return }
     isCloudMessageSearching = true
-    let scope = CloudMessageSearchScope(spaceId: commandContext.selectedSpaceId, includeArchived: true)
+    let scope = cloudMessageScope
     cloudMessageSearchTask = Task { [weak self, database = dependencies.database] in
       try? await Task.sleep(for: .milliseconds(250))
       guard Task.isCancelled == false else { return }
       let page: CloudMessageSearchPage?
       do {
-        page = try await CloudMessageSearch.search(query: query, scope: scope, db: database)
+        page = try await Self.messagePage(query: query, scope: scope, cursor: nil, database: database)
       } catch {
         Log.shared.error("Account-wide command-bar message search failed", error: error)
         page = nil
@@ -820,6 +908,51 @@ final class QuickSearchViewModel {
       self.isCloudMessageSearching = false
       self.publishMessageResults()
     }
+  }
+
+  /// The end of the list shows: the next page of older hits.
+  func loadOlderMessages() {
+    guard olderMessagesTask == nil, let cursor = cloudMessagePage?.nextCursor else { return }
+    let generation = searchGeneration
+    let query = activeSearchQuery
+    let scope = cloudMessageScope
+    olderMessagesTask = Task { [weak self, database = dependencies.database] in
+      let older: CloudMessageSearchPage?
+      do {
+        older = try await Self.messagePage(query: query, scope: scope, cursor: cursor, database: database)
+      } catch {
+        // The hits shown stay; scrolling to the end again asks again.
+        Log.shared.error("Older command-bar message hits failed", error: error)
+        older = nil
+      }
+      guard Task.isCancelled == false, let self, self.searchGeneration == generation else { return }
+      olderMessagesTask = nil
+      if let older, let page = cloudMessagePage {
+        cloudMessagePageCount += 1
+        cloudMessagePage = CloudMessageSearchPage(
+          results: page.results + older.results,
+          nextCursor: older.nextCursor,
+          indexIncomplete: page.indexIncomplete || older.indexIncomplete
+        )
+      } else if messageResults.isEmpty {
+        // Nothing is listed to scroll through, so nothing would ask again.
+        cloudMessagePage = nil
+      }
+      publishMessageResults()
+    }
+    rebuildLocalResults()
+  }
+
+  /// A page with hits in it: the server can answer an empty page with more behind it.
+  private static func messagePage(
+    query: String, scope: CloudMessageSearchScope, cursor: String?, database: AppDatabase
+  ) async throws -> CloudMessageSearchPage {
+    var page = try await CloudMessageSearch.search(query: query, scope: scope, cursor: cursor, db: database)
+    for _ in 0 ..< 4 {
+      guard page.results.isEmpty, let next = page.nextCursor else { break }
+      page = try await CloudMessageSearch.search(query: query, scope: scope, cursor: next, db: database)
+    }
+    return page
   }
 
   private func publishMessageResults() {
@@ -862,6 +995,8 @@ final class QuickSearchViewModel {
     localProjectionTask?.cancel()
     messageSearchTask?.cancel()
     cloudMessageSearchTask?.cancel()
+    olderMessagesTask?.cancel()
+    olderMessagesTask = nil
     globalSearchTask?.cancel()
     endLocalProjectionSignpost(reason: "cancelled")
     localProjectionToken &+= 1
@@ -871,7 +1006,9 @@ final class QuickSearchViewModel {
     isGlobalSearching = false
   }
 
-  private func runLocalProjection(query: String) {
+  private func runLocalProjection() {
+    let filterInput = filterInput
+    let query = filterInput?.value ?? activeSearchQuery
     localProjectionTask?.cancel()
     endLocalProjectionSignpost(reason: "superseded")
     localProjectionToken &+= 1
@@ -887,8 +1024,8 @@ final class QuickSearchViewModel {
         usage: usage,
         contextSpaceId: commandContext.selectedSpaceId,
         scope: InlineSearchScope(includeArchived: true),
-        suggestionLimit: 5,
-        chatLimit: InlineSearchMatcher.prepare(query) == nil ? 5 : 20,
+        suggestionLimit: filterInput == nil ? 5 : 20,
+        chatLimit: filterInput == nil && InlineSearchMatcher.prepare(query) == nil ? 5 : 20,
         includeSpaces: supportsSpaceSelection
       ))
       guard Task.isCancelled == false, localProjectionToken == token else { return }
@@ -896,6 +1033,11 @@ final class QuickSearchViewModel {
       spaceResults = projection.spaces
       isLocalSearchPending = false
       endLocalProjectionSignpost(reason: "published")
+      if filterInput != nil, filterSuggestions.isEmpty {
+        // Nothing the filter could be, such as a colon in ordinary text: search for the words as typed.
+        search(suggestsFilters: false)
+        return
+      }
       rebuildLocalResults()
     }
   }
@@ -926,7 +1068,54 @@ final class QuickSearchViewModel {
     activeLocalProjectionSignpost = nil
   }
 
+  /// What the filter being typed can be.
+  private var filterSuggestions: [QuickSearchLocalItem] {
+    guard let filterInput else { return [] }
+    let value = filterInput.value
+    let chats = catalogProjection.suggestions + catalogProjection.chats
+    switch filterInput.key {
+      case .from:
+        var people: [QuickSearchLocalItem] = []
+        let you = String(localized: "You")
+        if let userId = dependencies.auth.currentUserId,
+           value.isEmpty || you.range(of: value, options: [.caseInsensitive, .anchored]) != nil
+           || "me".hasPrefix(value.lowercased())
+        {
+          people.append(.filter(.from(userId: userId, name: you), avatar: nil))
+        }
+        for chat in chats {
+          guard case let .user(id) = chat.peer, id != dependencies.auth.currentUserId else { continue }
+          people.append(.filter(.from(userId: id, name: chat.title), avatar: .chat(chat)))
+        }
+        for user in catalogProjection.knownUsers.map(\.user) where user.id != dependencies.auth.currentUserId {
+          people.append(.filter(.from(userId: user.id, name: user.displayName), avatar: .user(user)))
+        }
+        return people
+      case .chat:
+        return chats.map { .filter(.chat($0.peer, title: $0.title), avatar: .chat($0)) }
+      case .kind:
+        return MessageSearchFilters.Kind.allCases
+          .filter { value.isEmpty || $0.rawValue.hasPrefix(value.lowercased()) }
+          .map { .filter(.kind($0), avatar: nil) }
+      case .since, .before:
+        guard let day = MessageSearchFilterInput.day(value) else {
+          return value.isEmpty && filterInput.key == .since
+            ? QuickSearchDatePreset.allCases.map { .filter(.since($0.start()), avatar: nil) }
+            : []
+        }
+        return [.filter(filterInput.key == .since ? .since(day) : .before(day), avatar: nil)]
+    }
+  }
+
   private func rebuildLocalResults() {
+    guard filterInput == nil, filters.isEmpty else {
+      let suggestions = filterSuggestions
+      localSections = suggestions.isEmpty ? [] : [QuickSearchLocalSection(kind: .filters, items: suggestions)]
+      localResults = suggestions
+      guard isLocalSearchPending == false else { return }
+      publishRenderSnapshot()
+      return
+    }
     var sections: [QuickSearchLocalSection] = []
     let suggestions = catalogProjection.suggestions.map(QuickSearchLocalItem.chat)
     var rankedChats: [RankedPrimaryItem] = []
@@ -991,6 +1180,10 @@ final class QuickSearchViewModel {
       localResults: localResults,
       messageResults: messageResults,
       isLoading: isLoading,
+      olderMessagesPage: cloudMessagePage?.nextCursor == nil ? nil : cloudMessagePageCount,
+      isLoadingOlderMessages: olderMessagesTask != nil,
+      needsWords: filters.isEmpty == false && filterInput == nil
+        && LocalMessageSearch.isSearchable(activeSearchQuery) == false,
       errorDescription: searchError?.localizedDescription
     )
     if shouldResetSelection || selectionWasAtFirstResult {
@@ -1155,7 +1348,7 @@ final class QuickSearchViewModel {
       }
       if commandContext != context {
         commandContext = context
-        runLocalProjection(query: activeSearchQuery)
+        runLocalProjection()
         rebuildLocalResults()
       }
     } onChange: { [weak self] in
@@ -1228,6 +1421,16 @@ struct QuickSearchOverlayView: View {
     let shape = RoundedRectangle(cornerRadius: QuickSearchLayout.cornerRadius, style: .continuous)
     let content = VStack(spacing: 0) {
       searchHeader
+      if viewModel.query.isEmpty == false || viewModel.filters.isEmpty == false {
+        QuickSearchFilterBar(
+          filters: viewModel.filters,
+          onBegin: viewModel.beginFilter,
+          onAdd: viewModel.addFilter,
+          onRemove: viewModel.removeFilter
+        )
+        .padding(.horizontal, QuickSearchLayout.contentHorizontalPadding + QuickSearchLayout.searchBarTextInset)
+        .padding(.bottom, QuickSearchLayout.searchHeaderVerticalPadding)
+      }
       Divider()
         .frame(height: QuickSearchLayout.separatorHeight)
       QuickSearchResultsView(
@@ -1236,6 +1439,9 @@ struct QuickSearchOverlayView: View {
         messageResults: snapshot.messageResults,
         selectedIndex: viewModel.selectedIndex,
         isLoading: snapshot.isLoading,
+        olderMessagesPage: snapshot.olderMessagesPage,
+        isLoadingOlderMessages: snapshot.isLoadingOlderMessages,
+        needsWords: snapshot.needsWords,
         errorDescription: snapshot.errorDescription,
         query: snapshot.query,
         scrollQuery: viewModel.query,
@@ -1248,7 +1454,8 @@ struct QuickSearchOverlayView: View {
           if viewModel.selectLocal(result) {
             onDismiss()
           }
-        }
+        },
+        onReachEnd: viewModel.loadOlderMessages
       )
       .frame(maxHeight: .infinity)
     }
@@ -1281,7 +1488,8 @@ struct QuickSearchOverlayView: View {
         if viewModel.activateSelection() {
           onDismiss()
         }
-      }
+      },
+      onDeleteAtStart: viewModel.removeLastFilter
     )
     .frame(maxWidth: .infinity, minHeight: QuickSearchLayout.searchBarHeight, alignment: .leading)
     .padding(.horizontal, QuickSearchLayout.searchBarTextInset)
@@ -1302,9 +1510,11 @@ private struct QuickSearchSingleLineField: NSViewRepresentable {
   let placeholder: String
   let focusToken: UUID
   let onSubmit: () -> Void
+  /// Backspace with nothing before the caret; true when it did something.
+  let onDeleteAtStart: () -> Bool
 
   func makeCoordinator() -> Coordinator {
-    Coordinator(text: $text, onSubmit: onSubmit)
+    Coordinator(text: $text, onSubmit: onSubmit, onDeleteAtStart: onDeleteAtStart)
   }
 
   func makeNSView(context: Context) -> NSTextField {
@@ -1333,6 +1543,7 @@ private struct QuickSearchSingleLineField: NSViewRepresentable {
   func updateNSView(_ field: NSTextField, context: Context) {
     context.coordinator.text = $text
     context.coordinator.onSubmit = onSubmit
+    context.coordinator.onDeleteAtStart = onDeleteAtStart
 
     if field.stringValue != text {
       field.stringValue = text
@@ -1350,11 +1561,13 @@ private struct QuickSearchSingleLineField: NSViewRepresentable {
   final class Coordinator: NSObject, NSTextFieldDelegate {
     var text: Binding<String>
     var onSubmit: () -> Void
+    var onDeleteAtStart: () -> Bool
     var focusToken: UUID?
 
-    init(text: Binding<String>, onSubmit: @escaping () -> Void) {
+    init(text: Binding<String>, onSubmit: @escaping () -> Void, onDeleteAtStart: @escaping () -> Bool) {
       self.text = text
       self.onSubmit = onSubmit
+      self.onDeleteAtStart = onDeleteAtStart
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -1380,6 +1593,8 @@ private struct QuickSearchSingleLineField: NSViewRepresentable {
              #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
           onSubmit()
           return true
+        case #selector(NSResponder.deleteBackward(_:)):
+          return textView.selectedRange() == NSRange(location: 0, length: 0) && onDeleteAtStart()
         default:
           return false
       }
@@ -1395,6 +1610,9 @@ private struct QuickSearchResultsView: View {
   let messageResults: [QuickSearchLocalItem]
   let selectedIndex: Int
   let isLoading: Bool
+  let olderMessagesPage: Int?
+  let isLoadingOlderMessages: Bool
+  let needsWords: Bool
   let errorDescription: String?
   let query: String
   let scrollQuery: String
@@ -1404,6 +1622,8 @@ private struct QuickSearchResultsView: View {
   let sectionHeaderHeight: CGFloat
   let sectionSpacing: CGFloat
   let onSelectLocal: (QuickSearchLocalItem) -> Void
+  /// The end of the list came on screen, with older message hits to ask for.
+  let onReachEnd: () -> Void
 
   @State private var fullyVisibleRowIDs: Set<String> = []
 
@@ -1426,7 +1646,8 @@ private struct QuickSearchResultsView: View {
     ScrollViewReader { proxy in
       ScrollView(.vertical) {
         LazyVStack(alignment: .leading, spacing: rowSpacing) {
-          if hasAnyResults {
+          // Pages without a hit keep loading until one has some or the search ends.
+          if hasAnyResults || olderMessagesPage != nil {
             ForEach(rows) { row in
               QuickSearchResultRowView(
                 row: row,
@@ -1440,6 +1661,20 @@ private struct QuickSearchResultsView: View {
                 updateVisibility(of: row.id, isFullyVisible: isFullyVisible)
               }
             }
+            if let olderMessagesPage {
+              QuickSearchLoadingRow(rowHeight: rowHeight, rowInnerPadding: rowInnerPadding)
+                .opacity(isLoadingOlderMessages ? 1 : 0)
+                .onScrollVisibilityChange(threshold: 0.1) { isVisible in
+                  if isVisible { onReachEnd() }
+                }
+                .id("quick-search-older-\(olderMessagesPage)")
+            }
+          } else if needsWords {
+            QuickSearchEmptyRow(
+              text: String(localized: "Type a word to search for"),
+              rowHeight: rowHeight,
+              rowInnerPadding: rowInnerPadding
+            )
           } else if isLoading {
             QuickSearchLoadingRow(rowHeight: rowHeight, rowInnerPadding: rowInnerPadding)
           } else if let errorDescription {
@@ -1764,6 +1999,16 @@ private struct QuickSearchRow: View {
                 .lineLimit(1)
             }
 
+          case let .filter(filter, avatar):
+            filterIcon(filter, avatar: avatar)
+              .frame(
+                width: QuickSearchLayout.iconContainerSize,
+                height: QuickSearchLayout.iconContainerSize,
+                alignment: .center
+              )
+            Text(filter.valueTitle)
+              .lineLimit(1)
+
           case let .message(result):
             messageIcon(for: result)
               .frame(
@@ -1885,6 +2130,18 @@ private struct QuickSearchRow: View {
       return referenceLabel
     }
     return "\(subtitle) • \(referenceLabel)"
+  }
+
+  @ViewBuilder
+  private func filterIcon(_ filter: MessageSearchFilter, avatar: QuickSearchFilterAvatar?) -> some View {
+    switch avatar {
+      case let .chat(result):
+        chatIcon(for: result)
+      case let .user(user):
+        UserAvatar(user: user, size: QuickSearchLayout.iconSize)
+      case nil:
+        InitialsCircle(name: filter.valueTitle, size: QuickSearchLayout.iconSize, symbol: filter.symbol)
+    }
   }
 
   @ViewBuilder

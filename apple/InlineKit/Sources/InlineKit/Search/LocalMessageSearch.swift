@@ -20,6 +20,7 @@ public struct LocalMessageSearchOptions: Sendable, Hashable {
   public var sort: LocalMessageSearchSort
   /// Keyset cursor: only messages with a smaller ID. Meaningful with `peer` set.
   public var beforeMessageId: Int64?
+  public var filters: MessageSearchFilters
 
   public init(
     peer: Peer? = nil,
@@ -29,7 +30,8 @@ public struct LocalMessageSearchOptions: Sendable, Hashable {
     includeArchived: Bool = true,
     matchPrefixes: Bool = true,
     sort: LocalMessageSearchSort = .relevance,
-    beforeMessageId: Int64? = nil
+    beforeMessageId: Int64? = nil,
+    filters: MessageSearchFilters = MessageSearchFilters()
   ) {
     self.peer = peer
     self.spaceId = spaceId
@@ -39,6 +41,7 @@ public struct LocalMessageSearchOptions: Sendable, Hashable {
     self.matchPrefixes = matchPrefixes
     self.sort = sort
     self.beforeMessageId = beforeMessageId
+    self.filters = filters
   }
 }
 
@@ -194,6 +197,10 @@ public enum LocalMessageSearch {
         arguments += StatementArguments([id])
       }
     }
+
+    let narrowing = options.filters.conditions()
+    filters.append(contentsOf: narrowing.sql)
+    arguments += narrowing.arguments
 
     if let beforeMessageId = options.beforeMessageId {
       filters.append("message.messageId < ?")
