@@ -18123,66 +18123,66 @@
         }
       }
     },
-    "A rewritten message list: trackpad scrolling that matches the system, no jumps when history loads, agent replies that grow a line at a time, and messages, composer and list moving in one animation. On by default on Tip." : {
+    "A rewritten message list: trackpad scrolling that matches the system, no jumps when history loads, agent replies that grow a line at a time, and messages, composer and list moving in one animation." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "قائمة رسائل معاد كتابتها: تمرير بلوحة التعقب يطابق النظام، وبلا قفزات عند تحميل السجل، وردود وكلاء تنمو سطرًا بسطر، وحركة الرسائل وحقل الكتابة والقائمة في رسم متحرك واحد. مفعّلة افتراضيًا في Tip."
+            "value" : "قائمة رسائل معاد كتابتها: تمرير بلوحة التعقب يطابق النظام، وبلا قفزات عند تحميل السجل، وردود وكلاء تنمو سطرًا بسطر، وحركة الرسائل وحقل الكتابة والقائمة في رسم متحرك واحد."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eine neu geschriebene Nachrichtenliste: Trackpad-Scrollen wie im System, keine Sprünge beim Laden des Verlaufs, Agent-Antworten, die Zeile für Zeile wachsen, und Nachrichten, Eingabefeld und Liste in einer gemeinsamen Animation. Auf Tip standardmäßig aktiviert."
+            "value" : "Eine neu geschriebene Nachrichtenliste: Trackpad-Scrollen wie im System, keine Sprünge beim Laden des Verlaufs, Agent-Antworten, die Zeile für Zeile wachsen, und Nachrichten, Eingabefeld und Liste in einer gemeinsamen Animation."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Una lista de mensajes reescrita: desplazamiento con trackpad igual al del sistema, sin saltos al cargar el historial, respuestas de agentes que crecen línea a línea, y mensajes, editor y lista que se mueven en una sola animación. Activado de forma predeterminada en Tip."
+            "value" : "Una lista de mensajes reescrita: desplazamiento con trackpad igual al del sistema, sin saltos al cargar el historial, respuestas de agentes que crecen línea a línea, y mensajes, editor y lista que se mueven en una sola animación."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "فهرست پیام بازنویسی‌شده: پیمایش با ترک‌پد مطابق سیستم، بدون پرش هنگام بارگیری تاریخچه، پاسخ‌های عامل که خط به خط رشد می‌کنند، و حرکت پیام‌ها، ویرایشگر و فهرست در یک انیمیشن. در Tip به‌طور پیش‌فرض روشن است."
+            "value" : "فهرست پیام بازنویسی‌شده: پیمایش با ترک‌پد مطابق سیستم، بدون پرش هنگام بارگیری تاریخچه، پاسخ‌های عامل که خط به خط رشد می‌کنند، و حرکت پیام‌ها، ویرایشگر و فهرست در یک انیمیشن."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Une liste de messages réécrite : défilement au trackpad identique à celui du système, aucun saut au chargement de l’historique, réponses d’agent qui s’allongent ligne par ligne, et messages, champ de saisie et liste animés ensemble. Activé par défaut sur Tip."
+            "value" : "Une liste de messages réécrite : défilement au trackpad identique à celui du système, aucun saut au chargement de l’historique, réponses d’agent qui s’allongent ligne par ligne, et messages, champ de saisie et liste animés ensemble."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "作り直したメッセージリスト：システムと同じトラックパッドのスクロール、履歴の読み込み時にジャンプしない表示、1行ずつ伸びるエージェントの返信、メッセージ・作成欄・リストが1つのアニメーションで動く表示。Tipではデフォルトでオンです。"
+            "value" : "作り直したメッセージリスト：システムと同じトラックパッドのスクロール、履歴の読み込み時にジャンプしない表示、1行ずつ伸びるエージェントの返信、メッセージ・作成欄・リストが1つのアニメーションで動く表示。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "새로 작성된 메시지 목록: 시스템과 일치하는 트랙패드 스크롤, 기록을 불러올 때 튀지 않는 화면, 한 줄씩 늘어나는 에이전트 답장, 하나의 애니메이션으로 함께 움직이는 메시지·작성란·목록. Tip에서는 기본적으로 켜져 있어요."
+            "value" : "새로 작성된 메시지 목록: 시스템과 일치하는 트랙패드 스크롤, 기록을 불러올 때 튀지 않는 화면, 한 줄씩 늘어나는 에이전트 답장, 하나의 애니메이션으로 함께 움직이는 메시지·작성란·목록."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Uma lista de mensagens reescrita: rolagem no trackpad igual à do sistema, sem saltos quando o histórico carrega, respostas de agentes que crescem uma linha por vez e mensagens, editor e lista se movendo em uma única animação. Ativado por padrão no Tip."
+            "value" : "Uma lista de mensagens reescrita: rolagem no trackpad igual à do sistema, sem saltos quando o histórico carrega, respostas de agentes que crescem uma linha por vez e mensagens, editor e lista se movendo em uma única animação."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "重写的消息列表：触控板滚动与系统一致，载入记录时不再跳动，智能体回复逐行展开，消息、输入框和列表以同一动画移动。在 Tip 版本中默认开启。"
+            "value" : "重写的消息列表：触控板滚动与系统一致，载入记录时不再跳动，智能体回复逐行展开，消息、输入框和列表以同一动画移动。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "重寫的訊息列表：觸控式軌跡板捲動與系統一致、載入歷史記錄時不會跳動、代理程式回覆逐行增長，且訊息、撰寫區和列表以同一個動畫移動。在 Tip 版本中預設開啟。"
+            "value" : "重寫的訊息列表：觸控式軌跡板捲動與系統一致、載入歷史記錄時不會跳動、代理程式回覆逐行增長，且訊息、撰寫區和列表以同一個動畫移動。"
           }
         }
       }
@@ -71877,66 +71877,66 @@
         }
       }
     },
-    "Draw message text with Inline's own text renderer instead of the system text view, for faster scrolling. On by default on Tip." : {
+    "Draw message text with Inline's own text renderer instead of the system text view, for faster scrolling." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "رسم نص الرسائل باستخدام محرك عرض النصوص الخاص بـ Inline بدلًا من عرض النص في النظام، لتمرير أسرع. مفعّل افتراضيًا في Tip."
+            "value" : "رسم نص الرسائل باستخدام محرك عرض النصوص الخاص بـ Inline بدلًا من عرض النص في النظام، لتمرير أسرع."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zeichnet Nachrichtentext mit dem eigenen Text-Renderer von Inline statt mit der System-Textansicht – für schnelleres Scrollen. Auf Tip standardmäßig aktiviert."
+            "value" : "Zeichnet Nachrichtentext mit dem eigenen Text-Renderer von Inline statt mit der System-Textansicht – für schnelleres Scrollen."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dibuja el texto de los mensajes con el motor de texto propio de Inline en lugar de la vista de texto del sistema, para un desplazamiento más rápido. Activado de forma predeterminada en Tip."
+            "value" : "Dibuja el texto de los mensajes con el motor de texto propio de Inline en lugar de la vista de texto del sistema, para un desplazamiento más rápido."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "متن پیام با موتور نمایش متن خود Inline به‌جای نمای متن سیستم رسم شود تا پیمایش سریع‌تر شود. در Tip به‌طور پیش‌فرض روشن است."
+            "value" : "متن پیام با موتور نمایش متن خود Inline به‌جای نمای متن سیستم رسم شود تا پیمایش سریع‌تر شود."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dessiner le texte des messages avec le moteur de rendu de texte d’Inline au lieu de la vue de texte du système, pour un défilement plus rapide. Activé par défaut sur Tip."
+            "value" : "Dessiner le texte des messages avec le moteur de rendu de texte d’Inline au lieu de la vue de texte du système, pour un défilement plus rapide."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スクロールを高速化するため、システムのテキストビューではなくInline独自のテキストレンダラでメッセージテキストを描画します。Tipではデフォルトでオンです。"
+            "value" : "スクロールを高速化するため、システムのテキストビューではなくInline独自のテキストレンダラでメッセージテキストを描画します。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "스크롤 속도를 높이기 위해 시스템 텍스트 보기 대신 Inline 자체 텍스트 렌더러로 메시지 텍스트를 그려요. Tip에서는 기본적으로 켜져 있어요."
+            "value" : "스크롤 속도를 높이기 위해 시스템 텍스트 보기 대신 Inline 자체 텍스트 렌더러로 메시지 텍스트를 그려요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Desenha o texto das mensagens com o renderizador de texto do próprio Inline em vez da visualização de texto do sistema, para uma rolagem mais rápida. Ativado por padrão no Tip."
+            "value" : "Desenha o texto das mensagens com o renderizador de texto do próprio Inline em vez da visualização de texto do sistema, para uma rolagem mais rápida."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "使用 Inline 自己的文本渲染器（而非系统文本视图）绘制消息文本，以获得更流畅的滚动。在 Tip 版本中默认开启。"
+            "value" : "使用 Inline 自己的文本渲染器（而非系统文本视图）绘制消息文本，以获得更流畅的滚动。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "使用 Inline 自己的文字渲染器而非系統文字檢視來繪製訊息文字，讓捲動更流暢。在 Tip 版本中預設開啟。"
+            "value" : "使用 Inline 自己的文字渲染器而非系統文字檢視來繪製訊息文字，讓捲動更流暢。"
           }
         }
       }

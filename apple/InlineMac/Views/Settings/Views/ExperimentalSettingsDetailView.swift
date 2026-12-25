@@ -70,14 +70,14 @@ struct ExperimentalSettingsDetailView: View {
       Toggle(isOn: $settings.coreTextMessageTextEnabled) {
         SettingsRowLabel(
           .coreTextMessageText,
-          description: "Draw message text with Inline's own text renderer instead of the system text view, for faster scrolling. On by default on Tip."
+          description: "Draw message text with Inline's own text renderer instead of the system text view, for faster scrolling."
         )
       }
       .settingsSearchAnchor(.coreTextMessageText)
       Toggle(isOn: $settings.timelineMessageListEnabled) {
         SettingsRowLabel(
           .timelineMessageList,
-          description: "A rewritten message list: trackpad scrolling that matches the system, no jumps when history loads, agent replies that grow a line at a time, and messages, composer and list moving in one animation. On by default on Tip."
+          description: "A rewritten message list: trackpad scrolling that matches the system, no jumps when history loads, agent replies that grow a line at a time, and messages, composer and list moving in one animation."
         )
       }
       .settingsSearchAnchor(.timelineMessageList)
