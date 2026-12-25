@@ -5523,6 +5523,11 @@ impl Runtime {
             self.save_thread(chat_id);
         }
         if fork {
+            // Claude Code's plan mode is kept beside the settings.
+            let ledger = &self.agent.ledger;
+            if ledger.thread_plans(group.chat_id)? {
+                ledger.save_thread_plans(chat_id, true)?;
+            }
             let text = format!(
                 "Forked from [this conversation](inline://chat?id={}). Continue here; the original goes on there.",
                 group.chat_id

@@ -7844,6 +7844,37 @@ fn direct(message_id: i64, text: &str) -> GroupMessage {
     }
 }
 
+/// `/fork` goes on in the mode of the thread it comes from; `/new` starts in
+/// the default one.
+#[tokio::test]
+async fn a_fork_of_a_thread_in_plan_mode_starts_in_it() {
+    for (text, planned, plans) in [
+        ("/fork Carry on", true, true),
+        ("/fork Carry on", false, false),
+        ("/new Something else", true, false),
+    ] {
+        let backend = inline_client::InMemoryBackend::new();
+        let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
+        connect(&runtime).await;
+        runtime.agent.ledger.save_thread_plans(9, planned).unwrap();
+        let (fork, message) = (text.starts_with("/fork"), direct(901, text));
+        runtime
+            .new_thread(&message, Grants::OWNER, None, fork)
+            .await
+            .unwrap();
+        until(|| harness.session.received.lock().unwrap().len() == 1).await;
+        let opened = if fork { "fork fault-session" } else { "start" };
+        assert_eq!(opened_modes(&harness), [opened]);
+        let modes = harness.session.modes.lock().unwrap().clone();
+        assert_eq!(modes == ["plan"], plans, "{text}: {modes:?}");
+        let (chat, work) = runtime.works.drain().next().unwrap();
+        cleanup.tasks.push(work.task);
+        assert_ne!(chat, 9);
+        assert_eq!(runtime.agent.ledger.thread_plans(chat).unwrap(), plans);
+        assert_eq!(runtime.agent.ledger.thread_plans(9).unwrap(), planned);
+    }
+}
+
 #[tokio::test]
 async fn stop_ends_background_work_left_running_after_its_turn() {
     use inline_agent_bridge::harness::{ChildId, ChildKind, ChildRef};
