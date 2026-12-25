@@ -1,5 +1,6 @@
 import type { DbChat } from "@in/server/db/schema"
 import { MessageModel } from "@in/server/db/models/messages"
+import { reactionNotificationsEnabled } from "@in/server/db/models/userSettings/types"
 import { getCachedUserSettings } from "@in/server/modules/cache/userSettings"
 import { getCachedUserName, UserNamesCache } from "@in/server/modules/cache/userNames"
 import type { UpdateGroup } from "@in/server/modules/updates"
@@ -53,7 +54,7 @@ export const reactionNotificationText = ({
   return { title: name, body: body.text, ...(titleLoc ? { titleLoc } : {}), bodyLoc: body.loc }
 }
 
-/** Alerts the message's author about a new reaction when they turned reaction notifications on. */
+/** Alerts the message's author about a new reaction unless reaction notifications are off for them. */
 export const notifyAuthorOfReaction = async (input: ReactionNotificationInput): Promise<void> => {
   const { chat, messageId, reactorUserId, emoji } = input
   const authorId = await MessageModel.getSenderIdForMessage({ chatId: chat.id, messageId })
@@ -61,7 +62,7 @@ export const notifyAuthorOfReaction = async (input: ReactionNotificationInput): 
   if (!input.updateGroup.userIds.includes(authorId)) return
 
   const settings = await getCachedUserSettings(authorId)
-  if (!settings?.notifications.reactions) return
+  if (!reactionNotificationsEnabled(settings)) return
 
   // The author is reacting/typing in this chat on a Mac; the iPhone stays quiet like it does for messages.
   const suppression = await desktopPushSuppressionTracker.shouldSuppressIOSSendMessagePush({

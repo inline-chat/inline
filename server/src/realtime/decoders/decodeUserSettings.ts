@@ -31,7 +31,10 @@ export const decodeUserSettings = (userSettings?: UserSettings): UserSettingsGen
           silent: notificationSettings.silent ?? false,
           disableDmNotifications,
           // Clients that predate the field leave it unchanged.
-          ...(notificationSettings.reactions !== undefined ? { reactions: notificationSettings.reactions } : {}),
+          // `reactions` keeps the choice readable by servers from before `reactionsChoice`.
+          ...(notificationSettings.reactions !== undefined
+            ? { reactions: notificationSettings.reactions, reactionsChoice: notificationSettings.reactions }
+            : {}),
         }
       })()
     : undefined
