@@ -137,6 +137,12 @@ pub(crate) trait AccessSource: Send + Sync {
     fn grants(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, Grants> {
         Box::pin(async move { self.known(user_id).await.0 })
     }
+
+    /// Whether the user may stop the agent. While Inline can't say, its last
+    /// answer about them counts.
+    fn may_stop(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, bool> {
+        Box::pin(async move { self.grants(user_id).await.permits(Operation::Stop) })
+    }
 }
 
 /// What every work of one agent shares.
@@ -1307,8 +1313,7 @@ impl Actor {
     }
 
     async fn control(&mut self, control: Control, actor: i64) -> Option<String> {
-        let grants = self.agent.access.grants(actor).await;
-        if !grants.permits(Operation::Stop) {
+        if !self.agent.access.may_stop(actor).await {
             return Some(NO_ACCESS.to_owned());
         }
         match control {
