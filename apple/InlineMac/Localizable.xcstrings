@@ -19851,7 +19851,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메시지마다 확인"
+            "value" : "메시지마다 남기는 확인"
           }
         },
         "pt-BR" : {
@@ -21275,7 +21275,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agrega Bandeja de entrada, Nuevo hilo o Chat a tu pantalla de inicio."
+            "value" : "Añade Bandeja de entrada, Nuevo hilo o Chat a tu pantalla de inicio."
           }
         },
         "fa" : {
@@ -41934,7 +41934,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "اختر اللغات التي تقرؤها، وسيظهر زر الترجمة في الدردشات التي يغلب عليها لغة أخرى."
+            "value" : "اختر اللغات التي تقرؤها، وسيظهر زر الترجمة في الدردشات التي تغلب عليها لغة أخرى."
           }
         },
         "de" : {
@@ -129300,13 +129300,13 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "افتح جلساتك في Claude و Codex"
+            "value" : "افتح جلساتك في Claude وCodex"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Öffne deine Claude- und Codex-Sitzungen"
+            "value" : "Deine Claude- und Codex-Sitzungen öffnen"
           }
         },
         "es" : {
@@ -129324,7 +129324,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ouvrez vos sessions Claude et Codex"
+            "value" : "Ouvrir vos sessions Claude et Codex"
           }
         },
         "ja" : {
@@ -154213,7 +154213,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "أرسل /sessions في دردشتك مع Claude أو Codex لمتابعة جلسة من حاسوبك في سلسلة خاصة بها."
+            "value" : "أرسل /sessions في دردشتك مع Claude أو Codex لمتابعة جلسة من الكمبيوتر الخاص بك في سلسلة خاصة بها."
           }
         },
         "de" : {
@@ -197360,7 +197360,7 @@
         "fa" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ویدیوها در فهرست پیام بی‌صدا پخش می‌شوند و ویدیوهای طولانی به یاد می‌آورند کجا متوقف شده‌اید."
+            "value" : "ویدیوها در فهرست پیام بی‌صدا پخش می‌شوند و ویدیوهای طولانی از همان‌جا که مانده بودید ادامه می‌یابند."
           }
         },
         "fr" : {
@@ -197372,7 +197372,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ビデオはメッセージリスト内で消音で再生され、長いビデオは前回の再生位置を記憶します。"
+            "value" : "ビデオはメッセージリスト内では音なしで再生され、長いビデオは前回の再生位置を記憶します。"
           }
         },
         "ko" : {
