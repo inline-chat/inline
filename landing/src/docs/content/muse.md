@@ -83,18 +83,19 @@ bridge trying to sign back in; you can ignore it.
 - When Muse stops for something only muse.ai can settle, such as its usage
   limit or an action waiting for your approval, the bot says so in the chat.
 - Deleting a message that is still waiting to deliver cancels it.
-- Only you can use the bot unless you share it (below).
+- Each thread under the bot's DM gets its own side chat in your Muse, so
+  conversations don't mix.
 
-## Share your Muse
+## Who the bot answers
 
-`/share @name` lets someone else use the bot. They can message it directly,
-or mention it in any chat the bot is in. `/unshare @name` stops it, and
-`/share` alone lists who has access.
+For now the bot only answers you, in its DM and the threads under it. In any
+other chat, and to anyone else, it says so. Answering other people and chats is
+coming soon with an update.
 
-- Each Inline chat gets its own side chat in your Muse, so conversations
-  don't mix, and answers go back to the chat they came from.
-- Because the bot acts with your Muse account, only share it with people you
-  trust with that.
+You can already choose who may use it then: `/share @name` adds someone,
+`/unshare @name` removes them, and `/share` alone lists who it is shared with.
+The bot works with your Muse account, so only share it with people you trust
+with that.
 
 ## Commands
 
@@ -102,7 +103,7 @@ or mention it in any chat the bot is in. `/unshare @name` stops it, and
 | --- | --- |
 | `/status` | Connection, and any messages waiting to deliver |
 | `/mirror on` or `/mirror off` | Show messages you type in muse.ai as yours |
-| `/share @name`, `/unshare @name` | Let someone else use the bot, or stop |
+| `/share @name`, `/unshare @name` | Choose who else may use the bot; for now it only answers you |
 | `/help` | What the bridge does |
 
 Any other text goes to Muse as typed.
