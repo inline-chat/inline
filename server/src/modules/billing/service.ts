@@ -239,7 +239,7 @@ async function applyCurrentNotification(config: CheckoutConfig, event: CheckoutN
           break
         }
         await tx.update(billingOrders).set({
-          status: "paid",
+          status: "paid", checkoutUrl: null,
           checkoutSessionId: event.checkoutSessionId ?? order.checkoutSessionId,
           stripeSubscriptionId: subscriptionId ?? order.stripeSubscriptionId,
           paymentIntentId: order.paymentIntentId ?? event.paymentIntentId,
@@ -249,12 +249,10 @@ async function applyCurrentNotification(config: CheckoutConfig, event: CheckoutN
         break
       }
       case "checkout.session.async_payment_failed":
-        await tx.update(billingOrders).set({ status: "failed", updatedAt: now })
-          .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending")))
-        break
       case "checkout.session.expired":
-        await tx.update(billingOrders).set({ status: "expired", updatedAt: now })
-          .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending")))
+        await tx.update(billingOrders).set({
+          status: event.type === "checkout.session.expired" ? "expired" : "failed", checkoutUrl: null, updatedAt: now,
+        }).where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending")))
         break
       case "charge.refunded":
         // A partial refund (a prorated credit, a goodwill amount) keeps the plan.
@@ -272,7 +270,7 @@ async function applyCurrentNotification(config: CheckoutConfig, event: CheckoutN
           await revokeStripeSubscription(tx, order, subscriptionId, now)
           break
         }
-        await tx.update(billingOrders).set({ status: "refunded", updatedAt: now }).where(eq(billingOrders.id, order.id))
+        await tx.update(billingOrders).set({ status: "refunded", checkoutUrl: null, updatedAt: now }).where(eq(billingOrders.id, order.id))
         await revokePrepaid(tx, order, now)
         break
     }
@@ -286,7 +284,7 @@ async function applyCurrentNotification(config: CheckoutConfig, event: CheckoutN
         // A submitted checkout can settle after the browser closes or the session URL expires.
         await tx.update(billingOrders).set({
           stripeSubscriptionId: remote.id,
-          ...(endedStripeStatuses.has(remote.status) ? { status: "failed" } : {}),
+          ...(endedStripeStatuses.has(remote.status) ? { status: "failed", checkoutUrl: null } : {}),
           updatedAt: now,
         }).where(eq(billingOrders.id, order.id))
       }
@@ -526,7 +524,7 @@ export const createCheckout = async (input: { userId: number; planCode: string; 
   if (attempt.kind === "close") {
     const closed = await checkoutService.expireSession(config, attempt.sessionId).catch(() => null)
     if (closed?.status !== "expired" || closed.id !== attempt.sessionId) throw new BillingError("checkout_in_progress")
-    await db.update(billingOrders).set({ status: "expired", updatedAt: new Date() })
+    await db.update(billingOrders).set({ status: "expired", checkoutUrl: null, updatedAt: new Date() })
       .where(and(eq(billingOrders.id, attempt.id), eq(billingOrders.status, "pending")))
     attempt = await reserve()
     if (attempt.kind === "close") throw new BillingError("checkout_in_progress")

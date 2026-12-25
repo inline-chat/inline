@@ -51,6 +51,7 @@ describe("billing notifications", () => {
     const paid = event({ id: "evt_paid", type: "checkout.session.completed", orderId, plan: "sandbox-test", checkoutSessionId: `cs_test_${orderId}`, paymentStatus: "paid" })
     expect(await applyNotification(config, paid)).toBe("applied")
     expect(await applyNotification(config, paid)).toBe("duplicate")
+    expect((await db.select().from(billingOrders))[0]).toMatchObject({ status: "paid", checkoutUrl: null })
 
     const [granted] = await db.select().from(spaces).where(eq(spaces.id, space.id))
     const [untouched] = await db.select().from(spaces).where(eq(spaces.id, other.id))
@@ -69,6 +70,22 @@ describe("billing notifications", () => {
     const [revoked] = await db.select().from(spaces).where(eq(spaces.id, space.id))
     expect(revoked!.isPro).toBe(false)
   })
+
+  for (const [type, status] of [
+    ["checkout.session.expired", "expired"],
+    ["checkout.session.async_payment_failed", "failed"],
+    ["checkout.session.async_payment_succeeded", "paid"],
+  ] as const) {
+    test(`${type} discards the closed URL while keeping the session ID for reconciliation`, async () => {
+      const { orderId, url } = await startCheckout("sandbox-test", space.id)
+      const checkoutSessionId = `cs_test_${orderId}`
+      const data = event({ type, orderId, plan: "sandbox-test", checkoutSessionId, paymentStatus: status === "paid" ? "paid" : "unpaid" })
+      expect(await applyNotification(config, { ...data, id: "evt_mismatch", checkoutSessionId: "cs_test_other" })).toBe("ignored")
+      expect((await db.select().from(billingOrders))[0]).toMatchObject({ status: "pending", checkoutUrl: url })
+      expect(await applyNotification(config, data)).toBe("applied")
+      expect((await db.select().from(billingOrders))[0]).toMatchObject({ status, checkoutSessionId, checkoutUrl: null })
+    })
+  }
 
   test("wrong app, wrong mode and unknown orders change nothing", async () => {
     const { orderId } = await startCheckout("sandbox-test", space.id)
@@ -176,7 +193,7 @@ describe("billing notifications", () => {
     expect(expire.mock.calls.map((call) => call[1])).toEqual([`cs_test_${first.orderId}`])
     expect(second.orderId).not.toBe(first.orderId)
     const [old] = await db.select().from(billingOrders).where(eq(billingOrders.id, first.orderId))
-    expect(old!.status).toBe("expired")
+    expect(old).toMatchObject({ status: "expired", checkoutUrl: null })
     expire.mockRestore()
   })
 

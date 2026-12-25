@@ -87,7 +87,7 @@ describe("personal checkout", () => {
       const old = new Date(Date.now() - 600_000)
       await db.insert(billingOrders).values({
         id: orderId, buyerUserId: userId, userId, planCode: plan, checkoutSessionId: id,
-        status: "pending", livemode: true, updatedAt: old,
+        status: "pending", livemode: true, updatedAt: old, checkoutUrl: "https://checkout.example/recover",
       })
       const info = { ...session(orderId, plan), id, subscriptionId, status: "complete" }
       const get = spyOn(checkoutService, "getSession").mockImplementation(async () => ({ ...info }))
@@ -112,6 +112,7 @@ describe("personal checkout", () => {
         await visit("cs_live_unknown")
         expect(get).not.toHaveBeenCalled()
         await visit(id)
+        expect((await db.select().from(billingOrders))[0]).toMatchObject({ status: "pending", checkoutUrl: null, updatedAt: old })
         info.paymentStatus = "paid"
         info.orderId = "ord_another"
         await visit(id)
@@ -122,6 +123,7 @@ describe("personal checkout", () => {
         else await recoverPendingCheckouts()
         expect(sub).toHaveBeenCalledTimes(1)
         expect((await getBillingHandler({}, context(userId))).me?.isPro).toBe(true)
+        expect((await db.select().from(billingOrders))[0]).toMatchObject({ checkoutUrl: null, checkoutSessionId: id })
         // Retrying the redirect is cheap. A late real webhook cannot grant twice.
         await visit(id)
         expect(sub).toHaveBeenCalledTimes(1)
@@ -134,6 +136,32 @@ describe("personal checkout", () => {
       } finally {
         await web.dispose()
         sub.mockRestore()
+        get.mockRestore()
+      }
+    })
+  }
+
+  for (const [state, expected] of [["expired", "expired"], ["complete", "pending"]] as const) {
+    test(`recovery removes the URL when the session is ${state} without granting an unpaid order`, async () => {
+      const orderId = "ord_closed"
+      const plan = "pro-monthly"
+      const id = "cs_live_closed"
+      await db.insert(billingOrders).values({
+        id: orderId, buyerUserId: userId, userId, planCode: plan, checkoutSessionId: id,
+        checkoutUrl: "https://checkout.example/closed", status: "pending", livemode: true,
+        updatedAt: new Date(Date.now() - 600_000),
+      })
+      const get = spyOn(checkoutService, "getSession").mockResolvedValue({
+        ...session(orderId, plan), id, status: state, paymentStatus: "unpaid",
+      })
+      try {
+        await recoverPendingCheckouts()
+        expect(get).toHaveBeenCalledTimes(1)
+        expect((await db.select().from(billingOrders))[0]).toMatchObject({
+          checkoutSessionId: id, checkoutUrl: null, status: expected,
+        })
+        expect(await db.select().from(billingSubscriptions)).toHaveLength(0)
+      } finally {
         get.mockRestore()
       }
     })
