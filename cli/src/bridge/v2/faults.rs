@@ -3659,6 +3659,95 @@ async fn a_stop_in_a_shared_thread_never_waits_for_inline() {
     assert_eq!(stops(), ["shell-1", "shell-2"]);
 }
 
+/// Nor for what someone else may do, who Inline said may stop the agent: from
+/// the app's button and by `/stop`.
+#[tokio::test]
+async fn someone_who_may_stop_the_agent_still_can_while_inline_cant_say() {
+    use inline_agent_bridge::harness::{ChildId, ChildKind, ChildRef};
+    let from_guest = |event: ClientEvent| {
+        let ClientEvent::MessageStored { mut message } = event else {
+            unreachable!()
+        };
+        message.sender_id = InlineId::new(3);
+        ClientEvent::MessageStored { message }
+    };
+    for guest in [Guest::Named, Guest::Member] {
+        let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+        let threads = threads(&backend, &[(21, 2, proto::DialogFollowMode::Unspecified)]);
+        threads.lock().unwrap().guest = Some(guest);
+        backend.push_event_batch(vec![from_guest(typed(21, 581, "go"))]);
+        until(|| texts(&harness).len() == 1).await;
+        threads.lock().unwrap().guest_unread = true;
+        let stops = || harness.session.stops.lock().unwrap().clone();
+        let works = |id: &str| {
+            *harness.session.children.lock().unwrap() = vec![ChildRef {
+                id: ChildId::new(id).unwrap(),
+                kind: ChildKind::BackgroundTask,
+            }];
+        };
+        // Who takes part here changed, so everyone's access is read again.
+        let changed = ClientEvent::AgentAccessChanged {
+            chat_id: Some(InlineId::new(21)),
+            user_id: None,
+        };
+        let button = ClientEvent::AgentSessionControlRequested {
+            interaction_id: InlineId::new(1),
+            chat_id: InlineId::new(21),
+            agent_session_id: InlineId::new(1),
+            actor_user_id: InlineId::new(3),
+            op: proto::AgentSessionControl::Stop as i32,
+        };
+        works("shell-1");
+        backend.push_event_batch(vec![changed, button]);
+        until(|| stops().len() == 1).await;
+        works("shell-2");
+        backend.push_event_batch(vec![from_guest(typed(21, 582, "/stop"))]);
+        until(|| stops().len() == 2).await;
+        assert_eq!(stops(), ["shell-1", "shell-2"]);
+    }
+}
+
+/// The last answer counts only for stopping, only while Inline gives none, and
+/// only until it says something else or that access changed.
+#[tokio::test]
+async fn the_last_answer_never_overrides_a_no_or_grants_more() {
+    let changed = |chat_id: Option<i64>| ClientEvent::AgentAccessChanged {
+        chat_id: chat_id.map(InlineId::new),
+        user_id: None,
+    };
+    for guest in [Guest::Named, Guest::Member] {
+        let backend = inline_client::InMemoryBackend::new();
+        let threads = threads(&backend, &[]);
+        let set = |guest: Option<Guest>, silent: bool| {
+            let mut threads = threads.lock().unwrap();
+            (threads.guest, threads.guest_unread) = (guest, silent);
+        };
+        let (mut runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend);
+        let access = runtime.agent.access.clone();
+        set(Some(guest), false);
+        assert!(access.may_stop(3).await && !access.may_stop(4).await);
+        set(Some(guest), true);
+        runtime.handle(&changed(Some(9))).await.unwrap();
+        assert!(access.may_stop(3).await);
+        assert!(!access.may_stop(4).await && !access.may_stop(6).await);
+        let others = access.grants(3).await;
+        assert_eq!(others, Grants::NONE);
+        // Inline says no: that is its last answer, also once it is silent.
+        for silent in [false, true] {
+            set(if silent { Some(guest) } else { None }, silent);
+            runtime.handle(&changed(Some(9))).await.unwrap();
+            assert!(!access.may_stop(3).await);
+        }
+        // It says yes again, and then that someone's access changed.
+        set(Some(guest), false);
+        runtime.handle(&changed(Some(9))).await.unwrap();
+        assert!(access.may_stop(3).await);
+        set(Some(guest), true);
+        runtime.handle(&changed(None)).await.unwrap();
+        assert!(!access.may_stop(3).await);
+    }
+}
+
 /// Nor in one whose work goes on after a restart.
 #[tokio::test]
 async fn a_stop_after_a_restart_never_waits_for_inline() {
@@ -8071,38 +8160,43 @@ async fn stop_drops_a_held_voice_message() {
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
+/// Also someone who Inline last said may stop, while it gives no answer.
 #[tokio::test]
 async fn the_apps_stop_drops_held_voice_only_for_someone_who_may_stop() {
-    let (mut runtime, _harness, mut cleanup) = fixture(false);
-    runtime.agent.names.remember(1, "Owner".into()).await;
-    runtime
-        .on_message(&voice_message(309, 4_000, None))
-        .await
-        .unwrap();
-    until(|| runtime.works[&9].agent_session_id() == Some(1)).await;
-    let stop = |actor: i64| ClientEvent::AgentSessionControlRequested {
-        interaction_id: InlineId::new(1),
-        chat_id: InlineId::new(9),
-        agent_session_id: InlineId::new(1),
-        actor_user_id: InlineId::new(actor),
-        op: proto::AgentSessionControl::Stop as i32,
-    };
-    // Someone without access to this agent.
-    tokio::time::timeout(Duration::from_secs(5), runtime.handle(&stop(5)))
-        .await
-        .expect("handled")
-        .unwrap();
-    assert_eq!(voice_holds(&runtime), 1);
-    tokio::time::timeout(Duration::from_secs(5), runtime.handle(&stop(1)))
-        .await
-        .expect("handled")
-        .unwrap();
-    assert_eq!(voice_holds(&runtime), 0);
-    assert_eq!(
-        state(&runtime, &input_id(2, 9, 309, "direct")),
-        Some(InputState::Discarded)
-    );
-    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    for may_stop in [1, 3] {
+        let backend = inline_client::InMemoryBackend::new();
+        let threads = threads(&backend, &[]);
+        threads.lock().unwrap().guest = Some(Guest::Named);
+        let (mut runtime, _harness, mut cleanup) = session_fixture_on(false, false, true, backend);
+        runtime.agent.names.remember(1, "Owner".into()).await;
+        assert!(runtime.access.may_stop(3).await);
+        threads.lock().unwrap().guest_unread = true;
+        runtime.access.invalidate().await;
+        runtime
+            .on_message(&voice_message(309, 4_000, None))
+            .await
+            .unwrap();
+        until(|| runtime.works[&9].agent_session_id() == Some(1)).await;
+        for (actor, held) in [(5, 1), (may_stop, 0)] {
+            let stop = ClientEvent::AgentSessionControlRequested {
+                interaction_id: InlineId::new(1),
+                chat_id: InlineId::new(9),
+                agent_session_id: InlineId::new(1),
+                actor_user_id: InlineId::new(actor),
+                op: proto::AgentSessionControl::Stop as i32,
+            };
+            tokio::time::timeout(Duration::from_secs(5), runtime.handle(&stop))
+                .await
+                .expect("handled")
+                .unwrap();
+            assert_eq!(voice_holds(&runtime), held, "{actor}");
+        }
+        assert_eq!(
+            state(&runtime, &input_id(2, 9, 309, "direct")),
+            Some(InputState::Discarded)
+        );
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
 }
 
 #[tokio::test]

@@ -280,6 +280,9 @@ struct Access {
     /// Bumped on every grant update, so an answer fetched before a revocation
     /// isn't cached after it.
     generation: std::sync::atomic::AtomicU64,
+    /// What Inline last said about each person. Only who may stop the agent
+    /// falls back on it, while Inline can't say.
+    last: tokio::sync::Mutex<HashMap<i64, Grants>>,
 }
 
 #[derive(Default)]
@@ -296,6 +299,12 @@ impl Access {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self.cache.lock().await = None;
         self.resolved.lock().await.clear();
+    }
+
+    /// Someone's access changed: what was known no longer counts.
+    async fn changed(&self) {
+        self.invalidate().await;
+        self.last.lock().await.clear();
     }
 
     /// Whether any grant names a space or a group (loads the grants if needed).
@@ -365,6 +374,36 @@ impl Access {
     /// What the user may do as far as Inline said, and why the rest is open
     /// when it did not answer.
     async fn look_up(&self, user_id: i64) -> (Grants, Option<api::ApiError>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let generation = self.generation.load(SeqCst);
+        let (grants, error) = self.ask(user_id).await;
+        // A refusal replaces what was known, too.
+        if !error.as_ref().is_some_and(api::ApiError::is_silence) {
+            let mut last = self.last.lock().await;
+            // A yes from before a change may be out of date. A no is kept.
+            if !grants.permits(Operation::Stop) || self.generation.load(SeqCst) == generation {
+                last.insert(user_id, grants);
+            }
+        }
+        (grants, error)
+    }
+
+    /// As [`Self::look_up`], for stopping the agent: while Inline gives no
+    /// answer, its last one about this person counts.
+    async fn look_up_to_stop(&self, user_id: i64) -> (Grants, Option<api::ApiError>) {
+        let (mut grants, error) = self.look_up(user_id).await;
+        if error.as_ref().is_some_and(api::ApiError::is_silence) {
+            let known = match self.cache.lock().await.as_ref() {
+                // The list came after all, and names people one by one.
+                Some(list) if !list.scoped => list.by_user.get(&user_id).copied(),
+                _ => self.last.lock().await.get(&user_id).copied(),
+            };
+            grants.steer |= known.is_some_and(|known| known.permits(Operation::Stop));
+        }
+        (grants, error)
+    }
+
+    async fn ask(&self, user_id: i64) -> (Grants, Option<api::ApiError>) {
         let (own, mut open) = match self.own(user_id).await {
             Ok(own) if own.owner => return (own, None),
             Ok(own) => (own, None),
@@ -399,6 +438,13 @@ impl AccessSource for Access {
         Box::pin(async move {
             let (grants, error) = self.look_up(user_id).await;
             (grants, error.is_some_and(|error| !error.is_permanent()))
+        })
+    }
+
+    fn may_stop(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let (grants, _) = self.look_up_to_stop(user_id).await;
+            grants.permits(Operation::Stop)
         })
     }
 }
@@ -693,6 +739,7 @@ impl Runtime {
             cache: tokio::sync::Mutex::new(None),
             resolved: tokio::sync::Mutex::new(HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
+            last: tokio::sync::Mutex::new(HashMap::new()),
         });
         // Each thread's settings, as a previous run left them.
         let mut thread_settings = HashMap::new();
@@ -1695,11 +1742,7 @@ impl Runtime {
                 // Only someone who may stop the work stops its voice holds;
                 // the work checks its own controls.
                 if let (Some(chat), Ok(Control::Stop)) = (chat, control)
-                    && self
-                        .access
-                        .grants(actor_user_id.get())
-                        .await
-                        .permits(Operation::Stop)
+                    && self.access.may_stop(actor_user_id.get()).await
                 {
                     self.cancel_voice_holds(chat);
                     self.cancel_downloads(chat);
@@ -1776,7 +1819,11 @@ impl Runtime {
                 Ok(())
             }
             ClientEvent::AgentAccessChanged { chat_id, .. } => {
-                self.access.invalidate().await;
+                // Who takes part in a chat says nothing about access.
+                match chat_id {
+                    Some(_) => self.access.invalidate().await,
+                    None => self.access.changed().await,
+                }
                 let which = chat_id.map(InlineId::get);
                 let works = &self.works;
                 self.participation.retain(|chat_id, (_, changed)| {
@@ -3348,7 +3395,7 @@ impl Runtime {
             }
             done.push(self.agent.names.of(user).await);
         }
-        self.access.invalidate().await;
+        self.access.changed().await;
         match (remove, done.is_empty()) {
             (_, true) => "Mention the people to add or remove.".to_owned(),
             (false, false) => format!("{} can now use me.", done.join(", ")),
@@ -3761,7 +3808,11 @@ impl Runtime {
             reply.author_user_id = self.config.bot_user_id;
             reply.mentions_author = true;
         }
-        let (grants, error) = self.access.look_up(group.author.user_id).await;
+        let sender = group.author.user_id;
+        let (grants, error) = match group.command() {
+            Some(("stop", _)) => self.access.look_up_to_stop(sender).await,
+            _ => self.access.look_up(sender).await,
+        };
         let mut allowed = grants;
         if let Some(error) = error.filter(|error| !error.is_permanent()) {
             allowed = Grants::OWNER;
