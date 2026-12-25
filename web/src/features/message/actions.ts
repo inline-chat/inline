@@ -38,6 +38,8 @@ export type MessageActionInvocation = {
   readonly via: "quick" | "menu"
   /** The control's rectangle, for anchoring a picker (quick actions only). */
   readonly anchor?: Rect
+  /** The control itself, so its next click can close what it opened (quick actions only). */
+  readonly button?: Element
 }
 
 export type MessageAction = {
@@ -220,12 +222,13 @@ export class MessageActionsController {
     this.#focused.set(rowId)
   }
 
-  /** Open the row's menu at a rectangle (the "more" quick action). */
-  openMenu(rowId: MessageRowId, anchor: Rect, options: { keyboard?: boolean } = {}): void {
+  /** Open the row's menu at a rectangle. From a `button` (the "more" quick action), its next click closes it. */
+  openMenu(rowId: MessageRowId, anchor: Rect, options: { keyboard?: boolean; button?: Element } = {}): void {
+    if (options.button && this.contextMenu.isOpenFrom(options.button)) return this.contextMenu.close()
     if (this.#options.actionsFor(rowId).length === 0) return
     this.contextMenu.close({ restoreFocus: false })
     this.#menuRow.set(rowId)
-    this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false })
+    this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false, button: options.button ?? null })
   }
 
   /**
@@ -245,26 +248,28 @@ export class MessageActionsController {
    * command (a quick action passes its own rectangle in `run`).
    */
   reactionAnchor(rowId: MessageRowId, actionId = "react"): Rect | null {
-    const list = this.#listElement
-    if (!list) return null
-    const row = Array.from(list.querySelectorAll(`[${MESSAGE_ROW_ATTRIBUTE}]`)).find(
-      (element) => element.getAttribute(MESSAGE_ROW_ATTRIBUTE) === rowId,
-    )
+    const row = this.#rowElement(rowId)
     if (!row) return null
-    const target =
-      Array.from(row.querySelectorAll(`[${QUICK_ACTION_ATTRIBUTE}]`)).find(
-        (element) => element.getAttribute(QUICK_ACTION_ATTRIBUTE) === actionId,
-      ) ??
-      row.querySelector("[data-message-bubble]") ??
-      row
+    const target = this.reactionButton(rowId, actionId) ?? row.querySelector("[data-message-bubble]") ?? row
     const rect = target.getBoundingClientRect()
     return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
   }
 
-  /** Run a quick action with the control's rectangle as its anchor. */
-  runQuick(rowId: MessageRowId, action: MessageAction, anchor?: Rect): void {
+  /** The row's Add Reaction quick action while it is on screen: a picker standing at it is closed by its click. */
+  reactionButton(rowId: MessageRowId, actionId = "react"): Element | null {
+    const buttons = this.#rowElement(rowId)?.querySelectorAll(`[${QUICK_ACTION_ATTRIBUTE}]`) ?? []
+    return Array.from(buttons).find((element) => element.getAttribute(QUICK_ACTION_ATTRIBUTE) === actionId) ?? null
+  }
+
+  #rowElement(rowId: MessageRowId): Element | undefined {
+    const rows = this.#listElement?.querySelectorAll(`[${MESSAGE_ROW_ATTRIBUTE}]`) ?? []
+    return Array.from(rows).find((element) => element.getAttribute(MESSAGE_ROW_ATTRIBUTE) === rowId)
+  }
+
+  /** Run a quick action with the control's rectangle as its anchor, and the control. */
+  runQuick(rowId: MessageRowId, action: MessageAction, anchor?: Rect, button?: Element): void {
     if (!action.enabled) return
-    action.run({ rowId, via: "quick", ...(anchor ? { anchor } : {}) })
+    action.run({ rowId, via: "quick", ...(anchor ? { anchor } : {}), ...(button ? { button } : {}) })
   }
 
   /**

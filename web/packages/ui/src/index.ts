@@ -89,7 +89,7 @@ export {
   type MenuOpenOptions,
   type MenuOptions,
 } from "./menu/controller"
-export { PopoverController, type PopoverOptions } from "./popover/controller"
+export { PopoverController, type PopoverOpenOptions, type PopoverOptions } from "./popover/controller"
 export { type PaneSpec, SplitViewController, type SplitViewOptions, type SplitViewState } from "./split-view/controller"
 export { TabsController, type TabSpec, type TabsOptions } from "./tabs/controller"
 export {

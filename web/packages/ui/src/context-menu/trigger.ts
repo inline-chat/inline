@@ -28,6 +28,8 @@ export type ContextMenuInvocation = {
   readonly target: Element | null
   /** What had focus when the menu was asked for: focus returns there when it closes. */
   readonly returnFocus: HTMLElement | null
+  /** The button that asked, for a menu opened from one: a press on it is left to it (`MenuOpenOptions.button`). */
+  readonly button?: Element | null
 }
 
 /** A `contextmenu` event, or the `keydown` of Shift+F10 or the context menu key. */

@@ -15,7 +15,7 @@
  */
 
 import { computed, type ReadSignal, signal } from "@inline/reactive"
-import type { Rect } from "../foundations/dom"
+import { type Rect, rectOf } from "../foundations/dom"
 import type { Lazy } from "../foundations/lazy"
 import type { Part } from "../foundations/parts"
 import type { ContextMenuController, ContextMenuOptions } from "./controller"
@@ -88,8 +88,26 @@ export class LazyContextMenu {
     )
   }
 
-  /** Open at a rectangle (a "More" button), as from the keyboard when `keyboard` is set. */
-  openAt(anchor: Rect, options: { keyboard?: boolean; returnFocus?: HTMLElement | null } = {}): void {
+  /**
+   * A click on a button that opens this menu (`aria-haspopup="menu"`): open
+   * above or below it, or close the menu when it is open from that button.
+   * Set `keyboard` for a click a key made (`event.detail === 0`).
+   */
+  toggleFrom(button: Element, options: { keyboard?: boolean } = {}): void {
+    if (this.isOpenFrom(button)) this.close()
+    else this.openAt(rectOf(button), { ...options, button })
+  }
+
+  /** True while the menu is open from `button`, not from another one or a secondary click. */
+  isOpenFrom(button: Element): boolean {
+    return this.#controller.peek()?.menu.isOpenFrom(button) ?? false
+  }
+
+  /**
+   * Open at a rectangle, as from the keyboard when `keyboard` is set. For a
+   * button's own menu use `toggleFrom`, or a second click opens it again.
+   */
+  openAt(anchor: Rect, options: { keyboard?: boolean; returnFocus?: HTMLElement | null; button?: Element | null } = {}): void {
     // No DOM (a test in Node): nothing has focus.
     const doc = typeof document === "undefined" ? null : document
     const active = doc?.activeElement ?? null
@@ -99,6 +117,7 @@ export class LazyContextMenu {
       keyboard: options.keyboard ?? false,
       target: active,
       returnFocus: options.returnFocus !== undefined ? options.returnFocus : focused,
+      button: options.button ?? null,
     })
   }
 

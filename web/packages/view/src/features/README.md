@@ -150,7 +150,7 @@ Every action returns an `ActionHandle`: a promise of its first result and, at on
 | `copyText(text, target)`, `copyLink(destination)` | Copy Text; Copy Message Link (`{ kind: "message" }`) and the sidebar's Copy Link (`{ kind: "chat" }`) |
 | `open(destination, intent?)` | Reply in Thread; the sidebar's Open in New Tab |
 | `renameThread(chatId)` | The sidebar's Rename Thread… |
-| `openReactionPicker(target, anchor?)` | Add Reaction…; the picker then calls `session.actions.toggleReaction(target, emoji)` |
+| `openReactionPicker(target, anchor?, button?)` | Add Reaction…, and again from the same `button` to close it; the picker then calls `session.actions.toggleReaction(target, emoji)` |
 | `notify(notice)` | A refused or uncertain action, once (a toast) |
 | `answer(answer)` | A bot's answer to `invokeAction` (toast or alert) |
 | `isTextSelected()` | Copy Text's Cmd/Ctrl+C is disabled while text is selected, so the browser copies the selection |

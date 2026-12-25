@@ -40,7 +40,13 @@ const setup = async () => {
     press({ button: 2 })
     text.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }))
   }
-  return { composer, list, row, menu: menu.menu, press, rightClick }
+  /** "More Actions" on the row, clicked with the mouse (it leaves focus alone). */
+  const more = row.appendChild(document.createElement("button"))
+  const clickMore = () => {
+    more.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
+    controller.openMenu("7:1", { x: 10, y: 10, width: 24, height: 24 }, { button: more })
+  }
+  return { composer, list, row, controller, menu: menu.menu, press, rightClick, clickMore }
 }
 
 describe("focus after a message menu", () => {
@@ -70,5 +76,21 @@ describe("focus after a message menu", () => {
     expect(t.menu.isOpen.peek()).toBe(true)
     t.menu.close()
     expect(document.activeElement).toBe(t.row)
+  })
+
+  it("More Actions again closes the menu it opened, and focus returns to the composer", async () => {
+    const t = await setup()
+    t.composer.focus()
+    t.clickMore()
+    expect(t.menu.isOpen.peek()).toBe(true)
+    expect(t.controller.menuRowId.peek()).toBe("7:1")
+    t.clickMore()
+    expect(t.menu.isOpen.peek()).toBe(false)
+    expect(t.controller.menuRowId.peek()).toBeNull()
+    expect(document.activeElement).toBe(t.composer)
+    // From a secondary click it is not that button's menu: the button opens it.
+    t.rightClick()
+    t.clickMore()
+    expect(t.menu.isOpen.peek()).toBe(true)
   })
 })

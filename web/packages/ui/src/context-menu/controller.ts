@@ -48,6 +48,7 @@ export class ContextMenuController {
       anchor: invocation.anchor,
       highlight: invocation.keyboard ? "first" : "none",
       returnFocus: invocation.returnFocus,
+      button: invocation.button ?? null,
     })
   }
 

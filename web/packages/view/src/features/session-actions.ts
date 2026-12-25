@@ -82,8 +82,8 @@ export type ActionHooks = {
   readonly copyText?: (text: string, target: MessageTarget) => void
   /** Write a link to the clipboard: `{ kind: "message" }` or `{ kind: "chat" }`. */
   readonly copyLink?: (destination: Destination) => void
-  /** Open the emoji picker for the message; `anchor` is the quick action's rectangle when there is one. */
-  readonly openReactionPicker?: (target: MessageTarget, anchor?: unknown) => void
+  /** Open the emoji picker for the message; `anchor` and `button` are the quick action's rectangle and element when there is one. */
+  readonly openReactionPicker?: (target: MessageTarget, anchor?: unknown, button?: unknown) => void
   /** Show a refusal or an uncertain outcome (a toast). */
   readonly notify?: (notice: ActionNotice) => void
   /** Go somewhere: in the focused pane (a reply thread), or where `intent` says. Without it Reply in Thread is left out. */
@@ -140,7 +140,7 @@ export type MessageRowAction = {
   /** Also a hover and focus quick action. */
   readonly quick?: boolean
   readonly group?: string
-  readonly run: (invocation: { readonly rowId: MessageRowId; readonly via: "quick" | "menu"; readonly anchor?: unknown }) => void
+  readonly run: (invocation: { readonly rowId: MessageRowId; readonly via: "quick" | "menu"; readonly anchor?: unknown; readonly button?: unknown }) => void
 }
 
 /** One entry of a sidebar row's menu, in the shape the sidebar takes (`SidebarAction`). */
@@ -392,8 +392,8 @@ export class SessionActions {
     this.#hooks.peek().edit?.(target)
   }
 
-  openReactionPicker(target: MessageTarget, anchor?: unknown): void {
-    this.#hooks.peek().openReactionPicker?.(target, anchor)
+  openReactionPicker(target: MessageTarget, anchor?: unknown, button?: unknown): void {
+    this.#hooks.peek().openReactionPicker?.(target, anchor, button)
   }
 
   copyText(target: MessageTarget): void {
@@ -509,7 +509,7 @@ export class SessionActions {
         group: "reply",
         quick: true,
         enabled: resident,
-        run: (invocation) => this.openReactionPicker(target, invocation.anchor),
+        run: (invocation) => this.openReactionPicker(target, invocation.anchor, invocation.button),
       })
     }
     if (hooks.forward && target.messageId !== undefined && row.service === undefined && row.state === "sent") {

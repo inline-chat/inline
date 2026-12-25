@@ -70,7 +70,7 @@ const setup = async (options: { platform?: Platform } = {}) => {
     edit: (target) => calls.push({ hook: "edit", target }),
     copyText: (text, target) => calls.push({ hook: "copyText", target, value: text }),
     copyLink: (destination) => calls.push({ hook: "copyLink", value: destination }),
-    openReactionPicker: (target, anchor) => calls.push({ hook: "react", target, value: anchor }),
+    openReactionPicker: (target, anchor, button) => calls.push({ hook: "react", target, value: { anchor, button } }),
     notify: (notice) => notices.push(notice),
   }
   const lastIntent = () => h.endpoint.commands("intent").at(-1)!
@@ -294,14 +294,14 @@ describe("message row actions", () => {
     expect(s.lastIntent().intent).toMatchObject({ kind: "deleteMessages", clientKeys: ["80"] })
   })
 
-  it("leaves out what has no hook, and passes the quick action's anchor to the picker", async () => {
+  it("leaves out what has no hook, and passes the quick action's anchor and button to the picker", async () => {
     const s = await setup()
     // Pin needs no view hook: it is an intent.
     expect(ids(s.session.actions.actionsFor(own.id))).toEqual(["pin", "delete"])
     s.session.attachActions(s.hooks)
     const anchor = { x: 1, y: 2, width: 3, height: 4 }
-    s.session.actions.actionsFor(own.id).find((a) => a.id === "react")!.run({ rowId: own.id, via: "quick", anchor })
-    expect(s.calls.at(-1)).toMatchObject({ hook: "react", value: anchor })
+    s.session.actions.actionsFor(own.id).find((a) => a.id === "react")!.run({ rowId: own.id, via: "quick", anchor, button: "the button" })
+    expect(s.calls.at(-1)).toMatchObject({ hook: "react", value: { anchor, button: "the button" } })
     expect(s.session.actions.actionsFor("5:999")).toEqual([])
   })
 

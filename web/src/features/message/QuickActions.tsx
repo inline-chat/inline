@@ -33,7 +33,8 @@ export type QuickActionsProps = {
 
 /**
  * The quick actions of one row: the row's actions marked `quick`, then "More Actions", which opens the row's menu at
- * the button. Rendered in the bubble and placed beside it at its first line,
+ * the button. A second click on Add Reaction or More Actions closes what it
+ * opened. Rendered in the bubble and placed beside it at its first line,
  * so showing it never moves layout. In a narrow pane, where a wide bubble
  * leaves no room, it stands on the bubble's top edge at the end instead.
  * On a message taller than the list it stays in sight.
@@ -41,7 +42,7 @@ export type QuickActionsProps = {
 export function QuickActions(props: QuickActionsProps) {
   const openMore = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
     // `detail` is 0 for a click from the keyboard (Enter or Space).
-    props.controller.openMenu(props.rowId, rectOf(event.currentTarget), { keyboard: event.detail === 0 })
+    props.controller.openMenu(props.rowId, rectOf(event.currentTarget), { keyboard: event.detail === 0, button: event.currentTarget })
   }
   return (
     <div {...sx(styles.place, props.side === "end" ? styles.beforeBubble : props.inset ? styles.afterBubbleInset : styles.afterBubble)}>
@@ -55,7 +56,7 @@ export function QuickActions(props: QuickActionsProps) {
               disabled={!action().enabled}
               {...{ [QUICK_ACTION_ATTRIBUTE]: action().id }}
               style={styles.button}
-              onClick={(event) => props.controller.runQuick(props.rowId, action(), rectOf(event.currentTarget))}
+              onClick={(event) => props.controller.runQuick(props.rowId, action(), rectOf(event.currentTarget), event.currentTarget)}
             />
           )}
         </For>

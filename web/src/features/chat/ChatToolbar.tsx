@@ -141,10 +141,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         icon={<BellIcon mode={mode()} />}
         size="small"
         aria-haspopup="menu"
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect()
-          model.notifications.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
-        }}
+        onClick={(event) => model.notifications.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
       />
       <LazyMenuContent menu={model.notifications} />
       <IconButton
@@ -152,10 +149,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         icon={<MoreIcon />}
         size="small"
         aria-haspopup="menu"
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect()
-          model.more.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
-        }}
+        onClick={(event) => model.more.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
       />
       <LazyMenuContent menu={model.more} />
       <Show when={props.toolbar.content.value.get()} keyed>

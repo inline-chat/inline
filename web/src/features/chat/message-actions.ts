@@ -131,6 +131,8 @@ export const layersUnavailableText = {
 export type PickerAnchors = {
   setPickerAnchor(rowId: MessageRowId | null, rect?: Rect): void
   reactionAnchor(rowId: MessageRowId): Rect | null
+  /** The row's Add Reaction button, when that is where `reactionAnchor` points. */
+  reactionButton?(rowId: MessageRowId): Element | null
 }
 
 /** A delete waiting for the user's answer. */
@@ -436,7 +438,8 @@ export class MessageActions {
       copyText: (text) => void options.copyText(text),
       copyLink: (destination: Destination) =>
         void options.copyText(toAppUrl(destination, options.origin ?? "https://app.inline.chat")),
-      openReactionPicker: (target, anchor) => this.openPicker(target, isRect(anchor) ? anchor : undefined),
+      openReactionPicker: (target, anchor, button) =>
+        this.openPicker(target, isRect(anchor) ? anchor : undefined, isElement(button) ? button : undefined),
       notify: (notice: ActionNotice) =>
         options.toast({ id: `action:${notice.kind}`, title: notice.title, description: notice.text, tone: notice.tone }),
       answer: (answer: ActionAnswer) =>
@@ -504,8 +507,10 @@ export class MessageActions {
    * Open the picker for a message: at a quick action's rectangle, else at
    * the row's Add Reaction button or bubble (the chat's list, when one shows
    * it), else at the row. The list keeps the row active while it is open.
+   * A click on the `button` it already stands at closes it.
    */
-  openPicker(target: MessageTarget, anchor?: Rect): void {
+  openPicker(target: MessageTarget, anchor?: Rect, button?: Element): void {
+    if (button && this.picker?.isOpenFrom(button)) return this.picker.close()
     this.#options.onOpenPicker?.()
     this.#releaseAnchor()
     const anchors = this.#anchors.get(target.chatId)?.at(-1)
@@ -515,9 +520,11 @@ export class MessageActions {
       anchors.setPickerAnchor(target.rowId, rect ?? undefined)
       this.#anchored = anchors
     }
+    // From the menu or a command it stands at the row's Add Reaction button too.
+    const at = button ?? (anchor ? null : (anchors?.reactionButton?.(target.rowId) ?? null))
     this.#pickerTarget.set(target)
     this.#withLayers(
-      (layers) => layers.picker.open(),
+      (layers) => layers.picker.open({ button: at }),
       () => this.#pickerTarget.peek() === target,
       () => {
         this.#pickerTarget.set(undefined)
@@ -605,6 +612,9 @@ export class MessageActions {
 
 const isPromise = <T>(value: T | Promise<T>): value is Promise<T> =>
   typeof (value as Promise<T> | undefined)?.then === "function"
+
+/** False without a DOM (a test in Node). */
+const isElement = (value: unknown): value is Element => typeof Element !== "undefined" && value instanceof Element
 
 const isRect = (value: unknown): value is Rect =>
   typeof value === "object" &&

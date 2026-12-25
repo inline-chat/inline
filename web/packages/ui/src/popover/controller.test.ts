@@ -54,6 +54,21 @@ describe("popover", () => {
     expect(popover.isOpen.peek()).toBe(false)
   })
 
+  test("opened from a button that is not its trigger: a press there is left to the button, one elsewhere closes", () => {
+    const { popover, trigger, outside } = setup()
+    popover.open({ button: outside })
+    expect(popover.isOpenFrom(outside)).toBe(true)
+    expect(popover.isOpenFrom(trigger)).toBe(false)
+    pointer(outside, "pointerdown")
+    expect(popover.isOpen.peek()).toBe(true)
+    popover.close()
+    expect(popover.isOpenFrom(outside)).toBe(false)
+    // The next open is not that button's.
+    popover.open()
+    pointer(outside, "pointerdown")
+    expect(popover.isOpen.peek()).toBe(false)
+  })
+
   test("focus leaving closes without pulling focus back", () => {
     const { popover, trigger, outside } = setup()
     click(trigger)

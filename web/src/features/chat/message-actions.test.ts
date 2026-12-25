@@ -8,8 +8,9 @@ import { AccountSession } from "@inline/view/features"
 import { MessageSelection } from "./message-selection"
 import { describe, expect, it } from "vitest"
 import { coreHarness, microtasks } from "../../app/test-fixtures"
-import { MessageActionsController } from "../message/actions"
+import { MESSAGE_ROW_ATTRIBUTE, MessageActionsController, QUICK_ACTION_ATTRIBUTE } from "../message/actions"
 import { MessageActions, type ActionComposer, type MessageActionsOptions } from "./message-actions"
+import { kitLayers } from "./message-layers"
 
 /**
  * Message actions against the real session (its `SessionActions`, a
@@ -316,6 +317,60 @@ describe("message actions", () => {
     layers.arrive()
     await microtasks()
     expect(s.actions.confirm?.isOpen.peek() ?? false).toBe(false)
+  })
+
+  it("Add Reaction again closes the picker it opened; another message's button moves it there", async () => {
+    // The kit's own popover, and the row actions as the chat's list has them.
+    const s = await setup(kitLayers)
+    const list = new MessageActionsController({ actionsFor: s.actions.actionsFor })
+    const detach = s.actions.registerPickerAnchors(chat, list)
+    const addReaction = (row: MessageRow) => {
+      const button = document.body.appendChild(document.createElement("button"))
+      const action = s.actions.actionsFor(row.id).find((candidate) => candidate.id === "react")!
+      return () => {
+        button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
+        list.runQuick(row.id, action, { x: 1, y: 2, width: 24, height: 24 }, button)
+      }
+    }
+    const [onTheirs, onOwn] = [addReaction(theirs), addReaction(own)]
+    const shown = () => (s.actions.picker?.isOpen.peek() ? s.actions.pickerTarget.peek()?.rowId : undefined)
+    onTheirs()
+    expect(shown()).toBe(theirs.id)
+    onTheirs()
+    expect(shown()).toBeUndefined()
+    expect(s.actions.pickerTarget.peek()).toBeUndefined()
+    expect(list.pickerAnchor.peek()).toBeNull()
+    onTheirs()
+    expect(shown()).toBe(theirs.id)
+    onOwn()
+    expect(shown()).toBe(own.id)
+    expect(list.pickerAnchor.peek()?.rowId).toBe(own.id)
+    onOwn()
+    expect(shown()).toBeUndefined()
+    detach()
+    list.dispose()
+    document.body.replaceChildren()
+  })
+
+  it("a picker opened from the message's menu stands at its Add Reaction button, which closes it", async () => {
+    const s = await setup(kitLayers)
+    const list = new MessageActionsController({ actionsFor: s.actions.actionsFor })
+    const element = document.body.appendChild(document.createElement("div"))
+    const row = element.appendChild(document.createElement("div"))
+    row.setAttribute(MESSAGE_ROW_ATTRIBUTE, theirs.id)
+    const button = row.appendChild(document.createElement("button"))
+    button.setAttribute(QUICK_ACTION_ATTRIBUTE, "react")
+    const detachList = list.list.attach(element) as () => void
+    const detach = s.actions.registerPickerAnchors(chat, list)
+    run(s, theirs, "react")
+    expect(s.actions.picker?.isOpen.peek()).toBe(true)
+    button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
+    list.runQuick(theirs.id, s.actions.actionsFor(theirs.id).find((action) => action.id === "react")!, undefined, button)
+    expect(s.actions.picker?.isOpen.peek()).toBe(false)
+    detach()
+    detachList()
+    list.dispose()
+    document.body.replaceChildren()
   })
 
   it("the picker opened before its code arrives opens with it, for the same message", async () => {

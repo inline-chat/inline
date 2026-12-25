@@ -84,17 +84,6 @@ export function PageBack(props: { shell: ShellModel; paneId: PaneId }) {
   return <IconButton label="Back" icon={<BackIcon />} size="small" onClick={() => props.shell.leavePage(props.paneId)} />
 }
 
-type AnchorEvent = MouseEvent & { currentTarget: HTMLButtonElement }
-
-/**
- * Open a menu from its button: above or below it, with the keyboard's first item when a key pressed it.
- * Focus returns to where it was: the button after a key, the composer (say) after a mouse press.
- */
-const openFrom = (menu: LazyContextMenu, event: AnchorEvent) => {
-  const { left, top, width, height } = event.currentTarget.getBoundingClientRect()
-  menu.openAt({ x: left, y: top, width, height }, { keyboard: event.detail === 0 })
-}
-
 /** The strip's title names the list on screen; its menu has the other lists and the rows' size (the Mac's View Options). */
 function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
   // Fixed for the column's life.
@@ -124,7 +113,13 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
   })
   return (
     <>
-      <button type="button" aria-haspopup="menu" onMouseDown={keepFocus} onClick={(event) => openFrom(menu, event)} {...stylex.attrs(styles.view)}>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        onMouseDown={keepFocus}
+        onClick={(event) => menu.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
+        {...stylex.attrs(styles.view)}
+      >
         <span>{modeLabels[props.shell.session.sidebar.mode.get()]}</span>
         <ChevronIcon />
       </button>
@@ -200,7 +195,13 @@ function NewButton(props: { shell: ShellModel }) {
   })
   return (
     <>
-      <IconButton label="New" icon={<PlusIcon />} style={styles.footerButton} aria-haspopup="menu" onClick={(event) => openFrom(menu, event)} />
+      <IconButton
+        label="New"
+        icon={<PlusIcon />}
+        style={styles.footerButton}
+        aria-haspopup="menu"
+        onClick={(event) => menu.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
+      />
       <LazyMenuContent menu={menu} />
     </>
   )

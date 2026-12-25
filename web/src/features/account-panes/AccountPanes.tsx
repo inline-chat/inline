@@ -380,10 +380,7 @@ function MemberMenu(props: {
         size="small"
         disabled={props.disabled}
         aria-haspopup="menu"
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect()
-          menu().openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
-        }}
+        onClick={(event) => menu().toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
       />
       <LazyMenuContent menu={menu()} />
     </>

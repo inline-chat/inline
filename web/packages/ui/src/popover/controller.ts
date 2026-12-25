@@ -33,11 +33,21 @@ export type PopoverOptions = {
   onOpenChange?: (open: boolean) => void
 }
 
+export type PopoverOpenOptions = {
+  /**
+   * The button that opens the popover, when it is not the `trigger` part. A
+   * press on it is left to it, as with the trigger, so its click can close it.
+   */
+  button?: Element | null
+}
+
 export class PopoverController {
   readonly id = createId("popover")
   readonly #options: PopoverOptions
   readonly #isOpen: Signal<boolean> = signal(false)
   #trigger: HTMLElement | null = null
+  /** The button this open came from (`open({ button })`); null while closed. */
+  #button: Element | null = null
   #content: HTMLElement | null = null
   #layer: DismissLayer | null = null
   #scope: FocusScope | null = null
@@ -49,14 +59,20 @@ export class PopoverController {
     this.#options = options
   }
 
-  open(): void {
+  /** True while the popover is open from `button` (`open({ button })`): its click closes the popover. */
+  isOpenFrom(button: Element): boolean {
+    return this.#isOpen.peek() && this.#button === button
+  }
+
+  open(options: PopoverOpenOptions = {}): void {
     if (this.#isOpen.peek()) return
+    this.#button = options.button ?? null
     const doc = this.#trigger?.ownerDocument ?? this.#content?.ownerDocument ?? document
     const active = doc.activeElement
     this.#restoreTarget = active instanceof HTMLElement && active !== doc.body ? active : this.#trigger
     this.#layer = pushDismissLayer(doc, {
       elements: () => [this.#content],
-      ignore: () => [this.#trigger],
+      ignore: () => [this.#trigger, this.#button],
       focusOutside: this.#options.closeOnFocusOutside ?? true,
       onDismiss: (reason) => this.#dismiss(reason),
     })
@@ -68,6 +84,7 @@ export class PopoverController {
     if (!this.#isOpen.peek()) return
     this.#layer?.dispose()
     this.#layer = null
+    this.#button = null
     const scope = this.#scope
     this.#scope = null
     this.#isOpen.set(false)

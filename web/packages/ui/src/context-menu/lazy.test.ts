@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "vitest"
 import { openLayerCount } from "../foundations/dismiss"
 import { Lazy } from "../foundations/lazy"
-import { h, keydown, mount, pointer, press } from "../testing/dom"
+import { click, h, keydown, mount, pointer, press, setRect } from "../testing/dom"
 import { ContextMenuController } from "./controller"
 import type { MenuKitCore } from "./kit"
 import { LazyContextMenu } from "./lazy"
@@ -207,5 +207,77 @@ describe("lazy context menu", () => {
     press("Escape")
     expect(document.activeElement).toBe(row)
     lazy.dispose()
+  })
+
+  describe("opened from a button", () => {
+    /** Two buttons on one menu, wired as the app's are; a mouse press on either leaves focus alone. */
+    const withButtons = async () => {
+      const t = setup()
+      const warmed = t.lazy.warm()
+      await t.loader.arrive()
+      await warmed
+      renderWhenLoaded(t.lazy, t.region)
+      const button = (x: number) => {
+        const element = mount(h("button"))
+        setRect(element, x, 10, 24, 24)
+        element.addEventListener("click", (event) => t.lazy.toggleFrom(element, { keyboard: event.detail === 0 }))
+        return element
+      }
+      const mouse = (target: Element) => {
+        pointer(target, "pointerdown")
+        pointer(target, "pointerup")
+        click(target)
+      }
+      return { ...t, first: button(10), second: button(200), mouse }
+    }
+
+    test("a click on the button closes the menu it opened, focus goes back, and the next click opens it again", async () => {
+      const { lazy, row, first, mouse } = await withButtons()
+      row.focus()
+      mouse(first)
+      expect(lazy.isOpen.peek()).toBe(true)
+      expect(document.activeElement).not.toBe(row)
+      mouse(first)
+      expect(lazy.isOpen.peek()).toBe(false)
+      expect(document.activeElement).toBe(row)
+      expect(openLayerCount(document)).toBe(0)
+      mouse(first)
+      expect(lazy.isOpen.peek()).toBe(true)
+      lazy.dispose()
+    })
+
+    test("a press on the button that never becomes a click leaves the menu open; a press elsewhere closes it", async () => {
+      const { lazy, row, first, mouse } = await withButtons()
+      mouse(first)
+      pointer(first, "pointerdown")
+      expect(lazy.isOpen.peek()).toBe(true)
+      pointer(row, "pointerdown")
+      expect(lazy.isOpen.peek()).toBe(false)
+      lazy.dispose()
+    })
+
+    test("another button moves the menu to itself, and a second click there closes it", async () => {
+      const { lazy, region, first, second, mouse } = await withButtons()
+      mouse(first)
+      mouse(second)
+      expect(lazy.isOpen.peek()).toBe(true)
+      expect(region.querySelector<HTMLElement>("[role=menu]")!.style.left).toBe("200px")
+      expect(lazy.isOpenFrom(first)).toBe(false)
+      mouse(second)
+      expect(lazy.isOpen.peek()).toBe(false)
+      lazy.dispose()
+    })
+
+    test("a menu opened by a secondary click is not the button's: a click on the button opens it there", async () => {
+      const { lazy, region, row, first, mouse } = await withButtons()
+      mouse(first)
+      pointer(row, "pointerdown", { button: 2 })
+      contextmenu(row, 40, 50)
+      expect(lazy.isOpenFrom(first)).toBe(false)
+      mouse(first)
+      expect(lazy.isOpen.peek()).toBe(true)
+      expect(region.querySelector<HTMLElement>("[role=menu]")!.style.left).toBe("10px")
+      lazy.dispose()
+    })
   })
 })
