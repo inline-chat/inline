@@ -543,6 +543,11 @@ pub trait InlineSide: Send + Sync + 'static {
         media: &'a InlineMedia,
         limit: usize,
     ) -> BoxFuture<'a, InlineResult<FileData>>;
+    /// What a user goes by, for a sentence in a chat. The default knows
+    /// nobody.
+    fn first_name(&self, _user_id: i64) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { None })
+    }
     /// Posts as the bot in another chat, to answer someone the owner shared
     /// the agent with.
     fn post_in<'a>(
@@ -631,7 +636,8 @@ pub enum InlineEvent {
     },
     /// A message to the agent from someone the owner shared it with, in their
     /// DM with the bot or a chat where they mentioned it. The caller has
-    /// already checked that they may use it. Text only.
+    /// already checked that they may use it, unless the relay answers its
+    /// owner only (see `Relay::with_other_chats`). Text only.
     Guest {
         /// Chat the message is in.
         chat_id: i64,
