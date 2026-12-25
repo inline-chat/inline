@@ -87,23 +87,17 @@ Everything that can sync goes both ways by default.
   short placeholders, never silently dropped.
 - Confirmations that need more than a yes or no say so and point you to
   ChatGPT.
-- Only you can use the bot unless you share it (below).
 
-## Share your Dot
+## Who your Dot answers
 
-`/share @name` lets someone else use your Dot. They can message the bot
-directly, or mention it in any chat the bot is in. `/unshare @name` stops it,
-and `/share` alone lists who has access. `/allowlist` does the same thing.
+For now your Dot only answers you, in the bot's DM and the threads under it. In
+any other chat, and to anyone else, the bot says so. Answering other people and
+chats is coming soon with an update.
 
-- Their message reaches your Dot labelled with their name and chat. Because
-  your Dot sees it in your own ChatGPT conversation, it acts with your account,
-  so only share it with people you trust with that.
-- Answers go back to them when your Dot replies to their message, or answers
-  within 15 minutes and before you write to it again. Anything else stays in
-  your DM.
-- Confirmations, tasks, and files stay with you. Guests send text only.
-- Add the bot to a thread and mention it yourself to bring your Dot in there
-  too; its answer goes to the thread.
+You can already choose who may use it then: `/share @name` adds someone,
+`/unshare @name` removes them, and `/share` alone lists who it is shared with.
+Your Dot works with your own ChatGPT account, so only share it with people you
+trust with that.
 
 ## Commands
 
@@ -111,7 +105,7 @@ and `/share` alone lists who has access. `/allowlist` does the same thing.
 | --- | --- |
 | `/status` | Connection, your Dot's name, and any messages waiting to deliver |
 | `/mirror on` or `/mirror off` | Show messages you type in ChatGPT as yours |
-| `/share @name`, `/unshare @name` | Let someone else use your Dot, or stop |
+| `/share @name`, `/unshare @name` | Choose who else may use your Dot; for now it only answers you |
 | `/help` | What the bridge does |
 
 Any other text, including other `/` commands, goes to your Dot as typed.
