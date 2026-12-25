@@ -2311,6 +2311,15 @@ impl Relay {
                 }
             }
         }
+        // Someone else may have opened this thread's remote one before an
+        // update. It is the owner's from their first message on.
+        if let Some(root) = &thread_root
+            && threaded
+            && !self.lane_answered(chat_id)?
+        {
+            self.store
+                .kv_set(&format!("guest.remote:{root}"), &target)?;
+        }
         let request_id = correlation_id(
             &format!("{}\0guest\0{chat_id}", self.config.request_salt),
             message_id,
@@ -2680,10 +2689,16 @@ impl Relay {
             let Ok(mut reply) = serde_json::from_str::<GuestReply>(&existing) else {
                 return Ok(true);
             };
-            if self.answered_there(self.sent_from(&message.id)?)?.is_none() {
-                return Ok(true);
-            }
             let rendered = text_hash(&text);
+            if self.answered_there(self.sent_from(&message.id)?)?.is_none() {
+                // It stays there as it was. What the agent wrote since goes to
+                // the owner, like every other answer.
+                let more = reply.rendered != rendered
+                    && !message.deleted
+                    && !message.text.trim().is_empty();
+                let with_owner = self.store.link(&message.id, part::TEXT)?.is_some();
+                return Ok(!more && !with_owner);
+            }
             if reply.rendered != rendered && !message.text.trim().is_empty() {
                 if let Err(error) = self
                     .inline

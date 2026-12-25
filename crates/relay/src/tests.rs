@@ -4257,6 +4257,12 @@ async fn an_answer_on_its_way_to_another_chat_stays_with_the_owner_after_an_upda
         let typed = h.inline.typing_in.lock().unwrap().len();
 
         let h = owner_only(h);
+        // Two questions are still open, and it works on them.
+        let typing = ConnectorEvent::Typing(true);
+        h.relay.handle_remote(typing.clone()).await.unwrap();
+        // What was posted there already is read again: nothing new in it.
+        remote(&h, agent("early", "Checking…", "r1")).await;
+        assert!(h.inline.posts().is_empty(), "{kind}");
         // The rest of the early answer, and answers to a question, to the
         // chat's thread, to an answer, and to nothing.
         let (last, thread) = asked.last().unwrap().clone();
@@ -4267,6 +4273,7 @@ async fn an_answer_on_its_way_to_another_chat_stays_with_the_owner_after_an_upda
             None,
         ];
         let edited = agent("early", "Checking… it was 40.", "r2");
+        remote(&h, edited.clone()).await;
         remote(&h, edited).await;
         for (n, parent) in parents.into_iter().enumerate() {
             let answer = RemoteMessage {
@@ -4286,10 +4293,7 @@ async fn an_answer_on_its_way_to_another_chat_stays_with_the_owner_after_an_upda
             remote(&h, finished).await;
         }
         let lane = thread.unwrap_or(last);
-        for event in [
-            ConnectorEvent::LaneTyping { lane, active: true },
-            ConnectorEvent::Typing(true),
-        ] {
+        for event in [ConnectorEvent::LaneTyping { lane, active: true }, typing] {
             h.relay.handle_remote(event).await.unwrap();
         }
         assert_eq!(guest_posts(&h), early, "{kind}: nothing new goes there");
@@ -4302,9 +4306,49 @@ async fn an_answer_on_its_way_to_another_chat_stays_with_the_owner_after_an_upda
         // The owner gets each answer, once.
         assert_eq!(
             h.inline.texts(),
-            ["answer 0", "answer 1", "answer 2", "answer 3"],
+            [
+                "Checking… it was 40.",
+                "answer 0",
+                "answer 1",
+                "answer 2",
+                "answer 3"
+            ],
             "{kind}"
         );
+    }
+}
+
+/// Someone else wrote first in a thread of the owner's DM, before the update.
+#[tokio::test]
+async fn the_owners_own_thread_is_theirs_whoever_opened_it() {
+    for kind in ["dot", "muse"] {
+        let h = harness();
+        network(&h, kind);
+        h.relay
+            .handle_inline(guest(91, 1, "me first"))
+            .await
+            .unwrap();
+        let h = owner_only(h);
+        let asked = h.connector.sends.lock().unwrap().len();
+        h.relay
+            .handle_inline(owner_subthread(91, 2, "and now me"))
+            .await
+            .unwrap();
+        let sent = h.connector.sends.lock().unwrap()[asked].clone();
+        let lane = sent.reply_to.clone().expect("the thread's own");
+        for n in 0..3 {
+            let answer = RemoteMessage {
+                reply_to: Some(lane.clone()),
+                ..agent(&format!("a{n}"), &format!("answer {n}"), "r1")
+            };
+            remote(&h, answer).await;
+        }
+        let typing = ConnectorEvent::LaneTyping { lane, active: true };
+        h.relay.handle_remote(typing).await.unwrap();
+        let chats: Vec<i64> = guest_posts(&h).iter().map(|(chat, _, _)| *chat).collect();
+        assert_eq!(chats, [91, 91, 91], "{kind}");
+        assert!(h.inline.posts().is_empty(), "{kind}");
+        assert_eq!(h.inline.typing_in.lock().unwrap().last(), Some(&(91, true)));
     }
 }
 
