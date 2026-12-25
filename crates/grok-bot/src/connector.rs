@@ -732,6 +732,8 @@ impl Connector for GrokAgentConnector {
             edits: false,
             turns: true,
             reply_threads: false,
+            // Messages that come in while it works are answered together.
+            exact_replies: false,
             interrupt: true,
         }
     }

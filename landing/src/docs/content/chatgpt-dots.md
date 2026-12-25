@@ -95,13 +95,16 @@ Everything that can sync goes both ways by default.
 directly, or mention it in any chat the bot is in. `/unshare @name` stops it,
 and `/share` alone lists who has access. `/allowlist` does the same thing.
 
-- Their message reaches your Dot labelled with their name and chat. Because
-  your Dot sees it in your own ChatGPT conversation, it acts with your account,
-  so only share it with people you trust with that.
-- Answers go back to them when your Dot replies to their message, or answers
-  within 15 minutes and before you write to it again. Anything else stays in
-  your DM.
-- Confirmations, tasks, and files stay with you. Guests send text only.
+- Your Dot answers from your own ChatGPT account. The people you share it with
+  can also ask about anything your ChatGPT remembers or is connected to, like
+  your email, so only share it with people you trust with that.
+- Their message reaches your Dot labelled with their name and chat. What your
+  Dot replies to that message goes back to their chat. Anything else it says
+  stays in your DM.
+- They see your Dot typing until it answers. If no answer comes within ten
+  minutes, the bot says so; an answer that comes later is still posted.
+- Confirmations, tasks, and files stay with you. A confirmation says who asked
+  and where. Other people send text only.
 - Add the bot to a thread and mention it yourself to bring your Dot in there
   too; its answer goes to the thread.
 

@@ -16,7 +16,7 @@ use inline_client::{InlineClient, InlineId, LosslessEventReceiver, SqliteStore};
 use inline_muse::browser::{self, BrowserConfig, BrowserCredentials};
 use inline_muse::connector::CredentialSource;
 use inline_muse::{LinkOptions, MuseClient, MuseConnector, MuseSettings};
-use inline_relay::{Relay, RelayConfig, RelayHealth, RelayStore};
+use inline_relay::{Connector, Relay, RelayConfig, RelayHealth, RelayStore};
 
 use super::account::ProviderInstallationConfig;
 use super::dots::{BotDm, RelayHost, report_readiness, serve_relay};
@@ -450,7 +450,7 @@ pub(crate) async fn run_muse_relay(
             profile,
             owner_control,
         )?
-        .with_network("Muse"),
+        .with_network("Muse", connector.capabilities().exact_replies),
     );
     let relay = Arc::new(
         Relay::new(
@@ -481,8 +481,7 @@ pub(crate) async fn run_muse_relay(
             _ = super::setup::wait_for_control_shutdown(&mut external_shutdown) => {}
         }
     };
-    // The owner's DM, plus mentions elsewhere by the owner or people it's
-    // shared with; each chat gets its own Muse side chat.
+    // The owner's DM and its threads, each with its own Muse side chat.
     let result = serve_relay(
         RelayHost {
             label: "",

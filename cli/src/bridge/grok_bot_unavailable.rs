@@ -26,3 +26,7 @@ pub(crate) async fn prepare(
 ) -> Result<String, String> {
     Err(UNAVAILABLE.to_owned())
 }
+
+pub(crate) fn extra_bot_user_ids(_state_dir: &Path) -> Vec<i64> {
+    Vec::new()
+}

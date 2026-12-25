@@ -1,10 +1,9 @@
 //! Live lab: the relay engine with the real Muse connector and the owner's
-//! real Muse, with a recording stand-in for Inline. Two "chats" talk to Muse
-//! at once (the owner in one, a guest in the other), two of them in parallel
-//! in the same chat. Each chat gets its own Muse side chat; the lab checks
-//! answers land in their own chat, context stays apart, the hidden context
-//! tells Muse who is asking, typing shows in the right chat, and nothing
-//! reaches the owner DM.
+//! real Muse, with a recording stand-in for Inline. The owner writes in two
+//! threads of their DM at once, twice in one of them. Each thread gets its
+//! own Muse side chat; the lab checks answers land in their own thread,
+//! context stays apart, typing shows in the right thread, and nothing reaches
+//! the DM itself.
 //!
 //! `MUSE_PROFILE=dir [MUSE_SOCKS5=host:port] lanes_lab`
 
@@ -14,8 +13,8 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use inline_muse::{BrowserConfig, BrowserCredentials, LinkOptions, MuseConnector, MuseSettings};
 use inline_relay::{
-    Button, FileData, InlineEvent, InlineMedia, InlinePost, InlineResult, InlineSide, Person,
-    Relay, RelayConfig, RelayStore,
+    Button, FileData, InlineEvent, InlineMedia, InlinePost, InlineResult, InlineSide, Relay,
+    RelayConfig, RelayStore,
 };
 use tokio::sync::watch;
 
@@ -161,22 +160,11 @@ impl InlineSide for Recorder {
     }
 }
 
-fn ask(chat_id: i64, message_id: i64, owner: bool, title: &str, text: &str) -> InlineEvent {
-    let (name, username) = if owner {
-        ("Mo", "mo")
-    } else {
-        ("Alice", "alice")
-    };
-    InlineEvent::Guest {
+fn ask(chat_id: i64, message_id: i64, title: &str, text: &str) -> InlineEvent {
+    InlineEvent::Thread {
         chat_id,
         message_id,
-        sender_name: (!owner).then(|| name.to_owned()),
         chat_title: Some(title.into()),
-        from: Some(Person {
-            name: name.into(),
-            username: Some(username.into()),
-        }),
-        threaded: false,
         text: text.into(),
     }
 }
@@ -270,24 +258,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         relay.health().borrow().connector
     );
 
-    println!("round 1: two at once in Pricing (owner), one in Design (guest)");
+    println!("round 1: two at once in Pricing, one in Design");
     relay
-        .handle_inline(ask(701, 1, true, "Lab Pricing", "what's 17 × 3?"))
+        .handle_inline(ask(701, 1, "Lab Pricing", "what's 17 × 3?"))
         .await?;
     relay
-        .handle_inline(ask(
-            701,
-            2,
-            true,
-            "Lab Pricing",
-            "and name one primary color",
-        ))
+        .handle_inline(ask(701, 2, "Lab Pricing", "and name one primary color"))
         .await?;
     relay
         .handle_inline(ask(
             702,
             1,
-            false,
             "Lab Design",
             "remember the word MAPLE for this chat, and tell me the capital of Japan",
         ))
@@ -297,28 +278,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await;
 
-    println!("round 2: memory stays in its chat; the guest asks who they are");
+    println!("round 2: memory stays in its thread");
     let before = inline.posts.lock().unwrap().len();
     relay
         .handle_inline(ask(
             701,
             3,
-            true,
             "Lab Pricing",
             "what word did I ask you to remember in this chat? say none if none. one line",
         ))
         .await?;
     relay
-        .handle_inline(ask(702, 2, false, "Lab Design",
-            "which word did I ask you to remember here? also: who am I, and am I your owner? one line"))
+        .handle_inline(ask(
+            702,
+            2,
+            "Lab Design",
+            "which word did I ask you to remember here? one line",
+        ))
         .await?;
     wait_for(&inline, 150, |p| {
-        p[before..]
-            .iter()
-            .any(|(c, q, _)| *c == 701 && *q == Some(3))
-            && p[before..]
-                .iter()
-                .any(|(c, q, _)| *c == 702 && *q == Some(2))
+        p[before..].iter().any(|(c, _, _)| *c == 701)
+            && p[before..].iter().any(|(c, _, _)| *c == 702)
     })
     .await;
     let _ = stop.send(true);
@@ -335,19 +315,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("  typing: {typing:?}");
     println!("  edits (streaming): {}", inline.edits.lock().unwrap());
-    let has = |chat: i64, quote: Option<i64>, want: &[&str], not: &[&str]| {
-        posts.iter().any(|(c, q, t)| {
+    let has = |from: usize, chat: i64, want: &[&str], not: &[&str]| {
+        posts[from..].iter().any(|(c, _, t)| {
             let t = t.to_lowercase();
-            *c == chat
-                && (quote.is_none() || *q == quote)
-                && want.iter().all(|w| t.contains(w))
-                && !not.iter().any(|w| t.contains(w))
+            *c == chat && want.iter().all(|w| t.contains(w)) && !not.iter().any(|w| t.contains(w))
         })
     };
     let results = [
         (
             "Pricing: 51 and a color (both requests)",
-            has(701, None, &["51"], &[])
+            has(0, 701, &["51"], &[])
                 && posts.iter().any(|(c, _, t)| {
                     *c == 701
                         && ["red", "blue", "yellow"]
@@ -355,19 +332,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .any(|w| t.to_lowercase().contains(w))
                 }),
         ),
-        ("Design: Tokyo", has(702, None, &["tokyo"], &[])),
+        ("Design: Tokyo", has(0, 702, &["tokyo"], &[])),
         (
-            "Pricing round 2 quoted, no maple",
-            has(701, Some(3), &[], &["maple"]),
+            "Pricing round 2, no maple",
+            has(before, 701, &[], &["maple"]),
         ),
-        (
-            "Design round 2 quoted, maple",
-            has(702, Some(2), &["maple"], &[]),
-        ),
-        (
-            "Design knows Alice is not the owner",
-            has(702, Some(2), &["alice"], &[]),
-        ),
+        ("Design round 2, maple", has(before, 702, &["maple"], &[])),
         (
             "typing in 701",
             typing.iter().any(|(_, c, a)| *c == 701 && *a),
@@ -376,7 +346,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "typing in 702",
             typing.iter().any(|(_, c, a)| *c == 702 && *a),
         ),
-        ("nothing in owner DM", posts.iter().all(|(c, _, _)| *c != 0)),
+        (
+            "nothing in the DM itself",
+            posts.iter().all(|(c, _, _)| *c != 0),
+        ),
     ];
     for (name, passed) in results {
         println!("  {} {name}", if passed { "PASS" } else { "FAIL" });

@@ -131093,66 +131093,66 @@
     "People on Inline" : {
       "shouldTranslate" : false
     },
-    "People with access can message %@, mention it and add it to chats. Nobody else can find it or write to it." : {
+    "People with access can message %@, mention it and add it to chats. Nobody else can find it or write to it. They can ask about anything %@ can open, like your email if you connected it." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "يمكن للأشخاص الذين لديهم وصول مراسلة %@ والإشارة إليه وإضافته إلى الدردشات. ولا يمكن لأي شخص آخر العثور عليه أو الكتابة إليه."
+            "value" : "يمكن للأشخاص الذين لديهم وصول مراسلة %@ والإشارة إليه وإضافته إلى الدردشات. ولا يمكن لأي شخص آخر العثور عليه أو الكتابة إليه. يمكن لمن لديهم وصول السؤال عن أي شيء يستطيع %@ فتحه، مثل بريدك الإلكتروني إذا ربطته."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Personen mit Zugriff können %@ Nachrichten schreiben, ihn erwähnen und zu Chats hinzufügen. Niemand sonst kann ihn finden oder ihm schreiben."
+            "value" : "Personen mit Zugriff können %@ Nachrichten schreiben, ihn erwähnen und zu Chats hinzufügen. Niemand sonst kann ihn finden oder ihm schreiben. Personen mit Zugriff können nach allem fragen, was %@ öffnen kann, etwa nach deinen E-Mails, wenn du sie verbunden hast."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Las personas con acceso pueden enviar mensajes a %@, mencionarlo y añadirlo a chats. Nadie más puede encontrarlo ni escribirle."
+            "value" : "Las personas con acceso pueden enviar mensajes a %@, mencionarlo y añadirlo a chats. Nadie más puede encontrarlo ni escribirle. Quienes tienen acceso pueden preguntar por todo lo que %@ puede abrir, como tu correo si lo conectaste."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "افرادی که دسترسی دارند می‌توانند به %@ پیام بدهند، به آن اشاره کنند و آن را به گفتگوها اضافه کنند. هیچ‌کس دیگری نمی‌تواند آن را پیدا کند یا به آن پیام بدهد."
+            "value" : "افرادی که دسترسی دارند می‌توانند به %@ پیام بدهند، به آن اشاره کنند و آن را به گفتگوها اضافه کنند. هیچ‌کس دیگری نمی‌تواند آن را پیدا کند یا به آن پیام بدهد. افراد دارای دسترسی می‌توانند درباره هر چیزی که %@ به آن دسترسی دارد بپرسند، مثل ایمیل شما اگر آن را متصل کرده باشید."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les personnes ayant accès peuvent écrire à %@, le mentionner et l’ajouter à des discussions. Personne d’autre ne peut le trouver ni lui écrire."
+            "value" : "Les personnes ayant accès peuvent écrire à %@, le mentionner et l’ajouter à des discussions. Personne d’autre ne peut le trouver ni lui écrire. Les personnes ayant accès peuvent poser des questions sur tout ce que %@ peut ouvrir, comme vos e-mails si vous les avez connectés."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "アクセス権のあるユーザは、%@にメッセージを送信したり、メンションしたり、チャットに追加したりできます。ほかのユーザは見つけることもメッセージを送ることもできません。"
+            "value" : "アクセス権のあるユーザは、%@にメッセージを送信したり、メンションしたり、チャットに追加したりできます。ほかのユーザは見つけることもメッセージを送ることもできません。アクセス権のあるユーザは、%@が開けるものなら何でも質問できます。接続していれば、あなたのメールも含まれます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "접근 권한이 있는 사람은 %@에게 메시지를 보내고, 멘션하고, 채팅에 추가할 수 있어요. 다른 사람은 찾거나 메시지를 보낼 수 없어요."
+            "value" : "접근 권한이 있는 사람은 %@에게 메시지를 보내고, 멘션하고, 채팅에 추가할 수 있어요. 다른 사람은 찾거나 메시지를 보낼 수 없어요. 접근 권한이 있는 사람은 %@에서 열 수 있는 모든 것에 대해 물어볼 수 있어요. 이메일을 연결했다면 내 이메일도 포함돼요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "As pessoas com acesso podem enviar mensagens a %@, mencioná-lo e adicioná-lo a chats. Ninguém mais pode encontrá-lo nem escrever para ele."
+            "value" : "As pessoas com acesso podem enviar mensagens a %@, mencioná-lo e adicioná-lo a chats. Ninguém mais pode encontrá-lo nem escrever para ele. As pessoas com acesso podem perguntar sobre tudo o que %@ consegue abrir, como seu e-mail, se você o conectou."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有访问权限的人可以给 %@ 发消息、提及它并将它添加到聊天中。其他人都无法找到它或给它发消息。"
+            "value" : "有访问权限的人可以给 %@ 发消息、提及它并将它添加到聊天中。其他人都无法找到它或给它发消息。有访问权限的人可以询问 %@ 能打开的任何内容，例如你的电子邮件（如果你已连接）。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有存取權限的人可以傳訊息給 %@、提及它，以及將它加入聊天。其他人都無法找到它或傳訊息給它。"
+            "value" : "有存取權限的人可以傳訊息給 %@、提及它，以及將它加入聊天。其他人都無法找到它或傳訊息給它。有存取權限的人可以詢問 %@ 能開啟的任何內容，例如你的電子郵件（如果你已連接）。"
           }
         }
       }

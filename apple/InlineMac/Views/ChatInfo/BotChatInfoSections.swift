@@ -99,7 +99,7 @@ struct BotAccessSheet: View {
       VStack(alignment: .leading, spacing: 4) {
         Text("Who Can Message \(botName)")
           .font(.title3.weight(.semibold))
-        Text(introduction ?? String(localized: "People with access can message \(botName), mention it and add it to chats. Nobody else can find it or write to it."))
+        Text(introduction ?? String(localized: "People with access can message \(botName), mention it and add it to chats. Nobody else can find it or write to it. They can ask about anything \(botName) can open, like your email if you connected it."))
           .font(.callout)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)

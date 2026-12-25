@@ -83279,66 +83279,66 @@
         }
       }
     },
-    "Only you and the people here can message %@, mention it or add it to chats. Swipe to remove someone, or touch and hold to make them an admin. Admins manage the bot with its owner; only the owner can delete it." : {
+    "Only you and the people here can message %@, mention it or add it to chats. They can ask about anything %@ can open, like your email if you connected it. Swipe to remove someone, or touch and hold to make them an admin. Admins manage the bot with its owner; only the owner can delete it." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "لا يمكن إلا لك وللأشخاص هنا مراسلة %@ أو الإشارة إليه أو إضافته إلى الدردشات. اسحب لإزالة شخص، أو المس مع الاستمرار لتعيينه مسؤولًا. يدير المسؤولون البوت مع مالكه، ولا يمكن حذفه إلا للمالك."
+            "value" : "لا يمكن إلا لك وللأشخاص هنا مراسلة %@ أو الإشارة إليه أو إضافته إلى الدردشات. يمكنهم السؤال عن أي شيء يستطيع %@ فتحه، مثل بريدك الإلكتروني إذا ربطته. اسحب لإزالة شخص، أو المس مع الاستمرار لتعيينه مسؤولًا. يدير المسؤولون البوت مع مالكه، ولا يمكن حذفه إلا للمالك."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nur du und die Personen hier können %@ schreiben, ihn erwähnen oder zu Chats hinzufügen. Wische, um jemanden zu entfernen, oder halte gedrückt, um jemanden zum Admin zu machen. Admins verwalten den Bot gemeinsam mit seinem Inhaber; nur der Inhaber kann ihn löschen."
+            "value" : "Nur du und die Personen hier können %@ schreiben, ihn erwähnen oder zu Chats hinzufügen. Sie können nach allem fragen, was %@ öffnen kann, etwa nach deinen E-Mails, wenn du sie verbunden hast. Wische, um jemanden zu entfernen, oder halte gedrückt, um jemanden zum Admin zu machen. Admins verwalten den Bot gemeinsam mit seinem Inhaber; nur der Inhaber kann ihn löschen."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Solo tú y las personas que aparecen aquí pueden enviar mensajes a %@, mencionarlo o añadirlo a chats. Desliza para quitar a alguien o mantén presionado para hacerlo admin. Los admins gestionan el bot con su propietario; solo el propietario puede eliminarlo."
+            "value" : "Solo tú y las personas que aparecen aquí pueden enviar mensajes a %@, mencionarlo o añadirlo a chats. Pueden preguntar por todo lo que %@ puede abrir, como tu correo si lo conectaste. Desliza para quitar a alguien o mantén presionado para hacerlo admin. Los admins gestionan el bot con su propietario; solo el propietario puede eliminarlo."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "فقط شما و افراد این فهرست می‌توانید به %@ پیام بدهید، به آن اشاره کنید یا آن را به گفتگوها اضافه کنید. برای حذف یک نفر، انگشت خود را بکشید؛ برای مدیر کردن او، لمس کنید و نگه دارید. مدیران همراه با مالک، ربات را مدیریت می‌کنند؛ فقط مالک می‌تواند آن را حذف کند."
+            "value" : "فقط شما و افراد این فهرست می‌توانید به %@ پیام بدهید، به آن اشاره کنید یا آن را به گفتگوها اضافه کنید. آن‌ها می‌توانند درباره هر چیزی که %@ به آن دسترسی دارد بپرسند، مثل ایمیل شما اگر آن را متصل کرده باشید. برای حذف یک نفر، انگشت خود را بکشید؛ برای مدیر کردن او، لمس کنید و نگه دارید. مدیران همراه با مالک، ربات را مدیریت می‌کنند؛ فقط مالک می‌تواند آن را حذف کند."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Seuls vous et les personnes listées ici pouvez écrire à %@, le mentionner ou l’ajouter à des discussions. Balayez pour retirer quelqu’un, ou maintenez le doigt appuyé pour en faire un administrateur. Les administrateurs gèrent le bot avec son propriétaire ; seul le propriétaire peut le supprimer."
+            "value" : "Seuls vous et les personnes listées ici pouvez écrire à %@, le mentionner ou l’ajouter à des discussions. Elles peuvent poser des questions sur tout ce que %@ peut ouvrir, comme vos e-mails si vous les avez connectés. Balayez pour retirer quelqu’un, ou maintenez le doigt appuyé pour en faire un administrateur. Les administrateurs gèrent le bot avec son propriétaire ; seul le propriétaire peut le supprimer."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@にメッセージを送信したり、メンションしたり、チャットに追加したりできるのは、あなたとここにいるユーザのみです。スワイプで削除、長押しで管理者に設定できます。管理者はオーナーと一緒にボットを管理できます。ボットを削除できるのはオーナーのみです。"
+            "value" : "%@にメッセージを送信したり、メンションしたり、チャットに追加したりできるのは、あなたとここにいるユーザのみです。ここにいるユーザは、%@が開けるものなら何でも質問できます。接続していれば、あなたのメールも含まれます。スワイプで削除、長押しで管理者に設定できます。管理者はオーナーと一緒にボットを管理できます。ボットを削除できるのはオーナーのみです。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "나와 여기에 있는 사람만 %@에게 메시지를 보내거나, 멘션하거나, 채팅에 추가할 수 있어요. 밀어서 사람을 제거하거나 길게 터치해서 관리자로 지정하세요. 관리자는 소유자와 함께 봇을 관리하며, 봇은 소유자만 삭제할 수 있어요."
+            "value" : "나와 여기에 있는 사람만 %@에게 메시지를 보내거나, 멘션하거나, 채팅에 추가할 수 있어요. 여기에 있는 사람은 %@에서 열 수 있는 모든 것에 대해 물어볼 수 있어요. 이메일을 연결했다면 내 이메일도 포함돼요. 밀어서 사람을 제거하거나 길게 터치해서 관리자로 지정하세요. 관리자는 소유자와 함께 봇을 관리하며, 봇은 소유자만 삭제할 수 있어요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Somente você e as pessoas aqui podem enviar mensagens a %@, mencioná-lo ou adicioná-lo a chats. Deslize para remover alguém ou toque e segure para torná-lo admin. Os admins gerenciam o bot com o proprietário; somente o proprietário pode apagá-lo."
+            "value" : "Somente você e as pessoas aqui podem enviar mensagens a %@, mencioná-lo ou adicioná-lo a chats. Elas podem perguntar sobre tudo o que %@ consegue abrir, como seu e-mail, se você o conectou. Deslize para remover alguém ou toque e segure para torná-lo admin. Os admins gerenciam o bot com o proprietário; somente o proprietário pode apagá-lo."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只有你和这里列出的用户可以给 %@ 发消息、提及它或将它添加到聊天中。轻扫可移除某人，按住可将其设为管理员。管理员与所有者共同管理此机器人；只有所有者可以删除它。"
+            "value" : "只有你和这里列出的用户可以给 %@ 发消息、提及它或将它添加到聊天中。他们可以询问 %@ 能打开的任何内容，例如你的电子邮件（如果你已连接）。轻扫可移除某人，按住可将其设为管理员。管理员与所有者共同管理此机器人；只有所有者可以删除它。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只有你和這裡的人可以傳訊息給 %@、提及它或將它加入聊天。滑動以移除某人，或按住以將其設為管理員。管理員與擁有者一同管理此機器人；只有擁有者可以刪除它。"
+            "value" : "只有你和這裡的人可以傳訊息給 %@、提及它或將它加入聊天。他們可以詢問 %@ 能開啟的任何內容，例如你的電子郵件（如果你已連接）。滑動以移除某人，或按住以將其設為管理員。管理員與擁有者一同管理此機器人；只有擁有者可以刪除它。"
           }
         }
       }

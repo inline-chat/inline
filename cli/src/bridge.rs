@@ -206,6 +206,11 @@ pub async fn setup_provider(
         for line in crate::bot_sharing::access_summary_lines(outcome.bot_user_id, &sharing, false) {
             println!("{line}");
         }
+        if sharing != Default::default()
+            && let Some(note) = relay_share_note(result.provider)
+        {
+            println!("{note}");
+        }
         println!(
             "Provider: {} ({})",
             result.provider, result.provider_version
@@ -2935,6 +2940,30 @@ fn is_relay_bot(provider_id: &str) -> bool {
     provider_id == dots::DOTS_PROVIDER_ID
         || provider_id == muse::MUSE_PROVIDER_ID
         || provider_id == grok_bot::GROKBOT_PROVIDER_ID
+}
+
+/// What sharing a bot means when it stands in for the owner's own agent in
+/// another app, rather than running one on this machine.
+fn relay_share_note(provider_id: &str) -> Option<&'static str> {
+    match provider_id {
+        dots::DOTS_PROVIDER_ID => Some(dots::SHARE_NOTE),
+        muse::MUSE_PROVIDER_ID | grok_bot::GROKBOT_PROVIDER_ID => Some(dots::OWNER_ONLY_NOTE),
+        _ => None,
+    }
+}
+
+/// [`relay_share_note`] for bots shared from the command line, if one of them
+/// is such a bot of this machine's bridge.
+pub(crate) fn share_note(config: &Config, bot_user_ids: &[i64]) -> Option<&'static str> {
+    let loaded = load_installed_account(config).ok().flatten()?;
+    loaded.account.providers.iter().find_map(|provider| {
+        let note = relay_share_note(&provider.provider_id)?;
+        [provider.bot_user_id]
+            .into_iter()
+            .chain(grok_bot::extra_bot_user_ids(&provider.state_dir))
+            .any(|bot| bot_user_ids.contains(&bot))
+            .then_some(note)
+    })
 }
 
 mod setup;

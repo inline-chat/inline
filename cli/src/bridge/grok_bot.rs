@@ -39,7 +39,7 @@ use inline_grok_bot::browser::{self, CaptureConfig};
 use inline_grok_bot::{Agent, GrokAgentConnector, GrokSettings, HubEvent, SharedHub};
 use inline_protocol::proto;
 use inline_relay::{
-    ConnectorHealth, InlinePost, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore,
+    Connector, ConnectorHealth, InlinePost, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
@@ -265,6 +265,16 @@ struct Exclusion {
     agent_id: String,
     /// Milliseconds since the epoch.
     at: i64,
+}
+
+/// The Inline bots kept for the owner's other Grok bots, beside the
+/// installation's own.
+pub(crate) fn extra_bot_user_ids(state_dir: &Path) -> Vec<i64> {
+    ManagedBots::load(state_dir)
+        .satellites
+        .iter()
+        .map(|satellite| satellite.bot_user_id)
+        .collect()
 }
 
 impl ManagedBots {
@@ -1421,7 +1431,7 @@ async fn build_relay(
     let side = Arc::new(
         BotDm::new(bot, bot_store, dm_chat_id, profile, owner_control)
             .map_err(|e| e.to_string())?
-            .with_network("Grok"),
+            .with_network("Grok", connector.capabilities().exact_replies),
     );
     let relay = Arc::new(Relay::new(
         connector,

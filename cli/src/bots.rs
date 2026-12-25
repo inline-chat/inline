@@ -1713,6 +1713,11 @@ pub(crate) async fn handle_bot_management(
                     args.dry_run,
                 ))
                 .await;
+                let shared: Vec<i64> = results
+                    .iter()
+                    .filter(|result| result.status == BulkStatus::Changed)
+                    .map(|result| result.bot_user_id)
+                    .collect();
                 finish_bulk(
                     "grant",
                     format!("Grant {} access", subject_label(Some(&subject), 0)),
@@ -1721,6 +1726,9 @@ pub(crate) async fn handle_bot_management(
                     json,
                     json_format,
                 )?;
+                if !json && let Some(note) = bridge::share_note(config, &shared) {
+                    println!("{note}");
+                }
             }
             BotsAccessCommand::Revoke(args)
                 if args.selection.single().is_none() || args.dry_run =>
@@ -1770,6 +1778,9 @@ pub(crate) async fn handle_bot_management(
                         .map(|grant| operations_label(&grant.operations))
                         .unwrap_or_else(|| "-".to_string());
                     println!("Granted {label} access to bot {bot_user_id}: {operations}.");
+                    if let Some(note) = bridge::share_note(config, &[bot_user_id]) {
+                        println!("{note}");
+                    }
                 }
             }
             BotsAccessCommand::Revoke(args) => {

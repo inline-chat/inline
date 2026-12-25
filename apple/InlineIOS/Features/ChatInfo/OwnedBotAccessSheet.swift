@@ -178,7 +178,7 @@ struct BotAccessView: View {
         } header: {
           Text(participants.isEmpty ? "Shared With" : "Also Shared With")
         } footer: {
-          Text("Only you and the people here can message \(botName), mention it or add it to chats. Swipe to remove someone, or touch and hold to make them an admin. Admins manage the bot with its owner; only the owner can delete it.")
+          Text("Only you and the people here can message \(botName), mention it or add it to chats. They can ask about anything \(botName) can open, like your email if you connected it. Swipe to remove someone, or touch and hold to make them an admin. Admins manage the bot with its owner; only the owner can delete it.")
         }
       }
     }

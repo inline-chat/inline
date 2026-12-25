@@ -42,6 +42,12 @@ const EVENT_RETRY_FOR: Duration = Duration::from_secs(5 * 60);
 /// The longest wait between two tries of a failing event.
 const EVENT_RETRY_MAX_WAIT: Duration = Duration::from_secs(30);
 
+/// What sharing a Dot means, said wherever the owner shares one.
+pub(crate) const SHARE_NOTE: &str =
+    "They can also ask about anything your ChatGPT remembers or is connected to, like your email.";
+/// Said instead for a bot that answers nobody else.
+pub(crate) const OWNER_ONLY_NOTE: &str = "For now it only answers you, in a direct message.";
+
 /// The bot's side of the owner DM, on the bridge's `InlineClient`.
 pub(crate) struct BotDm {
     bot: InlineClient,
@@ -54,6 +60,9 @@ pub(crate) struct BotDm {
     owner: Option<Arc<super::owner_control::OwnerControl>>,
     /// The remote app's name, for owner messages posted by the bot.
     network: &'static str,
+    /// Whether the agent answers in chats other than the owner's DM (see
+    /// [`inline_relay::Capabilities::exact_replies`]).
+    answers_others: bool,
 }
 
 /// Mirrors the Dot's name and photo onto the bot through a short-lived owner
@@ -208,13 +217,16 @@ impl BotDm {
             profile,
             owner,
             network: "ChatGPT",
+            answers_others: true,
         })
     }
 
-    /// Names the remote app in owner messages the bot posts ("You, in …").
+    /// Names the remote app in owner messages the bot posts ("You, in …"),
+    /// and says whether the agent there answers anybody but the owner.
     #[cfg_attr(not(any(feature = "muse", feature = "grokbot")), allow(dead_code))]
-    pub(crate) fn with_network(mut self, network: &'static str) -> Self {
+    pub(crate) fn with_network(mut self, network: &'static str, answers_others: bool) -> Self {
         self.network = network;
+        self.answers_others = answers_others;
         self
     }
 
@@ -451,7 +463,7 @@ impl BotDm {
         }
     }
 
-    /// `/share`, `/unshare`, `/allowlist`: who else may use this Dot, kept as
+    /// `/share`, `/unshare`, `/allowlist`: who else may use this bot, kept as
     /// agent grants in Inline like the other bridges.
     async fn share_command(&self, name: &str, arguments: &str) -> InlineResult<Option<String>> {
         let remove = match name {
@@ -469,19 +481,11 @@ impl BotDm {
                 .await
                 .map_err(inline_error)?
                 .grants;
-            if grants.is_empty() {
-                return Ok(Some(
-                    "Only you can use this Dot. Add someone with /share @name.".into(),
-                ));
-            }
             let mut names = Vec::new();
             for grant in grants {
                 names.push(self.user_name(grant.user_id).await);
             }
-            return Ok(Some(format!(
-                "People who can use this Dot: {}. Remove someone with /unshare @name.",
-                names.join(", ")
-            )));
+            return Ok(Some(shared_with(&names, self.answers_others)));
         }
         let mut done = Vec::new();
         for user in users {
@@ -494,17 +498,43 @@ impl BotDm {
             done.push(self.user_name(user).await);
         }
         Ok(Some(if remove {
-            format!("{} can no longer use this Dot.", done.join(", "))
+            format!("{} can no longer use this bot.", done.join(", "))
         } else {
-            format!(
-                "{} can now use this Dot: in a DM with this bot, or by mentioning it in a chat. Their messages reach your Dot labelled with their name, and its answers go back to them.",
-                done.join(", ")
-            )
+            now_shared(&done, self.answers_others)
         }))
     }
 
     async fn user_name(&self, user_id: i64) -> String {
         user_display_name(&self.bot, &self.store, user_id).await
+    }
+}
+
+/// The answer to `/share` alone.
+fn shared_with(names: &[String], answers_others: bool) -> String {
+    let names = names.join(", ");
+    match (names.is_empty(), answers_others) {
+        (true, true) => "Only you can use this bot. Add someone with /share @name.".to_owned(),
+        (true, false) => format!("This bot isn't shared with anyone. {OWNER_ONLY_NOTE}"),
+        (false, true) => {
+            format!("People who can use this bot: {names}. Remove someone with /unshare @name.")
+        }
+        (false, false) => format!(
+            "People who can write to this bot: {names}. {OWNER_ONLY_NOTE} Remove someone with /unshare @name."
+        ),
+    }
+}
+
+/// The answer to `/share @name`.
+fn now_shared(names: &[String], answers_others: bool) -> String {
+    let names = names.join(", ");
+    if answers_others {
+        format!(
+            "{names} can now use this bot, in a DM with it or by mentioning it in a chat. {SHARE_NOTE}\n\nTo stop, send /unshare @name."
+        )
+    } else {
+        format!(
+            "{names} can now write to this bot. {OWNER_ONLY_NOTE}\n\nTo stop, send /unshare @name."
+        )
     }
 }
 
@@ -577,7 +607,7 @@ impl InlineSide for BotDm {
         post: &'a InlinePost,
     ) -> BoxFuture<'a, InlineResult<i64>> {
         Box::pin(async move {
-            // Guests only ever get bot posts.
+            // Only the bot itself writes outside the owner's DM.
             let post = InlinePost {
                 as_owner: false,
                 ..post.clone()
@@ -702,6 +732,22 @@ impl InlineSide for BotDm {
                 })
                 .await
                 .map_err(inline_error)
+        })
+    }
+
+    fn first_name(&self, user_id: i64) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let given = |name: Option<String>| name.filter(|name| !name.trim().is_empty());
+            let local = self.store.user(InlineId::new(user_id)).await.ok().flatten();
+            if let Some(name) = local.and_then(|user| given(user.first_name)) {
+                return Some(name);
+            }
+            let user = super::v2::api::get_users(&self.bot, vec![user_id])
+                .await
+                .ok()?
+                .into_iter()
+                .find(|user| user.id == user_id)?;
+            given(user.first_name.clone()).or_else(|| super::v2::api::display_name(&user))
         })
     }
 
@@ -942,13 +988,10 @@ pub(crate) async fn admit_guest(
         )
         .await
     {
-        return Some(InlineEvent::Guest {
+        return Some(InlineEvent::Thread {
             chat_id: candidate.chat_id,
             message_id: candidate.message_id,
-            sender_name: None,
             chat_title: dialog.and_then(|dialog| dialog.title),
-            from: None,
-            threaded: true,
             text: candidate.text,
         });
     }
@@ -962,29 +1005,19 @@ pub(crate) async fn admit_guest(
     let chat_title = (!direct)
         .then(|| dialog.and_then(|dialog| dialog.title))
         .flatten();
-    if candidate.from_owner {
-        return Some(InlineEvent::Guest {
-            chat_id: candidate.chat_id,
-            message_id: candidate.message_id,
-            sender_name: None,
-            chat_title,
-            from: Some(guest_person(bot, store, candidate.sender_id).await),
-            threaded: false,
-            text: candidate.text,
-        });
-    }
-    let allowed = match super::v2::api::get_agent_access(bot, 0, candidate.sender_id).await {
-        Ok(access) => {
-            access.is_owner
-                || access
-                    .operations
-                    .contains(&(inline_protocol::proto::AgentGrantOperation::Invoke as i32))
-        }
-        Err(error) => {
-            log::warn!(target: "inline::bridge::dots", "access check failed: {error}");
-            false
-        }
-    };
+    let allowed = candidate.from_owner
+        || match super::v2::api::get_agent_access(bot, 0, candidate.sender_id).await {
+            Ok(access) => {
+                access.is_owner
+                    || access
+                        .operations
+                        .contains(&(inline_protocol::proto::AgentGrantOperation::Invoke as i32))
+            }
+            Err(error) => {
+                log::warn!(target: "inline::bridge::dots", "access check failed: {error}");
+                false
+            }
+        };
     if !allowed {
         if direct {
             let mut reply = SendTextRequest::new(
@@ -1006,14 +1039,12 @@ pub(crate) async fn admit_guest(
         }
         return None;
     }
-    let from = guest_person(bot, store, candidate.sender_id).await;
-    Some(InlineEvent::Guest {
+    Some(InlineEvent::Request {
         chat_id: candidate.chat_id,
         message_id: candidate.message_id,
-        sender_name: Some(from.name.clone()),
+        from: guest_person(bot, store, candidate.sender_id).await,
+        from_owner: candidate.from_owner,
         chat_title,
-        from: Some(from),
-        threaded: false,
         text: candidate.text,
     })
 }
@@ -1510,7 +1541,8 @@ mod tests {
                 max_file_bytes: 0,
                 edits: false,
                 turns: false,
-                reply_threads: false,
+                reply_threads: true,
+                exact_replies: true,
                 interrupt: false,
             }
         }
@@ -1833,6 +1865,23 @@ mod tests {
             chat_id: None,
             value: value.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn sharing_says_what_it_means() {
+        let sam = ["Sam".to_owned()];
+        assert_eq!(
+            now_shared(&sam, true),
+            "Sam can now use this bot, in a DM with it or by mentioning it in a chat. They can also ask about anything your ChatGPT remembers or is connected to, like your email.\n\nTo stop, send /unshare @name."
+        );
+        for text in [
+            now_shared(&sam, false),
+            shared_with(&sam, false),
+            shared_with(&[], false),
+        ] {
+            assert!(text.contains(OWNER_ONLY_NOTE), "{text}");
+        }
+        assert!(shared_with(&sam, true).contains("Sam"));
     }
 
     #[test]

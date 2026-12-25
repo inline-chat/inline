@@ -134,16 +134,15 @@ fn guest(
     title: &str,
     text: &str,
 ) -> InlineEvent {
-    InlineEvent::Guest {
+    InlineEvent::Request {
         chat_id,
         message_id,
-        sender_name: sender.map(str::to_owned),
-        chat_title: Some(title.into()),
-        from: Some(inline_relay::Person {
+        from: inline_relay::Person {
             name: sender.unwrap_or("Mo").to_owned(),
             username: Some(sender.unwrap_or("mo").to_lowercase()),
-        }),
-        threaded: false,
+        },
+        from_owner: sender.is_none(),
+        chat_title: Some(title.into()),
         text: text.into(),
     }
 }
