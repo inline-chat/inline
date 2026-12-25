@@ -1041,6 +1041,9 @@ fn print_bridge_result(
             outcome.provider, outcome.provider_version
         );
         println!("Bot: @{} ({})", outcome.bot_username, outcome.bot_user_id);
+        if let Some(note) = bridge::owner_only_setup_note(outcome.provider) {
+            println!("{note}");
+        }
         println!("Open: inline://user/{}", outcome.bot_user_id);
         println!("Background service: {}", outcome.background_service);
         if !ready {

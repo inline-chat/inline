@@ -206,8 +206,8 @@ pub async fn setup_provider(
         for line in crate::bot_sharing::access_summary_lines(outcome.bot_user_id, &sharing, false) {
             println!("{line}");
         }
-        if is_relay_bot(result.provider) {
-            println!("{}", dots::owner_only_note("it"));
+        if let Some(note) = owner_only_setup_note(result.provider) {
+            println!("{note}");
         }
         println!(
             "Provider: {} ({})",
@@ -2956,6 +2956,11 @@ pub(crate) fn owner_only_notes(config: &Config, bot_user_ids: &[i64]) -> Vec<Str
                 .then(|| dots::owner_only_note(name))
         })
         .collect()
+}
+
+/// What setup adds for a relayed bot that was just connected.
+pub(crate) fn owner_only_setup_note(provider_id: &str) -> Option<String> {
+    is_relay_bot(provider_id).then(|| dots::owner_only_note("it"))
 }
 
 fn is_relay_bot(provider_id: &str) -> bool {

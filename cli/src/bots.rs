@@ -315,6 +315,7 @@ impl RealtimeRpc for SharedSession<'_> {
 /// Output mode and who can message each selected bot (every bot you own when
 /// none is named).
 async fn print_bot_overview(
+    config: &Config,
     mut realtime: AuthenticatedRealtime,
     selection: &BotSelectionArgs,
     json: bool,
@@ -345,6 +346,8 @@ async fn print_bot_overview(
         return Ok(());
     }
     output::print_bot_overview(&rows);
+    let ids: Vec<i64> = bots.iter().map(|bot| bot.id).collect();
+    print_owner_only_notes(config, &ids);
     Ok(())
 }
 
@@ -1541,6 +1544,7 @@ pub(crate) async fn handle_bot_management(
                         .into());
                     }
                     return Box::pin(print_bot_overview(
+                        config,
                         realtime,
                         &args.selection,
                         json,
@@ -1666,6 +1670,7 @@ pub(crate) async fn handle_bot_management(
                 let Some(bot_user_id) = args.selection.single() else {
                     let realtime = connect_authenticated_realtime(config, auth_store).await?;
                     return Box::pin(print_bot_overview(
+                        config,
                         realtime,
                         &args.selection,
                         json,

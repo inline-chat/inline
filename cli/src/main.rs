@@ -1406,7 +1406,7 @@ enum BotsAccessCommand {
     Revoke(BotsAccessUserArgs),
     #[command(
         about = "Let anyone on Inline message a bot",
-        after_help = "Examples:\n  inline bots access open --bot-user-id 42\n\nFor bots meant for everyone, like a support or team bot. The bot's own software still decides who it answers; an Inline agent bridge keeps answering only its owner and access list."
+        after_help = "Examples:\n  inline bots access open --bot-user-id 42\n\nFor bots meant for everyone, like a support or team bot. The bot's own software still decides who it answers; an Inline agent bridge keeps answering only its owner and access list, and ChatGPT Dots, Muse and Grok Bot only their owner for now."
     )]
     Open(BotsBulkArgs),
     #[command(
