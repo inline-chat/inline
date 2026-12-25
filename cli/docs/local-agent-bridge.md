@@ -154,7 +154,7 @@ names are forwarded as typed.
 | `/model`, `/reasoning`, `/permissions` | Show or set for this thread (configure grant) |
 | `/stop` | Stop the turn (in the DM also stops running tasks); the next message goes on in the same session |
 | `/queue <message>` | Run after the current turn |
-| `/compact`, `/clear` | Shrink or reset the session context, when the provider supports it |
+| `/compact`, `/clear` | Shrink or reset the session context, when the provider supports it. With Claude, `/clear` lets the session go and the next message starts one that remembers nothing |
 | `/new <task>`, `/fork [message]` | New thread with a fresh session; continue this conversation in a new thread |
 | `/sessions [words]` | Codex and Claude: open a local session in a new thread; words narrow the list (Claude: title, prompts, branch, folder; Codex: its own search) |
 | `/release` (alias `/close`), `/terminal` | Let the session go; continue it in a terminal (not ACP) |

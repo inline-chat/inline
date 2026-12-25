@@ -53,6 +53,9 @@ const WORKING_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// thread goes on in another folder. Whoever picked it waits meanwhile.
 const LET_GO_WITHIN: Duration = Duration::from_secs(2);
 
+/// `/clear` with Claude.
+pub(super) const CLEARED: &str = "Cleared. This thread and its messages stay, and your next message starts with an empty memory.";
+
 /// How much of a thread a new session reads when the old one is gone, and how
 /// long Inline may take to give it. The agent reads more with its own tools.
 const READ_AGAIN_MESSAGES: u32 = 100;
@@ -1076,8 +1079,15 @@ impl Actor {
             }
             Command::SetMode(mode) => self.renderer.set_mode(mode),
             Command::Session { op, reply } => {
+                let clears = matches!(op, SessionOp::Clear);
                 let toast = self.session_op(op).await;
-                let _ = reply.send(toast);
+                // As above: told it was busy, they still hear whether the
+                // thread was cleared.
+                if let Err(Some(toast)) = reply.send(toast)
+                    && clears
+                {
+                    self.notice(&toast).await;
+                }
             }
             Command::Folder {
                 folder,
@@ -2073,7 +2083,9 @@ impl Actor {
     /// the fork continues in a subthread of this one, and this thread keeps
     /// the original session, still held elsewhere.
     async fn fork_here(&mut self) -> Result<(), String> {
-        let native = self.native.clone().ok_or("there is no session to fork")?;
+        // After `/clear` there is none, like with `/fork`.
+        let native = self.native.clone().filter(|_| !self.starts_empty());
+        let native = native.ok_or("there is no session to fork")?;
         let session = self
             .open_session(OpenMode::Fork {
                 session: native,
@@ -2133,6 +2145,10 @@ impl Actor {
     /// starts it again from the transcript when the person goes back), then
     /// this thread resumes the same session.
     async fn take_over(&mut self) -> Option<HoldEvent> {
+        // After `/clear` the thread needs nothing from the app's copy.
+        if self.starts_empty() {
+            return self.acquire().await;
+        }
         let Some(native) = self.native.clone() else {
             self.take_over_refusal = Some(TakeOverRefusal::Other(
                 "this thread has no session to continue".to_owned(),
@@ -2169,6 +2185,7 @@ impl Actor {
     async fn acquire(&mut self) -> Option<HoldEvent> {
         self.catch_up_import().await;
         let mode = match (self.native.clone(), self.fork_from.take()) {
+            _ if self.starts_empty() => OpenMode::Start,
             (Some(session), _) => OpenMode::Resume { session },
             (None, Some(session)) => OpenMode::Fork {
                 session,
@@ -2288,7 +2305,21 @@ impl Actor {
             }
             other => other?,
         };
+        if matches!(mode, OpenMode::Start) {
+            self.take_its_place()?;
+        }
         self.adopt(session, fresh).await
+    }
+
+    /// Inline keeps one session per thread and agent, so a new one goes on
+    /// under the name of the one before it. One that got no message had no
+    /// name itself.
+    fn take_its_place(&mut self) -> Result<(), OpenFailure> {
+        if self.takes_place_of.is_none() && self.inline_has_session() {
+            let before = self.native.as_ref().map(|before| self.named(before));
+            self.takes_place_of = before.transpose().map_err(OpenFailure::Other)?;
+        }
+        Ok(())
     }
 
     /// The saved session is gone: Claude Code deletes old ones, and a person
@@ -2325,17 +2356,7 @@ impl Actor {
         let reason = match tokio::time::timeout(READ_AGAIN_PATIENCE, earlier).await {
             Ok(Ok(earlier)) => {
                 let session = self.open_session(OpenMode::Start).await?;
-                // Inline keeps one session per thread and agent, so the new
-                // one goes on under the name of the one that is gone. A new
-                // one that is gone before it got a message had none itself.
-                if self.takes_place_of.is_none() && self.inline_has_session() {
-                    self.takes_place_of = self
-                        .native
-                        .as_ref()
-                        .map(|gone| self.named(gone))
-                        .transpose()
-                        .map_err(OpenFailure::Other)?;
-                }
+                self.take_its_place()?;
                 self.adopt(session, true).await?;
                 self.read_again(earlier, first).await;
                 return Ok(());
@@ -2746,18 +2767,33 @@ impl Actor {
             || matches!(self.agent.ledger.import_of(self.chat_id), Ok(Some(_)))
     }
 
-    /// The new session has what the thread said before, so the thread goes on
-    /// in it from now on, also after a restart. An imported thread takes in
-    /// what is typed there elsewhere, as it did from the one that is gone.
+    /// The new session has a message, and with it what the thread said before,
+    /// so the thread goes on in it from now on, also after a restart. An
+    /// imported thread takes in what is typed there elsewhere, as it did from
+    /// the one before.
     fn keep_new_session(&mut self) {
-        let Some((was, now)) = self.takes_place_of.take().zip(self.native.as_ref()) else {
-            return;
-        };
-        let id = self.agent_session_id.load(Ordering::Acquire);
         let ledger = &self.agent.ledger;
-        if let Err(error) = ledger.save_session_now(self.chat_id, was.as_str(), now.as_str(), id) {
-            log::warn!(target: "inline::bridge::v2", "chat={} new session not saved: {error}", self.chat_id);
+        if let Some((was, now)) = self.takes_place_of.take().zip(self.native.as_ref()) {
+            let id = self.agent_session_id.load(Ordering::Acquire);
+            let saved = ledger.save_session_now(self.chat_id, was.as_str(), now.as_str(), id);
+            if let Err(error) = saved {
+                log::warn!(target: "inline::bridge::v2", "chat={} new session not saved: {error}", self.chat_id);
+                return;
+            }
         }
+        if self.starts_empty()
+            && let Err(error) = ledger.has_started(self.chat_id)
+        {
+            log::warn!(target: "inline::bridge::v2", "chat={} start after /clear not saved: {error}", self.chat_id);
+        }
+    }
+
+    /// Whether the next message starts a session that remembers nothing.
+    fn starts_empty(&self) -> bool {
+        self.agent.ledger.starts_empty(self.chat_id).unwrap_or_else(|error| {
+            log::warn!(target: "inline::bridge::v2", "chat={} /clear not read: {error}", self.chat_id);
+            false
+        })
     }
 
     async fn connect(&self, native: &ProviderSessionId) -> Result<(), String> {
@@ -2877,6 +2913,13 @@ impl Actor {
         // A session that takes the place of one that is gone first learns
         // what this thread said before.
         let said_before = self.said_before.take();
+        // One that waited through a `/clear` leaves what was said behind.
+        let cleared_at = self.agent.ledger.cleared_at(self.chat_id);
+        if (1..=cleared_at.unwrap_or_default()).contains(&message_id)
+            && let Some(context) = &mut input.content.context
+        {
+            context.conversation.clear();
+        }
         if let Some(said) = &said_before {
             let context =
                 input
@@ -3208,7 +3251,9 @@ impl Actor {
         if dropped > 0 {
             builder.paragraph(&super::runtime::held_dropped(dropped));
         }
-        if let (Some(native), Some(provider)) = (&self.native, self.agent.handoff_provider()) {
+        if let (Some(native), Some(provider)) = (&self.native, self.agent.handoff_provider())
+            && !self.starts_empty()
+        {
             match handoff_instruction(
                 provider,
                 HandoffTarget::Terminal,
@@ -3328,11 +3373,10 @@ impl Actor {
                 told.or(Some(FROM_NEXT_ANSWER.to_owned()))
             }
             SessionOp::Compact => self.native_op(Op::Compact, "Compacting the context.").await,
-            // Claude Code goes on under a new session id after /clear, which
-            // a restart would not follow: the thread starts a fresh session
-            // itself instead (Mo, 2026-11-24).
+            // Claude Code goes on under a new session id after its own /clear,
+            // which a restart would not follow.
             SessionOp::Clear if self.agent.vocabulary == Vocabulary::Claude => {
-                self.clear_into_fresh_session().await
+                Some(self.clear().await)
             }
             SessionOp::Clear => self.native_op(Op::Clear, "Context cleared.").await,
             SessionOp::Mode(mode) => {
@@ -3344,6 +3388,13 @@ impl Actor {
                 } else {
                     "Plan mode is off."
                 };
+                // After `/clear` the next message opens the session, in it.
+                if mode == "plan" && self.held_session().is_none() && self.starts_empty() {
+                    self.keep_plan_mode(&mode);
+                    if self.plans() {
+                        return Some(done.to_owned());
+                    }
+                }
                 self.native_op(Op::Mode { mode: id }, done).await
             }
             SessionOp::Review(branch) => {
@@ -3370,33 +3421,36 @@ impl Actor {
         }
     }
 
-    /// Replaces the held session with a fresh one, recorded as this
-    /// thread's, then lets the old one go.
-    async fn clear_into_fresh_session(&mut self) -> Option<String> {
-        let Some(old) = self.held_session() else {
-            return Some("Nothing is open in this thread yet.".to_owned());
-        };
-        if live_turn(&old).is_some() {
-            return Some(format!(
-                "{} is working. Stop it first, then /clear.",
-                self.agent.agent_name
-            ));
+    /// `/clear` with Claude: the session is let go, and the next message
+    /// starts one that remembers nothing. The thread, its messages and
+    /// settings, and what waits here all stay.
+    async fn clear(&mut self) -> String {
+        let old = self.held_session();
+        if let Some(old) = &old {
+            let live = old.live_work();
+            // Just sent counts too: the agent may not have started on it yet.
+            if self.turn.is_some() || live.turn.is_some() || !live.queued.is_empty() {
+                let agent = &self.agent.agent_name;
+                return format!("{agent} is working. Stop it first, then /clear.");
+            }
         }
-        let (previous, pending) = (self.native.clone(), self.permission_pending);
-        let session = match self.open_session(OpenMode::Start).await {
-            Ok(session) => session,
-            Err(error) => return Some(format!("Could not clear: {error}")),
-        };
-        if let Err(error) = self.adopt(session, true).await {
-            self.native = previous;
-            self.permission_pending = pending;
-            self.attach(old);
-            return Some(format!("Could not clear: {error}"));
+        if let Err(error) = self.agent.ledger.clear_thread(self.chat_id) {
+            return format!("Could not clear: {error}");
         }
-        if let Err(error) = old.release().await {
-            log::warn!(target: "inline::bridge::v2", "chat={} old session release after /clear: {error}", self.chat_id);
+        self.passive = PassiveBatch::new(self.chat_id);
+        self.said_before = None;
+        if let Ok(mut contexts) = self.agent.context.lock() {
+            contexts.remove(&self.chat_id);
         }
-        Some("Context cleared. This thread goes on in a fresh session.".to_owned())
+        // The new session takes the thread's title.
+        self.rename_pending = self.title.is_some();
+        if let Some(old) = old {
+            if let Err(error) = old.release().await {
+                log::warn!(target: "inline::bridge::v2", "chat={} old session release after /clear: {error}", self.chat_id);
+            }
+            self.event(HoldEvent::NativeReleased).await;
+        }
+        CLEARED.to_owned()
     }
 
     async fn native_op(&mut self, op: Op, done: &str) -> Option<String> {
