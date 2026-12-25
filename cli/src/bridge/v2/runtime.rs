@@ -3205,7 +3205,14 @@ impl Runtime {
                     );
                 }
                 if !self.works.contains_key(&chat_id) {
-                    return "Nothing is open in this thread yet.".to_owned();
+                    if name == "compact" || self.config.vocabulary != Vocabulary::Claude {
+                        return "Nothing is open in this thread yet.".to_owned();
+                    }
+                    // The session opens with the next message, empty then.
+                    return match self.agent.ledger.clear_thread(chat_id) {
+                        Ok(()) => super::work::CLEARED.to_owned(),
+                        Err(error) => format!("Could not clear: {error}"),
+                    };
                 }
                 let op = if name == "compact" {
                     SessionOp::Compact
@@ -4492,6 +4499,8 @@ impl Runtime {
         // The trigger's reply chain, nearest first; ancestors older than the
         // fetched window are read one by one.
         let mut reply_chain = Vec::new();
+        let cleared_at = self.agent.ledger.cleared_at(group.chat_id);
+        let cleared_at = cleared_at.unwrap_or_default();
         let mut next = group.reply_to.as_ref().map(|reply| reply.message_id);
         while let Some(id) = next.take() {
             if reply_chain.len() >= JOIN_REPLY_CHAIN {
@@ -4499,6 +4508,8 @@ impl Runtime {
             }
             let message = match recent.iter().find(|message| message.message_id == id) {
                 Some(message) => message.clone(),
+                // From before a `/clear`, only what this message replies to.
+                None if id <= cleared_at && !reply_chain.is_empty() => break,
                 None => {
                     let found = read_message(&self.agent.bot, group.chat_id, id).await;
                     let Ok(Some(found)) = found else {
@@ -5434,6 +5445,9 @@ impl Runtime {
     /// The session `/fork` forks here: the work's own when it runs, else the
     /// one Inline records for the thread.
     async fn fork_source(&mut self, chat_id: i64) -> Option<(ProviderSessionId, Option<TurnId>)> {
+        if self.agent.ledger.starts_empty(chat_id).ok()? {
+            return None;
+        }
         if let Some(point) = self
             .works
             .get(&chat_id)
@@ -7156,14 +7170,14 @@ pub(super) struct Earlier {
 }
 
 /// A chat's newest messages, or its newest before `before`, as untrusted
-/// context for the agent.
+/// context for the agent. What was said before a `/clear` stays out.
 pub(super) async fn earlier_messages(
     agent: &Agent,
     chat_id: i64,
     before: Option<i64>,
     limit: u32,
 ) -> Result<Earlier, api::ApiError> {
-    let page = agent
+    let mut page = agent
         .bot
         .history(inline_client::HistoryRequest {
             chat_id: InlineId::new(chat_id),
@@ -7173,6 +7187,11 @@ pub(super) async fn earlier_messages(
         })
         .await
         .map_err(api::ApiError::from)?;
+    let cleared_at = agent.ledger.cleared_at(chat_id).unwrap_or_default();
+    let said = page.messages.len();
+    page.messages
+        .retain(|message| message.message_id.get() > cleared_at);
+    page.has_more &= page.messages.len() == said;
     let mut names: HashMap<i64, String> = HashMap::new();
     for user in &page.users {
         let id = user.user_id.get();

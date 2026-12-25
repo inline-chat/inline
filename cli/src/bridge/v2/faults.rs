@@ -7700,50 +7700,148 @@ async fn a_card_left_a_day_is_stopped_for_an_update() {
     .await;
 }
 
+/// `/clear` lets Claude's session go, and the next message starts one that
+/// remembers nothing. A running turn is not cut short: the person stops it
+/// first. What waits here is still sent.
 #[tokio::test]
-async fn claude_clear_goes_on_in_a_fresh_session_and_waits_for_a_running_turn() {
-    let (runtime, harness, mut cleanup) = fixture(false);
-    let tx = spawn_work(&runtime, &mut cleanup);
-    let (first, command) = input(&runtime, 10);
-    tx.send(command).await.unwrap();
-    until(|| state(&runtime, &first) == Some(InputState::Accepted)).await;
-    let clear = |tx: work::CommandSender| async move {
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        tx.send(Command::Session {
-            op: SessionOp::Clear,
-            reply,
-        })
-        .await
-        .unwrap();
-        answer.await.unwrap().unwrap_or_default()
-    };
-    // A running turn is not cut short: the person stops it first.
-    *harness.session.live.lock().unwrap() = Some(TurnId::new("turn-0").unwrap());
-    let refused = clear(tx.clone()).await;
+async fn claude_clear_starts_empty_with_the_next_message() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 10).await, InputState::Accepted);
+    let refused = ask(&runtime, SessionOp::Clear).await;
     assert!(refused.contains("Stop it first"), "{refused}");
-    assert!(
-        harness
-            .opened
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|spec| !matches!(spec.mode, OpenMode::Start))
-    );
-    // Idle, /clear starts a fresh session instead of the CLI's own /clear,
-    // whose new session the bridge could not follow.
-    *harness.session.live.lock().unwrap() = None;
-    let cleared = clear(tx.clone()).await;
+    harness.session.hub.emit(completed("turn-0", &[]));
+    until(|| *runtime.works[&9].phase.borrow() == WorkPhase::Idle).await;
+    let tx = runtime.works[&9].tx.clone();
+    let message = ContextMessage {
+        message_id: 11,
+        author_name: "Ann".into(),
+        role: inline_agent_bridge::group::ContextAuthorRole::Teammate,
+        reply_to: None,
+        text: "The launch is on Monday".into(),
+    };
+    tx.send(Command::Passive { message }).await.unwrap();
+    assert_eq!(ask(&runtime, SessionOp::Clear).await, work::CLEARED);
+    // Twice is as good as once, and nothing opens before it is needed.
+    assert_eq!(ask(&runtime, SessionOp::Clear).await, work::CLEARED);
+    assert_eq!(opened_modes(&harness), ["resume fault-session"]);
+    // The first one doesn't arrive: the next one starts empty all the same.
+    harness.session.refuses.store(true, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 12).await, InputState::Failed);
+    assert!(runtime.agent.ledger.starts_empty(9).unwrap());
+    harness.session.refuses.store(false, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 13).await, InputState::Accepted);
+    assert!(!runtime.agent.ledger.starts_empty(9).unwrap());
+    assert_eq!(opened_modes(&harness), ["resume fault-session", "start"]);
+    let received = harness.session.received.lock().unwrap();
+    assert_eq!(context_of(received.last().unwrap()), "");
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// A message that waits for a session that is open elsewhere is not lost with
+/// `/clear`: it goes to the new one, before what is written next.
+#[tokio::test]
+async fn a_message_that_waited_is_sent_after_a_clear() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
+    harness.elsewhere.store(true, Ordering::SeqCst);
+    runtime.ensure_work(9, None).await.unwrap();
+    let (waits, mut command) = input(&runtime, 10);
+    let Command::Input { input: waiting, .. } = &mut command else {
+        unreachable!()
+    };
+    waiting.content.context = Some(inline_agent_bridge::TurnContext {
+        instructions: "Work on the task.".into(),
+        conversation: "Fix the sign-in page".into(),
+    });
+    runtime.works[&9].tx.send(command).await.unwrap();
+    until(|| harness.opened.lock().unwrap().len() == 1).await;
+    assert_eq!(ask(&runtime, SessionOp::Clear).await, work::CLEARED);
+    let plans = ask(&runtime, SessionOp::Mode("plan".into())).await;
+    assert!(plans.starts_with("Plan mode: "), "{plans}");
+    assert!(runtime.agent.ledger.thread_plans(9).unwrap());
+    harness.elsewhere.store(false, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 11).await, InputState::Accepted);
+    assert_eq!(state(&runtime, &waits), Some(InputState::Accepted));
+    assert_eq!(opened_modes(&harness), ["resume fault-session", "start"]);
     assert_eq!(
-        cleared,
-        "Context cleared. This thread goes on in a fresh session."
+        received_ids(&harness),
+        [waits, input_id(2, 9, 11, "direct")]
     );
-    let opened = harness.opened.lock().unwrap();
-    assert!(matches!(opened.last().unwrap().mode, OpenMode::Start));
-    assert!(
-        opened[..opened.len() - 1]
-            .iter()
-            .all(|spec| matches!(spec.mode, OpenMode::Resume { .. }))
-    );
+    // What was said before the `/clear` stays behind, its instructions don't.
+    assert_eq!(contexts(&harness), ["", ""]);
+    let first = received(&harness)[0].content.context.clone();
+    assert_eq!(first.unwrap().instructions, "Work on the task.");
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// Inline keeps one session per thread and agent: the empty one goes on under
+/// its name, also after a restart and when the `/clear` came before anything
+/// ran here. What was said before it is never read to the agent again.
+#[tokio::test]
+async fn a_cleared_thread_goes_on_in_the_empty_session_after_a_restart() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    let owner = Arc::new(OneSession::default());
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = owner.clone();
+    connect(&runtime).await;
+    for (message, text) in [(31, "Fix the sign-in page"), (40, "/clear"), (41, "Hello")] {
+        backend.insert_message(dm_message(message, text));
+    }
+    let asked = input_id(2, 9, 40, "command");
+    runtime.agent.ledger.begin(&asked, 9, 40, 1).unwrap();
+    let answer = runtime.command(9, 1, Grants::OWNER, "clear", "", &[]).await;
+    assert_eq!(answer, work::CLEARED);
+    assert!(runtime.works.is_empty());
+    assert!(runtime.fork_source(9).await.is_none());
+    let mut modes = vec!["start"];
+    for (message, opened) in [(41, None), (42, Some("resume fault-session"))] {
+        runtime.ensure_work(9, None).await.unwrap();
+        assert_eq!(say(&runtime, message).await, InputState::Accepted);
+        modes.extend(opened);
+        assert_eq!(opened_modes(&harness), modes);
+        let work = runtime.works.remove(&9).unwrap();
+        work.task.abort();
+        let _ = work.task.await;
+    }
+    assert_eq!(contexts(&harness), ["", ""]);
+    // The empty one is gone too: only what came after the `/clear` is read.
+    harness.missing.lock().unwrap().push("fault-session".into());
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 43).await, InputState::Accepted);
+    let read = contexts(&harness).pop().unwrap();
+    assert!(read.contains("Hello"), "{read}");
+    assert!(!read.contains("Fix the sign-in page"), "{read}");
+    let named = owner.named.lock().unwrap();
+    assert!(named.iter().all(|it| it == "gone-session"), "{named:?}");
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// What the agent was told about the thread with each message.
+fn contexts(harness: &FakeHarness) -> Vec<String> {
+    let received = harness.session.received.lock().unwrap();
+    received.iter().map(context_of).collect()
+}
+
+/// The owner's message in the DM.
+fn direct(message_id: i64, text: &str) -> GroupMessage {
+    GroupMessage {
+        chat_id: 9,
+        message_id,
+        author: inline_agent_bridge::group::Author {
+            user_id: 1,
+            display_name: "Owner".into(),
+            kind: inline_agent_bridge::group::AuthorKind::Human,
+        },
+        conversation: Conversation::Dm,
+        via: Default::default(),
+        text: text.into(),
+        entities: Vec::new(),
+        reply_to: None,
+        sent_at: 1,
+    }
 }
 
 #[tokio::test]

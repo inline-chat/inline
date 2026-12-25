@@ -384,6 +384,39 @@ impl Ledger {
         Ok(())
     }
 
+    /// `/clear`: the next message starts a session that remembers nothing.
+    /// What was said up to the last message that came in here, the `/clear`
+    /// itself, isn't given to the agent again. Not up to the highest number: a
+    /// thread's first task can carry that of the chat it was started from.
+    pub(crate) fn clear_thread(&self, chat_id: i64) -> rusqlite::Result<()> {
+        let last: Option<i64> = {
+            let connection = self.connection.lock().expect("ledger poisoned");
+            let last = "SELECT message_id FROM v2_inputs WHERE chat_id = ?1
+                        ORDER BY rowid DESC LIMIT 1";
+            connection
+                .query_row(last, params![chat_id], |row| row.get(0))
+                .optional()?
+        };
+        let last = last.unwrap_or_default().to_string();
+        self.save_default_value(&cleared_at_key(chat_id), &last)?;
+        self.save_default_value(&starts_empty_key(chat_id), "on")
+    }
+
+    /// The message that last cleared this thread, 0 if none did.
+    pub(crate) fn cleared_at(&self, chat_id: i64) -> rusqlite::Result<i64> {
+        let at = self.default_value(&cleared_at_key(chat_id))?;
+        Ok(at.and_then(|at| at.parse().ok()).unwrap_or_default())
+    }
+
+    /// Whether no message has reached the agent here since `/clear`.
+    pub(crate) fn starts_empty(&self, chat_id: i64) -> rusqlite::Result<bool> {
+        Ok(self.default_value(&starts_empty_key(chat_id))?.is_some())
+    }
+
+    pub(crate) fn has_started(&self, chat_id: i64) -> rusqlite::Result<()> {
+        self.forget_default_value(&starts_empty_key(chat_id))
+    }
+
     fn forget_default_value(&self, key: &str) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute("DELETE FROM v2_defaults WHERE key = ?1", params![key])?;
@@ -1053,6 +1086,14 @@ fn thread_yes_key(chat_id: i64) -> String {
     format!("thread_yes:{chat_id}")
 }
 
+fn cleared_at_key(chat_id: i64) -> String {
+    format!("thread_cleared_at:{chat_id}")
+}
+
+fn starts_empty_key(chat_id: i64) -> String {
+    format!("thread_starts_empty:{chat_id}")
+}
+
 fn thread_plan_key(chat_id: i64) -> String {
     format!("thread_plan:{chat_id}")
 }
@@ -1174,6 +1215,24 @@ mod tests {
         assert_eq!(ledger.thread_yes(9).unwrap(), None);
         ledger.forget_thread_yes(7).unwrap();
         assert_eq!(ledger.thread_yes(7).unwrap(), None);
+    }
+
+    /// `/clear` counts from the message that asked for it.
+    #[test]
+    fn a_cleared_thread_starts_empty_until_it_has_a_message() {
+        let ledger = Ledger::in_memory().unwrap();
+        assert!(!ledger.starts_empty(7).unwrap());
+        assert_eq!(ledger.cleared_at(7).unwrap(), 0);
+        // Started by message 900 of another chat, and then written in here.
+        for (id, message) in [("new", 900), ("first", 3), ("clear", 5)] {
+            ledger.begin(id, 7, message, 1).unwrap();
+        }
+        ledger.begin("elsewhere", 8, 40, 1).unwrap();
+        ledger.clear_thread(7).unwrap();
+        assert!(ledger.starts_empty(7).unwrap() && !ledger.starts_empty(8).unwrap());
+        ledger.has_started(7).unwrap();
+        assert!(!ledger.starts_empty(7).unwrap());
+        assert_eq!(ledger.cleared_at(7).unwrap(), 5);
     }
 
     #[test]
