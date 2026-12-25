@@ -38,6 +38,7 @@ struct FakeInline {
     tool_messages: Mutex<Vec<(i64, i64, Option<i64>)>>,
     /// Typing shown in other chats: (chat, active).
     typing_in: Mutex<Vec<(i64, bool)>>,
+    fail_next_post_in: Mutex<Option<InlineError>>,
 }
 
 impl FakeInline {
@@ -223,12 +224,18 @@ impl InlineSide for FakeInline {
             })
         })
     }
+    fn first_name(&self, user_id: i64) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move { (user_id == OWNER).then(|| "Mo".to_owned()) })
+    }
     fn post_in<'a>(
         &'a self,
         chat_id: i64,
         post: &'a InlinePost,
     ) -> BoxFuture<'a, InlineResult<i64>> {
         Box::pin(async move {
+            if let Some(error) = self.fail_next_post_in.lock().unwrap().take() {
+                return Err(error);
+            }
             let mut next = self.next_id.lock().unwrap();
             *next += 1;
             let id = 1000 + *next;
@@ -503,11 +510,34 @@ fn harness() -> Harness {
     harness_with_store(RelayStore::open_in_memory().unwrap())
 }
 
+/// The rules for other chats are tested with other chats on; every bridge has
+/// them off for now (see `owner_only`).
 fn harness_with_store(store: RelayStore) -> Harness {
-    let inline = Arc::new(FakeInline::default());
-    let connector = Arc::new(FakeConnector::default());
-    let store = Arc::new(store);
-    let relay = Relay::new(
+    let (inline, connector, store) = (Arc::default(), Arc::default(), Arc::new(store));
+    let relay = relay_over(&inline, &connector, &store).with_other_chats();
+    Harness {
+        relay,
+        inline,
+        connector,
+        store,
+    }
+}
+
+/// The same bridge after an update to what every bridge runs for now: the
+/// agent answers its owner only.
+fn owner_only(h: Harness) -> Harness {
+    Harness {
+        relay: relay_over(&h.inline, &h.connector, &h.store),
+        ..h
+    }
+}
+
+fn relay_over(
+    inline: &Arc<FakeInline>,
+    connector: &Arc<FakeConnector>,
+    store: &Arc<RelayStore>,
+) -> Relay {
+    Relay::new(
         connector.clone(),
         inline.clone(),
         store.clone(),
@@ -518,13 +548,7 @@ fn harness_with_store(store: RelayStore) -> Harness {
             request_salt: "bot-1".into(),
             mirror_owner_default: true,
         },
-    );
-    Harness {
-        relay,
-        inline,
-        connector,
-        store,
-    }
+    )
 }
 
 fn agent(id: &str, text: &str, revision: &str) -> RemoteMessage {
@@ -4143,4 +4167,212 @@ async fn typing_is_sent_again_while_the_agent_works() {
         *h.inline.typing.lock().unwrap(),
         vec![true, true, true, false]
     );
+}
+
+const TO_ALICE: &str =
+    "I only answer Mo in a direct message for now. Answering here is coming soon with an update.";
+const TO_OWNER: &str =
+    "I only answer you in a direct message for now. Answering here is coming soon with an update.";
+
+/// How each network relates an answer to what it answers: the Dot by thread,
+/// Muse by side chat, Grok by turn, and one that says nothing.
+fn network(h: &Harness, kind: &str) {
+    *h.connector.reply_threads.lock().unwrap() = matches!(kind, "dot" | "muse");
+    *h.connector.side_lanes.lock().unwrap() = (kind == "muse").then(Vec::new);
+    *h.connector.turns.lock().unwrap() = kind == "grok";
+}
+
+#[tokio::test]
+async fn whoever_asks_in_another_chat_is_told_so_and_the_agent_is_not_asked() {
+    for kind in ["dot", "muse", "grok", "plain"] {
+        let h = owner_only(harness());
+        network(&h, kind);
+        h.relay
+            .handle_inline(guest(77, 5, "what do we charge?"))
+            .await
+            .unwrap();
+        let mention = owner_mention(88, 9, "Launch", "what's left?");
+        h.relay.handle_inline(mention.clone()).await.unwrap();
+        // Delivered again after a reconnect: said once.
+        h.relay.handle_inline(mention).await.unwrap();
+        // The bot may be out of a chat by then: the owner's messages don't
+        // wait for that. When Inline can't be reached, it is said later.
+        *h.inline.fail_next_post_in.lock().unwrap() = Some(InlineError::new("not a member"));
+        h.relay.handle_inline(guest(79, 1, "hello?")).await.unwrap();
+        *h.inline.fail_next_post_in.lock().unwrap() = Some(InlineError::transient("offline"));
+        let late = guest(77, 6, "and in May?");
+        assert!(h.relay.handle_inline(late.clone()).await.is_err());
+        h.relay.handle_inline(late).await.unwrap();
+        assert_eq!(
+            guest_posts(&h),
+            [
+                (77, Some(5), TO_ALICE.to_owned()),
+                (88, Some(9), TO_OWNER.to_owned()),
+                (77, Some(6), TO_ALICE.to_owned()),
+            ],
+            "{kind}"
+        );
+        assert!(h.connector.sends.lock().unwrap().is_empty(), "{kind}");
+        assert!(h.inline.posts().is_empty(), "{kind}");
+    }
+}
+
+/// Asked by a version that answered in other chats, answered after the update.
+#[tokio::test]
+async fn an_answer_on_its_way_to_another_chat_stays_with_the_owner_after_an_update() {
+    for kind in ["dot", "muse", "grok", "plain"] {
+        let h = harness();
+        network(&h, kind);
+        let turn = |id: &str| (kind == "grok").then(|| id.to_owned());
+        let echo = |sent: &OutboundMessage, id: &str| RemoteMessage {
+            speaker: Speaker::Owner,
+            client_request_id: Some(sent.request_id.clone()),
+            reply_to: sent.reply_to.clone(),
+            turn: turn(id),
+            ..agent(id, &sent.text, "e1")
+        };
+        // One question is answered before the update, two aren't.
+        let mut asked = Vec::new();
+        for id in [5, 6, 7] {
+            let before = h.connector.sends.lock().unwrap().len();
+            h.relay.handle_inline(guest(77, id, "q")).await.unwrap();
+            let sent = h.connector.sends.lock().unwrap()[before..].to_vec();
+            for one in &sent {
+                let id = format!("asked-{}", asked.len());
+                remote(&h, echo(one, &id)).await;
+                asked.push((id, one.reply_to.clone()));
+            }
+            if id == 5 {
+                let (question, _) = asked.last().unwrap().clone();
+                let answer = RemoteMessage {
+                    reply_to: (kind != "grok").then(|| question.clone()),
+                    turn: turn(&question),
+                    ..agent("early", "Checking…", "r1")
+                };
+                remote(&h, answer).await;
+            }
+        }
+        let early = vec![(77, Some(5), "Checking…".to_owned())];
+        assert_eq!(guest_posts(&h), early, "{kind}");
+        let typed = h.inline.typing_in.lock().unwrap().len();
+
+        let h = owner_only(h);
+        // The rest of the early answer, and answers to a question, to the
+        // chat's thread, to an answer, and to nothing.
+        let (last, thread) = asked.last().unwrap().clone();
+        let parents = [
+            Some(last.clone()),
+            thread.clone(),
+            Some("early".into()),
+            None,
+        ];
+        let edited = agent("early", "Checking… it was 40.", "r2");
+        remote(&h, edited).await;
+        for (n, parent) in parents.into_iter().enumerate() {
+            let answer = RemoteMessage {
+                reply_to: parent,
+                turn: turn(&last),
+                ..agent(&format!("late-{n}"), &format!("answer {n}"), "r1")
+            };
+            remote(&h, answer.clone()).await;
+            // Read again after a reconnect, and then finished.
+            remote(&h, answer.clone()).await;
+            let text = format!("answer {n}, done");
+            let finished = RemoteMessage {
+                text,
+                revision: "r2".into(),
+                ..answer
+            };
+            remote(&h, finished).await;
+        }
+        let lane = thread.unwrap_or(last);
+        for event in [
+            ConnectorEvent::LaneTyping { lane, active: true },
+            ConnectorEvent::Typing(true),
+        ] {
+            h.relay.handle_remote(event).await.unwrap();
+        }
+        assert_eq!(guest_posts(&h), early, "{kind}: nothing new goes there");
+        assert!(h.inline.guest_edits.lock().unwrap().is_empty(), "{kind}");
+        let typing = h.inline.typing_in.lock().unwrap()[typed..].to_vec();
+        assert!(
+            typing.iter().all(|(_, active)| !active),
+            "{kind}: {typing:?}"
+        );
+        // The owner gets each answer, once.
+        assert_eq!(
+            h.inline.texts(),
+            ["answer 0", "answer 1", "answer 2", "answer 3"],
+            "{kind}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn threads_of_the_owners_dm_go_on_across_the_update() {
+    for kind in ["dot", "muse", "grok"] {
+        let h = harness();
+        network(&h, kind);
+        let turn = |id: &str| (kind == "grok").then(|| id.to_owned());
+        let ask = async |h: &Harness, message_id: i64| {
+            let before = h.connector.sends.lock().unwrap().len();
+            h.relay
+                .handle_inline(owner_subthread(91, message_id, "go on"))
+                .await
+                .unwrap();
+            let sent = h.connector.sends.lock().unwrap()[before..].to_vec();
+            let mut last = None;
+            for (n, one) in sent.iter().enumerate() {
+                let id = format!("asked-{message_id}-{n}");
+                let echo = RemoteMessage {
+                    speaker: Speaker::Owner,
+                    client_request_id: Some(one.request_id.clone()),
+                    reply_to: one.reply_to.clone(),
+                    turn: turn(&id),
+                    ..agent(&id, &one.text, "e1")
+                };
+                remote(h, echo).await;
+                last = Some((id, one.reply_to.clone()));
+            }
+            last.expect("the agent is asked")
+        };
+        let answer = |n: i64, (question, thread): (String, Option<String>), whole: bool| {
+            let parent = if whole {
+                thread
+            } else {
+                Some(question.clone())
+            };
+            RemoteMessage {
+                reply_to: parent.filter(|_| kind != "grok"),
+                turn: turn(&question),
+                ..agent(&format!("a{n}"), &format!("answer {n}"), "r1")
+            }
+        };
+        let first = ask(&h, 1).await;
+        remote(&h, answer(1, first, false)).await;
+        // Asked before the update, answered after it.
+        let second = ask(&h, 2).await;
+        let h = owner_only(h);
+        remote(&h, answer(2, second, false)).await;
+        // An answer to the thread as a whole, first with several waiting.
+        let (_, _) = (ask(&h, 3).await, ask(&h, 4).await);
+        let both = ask(&h, 5).await;
+        remote(&h, answer(3, both, true)).await;
+        let next = ask(&h, 6).await;
+        remote(&h, answer(4, next, true)).await;
+        let longer = RemoteMessage {
+            text: "answer 1, and more".into(),
+            revision: "r2".into(),
+            ..agent("a1", "", "")
+        };
+        remote(&h, longer).await;
+        let posted: Vec<(i64, String)> = guest_posts(&h)
+            .into_iter()
+            .map(|(chat, _, text)| (chat, text))
+            .collect();
+        let expected: Vec<(i64, String)> = (1..=4).map(|n| (91, format!("answer {n}"))).collect();
+        assert_eq!(posted, expected, "{kind}");
+        assert_eq!(h.inline.guest_edits.lock().unwrap().len(), 1, "{kind}");
+        assert!(h.inline.posts().is_empty(), "{kind}");
+    }
 }
