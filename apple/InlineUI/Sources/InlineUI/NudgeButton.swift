@@ -7,6 +7,22 @@ import SwiftUI
 import AppKit
 #endif
 
+/// Where Nudge and Urgent Nudge are offered: in a direct message with a person, never with a bot.
+/// The iPhone menus and the Mac toolbar button all ask here.
+@MainActor
+public enum NudgeAvailability {
+  /// The object cache answers on the first frame, so a chat opens with its controls already right.
+  public static func isOffered(for peer: Peer) -> Bool {
+    guard let userId = peer.asUserId() else { return false }
+    return isOffered(to: ObjectCache.shared.getUser(id: userId)?.user)
+  }
+
+  /// Someone this device has no record of yet counts as a person.
+  static func isOffered(to user: User?) -> Bool {
+    user?.bot != true
+  }
+}
+
 /// Sends Nudges for a chat, one at a time.
 @MainActor
 @Observable

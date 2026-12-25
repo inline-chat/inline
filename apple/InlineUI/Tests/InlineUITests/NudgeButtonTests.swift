@@ -1,3 +1,4 @@
+import InlineKit
 import Testing
 
 @testable import InlineUI
@@ -14,6 +15,18 @@ struct NudgeButtonTests {
   func holdTimingConstants() async throws {
     #expect(NudgeButtonState.macOSHoldDuration == 1.2)
     #expect(NudgeButtonState.maximumHoldMovement == 44)
+  }
+
+  @Test("A person is offered Nudge, a bot is not, and a thread never is")
+  @MainActor
+  func offeredToPeopleOnly() {
+    var bot = User(id: 2, email: nil, firstName: "Robo")
+    bot.bot = true
+
+    #expect(NudgeAvailability.isOffered(to: User(id: 1, email: nil, firstName: "Dena")))
+    #expect(NudgeAvailability.isOffered(to: nil))
+    #expect(!NudgeAvailability.isOffered(to: bot))
+    #expect(!NudgeAvailability.isOffered(for: .thread(id: 1)))
   }
 
   @Test("Every release clears the completed hold so later holds can begin")

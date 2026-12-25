@@ -63,7 +63,7 @@ public extension View {
     modifier(UrgentNudgeConfirmationModifier(isPresented: isPresented, peer: peer, chatId: chatId))
   }
 
-  /// In a DM, holding this view offers Nudge, Urgent Nudge and Chat Info.
+  /// In a DM with a person, holding this view offers Nudge, Urgent Nudge and Chat Info.
   @ViewBuilder
   func nudgeHoldMenu(
     peer: Peer,
@@ -71,7 +71,7 @@ public extension View {
     previewShape: some Shape,
     openChatInfo: @escaping () -> Void
   ) -> some View {
-    if peer.isPrivate {
+    if NudgeAvailability.isOffered(for: peer) {
       modifier(NudgeHoldMenuModifier(
         peer: peer,
         chatId: chatId,
