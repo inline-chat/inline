@@ -79,6 +79,9 @@ const MAX_PUBLISH_WAIT: Duration = Duration::from_secs(30);
 /// random ID, so an attempt that landed after all is not posted twice.
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(20);
 const NOT_PENDING: &str = "This request is no longer pending.";
+/// True for every agent: Claude takes a mode while it answers, and Codex reads
+/// a message sent during an answer with the settings of that answer.
+const FROM_NEXT_ANSWER: &str = "Applies to this thread from the next answer at the latest.";
 const NOTHING_RUNNING: &str = "Nothing is running.";
 /// Trusted instructions for the speak gate's side call.
 const SPEAK_GATE_GUIDE: &str = "You take part in this Inline thread but nobody addressed you. \
@@ -3317,9 +3320,7 @@ impl Actor {
                 if let Err(reason) = mode {
                     return Some(format!("{reason} Nothing new runs here until it does."));
                 }
-                told.or(Some(
-                    "Applies to this thread from the next message.".to_owned(),
-                ))
+                told.or(Some(FROM_NEXT_ANSWER.to_owned()))
             }
             SessionOp::Compact => self.native_op(Op::Compact, "Compacting the context.").await,
             // Claude Code goes on under a new session id after /clear, which
@@ -3494,7 +3495,7 @@ impl Actor {
             Ok(_) => {
                 self.settings = named;
                 self.settings_pending = false;
-                Some("Applies to this thread from the next message.".to_owned())
+                Some(FROM_NEXT_ANSWER.to_owned())
             }
             Err(error) => {
                 log::debug!(target: "inline::bridge::v2", "settings not applied: {error}");
