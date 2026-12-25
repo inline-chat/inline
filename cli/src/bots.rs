@@ -1076,10 +1076,18 @@ async fn set_open_to_everyone(
     }
     if open {
         println!("Anyone on Inline can now message bot {bot_user_id}.");
+        print_owner_only_notes(config, &[bot_user_id]);
     } else {
         println!("Only you and the people on its access list can message bot {bot_user_id}.");
     }
     Ok(())
+}
+
+/// Says which of the bots just shared answer only their owner for now.
+fn print_owner_only_notes(config: &Config, bot_user_ids: &[i64]) {
+    for note in bridge::owner_only_notes(config, bot_user_ids) {
+        println!("{note}");
+    }
 }
 
 /// `access open` / `access close`: the original one-bot form, or a bulk change.
@@ -1109,14 +1117,19 @@ async fn open_or_close(
     } else {
         "Limit to you and the access list"
     };
-    finish_bulk(
+    let bots: Vec<i64> = results.iter().map(|result| result.bot_user_id).collect();
+    let finished = finish_bulk(
         if open { "open" } else { "close" },
         action.to_string(),
         args.dry_run,
         results,
         json,
         json_format,
-    )
+    );
+    if open && !json {
+        print_owner_only_notes(config, &bots);
+    }
+    finished
 }
 
 fn grant_args_operations(args: &crate::BotsAccessGrantArgs) -> Vec<i32> {
@@ -1258,13 +1271,17 @@ pub(crate) async fn handle_bridge_operators(
     };
     let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
     let Some((user_id, add)) = change else {
-        return Box::pin(print_bridge_operators(
+        Box::pin(print_bridge_operators(
             realtime,
             &selection,
             json,
             json_format,
         ))
-        .await;
+        .await?;
+        if !json {
+            print_owner_only_notes(config, &selection.bot_user_ids);
+        }
+        return Ok(());
     };
     let subject = proto::AccessSubject {
         subject: Some(proto::access_subject::Subject::UserId(user_id)),
@@ -1304,6 +1321,9 @@ pub(crate) async fn handle_bridge_operators(
              may start with them: {error}"
         )
     })?;
+    if add && !json {
+        print_owner_only_notes(config, &selection.bot_user_ids);
+    }
     finished
 }
 
@@ -1674,6 +1694,7 @@ pub(crate) async fn handle_bot_management(
                         println!("Anyone on Inline can message this bot.");
                     }
                     print_grants(&payload.grants, open);
+                    print_owner_only_notes(config, &[bot_user_id]);
                 }
             }
             BotsAccessCommand::Open(args) => {
@@ -1713,14 +1734,19 @@ pub(crate) async fn handle_bot_management(
                     args.dry_run,
                 ))
                 .await;
-                finish_bulk(
+                let bots: Vec<i64> = results.iter().map(|result| result.bot_user_id).collect();
+                let finished = finish_bulk(
                     "grant",
                     format!("Grant {} access", subject_label(Some(&subject), 0)),
                     args.dry_run,
                     results,
                     json,
                     json_format,
-                )?;
+                );
+                if !json {
+                    print_owner_only_notes(config, &bots);
+                }
+                finished?;
             }
             BotsAccessCommand::Revoke(args)
                 if args.selection.single().is_none() || args.dry_run =>
@@ -1770,6 +1796,7 @@ pub(crate) async fn handle_bot_management(
                         .map(|grant| operations_label(&grant.operations))
                         .unwrap_or_else(|| "-".to_string());
                     println!("Granted {label} access to bot {bot_user_id}: {operations}.");
+                    print_owner_only_notes(config, &[bot_user_id]);
                 }
             }
             BotsAccessCommand::Revoke(args) => {

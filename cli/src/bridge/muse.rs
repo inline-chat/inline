@@ -481,8 +481,7 @@ pub(crate) async fn run_muse_relay(
             _ = super::setup::wait_for_control_shutdown(&mut external_shutdown) => {}
         }
     };
-    // The owner's DM, plus mentions elsewhere by the owner or people it's
-    // shared with; each chat gets its own Muse side chat.
+    // The owner's DM and its threads, each with its own Muse side chat.
     let result = serve_relay(
         RelayHost {
             label: "",

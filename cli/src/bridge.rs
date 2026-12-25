@@ -206,6 +206,9 @@ pub async fn setup_provider(
         for line in crate::bot_sharing::access_summary_lines(outcome.bot_user_id, &sharing, false) {
             println!("{line}");
         }
+        if is_relay_bot(result.provider) {
+            println!("{}", dots::owner_only_note("it"));
+        }
         println!(
             "Provider: {} ({})",
             result.provider, result.provider_version
@@ -2929,6 +2932,30 @@ async fn settle_v1_leftovers(
             safe_diagnostic(&error.to_string())
         );
     }
+}
+
+/// What `inline bots access` adds for each of `bot_user_ids` that is a relayed
+/// bot of this machine's bridge.
+pub(crate) fn owner_only_notes(config: &Config, bot_user_ids: &[i64]) -> Vec<String> {
+    let installed = load_installed_account(config).ok().flatten();
+    let providers = installed.map_or_else(Vec::new, |loaded| loaded.account.providers);
+    providers
+        .iter()
+        .filter_map(|provider| {
+            let (name, extra) = match provider.provider_id.as_str() {
+                dots::DOTS_PROVIDER_ID => ("your ChatGPT Dot", Vec::new()),
+                muse::MUSE_PROVIDER_ID => ("Muse", Vec::new()),
+                grok_bot::GROKBOT_PROVIDER_ID => (
+                    "Grok Bot",
+                    grok_bot::extra_bot_user_ids(&provider.state_dir),
+                ),
+                _ => return None,
+            };
+            let mut bots = extra.iter().chain([&provider.bot_user_id]);
+            bots.any(|bot| bot_user_ids.contains(bot))
+                .then(|| dots::owner_only_note(name))
+        })
+        .collect()
 }
 
 fn is_relay_bot(provider_id: &str) -> bool {
