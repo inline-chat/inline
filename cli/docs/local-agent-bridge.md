@@ -166,6 +166,9 @@ Mid-turn direct input steers the running turn when the provider supports it.
 
 `/stop` and `/release` stop the agent before Inline hears of it
 (`Actor::stop`, `Actor::hand_back`), so a slow Inline does not keep it working.
+One stop also ends the command a Codex turn started and left running
+(`SessionInner::stop_terminals_since`); one from an earlier turn goes on until
+the next stop.
 A control or a button press enters its chat's queue in order; its answer is
 told beside the run loop (`Runtime::tell`), so other chats go on meanwhile.
 

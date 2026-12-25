@@ -1248,6 +1248,43 @@ impl SessionInner {
         self.emit_all(events);
     }
 
+    /// Ends the commands the stopped turn left running: Codex's interrupt ends
+    /// only the turn. The ones that ran `before` it, a dev server from an
+    /// earlier answer, stay, as do all in a Codex that has no call for it.
+    async fn stop_terminals_since(
+        self: Arc<Self>,
+        before: Vec<inline_agent_bridge::harness::ChildRef>,
+    ) {
+        use inline_agent_bridge::harness::OpKind;
+        let Some(connection) = self.connection.upgrade() else {
+            return;
+        };
+        if !connection.availability.op(OpKind::StopChild).is_supported() {
+            return;
+        }
+        self.refresh_terminals().await;
+        let mut started = self.terminals.lock().expect("terminals poisoned").clone();
+        started.retain(|terminal| !before.contains(terminal));
+        if started.is_empty() {
+            return;
+        }
+        let ended = started.iter().map(|terminal| {
+            connection.request(Request {
+                method: "thread/backgroundTerminals/terminate",
+                params: json!({"threadId": self.thread, "processId": terminal.id.as_str()}),
+            })
+        });
+        for result in futures_util::future::join_all(ended).await {
+            if let Err(error) = result {
+                log::info!(
+                    target: "inline_agent_driver_codex::harness",
+                    "phase=terminal_not_stopped error={error}"
+                );
+            }
+        }
+        self.refresh_terminals().await;
+    }
+
     /// Lists the whole native queue, every page, and publishes it.
     async fn refresh_queue(self: &Arc<Self>) -> Result<Vec<QueuedInput>, PeerError> {
         let Some(connection) = self.connection.upgrade() else {
@@ -1708,6 +1745,8 @@ impl Session for CodexSession {
                 effort.as_deref(),
                 &op,
             );
+            let terminals = &self.inner.terminals;
+            let before = terminals.lock().expect("terminals poisoned").clone();
             let response = match request {
                 Ok(request) => self.connection.request(request).await.map_err(op_error),
                 Err(error) => Err(error),
@@ -1716,6 +1755,12 @@ impl Session for CodexSession {
             // when it had already ended.
             if matches!(op, Op::Interrupt { .. }) {
                 self.interrupt_sub_agents().await;
+                // Codex answers once the turn has ended, so what it started is
+                // all there to list. The Stop doesn't wait for it.
+                if response.is_ok() {
+                    let session = self.inner.clone();
+                    tokio::spawn(async move { session.stop_terminals_since(before).await });
+                }
             }
             if let Op::StopChild { child } = &op {
                 match child.kind {
@@ -2684,8 +2729,9 @@ done
     /// are available) and a thread whose effort is `high`. `turn/steer`
     /// refuses: during a review for input "review-steer", otherwise with
     /// "no active turn to steer". `after` runs once a turn starts; it may
-    /// redefine `interrupted`, which answers `turn/interrupt`, and touch
-    /// `$0.terminal`, the one background terminal, which `terminate` removes.
+    /// redefine `interrupted` and `terminated`, which answer `turn/interrupt`
+    /// and `terminate`, and touch `$0.terminal`, the one background terminal,
+    /// which `terminate` removes.
     #[cfg(unix)]
     fn steering_app_server(dir: &std::path::Path, after: &str) -> CodexHarness {
         use std::os::unix::fs::PermissionsExt;
@@ -2714,6 +2760,7 @@ if [ "$1" = "app-server" ] && [ "$2" = "generate-json-schema" ]; then
 fi
 [ "$1" = "app-server" ] && [ -z "$2" ] || exit 1
 interrupted() { printf '{"id":%s,"result":{}}\n' "$id"; }
+terminated() { printf '{"id":%s,"result":{"terminated":true}}\n' "$id"; }
 while IFS= read -r line; do
   case "$line" in *'"id":'*) printf '%s\n' "$line" >> "$0.requests" ;; esac
   id=$(printf '%s\n' "$line" | grep -o '"id":[0-9]*' | head -n 1 | cut -d: -f2)
@@ -2736,7 +2783,7 @@ while IFS= read -r line; do
       printf '{"id":%s,"result":{"data":[%s],"nextCursor":null}}\n' "$id" "$terminal" ;;
     *'"method":"thread/backgroundTerminals/terminate"'*)
       rm -f "$0.terminal"
-      printf '{"id":%s,"result":{"terminated":true}}\n' "$id" ;;
+      terminated ;;
     *'"method":"turn/steer"'*'review-steer'*)
       printf '{"id":%s,"error":{"code":-32600,"message":"cannot steer a review turn","data":{"message":"cannot steer a review turn","codexErrorInfo":{"activeTurnNotSteerable":{"turnKind":"review"}},"additionalDetails":null}}}\n' "$id" ;;
     *'"method":"turn/steer"'*)
@@ -2924,6 +2971,79 @@ done
         // This one works on its next turn.
         let working = session.control(stop()).await;
         assert!(matches!(working, Err(OpError::Rejected(_))), "{working:?}");
+    }
+
+    /// The commands the app-server was asked to end.
+    #[cfg(unix)]
+    fn terminated(log: &str) -> Vec<String> {
+        log.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|request| request["method"] == "thread/backgroundTerminals/terminate")
+            .map(|request| {
+                assert_eq!(request["params"]["threadId"], "thr-1");
+                request["params"]["processId"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_stop_also_ends_the_command_its_turn_started() {
+        // The second app-server never says whether the command ended.
+        for silent in ["", "terminated() { :; }\n"] {
+            let dir = tempfile::tempdir().expect("temporary directory");
+            let harness =
+                steering_app_server(dir.path(), &format!("{silent}touch \"$0.terminal\""));
+            let session = harness.open(start_spec(dir.path())).await.expect("open");
+            session
+                .send(owner_input("in-1", "hello", Delivery::Turn))
+                .await
+                .expect("send");
+            logged(dir.path(), "turn/start").await;
+            let stop = session.control(Op::Interrupt {
+                cancel_queued: false,
+            });
+            tokio::time::timeout(Duration::from_secs(5), stop)
+                .await
+                .expect("Stop doesn't wait for the command")
+                .expect("stop");
+            let log = logged(dir.path(), "backgroundTerminals/terminate").await;
+            assert_eq!(terminated(&log), ["7"]);
+            if silent.is_empty() {
+                children_reach(&session, 0).await;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_leaves_the_command_of_an_earlier_answer_running() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        // The first turn ends by itself and leaves its command running.
+        let after = r#"[ -f "$0.terminal" ] && : > "$0.second"
+      touch "$0.terminal"
+      [ -f "$0.second" ] || printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"completed"}}}'"#;
+        let harness = steering_app_server(dir.path(), after);
+        let session = harness.open(start_spec(dir.path())).await.expect("open");
+        for id in ["in-1", "in-2"] {
+            session
+                .send(owner_input(id, "hello", Delivery::Turn))
+                .await
+                .expect("send");
+            children_reach(&session, 1).await;
+        }
+        session
+            .control(Op::Interrupt {
+                cancel_queued: false,
+            })
+            .await
+            .expect("stop");
+        // The list read after the Stop, then nothing more.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let log = std::fs::read_to_string(dir.path().join("codex.requests")).expect("requests");
+        assert!(log.contains("turn/interrupt"), "{log}");
+        assert!(terminated(&log).is_empty(), "{log}");
+        assert_eq!(session.live_work().children.len(), 1);
     }
 
     /// Otherwise the thread is never let go while nothing runs in it.

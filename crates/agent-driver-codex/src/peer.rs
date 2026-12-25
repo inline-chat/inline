@@ -102,7 +102,8 @@ struct OutgoingFrame {
 /// Requests that change nothing, so a timeout may abandon them and keep the
 /// connection. `thread/sample` is a model call (the next-prompt suggestion
 /// after every turn): a slow or rate-limited model must not end every
-/// session on the app-server.
+/// session on the app-server. Nor must a command that is slow to end: asking
+/// twice changes nothing, and the list says what still runs.
 fn may_abandon(method: &str) -> bool {
     matches!(
         method,
@@ -115,6 +116,7 @@ fn may_abandon(method: &str) -> bool {
             | "thread/sample"
             | "thread/queue/list"
             | "thread/backgroundTerminals/list"
+            | "thread/backgroundTerminals/terminate"
             | "project/list"
             | "model/list"
             | "config/read"
@@ -1251,21 +1253,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slow_prompt_suggestion_times_out_without_closing_the_connection() {
+    async fn a_slow_suggestion_or_command_times_out_without_closing_the_connection() {
         let (client, _server) = tokio::io::duplex(4096);
         let (client_reader, client_writer) = tokio::io::split(client);
         let peer = CodexPeer::new(client_reader, client_writer, 1);
 
-        let result = peer
-            .request_with_timeout("thread/sample", json!({}), Duration::from_millis(10))
-            .await;
+        for slow in ["thread/sample", "thread/backgroundTerminals/terminate"] {
+            let result = peer
+                .request_with_timeout(slow, json!({}), Duration::from_millis(10))
+                .await;
 
-        assert!(matches!(
-            result,
-            Err(PeerError::Timeout(method)) if method == "thread/sample"
-        ));
-        assert!(!peer.closed.load(Ordering::Acquire));
-        assert!(peer.pending.lock().expect("pending map").is_empty());
+            assert!(matches!(
+                result,
+                Err(PeerError::Timeout(method)) if method == slow
+            ));
+            assert!(!peer.closed.load(Ordering::Acquire));
+            assert!(peer.pending.lock().expect("pending map").is_empty());
+        }
     }
 
     #[tokio::test]
