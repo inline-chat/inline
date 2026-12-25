@@ -170,10 +170,21 @@ pub(super) fn service_definition_path(_label: &str) -> io::Result<PathBuf> {
     ))
 }
 
+/// Whether the bridge service runs without error reporting. Turned off (`told`)
+/// where the command runs that writes the definition, it is off for the bridge
+/// too. A shell that says nothing keeps what the service has.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(super) fn telemetry_off(told: Option<bool>, definition: &Path) -> bool {
+    told.unwrap_or_else(|| {
+        std::fs::read_to_string(definition).is_ok_and(|text| text.contains("INLINE_CLI_TELEMETRY"))
+    })
+}
+
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn render_launch_agent_plist(
     account: &AccountBridgeConfig,
     paths: &BridgePaths,
+    telemetry_off: bool,
 ) -> io::Result<String> {
     let service_binary = utf8_service_path(&account.service_binary, "bridge service binary")?;
     let config = utf8_service_path(&paths.config, "bridge config")?;
@@ -232,7 +243,7 @@ pub(super) fn render_launch_agent_plist(
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>{provider_path}</string>
+    <string>{provider_path}</string>{telemetry}
   </dict>
   <key>WorkingDirectory</key>
   <string>{workspace}</string>
@@ -256,6 +267,11 @@ pub(super) fn render_launch_agent_plist(
 "#,
         label = xml_escape(&account.service_label),
         provider_path = xml_escape(&account.provider_path),
+        telemetry = if telemetry_off {
+            "\n    <key>INLINE_CLI_TELEMETRY</key>\n    <string>off</string>"
+        } else {
+            ""
+        },
         workspace = xml_escape(root),
         stdout = xml_escape(stdout_log),
         stderr = xml_escape(stderr_log),
@@ -266,6 +282,7 @@ pub(super) fn render_launch_agent_plist(
 pub(super) fn render_systemd_user_unit(
     account: &AccountBridgeConfig,
     paths: &BridgePaths,
+    telemetry_off: bool,
 ) -> io::Result<String> {
     let service_binary = utf8_service_path(&account.service_binary, "bridge service binary")?;
     let config = utf8_service_path(&paths.config, "bridge config")?;
@@ -317,12 +334,13 @@ Type=simple\n\
 ExecStart={exec_start}\n\
 WorkingDirectory={}\n\
 Environment={}\n\
+{}\
 Restart=on-failure\n\
 RestartSec=10s\n\
 RestartPreventExitStatus=78\n\
 TimeoutStartSec=30s\n\
 TimeoutStopSec=30s\n\
-KillMode=control-group\n\
+KillMode=mixed\n\
 UMask=0077\n\
 NoNewPrivileges=true\n\
 \n\
@@ -330,6 +348,11 @@ NoNewPrivileges=true\n\
 WantedBy=default.target\n",
         systemd_path(root),
         systemd_directive_quote(&format!("PATH={}", account.provider_path)),
+        if telemetry_off {
+            "Environment=INLINE_CLI_TELEMETRY=off\n"
+        } else {
+            ""
+        },
     ))
 }
 

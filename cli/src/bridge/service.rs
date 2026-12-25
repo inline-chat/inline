@@ -1755,7 +1755,8 @@ fn refresh_launch_agent_plist(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
 ) -> io::Result<()> {
-    let plist = render_launch_agent_plist(account, paths)?;
+    let telemetry_off = telemetry_off(crate::telemetry::turned_off(), path);
+    let plist = render_launch_agent_plist(account, paths, telemetry_off)?;
     write_private_bytes(path, plist.as_bytes(), 0o600)
 }
 
@@ -1765,7 +1766,8 @@ fn refresh_systemd_user_unit(
     account: &AccountBridgeConfig,
 ) -> io::Result<PathBuf> {
     let unit_path = service_definition_path(&account.service_label)?;
-    let unit = render_systemd_user_unit(account, paths)?;
+    let telemetry_off = telemetry_off(crate::telemetry::turned_off(), &unit_path);
+    let unit = render_systemd_user_unit(account, paths, telemetry_off)?;
     write_private_bytes(&unit_path, unit.as_bytes(), 0o600)?;
     verify_systemd_unit(&unit_path)?;
     run_systemctl(["--user", "daemon-reload"])?;
@@ -1806,7 +1808,8 @@ fn service_definition_check(
     }
     #[cfg(target_os = "linux")]
     {
-        let expected = match render_systemd_user_unit(account, paths) {
+        let telemetry_off = telemetry_off(None, path);
+        let expected = match render_systemd_user_unit(account, paths, telemetry_off) {
             Ok(unit) => unit,
             Err(error) => {
                 return Check {

@@ -388,13 +388,16 @@ pub struct CommandSpec {
 
 /// Whether a host environment variable must not reach the CLI. The CLI's own
 /// credential names (`ANTHROPIC_*`, `CLAUDE_*`, cloud provider auth) survive;
-/// other secret-looking names and every `INLINE_*` name do not.
+/// other secret-looking names and every `INLINE_*` name do not, except that
+/// error reporting turned off stays off in the bridge's own helpers.
 pub fn should_scrub_environment_name(name: &OsStr, allow: &[String]) -> bool {
     let Some(name) = name.to_str() else {
         return true;
     };
     let uppercase = name.to_ascii_uppercase();
-    if ALWAYS_REMOVE_ENVIRONMENT.contains(&uppercase.as_str()) || uppercase.starts_with("INLINE_") {
+    if ALWAYS_REMOVE_ENVIRONMENT.contains(&uppercase.as_str())
+        || (uppercase.starts_with("INLINE_") && uppercase != "INLINE_CLI_TELEMETRY")
+    {
         return true;
     }
     if allow
@@ -545,6 +548,7 @@ mod tests {
             "CLAUDE_CONFIG_DIR",
             "CLAUDE_CODE_OAUTH_TOKEN",
             "AWS_ACCESS_KEY_ID",
+            "INLINE_CLI_TELEMETRY",
             "SSH_AUTH_SOCK",
         ] {
             assert!(

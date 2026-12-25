@@ -382,7 +382,17 @@ async fn stop_with_timeout(
     if child.try_wait()?.is_some() {
         return Ok(());
     }
-    let _ = service::control_request(paths, secrets, ControlCommand::Shutdown).await;
+    let told = service::control_request(paths, secrets, ControlCommand::Shutdown).await;
+    // One that waits to start again has no control socket yet, and only this
+    // process hears the service manager's stop.
+    #[cfg(unix)]
+    if let Some(pid) = child.id()
+        && !told.is_ok_and(|told| told.status == "stopping" && told.process_id == pid)
+    {
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    }
+    #[cfg(not(unix))]
+    drop(told);
     if tokio::time::timeout(timeout, child.wait()).await.is_err() {
         // Callers use this only after an authenticated drain or explicit service stop.
         child.start_kill()?;
@@ -1268,6 +1278,14 @@ mod tests {
         // of idle threads when recovery cases run concurrently.
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             if behavior == "hang" { std::future::pending::<()>().await; }
+            if behavior == "no_socket" {
+                use tokio::signal::unix::{SignalKind, signal};
+                let mut terminate = signal(SignalKind::terminate()).unwrap();
+                append("waits");
+                terminate.recv().await;
+                append("stop no_socket");
+                return;
+            }
             let _ = fs::remove_file(&paths.control_socket);
             let listener = tokio::net::UnixListener::bind(&paths.control_socket).unwrap();
             if behavior == "journal_failure" {
@@ -1418,6 +1436,21 @@ mod tests {
         stop_with_timeout(&mut child, &f.paths, &f.secrets, QUICK.stop)
             .await
             .unwrap();
+    }
+
+    /// With `KillMode=mixed` systemd tells only the supervisor to stop.
+    #[tokio::test]
+    async fn a_worker_without_a_control_socket_yet_hears_the_stop() {
+        let f = Fixture::new();
+        let mut child = launch(&f.artifact("no_socket"), &f.paths, &f.store).unwrap();
+        let trace = || fs::read_to_string(f.paths.root.join("trace")).unwrap_or_default();
+        while !trace().ends_with("waits\n") {
+            tokio::time::sleep(QUICK.poll).await;
+        }
+        stop_with_timeout(&mut child, &f.paths, &f.secrets, TRIAL.stop)
+            .await
+            .unwrap();
+        assert!(trace().ends_with("stop no_socket\n"), "{}", trace());
     }
 
     #[test]

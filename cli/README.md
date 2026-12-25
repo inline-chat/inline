@@ -224,7 +224,7 @@ npx skills add https://github.com/inline-chat/inline/tree/main/skills/inline --g
 | `INLINE_DATA_DIR` | Data directory (default `~/.local/share/inline`) |
 | `INLINE_API_BASE_URL`, `INLINE_REALTIME_URL` | Point at another server |
 | `INLINE_DISABLE_AUTOUPDATE=1` | Turn off background updates |
-| `INLINE_CLI_TELEMETRY=off` | Turn off error reporting |
+| `INLINE_CLI_TELEMETRY=off` | Turn off error reporting; run `inline bridge restart` with it set to turn it off for the bridge too |
 | `NO_COLOR`, `CLICOLOR_FORCE`, `COLUMNS` | Terminal color and width |
 
 ## Troubleshooting
