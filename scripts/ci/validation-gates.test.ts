@@ -97,7 +97,9 @@ describe("Apple selection", () => {
     const allFull = Object.fromEntries(validationJobs.apple.map((lane) => [lane, full(lane)]))
     expect(selectAppleLanes("push", allFull)).toEqual([])
     expect(selectAppleLanes("pull_request", allFull)).toEqual([])
-    expect(selectAppleLanes("pull_request", { "macos-app": debug("macos-app") })).toEqual(["contracts", "swift-main", "swift-utilities", "ios-app"])
+    for (const event of ["push", "pull_request"]) {
+      expect(selectAppleLanes(event, { "macos-app": debug("macos-app") })).toEqual(["contracts", "swift-main", "swift-utilities", "ios-app"])
+    }
   })
   it("skips agent pull requests unless they carry the apple-ci label", () => {
     expect(selectAppleLanes("pull_request", {}, { headRef: "claude/fix-scroll", labels: [] })).toEqual([])
@@ -106,10 +108,10 @@ describe("Apple selection", () => {
     expect(selectAppleLanes("pull_request", {}, { headRef: "mo/fix-scroll", labels: [] })).toEqual(validationJobs.apple)
     expect(selectAppleLanes("push", {}, { headRef: "claude/fix-scroll" })).toEqual(validationJobs.apple)
   })
-  it("requires a Release-qualified marker for app lanes on main", () => {
-    expect(selectAppleLanes("push", { ...Object.fromEntries(validationJobs.apple.map((lane) => [lane, full(lane)])), "macos-app": debug("macos-app") })).toEqual(["macos-app"])
-    expect(appleBuildMode("pull_request", "macos-app")).toBe("debug")
-    expect(appleBuildMode("push", "macos-app")).toBe("full")
+  it("builds apps in Debug on pull requests and main, and Release too on manual runs", () => {
+    for (const lane of ["macos-app", "ios-app"]) {
+      expect(["pull_request", "push", "workflow_dispatch"].map((event) => appleBuildMode(event, lane))).toEqual(["debug", "debug", "full"])
+    }
     expect(appleBuildMode("pull_request", "swift-main")).toBe("full")
   })
 })
@@ -143,18 +145,18 @@ describe("Apple markers", () => {
     const jobs = parse(readFileSync(path.join(repoRoot, ".github/workflows/apple-validation.yml"), "utf8")).jobs
     expect(Object.fromEntries(every.map((lane) => [lane, jobs[lane].name]))).toEqual(appleLaneJobNames)
   })
-  it("main reuses a pull request's lanes except the Debug-only apps", async () => {
-    expect(await lanesRun("push", github())).toEqual(["macos-app", "ios-app"])
+  it("main reuses every lane of a pull request, apps included", async () => {
+    expect(await lanesRun("push", github())).toEqual([])
     expect(await lanesRun("pull_request", github())).toEqual([])
   })
-  it("main and pull requests reuse every lane of a full run", async () => {
+  it("main and pull requests reuse every lane of a main or manual run", async () => {
     for (const event of ["push", "workflow_dispatch"]) {
       expect(await lanesRun("push", github({ event }))).toEqual([])
       expect(await lanesRun("pull_request", github({ event }))).toEqual([])
     }
   })
-  it("never accepts a full app marker from a pull request, which builds Debug only", async () => {
-    expect(await lanesRun("push", github({ mode: "full" }))).toEqual(["macos-app", "ios-app"])
+  it("never accepts an app marker that claims Release from a run that builds Debug only", async () => {
+    for (const event of ["pull_request", "push"]) expect(await lanesRun("push", github({ event, mode: "full" }))).toEqual(["macos-app", "ios-app"])
   })
   it("runs a lane whose inputs differ or that left no marker", async () => {
     expect(await lanesRun("push", github({ event: "push" }), { ...hashes, "swift-main": "def" })).toEqual(["swift-main"])

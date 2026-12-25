@@ -60,7 +60,8 @@ describe("public CI contracts", () => {
     // Only the selector may read other runs, and nothing in this workflow may write.
     expect(apple.permissions).toEqual({ contents: "read" })
     expect(Object.entries(apple.jobs).flatMap(([job, { permissions }]) => permissions ? [[job, permissions]] : [])).toEqual([["changes", { contents: "read", actions: "read" }]])
-    expect(source).toContain("APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'pull_request' && 'Debug' || 'Debug Release' }}")
+    // Both app lanes build what appleBuildMode says: Debug, and Release too on manual runs.
+    expect(source.match(/APPLE_CI_CONFIGURATIONS: .*/g)).toEqual(Array(2).fill("APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'workflow_dispatch' && 'Debug Release' || 'Debug' }}"))
     const integrations = workflow("integrations.yml")
     for (const job of ["rust-workspace", "rust-lint", "shared-packages", "candidate-packages", "packed-consumers", "workflow-and-release-contracts"]) {
       expect(integrations.jobs[job], job).toBeDefined()
@@ -136,6 +137,23 @@ describe("public CI contracts", () => {
     expect(publish.indexOf("Validate exact Hermes release artifact against real host")).toBeLessThan(
       publish.indexOf("Retain the exact checked artifact and integrity receipt"),
     )
+  })
+
+  it("runs the dependency audit and the random Grid test daily, not in required checks", () => {
+    for (const name of ["integrations.yml", "server-test.yml", "apple-validation.yml"]) {
+      expect(read(`.github/workflows/${name}`), name).not.toMatch(/security-audit|GRID_STRESS_SEEDS/)
+    }
+    for (const [name, command] of [["dependency-audit.yml", "bun server/scripts/security-audit.ts"], ["grid-stress.yml", "--filter GridRoomServiceStressTests"]] as const) {
+      const daily = workflow(name)
+      expect(Object.keys(daily.on).sort(), name).toEqual(["schedule", "workflow_dispatch"])
+      expect(daily.permissions, name).toEqual({ contents: "read" })
+      expect(read(`.github/workflows/${name}`), name).toContain(command)
+    }
+    // The workflow finds the suite by these names, and the suite runs only when it is given seeds.
+    const suite = read("apple/InlineKit/Tests/InlineGridTests/GridRoomServiceStressTests.swift")
+    expect(suite).toContain("struct GridRoomServiceStressTests")
+    expect(suite).toContain('"Grid rooms in random order"')
+    expect(suite).toContain('.enabled(if: ProcessInfo.processInfo.environment["GRID_STRESS_SEEDS"] != nil')
   })
 
   it("keeps moving upstream hosts out of the CI that gates deploys, and on the compatibility schedules", () => {

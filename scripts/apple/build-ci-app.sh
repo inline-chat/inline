@@ -26,7 +26,7 @@ case "$platform" in
     ;;
 esac
 
-# Pull requests build Debug only; main and manual runs also build the shipping Release.
+# Pull requests and main build Debug; manual runs also build the shipping Release.
 case "${APPLE_CI_CONFIGURATIONS:-Debug Release}" in
   "Debug") configurations=(Debug) ;;
   "Debug Release") configurations=(Debug Release) ;;
