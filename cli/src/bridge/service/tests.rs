@@ -140,7 +140,7 @@ fn fixture() -> (AccountBridgeConfig, ProviderInstallationConfig, BridgePaths) {
 #[test]
 fn launch_agent_uses_single_absolute_arguments_and_escapes_xml() {
     let (account, _, paths) = fixture();
-    let plist = render_launch_agent_plist(&account, &paths).unwrap();
+    let plist = render_launch_agent_plist(&account, &paths, false).unwrap();
     assert!(plist.contains("/tmp/Inline &amp; Bridge/bin/inline"));
     assert!(plist.contains("/tmp/Inline &amp; Bridge/accounts/42"));
     assert!(plist.contains("<string>bridge</string>"));
@@ -153,11 +153,34 @@ fn launch_agent_uses_single_absolute_arguments_and_escapes_xml() {
 }
 
 #[test]
+fn error_reporting_turned_off_counts_for_the_service_until_turned_on_again() {
+    let (account, _, paths) = fixture();
+    let directory = tempfile::tempdir().unwrap();
+    let definition = directory.path().join("bridge.service");
+    for render in [render_launch_agent_plist, render_systemd_user_unit] {
+        let write = |told: Option<bool>| {
+            let text = render(&account, &paths, telemetry_off(told, &definition)).unwrap();
+            fs::write(&definition, &text).unwrap();
+            text.contains("INLINE_CLI_TELEMETRY")
+        };
+        assert!(!write(None));
+        assert!(write(Some(true)));
+        assert!(write(None), "a shell that says nothing keeps it off");
+        assert!(!write(Some(false)));
+    }
+    let unit = render_systemd_user_unit(&account, &paths, true).unwrap();
+    assert!(unit.contains("\nEnvironment=INLINE_CLI_TELEMETRY=off\nRestart="));
+    let plist = render_launch_agent_plist(&account, &paths, true).unwrap();
+    assert!(plist.contains("<key>INLINE_CLI_TELEMETRY</key>\n    <string>off</string>\n  </dict>"));
+}
+
+#[test]
 fn launch_agent_refresh_replaces_the_old_background_policy() {
     let (account, _, paths) = fixture();
     let directory = tempfile::tempdir().unwrap();
     let definition = directory.path().join("bridge.plist");
-    let expected = render_launch_agent_plist(&account, &paths).unwrap();
+    let off = crate::telemetry::turned_off() == Some(true);
+    let expected = render_launch_agent_plist(&account, &paths, off).unwrap();
     let old = expected.replace("<string>Standard</string>", "<string>Background</string>");
     assert_ne!(old, expected);
     fs::write(&definition, old).unwrap();
@@ -181,7 +204,7 @@ fn systemd_unit_uses_absolute_args_restart_bounds_and_no_secrets() {
     let (mut account, _, mut paths) = fixture();
     paths.root = PathBuf::from("/tmp/A Project/%work");
     account.provider_path = "/opt/bin:/home/alice/A $PATH/bin".to_string();
-    let unit = render_systemd_user_unit(&account, &paths).unwrap();
+    let unit = render_systemd_user_unit(&account, &paths, false).unwrap();
     assert!(unit.contains("ExecStart=\"/tmp/Inline & Bridge/bin/inline\" \"bridge\" \"run\""));
     assert!(unit.contains("WorkingDirectory=/tmp/A Project/%%work"));
     assert!(!unit.contains("WorkingDirectory=\""));
@@ -190,7 +213,9 @@ fn systemd_unit_uses_absolute_args_restart_bounds_and_no_secrets() {
     assert!(unit.contains("RestartPreventExitStatus=78"));
     assert!(unit.contains("StartLimitIntervalSec=0"));
     assert!(unit.contains("RestartSec=10s"));
-    assert!(unit.contains("KillMode=control-group"));
+    // Only the bridge is asked to stop. It stops its agents itself; asked at
+    // the same time, they'd look like they had crashed.
+    assert!(unit.contains("KillMode=mixed"));
     assert!(unit.contains("UMask=0077"));
     assert!(unit.contains("NoNewPrivileges=true"));
     assert!(!unit.contains("bot-secret"));
@@ -258,7 +283,7 @@ fn generated_systemd_unit_passes_the_real_systemd_parser() {
     let unit_path = root.path().join("chat.inline.agent-bridge.test.service");
     fs::write(
         &unit_path,
-        render_systemd_user_unit(&account, &paths).unwrap(),
+        render_systemd_user_unit(&account, &paths, false).unwrap(),
     )
     .unwrap();
     let output = match Command::new("systemd-analyze")
@@ -355,7 +380,7 @@ fn non_linux_status_does_not_add_a_service_scope_detail() {
 fn service_rendering_rejects_provider_path_directive_injection() {
     let (mut account, _, paths) = fixture();
     account.provider_path = "/usr/bin\nExecStart=/tmp/other".to_string();
-    assert!(render_systemd_user_unit(&account, &paths).is_err());
+    assert!(render_systemd_user_unit(&account, &paths, false).is_err());
 }
 
 #[test]
@@ -503,7 +528,7 @@ fn a_definition_running_another_config_is_left_alone() {
     let definition = temp.path().join("label.plist");
     // Nothing installed yet.
     ensure_definition_is_ours(&definition, &paths).unwrap();
-    let ours = render_launch_agent_plist(&account, &paths).unwrap();
+    let ours = render_launch_agent_plist(&account, &paths, false).unwrap();
     assert_eq!(definition_config(&ours).as_deref(), paths.config.to_str());
     fs::write(&definition, &ours).unwrap();
     ensure_definition_is_ours(&definition, &paths).unwrap();
@@ -527,7 +552,7 @@ fn a_definition_running_another_config_is_left_alone() {
 #[test]
 fn a_systemd_unit_names_its_config() {
     let (account, _, paths) = fixture();
-    let unit = render_systemd_user_unit(&account, &paths).unwrap();
+    let unit = render_systemd_user_unit(&account, &paths, false).unwrap();
     assert_eq!(definition_config(&unit).as_deref(), paths.config.to_str());
 }
 

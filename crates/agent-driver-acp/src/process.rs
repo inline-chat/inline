@@ -224,7 +224,8 @@ fn should_scrub_acp_environment_name_with_policy(
     };
     let uppercase = name.to_ascii_uppercase();
     if ALWAYS_REMOVE_ENVIRONMENT.contains(&uppercase.as_str())
-        || uppercase.starts_with("INLINE_")
+        // Error reporting turned off stays off in the bridge's own helpers.
+        || (uppercase.starts_with("INLINE_") && uppercase != "INLINE_CLI_TELEMETRY")
         || provider_policy.is_some_and(|policy| policy.removed_exact.contains(&uppercase.as_str()))
     {
         return true;
@@ -377,6 +378,7 @@ mod tests {
             "HOME",
             "SSH_AUTH_SOCK",
             "XDG_CONFIG_HOME",
+            "INLINE_CLI_TELEMETRY",
             "OPENCODE_API_KEY",
             "OPENCODE_AUTH_CONTENT",
         ] {

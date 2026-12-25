@@ -535,7 +535,8 @@ pub fn should_scrub_codex_environment_name(name: &std::ffi::OsStr) -> bool {
 
     // Inline is the host bridge. No Inline variable is a Codex requirement,
     // including future bridge/config secrets that have not been enumerated.
-    if uppercase.starts_with("INLINE_") {
+    // Error reporting turned off stays off in the bridge's own helpers.
+    if uppercase.starts_with("INLINE_") && uppercase != "INLINE_CLI_TELEMETRY" {
         return true;
     }
     if PROVIDER_ENVIRONMENT_PREFIXES
@@ -926,6 +927,7 @@ mod tests {
             "SSH_AUTH_SOCK",
             "XDG_CONFIG_HOME",
             "CODEX_HOME",
+            "INLINE_CLI_TELEMETRY",
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
         ] {
