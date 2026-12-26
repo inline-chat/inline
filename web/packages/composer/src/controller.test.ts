@@ -1100,6 +1100,70 @@ describe("paste before the paste module arrives", () => {
     expect(controller.doc.peek().text).toBe("one Xthree")
   })
 
+  it("is plain text at once, and takes its formatting later as the same step to undo", async () => {
+    const { controller, arrivals } = lateSetup("ab")
+    controller.setSelection(collapsed(1))
+    controller.paste({ html: "<ul><li>X</li></ul>", text: "X" })
+    expect(controller.doc.peek()).toMatchObject({ text: "aXb", entities: [], selection: collapsed(2) })
+    arrivals[0]!(fakeModule("• X"))
+    await controller.latePastes()
+    expect(controller.doc.peek()).toMatchObject({ text: "a• Xb", entities: [{ type: "bold", offset: 1, length: 3 }], selection: collapsed(4) })
+    controller.undo()
+    expect(controller.doc.peek().text).toBe("ab")
+  })
+
+  it("never lands inside a word, however much was typed and moved since", async () => {
+    const { controller, arrivals } = lateSetup("one two")
+    controller.setSelection(collapsed(3))
+    controller.paste({ html: "<b>X</b>" })
+    // Nothing to show yet. Changes on both sides of its place, which one comparison at the end would read as one.
+    controller.setSelection(collapsed(0))
+    controller.insertText("zero ")
+    controller.setSelection(collapsed(12))
+    controller.insertText(" three")
+    arrivals[0]!(fakeModule())
+    await controller.latePastes()
+    expect(controller.doc.peek().text).toBe("zero oneX two three")
+  })
+
+  it("goes with the message when that is sent first, and formats nothing in the next one", async () => {
+    const { controller, arrivals, sent } = lateSetup("")
+    controller.paste({ html: "<b>X</b>", text: "X" })
+    void controller.send()
+    controller.insertText("next X")
+    arrivals[0]!(fakeModule())
+    await controller.latePastes()
+    expect(sent.map((request) => request.text)).toEqual(["X"])
+    expect(controller.doc.peek()).toMatchObject({ text: "next X", entities: [] })
+  })
+
+  it("leaves plain text that was changed since as it is", async () => {
+    const { controller, arrivals } = lateSetup("")
+    controller.paste({ html: "<b>pasted</b>", text: "pasted" })
+    controller.setSelection(collapsed(5))
+    controller.deleteBackward()
+    arrivals[0]!(fakeModule("pasted"))
+    await controller.latePastes()
+    expect(controller.doc.peek()).toMatchObject({ text: "pastd", entities: [] })
+  })
+
+  it("without a plain text, still reaches the chat when that was left or the message sent", async () => {
+    const chatText = createChatText()
+    const arrivals: ((module: PasteModule) => void)[] = []
+    const loadPaste = () => new Promise<PasteModule>((resolve) => arrivals.push(resolve))
+    const first = setup({ chatText, loadPaste })
+    first.controller.insertText("typed")
+    first.controller.paste({ html: "<b>X</b>" })
+    first.controller.dispose()
+    const second = setup({ chatText, loadPaste })
+    expect(second.controller.doc.peek().text).toBe("typed")
+    arrivals[0]!(fakeModule())
+    await first.controller.latePastes()
+    expect(second.controller.doc.peek().text).toBe("X\ntyped")
+    second.controller.dispose()
+    expect(second.saves.at(-1)!.text).toBe("X\ntyped")
+  })
+
   it("pastes plain text and its own payloads at once, without loading the module", () => {
     const { controller, loads } = lateSetup("")
     controller.paste({ text: "plain", html: "<b>plain</b>" }, { plain: true })
@@ -1111,7 +1175,7 @@ describe("paste before the paste module arrives", () => {
   it("never drops or reorders keystrokes typed while it loads", async () => {
     const { controller, arrivals } = lateSetup("ab")
     controller.setSelection(collapsed(1))
-    expect(controller.paste({ html: "<b>X</b>", text: "X" })).toBe(true)
+    expect(controller.paste({ html: "<b>X</b>" })).toBe(true)
     expect(controller.doc.peek().text).toBe("ab")
     for (const ch of "123") controller.insertText(ch)
     expect(controller.doc.peek().text).toBe("a123b")
@@ -1127,7 +1191,7 @@ describe("paste before the paste module arrives", () => {
 
   it("keeps two pastes in the order they were made, a late one before a quick one after it", async () => {
     const { controller, arrivals } = lateSetup("")
-    controller.paste({ html: "<b>X</b>", text: "X" })
+    controller.paste({ html: "<b>X</b>" })
     controller.paste({ text: "Y" })
     expect(controller.doc.peek().text).toBe("Y")
     arrivals[0]!(fakeModule())
@@ -1138,7 +1202,7 @@ describe("paste before the paste module arrives", () => {
   it("inserts at the place a deletion before it moved", async () => {
     const { controller, arrivals } = lateSetup("hello world")
     controller.setSelection(collapsed(11))
-    controller.paste({ html: "<b>X</b>", text: "X" })
+    controller.paste({ html: "<b>X</b>" })
     controller.setSelection(collapsed(5))
     controller.deleteBackward()
     expect(controller.doc.peek().text).toBe("hell world")
@@ -1148,7 +1212,7 @@ describe("paste before the paste module arrives", () => {
     expect(controller.doc.peek().selection).toEqual(collapsed(4))
   })
 
-  it("falls back to the plain text when the module cannot load, and inserts nothing after dispose", async () => {
+  it("falls back to the plain text when the module cannot load, and changes nothing after dispose", async () => {
     const a = lateSetup("")
     a.controller.paste({ html: "<b>X</b>", text: "plain" })
     a.failures[0]!(new Error("offline"))
@@ -1160,7 +1224,8 @@ describe("paste before the paste module arrives", () => {
     b.controller.dispose()
     b.arrivals[0]!(fakeModule())
     await b.controller.latePastes()
-    expect(b.controller.doc.peek().text).toBe("")
+    expect(b.controller.doc.peek()).toMatchObject({ text: "X", entities: [] })
+    expect(b.saves.map((save) => save.text)).toEqual(["X"])
   })
 
   it("drops external HTML late at the drop point", async () => {

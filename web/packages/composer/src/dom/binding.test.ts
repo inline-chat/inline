@@ -552,23 +552,23 @@ describe("clipboard", () => {
     expect(root.querySelector("script")).toBeNull()
   })
 
-  it("reads an HTML paste inside the event and inserts it when the paste module arrives, before what was typed meanwhile", async () => {
+  it("reads an HTML paste inside the event: its plain text is there at once and takes the formatting when the paste module arrives, before what was typed meanwhile", async () => {
     let arrive!: (module: PasteModule) => void
     const loadPaste = () => new Promise<PasteModule>((resolve) => (arrive = resolve))
     const { root, controller } = mount({ text: "ab" }, { loadPaste })
     setCaret(lines(root)[0]!.firstChild!, 1)
     const event = clipboard("paste", { "text/html": "<b>X</b>", "text/plain": "X" })
     expect(fire(root, event)).toBe(true)
-    // The event is over; its DataTransfer is gone. Nothing was inserted yet.
+    // The event is over; its DataTransfer is gone.
     event.clipboardData!.clearData()
-    expect(controller.doc.peek().text).toBe("ab")
+    expect(readDomText(root)).toBe("aXb")
     expect(controller.hasLatePaste()).toBe(true)
     // The user types at the caret, through the browser (read back from the DOM).
     const text = lines(root)[0]!.firstChild!
-    text.nodeValue = "ayzb"
-    setCaret(text, 3)
+    text.nodeValue = "aXyzb"
+    setCaret(text, 4)
     fire(root, new InputEvent("input", { inputType: "insertText", data: "z", bubbles: true }))
-    expect(controller.doc.peek().text).toBe("ayzb")
+    expect(controller.doc.peek()).toMatchObject({ text: "aXyzb", entities: [] })
     arrive(await import("../paste"))
     await controller.latePastes()
     expect(controller.doc.peek().text).toBe("aXyzb")
