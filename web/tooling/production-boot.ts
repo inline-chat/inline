@@ -2,7 +2,8 @@
  * Boot the production build the way it is deployed: `tooling/serve.ts` with
  * the hosting headers (the full content policy, Trusted Types enforced), in
  * the installed Google Chrome, signed out. Fails on any page error, any
- * content-policy violation, or a page that renders nothing.
+ * content-policy violation, a page that renders nothing, or a missing file
+ * that a cache may keep as missing.
  *
  * The browser checks run the development server, which carries no content
  * policy, so they cannot see this. The 0.1 alpha shipped a build that never
@@ -41,6 +42,10 @@ try {
     if (Date.now() - started > 20_000) throw new Error(`The production server did not answer on ${base} within 20 s.`)
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
+
+  const missing = await fetch(`${base}/assets/none-00000000.js`)
+  const kept = missing.headers.get("cache-control")
+  if (missing.status !== 404 || kept !== "no-store") problems.push(`a missing file: ${missing.status}, cache-control ${kept}`)
 
   const browser = await chromium.launch({ channel: "chrome", headless: true })
   try {

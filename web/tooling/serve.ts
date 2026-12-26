@@ -16,6 +16,9 @@ const root = resolve(process.argv[2] ?? join(import.meta.dir, "..", "dist"))
 const port = Number(process.env.PORT ?? 3000)
 const headers = securityHeaders()
 
+/** Kept by nobody: while a deploy swaps two builds, the one without a file must not answer for the one that has it. */
+const notFound = () => new Response("Not Found", { status: 404, headers: { ...headers, "Cache-Control": "no-store" } })
+
 const fileFor = async (pathname: string) => {
   let decoded: string
   try {
@@ -40,10 +43,10 @@ const server = Bun.serve({
     let file = await fileFor(pathname)
     if (!file) {
       // A missing hashed asset is a 404, not the document (a stale tab after a deploy reloads).
-      if (pathname.startsWith("/assets/")) return new Response("Not Found", { status: 404, headers })
+      if (pathname.startsWith("/assets/")) return notFound()
       pathname = "/index.html"
       file = await fileFor(pathname)
-      if (!file) return new Response("Not Found", { status: 404, headers })
+      if (!file) return notFound()
     }
     return new Response(request.method === "HEAD" ? null : file, {
       headers: { ...headers, "Cache-Control": cacheControl(pathname), "Content-Type": file.type },
