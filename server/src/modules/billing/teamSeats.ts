@@ -9,6 +9,8 @@ import { findPlan } from "./catalog"
 type Executor = Transaction | typeof db
 const reviewWindow = 7 * 86_400_000
 const provisionalLimit = 5
+/** How long before an annual renewal the seat count it renews at follows the members. */
+export const RENEWAL_SEATS_MS = 7 * 86_400_000
 export const unusedPortalLifetime = 5 * 60_000
 // Stripe expires an unused link after five minutes, but an opened page can remain
 // active for an hour after the last interaction. There is no session-status API.
@@ -102,7 +104,8 @@ export async function refreshTeamSeats(tx: Transaction, sub: DbBillingSubscripti
       } else {
         status = "processing"
       }
-    } else if (pending || remote.quantity !== sub.seats) {
+    } else if (pending || remote.quantity === null || remote.quantity > sub.seats) {
+      // Fewer seats at Stripe than paid for is only what the plan renews at (see `matchRenewalSeats`).
       // The provider is ahead of local payment evidence, or a refund needs provider reconciliation.
       openedAt ??= now
       target = Math.max(target, remote.quantity ?? 0)

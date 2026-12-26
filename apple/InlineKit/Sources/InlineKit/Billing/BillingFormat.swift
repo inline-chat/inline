@@ -143,6 +143,14 @@ public enum BillingFormat {
     }
   }
 
+  /// A failed card pauses Pro, not the plan: the payer can fix it, and other admins see why it stopped.
+  public static func showsPlan(_ account: BillingAccount) -> Bool {
+    account.hasSubscription && (account.isPro || account.subscription.canManage || isPastDue(account.subscription))
+  }
+
+  /// Added to the delete confirmation of a space with a plan.
+  public static let deletingSpaceEndsPlan = String(localized: "This also ends the space’s plan.")
+
   /// "$100 a year", "$200 every 3 years", "$200 a year per member".
   public static func price(_ offer: BillingPlanOffer) -> String {
     let amount = dollars(offer.usdCents)
@@ -251,10 +259,12 @@ public enum BillingFormat {
       }
     case "comp":
       end.map { String(localized: "Provided by Inline until \($0)") } ?? String(localized: "Provided by Inline")
+    case "wallet":
+      end.map { String(localized: "Paid from credit through \($0)") } ?? String(localized: "Paid from credit")
     default:
       end.map { String(localized: "Prepaid through \($0)") } ?? String(localized: "Active")
     }
-    if sub.seats > 1 { text += " · \(sub.seats) members" }
+    if sub.seats > 1 { text += " · \(sub.seats) seats" }
     if sub.funding == "stripe", !sub.canManage, sub.status != "past_due" {
       text += " · Managed by the payer"
     }

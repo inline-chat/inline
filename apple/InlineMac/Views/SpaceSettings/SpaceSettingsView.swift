@@ -269,6 +269,7 @@ struct SpaceSettingsView: View {
     .sheet(isPresented: $showDeleteConfirm) {
       DeleteSpaceConfirmationSheet(
         spaceName: spaceName,
+        hasPlan: viewModel.space?.isPro == true,
         isDeleting: isPerformingAction,
         onCancel: {
           guard !isPerformingAction else { return }
@@ -382,6 +383,7 @@ private enum SpaceSettingsAction {
 
 private struct DeleteSpaceConfirmationSheet: View {
   let spaceName: String
+  let hasPlan: Bool
   let isDeleting: Bool
   let onCancel: () -> Void
   let onDelete: () -> Void
@@ -409,6 +411,11 @@ private struct DeleteSpaceConfirmationSheet: View {
           Text("This permanently deletes the space for every member. This action cannot be undone.")
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+
+          if hasPlan {
+            Text(BillingFormat.deletingSpaceEndsPlan)
+              .foregroundStyle(.secondary)
+          }
         }
       }
 

@@ -1,7 +1,9 @@
 import { Log } from "@in/server/utils/log"
 import { syncTeamBadges } from "./entitlements"
 import { recoverPendingCheckouts } from "./recovery"
+import { reportOwedRefunds } from "./refunds"
 import { checkoutConfig, sweepBilling, sweepTeamSeats, syncSeats } from "./service"
+import { recheckStripePlans, stopEndedPlans } from "./stripePlans"
 
 const log = new Log("billing.sweeper")
 
@@ -22,6 +24,10 @@ const step = async (name: string, run: () => Promise<void>) => {
 }
 
 const tick = async () => {
+  // Ask Stripe before anything lapses, and stop what already ended here before it can renew.
+  await step("stripe plans", () => recheckStripePlans())
+  await step("stop ended plans", () => stopEndedPlans())
+  await step("owed refunds", reportOwedRefunds)
   await step("expire", async () => {
     const expired = await sweepBilling()
     if (expired) log.info("billing plans expired", { count: expired })
