@@ -53,6 +53,18 @@ describe("media cache", () => {
     expect(cache.has(key(4))).toBe(true)
   })
 
+  it("makes room on a full disk with what was used longest ago, and never with what is open or being sent", async () => {
+    const { cache } = setup(10_000)
+    await cache.open()
+    for (const n of [1, 2, 3, 4]) await cache.put(key(n), testBytes(400))
+    cache.pin(key(1), "upload")
+    expect(await cache.makeRoom()).toBe(800)
+    expect([1, 2, 3, 4].map((n) => cache.has(key(n)))).toEqual([true, false, false, true])
+    expect(await cache.makeRoom()).toBe(400)
+    expect(await cache.makeRoom()).toBe(0)
+    expect(cache.has(key(1))).toBe(true)
+  })
+
   it("keeps the bytes of an entry pinned while an eviction is under way", async () => {
     const { cache, store } = setup(1_000)
     await cache.open()

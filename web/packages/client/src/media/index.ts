@@ -8,6 +8,7 @@ import type { ImagePreparer, PreparedImage } from "./image/prepare-image"
 import { MediaScheduler, type DownloadEvent, type DownloadHandle, type MediaAsset } from "./scheduler"
 import { defaultMediaSettings, type MediaSettings } from "./settings"
 import type { ByteStore } from "./store/byte-store"
+import { makingRoom } from "./store/room-store"
 import { ByteStoreJobStore, type MediaJobStore, type UploadJobRecord } from "./upload/job"
 import { PartWindow } from "./upload/part-window"
 import { UploadEngine, type StartUploadInput, type UploadEvent } from "./upload/upload-engine"
@@ -48,6 +49,8 @@ export class MediaCore {
   readonly root: string
   readonly uploads: UploadEngine
   readonly cache: MediaCache
+  /** For what is sent from here: the cache makes room for it on a full disk. */
+  readonly store: ByteStore
   readonly scheduler: MediaScheduler
   readonly #options: MediaCoreOptions
   readonly #log: Log
@@ -65,10 +68,11 @@ export class MediaCore {
     this.root = `accounts/${options.accountKey}/media/`
     const log = options.log ?? new Log("media")
     this.#log = log
+    this.store = makingRoom(options.store, () => this.cache.makeRoom())
     this.uploads = new UploadEngine({
       rpc: options.rpc,
-      store: options.store,
-      jobs: options.jobs ?? new ByteStoreJobStore(options.store, `${this.root}jobs/`),
+      store: this.store,
+      jobs: options.jobs ?? new ByteStoreJobStore(this.store, `${this.root}jobs/`),
       root: this.root,
       clock: this.#clock,
       random: options.random,

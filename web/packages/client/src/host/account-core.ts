@@ -246,7 +246,7 @@ export class AccountCore implements QueryAccount {
         this.storageFull = full
         options.onState()
       }
-    })
+    }, async () => ((await this.mediaCore?.cache.makeRoom()) ?? 0) > 0)
     this.db = new Db({
       persistenceStore: this.store,
       autoHydrate: false,
@@ -548,7 +548,7 @@ export class AccountCore implements QueryAccount {
       identity: this.identity,
       threads: this.threads,
       media: core,
-      store,
+      store: core.store,
       userId: this.userId,
       ...(imagePreparer ? { imagePreparer } : {}),
       now: this.options.now ?? Date.now,

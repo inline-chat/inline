@@ -99,7 +99,7 @@ A subscription that is closed releases its rows. A pane closing never cancels an
 - Migrations are forward-only and tested from every earlier version. Never reset a replica that may hold drafts or pending intents.
 - Without OPFS the core runs in memory and the app says that data is not being kept.
 - Ask for persistent storage where the browser grants it without a prompt. Eviction would drop unsent intents.
-- A browser that refuses OPFS (private windows, blocked storage) gets a replica in memory, and the app says nothing is kept. A full disk is `storageFull`; any other failed write is `unavailable`. Neither stops the app from starting.
+- A browser that refuses OPFS (private windows, blocked storage) gets a replica in memory, and the app says nothing is kept. A full disk first loses half of the downloaded media, the least recently used, and the write is tried once more; `storageFull` is what is left after that; any other failed write is `unavailable`. Neither stops the app from starting.
 - Storage full is a state: the core stops accepting durable intents and says so.
 - Batch large writes. Never seed a bootstrap in one huge transaction, and keep the worker responsive to reads between batches.
 - Media bytes live outside SQLite, in OPFS or Cache Storage, under their own budget.

@@ -325,7 +325,16 @@ export class MediaCache {
    * while an earlier removal is awaited, and its bytes must stay.
    */
   evictToBudget(): Promise<number> {
-    const run = (this.#evicting ?? Promise.resolve(0)).catch(() => 0).then(() => this.#evictOnce())
+    return this.#evict(() => this.#budget)
+  }
+
+  /** The disk is full: half of what is kept goes, the least recently used first. Returns bytes removed. */
+  makeRoom(): Promise<number> {
+    return this.#evict((total) => total / 2)
+  }
+
+  #evict(target: (total: number) => number): Promise<number> {
+    const run = (this.#evicting ?? Promise.resolve(0)).catch(() => 0).then(() => this.#evictOnce(target))
     this.#evicting = run
     void run.finally(() => {
       if (this.#evicting === run) this.#evicting = undefined
@@ -333,19 +342,20 @@ export class MediaCache {
     return run
   }
 
-  async #evictOnce(): Promise<number> {
+  async #evictOnce(target: (total: number) => number): Promise<number> {
     const total = () => {
       let bytes = 0
       for (const entry of this.#entries.values()) bytes += entry.size
       return bytes
     }
-    if (total() <= this.#budget) return 0
+    const budget = target(total())
+    if (total() <= budget) return 0
     const candidates = [...this.#entries.values()]
       .filter((entry) => entry.pins.size === 0 && !entry.writing)
       .sort((left, right) => left.lastAccess - right.lastAccess)
     let removed = 0
     for (const entry of candidates) {
-      if (total() <= this.#budget) break
+      if (total() <= budget) break
       if (this.#entries.get(entry.id) !== entry || entry.pins.size > 0 || entry.writing) continue
       const size = entry.size
       await this.#removeEntry(entry.id)
