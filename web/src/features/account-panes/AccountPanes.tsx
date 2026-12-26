@@ -362,8 +362,8 @@ function MemberMenu(props: {
 }) {
   let button: HTMLElement | undefined
   const remove = (block: boolean) => {
-    // A mouse press on ⋯ leaves the focus alone; with none, the alert gives it back to ⋯.
-    if (document.activeElement === document.body) button?.focus()
+    // A mouse press on ⋯ leaves the focus alone, and the closing menu may still have it: the alert gives it back to ⋯.
+    button?.focus()
     props.remove(block)
   }
   // Rebuilt when the name (its label) changes, not on every change to the member's row (a memo);

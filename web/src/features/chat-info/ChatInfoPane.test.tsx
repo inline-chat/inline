@@ -116,7 +116,7 @@ describe("ChatInfoPane", () => {
     expect(document.activeElement).toBe(row())
   })
 
-  it("gives the focus to the list after the question about a removal, when nothing had it", async () => {
+  it("gives the focus to the list after the question about a removal", async () => {
     const { t, m, container } = await setup()
     t.core.setSpaceMembers(toSpaceId("7"), [{ userId: me, role: "owner" }, { userId: uid(2) }, { userId: uid(3) }])
     await t.flush()

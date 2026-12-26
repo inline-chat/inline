@@ -527,8 +527,8 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
       const asked = members.question.get() !== null
       untracked(() => {
         if (asked) {
-          // A secondary click leaves the focus alone; with none, the alert gives it back to the list.
-          if (memberList && document.activeElement === document.body) memberList.focus({ preventScroll: true })
+          // A secondary click leaves the focus alone, and the closing menu may still have it: the alert gives it back to the list.
+          memberList?.focus({ preventScroll: true })
           removeDialog.open()
         } else if (removeDialog.isOpen.peek()) removeDialog.close()
       })
