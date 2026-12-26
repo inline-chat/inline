@@ -160,6 +160,8 @@ export type SendOptions = {
    * client key.
    */
   readonly draftRevision?: number
+  /** The composer did not know the stored draft, and none of it is in the text: the send leaves it. */
+  readonly keepDraft?: boolean
 }
 
 /** The shape of `@inline/composer`'s `SendRequest` and `SendOutcome`, kept structural here. */
@@ -168,6 +170,7 @@ export type ComposerSendRequest = {
   readonly text: string
   readonly entities: readonly Entity[]
   readonly revision: number
+  readonly keepDraft?: boolean
   readonly replyTo?: { readonly messageId: MessageID }
   /** The message being edited, for `kind: "edit"`. */
   readonly edit?: { readonly messageId: MessageID }
@@ -565,6 +568,7 @@ export class ChatModel {
     return this.#send(text, entities, replyTo, reused ?? this.#newClientKey(), uncertainKey, options.draftRevision, {
       ...(options.silent ? { silent: true } : {}),
       ...(options.nudge ? { nudge: true } : {}),
+      ...(options.keepDraft ? { keepDraft: true } : {}),
     })
   }
 
@@ -589,6 +593,7 @@ export class ChatModel {
     }
     const result = await this.send(request.text, request.entities, request.replyTo?.messageId, {
       draftRevision: request.revision,
+      ...(request.keepDraft ? { keepDraft: true } : {}),
       ...(request.silent ? { silent: true } : {}),
     })
     return composerOutcome(result)
@@ -601,7 +606,7 @@ export class ChatModel {
     clientKey: string,
     uncertainKey: string | undefined,
     draftRevision: number | undefined,
-    how: { silent?: true; nudge?: true },
+    how: { silent?: true; nudge?: true; keepDraft?: true },
   ): SendHandle {
     const intent: Extract<Intent, { kind: "sendText" }> = {
       kind: "sendText",
@@ -611,8 +616,9 @@ export class ChatModel {
       ...(entities && entities.length > 0 ? { entities: [...entities] } : {}),
       ...(replyTo ? { replyToMessageId: replyTo } : {}),
       date: Math.floor(this.#now() / 1000),
-      ...(draftRevision !== undefined ? { draftRevision } : {}),
-      ...how,
+      ...(draftRevision !== undefined && !how.keepDraft ? { draftRevision } : {}),
+      ...(how.silent ? { silent: true } : {}),
+      ...(how.nudge ? { nudge: true } : {}),
     }
     const atLatest = this.window.peek().atLatest
     // A row appended to a window that does not end at latest would sit after
@@ -649,7 +655,7 @@ export class ChatModel {
     entities: readonly Entity[] | undefined,
     replyTo: MessageID | undefined,
     draftRevision: number | undefined,
-    how: { silent?: true; nudge?: true },
+    how: { silent?: true; nudge?: true; keepDraft?: true },
   ): SendResult {
     const tx = result.tx
     if (uncertainKey !== undefined) this.#uncertain.delete(uncertainKey)

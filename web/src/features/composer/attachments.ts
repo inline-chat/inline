@@ -582,7 +582,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       ...(request.replyTo ? { replyToMessageId: request.replyTo.messageId } : {}),
       date,
       // The first send's commit consumes the draft (the sidebar's "Draft:" goes with it), as for text.
-      draftRevision: request.revision,
+      ...(request.keepDraft ? {} : { draftRevision: request.revision }),
       ...(request.silent ? { silent: true } : {}),
       // Photos and videos sent together go as albums, as on the Mac.
       attachments: batchItems.map((item, index) => {
