@@ -135,7 +135,11 @@ class Core(private val context: Context) {
     }
 
     /** An account with a server of its own inside the app. Debug and demo builds only, and never instead of a real one. */
-    suspend fun openDemo(server: () -> Transport) = change { if (session == null && open == null) open(null, server(), ConnectionInit(token = "demo")) }
+    suspend fun openDemo(server: () -> Transport) = change {
+        // `bun run android compare` looks for this line: it would measure some other chat.
+        if (session != null) Log.w("Inline", "the made-up account stays closed: someone is signed in")
+        else if (open == null) open(null, server(), ConnectionInit(token = "demo"))
+    }
 
     private fun open(name: String?, transport: Transport, hello: ConnectionInit) {
         val builder = if (name == null) Room.inMemoryDatabaseBuilder<InlineDatabase>(context) else Room.databaseBuilder<InlineDatabase>(context, "$name.db")

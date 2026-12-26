@@ -23,7 +23,7 @@ class AccountTest {
         assertEquals(listOf(11L, TEAM), chats.map { it.chat.id }.sortedDescending()); assertEquals("Bob", chats.single { it.chat.id == 11L }.person?.first_name)
         assertEquals("two", chats.single { it.chat.id == TEAM }.newest?.message); assertEquals(2, chats.single { it.chat.id == TEAM }.dialog.unread_count)
         assertEquals(listOf("two"), texts(TEAM))
-        account.older(TEAM, lines(TEAM)); assertEquals(listOf("one", "two"), texts(TEAM)); assertTrue(lines(TEAM).complete)
+        val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait(); watching.cancel(); assertEquals(listOf("one", "two"), texts(TEAM)); assertTrue(lines(TEAM).complete)
     }
 
     @Test fun `new, edited and removed messages show up`() = world {
@@ -50,11 +50,22 @@ class AccountTest {
     @Test fun `after too many changes the chat is read as it is now`() = world {
         start(); wait(); server.post(TEAM, BOB, "old"); wait()
         conditions.value = Conditions(null, true); wait()
-        server.longest = 50; repeat(60) { server.post(TEAM, BOB, "$it") }; server.delete(TEAM, 1)
+        server.longest = 50; repeat(150) { server.post(TEAM, BOB, "$it") }; server.delete(TEAM, 1)
         conditions.value = Conditions(1, true); wait()
-        assertEquals(List(20) { "${it + 40}" }, texts(TEAM, 1000))
+        assertEquals(List(100) { "${it + 50}" }, texts(TEAM, 1000))
         while (!lines(TEAM, 1000).complete) account.older(TEAM, lines(TEAM, 1000))
-        assertEquals(List(60) { "$it" }, texts(TEAM, 1000))
+        assertEquals(List(150) { "$it" }, texts(TEAM, 1000))
+    }
+
+    @Test fun `whoever wrote in a chat gets a name`() = world {
+        // The server names only those whose message the list shows.
+        for (id in 3L..60L) { server.person(person(id, "P$id")); server.post(TEAM, id, "hi") }; server.post(TEAM, 99, "I deleted my account"); server.post(TEAM, BOB, "last"); start(); wait()
+        val all = (2L..60L).toSet() + 99L; val before = account.people.value; assertEquals(setOf(BOB), account.users(all).keys)
+        wait(); assertTrue(account.people.value > before); val now = account.users(all); assertEquals(listOf("Bob") + (3..60).map { "P$it" }, (2L..60L).map { now[it]?.first_name })
+        // The server doesn't know this one, and isn't asked again. Until then nobody could say so.
+        assertEquals("", now.getValue(99).first_name.orEmpty()); wait(); assertEquals(2, server.calls.count { it == Method.GET_USERS })
+        val then = account.people.value; assertEquals(emptySet(), account.users(setOf(98)).keys); wait(); assertTrue(account.people.value > then); assertEquals(setOf(98L), account.users(setOf(98)).keys)
+        away(); server.person(person(61, "New")); assertEquals(emptySet(), account.users(setOf(61)).keys); wait(60); back(); assertEquals("New", account.users(setOf(61))[61]?.first_name)
     }
 
     @Test fun `a sent message keeps its place on screen until it is stored`() = world {
@@ -107,7 +118,7 @@ class AccountTest {
     }
 
     @Test fun `a chat from nowhere is read when its first message comes`() = world {
-        start(); wait(); server.chat(13, "New"); server.post(13, BOB, "hello"); wait()
+        start(); wait(); server.chat(13, "", with = person(BOB, "Bob"), open = false); server.post(13, BOB, "hello"); wait()
         assertEquals(listOf("hello"), texts(13)); assertTrue(account.chats.first().any { it.chat.id == 13L })
     }
 
@@ -137,11 +148,11 @@ class AccountTest {
     }
 
     @Test fun `a page from before a change does not bring back what the change removed`() = world {
-        repeat(5) { server.post(TEAM, BOB, "$it") }; start(); wait()
+        repeat(60) { server.post(TEAM, BOB, "$it") }; server.readElsewhere(TEAM); start(); val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait()
         var held: (() -> Unit)? = null; server.later = { if (server.calls.last() == Method.GET_CHAT_HISTORY && held == null) held = it else it() }
-        test.backgroundScope.launch { account.older(TEAM, lines(TEAM)) }; wait(1)
+        test.backgroundScope.launch { account.older(TEAM, lines(TEAM, 100)) }; wait(1)
         server.delete(TEAM, 2); server.edit(TEAM, 3, "new"); wait(1); held!!(); wait()
-        assertEquals(listOf("0", "new", "3", "4"), texts(TEAM))
+        assertEquals(listOf("0", "new") + (3..59).map { "$it" }, texts(TEAM, 100)); watching.cancel()
     }
 
     @Test fun `what could not be read is looked for again on the next connection`() = world {

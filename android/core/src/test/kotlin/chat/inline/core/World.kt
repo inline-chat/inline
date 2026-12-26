@@ -64,9 +64,11 @@ fun world(seed: Int = 1, body: suspend World.() -> Unit) = runTest {
     try { world.body() } finally { world.close() }
 }
 
-/** What the chat list says. */
+/** What the main list says. */
 suspend fun World.ids() = account.chats.first().map { it.chat.id }
-suspend fun World.dialog(chat: Long = TEAM) = account.chats.first().single { it.chat.id == chat }.dialog
+/** Those of [chats] that are on the phone, in the main list or not. */
+suspend fun World.here(vararg chats: Long) = chats.filter { account.chat(it).first() != null }
+suspend fun World.dialog(chat: Long = TEAM) = account.chat(chat).first()!!.dialog
 suspend fun World.unread(chat: Long = TEAM) = dialog(chat).unread_count
 
 suspend fun World.away() { conditions.value = Conditions(null, true); wait() }

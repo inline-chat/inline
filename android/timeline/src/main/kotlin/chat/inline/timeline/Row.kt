@@ -16,11 +16,15 @@ import androidx.compose.runtime.Immutable
     /** Written on this phone: the list goes to it. */
     val here: Boolean = false,
 ) {
-    /** The words of each link, and where it goes. */
-    internal val links: List<Pair<String, String>> get() = pieces.flatMap { piece -> piece.marks.mapNotNull { mark -> mark.link?.let { piece.text.substring(mark.start, mark.end) to it } } }
+    /** The links as actions for a screen reader: the words of each, and where it goes. */
+    internal val links: List<Pair<String, String>> get() {
+        val all = pieces.flatMap { piece -> piece.marks.mapNotNull { mark -> mark.link?.let { piece.text.substring(mark.start, mark.end) to it } } }.distinct()
+        // Android tells the actions of a row apart by their words, and Compose throws at the 32nd.
+        return all.take(31).map { (words, to) -> (if (all.count { it.first == words } > 1) "$words, $to" else words) to to }
+    }
 
     /** For a screen reader. */
-    val spoken: String get() = (listOfNotNull(sender) + pieces.map { listOfNotNull(it.lead, it.text).joinToString(" ") } + reactions + note).joinToString(", ")
+    val spoken: String get() = (listOfNotNull(sender?.ifBlank { null }) + pieces.map { listOfNotNull(it.lead, it.text).joinToString(" ") } + reactions + note).joinToString(", ")
 }
 
 /** Text that is measured by itself. While an answer grows, only the last piece changes. */

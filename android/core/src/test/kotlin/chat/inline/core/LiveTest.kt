@@ -57,7 +57,7 @@ class LiveTest {
 
     private suspend fun <T> Flow<T>.until(what: String, seconds: Int = 20, fits: (T) -> Boolean): T {
         var last: T? = null
-        return withTimeoutOrNull(seconds * 1000L) { first { last = it; fits(it) } } ?: throw AssertionError("no $what after $seconds s, last: ${last.toString().take(400)}")
+        return withTimeoutOrNull(seconds * 1000L) { first { last = it; fits(it) } } ?: throw AssertionError("no $what after $seconds s, last: ${(last as? List<*>)?.map { (it as? Listed)?.chat?.title } ?: last.toString().take(400)}")
     }
     private suspend fun Account.readBack(chat: Long) {
         repeat(5) { lines(chat, 100).first().let { if (!it.complete) older(chat, it) } }
@@ -100,19 +100,29 @@ class LiveTest {
         account.read(chat, after.lines.first().message.id)
         account.chats.until("nothing unread") { chats -> chats.single { it.chat.id == chat }.dialog.unread_count == 0 }
 
-        // Bob starts a chat with us, and a thread in it that is in our list. He takes us out of the chat, and adds us again: he doesn't mention the thread.
-        account.send(chat, "ready $mark"); val both = setOf("Plan $mark", "Detail $mark")
-        fun here(chats: List<Listed>) = chats.mapNotNull { it.chat.title }.filter { it in both }.toSet()
-        account.chats.until("the chat and its thread") { here(it) == both }; account.send(chat, "both there $mark")
-        account.chats.until("both to go") { here(it).isEmpty() }; account.send(chat, "both gone $mark")
-        account.chats.until("both to come back") { chats -> here(chats) == both && chats.filter { it.chat.title in both }.all { it.newest != null } }
-        account.lines(chat, 100).until("the last word to be sent") { lines -> lines.lines.none { it.sending != null } }; val all = account.lines(chat, 100).first().texts()
+        // Bob starts a chat with us that has two threads. We open the threads somewhere else. The chat opens when he mentions us in it.
+        account.send(chat, "ready $mark"); val threads = setOf("Detail $mark", "Loose $mark"); val all = threads + "Plan $mark"
+        fun here(chats: List<Listed>) = chats.filter { it.chat.id != chat }.mapNotNull { it.chat.title }.toSet()
+        account.chats.until("the threads, and not the chat that nobody opened") { here(it) == threads }; account.send(chat, "threads there $mark")
+        val plan = account.chats.until("the chat") { here(it) == all }.single { it.chat.title == "Plan $mark" }.chat.id
+        // Someone we don't know wrote in it, and gets a name.
+        val looking = launch { account.watch(plan) }; val carol = account.lines(plan, 100).until("Carol's message") { "from carol $mark" in it.texts() }.lines.single { it.message.message == "from carol $mark" }.message.from_id
+        repeat(100) { if (account.users(setOf(carol)).isEmpty()) delay(100) }; assertEquals("Carol", account.users(setOf(carol))[carol]?.first_name)
+        looking.cancel(); account.send(chat, "all there $mark")
+        // He takes us out of the chat, and adds us again: nobody mentions the threads.
+        account.chats.until("all of them to go") { here(it).isEmpty() }; account.send(chat, "all gone $mark")
+        account.chats.until("all of them to come back") { chats -> here(chats) == all && chats.all { it.newest != null } }; account.send(chat, "all back $mark")
+        account.chats.until("the chat to be closed") { here(it) == threads }; account.send(chat, "closed $mark")
+        val guest = threads + "Guest $mark"; account.chats.until("the thread in a chat of others") { here(it) == guest }; account.send(chat, "guest here $mark")
+        account.chats.until("that thread to go") { here(it) == threads }; account.send(chat, "guest gone $mark")
+        account.chats.until("that thread to come back") { here(it) == guest }; account.send(chat, "guest back $mark")
+        account.lines(chat, 100).until("the last word to be sent") { lines -> lines.lines.none { it.sending != null } }; val texts = account.lines(chat, 100).first().texts()
 
         // The same person with an empty phone pages back to the beginning.
         watching.cancel(); phone.stop(); val second = phone(session, device)
-        second.account.chats.until("the chat on the empty phone") { chats -> chats.any { it.chat.id == chat } }
+        second.account.chats.until("the chat on the empty phone") { chats -> chats.any { it.chat.id == chat } && here(chats) == guest }
         val watchingToo = launch { second.account.watch(chat) }; second.account.lines(chat, 100).until("its newest messages") { it.from != null && it.lines.isNotEmpty() }
-        second.account.readBack(chat); assertEquals(all, second.account.lines(chat, 100).first().texts())
+        second.account.readBack(chat); assertEquals(texts, second.account.lines(chat, 100).first().texts())
 
         assertEquals(emptyList(), (phone.problems + second.problems).map { it.toString() })
         watchingToo.cancel(); second.stop(); signIn.signOut(session)

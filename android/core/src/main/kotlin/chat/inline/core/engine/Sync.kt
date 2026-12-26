@@ -1,5 +1,6 @@
 package chat.inline.core.engine
 
+import chat.inline.protocol.ChatListOffset
 import chat.inline.protocol.ChatListOrder
 import chat.inline.protocol.GetChatInput
 import chat.inline.protocol.GetChatsInput
@@ -7,7 +8,6 @@ import chat.inline.protocol.GetChatsResult
 import chat.inline.protocol.GetMeInput
 import chat.inline.protocol.GetMessagesInput
 import chat.inline.protocol.GetSpaceInput
-import chat.inline.protocol.GetThreadSubthreadsInput
 import chat.inline.protocol.GetUpdatesInput
 import chat.inline.protocol.GetUpdatesResult
 import chat.inline.protocol.GetUpdatesStateInput
@@ -29,12 +29,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlin.math.min
 
 /**
@@ -50,37 +51,49 @@ internal class Sync(
     private val scope: CoroutineScope,
 ) {
     private val at = HashMap<Bucket, Long>()
+    /** The chat with each person, also when we don't have it. */
     private val direct = HashMap<Long, Long>()
     private var checked: Long? = null
     /** Chats that someone here opened. */
     private val needed = HashSet<Bucket>()
     private var unclear = emptyList<Bucket>()
+    /** See [Positions.missing]. */
+    private var missing: Long? = null
+    private var looking: Reading? = null
+
+    /** What was heard of chats that aren't here, since the server was asked for the next part of its list. */
+    private val unknown = HashMap<Bucket, Long>()
 
     /** What was heard of while the whole account is being read, or before it ever was. */
     private var meanwhile: HashMap<Bucket, Long>? = null
+    /** What came then and has no number, such as a reaction. Nobody would say it again. */
+    private val loose = ArrayList<Update>()
 
     private class Reading {
         lateinit var job: Job
 
-        /** The number we heard of. */
+        /** The number we heard of since the server was asked. */
         var heard = 0L
 
         /** It went away while it was being read, and nobody has asked for it since. */
         var lost = false
 
-        /** Something went away since the server was asked: its answer can be from before that. */
+        /** The account changed something about it since the server was asked: the answer can be from before that. */
         var stale = false
+
+        fun asking() { heard = 0; stale = false }
     }
 
-    /** Buckets being read now. */
+    /** Buckets being read now, or waiting for their turn. */
     private val reading = HashMap<Bucket, Reading>()
-    private val slots = Semaphore(4)
 
-    /** What became ours, or may have, until it was read. Joining a space can bring hundreds. */
-    private val coming = LinkedHashSet<Bucket>()
-    private var fetching = 0
+    /** How many have their turn, and how many of those are chats that nobody opened. */
+    private var busy = 0
+    private var unasked = 0
+    /** Goes up when a turn may have become free. */
+    private val turns = MutableStateFlow(0)
 
-    /** Held from the look at whether an answer still counts until it is stored. */
+    /** Held from the look at whether an answer is [Reading.stale] until it is stored. */
     private val storing = Mutex()
 
     /** Everything that runs for the current connection. */
@@ -91,20 +104,22 @@ internal class Sync(
 
     /** A new connection: finds out what changed while there was none. */
     suspend fun opened() {
-        session.coroutineContext.job.cancelAndJoin(); reading.clear(); coming.clear(); fetching = 0; gaveUp = false
+        session.coroutineContext.job.cancelAndJoin(); reading.clear(); looking = null; unknown.clear(); loose.clear(); busy = 0; unasked = 0; gaveUp = false
         load()
-        meanwhile = if (checked == null) HashMap() else null
+        meanwhile = if (checked == null || Bucket.Account !in at) HashMap() else null
         session = CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext.job))
         session.launch { try { stubbornly { discover() } } catch (_: ConnectionLost) {} }
     }
 
     private suspend fun load() {
         val positions = ledger.positions()
-        checked = positions.checked; at.clear(); at += positions.buckets; direct.clear(); direct += positions.direct; unclear = positions.unclear; coming += positions.coming
+        checked = positions.checked; at.clear(); at += positions.buckets; direct += positions.direct; unclear = positions.unclear; missing = positions.missing
     }
 
     fun need(chat: Long, changed: Boolean) {
-        val bucket = Bucket.Chat(chat); needed += bucket
+        val bucket = Bucket.Chat(chat)
+        // If it is waiting for its turn, it goes first now.
+        if (needed.add(bucket)) turns.update { it + 1 }
         val noted = meanwhile
         if (noted != null) { if (changed) noted[bucket] = Long.MAX_VALUE; return }
         if (changed) heard(bucket, Long.MAX_VALUE)
@@ -117,24 +132,26 @@ internal class Sync(
         meanwhile?.let { return hold(updates, it) }
         val steps = ArrayList<Step>(); val ahead = HashMap<Bucket, Long>(); val behind = HashSet<Bucket>()
         fun position(bucket: Bucket) = ahead[bucket] ?: at[bucket]
+        fun missed(bucket: Bucket, seq: Long) { if (concerns(bucket)) { heard(bucket, seq); behind += bucket } else if (looking != null) unknown.merge(bucket, seq, ::maxOf) }
         for (update in updates) {
-            update.new_message?.message?.let { learn(it.chat_id, it.peer_id?.user?.user_id) }
-            val hint = update.hint()
-            if (hint != null) { if (hint.second == 0L || (position(hint.first) ?: -1) < hint.second) { heard(hint.first, hint.second); behind += hint.first }; continue }
+            learn(update); val hint = update.hint()
+            if (hint != null) { if ((position(hint.first) ?: -1) < hint.second) missed(hint.first, hint.second); continue }
             val buckets = update.buckets { direct[it] }; val seq = update.seq?.toLong() ?: 0
+            // A direct chat that was there already, opened for us now. That comes without a number, and without the dialog.
+            if (seq == 0L && update.new_chat != null) for (bucket in buckets) if (bucket !in at) missed(bucket, Long.MAX_VALUE)
             when {
                 // The number is what says that no message is missing before it.
-                seq == 0L && update.new_message != null -> for (bucket in buckets) { heard(bucket, Long.MAX_VALUE); behind += bucket }
+                seq == 0L && update.new_message != null -> for (bucket in buckets) missed(bucket, Long.MAX_VALUE)
                 seq == 0L -> steps += Step(null, 0, 0, listOf(update))
                 // From one of two streams without saying which: it can't move a position.
-                buckets.size != 1 -> for (bucket in buckets) { heard(bucket, 0); behind += bucket }
+                buckets.size != 1 -> for (bucket in buckets) missed(bucket, Long.MAX_VALUE)
                 else -> {
                     val bucket = buckets.single(); val stored = position(bucket)
                     when {
-                        bucket in reading -> heard(bucket, seq)
+                        underway(bucket) -> heard(bucket, seq)
                         stored != null && seq <= stored -> Unit
                         stored != null && seq == stored + 1 -> { steps += Step(bucket, stored, seq, listOf(update)); ahead[bucket] = seq }
-                        else -> { heard(bucket, seq); behind += bucket }
+                        else -> missed(bucket, seq)
                     }
                 }
             }
@@ -146,38 +163,53 @@ internal class Sync(
     /** While the whole account is read, changes are only noted: whether it has them in it shows when it is here. */
     private fun hold(updates: List<Update>, noted: HashMap<Bucket, Long>) {
         for (update in updates) {
-            val hint = update.hint()
+            learn(update); val hint = update.hint()
             if (hint != null) noted.merge(hint.first, hint.second, ::maxOf)
             // From one of two streams: one more than we can know of makes sure that both are looked at.
-            else update.buckets { direct[it] }.let { of -> for (bucket in of) noted.merge(bucket, if (of.size == 1) (update.seq ?: 0).toLong() else Long.MAX_VALUE, ::maxOf) }
+            else update.buckets { direct[it] }.let { of -> if (of.isEmpty()) loose += update; for (bucket in of) noted.merge(bucket, if (of.size == 1) (update.seq ?: 0).toLong() else Long.MAX_VALUE, ::maxOf) }
         }
     }
 
-    /** Reads what became ours, a few at a time: there is always a slot left for what can't wait. */
-    private fun fetch() {
-        repeat(minOf(FETCHING - fetching, coming.size)) {
-            fetching++
-            session.launch {
-                while (true) { val next = coming.firstOrNull { it !in reading } ?: break; catchUp(next); reading[next]?.job?.join() }
-                fetching--
-            }
-        }
-    }
+    /**
+     * The server tells us about every chat we could read. Those that nobody opened are left alone: they aren't in the
+     * list, and asking for one would put it there. The account's own changes say when one is opened or becomes ours.
+     * A direct chat is always ours, and nothing is said when it is started on another device.
+     */
+    private fun concerns(bucket: Bucket) = bucket !is Bucket.Chat || bucket in at || bucket in needed || underway(bucket) || direct.containsValue(bucket.id)
 
+    /** It is being read, or will be. The reader of one that went away only has to notice that. */
+    private fun underway(bucket: Bucket) = reading[bucket]?.lost == false
     private fun heard(bucket: Bucket, seq: Long) { reading[bucket]?.let { it.heard = maxOf(it.heard, seq) } }
     private fun learn(chat: Long, user: Long?) { if (user != null && chat != 0L) direct[user] = chat }
+    private fun learn(update: Update) {
+        update.new_message?.message?.let { learn(it.chat_id, it.peer_id?.user?.user_id) }
+        update.chat_has_new_updates?.let { learn(it.chat_id, it.peer_id?.user?.user_id) }
+        update.new_chat?.chat?.let { learn(it.id, it.peer_id?.user?.user_id) }
+    }
 
     /** Commits, and answers with what has to be caught up with now. */
-    private suspend fun store(steps: List<Step>): Set<Bucket> = storing.withLock {
+    private suspend fun store(steps: List<Step>): Set<Bucket> = storing.withLock { storeNow(steps) }
+
+    private suspend fun storeNow(steps: List<Step>): Set<Bucket> {
         val stored = ledger.store(steps)
-        for (step in steps) step.bucket?.let { at[it] = step.seq }
+        for (step in steps) step.bucket?.let { at.merge(it, step.seq, ::maxOf) }
         for ((bucket, seq) in stored.elsewhere) if (seq != null) at[bucket] = seq else at -= bucket
-        at -= stored.gone; at -= stored.unclear
-        for (bucket in stored.gone) reading[bucket]?.lost = true
-        if (stored.gone.isNotEmpty()) reading.values.forEach { it.stale = true }
-        coming -= stored.gone; coming += stored.coming; for (bucket in stored.coming) reading[bucket]?.lost = false
-        fetch()
-        stored.elsewhere.keys - stored.gone + stored.unclear
+        at -= stored.unclear
+        // With a chat come and go the threads in it, also those that we haven't heard of.
+        val comings = stored.gone.isNotEmpty() || stored.missing != null
+        // The store can't tell which chat with a person is meant until that chat is here.
+        val touched = stored.touched + steps.flatMap { it.updates }.mapNotNull { update -> direct[update.person()]?.let(Bucket::Chat) }
+        for ((bucket, now) in reading) if (comings || bucket in touched) now.stale = true
+        if (comings || steps.any { it.bucket == Bucket.Account }) looking?.stale = true
+        follow(stored)
+        // Whoever takes us out of a thread in a chat of others changes what we may do there, and nothing else is said.
+        val changed = steps.flatMap { it.updates }.mapNotNull { it.chat_permissions }.map { Bucket.Chat(it.chat_id) }.filter { it in at }
+        return stored.elsewhere.keys - stored.gone + stored.unclear + changed
+    }
+
+    private fun follow(stored: Stored) {
+        at -= stored.gone; for (bucket in stored.gone) reading[bucket]?.lost = true
+        stored.missing?.let { from -> missing = minOf(missing ?: from, from); lookAtTheOpen(); look() }
     }
 
     // ---- reading what is missing ----
@@ -188,7 +220,7 @@ internal class Sync(
         // Hints for chats and spaces come before the answer and have been handled when it is here.
         val state = ask(RpcCall(Method.GET_UPDATES_STATE, getUpdatesState = GetUpdatesStateInput(date = since))).getUpdatesState!!
         if (state.date < since) return replaceAccount()
-        if ((state.seq ?: 0) > at.getValue(Bucket.Account)) catchUp(Bucket.Account)
+        if ((state.seq ?: 0) > (at[Bucket.Account] ?: -1)) catchUp(Bucket.Account)
         lookAtTheRest()
         // The new date counts only once everything it led to is stored.
         while (reading.isNotEmpty()) reading.values.first().job.join()
@@ -199,31 +231,44 @@ internal class Sync(
         reading[bucket]?.let { it.lost = false; return }
         val now = Reading(); reading[bucket] = now
         now.job = session.launch(start = CoroutineStart.LAZY) {
-            try { stubbornly { slots.withPermit { read(bucket, now) } } } catch (_: ConnectionLost) { gaveUp = true } finally { reading -= bucket; coming -= bucket }
+            try { stubbornly { inTurn(bucket) { read(bucket, now) } } } catch (_: ConnectionLost) { gaveUp = true } finally { reading -= bucket }
         }
         // A connection that just ended takes its readers along. The next one starts them again.
         if (!now.job.start()) reading -= bucket
     }
 
+    /** A few at a time. Chats that nobody has on screen leave a place free for what can't wait. */
+    private suspend fun inTurn(bucket: Bucket, work: suspend () -> Unit) {
+        fun canWait() = bucket is Bucket.Chat && bucket !in needed
+        turns.first { busy < AT_ONCE && !(canWait() && unasked == AT_ONCE - 1) }
+        val waited = canWait(); busy++; if (waited) unasked++
+        try { work() } finally { busy--; if (waited) unasked--; turns.update { it + 1 } }
+    }
+
     private suspend fun read(bucket: Bucket, reading: Reading) {
         while (!reading.lost) {
             val from = at[bucket]
-            val through = (if (from != null) page(bucket, from) else null) ?: replace(bucket, reading)
+            val through = (if (from != null) page(bucket, from, reading) else null) ?: replace(bucket, reading)
             // Without a position now, it went away or has to be read whole.
             val now = at[bucket] ?: continue
-            // Something may have come while the answer was on its way. An answer that brings nothing ends it in any case.
-            if (through && (reading.heard <= now || now == from)) return
+            // Something may have come while the answer was on its way.
+            if (through && reading.heard <= now) return
         }
     }
 
     /** Stores the next changes. True when there are no more of them, null when they can't be had one by one. */
-    private suspend fun page(bucket: Bucket, from: Long): Boolean? {
-        val page = reach(bucket) { ask(RpcCall(Method.GET_UPDATES, getUpdates = GetUpdatesInput(bucket = bucket.wire(), start_seq = from))).getUpdates!! } ?: return true
+    private suspend fun page(bucket: Bucket, from: Long, reading: Reading): Boolean? {
+        reading.asking()
+        val page = reach(bucket, reading) { ask(RpcCall(Method.GET_UPDATES, getUpdates = GetUpdatesInput(bucket = bucket.wire(), start_seq = from))).getUpdates!! } ?: return false
         if (page.result_type == GetUpdatesResult.ResultType.RESULT_TYPE_TOO_LONG || !page.complete(from)) return null
         if (page.seq <= from) return true
-        val behind = store(listOf(Step(bucket, from, page.seq, page.updates, page.sidecars, whole = true)))
+        val behind = storing.withLock {
+            // What the account has set for the chat comes beside the chat's own changes, which are right in any case. So does what it has set for the chat this one is in, but that is read with that chat.
+            val beside = if (bucket == Bucket.Account) page.sidecars else page.sidecars?.let { it.copy(dialogs = it.dialogs.filter { dialog -> !reading.stale && bucket == Bucket.Chat(dialog.chat_id ?: 0) }) }
+            storeNow(listOf(Step(bucket, from, page.seq, page.updates, beside, whole = true)))
+        }
         for (other in behind) if (other != bucket) catchUp(other)
-        for (update in page.updates) update.new_message?.message?.let { learn(it.chat_id, it.peer_id?.user?.user_id) }
+        page.updates.forEach(::learn)
         return page.final_ != false && bucket !in behind
     }
 
@@ -237,75 +282,87 @@ internal class Sync(
 
     /** Stores the bucket's content as it is now. False when the answer didn't count any more. */
     private suspend fun replace(bucket: Bucket, reading: Reading): Boolean {
-        reading.stale = false
+        reading.asking()
         when (bucket) {
             Bucket.Account -> replaceAccount()
             is Bucket.Space -> {
-                val space = reach(bucket) { ask(RpcCall(Method.GET_SPACE, getSpace = GetSpaceInput(bucket.id))).getSpace!!.space!! } ?: return true
+                val space = reach(bucket, reading) { ask(RpcCall(Method.GET_SPACE, getSpace = GetSpaceInput(bucket.id))).getSpace!!.space!! } ?: return false
                 storing.withLock { if (reading.stale) return false; ledger.replaceSpace(space); at[bucket] = (space.seq ?: 0).toLong() }
             }
             is Bucket.Chat -> {
                 // For the list the newest message is enough. Whoever has the chat open, or had it before, gets more.
-                val more = bucket in at || bucket in needed; val new = bucket in coming
-                val (result, threads) = reach(bucket) {
-                    val answer = ask(RpcCall(Method.GET_CHAT, getChat = GetChatInput(bucket.peer(), include_recent_messages = more))).getChat!!; val newest = answer.chat!!.last_msg_id
-                    val messages = if (more || newest == null) answer.messages else ask(RpcCall(Method.GET_MESSAGES, getMessages = GetMessagesInput(bucket.peer(), listOf(newest)))).getMessages!!.messages
-                    answer.copy(messages = messages) to if (new) threads(bucket.id) else emptyList()
-                } ?: return true
+                val more = bucket in at || bucket in needed
+                val (result, newest) = reach(bucket, reading) {
+                    val answer = ask(RpcCall(Method.GET_CHAT, getChat = GetChatInput(bucket.peer(), include_recent_messages = more))).getChat!!
+                    // It isn't among the newest ones either after a long call, since the list leaves out what was said there.
+                    val newest = answer.chat!!.last_msg_id?.takeIf { id -> answer.messages.none { it.id == id } }
+                    answer to newest?.let { ask(RpcCall(Method.GET_MESSAGES, getMessages = GetMessagesInput(bucket.peer(), listOf(it)))).getMessages!!.messages.firstOrNull() }
+                } ?: return false
                 val chat = result.chat!!; val seq = (chat.seq ?: 0).toLong()
                 storing.withLock {
-                    // Something went away, or someone opened the chat, or it became ours, while the answers were on their way.
-                    if (reading.stale || !more && bucket in needed || !new && bucket in coming) return false
-                    if ((at[bucket] ?: -1) <= seq) { ledger.replaceChat(result, threads); learn(chat.id, chat.peer_id?.user?.user_id); at[bucket] = seq }
+                    if (reading.stale || !more && bucket in needed) return false
+                    if ((at[bucket] ?: -1) <= seq) { ledger.replaceChat(result, newest, justOne = !more); learn(chat.id, chat.peer_id?.user?.user_id); at[bucket] = seq }
                 }
-                threads.map(Bucket::Chat).filterTo(coming) { it !in at }; fetch()
             }
         }
         return true
     }
 
-    /** The threads in a chat that are in our list. The server doesn't name them when the chat becomes ours. */
-    private suspend fun threads(chat: Long): List<Long> {
-        val found = ArrayList<Long>(); var offset: Long? = null
-        while (true) {
-            val page = ask(RpcCall(Method.GET_THREAD_SUBTHREADS, getThreadSubthreads = GetThreadSubthreadsInput(chat, offset, CHATS))).getThreadSubthreads!!
-            offset = page.items.lastOrNull()?.id ?: return found
-            page.dialogs.filter { it.chat_list_hidden != true }.mapNotNullTo(found) { it.chat_id }
+    /**
+     * Gets the chats that the server's list names and we don't have: those that became ours, and the threads in them,
+     * which no change names. Threads are made after the chat they are in, so it is enough to look from there on.
+     */
+    private fun look() {
+        if (missing == null || looking != null) return
+        val now = Reading(); looking = now
+        session.launch { try { stubbornly { while (missing != null) look(now) } } catch (_: ConnectionLost) {} finally { if (looking === now) looking = null } }
+    }
+
+    private suspend fun look(now: Reading) {
+        // More of them, and lower ones, can be among the changes that are still being read.
+        reading[Bucket.Account]?.job?.join()
+        val from = missing ?: return; now.asking(); unknown.clear()
+        val page = chats(after = ChatListOffset(from - 1).takeIf { from > 1 })
+        storing.withLock {
+            if (now.stale) return
+            val new = page.chats.filter { Bucket.Chat(it.id) !in at }; val next = page.next_offset?.let { it.chat_id + 1 }
+            ledger.add(page.copy(chats = new), next); missing = next
+            for (chat in new) { at[Bucket.Chat(chat.id)] = (chat.seq ?: 0).toLong(); learn(chat.id, chat.peer_id?.user?.user_id) }
+            for ((bucket, seq) in unknown) at[bucket]?.let { if (it < seq) catchUp(bucket) }
         }
     }
 
+    private suspend fun chats(after: ChatListOffset?) = ask(RpcCall(Method.GET_CHATS, getChats = GetChatsInput(limit = CHATS, offset = after, order = ChatListOrder.CHAT_LIST_ORDER_ID))).getChats!!
+
     /**
-     * Null when the server says there is no such thing for us. That isn't the same as gone: what is stored stays until
-     * the account's own changes say that it was deleted, or that we were removed.
+     * Null when the server says there is no such thing for us, and then nobody asks for it again. That isn't the same as
+     * gone: what is stored stays until the account's own changes say that it was deleted, or that we were removed.
      */
-    private suspend fun <T : Any> reach(bucket: Bucket, ask: suspend () -> T): T? = try { ask() } catch (refusal: Refusal) {
+    private suspend fun <T : Any> reach(bucket: Bucket, reading: Reading, ask: suspend () -> T): T? = try { ask() } catch (refusal: Refusal) {
         if (refusal.code != RpcError.Code.CHAT_ID_INVALID && refusal.code != RpcError.Code.PEER_ID_INVALID && refusal.code != RpcError.Code.SPACE_ID_INVALID) throw refusal
-        reading[bucket]?.lost = true; ledger.forget(bucket); at -= bucket; needed -= bucket
+        storing.withLock { if (!reading.stale) { needed -= bucket; follow(ledger.forget(bucket)) } }
         null
     }
 
     private suspend fun replaceAccount() {
-        val noted = meanwhile ?: HashMap<Bucket, Long>().also { meanwhile = it }; val before = at.keys.toSet()
+        val noted = meanwhile ?: HashMap<Bucket, Long>().also { meanwhile = it }
         // The positions come first: a change made while the lists are read is then read again instead of missed.
         val state = ask(RpcCall(Method.GET_UPDATES_STATE, getUpdatesState = GetUpdatesStateInput())).getUpdatesState!!
         val me = ask(RpcCall(Method.GET_ME, getMe = GetMeInput())).getMe!!.user!!
         val pages = ArrayList<GetChatsResult>()
-        do {
-            val input = GetChatsInput(limit = CHATS, offset = pages.lastOrNull()?.next_offset, order = ChatListOrder.CHAT_LIST_ORDER_ID)
-            pages += stubbornly { ask(RpcCall(Method.GET_CHATS, getChats = input)) }.getChats!!
-        } while (pages.last().next_offset != null)
-        // The list can be from before a chat became ours, though it was named or even read meanwhile.
+        do { pages += stubbornly { chats(after = pages.lastOrNull()?.next_offset) } } while (pages.last().next_offset != null)
         storing.withLock {
-            val heardOf = (noted.keys + at.keys - before).filterIsInstance<Bucket.Chat>()
-            ledger.replaceAccount(me, pages, (state.seq ?: 0).toLong(), state.date, heardOf.map { it.id })
-            load()
+            ledger.replaceAccount(me, pages, (state.seq ?: 0).toLong(), state.date); load()
+            for (now in reading.values + listOfNotNull(looking)) now.stale = true
         }
         meanwhile = null
-        for ((bucket, seq) in noted) if ((at[bucket] ?: -1) < seq) catchUp(bucket)
+        if (loose.isNotEmpty()) { val steps = loose.map { Step(null, 0, 0, listOf(it)) }; loose.clear(); store(steps) }
+        for ((bucket, seq) in noted) if (concerns(bucket) && (at[bucket] ?: -1) < seq) { heard(bucket, seq); catchUp(bucket) }
         lookAtTheRest()
     }
 
-    private fun lookAtTheRest() { for (bucket in needed + unclear) if (bucket !in at) catchUp(bucket); fetch() }
+    private fun lookAtTheRest() { for (bucket in unclear) if (bucket !in at) catchUp(bucket); lookAtTheOpen(); look() }
+    private fun lookAtTheOpen() { for (bucket in needed) if (bucket !in at) catchUp(bucket) }
 
     /** Tries again after trouble for as long as the connection lasts: no other one is coming meanwhile. */
     private suspend fun <T> stubbornly(work: suspend () -> T): T {
@@ -321,7 +378,8 @@ internal class Sync(
 
 /** In one answer. More would keep a slow network busy for longer than we wait for a sign of life. */
 private const val CHATS = 40
-private const val FETCHING = 3
+/** Things read at the same time. */
+private const val AT_ONCE = 4
 
 internal fun Bucket.Chat.peer() = InputPeer(chat = InputPeerChat(id))
 
@@ -333,11 +391,16 @@ private fun Bucket.wire() = when (this) {
 
 /** "This bucket is at that number": says that there is something, not what. */
 private fun Update.hint(): Pair<Bucket, Long>? {
-    chat_has_new_updates?.let { return Bucket.Chat(it.chat_id) to it.update_seq.toLong() }
-    space_has_new_updates?.let { return Bucket.Space(it.space_id) to it.update_seq.toLong() }
-    user_has_new_updates?.let { return Bucket.Account to it.update_seq.toLong() }
+    // Without a number it can be any.
+    fun Bucket.at(seq: Int) = this to if (seq == 0) Long.MAX_VALUE else seq.toLong()
+    chat_has_new_updates?.let { return Bucket.Chat(it.chat_id).at(it.update_seq) }
+    space_has_new_updates?.let { return Bucket.Space(it.space_id).at(it.update_seq) }
+    user_has_new_updates?.let { return Bucket.Account.at(it.update_seq) }
     return null
 }
+
+/** With whom the direct chat is that the account changed something about. */
+private fun Update.person(): Long? = (dialog_archived?.peer_id ?: update_read_max_id?.peer_id ?: mark_as_unread?.peer_id ?: unread_activity?.peer_id)?.user?.user_id
 
 /** The stream an update is numbered in. Two when the update can be from either, none when we can't tell. */
 internal fun Update.buckets(chatOf: (user: Long) -> Long?): List<Bucket> {

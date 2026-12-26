@@ -13,20 +13,25 @@ import chat.inline.core.engine.Step
 import chat.inline.protocol.GetChatHistoryInput
 import chat.inline.protocol.GetChatHistoryMode
 import chat.inline.protocol.GetMessagesInput
+import chat.inline.protocol.GetMessagesResult
+import chat.inline.protocol.GetUsersInput
 import chat.inline.protocol.Method
 import chat.inline.protocol.ReadMessagesInput
 import chat.inline.protocol.RpcCall
 import chat.inline.protocol.RpcError
 import chat.inline.protocol.SendMessageInput
+import chat.inline.protocol.User
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
@@ -46,7 +51,7 @@ class Account(
 
     /** Keeps everything level with the server and sends what is waiting, until cancelled or signed out by the server. */
     suspend fun run() = coroutineScope {
-        launch { deliver() }
+        launch { deliver() }; launch { meet() }
         launch { store.outgoingChanges.collectLatest { delay(MESSAGE_COMES_BACK); settle() } }
         engine.run()
         coroutineContext.cancelChildren()
@@ -56,28 +61,62 @@ class Account(
 
     fun lines(chat: Long, limit: Int): Flow<Lines> = store.lines(chat, limit)
     fun chat(id: Long): Flow<Listed?> = store.chat(id)
-    suspend fun users(ids: Set<Long>) = store.users(ids)
+
+    /** Goes up when [users] has something new to say. */
+    val people: StateFlow<Int> get() = store.people
+    private val strangers = MutableStateFlow(emptySet<Long>())
+    /** Those the server doesn't know, such as people who deleted their account. */
+    private val nobody = MutableStateFlow(emptySet<Long>())
+
+    /** Who they are. Those that aren't here are asked for, since messages come without the people who wrote them. Someone that nobody knows has no name. */
+    suspend fun users(ids: Set<Long>): Map<Long, User> {
+        val gone = nobody.value; val here = store.users(ids)
+        strangers.update { it + (ids - here.keys - gone) }
+        return here + (ids - here.keys).intersect(gone).associateWith { User(id = it) }
+    }
+
+    private suspend fun meet(): Unit = strangers.collect {
+        while (true) {
+            val some = strangers.value.take(MOST_PEOPLE).ifEmpty { break }
+            stubbornly {
+                engine.link.first { it == Link.Online }
+                val found = engine.call(RpcCall(Method.GET_USERS, getUsers = GetUsersInput(some))).getUsers!!.users
+                store.put(found); val gone = some - found.map { it.id }.toSet()
+                if (gone.isNotEmpty()) { nobody.update { it + gone }; store.people.update { it + 1 } }
+            }
+            strangers.update { it - some.toSet() }
+        }
+    }
 
     /**
      * Runs while someone looks at the chat. Brings its newest messages as they are now, once at the start and once after
-     * each new connection: reactions made while there was none are not among the changes we could ask for.
+     * each new connection: reactions made while there was none are not among the changes we could ask for. And again when
+     * the chat was read anew together with the others, since then only its newest message is here.
      */
     suspend fun watch(chat: Long) {
         engine.need(chat)
-        engine.link.collectLatest { if (it == Link.Online) stubbornly { refresh(chat) } }
+        engine.link.collectLatest { link ->
+            if (link != Link.Online) return@collectLatest
+            stubbornly { refresh(chat) }; store.bare(chat).collect { stubbornly { refresh(chat) } }
+        }
     }
 
     private suspend fun refresh(chat: Long) {
-        repeat(5) {
-            val input = GetChatHistoryInput(store.peer(chat), limit = PAGE, mode = GetChatHistoryMode.HISTORY_MODE_LATEST)
-            val page = try { engine.call(RpcCall(Method.GET_CHAT_HISTORY, getChatHistory = input)).getChatHistory ?: return } catch (refusal: Refusal) {
+        val input = GetChatHistoryInput(store.peer(chat), limit = PAGE, mode = GetChatHistoryMode.HISTORY_MODE_LATEST); var wait = 500L
+        while (true) {
+            try {
+                store.asking(chat) { asked ->
+                    val page = engine.call(RpcCall(Method.GET_CHAT_HISTORY, getChatHistory = input)).getChatHistory ?: return
+                    // It can have a change that is only being stored here.
+                    repeat(10) { if (store.newest(asked, page, PAGE)) return; delay(50) }
+                }
+            } catch (refusal: Refusal) {
                 if (refusal.passing) throw refusal
                 // Not ours any more, and we didn't hear why. The engine finds out.
                 return engine.need(chat, changed = true)
             }
-            if (store.newest(chat, page, PAGE)) return
             // A change is on its way here, or was missed.
-            engine.need(chat, changed = true); delay(500)
+            engine.need(chat, changed = true); delay(wait); wait = minOf(wait * 2, 30_000)
         }
     }
 
@@ -85,10 +124,12 @@ class Account(
     suspend fun older(chat: Long, lines: Lines) {
         val before = lines.from ?: return
         if (before == 0L) return
+        val input = GetChatHistoryInput(store.peer(chat), limit = PAGE, mode = GetChatHistoryMode.HISTORY_MODE_OLDER, before_id = before)
         repeat(3) {
-            val input = GetChatHistoryInput(store.peer(chat), limit = PAGE, mode = GetChatHistoryMode.HISTORY_MODE_OLDER, before_id = before)
-            val page = engine.call(RpcCall(Method.GET_CHAT_HISTORY, getChatHistory = input)).getChatHistory ?: return
-            if (store.older(chat, before, page, PAGE)) return
+            store.asking(chat) { asked ->
+                val page = engine.call(RpcCall(Method.GET_CHAT_HISTORY, getChatHistory = input)).getChatHistory ?: return
+                if (store.older(asked, before, page, PAGE)) return
+            }
         }
     }
 
@@ -143,10 +184,12 @@ class Account(
      */
     private suspend fun settle() {
         for (row in store.named()) stubbornly {
-            val there = try {
-                engine.call(RpcCall(Method.GET_MESSAGES, getMessages = GetMessagesInput(store.peer(row.chat), listOf(row.message!!)))).getMessages!!.messages
-            } catch (refusal: Refusal) { if (refusal.passing) throw refusal else emptyList() }
-            store.settle(row, there.find { it.id == row.message })
+            while (!store.asking(row.chat) { asked ->
+                val found = try {
+                    engine.call(RpcCall(Method.GET_MESSAGES, getMessages = GetMessagesInput(store.peer(row.chat), listOf(row.message!!)))).getMessages!!
+                } catch (refusal: Refusal) { if (refusal.passing) throw refusal else GetMessagesResult() }
+                store.settle(asked, row, found)
+            }) delay(1_000)
         }
     }
 
@@ -165,6 +208,8 @@ class Account(
     private companion object {
         const val PAGE = 50
         const val TRIES = 15
+        /** The server takes no more in one call. */
+        const val MOST_PEOPLE = 50
         const val MESSAGE_COMES_BACK = 10_000L
     }
 }

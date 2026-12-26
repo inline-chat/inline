@@ -22,16 +22,14 @@ class AccountRow(
     val checked: Long,
     /** The [UNDERSTANDS] of the app that stored this. */
     val understands: Int,
+    /** From this chat on, the server's list may name some that aren't here yet. Null: all of them are. */
+    val missing: Long? = null,
     @PrimaryKey val id: Int = 0,
 )
 
 /** How far a stream of changes is stored. Kind 0 is the account, 1 a space, 2 a chat. */
 @Entity("position", primaryKeys = ["kind", "id"])
 class PositionRow(val kind: Int, val id: Long, val seq: Long)
-
-/** A chat that became ours and hasn't been read yet. Nothing else would tell a later start about it. */
-@Entity("coming")
-class ComingRow(@PrimaryKey val chat: Long)
 
 @Entity("user")
 class UserRow(@PrimaryKey val id: Long, val content: ByteArray)
@@ -50,7 +48,7 @@ class ChatRow(
     val date: Long,
     /** The newest message, as the chat list shows it. */
     val newest: Long?,
-    /** Every message from this one to the newest is stored. 0: from the beginning. Null: we can't tell. */
+    /** Every message from this one on is stored. 0: from the beginning. Null: we can't tell, because all that is known is the one the list shows. */
     val heldFrom: Long?,
     val content: ByteArray,
 )
@@ -59,8 +57,10 @@ class ChatRow(
 @Entity("dialog")
 class DialogRow(
     @PrimaryKey val chat: Long,
-    /** In the chat list. */
+    /** The server's list names it: it isn't hidden. */
     val listed: Boolean,
+    /** In the app's main list: the person keeps it open, and it is neither archived nor hidden. */
+    val inbox: Boolean,
     val pinned: Boolean,
     /** Its number of unread messages has every change of the chat up to this one in it. */
     val asOf: Long,
@@ -108,17 +108,15 @@ interface Tables {
     @Query("SELECT * FROM account") suspend fun account(): AccountRow?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(row: AccountRow)
     @Query("UPDATE account SET checked = :date") suspend fun checked(date: Long)
+    @Query("UPDATE account SET missing = :from") suspend fun missing(from: Long?)
 
     @Query("SELECT * FROM position") suspend fun positions(): List<PositionRow>
     @Query("SELECT seq FROM position WHERE kind = :kind AND id = :id") suspend fun position(kind: Int, id: Long): Long?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(row: PositionRow)
     @Query("DELETE FROM position WHERE kind = :kind AND id = :id") suspend fun forget(kind: Int, id: Long)
     @Query("DELETE FROM position") suspend fun forgetPositions()
-    /** Chats that aren't kept level, though they are in the list. */
+    /** Chats that aren't kept level, though the server's list names them. */
     @Query("SELECT chat FROM dialog WHERE listed AND chat NOT IN (SELECT id FROM position WHERE kind = 2)") suspend fun unclear(): List<Long>
-    @Query("SELECT chat FROM coming") suspend fun coming(): List<Long>
-    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(row: ComingRow)
-    @Query("DELETE FROM coming WHERE chat = :chat") suspend fun came(chat: Long)
 
     @Query("SELECT content FROM user WHERE id = :id") suspend fun user(id: Long): ByteArray?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(row: UserRow)
@@ -135,7 +133,6 @@ interface Tables {
     @Query("DELETE FROM chat WHERE id = :id") suspend fun removeChat(id: Long)
     @Query("SELECT id FROM chat WHERE parent = :id") suspend fun children(id: Long): List<Long>
     @Query("SELECT id FROM chat WHERE space = :id") suspend fun inSpace(id: Long): List<Long>
-    /** The chats the server's list would name. */
     @Query("SELECT chat FROM dialog WHERE listed") suspend fun listed(): List<Long>
 
     @Query("SELECT * FROM dialog WHERE chat = :chat") suspend fun dialog(chat: Long): DialogRow?
@@ -147,7 +144,7 @@ interface Tables {
         FROM dialog d JOIN chat c ON c.id = d.chat
         LEFT JOIN message m ON m.chat = c.id AND m.id = c.newest
         LEFT JOIN user p ON p.id = c.person
-        WHERE d.listed ORDER BY d.pinned DESC, COALESCE(m.date, c.date) DESC, c.id DESC""",
+        WHERE d.inbox ORDER BY d.pinned DESC, COALESCE(m.date, c.date) DESC, c.id DESC""",
     )
     suspend fun list(): List<ListedRow>
 
@@ -167,6 +164,7 @@ interface Tables {
     @Query("SELECT COUNT(*) FROM message WHERE chat = :chat AND id > :read AND counts") suspend fun unread(chat: Long, read: Long): Int
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(row: MessageRow)
     @Query("DELETE FROM message WHERE chat = :chat AND id = :id") suspend fun removeMessage(chat: Long, id: Long): Int
+    @Query("SELECT EXISTS(SELECT 1 FROM message WHERE chat = :chat AND date = :date)") suspend fun anyAt(chat: Long, date: Long): Boolean
     @Query("DELETE FROM message WHERE chat = :chat AND date < :before") suspend fun removeMessages(chat: Long, before: Long)
 
     @Query("SELECT * FROM outgoing WHERE chat = :chat ORDER BY place DESC") suspend fun outgoing(chat: Long): List<OutgoingRow>
@@ -182,7 +180,7 @@ interface Tables {
 
 @Database(
     version = 1,
-    entities = [AccountRow::class, PositionRow::class, ComingRow::class, UserRow::class, SpaceRow::class, ChatRow::class, DialogRow::class, MessageRow::class, OutgoingRow::class],
+    entities = [AccountRow::class, PositionRow::class, UserRow::class, SpaceRow::class, ChatRow::class, DialogRow::class, MessageRow::class, OutgoingRow::class],
 )
 abstract class InlineDatabase : RoomDatabase() {
     abstract fun tables(): Tables

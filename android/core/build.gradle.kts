@@ -34,5 +34,5 @@ tasks.test {
     timeout = Duration.ofMinutes(5)
     maxParallelForks = 2
     // For LiveTest, which scripts/verify/scenarios/android-core.ts runs, and for more rounds of RandomSyncTest.
-    listOf("INLINE_TEST_SERVER", "INLINE_TEST_FILES", "INLINE_TEST_MARK", "INLINE_SEEDS").forEach { name -> providers.environmentVariable(name).orNull?.let { environment(name, it); inputs.property(name, it.hashCode()) } }
+    listOf("INLINE_TEST_SERVER", "INLINE_TEST_FILES", "INLINE_TEST_MARK", "INLINE_FIRST", "INLINE_SEEDS", "INLINE_THREADS").forEach { name -> providers.environmentVariable(name).orNull?.let { environment(name, it); inputs.property(name, it.hashCode()) } }
 }

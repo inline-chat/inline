@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "09737da91ad3a1a9d0ebac30d6e089b7",
+    "identityHash": "db462cdfffb82fb1c4b49458f5578ae8",
     "entities": [
       {
         "tableName": "account",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`user` INTEGER NOT NULL, `checked` INTEGER NOT NULL, `understands` INTEGER NOT NULL, `id` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`user` INTEGER NOT NULL, `checked` INTEGER NOT NULL, `understands` INTEGER NOT NULL, `missing` INTEGER, `id` INTEGER NOT NULL, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "user",
@@ -25,6 +25,11 @@
             "columnName": "understands",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "missing",
+            "columnName": "missing",
+            "affinity": "INTEGER"
           },
           {
             "fieldPath": "id",
@@ -68,24 +73,6 @@
           "columnNames": [
             "kind",
             "id"
-          ]
-        }
-      },
-      {
-        "tableName": "coming",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`chat` INTEGER NOT NULL, PRIMARY KEY(`chat`))",
-        "fields": [
-          {
-            "fieldPath": "chat",
-            "columnName": "chat",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "chat"
           ]
         }
       },
@@ -214,7 +201,7 @@
       },
       {
         "tableName": "dialog",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`chat` INTEGER NOT NULL, `listed` INTEGER NOT NULL, `pinned` INTEGER NOT NULL, `asOf` INTEGER NOT NULL, `content` BLOB NOT NULL, PRIMARY KEY(`chat`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`chat` INTEGER NOT NULL, `listed` INTEGER NOT NULL, `inbox` INTEGER NOT NULL, `pinned` INTEGER NOT NULL, `asOf` INTEGER NOT NULL, `content` BLOB NOT NULL, PRIMARY KEY(`chat`))",
         "fields": [
           {
             "fieldPath": "chat",
@@ -225,6 +212,12 @@
           {
             "fieldPath": "listed",
             "columnName": "listed",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "inbox",
+            "columnName": "inbox",
             "affinity": "INTEGER",
             "notNull": true
           },
@@ -369,7 +362,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '09737da91ad3a1a9d0ebac30d6e089b7')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'db462cdfffb82fb1c4b49458f5578ae8')"
     ]
   }
 }

@@ -85,7 +85,7 @@ internal fun ComposeList(rows: List<Row>, look: Look, padding: PaddingValues, on
         snapshotFlow { input }.conflate().collect { rows ->
             val before = shown.associateBy { it.row.key }
             val new = withContext(Dispatchers.Default) { rows.map { row -> before[row.key]?.takeIf { it.row == row } ?: styles.prepare(row) } }
-            state.follow(shown.firstOrNull()?.row, rows); shown = new
+            state.follow(shown.map { it.row }, rows); shown = new
         }
     }
     Older(state, onOlder)

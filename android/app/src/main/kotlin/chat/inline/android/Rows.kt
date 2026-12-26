@@ -12,15 +12,17 @@ import chat.inline.timeline.Piece
 import chat.inline.timeline.Row
 
 /** The words that rows need. */
-class Words(val sending: String, val notSent: String, val photo: String, val video: String, val voice: String, val file: String, val unknown: String, val time: (Long) -> String)
+class Words(val sending: String, val notSent: String, val photo: String, val video: String, val voice: String, val file: String, val unknown: String, val nobody: String, val time: (Long) -> String)
 
-/** Rows for the list, newest first like [lines]. [names] is empty in a direct chat, where it is clear who writes. */
-fun rows(lines: List<Line>, names: Map<Long, String>, words: Words): List<Row> = lines.mapIndexed { i, line ->
+/** Rows for the list, newest first like [lines]. [names] is null in a direct chat, where it is clear who writes. */
+fun rows(lines: List<Line>, names: Map<Long, String>?, words: Words): List<Row> = lines.mapIndexed { i, line ->
     val message = line.message
     val first = lines.getOrNull(i + 1)?.message?.from_id != message.from_id
     val reactions = message.reactions?.reactions.orEmpty().groupBy { it.emoji }.map { (emoji, all) -> if (all.size > 1) "$emoji ${all.size}" else emoji }
+    // While a name is on its way its place is kept: without one, the message would seem to be from whoever wrote the one before.
+    val sender = names?.let { it[message.from_id] ?: " " }.takeIf { first && !message.out_ }
     val note = when (line.sending) { null -> words.time(message.date); Sending.OnItsWay -> words.sending; Sending.Failed -> words.notSent }
-    Row(line.key, message.out_, names[message.from_id].takeIf { first && !message.out_ }, pieces(message, words), reactions, note, line.sending == Sending.Failed, here = line.key != message.id)
+    Row(line.key, message.out_, sender, pieces(message, words), reactions, note, line.sending == Sending.Failed, here = line.key != message.id)
 }
 
 fun preview(message: Message, words: Words): String = message.message?.takeIf { it.isNotBlank() }?.replace('\n', ' ') ?: attached(message, words) ?: words.unknown
@@ -57,12 +59,12 @@ private fun marks(message: Message): List<Mark> = message.entities?.entities.orE
 private fun written(text: String, marks: List<Mark>): List<Mark> = WEB.findAll(text).mapNotNull { found ->
     var end = found.range.last + 1; var extra = found.value.count { it == ')' } - found.value.count { it == '(' }
     // What ends a sentence isn't part of the address, nor is a bracket that was opened before it.
-    while (text[end - 1] in ".,;:!?…*_~'\"" || text[end - 1] == ')' && extra > 0) { if (text[end - 1] == ')') extra--; end-- }
+    while (text[end - 1] in ".,;:!?…*_~'\"‘’،؛؟۔।" || text[end - 1] == ')' && extra > 0) { if (text[end - 1] == ')') extra--; end-- }
     Mark(found.range.first, end, Mark.Kind.Link, text.substring(found.range.first, end)).takeIf { new -> marks.none { (it.kind == Mark.Kind.Link || it.kind == Mark.Kind.Code) && it.start < new.end && new.start < it.end } }
 }.toList()
 
-/** Chinese and Japanese have no spaces around an address. */
-private const val INSIDE = "[^\\s<>\\[\\]{}。、，！？；：「」『』（）]"
+/** Chinese and Japanese have no spaces around an address. Quotation marks end it, but ’ can be in one. */
+private const val INSIDE = "[^\\s<>\\[\\]{}。、，！？；：「」『』（）“”«»‹›]"
 private val WEB = Regex("(?<![A-Za-z0-9_])https?://$INSIDE*[\\p{L}\\p{N}/]$INSIDE*", RegexOption.IGNORE_CASE)
 
 /** Where a tap goes. Whoever wrote the message picks the address, so it can only be a web page or a mail. */

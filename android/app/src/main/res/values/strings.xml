@@ -30,4 +30,5 @@
     <string name="voice">Voice message</string>
     <string name="file">File</string>
     <string name="unknown_content">Update Inline to see this message.</string>
+    <string name="nobody">Unknown</string>
 </resources>
