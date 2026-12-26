@@ -117,6 +117,7 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
           checked: appearance.sidebarItemSize.get() === size,
           onSelect: () => appearance.setSidebarItemSize(size),
         })),
+        ...(props.services.views.content.value.get()?.openChatsMenu(props.shell.session, (request) => props.shell.messageActions.ask(request)) ?? []),
       ],
     })
   })
