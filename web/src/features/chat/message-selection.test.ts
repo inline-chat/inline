@@ -31,6 +31,58 @@ describe("MessageSelection", () => {
     expect([...selection.selected.peek()].sort()).toEqual(["bubble", "other", "p1", "p2"])
   })
 
+  describe("a Shift-click", () => {
+    const rows = ["a", "b", "service", "c", "p1", "p2", "bubble", "d", "e"].map(id)
+    const album = [id("p1"), id("p2"), id("bubble")]
+    const ranged = (order = rows) =>
+      new MessageSelection({
+        selectable: (rowId) => rowId !== "service",
+        group: (rowId) => (rowId === "bubble" ? album : undefined),
+        order: () => order,
+      })
+    const picked = (selection: MessageSelection) => [...selection.selected.peek()].sort()
+
+    it("selects from the last picked row to this one, down or up, and goes on from there", () => {
+      const selection = ranged()
+      selection.begin(id("b"))
+      selection.selectTo(id("bubble"))
+      expect(picked(selection)).toEqual(["b", "bubble", "c", "p1", "p2"])
+      selection.selectTo(id("e"))
+      expect(picked(selection)).toEqual(["b", "bubble", "c", "d", "e", "p1", "p2"])
+      const up = ranged()
+      up.begin(id("d"))
+      up.selectTo(id("bubble"))
+      expect(picked(up)).toEqual(["bubble", "d", "p1", "p2"])
+      up.selectTo(id("a"))
+      expect(picked(up)).toEqual(["a", "b", "bubble", "c", "d", "p1", "p2"])
+    })
+
+    it("starts from the last row still picked when one was removed", () => {
+      const selection = ranged()
+      selection.begin(id("a"))
+      selection.toggle(id("d"))
+      selection.toggle(id("d"))
+      selection.selectTo(id("c"))
+      expect(picked(selection)).toEqual(["a", "b", "c"])
+    })
+
+    it("picks only this row when the last picked one is no longer loaded", () => {
+      const selection = ranged([id("c"), id("d"), id("e")])
+      selection.begin(id("a"))
+      selection.selectTo(id("e"))
+      expect(picked(selection)).toEqual(["a", "e"])
+    })
+
+    it("does nothing on a row that cannot be selected, or with no selection on", () => {
+      const selection = ranged()
+      selection.selectTo(id("c"))
+      expect(selection.active.peek()).toBe(false)
+      selection.begin(id("a"))
+      selection.selectTo(id("service"))
+      expect(picked(selection)).toEqual(["a"])
+    })
+  })
+
   it("never takes a row that cannot be selected (a service row, a send in flight)", () => {
     const selection = make(new Set(["a"]))
     selection.begin(id("x"))

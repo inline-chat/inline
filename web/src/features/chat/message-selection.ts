@@ -2,8 +2,8 @@
  * Selecting several messages to forward or delete them together (the Mac's
  * Select, `MessageSelectionCoordinator`): Select in a message's menu starts
  * a selection with that message; while it is on, a click on a row adds or
- * removes it (and does nothing else: no link, no media), Escape or Cancel
- * ends it, and a bar takes the composer's place with Forward and Delete.
+ * removes it (and does nothing else: no link, no media), a Shift-click picks
+ * everything from the last picked row to it, Escape or Cancel ends it, and a bar takes the composer's place with Forward and Delete.
  *
  * Rows never update for it: the controller marks the mounted rows
  * (`data-selected`, a tint and an accent edge through the CSSOM, which the
@@ -24,6 +24,8 @@ export type MessageSelectionOptions = {
    * bubble would stay selected, unseen, and Delete would remove them.
    */
   readonly group?: (rowId: MessageRowId) => readonly MessageRowId[] | undefined
+  /** The loaded rows in the timeline's order, for a Shift-click (the page holds only the rows near the screen). */
+  readonly order?: () => readonly MessageRowId[]
   /** Paint for a selected row (CSS values; tokens are `var(...)`). */
   readonly paint?: { readonly background: string; readonly edge: string }
 }
@@ -68,6 +70,23 @@ export class MessageSelection {
     }
     this.#selected.set(next)
     if (next.size === 0) this.#active.set(false)
+  }
+
+  /** Add every row from the last one picked to this one (a Shift-click). The next one goes on from here. */
+  selectTo(rowId: MessageRowId): void {
+    if (!this.#active.peek() || !this.#options.selectable(rowId)) return
+    const next = new Set(this.#selected.peek())
+    const rows = this.#options.order?.() ?? []
+    const to = rows.indexOf(rowId)
+    const last = rows.indexOf([...next].at(-1)!)
+    const from = last < 0 ? to : last
+    for (const row of [...rows.slice(Math.min(from, to), Math.max(from, to) + 1), rowId]) {
+      for (const member of [row, ...(this.#options.group?.(row) ?? [])]) if (this.#options.selectable(member)) next.add(member)
+    }
+    // Last, so it is the one picked last.
+    next.delete(rowId)
+    next.add(rowId)
+    this.#selected.set(next)
   }
 
   #touchedAt = 0
@@ -137,7 +156,13 @@ export class MessageSelection {
       if (!row || !root.contains(row)) return
       event.preventDefault()
       event.stopPropagation()
-      this.toggle(row.dataset["messageRow"] as MessageRowId)
+      const rowId = row.dataset["messageRow"] as MessageRowId
+      if (event.shiftKey) this.selectTo(rowId)
+      else this.toggle(rowId)
+    }
+    // A press with Shift would select the text between, too.
+    const onPress = (event: MouseEvent) => {
+      if (this.#active.peek() && event.shiftKey) event.preventDefault()
     }
     const onKey = (event: KeyboardEvent) => {
       if (!this.#active.peek() || event.key !== "Escape" || event.defaultPrevented) return
@@ -163,6 +188,7 @@ export class MessageSelection {
       })
     })
     root.addEventListener("click", onClick, true)
+    root.addEventListener("mousedown", onPress, true)
     root.addEventListener("pointerdown", touched, true)
     root.addEventListener("contextmenu", touched, true)
     root.addEventListener("focusin", touched, true)
@@ -171,6 +197,7 @@ export class MessageSelection {
       stop()
       observer?.disconnect()
       root.removeEventListener("click", onClick, true)
+      root.removeEventListener("mousedown", onPress, true)
       root.removeEventListener("pointerdown", touched, true)
       root.removeEventListener("contextmenu", touched, true)
       root.removeEventListener("focusin", touched, true)

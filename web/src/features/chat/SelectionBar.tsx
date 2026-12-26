@@ -6,8 +6,8 @@
  */
 
 import type { ChatID } from "@inline/ids"
-import { rowKey, type MessageRow } from "@inline/core-protocol"
-import type { Dispose } from "@inline/reactive"
+import { rowKey, type MessageRow, type RowKey } from "@inline/core-protocol"
+import type { Dispose, ReadSignal } from "@inline/reactive"
 import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -25,6 +25,7 @@ export const attachSelection = (
   shell: ShellModel,
   chatId: ChatID,
   paneId: PaneId,
+  rowKeys: ReadSignal<readonly RowKey[]>,
 ): { readonly selection: MessageSelection; readonly detach: Dispose } => {
   const store = shell.session.client.store
   const selection = new MessageSelection({
@@ -33,6 +34,7 @@ export const attachSelection = (
       return !!row && row.messageId !== undefined && row.state === "sent" && row.service === undefined
     },
     group: (rowId) => albumOf(rowId)?.map((row) => row.id),
+    order: () => rowKeys.peek().flatMap((key) => (store.peekRow(key) as MessageRow | undefined)?.id ?? []),
     paint: { background: `color-mix(in srgb, ${color.accent} 12%, transparent)`, edge: color.accent },
   })
   const unregister = shell.messageActions.registerSelection(chatId, selection, paneId)
