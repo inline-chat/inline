@@ -714,10 +714,10 @@ const clientLabel = (clientType: string): string => {
 
 export function DeviceSessions(props: Common) {
   const list = createModel(() => new DeviceList(props.session))
-  const revoking = () => list.revoking.get()
+  // View-local: the device the alert asks about.
+  const [asked, setAsked] = createSignal<{ id: string; name: string } | undefined>(undefined)
   return (
     <div {...stylex.attrs(styles.form)}>
-      <ErrorText form={list.form} />
       <Show
         when={list.sessions.get()}
         fallback={<ServerListStatus list={list.list} loading="Loading devices…" />}
@@ -726,13 +726,14 @@ export function DeviceSessions(props: Common) {
           <ul {...stylex.attrs(styles.memberList)}>
             <For each={sessions()} keyed={(device) => device.id}>
               {(device) => {
+                const name = () => device().deviceName ?? clientLabel(device().clientType)
                 const place = () => [device().city, device().country].filter(Boolean).join(", ")
                 const when = () =>
                   new Date(device().lastActiveAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
                 return (
                   <li {...stylex.attrs(styles.deviceRow)}>
                     <span {...stylex.attrs(styles.memberName)}>
-                      <span dir="auto">{device().deviceName ?? clientLabel(device().clientType)}</span>
+                      <span dir="auto">{name()}</span>
                       <span {...stylex.attrs(styles.description)}>
                         {" · "}
                         {device().current ? "This device" : `${clientLabel(device().clientType)}${place() ? `, ${place()}` : ""} · ${when()}`}
@@ -742,10 +743,12 @@ export function DeviceSessions(props: Common) {
                       <Button
                         size="small"
                         variant="destructive"
-                        disabled={revoking() !== undefined}
-                        onClick={() => void list.signOut(device().id)}
+                        onClick={() => {
+                          setAsked({ id: device().id, name: name() })
+                          list.signingOut.ask()
+                        }}
                       >
-                        {revoking() === device().id ? "Signing Out…" : "Sign Out"}
+                        Sign Out…
                       </Button>
                     </Show>
                   </li>
@@ -755,6 +758,17 @@ export function DeviceSessions(props: Common) {
           </ul>
         )}
       </Show>
+      <ConfirmDialog
+        confirmation={list.signingOut}
+        title={`Sign Out ${asked()?.name ?? ""}?`}
+        description="This signs that device or client out of your account."
+        action="Sign Out"
+        busyAction="Signing Out…"
+        onConfirm={() => {
+          const device = asked()
+          if (device) void list.signOut(device.id)
+        }}
+      />
     </div>
   )
 }

@@ -233,4 +233,18 @@ describe("lists only the server has", () => {
       expect(has("Try Again")).toBe(false)
     })
   }
+  it("signs another device out only after the alert", async () => {
+    await show(() => <DeviceSessions session={session} />)
+    await connect()
+    const device = (id: string, current: boolean) => ({ id, clientType: "web", current, lastActiveAt: 1_760_000_000 })
+    await answer({ status: "confirmed", sessions: [device("1", true), device("2", false)] })
+    await press(button("Sign Out…"))
+    expect(sent("revokeSession")).toEqual([])
+    expect(alert()?.textContent).toContain("Sign Out Web?")
+    await press(button("Sign Out", alert()!))
+    expect(sent("revokeSession")).toEqual([{ kind: "revokeSession", sessionId: "2" }])
+    await answer({ status: "confirmed" })
+    expect(alert()).toBeNull()
+    expect(document.querySelectorAll("li")).toHaveLength(1)
+  })
 })

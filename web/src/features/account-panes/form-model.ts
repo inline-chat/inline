@@ -533,11 +533,11 @@ export const inviteTokenFrom = (value: string): string | undefined => {
 /** The account's signed-in devices: loaded when made, refreshed after a sign-out. */
 export class DeviceList {
   readonly list: ServerList<DeviceSession>
-  readonly form: ActionForm
-  readonly revoking = signal<string | undefined>(undefined)
+  /** Signing one out, which asks first. */
+  readonly signingOut: Confirmation
 
   constructor(session: AccountSession) {
-    this.form = new ActionForm(session)
+    this.signingOut = new Confirmation(session)
     this.list = new ServerList(session, async (form) => (await form.run({ kind: "listSessions" }, "list your devices"))?.sessions)
   }
 
@@ -546,14 +546,12 @@ export class DeviceList {
   }
 
   async signOut(sessionId: string): Promise<void> {
-    this.revoking.set(sessionId)
-    const outcome = await this.form.run({ kind: "revokeSession", sessionId }, "sign the device out")
-    this.revoking.set(undefined)
+    const outcome = await this.signingOut.confirm((form) => form.run({ kind: "revokeSession", sessionId }, "sign the device out"))
     if (outcome) this.sessions.set((this.sessions.peek() ?? []).filter((device) => device.id !== sessionId))
   }
 
   dispose(): void {
     this.list.dispose()
-    this.form.dispose()
+    this.signingOut.dispose()
   }
 }
