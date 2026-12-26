@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { createContentEnv } from "./env"
 import { MessageContent } from "./MessageContent"
 import type { MediaSource, MediaSourceState } from "./sources"
-import { type VoiceNote, VoicePlayback } from "./voice-playback"
+import { pauseVoice, type VoiceNote, VoicePlayback } from "./voice-playback"
 
 /** An `<audio>` that does what the test says. */
 class FakeAudio extends EventTarget {
@@ -201,7 +201,7 @@ describe("VoicePlayback", () => {
     other.playback.play(a)
     expect(playback.statusOf(b.key)).toBe("paused")
     other.audios[0]!.fire("playing")
-    playback.pauseAll()
+    pauseVoice()
     expect(other.playback.statusOf(a.key)).toBe("paused")
 
     playback.play(a)

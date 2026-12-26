@@ -43,6 +43,9 @@ type Track = {
 /** The one that plays now, in whichever pane. */
 const audible: { player?: VoicePlayback | undefined } = {}
 
+/** Pause the voice message that plays, in whichever pane: a video starts, or the microphone would hear it. */
+export const pauseVoice = (): void => audible.player?.pause()
+
 export class VoicePlayback {
   readonly #createAudio: () => HTMLAudioElement
   readonly #track = signal<Track | undefined>(undefined)
@@ -104,11 +107,6 @@ export class VoicePlayback {
     track.audio.pause()
     const status = this.#status.peek()
     if (status === "loading" || status === "playing") this.#status.set("paused")
-  }
-
-  /** Pause whatever plays, in any pane (the microphone would hear it). */
-  pauseAll(): void {
-    audible.player?.pause()
   }
 
   /** Jump to a fraction of the note. One that is not playing starts there the next time. */
