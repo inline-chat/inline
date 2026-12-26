@@ -346,13 +346,13 @@ describe("async timing", () => {
     expect(model.messagesState.peek().status).toBe("idle")
   })
 
-  it("passes the selected space to message search", () => {
+  it("searches messages in the whole account, whatever chat is open", () => {
     const { model, time, messages, context } = setup()
     context.set({ spaceId: design.id })
     model.open()
     model.setQuery("review")
     time.advance(120)
-    expect(messages.calls[0]?.request.spaceId).toBe(design.id)
+    expect(messages.calls[0]?.request).toEqual({ query: "review", limit: 20, includeArchived: true, sort: "newest" })
   })
 })
 

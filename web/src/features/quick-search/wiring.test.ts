@@ -415,7 +415,7 @@ describe("wireQuickSearch", () => {
     expect(s.quickSearch.usage.signals("").size).toBe(1)
   })
 
-  it("searches messages in the context space after the debounce and drops everything on dispose", async () => {
+  it("searches messages in the whole account after the debounce and drops everything on dispose", async () => {
     const messages = scriptedMessages()
     const s = setup({ messages: messages.source })
     const data = standardData()
@@ -427,7 +427,7 @@ describe("wireQuickSearch", () => {
     expect(messages.calls).toHaveLength(0)
     s.time.advance(120)
     expect(messages.calls).toHaveLength(1)
-    expect(messages.calls[0]?.request).toMatchObject({ query: "rollout", spaceId: data.platform.id, sort: "newest" })
+    expect(messages.calls[0]?.request).toEqual({ query: "rollout", limit: 20, includeArchived: true, sort: "newest" })
     messages.calls[0]?.resolve([
       { chatId: cid(11), messageId: "77" as MessageID, chatTitle: "Design review", date: NOW / 1000, snippet: "the rollout is done", snippetRanges: [[4, 11]] },
     ])

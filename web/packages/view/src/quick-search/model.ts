@@ -165,7 +165,7 @@ export type QuickSearchOutcome =
 
 /** Where the user is. Read when ranking (current space first) and for the Create row. */
 export type QuickSearchContext = {
-  /** The selected space; enables the Create row and scopes message search, as on the Mac. */
+  /** The open chat's space: its chats rank first, and the Create row makes a thread in it. */
   readonly spaceId?: SpaceID
   /** The chat on screen; an empty query leaves it out. */
   readonly chatId?: ChatID
@@ -518,10 +518,10 @@ export class QuickSearchModel {
 
     if (messages && isMessageSearchable(search)) {
       this.#messages.set({ status: "pending", hits: [] })
-      const spaceId = this.#context.peek().spaceId
+      // The whole account: nothing in the palette would say that a search stops at the open chat's space.
       this.#schedule(this.#messageDebounceMs, generation, async (signal) => {
         const hits = await messages.search(
-          { query: search, ...(spaceId !== undefined ? { spaceId } : {}), limit: quickSearchLimits.messages, includeArchived: true, sort: "newest" },
+          { query: search, limit: quickSearchLimits.messages, includeArchived: true, sort: "newest" },
           signal,
         )
         return () => {
