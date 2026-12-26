@@ -425,10 +425,10 @@ const styles = stylex.create({
   contextTarget: {
     boxShadow: `inset 0 0 0 2px ${color.accent}`,
   },
-  // Under the pointer, the close button takes the place of what trails the title. Not for touch, where hover sticks.
+  // Under the pointer, the close button takes the place of what trails the title.
   closable: {
-    "--sidebar-row-close": { default: "none", "@media (hover: hover)": { default: "none", ":hover": "inline-flex" } },
-    "--sidebar-row-trailing": { default: "contents", "@media (hover: hover)": { default: "contents", ":hover": "none" } },
+    "--sidebar-row-close": { default: "none", ":hover": "inline-flex" },
+    "--sidebar-row-trailing": { default: "contents", ":hover": "none" },
   },
   trailing: { display: "var(--sidebar-row-trailing, contents)" },
   // Mac `SidebarNativeCloseButton`: 16 pt, radius 5.

@@ -82,6 +82,7 @@ These are what separate a desktop app from a web page. Treat each as a requireme
 ## Styling
 
 - StyleX only. Tokens live in `*.stylex.ts` files: today in `web/src/ui`, imported through the `~/` alias; they move into the `ui` package when it is created, and are then imported from it. StyleX has to be told about any alias it resolves token files through (`vite.config.ts`).
+- Write a hover look as plain `":hover"`. The build puts every such rule behind `@media (hover: hover)` (`tooling/hover-rules.ts`), because a touch browser keeps `:hover` on what was tapped last.
 - No `<style>` injection at runtime and no style attributes in markup strings; the production CSP forbids both. A dynamic value goes through a StyleX dynamic style or a CSS variable set on the element from code, which the policy allows.
 - Global CSS is limited to a few document-level rules in `src/app/global.css` that nothing ever overrides (root height, body margin). StyleX output lives in CSS layers, and unlayered CSS always beats layered CSS, so anything themeable declared in `global.css` silently overrides StyleX. This already bit once: an unlayered `color-scheme` on `:root` made a user's choice of dark mode resolve every `light-dark()` token to its light value. Color scheme, fonts, colors and backgrounds go on the root through StyleX and the appearance controller.
 - StyleX collects every page's rules into the app's one stylesheet. A separate HTML entry (a lab page) must link that stylesheet itself in a production build; `tooling/vite.labs.config.ts` does this for labs.

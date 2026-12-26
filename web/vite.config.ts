@@ -3,6 +3,7 @@ import stylex from "@stylexjs/unplugin"
 import solid from "@solidjs/vite-plugin"
 import { defineConfig, type HtmlTagDescriptor, type Plugin } from "vite"
 import { contentSecurityPolicy as hostingPolicy, headersFile } from "./tooling/hosting-headers"
+import { hoverRules } from "./tooling/hover-rules"
 import { serviceWorkerPlugin } from "./tooling/service-worker-plugin"
 
 // The production document policy, from the hosting headers
@@ -244,6 +245,8 @@ export default defineConfig({
     stylex.vite({
       devMode: "full",
       useCSSLayers: true,
+      // The types want whole Lightning CSS rules; the visitor names the parts it reads.
+      lightningcssOptions: { visitor: hoverRules as never },
       // StyleX resolves token imports itself, so it needs the alias too.
       aliases: {
         "~/*": [`${sourceDirectory}/*`],
