@@ -257,3 +257,51 @@ describe("losing the message in focus", () => {
     expect(document.activeElement).toBe(t.scroller)
   })
 })
+
+describe("Tab", () => {
+  const rows: RowSpec[] = [
+    { key: "m:a", html: `<a href="#1">one</a>` },
+    { key: "m:b", html: `<button id="first">1</button><button id="last">2</button>` },
+    { key: "m:c", html: `<a href="#2">two</a>` },
+  ]
+  /** Which messages the browser would skip while it looks for the next stop. */
+  const skipped = () => [...t!.content.querySelectorAll<HTMLElement>("[data-timeline-key]")].map((item) => item.inert)
+  const start = () => {
+    t = setup(rows)
+    for (const control of t.content.querySelectorAll("a, button")) control.getClientRects = () => [{}] as unknown as DOMRectList
+    return t
+  }
+
+  it("goes past every message from the list, and comes back to the list from the composer", async () => {
+    const { press } = start()
+    expect(press("Tab")).toBe(false)
+    expect(skipped()).toEqual([true, true, true])
+    await settle()
+    expect(skipped()).toEqual([false, false, false])
+    document.querySelector<HTMLElement>("#composer")!.focus()
+    press("Tab", { shiftKey: true })
+    expect(skipped()).toEqual([true, true, true])
+    await settle()
+  })
+
+  it("goes through what the message the keys are on holds, then leaves the list", async () => {
+    const { press, focused } = start()
+    press("ArrowUp")
+    press("ArrowUp")
+    expect(focused()).toBe("b")
+    expect(press("Tab")).toBe(false)
+    document.querySelector<HTMLElement>("#first")!.focus()
+    expect(press("Tab")).toBe(false)
+    expect(skipped()).toEqual([false, false, false])
+    document.querySelector<HTMLElement>("#last")!.focus()
+    expect(press("Tab")).toBe(false)
+    expect(focused()).toBe("scroller")
+    expect(skipped()).toEqual([true, true, true])
+    await settle()
+    // Back in the list, the message is the next stop; Shift+Tab leaves it for the list.
+    expect(press("Tab")).toBe(true)
+    expect(focused()).toBe("b")
+    expect(press("Tab", { shiftKey: true })).toBe(true)
+    expect(focused()).toBe("scroller")
+  })
+})
