@@ -195,3 +195,5 @@ export function attachCurrent<E extends Element>(current: () => ElementControlle
     element = next
   }
 }
+
+export { Contained } from "./contained"

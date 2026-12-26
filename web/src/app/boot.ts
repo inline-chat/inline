@@ -52,6 +52,7 @@ import { createAuthFlows, LazySignIn } from "./signin-loader"
 import { queueAccountStorageSweep } from "./storage-sweep"
 import { chunkImporters, firstPaint, type ChunkName } from "./view-chunks"
 import { loadable } from "./views"
+import { logUncaught } from "./uncaught"
 import { Warmup } from "./warmup"
 import { readDemoParams, rememberedDemoSearch } from "./demo-params"
 import { previewGate } from "./preview-gate"
@@ -96,6 +97,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   let providerReturn = takeProviderReturn(window)
   const logs = new LogRingBuffer(500)
   const log = new Log("App", { recordSinks: [logs], sink: import.meta.env.DEV ? undefined : false })
+  logUncaught(window, log)
 
   // The boot snapshot (boot-snapshot/README.md): read now, synchronously, so
   // the first render can paint the sidebar and the last chat from it. The

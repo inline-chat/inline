@@ -17,7 +17,14 @@ import type { AppServices } from "./services"
 import { ShellModel } from "./shell-model"
 import { memoryStorage } from "./test-fixtures"
 
-vi.mock("../features/chat", () => ({ ChatPane: () => <p>a chat</p> }))
+/** Set by a test: the chat pane throws while it is created. */
+let chatBroken = false
+vi.mock("../features/chat", () => ({
+  ChatPane: () => {
+    if (chatBroken) throw new Error("cannot draw")
+    return <p>a chat</p>
+  },
+}))
 
 const chat = (id: string): Destination => ({ kind: "chat", chatId: chatId(id) })
 const loaded = (value: unknown) => ({ value: signal(value), error: signal(undefined), load: async () => value })
@@ -88,6 +95,26 @@ const type = (selector: string, text: string) =>
     field.dispatchEvent(new InputEvent("input", { bubbles: true }))
   })
 const field = (selector: string) => find<HTMLInputElement>(selector).value
+
+describe("a pane that cannot be shown", () => {
+  it("says so, and going elsewhere in it works, also to another page of the same kind", () => {
+    const reported = vi.fn()
+    vi.stubGlobal("reportError", reported)
+    chatBroken = true
+    show()
+    open(chat("5"))
+    expect(document.body.textContent).toContain("This page can't be shown.")
+    expect(reported).toHaveBeenCalledOnce()
+    open({ kind: "settings" })
+    expect(find('input[aria-label="Search settings"]')).toBeTruthy()
+    open(chat("5"))
+    expect(document.body.textContent).toContain("This page can't be shown.")
+    chatBroken = false
+    open(chat("6"))
+    expect(document.body.textContent).toBe("a chat")
+    vi.unstubAllGlobals()
+  })
+})
 
 describe("Escape on a page", () => {
   const pages: Destination[] = [

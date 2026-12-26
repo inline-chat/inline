@@ -23,7 +23,7 @@
  * replaces it when the user continues.
  */
 
-import { attach } from "@inline/reactive/solid"
+import { attach, Contained } from "@inline/reactive/solid"
 import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -32,11 +32,21 @@ import type { AccountSession } from "@inline/view/features"
 import { Dynamic, type JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { Match, Show, Switch } from "solid-js"
+import { Problem } from "./Problem"
 import type { AppServices } from "./services"
 import type { LazySignIn } from "./signin-loader"
 import { eraseIncompleteText } from "./status"
 
+/** The gate, and in its place a way to start again if it, the sidebar or a layer over the panes throws. */
 export function App(props: { services: AppServices }) {
+  return (
+    <Contained fallback={<Problem text="Something went wrong." action="Reload" onAction={() => props.services.reload()} />}>
+      <Gate services={props.services} />
+    </Contained>
+  )
+}
+
+function Gate(props: { services: AppServices }) {
   const phase = () => props.services.runtime.app.phase.get()
   /** The sign-in model on screen: signed out, or a new account's setup step held after it signed in. */
   const signIn = (): LazySignIn | undefined => {
@@ -96,12 +106,7 @@ function LoadFailed(props: { services: AppServices; failed: () => boolean; load:
     if (props.failed() && navigator.onLine) props.services.reload()
   }
   return (
-    <div role="alert" {...stylex.attrs(styles.frame, styles.column)}>
-      <p {...stylex.attrs(styles.frameText)}>Inline couldn't load. Check your connection and try again.</p>
-      <Button variant="primary" onClick={() => void again()}>
-        Try Again
-      </Button>
-    </div>
+    <Problem text="Inline couldn't load. Check your connection and try again." action="Try Again" onAction={() => void again()} />
   )
 }
 
@@ -217,9 +222,6 @@ const styles = stylex.create({
     color: color.secondaryLabel,
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
-  },
-  column: {
-    flexDirection: "column",
   },
   contents: {
     display: "contents",

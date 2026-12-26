@@ -6,7 +6,7 @@
  * what the address bar and Back follow.
  */
 
-import { attach } from "@inline/reactive/solid"
+import { attach, Contained } from "@inline/reactive/solid"
 import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -21,6 +21,7 @@ import { ChunkPane } from "./ChunkPane"
 import { focusWithoutScroll } from "./focus"
 import { InlineMark } from "./icons"
 import { destinationDescription, destinationTitle, paneViewKind, type PaneViewKind } from "./pane-registry"
+import { Problem } from "./Problem"
 import type { AppServices } from "./services"
 import { isPage, type ShellModel } from "./shell-model"
 import { PageBack, SidebarToggle } from "./SidebarColumn"
@@ -257,32 +258,43 @@ function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: Pane
     const workspace = props.shell.session.workspace
     if (workspace.focusedPaneId.peek() !== props.pane.id) workspace.focus(props.pane.id)
   }
+  const leading = () =>
+    props.showToggle || showBack() ? (
+      <>
+        <Show when={props.showToggle}>
+          <SidebarToggle shell={props.shell} />
+        </Show>
+        <Show when={showBack()}>
+          <PageBack shell={props.shell} paneId={props.pane.id} />
+        </Show>
+      </>
+    ) : null
   return (
     <section
       ref={[onCapture("focusin", focus), onCapture("pointerdown", focus), attach((element) => props.shell.registerPane(props.pane.id, () => focusOnce(element)))]}
       aria-label={destinationTitle(destination())}
       {...stylex.attrs(styles.frame, props.separated && styles.separated)}
     >
-      {/* Another kind of destination is another view; the same kind keeps the view and passes the new destination. */}
-      <Dynamic
-        component={paneViews[paneViewKind(destination())]}
-        services={props.services}
-        shell={props.shell}
-        paneId={props.pane.id}
-        destination={destination()}
-        leading={
-          props.showToggle || showBack() ? (
-            <>
-              <Show when={props.showToggle}>
-                <SidebarToggle shell={props.shell} />
-              </Show>
-              <Show when={showBack()}>
-                <PageBack shell={props.shell} paneId={props.pane.id} />
-              </Show>
-            </>
-          ) : null
+      {/* A pane that cannot be shown leaves the sidebar and the other panes working; going elsewhere in it tries again. */}
+      <Contained
+        retryOn={destination()}
+        fallback={
+          <>
+            <TitleStrip leading={leading()} />
+            <Problem text="This page can't be shown." action="Reload" onAction={() => props.services.reload()} />
+          </>
         }
-      />
+      >
+        {/* Another kind of destination is another view; the same kind keeps the view and passes the new destination. */}
+        <Dynamic
+          component={paneViews[paneViewKind(destination())]}
+          services={props.services}
+          shell={props.shell}
+          paneId={props.pane.id}
+          destination={destination()}
+          leading={leading()}
+        />
+      </Contained>
     </section>
   )
 }

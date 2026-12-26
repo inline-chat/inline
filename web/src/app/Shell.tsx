@@ -20,7 +20,7 @@
 
 import { browserClock, signal } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
-import { Button, SplitView, ToastRegion } from "@inline/ui/solid"
+import { SplitView, ToastRegion } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import type { AccountSession } from "@inline/view/features"
@@ -30,6 +30,7 @@ import { Match, Show, Switch } from "solid-js"
 import { attachmentStripChunk } from "../features/composer/strip-chunk"
 import { PaneArea } from "./PaneArea"
 import { browserAfterPaint } from "./perf"
+import { Problem } from "./Problem"
 import type { AppServices } from "./services"
 import type { StatusScreenKind } from "./status"
 import { MAIN_PANE, ShellModel, SIDEBAR_PANE } from "./shell-model"
@@ -250,12 +251,7 @@ function StatusScreen(props: { services: AppServices; screen: StatusScreenKind; 
       when={loaded()}
       fallback={
         <Show when={statusScreens.get() === "failed"}>
-          <div role="alert" {...stylex.attrs(styles.stopped)}>
-            <p>Inline needs to reload.</p>
-            <Button variant="primary" onClick={() => props.services.reload()}>
-              Reload
-            </Button>
-          </div>
+          <Problem text="Inline needs to reload." action="Reload" onAction={() => props.services.reload()} />
         </Show>
       }
     >
@@ -284,13 +280,5 @@ const styles = stylex.create({
   panes: {
     flexGrow: 1,
     minBlockSize: 0,
-  },
-  stopped: {
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    justifyContent: "center",
-    blockSize: "100%",
-    color: color.secondaryLabel,
   },
 })

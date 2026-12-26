@@ -11,7 +11,7 @@
  */
 
 import { signal } from "@inline/reactive"
-import { attach } from "@inline/reactive/solid"
+import { attach, Contained } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
 import type { ItemKey, TimelineItem } from "@inline/timeline"
 import { Badge, Button, ChevronDownIcon, IconButton, Progress, sx } from "@inline/ui/solid"
@@ -149,10 +149,13 @@ function TimelineRow(props: { surface: TimelineSurface; itemKey: ItemKey; render
       <Show when={flash() || undefined} keyed>
         {(_flash) => <span aria-hidden="true" data-timeline-flash="" {...stylex.attrs(styles.flash)} />}
       </Show>
-      {/* Keyed by the function: a new `renderItem` creates the row's content again (the row's element stays). */}
-      <Show when={props.renderItem} keyed>
-        {(renderItem) => <Show when={item()}>{(current) => renderItem(current)}</Show>}
-      </Show>
+      {/* One message that cannot be drawn keeps its place and says so; the rest of the app goes on. An edit tries it again. */}
+      <Contained retryOn={item()} fallback={<p {...stylex.attrs(styles.broken)}>This message can't be shown.</p>}>
+        {/* Keyed by the function: a new `renderItem` creates the row's content again (the row's element stays). */}
+        <Show when={props.renderItem} keyed>
+          {(renderItem) => <Show when={item()}>{(current) => renderItem(current)}</Show>}
+        </Show>
+      </Contained>
     </div>
   )
 }
@@ -350,6 +353,13 @@ const styles = stylex.create({
     display: "flow-root",
     flexShrink: 0,
     isolation: "isolate",
+  },
+  // Quiet, and in line with the text of a message beside an avatar.
+  broken: {
+    margin: 0,
+    paddingBlock: space.xs,
+    paddingInlineStart: 64,
+    color: color.secondaryLabel,
   },
   flash: {
     position: "absolute",

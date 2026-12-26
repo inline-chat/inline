@@ -168,4 +168,31 @@ describe("TimelineView", () => {
     expect(mounted.container.querySelector('[data-timeline-key="m1"]')).toBe(first)
     expect(counter.total()).toBe(0)
   })
+
+  it("a message that cannot be drawn says so in its place, and the other rows go on", () => {
+    vi.stubGlobal("reportError", () => {})
+    mounted.unmount()
+    mounted = mount(() => (
+      <TimelineView
+        surface={stub.surface}
+        renderItem={(current) => {
+          const text = () => {
+            const value = (current() as unknown as StubItem).text
+            if (value === "broken") throw new Error("cannot draw")
+            return value
+          }
+          return <p data-row="">{text()}</p>
+        }}
+      />
+    ))
+    const rows = () => [...mounted.container.querySelectorAll("[data-timeline-key]")].map((element) => element.textContent)
+    // On an update, and when the row is created.
+    update(() => stub.items.set([item(1, "broken"), item(2), item(3), item(4, "broken")]))
+    expect(rows()).toEqual(["This message can't be shown.", "message 2", "message 3", "This message can't be shown."])
+    update(() => stub.items.set([item(1, "broken"), item(2, "edited"), item(3), item(4, "broken"), item(5)]))
+    expect(rows()).toEqual(["This message can't be shown.", "edited", "message 3", "This message can't be shown.", "message 5"])
+    update(() => stub.items.set([item(1, "mended"), item(2, "edited"), item(3), item(4, "mended")]))
+    expect(rows()).toEqual(["mended", "edited", "message 3", "mended"])
+    vi.unstubAllGlobals()
+  })
 })

@@ -5,7 +5,8 @@
  * - `solid-api`: view files use a short, listed set of Solid's API. A
  *   breaking change in Solid 2.x then reaches only these names, our bindings
  *   (`@inline/reactive/solid`, exempt) and the UI kit. Adding a name is a
- *   decision: record why in web/docs/views.md.
+ *   decision: record why in web/docs/views.md. `Errored` stays out: views
+ *   use `Contained` from the bindings, which also reports the error.
  * - `stylex-attrs-calls`: a call in the arguments of `stylex.attrs(...)`
  *   (an accessor, a memo, a dynamic style) goes through `sx(...)` from
  *   `@inline/ui/solid`. StyleX's compiler throws on some such calls (it
