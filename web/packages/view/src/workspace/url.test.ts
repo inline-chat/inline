@@ -113,7 +113,6 @@ describe("malformed and unknown app paths", () => {
     ["/space/x/members", "malformed"],
     ["/s/a", "malformed"],
     ["/s/-abc", "malformed"],
-    ["/invite/iv1_short", "malformed"],
     ["/nope", "unknown"],
     ["/c/1/m", "unknown"],
     ["/c/1/m/2/3", "unknown"],
@@ -125,6 +124,10 @@ describe("malformed and unknown app paths", () => {
     ["/s/a/b", "unknown"],
   ])("%j is %s and falls back to empty", (path, reason) => {
     expect(decodeAppPath(path)).toEqual({ ok: false, destination: { kind: "empty" }, reason })
+  })
+
+  test("an invite with a malformed token still leads to its page, which says so", () => {
+    expect(decodeAppPath("/invite/iv1_short")).toEqual({ ok: true, destination: { kind: "invite", token: "iv1_short" } })
   })
 
   test("never throws on hostile input", () => {

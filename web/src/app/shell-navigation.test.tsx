@@ -440,6 +440,13 @@ describe("a form the app could not send", () => {
   })
 })
 
+it("an invite whose address was cut short says that it is not valid, and joins nothing", () => {
+  show()
+  open({ kind: "invite", token: "iv1_short" })
+  expect(document.body.textContent).toContain("This invite is invalid, expired, or unavailable.")
+  expect(document.body.textContent).not.toContain("Join Space")
+})
+
 describe("focus after leaving a page", () => {
   const leaveTo = async (narrow: boolean) => {
     const calls: string[] = []

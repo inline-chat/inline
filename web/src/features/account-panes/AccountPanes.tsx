@@ -25,7 +25,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import type { Destination } from "@inline/view"
+import { type Destination, isValidInviteToken } from "@inline/view"
 import type { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
@@ -306,9 +306,15 @@ export function InvitePane(props: Common & { token: string }) {
     return outcome
   }
   return (
-    <Page title="You're invited" description="Join the space to see its threads and chat with its members.">
-      <JoinForm form={form} onSubmit={join} />
-    </Page>
+    <Show
+      when={isValidInviteToken(props.token)}
+      // The Mac's words for one the server refuses.
+      fallback={<Page description="This invite is invalid, expired, or unavailable.">{null}</Page>}
+    >
+      <Page title="You're invited" description="Join the space to see its threads and chat with its members.">
+        <JoinForm form={form} onSubmit={join} />
+      </Page>
+    </Show>
   )
 }
 

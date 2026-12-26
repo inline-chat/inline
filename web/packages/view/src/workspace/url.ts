@@ -192,8 +192,9 @@ const decodeSegments = (split: SplitPath): DecodeResult => {
     }
     case "invite": {
       if (rest.length !== 1) return fail("unknown")
+      // Also a token cut short on its way here: its page says that the invite is not valid.
       const token = rest[0] ?? ""
-      return isValidInviteToken(token) ? ok({ kind: "invite", token }) : fail("malformed")
+      return token ? ok({ kind: "invite", token }) : fail("malformed")
     }
     default:
       return fail("unknown")
