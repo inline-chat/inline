@@ -73,6 +73,7 @@ export function ChatInfoBody(props: {
   })
   // Here, not in the Settings tab, which is gone while another tab shows.
   const draft = createModel(() => new ThreadDraft(props.shell.session, props.chatId))
+  createModel(() => ({ dispose: props.shell.holdPage(props.paneId, () => draft.unsaved) }))
   const session = () => props.shell.session
   const chat = () => session().client.store.row("chat", props.chatId).get() as ChatRow | undefined
   // A memo: the slot changes only when the chat becomes or stops being a thread, not on every chat row change.

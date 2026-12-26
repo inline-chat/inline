@@ -8,7 +8,7 @@
 
 import type { ChatRow, DialogRow, QueryDescriptor, Row, RowKey, SubId } from "@inline/core-protocol"
 import { rowKeyOf } from "@inline/core-protocol"
-import type { ChatID, DialogID } from "@inline/ids"
+import type { ChatID, DialogID, UserID } from "@inline/ids"
 import { createScheduler, createStoreClient, manualTime, signal } from "@inline/reactive"
 import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
 import { scriptedEndpoint } from "@inline/reactive/testing"
@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { SidebarActivity } from "./activity"
 import type { SidebarDensity } from "./geometry"
 import { SidebarHandle } from "./handle"
+import { SidebarAvatar } from "./SidebarRow"
 import { SidebarView } from "./SidebarView"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
@@ -478,4 +479,14 @@ describe("SidebarView", () => {
     expect(handle.attached).toBe(false)
     mounted = mount(() => <span />)
   })
+})
+
+it("a person's letter stands in for a photo that cannot be shown", () => {
+  const view = mount(() => (
+    <SidebarAvatar avatar={{ kind: "user", userId: "7" as UserID, seed: "Ada", photoUrl: "https://example.com/gone.png", photoTransparent: false }} title="Ada" compact={false} />
+  ))
+  expect(view.container.textContent).toBe("")
+  update(() => view.container.querySelector("img")!.dispatchEvent(new Event("error")))
+  expect(view.container.textContent).toBe("A")
+  view.unmount()
 })

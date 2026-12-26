@@ -39,10 +39,12 @@ import {
 } from "./present"
 import type { QuickSearchWiring } from "./wiring"
 
+type LetterVisual = { readonly kind: "letter"; readonly letter: string; readonly colors: AvatarStyle }
+
 /** What a row's leading icon shows: a person's photo or letter, a thread's emoji or symbol, a space's letter, a glyph. */
 export type RowVisual =
-  | { readonly kind: "photo"; readonly url: string; readonly transparent?: boolean }
-  | { readonly kind: "letter"; readonly letter: string; readonly colors: AvatarStyle }
+  | { readonly kind: "photo"; readonly url: string; readonly transparent?: boolean; readonly face: LetterVisual }
+  | LetterVisual
   | ({ readonly kind: "thread" } & ThreadPicture)
   | { readonly kind: "space"; readonly letter: string }
   | { readonly kind: "command" }
@@ -364,7 +366,7 @@ export class QuickSearchPaletteController {
   // -------------------------------------------------------------------------
   // Presentation
 
-  #face(name: string): RowVisual {
+  #face(name: string): LetterVisual {
     let face = this.#faces.get(name)
     if (!face) {
       if (this.#faces.size >= FACE_LIMIT) this.#faces.clear()
@@ -376,9 +378,8 @@ export class QuickSearchPaletteController {
 
   #personVisual(userId: string, name: string, user?: PersonPhoto): RowVisual {
     const photo = user?.photoUrl ? user : this.quickSearch.photo(userId as never)
-    return photo.photoUrl
-      ? { kind: "photo", url: photo.photoUrl, transparent: photo.photoTransparent }
-      : this.#face(name)
+    const face = this.#face(name)
+    return photo.photoUrl ? { kind: "photo", url: photo.photoUrl, transparent: photo.photoTransparent, face } : face
   }
 
   #present(item: QuickSearchItem): RowPresentation {

@@ -2,8 +2,9 @@
  * Selecting several messages to forward or delete them together (the Mac's
  * Select, `MessageSelectionCoordinator`): Select in a message's menu starts
  * a selection with that message; while it is on, a click on a row adds or
- * removes it (and does nothing else: no link, no media), a Shift-click picks
- * everything from the last picked row to it, Escape or Cancel ends it, and a bar takes the composer's place with Forward and Delete.
+ * removes it (and does nothing else: no link, no media), a Shift-click selects
+ * from the last clicked row to it, Escape or Cancel ends it, and a bar takes
+ * the composer's place with Forward and Delete.
  *
  * Rows never update for it: the controller marks the mounted rows
  * (`data-selected`, a tint and an accent edge through the CSSOM, which the
@@ -39,6 +40,8 @@ export class MessageSelection {
   readonly #options: MessageSelectionOptions
   readonly #active = signal(false)
   readonly #selected = signal<ReadonlySet<MessageRowId>>(new Set())
+  /** Where a Shift-click's range starts. */
+  #anchor: MessageRowId | undefined
   /** A selection is on (the bar shows instead of the composer). */
   readonly active: ReadSignal<boolean> = this.#active
   /** The selected rows, in the order they were picked. */
@@ -54,6 +57,7 @@ export class MessageSelection {
     if (!this.#options.selectable(rowId)) return
     const next = new Set(this.#selected.peek())
     next.add(rowId)
+    this.#anchor = rowId
     this.#selected.set(next)
     this.#active.set(true)
   }
@@ -68,25 +72,34 @@ export class MessageSelection {
       if (!on) next.delete(member)
       else if (member === rowId || this.#options.selectable(member)) next.add(member)
     }
+    // Picked: the next range starts here. Taken back: from the last row still picked, if it was the start.
+    if (on) this.#anchor = rowId
+    else if (this.#anchor === undefined || !next.has(this.#anchor)) this.#anchor = [...next].at(-1)
     this.#selected.set(next)
     if (next.size === 0) this.#active.set(false)
   }
 
-  /** Add every row from the last one picked to this one (a Shift-click). The next one goes on from here. */
+  /**
+   * Select from the anchor (the row Select or a plain click last picked) to this one (a Shift-click), and only that, as
+   * on the Mac: a Shift-click back shortens the range.
+   */
   selectTo(rowId: MessageRowId): void {
     if (!this.#active.peek() || !this.#options.selectable(rowId)) return
-    const next = new Set(this.#selected.peek())
     const rows = this.#options.order?.() ?? []
     const to = rows.indexOf(rowId)
-    const last = rows.indexOf([...next].at(-1)!)
-    const from = last < 0 ? to : last
-    for (const row of [...rows.slice(Math.min(from, to), Math.max(from, to) + 1), rowId]) {
-      for (const member of [row, ...(this.#options.group?.(row) ?? [])]) if (this.#options.selectable(member)) next.add(member)
+    const from = this.#anchor === undefined ? -1 : rows.indexOf(this.#anchor)
+    if (from < 0 || to < 0) {
+      // The anchor is no longer loaded: nothing says what lies between, so this row alone joins and is the next anchor.
+      this.#anchor = rowId
+      this.#selected.set(new Set([...this.#selected.peek(), ...this.#members(rowId)]))
+      return
     }
-    // Last, so it is the one picked last.
-    next.delete(rowId)
-    next.add(rowId)
-    this.#selected.set(next)
+    this.#selected.set(new Set([...rows.slice(Math.min(from, to), Math.max(from, to) + 1), rowId].flatMap((row) => this.#members(row))))
+  }
+
+  /** The row and those drawn as one with it, as far as they can be selected. */
+  #members(rowId: MessageRowId): MessageRowId[] {
+    return [rowId, ...(this.#options.group?.(rowId) ?? [])].filter((member) => this.#options.selectable(member))
   }
 
   #touchedAt = 0

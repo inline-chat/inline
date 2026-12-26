@@ -357,6 +357,8 @@ function MemberMenu(props: {
   member: MemberRow
   name: string
   disabled: boolean
+  /** A public space lets nobody it removed back in through its link: Block and Remove would be the same. */
+  publicSpace: boolean
   setRole: (role: "admin" | "member" | "guest") => void
   remove: (block: boolean) => void
 }) {
@@ -390,7 +392,9 @@ function MemberMenu(props: {
           role("guest", "Guest"),
           { type: "separator" as const, id: "danger" },
           { type: "item" as const, id: "remove", label: "Remove from Space…", destructive: true, onSelect: () => remove(false) },
-          { type: "item" as const, id: "block", label: "Block and Remove…", destructive: true, onSelect: () => remove(true) },
+          ...(props.publicSpace
+            ? []
+            : [{ type: "item" as const, id: "block", label: "Block and Remove…", destructive: true, onSelect: () => remove(true) }]),
         ]
       },
     })
@@ -576,6 +580,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                             member={member()}
                             name={name()}
                             disabled={managing()}
+                            publicSpace={space().isPublic === true}
                             setRole={(role) =>
                               void model.memberForm.run(
                                 { kind: "setMemberRole", spaceId: props.spaceId, userId: member().userId, role },
@@ -598,7 +603,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                 confirmation={removal}
                 title={`Remove ${removing()?.name ?? ""}?`}
                 description={
-                  removing()?.block
+                  removing()?.block || space().isPublic
                     ? "They lose access to this space and won’t be able to rejoin from a link."
                     : "They lose access to this space. They can rejoin with an active invite link."
                 }
@@ -853,8 +858,6 @@ export function ThreadSettings(
           disabled={busy()}
           onInput={(event) => draft().setTitle(event.currentTarget.value)}
         />
-        {/* The icon in the same comparison: a button has no value. */}
-        <input hidden name="emoji" readonly tabindex={-1} defaultValue={draft().saved.get().emoji} value={draft().emoji.get()} />
         <ErrorText form={draft().form} />
         <div {...stylex.attrs(styles.actions, styles.start)}>
           <Button type="submit" disabled={busy() || !draft().savable.get()}>
@@ -1363,7 +1366,11 @@ export function BotsSection(props: Common) {
                   disabled={busy()}
                   onClick={() => {
                     const userId = bot().userId
-                    confirm(`delete:${userId}`, () => void model.remove(userId))
+                    confirm(`delete:${userId}`, () => {
+                      // Its form goes with it, or refusals would be said in a form that is not there.
+                      if (editing() === userId) forms.close()
+                      void model.remove(userId)
+                    })
                   }}
                 >
                   {armed()?.id === `delete:${bot().userId}` ? "Delete for Good" : "Delete…"}

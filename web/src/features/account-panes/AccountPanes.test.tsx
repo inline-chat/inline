@@ -110,7 +110,10 @@ describe("a thread's settings", () => {
     await settle()
     expect(document.querySelector('[role="status"]')?.textContent).toContain("Saved")
     expect(button("Save").disabled).toBe(true)
+    expect(draft.unsaved).toBe(false)
     update(() => draft.setEmoji(""))
+    // What keeps Escape from leaving the page: a picked icon has no field.
+    expect(draft.unsaved).toBe(true)
     expect(document.querySelector('[role="status"]')).toBeNull()
     await press(button("Save"))
     expect(sent("updateChatInfo").at(-1)).toMatchObject({ title: "Launch day", emoji: "" })
@@ -224,15 +227,39 @@ describe("a space's page", () => {
   })
 })
 
+describe("a public space", () => {
+  it("says somebody removed cannot come back by its link, and has no second way to say it", async () => {
+    h.core.setSpaces([{ kind: "space", id: team, name: "Team", isPublic: true }])
+    h.core.setSpaceMembers(team, [{ userId: me, role: "owner" }, { userId: ada }])
+    await show(() => <SpacePane session={session} spaceId={team} />)
+    await press(document.querySelector<HTMLButtonElement>('button[aria-label="Actions for Ada"]')!)
+    const items = await vi.waitFor(() => {
+      update(() => {})
+      const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      if (found.length === 0) throw new Error("No menu")
+      return found
+    })
+    expect(items.map((item) => item.textContent?.trim())).toEqual(["Remove from Space…"])
+    await press(items[0]!)
+    expect(alert()?.textContent).toContain("won’t be able to rejoin")
+  })
+})
+
 describe("a page whose subject is not there", () => {
-  it("says so for a space, and offers nothing", async () => {
+  it("says so for a space, once the account has caught up, and offers nothing", async () => {
     await show(() => <SpacePane session={session} spaceId={spaceId("999")} />)
+    // A new browser has none of them yet.
+    expect(document.body.textContent).toBe("")
+    h.core.setConnection("connected")
+    await settle()
     expect(document.body.textContent).toBe("This space isn't available.")
     expect(document.querySelectorAll("button, input").length).toBe(0)
   })
 
   it("says so for a person, and offers Send Message once the person is here", async () => {
     await show(() => <UserPane session={session} userId={userId("999")} />)
+    h.core.setConnection("connected")
+    await settle()
     expect(document.body.textContent).toBe("This person isn't available.")
     expect(document.querySelectorAll("button").length).toBe(0)
     h.core.setUsers([{ kind: "user", id: userId("999"), firstName: "Nia" }])
@@ -309,6 +336,19 @@ describe("the focus around a form inside a page", () => {
     expect((document.activeElement as HTMLInputElement).value).toBe(ada)
     await click("Cancel")
     expect(document.activeElement).toBe(button("Make Private…"))
+    await click("Make Private…")
+    await click("Make Private")
+    h.core.setChat({ kind: "chat", id, title: "Plan", createdBy: me, spaceId: team })
+    await answer({ status: "confirmed" })
+    expect(has("Make Private…")).toBe(false)
+    // Public again later, by somebody else: its button does not take the focus.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const elsewhere = document.body.appendChild(document.createElement("textarea"))
+    elsewhere.focus()
+    h.core.setChat({ kind: "chat", id, title: "Plan", createdBy: me, spaceId: team, isPublic: true })
+    await settle()
+    expect(has("Make Private…")).toBe(true)
+    expect(document.activeElement).toBe(elsewhere)
   })
 
   it("does not say Saved for an emptied username, and clears what it said on the next change", async () => {
@@ -382,5 +422,40 @@ describe("lists only the server has", () => {
     await answer({ status: "confirmed" })
     expect(alert()).toBeNull()
     expect(document.querySelectorAll("li")).toHaveLength(1)
+  })
+
+  it("keeps the alert while its action runs, so a refusal is read and no other device's question is answered by it", async () => {
+    await show(() => <DeviceSessions session={session} />)
+    await connect()
+    const device = (id: string, current: boolean) => ({ id, clientType: "web", current, lastActiveAt: 1_760_000_000 })
+    await answer({ status: "confirmed", sessions: [device("1", true), device("2", false)] })
+    const escape = () => update(() => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))
+    await press(button("Sign Out…"))
+    escape()
+    expect(alert()).toBeNull()
+    await press(button("Sign Out…"))
+    await press(button("Sign Out", alert()!))
+    escape()
+    expect(alert()).not.toBeNull()
+    await answer({ status: "rejected", reason: "server", message: "Not now." })
+    expect(alert()?.querySelector('[role="alert"]')?.textContent).toBe("Not now.")
+    escape()
+    expect(alert()).toBeNull()
+  })
+
+  it("says why another bot was refused after one was deleted with its form open", async () => {
+    await show(() => <BotsSection session={session} />)
+    await connect()
+    const bot = (id: string, name: string) => ({ userId: userId(id), name, username: `${name}_bot` })
+    await answer({ status: "confirmed", bots: [bot("21", "ay"), bot("22", "be")] })
+    await press(button("Edit…"))
+    await press(button("Delete…"))
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5000)
+    await press(button("Delete for Good"))
+    await answer({ status: "confirmed" })
+    expect(document.querySelectorAll("li")).toHaveLength(1)
+    await press(button("Show Token"))
+    await answer({ status: "rejected", reason: "server", message: "Not now." })
+    expect(document.body.textContent).toContain("Not now.")
   })
 })

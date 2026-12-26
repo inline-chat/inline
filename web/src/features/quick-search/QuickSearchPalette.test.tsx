@@ -46,6 +46,20 @@ const options = () => Array.from(mounted!.container.querySelectorAll<HTMLElement
 const active = () => options().filter((option) => option.className.includes("rowActive"))
 
 describe("QuickSearchPalette", () => {
+  it("shows a person's letter when their photo cannot be shown", async () => {
+    lab = new QuickSearchLab({ toggleTheme: () => {} })
+    const wiring = lab.quickSearch
+    vi.spyOn(wiring, "photo").mockReturnValue({ photoUrl: "https://example.com/gone.png", photoTransparent: false })
+    mounted = mount(() => <QuickSearchPalette quickSearch={wiring} />)
+    update(() => wiring.open())
+    await settle()
+    const photo = mounted.container.querySelector("[role=option] img")!
+    const icon = photo.closest<HTMLElement>("[aria-hidden]")!
+    update(() => photo.dispatchEvent(new Event("error")))
+    expect(icon.querySelector("img")).toBeNull()
+    expect(icon.textContent).toMatch(/^\S$/)
+  })
+
   it("lists results on open, filters from the field, and moves the active row with the arrows", async () => {
     lab = new QuickSearchLab({ toggleTheme: () => {} })
     const wiring = lab.quickSearch

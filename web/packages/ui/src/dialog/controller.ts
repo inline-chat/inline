@@ -28,6 +28,8 @@ export type DialogOptions = {
   closeOnBackdropPress?: boolean
   /** Default true. */
   closeOnEscape?: boolean
+  /** While it returns true Escape and a backdrop press do nothing, as when what was asked is running. */
+  held?: () => boolean
   initialFocus?: FocusTarget
   /** Accessible name when there is no title part. */
   label?: string
@@ -74,6 +76,7 @@ export class DialogController {
           escape: this.#options.closeOnEscape ?? true,
           onDismiss: (reason) => {
             if (reason === "outside-press" && (this.#options.modal ?? true)) swallowPress(doc)
+            if (this.#options.held?.()) return
             this.close(reason === "escape" ? "escape" : "backdrop")
           },
         })
@@ -114,7 +117,7 @@ export class DialogController {
         // Escape that reaches the platform (or a close request from the OS) arrives as cancel.
         listen(dialog, "cancel", (event: Event) => {
           event.preventDefault()
-          if (this.#options.closeOnEscape ?? true) this.close("escape")
+          if ((this.#options.closeOnEscape ?? true) && !this.#options.held?.()) this.close("escape")
         }),
         // A form with method="dialog" closes the element directly. The event is
         // queued: one from our own hide (a detach and attach of the same element,

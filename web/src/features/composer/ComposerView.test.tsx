@@ -180,7 +180,7 @@ describe("ComposerView", () => {
     expect(surface()).toBe(editor)
     expect(editor.parentElement?.className).toContain("away")
     await Promise.resolve()
-    expect(document.activeElement).toBe(button("Cancel Recording"))
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Recording a voice message")
 
     // Started with the mouse: the focus stayed in the editor, which is out of sight now.
     update(() => button("Cancel Recording")!.click())
@@ -188,7 +188,7 @@ describe("ComposerView", () => {
     expect(document.activeElement).toBe(editor)
     update(() => mic()!.click())
     await Promise.resolve()
-    expect(document.activeElement).toBe(button("Cancel Recording"))
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Recording a voice message")
 
     // Escape cancels wherever the focus is; an open dialog has it first.
     const escape = () => update(() => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))

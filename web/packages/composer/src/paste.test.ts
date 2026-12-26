@@ -258,6 +258,13 @@ describe("contentToHtml", () => {
       ],
     }
     expect(html(contentToHtml(content))).toEqual(content)
+    for (const type of ["pre", "blockquote"] as const) {
+      for (const text of ["before\none\ntwo\nafter", "before\none\ntwo\n\nafter"]) {
+        const block: PastedContent = { text, entities: [{ type, offset: 7, length: 7 }] }
+        // The composer takes no quotes from a paste: the lines are what matters there.
+        expect(html(contentToHtml(block))).toEqual(type === "pre" ? block : { text, entities: [] })
+      }
+    }
   })
 })
 

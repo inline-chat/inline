@@ -893,12 +893,13 @@ export const createComposerController = (options: ComposerOptions) => {
   /**
    * One address pasted over words links the words, as on the Mac. Another address is replaced
    * (linked, it would show one place and lead to another), and so are a mention and code.
+   * With its scheme only: `package.json` and `user.id` read as addresses too, and are mostly not.
    */
   const linkSelection = (text: string): boolean => {
     const address = text.trim()
     const { from, to } = selectionRange(doc.peek().selection)
     const words = doc.peek().text.slice(from, to).trim()
-    if (address === "" || /\s/u.test(address) || words === "" || options.safeUrl(words)) return false
+    if (!/^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(address) || words === "" || options.safeUrl(words)) return false
     const url = options.safeUrl(address)
     const fixed = doc.peek().entities.some(
       (e) => (entityKind(e.type) === "atom" || e.type === "code" || e.type === "pre") && e.offset < to && from < e.offset + e.length,

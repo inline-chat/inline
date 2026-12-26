@@ -445,7 +445,7 @@ const escapeHtml = (text: string): string =>
 export const contentToHtml = ({ text, entities }: PastedContent): string => {
   const marks = entities.flatMap((entity) => {
     const tag = openTag(entity)
-    return tag ? [{ tag, code: entity.type === "pre", from: entity.offset, to: entity.offset + entity.length }] : []
+    return tag ? [{ tag, code: entity.type === "pre", block: entity.type === "pre" || entity.type === "blockquote", from: entity.offset, to: entity.offset + entity.length }] : []
   })
   // Indentation and runs of spaces, which HTML would fold. Not in code, where such a space breaks what is pasted.
   const spaced = text.replace(/^ | (?= )/gm, "\u00A0")
@@ -462,7 +462,9 @@ export const contentToHtml = ({ text, entities }: PastedContent): string => {
     open = [...open, ...opened]
     const code = open.some((mark) => mark.code)
     const run = escapeHtml((code ? text : spaced).slice(at, cuts[index + 1] ?? at))
-    out += code ? run : run.replace(/\n/g, "<br>")
+    // A block ends its line itself.
+    const ended = !code && closed.some((mark) => mark.block) ? run.replace(/^\n/, "") : run
+    out += code ? run : ended.replace(/\n/g, "<br>")
   })
   return out
 }

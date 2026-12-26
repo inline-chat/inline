@@ -189,14 +189,14 @@ function FieldEnd(props: { model: ComposerModel; trailing?: JSX.Element }) {
 }
 
 /**
- * While recording: Cancel, a level dot and the time, and Send. Focus moves to Cancel while it shows (Send waits
- * for the microphone), and back to the editor after. Escape cancels from anywhere, as on the Mac.
+ * While recording: Cancel, a level dot and the time, and Send. Focus moves to the group while it shows, not to one of
+ * its buttons, so Return and Space throw nothing away; and back to the editor after. Escape cancels from anywhere, as on the Mac.
  */
 function RecordingControls(props: { model: ComposerModel; voice: Voice }) {
   const keepFocus = (element: HTMLElement) => {
     const doc = element.ownerDocument
     // Whatever had it: a mouse start leaves it in the editor, which is out of sight now and would lose it a frame later.
-    queueMicrotask(() => element.querySelector("button")?.focus({ preventScroll: true }))
+    queueMicrotask(() => element.focus({ preventScroll: true }))
     const view = doc.defaultView!
     const onKeyDown = (event: KeyboardEvent) => {
       // An open menu or dialog closes first. The tooltip of a button here does not count.
@@ -218,7 +218,7 @@ function RecordingControls(props: { model: ComposerModel; voice: Voice }) {
   const seconds = () => Math.floor(props.voice.recorder.elapsed.get() / 1000)
   const time = () => `${Math.floor(seconds() / 60)}:${String(seconds() % 60).padStart(2, "0")}`
   return (
-    <div ref={attach(keepFocus)} role="group" aria-label="Recording a voice message" {...stylex.attrs(styles.recording)}>
+    <div ref={attach(keepFocus)} role="group" tabindex="-1" aria-label="Recording a voice message" {...stylex.attrs(styles.recording)}>
       <IconButton label="Cancel Recording" icon={<CloseIcon />} onClick={() => props.voice.cancel()} style={styles.send} />
       <span
         aria-hidden="true"
@@ -489,7 +489,7 @@ const styles = stylex.create({
   trailing: { display: "flex", flexShrink: 0, margin: composerSize.sendInset },
   // An open picker keeps its button.
   trailingAway: { display: { default: "none", ":has(:popover-open)": "flex" } },
-  recording: { display: "flex", alignItems: "center", gap: space.sm, flexGrow: 1, minInlineSize: 0, cursor: "default" },
+  recording: { display: "flex", alignItems: "center", gap: space.sm, flexGrow: 1, minInlineSize: 0, cursor: "default", outlineStyle: "none" },
   recordDot: {
     inlineSize: "8px",
     blockSize: "8px",

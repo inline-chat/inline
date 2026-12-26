@@ -3,9 +3,9 @@
 import * as stylex from "@stylexjs/stylex"
 import { sx } from "./styles"
 import type { JSX } from "@solidjs/web"
-import { createSignal, Show } from "solid-js"
+import { Show } from "solid-js"
 import { avatarLetter, avatarStyle } from "../avatar/avatar"
-import { AvatarPhoto } from "./AvatarPhoto"
+import { AvatarPhoto, shownPhoto } from "./AvatarPhoto"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
 import { motion } from "../tokens/motion.stylex"
@@ -40,8 +40,7 @@ export function Avatar(props: {
   label?: string
 }) {
   const palette = () => avatarStyle(props.seed ?? props.name)
-  const [missing, setMissing] = createSignal<string | undefined>(undefined)
-  const photo = () => (props.src && props.src !== missing() ? props.src : undefined)
+  const { photo, missing } = shownPhoto(() => props.src)
   return (
     <span
       role="img"
@@ -54,7 +53,7 @@ export function Avatar(props: {
       )}
     >
       <Show when={photo()} fallback={<span aria-hidden="true">{avatarLetter(props.name)}</span>}>
-        {(src) => <AvatarPhoto src={src()} transparent={props.transparent} onMissing={setMissing} />}
+        {(src) => <AvatarPhoto src={src()} transparent={props.transparent} onMissing={missing} />}
       </Show>
     </span>
   )

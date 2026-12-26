@@ -374,8 +374,19 @@ export class ShellModel {
     return () => doc.removeEventListener("focusin", onFocusIn)
   }
 
+  readonly #heldPages = new Map<PaneId, () => boolean>()
+
+  /** Escape leaves the pane's page alone while `unsaved` returns true, wherever the focus is. */
+  holdPage(paneId: PaneId, unsaved: () => boolean): Dispose {
+    this.#heldPages.set(paneId, unsaved)
+    return () => {
+      if (this.#heldPages.get(paneId) === unsaved) this.#heldPages.delete(paneId)
+    }
+  }
+
   /** Escape on the focused pane's page. */
   #escapePage(): void {
+    if (this.#heldPages.get(this.session.workspace.focusedPaneId.peek())?.()) return
     // A dialog that does not close with Escape still covers the page.
     if (this.#options.document?.querySelector("dialog[open]")) return
     this.leavePage()

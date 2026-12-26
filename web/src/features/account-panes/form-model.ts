@@ -8,7 +8,7 @@
  * else stateful.
  */
 
-import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, RowKey, SpaceRow, UserGroupRow, UserRow } from "@inline/core-protocol"
+import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, RowKey, SpaceRow, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal, type Signal } from "@inline/reactive"
@@ -85,10 +85,20 @@ export class ActionForm {
   }
 }
 
+/**
+ * Whether what the core answered `sub` with is all there is. Before the account has caught up a device may simply not
+ * have a space or a person yet (a new browser), so a page does not say it isn't there.
+ */
+const caughtUp = (session: AccountSession, sub: SubId): ReadSignal<boolean> => {
+  const answered = session.client.store.answered(sub)
+  return computed(() => answered.get() && session.coreResource.get()?.connection === "connected")
+}
+
 /** An action that asks first: the alert (`ConfirmDialog`) and the action's own form, whose refusal the alert shows. */
 export class Confirmation {
   readonly form: ActionForm
-  readonly dialog = new DialogController({ role: "alertdialog" })
+  /** Stays while the action runs: its answer is said there, and the next question would find the form busy. */
+  readonly dialog = new DialogController({ role: "alertdialog", held: () => this.form.busy.peek() })
 
   constructor(session: AccountSession) {
     this.form = new ActionForm(session)
@@ -260,6 +270,12 @@ export class ThreadDraft {
       const title = this.title.get().trim()
       return title !== "" && (title !== saved.title || this.emoji.get() !== saved.emoji)
     })
+  }
+
+  /** Whether leaving would lose something, savable or not. */
+  get unsaved(): boolean {
+    const saved = this.saved.peek()
+    return this.title.peek() !== saved.title || this.emoji.peek() !== saved.emoji
   }
 
   setTitle(text: string): void {
@@ -473,14 +489,14 @@ export class BotList {
 /** One person's row, subscribed while the pane is open. */
 export class UserProfile {
   readonly user: ReadSignal<UserRow | undefined>
-  /** Whether the core has answered: before, a person missing here may still be one. */
+  /** Whether a person missing here is not there at all (`caughtUp`). */
   readonly known: ReadSignal<boolean>
   readonly #unsubscribe: () => void
 
   constructor(session: AccountSession, userId: UserID) {
     const handle = session.client.subscribe({ kind: "user", userId })
     this.#unsubscribe = () => handle.unsubscribe()
-    this.known = session.client.store.answered(handle.sub)
+    this.known = caughtUp(session, handle.sub)
     const row = session.client.store.rowByKey(rowKey("user", userId))
     this.user = computed(() => row.get() as UserRow | undefined)
   }
@@ -495,7 +511,7 @@ const roleRank = (member: MemberRow): number => (member.role === "owner" ? 0 : m
 /** One space's row and its invite link, loaded on request. */
 export class SpaceInvites {
   readonly space: ReadSignal<SpaceRow | undefined>
-  /** Whether the core has answered: before, a space missing here may still be one. */
+  /** Whether a space missing here is not there at all (`caughtUp`). */
   readonly known: ReadSignal<boolean>
   readonly link = signal<string | undefined>(undefined)
   /** The invite link's request. */
@@ -525,7 +541,7 @@ export class SpaceInvites {
       roster.unsubscribe()
     }
     const store = session.client.store
-    this.known = store.answered(handle.sub)
+    this.known = caughtUp(session, handle.sub)
     const row = store.rowByKey(rowKey("space", spaceId))
     this.space = computed(() => row.get() as SpaceRow | undefined)
     this.members = computed(() =>

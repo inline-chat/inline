@@ -69,7 +69,7 @@ describe("a long press on iPhone and iPad", () => {
 
   test.each<[string, () => void]>([
     ["moves away", () => touch(row, "touchmove", [[40, 65]])],
-    ["scrolls", () => region.dispatchEvent(new Event("scroll"))],
+    ["scrolls it away", () => vi.spyOn(document, "elementFromPoint").mockReturnValue(document.body.appendChild(h("p", {}, "next")))],
     ["is joined by a second", () => touch(document.body, "touchstart", [[40, 50], [90, 90]])],
     ["is taken over by the system", () => touch(row, "touchcancel")],
   ])("is called off when the finger %s", (_what, then) => {
@@ -79,6 +79,13 @@ describe("a long press on iPhone and iPad", () => {
     vi.advanceTimersByTime(1000)
     expect(invoked).toHaveLength(0)
     expect(touch(row, "touchend").defaultPrevented).toBe(false)
+  })
+
+  test("the list moving by itself, as while an answer is written, calls nothing off", () => {
+    down(row)
+    region.dispatchEvent(new Event("scroll"))
+    vi.advanceTimersByTime(460)
+    expect(invoked).toHaveLength(1)
   })
 
   test("a finger held still may tremble", () => {

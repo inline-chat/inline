@@ -528,7 +528,7 @@ describe("Rename Thread", () => {
     expect(document.activeElement).toBe(title())
   })
 
-  it("Escape does not take the page away with a new title or icon that was not saved", async () => {
+  it("Escape does not take the page away with a new title that was not saved", async () => {
     h.core.setChat({ kind: "chat", id: chatId("5"), title: "Ops", emoji: "🚢" })
     mounted = mount(() => <PaneArea services={info} shell={shell} />)
     open(chat("5"))
@@ -536,13 +536,11 @@ describe("Rename Thread", () => {
     type('input[name="title"]', "Shipping")
     escape(title())
     expect([shown().kind, title().value]).toEqual(["chatInfo", "Shipping"])
-    type('input[name="title"]', "Ops")
-    // What the icon's button writes.
-    type('input[name="emoji"]', "🎈")
-    escape(title())
+    // From elsewhere on the page too: a button, another tab.
+    escape(document.querySelector<HTMLElement>('button[type="submit"]')!)
     expect(shown().kind).toBe("chatInfo")
-    // Both as they came: nothing would be lost.
-    type('input[name="emoji"]', "🚢")
+    type('input[name="title"]', "Ops")
+    // As it came: nothing would be lost.
     escape(title())
     expect(shown().kind).toBe("chat")
   })

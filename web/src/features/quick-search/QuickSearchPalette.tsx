@@ -12,7 +12,7 @@
 
 import { attach, createModel } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
-import { AvatarPhoto, Kbd, Progress, sx, ThreadAvatar } from "@inline/ui/solid"
+import { AvatarPhoto, Kbd, Progress, shownPhoto, sx, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -171,14 +171,17 @@ function Segments(props: { segments: readonly TextSegment[] }) {
 }
 
 function RowIcon(props: { visual: RowVisual }) {
-  const as = <K extends RowVisual["kind"]>(kind: K) => (props.visual.kind === kind ? (props.visual as Visual<K>) : undefined)
+  const as = <K extends RowVisual["kind"]>(kind: K) => (visual().kind === kind ? (visual() as Visual<K>) : undefined)
+  const { photo, missing } = shownPhoto(() => (props.visual.kind === "photo" ? props.visual.url : undefined))
+  // A photo that cannot be shown is the person's letter.
+  const visual = (): RowVisual => (props.visual.kind === "photo" && !photo() ? props.visual.face : props.visual)
   return (
     <span aria-hidden="true" {...stylex.attrs(styles.icon)}>
       <Switch>
         <Match when={as("photo")}>
           {(visual) => (
             <span {...stylex.attrs(styles.avatar, styles.photo)}>
-              <AvatarPhoto src={visual().url} transparent={visual().transparent} loading="lazy" />
+              <AvatarPhoto src={visual().url} transparent={visual().transparent} loading="lazy" onMissing={missing} />
             </span>
           )}
         </Match>

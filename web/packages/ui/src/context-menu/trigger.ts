@@ -85,8 +85,9 @@ let timed: TouchEvent | undefined
 
 /**
  * The start of a touch that may be a long press: a finger that stays for
- * `HOLD_MS` sends `contextmenu` to what it is on. Moving, a scroll, a second
- * finger or letting go calls it off. When a menu took it, the end of the touch
+ * `HOLD_MS` sends `contextmenu` to what it is on. Moving, a second finger or
+ * letting go calls it off, and so does a scroll that took the thing from under
+ * the finger; one that did not (an answer being written) is no reason to. When a menu took it, the end of the touch
  * is kept from becoming a click, which would press what is under the menu or
  * close it.
  */
@@ -108,6 +109,8 @@ const holdToOpen = (event: TouchEvent): void => {
   suppress("none")
   let opened = false
   const timer = view.setTimeout(() => {
+    const under = doc.elementFromPoint(touch.clientX, touch.clientY)
+    if (under && !target.contains(under)) return
     const request = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, composed: true, button: 2, clientX: touch.clientX, clientY: touch.clientY })
     opened = !target.dispatchEvent(request)
   }, HOLD_MS)
@@ -124,7 +127,6 @@ const holdToOpen = (event: TouchEvent): void => {
       if (!now || Math.hypot(now.clientX - touch.clientX, now.clientY - touch.clientY) > HOLD_SLOP) cancel()
     }, { passive: true }),
     listen(doc, "touchstart", cancel, { capture: true, passive: true }),
-    listen(doc, "scroll", cancel, { capture: true, passive: true }),
     // Should the platform ever send its own, that one is the request.
     listen(doc, "contextmenu", (own: MouseEvent) => own.isTrusted && cancel(), true),
     // Touch events go to where the touch began, also once that has left the page.

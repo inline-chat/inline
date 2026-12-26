@@ -68,7 +68,12 @@ export class InlineForms {
   close(): void {
     const element = document.activeElement
     const loose = !element || element === document.body || element.closest("[data-inline-form]") !== null
-    this.#returning = loose ? this.#open.peek() : undefined
+    const returning = loose ? this.#open.peek() : undefined
+    this.#returning = returning
+    // For the button drawn as the form goes. One drawn later (a private thread made public again) is not asked for.
+    setTimeout(() => {
+      if (this.#returning === returning) this.#returning = undefined
+    })
     this.form.clearError()
     this.#open.set(undefined)
   }

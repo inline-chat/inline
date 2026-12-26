@@ -42,13 +42,15 @@ describe("MessageSelection", () => {
       })
     const picked = (selection: MessageSelection) => [...selection.selected.peek()].sort()
 
-    it("selects from the last picked row to this one, down or up, and goes on from there", () => {
+    it("selects from the last picked row to this one, down or up, and back again", () => {
       const selection = ranged()
       selection.begin(id("b"))
       selection.selectTo(id("bubble"))
       expect(picked(selection)).toEqual(["b", "bubble", "c", "p1", "p2"])
       selection.selectTo(id("e"))
       expect(picked(selection)).toEqual(["b", "bubble", "c", "d", "e", "p1", "p2"])
+      selection.selectTo(id("c"))
+      expect(picked(selection)).toEqual(["b", "c"])
       const up = ranged()
       up.begin(id("d"))
       up.selectTo(id("bubble"))

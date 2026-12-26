@@ -25,7 +25,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import type { AvatarInput, SidebarItem, SidebarPreview } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import { AvatarPhoto, CloseIcon, keepFocus, sx, ThreadAvatar } from "@inline/ui/solid"
+import { AvatarPhoto, CloseIcon, keepFocus, shownPhoto, sx, ThreadAvatar } from "@inline/ui/solid"
 import { Match, Show, Switch } from "solid-js"
 import type { SidebarActivityStatus } from "./activity"
 import { avatarFace } from "./avatar"
@@ -267,6 +267,7 @@ function ActivityIndicator(props: { kind: SidebarActivityStatus["kind"] }) {
 export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compact: boolean; lite?: boolean }) {
   const sizeStyle = () => (props.compact ? styles.avatarCompact : styles.avatarStandard)
   const person = () => (props.avatar.kind === "user" ? props.avatar : undefined)
+  const { photo, missing } = shownPhoto(() => (props.lite ? undefined : person()?.photoUrl))
   const thread = () => (props.avatar.kind === "chat" ? props.avatar : undefined)
   const face = () => avatarFace(props.title, person()?.seed ?? "")
   const faceColors = () => dynamic.colors(face().colors.gradientTop, face().colors.background, face().colors.border)
@@ -281,10 +282,10 @@ export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compa
       <Match when={thread()}>
         {(picture) => <ThreadAvatar size={props.compact ? 22 : 30} emoji={picture().emoji} reply={picture().reply} bare={props.compact} />}
       </Match>
-      <Match when={props.lite ? undefined : person()?.photoUrl}>
+      <Match when={photo()}>
         {(url) => (
           <span aria-hidden="true" {...sx(styles.avatar, sizeStyle(), styles.avatarPhoto)}>
-            <AvatarPhoto src={url()} transparent={person()?.photoTransparent} loading="lazy" />
+            <AvatarPhoto src={url()} transparent={person()?.photoTransparent} loading="lazy" onMissing={missing} />
           </span>
         )}
       </Match>

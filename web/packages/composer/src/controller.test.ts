@@ -851,6 +851,16 @@ describe("paste and links", () => {
     expect(controller.doc.peek().text).toBe("")
   })
 
+  it("replaces the selected words with a name that only reads as an address", () => {
+    for (const name of ["package.json", "console.log", "1.2.3.4"]) {
+      // The app's policy completes a bare domain.
+      const { controller } = setup({ safeUrl: (url) => `https://${url}/`, initial: { text: "open config now", revision: 1 } })
+      controller.setSelection({ anchor: 5, focus: 11 })
+      controller.paste({ text: name })
+      expect(controller.doc.peek().text).toBe(`open ${name} now`)
+    }
+  })
+
   it("refuses links the policy refuses", () => {
     const { controller } = setup({ initial: { text: "x", revision: 1 } })
     controller.setSelection({ anchor: 0, focus: 1 })
