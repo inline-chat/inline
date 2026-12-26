@@ -108,6 +108,25 @@ describe("FindBar", () => {
     expect(options()).toHaveLength(0)
   })
 
+  it("Next Match keeps the focus at the last match, so the keyboard is not thrown out of the bar", async () => {
+    const { find, time } = setup()
+    update(() => find.open())
+    const next = () => mounted!.container.querySelector<HTMLButtonElement>('button[aria-label^="Next Match"]')!
+    // With nothing to search for it is no stop for Tab.
+    expect(next().disabled).toBe(true)
+    update(() => {
+      input()!.value = "deploy"
+      input()!.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    update(() => time.advance(120))
+    await microtasks()
+    update(() => {})
+    expect([next().disabled, next().getAttribute("aria-disabled")]).toEqual([false, null])
+    for (let press = 0; press < 4; press++) update(() => next().click())
+    expect(find.canGoOlder.peek()).toBe(false)
+    expect([next().disabled, next().getAttribute("aria-disabled")]).toEqual([false, "true"])
+  })
+
   it("closes on Escape from a bar button", () => {
     const { find } = setup()
     update(() => find.open())

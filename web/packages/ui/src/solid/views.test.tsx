@@ -368,6 +368,17 @@ describe("Appearance", () => {
   })
 })
 
+describe("TextSizeStepper", () => {
+  it("keeps the focus at the smallest and largest size: a button with nothing left to do is not disabled", () => {
+    const controller = new AppearanceController({ storage: memoryAppearanceStorage({}), binding: fakeBinding, matchMedia: fakeMatchMedia(false) })
+    const root = show(() => <TextSizeStepper controller={controller} />)
+    const bigger = root.querySelector<HTMLButtonElement>('[aria-label="Make Text Bigger"]')!
+    for (let press = 0; press < 30; press++) update(() => bigger.click())
+    expect(controller.canIncreaseTextSize.peek()).toBe(false)
+    expect([bigger.disabled, bigger.getAttribute("aria-disabled")]).toEqual([false, "true"])
+  })
+})
+
 describe("Toggle, Combobox, Popover, lazy menu and display", () => {
   it("render without untracked reads and follow their controllers", () => {
     const toggle = new ToggleController({ kind: "switch" })

@@ -149,6 +149,22 @@ describe("ChatInfoPane", () => {
     expect(container.textContent).toContain("Mark as Unread")
   })
 
+  it("Mark as Unread keeps the focus once it has nothing left to do", async () => {
+    const { t, m, container } = await setup()
+    update(() => m.tabsController.select("settings"))
+    const button = [...container.querySelectorAll("button")].find((one) => one.textContent === "Mark as Unread")!
+    expect(button.hasAttribute("aria-disabled")).toBe(false)
+    button.focus()
+    update(() => button.click())
+    await t.flush()
+    update(() => {})
+    expect(m.settings.peek().unread).toBe(true)
+    expect([button.disabled, button.getAttribute("aria-disabled")]).toEqual([false, "true"])
+    const sent = t.core.intents.length
+    update(() => button.click())
+    expect(t.core.intents.length).toBe(sent)
+  })
+
   it("saves a file from its row, showing how far it is with Cancel in place of Download", async () => {
     const progress = signal<DownloadProgress | undefined>(undefined)
     const calls: string[] = []

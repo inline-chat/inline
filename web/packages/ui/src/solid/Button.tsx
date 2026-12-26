@@ -21,8 +21,9 @@ export type ButtonProps = Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "sty
   variant?: ButtonVariant
   size?: ButtonSize
   /**
-   * What it or its form started is running: it looks disabled and presses do
-   * nothing, but it keeps the focus, which a disabled button would drop.
+   * What it or its form started is running, or its press has left it nothing
+   * more to do: it looks disabled and presses do nothing, but it keeps the
+   * focus, which a disabled button would drop.
    */
   busy?: boolean
   onClick?: (event: MouseEvent & { currentTarget: HTMLButtonElement; target: Element }) => void

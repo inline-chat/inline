@@ -67,6 +67,14 @@ describe("MediaViewer", () => {
     expect(model.dialog.isOpen.peek()).toBe(true)
   })
 
+  it("a step button at the first or last photo keeps the focus", () => {
+    const { root } = open({ a: ready("blob:a"), b: ready("blob:b") })
+    const next = root.querySelector<HTMLButtonElement>("button[aria-label=Next]")!
+    expect(next.hasAttribute("aria-disabled")).toBe(false)
+    update(() => next.click())
+    expect([next.disabled, next.getAttribute("aria-disabled")]).toEqual([false, "true"])
+  })
+
   it("draws the chat's loaded photo until the large one has decoded", async () => {
     cleanups.push(listShownPhoto("a" as PhotoID, "blob:chat-a", 300))
     const { images, sources, root } = open({ a: { status: "pending" } })

@@ -145,7 +145,7 @@ export function TextSizeStepper(props: { controller: AppearanceController }) {
       <Button
         size="small"
         aria-label="Make Text Smaller"
-        disabled={!props.controller.canDecreaseTextSize.get()}
+        busy={!props.controller.canDecreaseTextSize.get()}
         onClick={() => props.controller.decreaseTextSize()}
       >
         <span aria-hidden="true" {...stylex.attrs(styles.smallA)}>
@@ -158,7 +158,7 @@ export function TextSizeStepper(props: { controller: AppearanceController }) {
       <Button
         size="small"
         aria-label="Make Text Bigger"
-        disabled={!props.controller.canIncreaseTextSize.get()}
+        busy={!props.controller.canIncreaseTextSize.get()}
         onClick={() => props.controller.increaseTextSize()}
       >
         <span aria-hidden="true" {...stylex.attrs(styles.largeA)}>
@@ -168,7 +168,7 @@ export function TextSizeStepper(props: { controller: AppearanceController }) {
       <Button
         size="small"
         variant="plain"
-        disabled={props.controller.isDefaultTextSize.get()}
+        busy={props.controller.isDefaultTextSize.get()}
         onClick={() => props.controller.resetTextSize()}
       >
         Normal Size

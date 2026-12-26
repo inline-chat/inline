@@ -409,7 +409,7 @@ function SettingsPanel(props: { model: ChatInfoModel; extra?: JSX.Element }) {
         <Switch controller={props.model.archiveSwitch} label="Archived" />
       </SettingRow>
       <SettingRow model={props.model} control="unread">
-        <Button disabled={!settings().available || settings().unread} onClick={() => props.model.markUnread()}>
+        <Button disabled={!settings().available} busy={settings().unread} onClick={() => props.model.markUnread()}>
           Mark as Unread
         </Button>
       </SettingRow>

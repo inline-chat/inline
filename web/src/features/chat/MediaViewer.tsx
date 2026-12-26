@@ -107,7 +107,7 @@ function StepButton(props: { model: MediaViewerModel; step: "previous" | "next" 
       <IconButton
         label={props.step === "next" ? "Next" : "Previous"}
         icon={<ChevronIcon style={props.step === "previous" ? styles.back : undefined} />}
-        disabled={!enabled()}
+        busy={!enabled()}
         onClick={() => (props.step === "next" ? props.model.next() : props.model.previous())}
         style={styles.button}
       />

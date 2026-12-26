@@ -92,6 +92,7 @@ function Field(props: { controller: FindBarController; placeholder: string }) {
   countRender("find:field")
   const model = () => props.controller.model
   const showsResults = () => model().showsResults.get()
+  const empty = () => model().query.get().length === 0
   const nextHint = () => shortcutHint(findShortcuts.findNext, props.controller.platform)
   const previousHint = () => shortcutHint(findShortcuts.findPrevious, props.controller.platform)
   return (
@@ -119,7 +120,8 @@ function Field(props: { controller: FindBarController; placeholder: string }) {
           label={nextHint() ? `Next Match (${nextHint()})` : "Next Match"}
           aria-keyshortcuts={ariaShortcut(findShortcuts.findNext, props.controller.platform)}
           icon={<ChevronUpGlyph />}
-          disabled={!model().canGoOlder.get()}
+          disabled={empty()}
+          busy={!model().canGoOlder.get()}
           onPointerDown={keepFocus}
           onClick={() => model().next()}
         />
@@ -128,7 +130,8 @@ function Field(props: { controller: FindBarController; placeholder: string }) {
           label={previousHint() ? `Previous Match (${previousHint()})` : "Previous Match"}
           aria-keyshortcuts={ariaShortcut(findShortcuts.findPrevious, props.controller.platform)}
           icon={<ChevronDownGlyph />}
-          disabled={!model().canGoNewer.get()}
+          disabled={empty()}
+          busy={!model().canGoNewer.get()}
           onPointerDown={keepFocus}
           onClick={() => model().previous()}
         />
@@ -136,7 +139,7 @@ function Field(props: { controller: FindBarController; placeholder: string }) {
           size="small"
           label={showsResults() ? "Show in Chat" : "Show as List"}
           icon={showsResults() ? <BubbleGlyph /> : <ListGlyph />}
-          disabled={model().query.get().length === 0}
+          disabled={empty()}
           onPointerDown={keepFocus}
           onClick={() => model().toggleResults()}
         />
