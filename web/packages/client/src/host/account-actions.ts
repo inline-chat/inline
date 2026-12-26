@@ -12,7 +12,7 @@
  * `link`. A refusal the server names (a taken username, a bad invite)
  * carries a short readable `message`. There are two exceptions: a thread is
  * in the outbox, and made on the next connection when this one ends first,
- * and a forward or a pin waits for the connection in memory.
+ * and a forward or a pin waits for the connection (`waiting.ts`).
  */
 import {
   AgentRuntimeStatus,
@@ -39,6 +39,7 @@ import {
   type SpaceID,
   type UserID,
 } from "@inline/ids"
+import type { AuthStore } from "../auth"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
 import { entitiesFromProtocol } from "../queries/rows"
@@ -57,7 +58,9 @@ import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
 import { Mutation, Query } from "../realtime/transactions/transaction"
 import { applyAnswer } from "../realtime/updates"
 import { purgeSpace, putUserGroup } from "../realtime/updates/membership"
+import { rejectionReason } from "./errors"
 import { dialogForChat, directChatWith, inputPeerForChat } from "./peers"
+import { sendOrKeep, type KeptWork } from "./waiting"
 
 export type AccountActionIntent = Extract<
   Intent,
@@ -108,6 +111,7 @@ export type AccountActionIntent = Extract<
 export type AccountActionsAccount = {
   readonly userId: UserID
   readonly db: Db
+  readonly auth: AuthStore
   readonly realtime: RealtimeClient
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
@@ -277,6 +281,8 @@ export const runAccountAction = async (
   tx: TxId,
   intent: AccountActionIntent,
   report: Report,
+  now: number,
+  kept?: KeptWork,
 ): Promise<void> => {
   // A chat with this person that the device has opens at once, connected or not: only a new one asks the server.
   const known = intent.kind === "openDirectChat" ? directChatWith(account.db, intent.userId) : undefined
@@ -287,7 +293,7 @@ export const runAccountAction = async (
   }
   if (intent.kind === "createThread" && (await openNewThread(account, tx, intent, report))) return
   if (intent.kind === "createReplyThread" && (await openReplyThread(account, tx, intent, report))) return
-  if (intent.kind === "forwardMessages" || intent.kind === "pinMessage") return await sendWhenConnected(account, tx, intent, report)
+  if (intent.kind === "forwardMessages" || intent.kind === "pinMessage") return await sendWhenConnected(account, tx, intent, report, now, kept)
   if (account.realtime.connectionState !== "connected") {
     report({ tx, status: "rejected", reason: "offline" })
     return
@@ -312,20 +318,27 @@ export const runAccountAction = async (
 const failureAfterAccepted = (tx: TxId, error: unknown): IntentResult =>
   error instanceof TransactionFailure && error.kind === "stopped" ? { tx, status: "uncertain" } : failure(tx, error)
 
-type WaitingIntent = Extract<AccountActionIntent, { kind: "forwardMessages" | "pinMessage" }>
-
 const sendWhenConnected = async (
-  { db, realtime }: AccountActionsAccount,
+  account: AccountActionsAccount,
   tx: TxId,
-  intent: WaitingIntent,
+  intent: Extract<AccountActionIntent, { kind: "forwardMessages" | "pinMessage" }>,
   report: Report,
+  now: number,
+  kept: KeptWork | undefined,
 ): Promise<void> => {
+  const { db } = account
+  let accepted = false
+  const onAccepted = () => {
+    accepted = true
+    report({ tx, status: "accepted" })
+  }
   const transaction =
     intent.kind === "pinMessage"
       ? pinMessage({
           peerId: inputPeerForChat(db, intent.chatId),
           messageId: intent.messageId,
           unpin: intent.unpin === true,
+          ...kept?.pins,
         })
       : new ForwardMessagesTransaction({
           fromChatId: intent.chatId,
@@ -335,10 +348,10 @@ const sendWhenConnected = async (
           shareForwardHeader: true,
         })
   try {
-    await realtime.execute(transaction, { onAccepted: () => report({ tx, status: "accepted" }) })
+    await sendOrKeep(account, transaction, { tx, intent, now, kept, onAccepted })
     report({ tx, status: "confirmed" })
   } catch (error) {
-    report(failureAfterAccepted(tx, error))
+    report(accepted ? failureAfterAccepted(tx, error) : { tx, status: "rejected", reason: rejectionReason(error) })
   }
 }
 
@@ -405,7 +418,7 @@ export const UPLOAD_DEADLINE_MS = 180_000
 const perform = async (
   account: AccountActionsAccount,
   tx: TxId,
-  intent: Exclude<AccountActionIntent, WaitingIntent>,
+  intent: Exclude<AccountActionIntent, { kind: "forwardMessages" | "pinMessage" }>,
 ): Promise<IntentResult> => {
   const { realtime, db } = account
   const confirmed = (extra: Partial<IntentResult> = {}): IntentResult => ({ tx, status: "confirmed", ...extra })

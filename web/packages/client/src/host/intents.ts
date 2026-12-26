@@ -10,9 +10,9 @@
  * ambiguous or abandoned outcome, never shown as failed).
  *
  * Intents the server cannot take twice safely (`editText`, `deleteMessages`,
- * `react`) never enter the durable outbox and are not restored after a
- * restart. They wait for the connection in memory, are sent once, and a
- * request in flight when the connection drops settles `uncertain`.
+ * `react`) never enter the durable outbox. Without a connection they are kept
+ * on the disk until they go out (`waiting.ts`), are sent once, and a request in
+ * flight when the connection drops settles `uncertain`.
  * - `react` keeps its optimistic overlay on the message row (the reaction
  *   transactions' `reactionIntents`, committed with the row but never
  *   written to disk); `accepted` follows that commit.
@@ -78,6 +78,7 @@ import { consumeDraft, saveDraft } from "./drafts"
 import { runParticipantIntent } from "./participants"
 import { SEND_TX_RECORD, newHostRecordId, writeHostRecord } from "./durable"
 import { runSettingsIntent } from "./settings-intents"
+import { sendOrKeep, type KeptWork } from "./waiting"
 import { actionAnswer, runAccountAction } from "./account-actions"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
@@ -177,9 +178,16 @@ const settledResult = (tx: TxId, error: unknown, rows: RowKey[] | undefined): In
  * Run a transaction and report acceptance after its commit, then its
  * outcome.
  */
-const executeAccepted = async (
+const executeAccepted = (
   realtime: RealtimeClient,
   transaction: Transaction,
+  tx: TxId,
+  rows: RowKey[] | undefined,
+  report: IntentReport,
+) => reportAccepted((onAccepted) => realtime.execute(transaction, { onAccepted }), tx, rows, report)
+
+const reportAccepted = async (
+  run: (onAccepted: () => void) => Promise<unknown>,
   tx: TxId,
   rows: RowKey[] | undefined,
   report: IntentReport,
@@ -187,11 +195,9 @@ const executeAccepted = async (
   const withRows = rows ? { rows } : {}
   let accepted = false
   try {
-    await realtime.execute(transaction, {
-      onAccepted: () => {
-        accepted = true
-        report(result(tx, "accepted", withRows))
-      },
+    await run(() => {
+      accepted = true
+      report(result(tx, "accepted", withRows))
     })
     report(result(tx, accepted ? "confirmed" : "rejected", accepted ? withRows : { reason: "invalid" }))
   } catch (error) {
@@ -222,6 +228,8 @@ export type RunIntentOptions = {
   report: IntentReport
   /** Milliseconds since the epoch. */
   now: number
+  /** An earlier session accepted it and never sent it. */
+  kept?: KeptWork
 }
 
 /**
@@ -241,7 +249,7 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     report(await here.then(() => result(tx, "confirmed"), (error: unknown) => settledResult(tx, error, undefined)))
     return
   }
-  const { now } = options
+  const { now, kept } = options
   switch (intent.kind) {
     case "sendText":
       return await runSend(account, tx, intent, report, now)
@@ -258,11 +266,11 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     case "saveDraft":
       return await runSaveDraft(account, tx, intent, report, now)
     case "editText":
-      return await runEdit(account, tx, intent, report, now)
+      return await runEdit(account, tx, intent, report, now, kept)
     case "deleteMessages":
-      return await runDelete(account, tx, intent, report)
+      return await runDelete(account, tx, intent, report, now, kept)
     case "react":
-      return await runReact(account, tx, intent, report)
+      return await runReact(account, tx, intent, report, now, kept)
     case "markRead":
     case "setDialogOpen":
       return await runDialogIntent(account, tx, intent, report)
@@ -300,7 +308,7 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
       // The host's, which knows the context.
       break
     default:
-      return await runAccountAction(account, tx, intent, report)
+      return await runAccountAction(account, tx, intent, report, now, kept)
   }
   report(result(tx, "confirmed"))
 }
@@ -493,6 +501,7 @@ const runEdit = async (
   intent: Extract<Intent, { kind: "editText" }>,
   report: IntentReport,
   now: number,
+  kept?: KeptWork,
 ) => {
   if (isEmpty(intent)) {
     report(result(tx, "rejected", { reason: "invalid" }))
@@ -517,7 +526,11 @@ const runEdit = async (
     edit.waiting = true
     account.displayChanged([key])
   })
-  report(result(tx, "accepted", { rows }))
+  let accepted = false
+  const onAccepted = () => {
+    accepted = true
+    report(result(tx, "accepted", { rows }))
+  }
   try {
     const call = editMessage({
       chatId,
@@ -526,7 +539,7 @@ const runEdit = async (
       text: intent.text,
       ...(entities ? { entities } : {}),
     })
-    await realtime.execute(call).catch((error: unknown) => {
+    await sendOrKeep(account, call, { tx, intent, now, kept, onAccepted }).catch((error: unknown) => {
       if (!isGone(error)) throw error
       return realtime.dropMessages(chatId, [messageId])
     })
@@ -534,7 +547,7 @@ const runEdit = async (
     // commit), so the base already shows this text when the overlay goes.
     report(result(tx, "confirmed", { rows }))
   } catch (error) {
-    report(settledResult(tx, error, rows))
+    report(accepted ? settledResult(tx, error, rows) : rejectionFor(tx, error))
   } finally {
     stopWatching()
     account.overlay.removeEdit(key, tx)
@@ -547,6 +560,8 @@ const runReact = async (
   tx: TxId,
   intent: Extract<Intent, { kind: "react" }>,
   report: IntentReport,
+  now: number,
+  kept?: KeptWork,
 ) => {
   const context = {
     chatId: intent.chatId,
@@ -555,13 +570,8 @@ const runReact = async (
     peerId: inputPeerForChat(account.db, intent.chatId),
   }
   const rows = [messageRowKey(account, intent.chatId, intent.messageId)]
-  await executeAccepted(
-    account.realtime,
-    intent.action === "add" ? addReaction(context) : deleteReaction(context),
-    tx,
-    rows,
-    report,
-  )
+  const change = intent.action === "add" ? addReaction(context) : deleteReaction(context)
+  await reportAccepted((onAccepted) => sendOrKeep(account, change, { tx, intent, now, kept, onAccepted }), tx, rows, report)
 }
 
 // ---------------------------------------------------------------------------
@@ -635,6 +645,8 @@ const runDelete = async (
   tx: TxId,
   intent: Extract<Intent, { kind: "deleteMessages" }>,
   report: IntentReport,
+  now: number,
+  kept?: KeptWork,
 ) => {
   const chatId = intent.chatId
   const targets: DeleteTarget[] = []
@@ -706,7 +718,8 @@ const runDelete = async (
         messageIds: toDelete,
         peerId: inputPeerForChat(account.db, chatId),
       })
-      await account.realtime.execute(call).catch((error: unknown) => {
+      const asked = { kind: "deleteMessages" as const, chatId, messageIds: toDelete }
+      await sendOrKeep(account, call, { tx, intent: asked, now, kept }).catch((error: unknown) => {
         // Refused so when it has none of them: somebody else was first.
         if (!isGone(error)) throw error
         return account.realtime.dropMessages(chatId, toDelete)

@@ -49,7 +49,9 @@ import {
   pendingHostWork,
   SEND_TX_RECORD,
 } from "./durable"
+import { runIntent, type IntentReport } from "./intents"
 import { decodeSettingsRecord } from "./settings-intents"
+import { keptWork, messagesOf } from "./waiting"
 import { decodeParticipantRecord } from "./participants"
 import { HostChatMedia } from "./chat-media"
 import { HostRemoteSearch } from "./remote-search"
@@ -169,6 +171,8 @@ export type AccountCoreOptions = {
   onState: () => void
   /** The server revoked the session. */
   onRevoked: () => void
+  /** Work an earlier session kept goes on here (`waiting.ts`): where its results go. */
+  onResume: (tx: TxId) => IntentReport
   /**
    * Something queries read changed outside the replica's commits: an
    * intent overlay on these messages, or the new-message feed.
@@ -297,6 +301,7 @@ export class AccountCore implements QueryAccount {
       logger: options.logger.withScope("Realtime"),
       pendingSends: () => pendingMediaSends(this.db),
       pendingWork: () => pendingHostWork(this.db, (payload) => decodeSettingsRecord(payload) ?? decodeParticipantRecord(payload)),
+      onRestored: () => this.resumeKeptWork(),
       threads: this.threads,
       ...(options.transport ? { transport: options.transport } : {}),
     })
@@ -468,6 +473,42 @@ export class AccountCore implements QueryAccount {
       this.sendTxs.set(context.clientKey, { tx: payload.tx, recordId: record.id })
     }
     await this.forgetSendTxs()
+  }
+
+  /** What was done without a connection and never went out is run again, and shows. */
+  private async resumeKeptWork() {
+    const work = keptWork(this.db)
+    if (work.length === 0) return
+    const { onResume, now = Date.now, logger } = this.options
+    await this.db.hydrateObjects(DbObjectKind.Message, [...new Set(work.flatMap(messagesOf))])
+    await Promise.all(
+      work.map((kept) => {
+        const { tx, intent } = kept
+        const report = onResume(tx)
+        return new Promise<void>((resolve) => {
+          runIntent({
+            account: this,
+            tx,
+            intent,
+            kept,
+            now: now(),
+            report: (result) => {
+              report(result)
+              resolve()
+            },
+          }).catch((error: unknown) => {
+            logger.error("intent.resume.failed", { error })
+            report({ tx, status: "rejected", reason: "invalid" })
+            resolve()
+          })
+        })
+      }),
+    )
+  }
+
+  /** Whether an intent waits for the connection on the disk: it outlives this core. */
+  isKept(tx: TxId): boolean {
+    return keptWork(this.db).some((kept) => kept.tx === tx)
   }
 
   /** A `sendText`'s transaction ID committed with its outbox entry. */
