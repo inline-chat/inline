@@ -473,6 +473,19 @@ describe("SidebarView", () => {
     expect(document.activeElement).toBe(rowOf(5))
   })
 
+  it("leaves the focus where it went when the focused chat closes", async () => {
+    const elsewhere = document.body.appendChild(document.createElement("input"))
+    update(() => rowOf(4)!.focus())
+    dialogs = dialogs.filter((row) => row.id !== did(4))
+    update(() => {
+      deliver([dialog(4, { open: false })], dialogs)
+      elsewhere.focus()
+    })
+    await Promise.resolve()
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+
   it("lets go of the handle when unmounted", () => {
     expect(handle.attached).toBe(true)
     mounted.unmount()
