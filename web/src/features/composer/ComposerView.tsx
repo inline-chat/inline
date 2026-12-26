@@ -28,7 +28,7 @@ import type { ComposerAttachments } from "./attachments"
 import { composerSize } from "./composer.stylex"
 import { MicIcon, PendingIcon, SendIcon, SilentIcon } from "./icons"
 import type { ComposerModel } from "./model"
-import { sendShortcut } from "./text"
+import { isPlainEscape, sendShortcut } from "./text"
 
 export type ComposerViewProps = {
   /** Created by the caller with `createComposerModel`, one per chat. */
@@ -188,17 +188,32 @@ function FieldEnd(props: { model: ComposerModel; trailing?: JSX.Element }) {
   )
 }
 
-/** While recording: Cancel, a level dot and the time, and Send. Focus moves to Cancel while it shows (Send waits for the microphone), and back to the editor after. */
+/**
+ * While recording: Cancel, a level dot and the time, and Send. Focus moves to Cancel while it shows (Send waits
+ * for the microphone), and back to the editor after. Escape cancels from anywhere, as on the Mac.
+ */
 function RecordingControls(props: { model: ComposerModel; voice: Voice }) {
   const keepFocus = (element: HTMLElement) => {
     const doc = element.ownerDocument
-    // The button that had it goes in the same update, and the editor is out of sight until then: look once that is done.
-    const ifLost = (focus: () => void) =>
+    // Whatever had it: a mouse start leaves it in the editor, which is out of sight now and would lose it a frame later.
+    queueMicrotask(() => element.querySelector("button")?.focus({ preventScroll: true }))
+    const view = doc.defaultView!
+    const onKeyDown = (event: KeyboardEvent) => {
+      // An open menu or dialog closes first. The tooltip of a button here does not count.
+      if (!isPlainEscape(event) || doc.querySelector("dialog[open], [role=menu]:popover-open, [role=dialog]:popover-open")) return
+      event.preventDefault()
+      event.stopPropagation()
+      props.voice.cancel()
+    }
+    // Before the tooltip, which hides on Escape and would keep it.
+    view.addEventListener("keydown", onKeyDown, { capture: true })
+    return () => {
+      view.removeEventListener("keydown", onKeyDown, { capture: true })
+      // The button that had it goes in the same update, and the editor is out of sight until then: look once that is done.
       queueMicrotask(() => {
-        if (!doc.activeElement || doc.activeElement === doc.body) focus()
+        if (!doc.activeElement || doc.activeElement === doc.body) props.model.focus()
       })
-    ifLost(() => element.querySelector("button")?.focus({ preventScroll: true }))
-    return () => ifLost(() => props.model.focus())
+    }
   }
   const seconds = () => Math.floor(props.voice.recorder.elapsed.get() / 1000)
   const time = () => `${Math.floor(seconds() / 60)}:${String(seconds() % 60).padStart(2, "0")}`

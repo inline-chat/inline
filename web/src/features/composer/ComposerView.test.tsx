@@ -182,6 +182,28 @@ describe("ComposerView", () => {
     await Promise.resolve()
     expect(document.activeElement).toBe(button("Cancel Recording"))
 
+    // Started with the mouse: the focus stayed in the editor, which is out of sight now.
+    update(() => button("Cancel Recording")!.click())
+    await Promise.resolve()
+    expect(document.activeElement).toBe(editor)
+    update(() => mic()!.click())
+    await Promise.resolve()
+    expect(document.activeElement).toBe(button("Cancel Recording"))
+
+    // Escape cancels wherever the focus is; an open dialog has it first.
+    const escape = () => update(() => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))
+    const dialog = document.createElement("dialog")
+    dialog.setAttribute("open", "")
+    document.body.append(dialog)
+    escape()
+    expect(state.peek()).toBe("recording")
+    dialog.remove()
+    escape()
+    expect(state.peek()).toBe("idle")
+    await Promise.resolve()
+    update(() => mic()!.click())
+    await Promise.resolve()
+
     // A browser gives focus to nothing that is out of sight.
     let drawn: boolean | undefined
     editor.addEventListener("focus", () => (drawn = !editor.parentElement?.className.includes("away")))
