@@ -313,9 +313,11 @@ export class ViewStore {
   /**
    * Replace the core's state with a full snapshot (after a gap). The overlay
    * is kept, except for predictions whose row the snapshot carries.
-   * Subscriptions the snapshot does not mention keep their lists, and
-   * provisional rows stay until their lists are confirmed: a context's first
-   * snapshot usually arrives before the core has computed anything.
+   *
+   * A context's first snapshot usually arrives before the core has computed
+   * anything, also when another tab's core takes over. Subscriptions it does
+   * not mention keep their lists, and what they showed stays as provisional
+   * rows until their lists are confirmed.
    */
   replaceAll(snapshot: Snapshot): void {
     // TODO(contract): `Snapshot` has no `settled`; results in patches dropped
@@ -324,6 +326,12 @@ export class ViewStore {
     batch(() => {
       const previous = new Map(this.base)
       this.base.clear()
+      const mentioned = new Set(snapshot.lists.map(({ sub }) => sub))
+      const waiting = Array.from(this.subs).flatMap(([sub, state]) => (state.answered.peek() && !mentioned.has(sub) ? [sub] : []))
+      if (waiting.length > 0) {
+        this.provisionalSubsSignal.set(new Set([...this.provisionalSubsSignal.peek(), ...waiting]))
+        for (const [key, row] of previous) this.provisionalRows.set(key, row)
+      }
       for (const row of snapshot.rows) {
         const key = rowKey(row.kind, row.id)
         this.installRow(row, previous.get(key) ?? this.provisionalRows.get(key))

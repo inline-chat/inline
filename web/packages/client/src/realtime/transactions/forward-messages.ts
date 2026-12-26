@@ -9,7 +9,7 @@ import { protocolId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { applySentUpdates } from "../updates"
 import { lostSince } from "./asked"
-import { inThread } from "./helpers"
+import { chatPeer } from "./helpers"
 import { Mutation, type Transaction } from "./transaction"
 
 export type ForwardMessagesContext = {
@@ -48,8 +48,7 @@ export class ForwardMessagesTransaction
   }
 
   inThread(chatId: ChatID) {
-    const { peerId: toPeerId } = inThread({ chatId }, chatId)
-    return new ForwardMessagesTransaction({ ...this.context, toPeerId })
+    return new ForwardMessagesTransaction({ ...this.context, toPeerId: chatPeer(chatId) })
   }
 
   apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
