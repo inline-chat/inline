@@ -67,6 +67,8 @@ export type ChatPaneProps = {
   readonly paneId: PaneId
   /** Controls at the leading edge of the title strip. */
   readonly leading?: JSX.Element
+  /** Controls at its trailing edge, after the chat's own. */
+  readonly trailing?: JSX.Element
 }
 
 /** The rows of a chat's loaded window, oldest first (the media viewer steps through their media). */
@@ -159,14 +161,14 @@ export function ChatPane(props: ChatPaneProps) {
   })
   // Keyed by the chat: a switch disposes every per-chat model with the old view and builds the new chat's.
   return (
-    <Show when={pane.current.get()} keyed fallback={<TitleStrip leading={props.leading} />}>
+    <Show when={pane.current.get()} keyed fallback={<TitleStrip leading={props.leading} trailing={props.trailing} />}>
       {(chat) => (
         <Show
           when={chat.model.window.get().noAccess}
-          fallback={<ChatView services={services} shell={shell} paneId={paneId} leading={props.leading} chat={chat} content={content} openPerson={openPerson} />}
+          fallback={<ChatView services={services} shell={shell} paneId={paneId} leading={props.leading} trailing={props.trailing} chat={chat} content={content} openPerson={openPerson} />}
         >
-          <Show when={content.chunk.get()} keyed fallback={<TitleStrip leading={props.leading} />}>
-            {(chunk) => <chunk.NoAccess chat={chat.model} leading={props.leading} />}
+          <Show when={content.chunk.get()} keyed fallback={<TitleStrip leading={props.leading} trailing={props.trailing} />}>
+            {(chunk) => <chunk.NoAccess chat={chat.model} leading={props.leading} trailing={props.trailing} />}
           </Show>
         </Show>
       )}
@@ -419,20 +421,23 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
       <TitleStrip
         leading={props.leading}
         trailing={
-          <ChatToolbar
-            session={session}
-            chat={chat.model}
-            isDirect={isDM()}
-            content={services.views.content}
-            onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
-            copy={(text, what) =>
-              void services.copyText(text).then((copied) => {
-                if (copied) void shell.toasts.show({ duration: 3000, title: what })
-              })
-            }
-            toast={(title) => void shell.toasts.show({ duration: 3000, title })}
-            translation={translation}
-          />
+          <>
+            <ChatToolbar
+              session={session}
+              chat={chat.model}
+              isDirect={isDM()}
+              content={services.views.content}
+              onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
+              copy={(text, what) =>
+                void services.copyText(text).then((copied) => {
+                  if (copied) void shell.toasts.show({ duration: 3000, title: what })
+                })
+              }
+              toast={(title) => void shell.toasts.show({ duration: 3000, title })}
+              translation={translation}
+            />
+            {props.trailing}
+          </>
         }
       >
         <ChatHeader

@@ -22,6 +22,7 @@ import type { Loadable } from "./views"
 export function ChunkPane<C>(props: {
   readonly title: string
   readonly leading: JSX.Element
+  readonly trailing: JSX.Element
   /** Read once: a pane view passes the same chunk for its life. */
   readonly chunk: Loadable<C>
   /** "Settings couldn't load", "Chat info couldn't load". */
@@ -37,7 +38,7 @@ export function ChunkPane<C>(props: {
   })
   return (
     <div {...stylex.attrs(styles.pane)}>
-      <TitleStrip leading={props.leading}>
+      <TitleStrip leading={props.leading} trailing={props.trailing}>
         <StripTitle>{props.title}</StripTitle>
       </TitleStrip>
       <div {...stylex.attrs(styles.body, !!props.scrolls && styles.scrolls)}>

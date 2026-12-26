@@ -19,11 +19,11 @@ import { TitleStrip } from "../../app/TitleStrip"
 
 export const NO_ACCESS_TITLE = "Private Thread"
 
-export function NoAccess(props: { chat: ChatModel; leading?: JSX.Element }) {
+export function NoAccess(props: { chat: ChatModel; leading?: JSX.Element; trailing?: JSX.Element }) {
   const checking = () => props.chat.window.get().loading !== "none"
   return (
     <div {...stylex.attrs(styles.pane)}>
-      <TitleStrip leading={props.leading}>
+      <TitleStrip leading={props.leading} trailing={props.trailing}>
         <div {...stylex.attrs(styles.header)}>
           <span aria-hidden="true" {...stylex.attrs(styles.picture)}>
             <LockIcon size={14} filled />

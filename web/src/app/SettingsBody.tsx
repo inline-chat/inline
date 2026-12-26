@@ -16,7 +16,7 @@ import type { PaneViewProps } from "./PaneArea"
 import { SettingsPaneModel } from "./settings-pane"
 
 /** The shell and the pane are the body's for its life (the pane view stays per pane), so the model is built once. */
-export function SettingsBody(props: Omit<PaneViewProps, "leading">) {
+export function SettingsBody(props: Omit<PaneViewProps, "leading" | "trailing">) {
   const model = createModel(
     () =>
       new SettingsPaneModel({

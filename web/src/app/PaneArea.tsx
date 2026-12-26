@@ -7,7 +7,7 @@
  */
 
 import { attach, Contained } from "@inline/reactive/solid"
-import { Button } from "@inline/ui/solid"
+import { Button, CloseIcon, IconButton } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -35,10 +35,12 @@ export type PaneViewProps = {
   readonly destination: Destination
   /** Controls for the leading edge of the pane's title strip (the sidebar toggle while it is hidden, a page's Back). */
   readonly leading: JSX.Element
+  /** Controls for its trailing edge, after the view's own (Close, beside another pane). */
+  readonly trailing: JSX.Element
 }
 
 function ChatPaneView(props: PaneViewProps) {
-  return <ChatPane services={props.services} shell={props.shell} paneId={props.paneId} leading={props.leading} />
+  return <ChatPane services={props.services} shell={props.shell} paneId={props.paneId} leading={props.leading} trailing={props.trailing} />
 }
 
 function EmptyPane(props: PaneViewProps) {
@@ -47,7 +49,7 @@ function EmptyPane(props: PaneViewProps) {
   const fresh = () => props.shell.sidebarReady.get() && props.shell.session.sidebar.items.get().length === 0
   return (
     <div {...stylex.attrs(styles.pane)}>
-      <TitleStrip leading={props.leading} />
+      <TitleStrip leading={props.leading} trailing={props.trailing} />
       <div {...stylex.attrs(styles.centered, styles.column)}>
         <Show
           when={fresh()}
@@ -75,7 +77,7 @@ function UnbuiltPane(props: PaneViewProps) {
   const title = () => destinationTitle(props.destination)
   return (
     <div {...stylex.attrs(styles.pane)}>
-      <TitleStrip leading={props.leading}>
+      <TitleStrip leading={props.leading} trailing={props.trailing}>
         <StripTitle>{title()}</StripTitle>
       </TitleStrip>
       <div {...stylex.attrs(styles.centered, styles.column)}>
@@ -92,7 +94,7 @@ function UnbuiltPane(props: PaneViewProps) {
 function ChatInfoPaneView(props: PaneViewProps) {
   const destination = () => destinationOf(props.destination, "chatInfo")
   return (
-    <ChunkPane title="Chat Info" leading={props.leading} chunk={props.services.views.chatInfo} failedText="Chat info couldn't load." scrolls>
+    <ChunkPane title="Chat Info" leading={props.leading} trailing={props.trailing} chunk={props.services.views.chatInfo} failedText="Chat info couldn't load." scrolls>
       {(chunk) => (
         <Show when={destination()?.chatId} keyed>
           {(chatId) => (
@@ -113,7 +115,7 @@ function ChatInfoPaneView(props: PaneViewProps) {
 /** Settings (`/settings/<page>`): its body, model included, is the settings chunk. */
 function SettingsPaneView(props: PaneViewProps) {
   return (
-    <ChunkPane title="Settings" leading={props.leading} chunk={props.services.views.settings} failedText="Settings couldn't load.">
+    <ChunkPane title="Settings" leading={props.leading} trailing={props.trailing} chunk={props.services.views.settings} failedText="Settings couldn't load.">
       {(chunk) => (
         <chunk.SettingsBody services={props.services} shell={props.shell} paneId={props.paneId} destination={props.destination} />
       )}
@@ -150,6 +152,7 @@ function AccountPaneView(props: PaneViewProps) {
     <ChunkPane
       title={destinationTitle(props.destination)}
       leading={props.leading}
+      trailing={props.trailing}
       chunk={props.services.views.accountPanes}
       failedText="This page couldn't load."
     >
@@ -175,10 +178,15 @@ export const paneViews: Record<PaneViewKind, Component<PaneViewProps>> = {
 }
 
 export function PaneArea(props: { services: AppServices; shell: ShellModel }) {
+  // One column has room for one pane: the others wait in the workspace for a wider window.
+  const panes = () => {
+    const { panes, focusedPaneId } = props.shell.session.workspace
+    return props.shell.narrow.get() ? panes.get().filter((pane) => pane.id === focusedPaneId.get()) : panes.get()
+  }
   return (
     <div {...stylex.attrs(styles.area)}>
       {/* Panes are replaced on every change; keyed by ID, a pane's frame (and its view) stays. */}
-      <For each={props.shell.session.workspace.panes.get()} keyed={(pane) => pane.id}>
+      <For each={panes()} keyed={(pane) => pane.id}>
         {(pane, index) => (
           <PaneFrame
             services={props.services}
@@ -224,6 +232,12 @@ function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: Pane
         </Show>
       </>
     ) : null
+  // Mac: the pane beside a chat has its own Close.
+  const trailing = () => (
+    <Show when={props.shell.session.workspace.canClosePane.get()}>
+      <IconButton label="Close Pane" icon={<CloseIcon size={12} />} size="small" onClick={() => void props.shell.session.workspace.closePane(props.pane.id)} />
+    </Show>
+  )
   return (
     <section
       ref={[onCapture("focusin", focus), onCapture("pointerdown", focus), attach((element) => props.shell.registerPane(props.pane.id, () => focusOnce(element)))]}
@@ -235,7 +249,7 @@ function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: Pane
         retryOn={destination()}
         fallback={
           <>
-            <TitleStrip leading={leading()} />
+            <TitleStrip leading={leading()} trailing={trailing()} />
             <Problem text="This page can't be shown." action="Reload" onAction={() => props.services.reload()} />
           </>
         }
@@ -248,6 +262,7 @@ function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: Pane
           paneId={props.pane.id}
           destination={destination()}
           leading={leading()}
+          trailing={trailing()}
         />
       </Contained>
     </section>

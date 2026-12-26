@@ -116,6 +116,34 @@ describe("a pane that cannot be shown", () => {
   })
 })
 
+describe("several panes", () => {
+  const closeButtons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Close Pane"]'))
+  const panes = () => session.workspace.panes.peek().map((pane) => pane.entries[pane.index]!.destination)
+
+  it("each has a button that closes it; a single pane has none", () => {
+    show()
+    open({ kind: "settings" })
+    expect(closeButtons()).toHaveLength(0)
+    update(() => void session.workspace.open({ kind: "newThread" }, { intent: "otherPane" }))
+    expect(closeButtons()).toHaveLength(2)
+    update(() => closeButtons()[0]!.click())
+    expect(panes()).toEqual([{ kind: "newThread" }])
+    expect(closeButtons()).toHaveLength(0)
+  })
+
+  it("on a phone only the focused one shows, and the others are back in a wider window", () => {
+    show()
+    open({ kind: "settings" })
+    update(() => void session.workspace.open({ kind: "newThread" }, { intent: "otherPane" }))
+    expect(document.querySelectorAll("section")).toHaveLength(2)
+    update(() => shell.narrow.set(true))
+    expect(Array.from(document.querySelectorAll("section")).map((pane) => pane.getAttribute("aria-label"))).toEqual(["New Thread"])
+    expect(panes()).toHaveLength(2)
+    update(() => shell.narrow.set(false))
+    expect(document.querySelectorAll("section")).toHaveLength(2)
+  })
+})
+
 describe("a modal dialog", () => {
   it("keeps the app's shortcuts away from what is behind it, until it closes", () => {
     show()
