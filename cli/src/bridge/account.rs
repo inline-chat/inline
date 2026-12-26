@@ -394,16 +394,19 @@ pub(super) fn load_account_files(
 }
 
 /// ChatGPT and Codex updates can take the saved path away, and nothing reruns
-/// setup for the owner, so follow the same installation on every load.
+/// setup for the owner, so follow the same installation on every load. The Dot
+/// signs in through Codex, so it saves one too.
 pub(super) fn follow_moved_codex_executables(
     account: &mut AccountBridgeConfig,
     directories: impl Fn() -> Vec<PathBuf>,
 ) {
     use inline_agent_driver_codex::{codex_command_for, moved_chatgpt_codex_executable};
     for provider in &mut account.providers {
-        if provider.provider_id == "codex"
-            && let Some(executable) = moved_chatgpt_codex_executable(&provider.executable)
-                .or_else(|| codex_command_for(&provider.executable, directories()))
+        if matches!(
+            provider.provider_id.as_str(),
+            "codex" | super::dots::DOTS_PROVIDER_ID
+        ) && let Some(executable) = moved_chatgpt_codex_executable(&provider.executable)
+            .or_else(|| codex_command_for(&provider.executable, directories()))
         {
             provider.executable = executable;
         }

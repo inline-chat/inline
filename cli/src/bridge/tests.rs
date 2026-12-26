@@ -611,12 +611,25 @@ fn loading_follows_a_codex_update_that_deleted_the_saved_release() {
     fs::write(&updated, "").expect("codex");
     set_file_mode(&updated, 0o755).expect("make executable");
     std::os::unix::fs::symlink(&updated, bin.join("codex")).expect("command");
+    let deleted = root.join("releases/0.176.0/bin/codex");
     let (mut account, _) = account_fixture();
-    account.providers[0].executable = root.join("releases/0.176.0/bin/codex");
+    account.providers[0].executable = deleted.clone();
+    for provider_id in ["dots", "claude"] {
+        account.providers.push(ProviderInstallationConfig {
+            provider_id: provider_id.to_string(),
+            ..account.providers[0].clone()
+        });
+    }
 
     follow_moved_codex_executables(&mut account, || vec![bin.clone()]);
 
-    assert_eq!(account.providers[0].executable, bin.join("codex"));
+    // The Dot runs Codex to sign in; no other agent runs it.
+    let command = bin.join("codex");
+    let executables = account.providers.iter().map(|it| it.executable.clone());
+    assert_eq!(
+        executables.collect::<Vec<_>>(),
+        [command.clone(), command, deleted]
+    );
 }
 
 #[test]
