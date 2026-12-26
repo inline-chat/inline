@@ -118,6 +118,7 @@ Letters match the character typed (layout-aware); Option on Mac and non-Latin la
 | --- | --- | --- | --- |
 | `navigation.back` / `forward` | Cmd+[ / Cmd+] | Alt+Left / Alt+Right | none: the browser's own Back and Forward follow the policy above |
 | `navigation.previousChat` / `nextChat` | Option+Up/Down, Ctrl+K/P, Ctrl+J/N | Alt+Up/Down | as desktop |
+| `navigation.previousUnreadChat` / `nextUnreadChat` | Option+Shift+Up/Down | Alt+Shift+Up/Down | as desktop |
 | `focus.sidebar` | Cmd+Shift+E | Ctrl+Shift+E | Mac only (Firefox owns Ctrl+Shift+E) |
 | `focus.composer` | Escape, in the message list | same | same |
 | `app.quickSearch` | Cmd+K | Ctrl+K | as desktop |
@@ -125,7 +126,7 @@ Letters match the character typed (layout-aware); Option on Mac and non-Latin la
 | `app.settings` | Cmd+, | Ctrl+, | Windows and Linux only |
 | `window.closePane` | Cmd+W, with more than one pane | Ctrl+W | none |
 
-Handlers call the workspace, the history binding, or injected callbacks (`selectAdjacentChat`, `focusRegion`, `openQuickSearch`, `toggleSidebar`, `openSettings`).
+Handlers call the workspace, the history binding, or injected callbacks (`selectAdjacentChat`, `selectAdjacentUnreadChat`, `focusRegion`, `openQuickSearch`, `toggleSidebar`, `openSettings`).
 
 ### Shortcut reference
 

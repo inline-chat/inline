@@ -386,6 +386,29 @@ export class SidebarModel {
   }
 
   /**
+   * Go to the nearest unread chat in the sidebar's order, around the end, so
+   * pressing on visits them all (Mac `navigateUnreadChat`): the chats with a
+   * prominent dot, and any that mention you. Stays when no other is unread.
+   */
+  selectAdjacentUnread(direction: -1 | 1): boolean {
+    const keys = this.items.peek()
+    const count = keys.length
+    const selected = this.selectedChatId.peek()
+    const open = keys.findIndex((key) => this.#chatIdOf(key) === selected)
+    const start = open >= 0 ? open : direction === 1 ? -1 : count
+    for (let step = 1; step <= count; step++) {
+      const index = (start + direction * step + count) % count
+      const key = keys[index]
+      if (key === undefined || index === open) continue
+      const dialog = this.#client.store.peekRow(key) as DialogRow | undefined
+      if (!dialog || !(this.#prominentUnreadOf(key).peek() || (dialog.unreadMentionsCount ?? 0) > 0)) continue
+      this.#workspace.open({ kind: "chat", chatId: dialog.chatId })
+      return true
+    }
+    return false
+  }
+
+  /**
    * Switch the list's mode. `mode` changes at once; `items` keeps the list on
    * screen until the core answers the new mode's subscription (`ready` is
    * false meanwhile), so the view never flashes empty.

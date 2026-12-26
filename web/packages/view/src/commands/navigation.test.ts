@@ -25,6 +25,7 @@ const setup = (options: { history?: boolean } = {}) => {
     workspace,
     history: binding,
     selectAdjacentChat: (direction) => calls.push(`chat ${direction}`),
+    selectAdjacentUnreadChat: (direction) => calls.push(`unread ${direction}`),
     canSelectAdjacentChat: canSelect,
     focusRegion: (region: FocusRegion) => calls.push(`focus ${region}`),
     openQuickSearch: () => calls.push("quickSearch"),
@@ -77,13 +78,15 @@ describe("navigation commands", () => {
     const { registry, calls, canSelect } = setup()
     registry.run(ids.previousChat)
     registry.run(ids.nextChat)
+    registry.run(ids.previousUnreadChat)
+    registry.run(ids.nextUnreadChat)
     registry.run(ids.focusSidebar)
     registry.run(ids.focusComposer)
     registry.run(ids.quickSearch)
     registry.run(ids.toggleSidebar)
     canSelect.set(false)
     expect(registry.run(ids.nextChat)).toBe(false)
-    expect(calls).toEqual(["chat -1", "chat 1", "focus sidebar", "focus composer", "quickSearch", "toggleSidebar"])
+    expect(calls).toEqual(["chat -1", "chat 1", "unread -1", "unread 1", "focus sidebar", "focus composer", "quickSearch", "toggleSidebar"])
   })
 
   test("settings opens the settings destination by default", () => {

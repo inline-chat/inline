@@ -15,6 +15,8 @@ export const navigationCommandIds = {
   forward: "navigation.forward",
   previousChat: "navigation.previousChat",
   nextChat: "navigation.nextChat",
+  previousUnreadChat: "navigation.previousUnreadChat",
+  nextUnreadChat: "navigation.nextUnreadChat",
   focusSidebar: "focus.sidebar",
   focusComposer: "focus.composer",
   quickSearch: "app.quickSearch",
@@ -38,6 +40,8 @@ export type NavigationCommandDeps = {
   readonly history?: HistoryBinding
   /** Select the previous (-1) or next (1) chat in the sidebar's order. */
   readonly selectAdjacentChat: (direction: -1 | 1) => void
+  /** The same, going only to unread chats and around the ends. */
+  readonly selectAdjacentUnreadChat: (direction: -1 | 1) => void
   readonly canSelectAdjacentChat?: ReadSignal<boolean>
   readonly focusRegion: (region: FocusRegion) => void
   readonly openQuickSearch: () => void
@@ -91,6 +95,23 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       enabled: deps.canSelectAdjacentChat,
       repeat: true,
       run: () => deps.selectAdjacentChat(1),
+    },
+    {
+      id: navigationCommandIds.previousUnreadChat,
+      title: "Previous Unread Chat",
+      category: "navigation",
+      // Not on repeat: holding the key would mark every chat read.
+      shortcuts: { default: "Alt+Shift+ArrowUp" },
+      enabled: deps.canSelectAdjacentChat,
+      run: () => deps.selectAdjacentUnreadChat(-1),
+    },
+    {
+      id: navigationCommandIds.nextUnreadChat,
+      title: "Next Unread Chat",
+      category: "navigation",
+      shortcuts: { default: "Alt+Shift+ArrowDown" },
+      enabled: deps.canSelectAdjacentChat,
+      run: () => deps.selectAdjacentUnreadChat(1),
     },
     {
       id: navigationCommandIds.focusSidebar,

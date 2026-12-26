@@ -386,6 +386,9 @@ export class AccountSession {
         selectAdjacentChat: (direction) => {
           this.sidebar.selectAdjacent(direction)
         },
+        selectAdjacentUnreadChat: (direction) => {
+          this.sidebar.selectAdjacentUnread(direction)
+        },
         canSelectAdjacentChat: this.sidebar.canSelectAdjacent,
         focusRegion: (region) => this.#view.focusRegion(region),
         openQuickSearch: () => this.#view.openQuickSearch(),

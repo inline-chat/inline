@@ -364,6 +364,7 @@ export class SettingsLab {
     registerNavigationCommands(registry, {
       workspace: new Workspace(),
       selectAdjacentChat: noop,
+      selectAdjacentUnreadChat: noop,
       focusRegion: noop,
       openQuickSearch: noop,
       toggleSidebar: noop,

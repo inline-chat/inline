@@ -168,6 +168,34 @@ describe("SidebarModel", () => {
     expect(shown()).toEqual({ kind: "chat", chatId: cid(3) })
   })
 
+  it("goes to the next and previous unread chat, around the ends, past quiet ones and back to none", async () => {
+    const s = setup()
+    const rows = [
+      dialogRow(1, { peerUserId: uid(7), unreadCount: 1 }),
+      dialogRow(2, { unreadCount: 3 }), // a thread nobody mentioned you in: a grey dot
+      dialogRow(3, { unreadCount: 2, unreadMentionsCount: 1 }),
+      dialogRow(4, { peerUserId: uid(8) }),
+      dialogRow(5, { peerUserId: uid(9), unreadMark: true }),
+    ]
+    s.endpoint.patch({ rows: upserts(...rows), lists: [{ sub: s.listSub, op: "replace", keys: keys(...rows) }] })
+    await s.flush()
+    const go = (direction: -1 | 1) => {
+      s.sidebar.selectAdjacentUnread(direction)
+      const shown = s.workspace.focusedDestination.peek()
+      return shown.kind === "chat" ? shown.chatId : undefined
+    }
+    expect([go(1), go(1), go(1), go(1)]).toEqual([cid(1), cid(3), cid(5), cid(1)])
+    expect([go(-1), go(-1)]).toEqual([cid(5), cid(3)])
+    // With nothing selected, previous starts from the end.
+    s.workspace.open({ kind: "settings" })
+    expect(go(-1)).toBe(cid(5))
+    // The open chat is the only unread one: stay.
+    s.endpoint.patch({ rows: upserts({ ...rows[0]!, unreadCount: 0 }, { ...rows[2]!, unreadCount: 0, unreadMentionsCount: 0 }) })
+    await s.flush()
+    expect(s.sidebar.selectAdjacentUnread(1)).toBe(false)
+    expect(s.workspace.focusedDestination.peek()).toEqual({ kind: "chat", chatId: cid(5) })
+  })
+
   it("loads the chat after the one stepped to, in the direction of the step", async () => {
     const warmed: string[] = []
     const s = setup({ warm: (chatId) => void warmed.push(chatId) })
