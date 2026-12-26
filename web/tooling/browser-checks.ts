@@ -18,7 +18,6 @@
  * When a check fails, what its own server said is printed at the end.
  *
  *   bun run check:browser            # in web/; CI runs it after the unit tests
- *   bun run solid-gate               # every check, before a Solid upgrade lands
  */
 
 import { spawn } from "node:child_process"

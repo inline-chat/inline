@@ -6,7 +6,7 @@ import { withSolid } from "../../tooling/vitest-solid"
  * The Solid binding tests again in the installed Google Chrome (headless),
  * not happy-dom: ref timing, insertion and cleanup order are what the
  * bindings depend on, and a DOM shim can get them subtly wrong. Runs in CI
- * and in the Solid upgrade gate (`bun run solid-gate` in web/).
+ * and in `bun run check:browser` in web/.
  */
 export default defineConfig(
   withSolid({

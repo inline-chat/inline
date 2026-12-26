@@ -16,8 +16,7 @@
     "lab": "bun tooling/run-lab.ts",
     "check:browser": "bun tooling/browser-checks.ts",
     "monkey": "bun tooling/monkey.ts",
-    "check:production": "bun tooling/production-boot.ts",
-    "solid-gate": "bun run typecheck && bun run lint && bun run test && bun run test:packages && bun run check:browser"
+    "check:production": "bun tooling/production-boot.ts"
   },
   "dependencies": {
     "@inline/auth": "workspace:*",
