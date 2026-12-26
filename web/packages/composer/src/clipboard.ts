@@ -4,8 +4,8 @@
  * (`quickPaste`); an HTML paste that arrives before it is read from the
  * clipboard inside the paste event and parsed when the module is here.
  *
- * The app warms it after its first paint with the same specifier
- * (`import("@inline/composer/paste")`), so both resolve to one chunk.
+ * The app warms it after its first paint (`loadPasteModule`): a copy writes
+ * rich text for other apps only once it is here.
  */
 
 export type PasteModule = typeof import("./paste")

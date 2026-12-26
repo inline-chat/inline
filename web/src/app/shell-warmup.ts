@@ -9,15 +9,14 @@
  * so the warm-up fills the holder the first use reads rather than only the
  * module cache: the menu kit's shared `menuKit` (every lazy context menu
  * opens from it), the composer's `loadAutocompleteChunk` (later composers
- * then have the popup from their first frame), mentions and find through the
+ * then have the popup from their first frame), the composer's
+ * `loadPasteModule` (a copy writes rich text for other apps only with it: a
+ * copy cannot wait), mentions and find through the
  * app's loadables (each open chat reads those), attachments through the app's
  * loadable and the strip's `attachmentStripChunk` (so a picture pasted and
  * sent at once has neither to wait for), the message layers and Quick
  * Search through the shell's own loaders, emoji through the session's
- * `SessionEmoji`. The composer's paste module has no exported holder; its
- * module is imported (the controller's `loadPasteModule` then resolves a
- * microtask later, which a paste tolerates: it is read inside the paste
- * event and parsed when the module is there).
+ * `SessionEmoji`.
  *
  * The emoji table (44.5 kB) is warmed last: it is parse cost, not
  * first-frame cost, the service worker precaches it (a local fetch after
@@ -28,11 +27,12 @@
  * Framework-free; `Shell.tsx` calls `queueShellWarmup` from its paint ref.
  */
 
+import { loadPasteModule } from "@inline/composer"
 import { loadMenuKit } from "@inline/ui"
 import { loadAutocompleteChunk } from "../features/composer/autocomplete"
 import { attachmentStripChunk } from "../features/composer/strip-chunk"
 import { sidebarReorder } from "../features/sidebar/sidebar-controller"
-import { afterFirstPaint, bootWarmed, chunkImporters } from "./view-chunks"
+import { afterFirstPaint, bootWarmed } from "./view-chunks"
 
 type AfterPaintName = (typeof afterFirstPaint)[number]
 
@@ -91,7 +91,7 @@ export const shellWarmers = (sources: ShellWarmSources): ShellWarmers => ({
   menus: () => loadMenuKit(),
   sidebarReorder: () => sidebarReorder.load(),
   composerAutocomplete: () => loadAutocompleteChunk(),
-  composerPaste: () => chunkImporters.composerPaste(),
+  composerPaste: () => loadPasteModule(),
   mentions: sources.mentions,
   find: sources.find,
   emoji: () => sources.emoji?.loadServices(),
