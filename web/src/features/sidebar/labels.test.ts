@@ -84,7 +84,7 @@ describe("actions", () => {
     const unread = basicActions(item({ hasUnread: true, pinned: true }), handlers)
     expect(unread.map((a) => (a.kind === "separator" ? "—" : a.label))).toEqual([
       "Unpin",
-      "Mark Read",
+      "Mark as Read",
       "Close from Sidebar",
       "Archive",
       "—",
@@ -93,7 +93,7 @@ describe("actions", () => {
     const read = basicActions(item(), { ...handlers, isArchived: () => true })
     expect(read.map((a) => (a.kind === "separator" ? "—" : a.label))).toEqual([
       "Pin",
-      "Mark Unread",
+      "Mark as Unread",
       "Close from Sidebar",
       "Unarchive",
       "—",

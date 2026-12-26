@@ -199,9 +199,9 @@ export const basicActions = (item: SidebarItem, handlers: BasicActionHandlers): 
       actions.push({ id: "pin", label: item.pinned ? "Unpin" : "Pin", run: () => handlers.togglePin?.(item) })
     }
     if (item.hasUnread && handlers.markRead) {
-      actions.push({ id: "read", label: "Mark Read", run: () => handlers.markRead?.(item) })
+      actions.push({ id: "read", label: "Mark as Read", run: () => handlers.markRead?.(item) })
     } else if (!item.hasUnread && handlers.markUnread) {
-      actions.push({ id: "read", label: "Mark Unread", run: () => handlers.markUnread?.(item) })
+      actions.push({ id: "read", label: "Mark as Unread", run: () => handlers.markUnread?.(item) })
     }
     if (handlers.close) actions.push({ id: "close", label: "Close from Sidebar", run: () => handlers.close?.(item) })
     if (handlers.toggleArchive) {

@@ -352,7 +352,7 @@ describe("sidebar row actions", () => {
       if (action.kind !== "separator" && action.kind !== "submenu") action.run()
       return s.lastIntent().intent
     }
-    expect(actions.find((a) => a.id === "read")).toMatchObject({ label: "Mark Read" })
+    expect(actions.find((a) => a.id === "read")).toMatchObject({ label: "Mark as Read" })
     expect(run("pin")).toEqual({ kind: "setDialogPinned", chatId: cid(5), pinned: true })
     expect(run("read")).toEqual({ kind: "readAll", chatId: cid(5) })
     expect(run("close")).toEqual({ kind: "setDialogOpen", chatId: cid(5), open: false })
@@ -427,12 +427,12 @@ describe("sidebar row actions", () => {
     expect(dm.some((a) => a.id === "follow")).toBe(false)
   })
 
-  it("offers Mark Unread, Unpin and Unarchive by state, and Close or Keep for a temporary row", async () => {
+  it("offers Mark as Unread, Unpin and Unarchive by state, and Close or Keep for a temporary row", async () => {
     const s = await setup()
     const read = item(s, { pinned: true, archived: true })
     await s.flush()
     const labels = sidebarRowActions(s.session.actions, read.peek()!).map((a) => (a.kind === "separator" ? "-" : a.label))
-    expect(labels).toEqual(["Unpin", "Mark Unread", "Close from Sidebar", "Unarchive", "-", "Notifications", "Follow Thread"])
+    expect(labels).toEqual(["Unpin", "Mark as Unread", "Close from Sidebar", "Unarchive", "-", "Notifications", "Follow Thread"])
     const markUnread = sidebarRowActions(s.session.actions, read.peek()!).find((a) => a.id === "read")!
     if (markUnread.kind === undefined || markUnread.kind === "action") markUnread.run()
     expect(s.lastIntent().intent).toEqual({ kind: "markUnread", chatId: cid(5) })

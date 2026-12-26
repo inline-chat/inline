@@ -153,7 +153,7 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
 /**
  * A sidebar row's basic menu (Mac `SidebarNativeRowView`): for a temporary
  * row Close from Sidebar and Keep in Sidebar; otherwise Pin or Unpin, Mark
- * Read or Mark Unread, Close from Sidebar (when open), Archive or
+ * as Read or Mark as Unread, Close from Sidebar (when open), Archive or
  * Unarchive, then the dialog's settings: Notifications ▸ Default, All,
  * Mentions, None (radio, the current mode checked: `setDialogNotifications`)
  * and, for a thread, Follow Thread or Unfollow Thread (`setDialogFollow`);
@@ -188,8 +188,8 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarItem): r
     })
     actions.push(
       item.hasUnread
-        ? { id: "read", label: "Mark Read", run: intent("mark the chat read", { kind: "readAll", chatId }) }
-        : { id: "read", label: "Mark Unread", run: intent("mark the chat unread", { kind: "markUnread", chatId }) },
+        ? { id: "read", label: "Mark as Read", run: intent("mark the chat read", { kind: "readAll", chatId }) }
+        : { id: "read", label: "Mark as Unread", run: intent("mark the chat unread", { kind: "markUnread", chatId }) },
     )
     if (item.open !== false) actions.push(close)
     const archived = item.archived === true
