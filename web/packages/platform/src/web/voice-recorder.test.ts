@@ -27,7 +27,7 @@ describe("VoiceRecorder", () => {
     const ticks: (() => void)[] = []
     const stopped: string[] = []
     const stream = { getTracks: () => [{ stop: () => void stopped.push("track") }] } as unknown as MediaStream
-    let recorder: { state: string; ondataavailable: ((e: { data: Blob }) => void) | null; onstop: (() => void) | null; start(): void; stop(): void } | undefined
+    let recorder: { state: string; ondataavailable: ((e: { data: Blob }) => void) | null; onstop: (() => void) | null; onerror?: (() => void) | null; start(): void; stop(): void } | undefined
     const env: VoiceRecorderEnv = {
       mediaDevices: { getUserMedia: async () => stream },
       isTypeSupported: (type) => type === "audio/mp4",
@@ -50,9 +50,12 @@ describe("VoiceRecorder", () => {
       createAnalyser: () => ({ analyser: { fftSize: 4, getByteTimeDomainData: (a) => a.fill(200) }, close: () => void stopped.push("audio") }),
       now: () => now,
       setInterval: (fn) => ticks.push(fn),
-      clearInterval: () => void stopped.push("timer"),
+      clearInterval: () => {
+        ticks.length = 0
+        stopped.push("timer")
+      },
     }
-    return { recorder: new VoiceRecorder(env), advance: (ms: number) => ((now += ms), ticks.forEach((tick) => tick())), stopped }
+    return { recorder: new VoiceRecorder(env), advance: (ms: number) => ((now += ms), ticks.forEach((tick) => tick())), stopped, browser: () => recorder! }
   }
 
   it("records, then returns the clip with its length and waveform and releases the microphone", async () => {
@@ -78,6 +81,31 @@ describe("VoiceRecorder", () => {
     await s.recorder.start()
     s.recorder.cancel()
     expect(s.recorder.state.peek()).toBe("idle")
+  })
+
+  it.each(["stop", "error"])("keeps what was recorded when the browser ends it (%s), with the length it had then", async (how) => {
+    const s = setup()
+    let lost = 0
+    await s.recorder.start(undefined, () => (lost += 1))
+    s.advance(3_000)
+    if (how === "stop") s.browser().stop()
+    else {
+      s.browser().ondataavailable?.({ data: new Blob(["abc"], { type: "audio/mp4" }) })
+      s.browser().onerror?.()
+      s.browser().stop()
+    }
+    s.advance(60_000)
+    expect(lost).toBe(1)
+    expect(s.recorder.state.peek()).toBe("recording")
+    expect(s.recorder.elapsed.peek()).toBe(3_000)
+    expect(s.stopped).toEqual(expect.arrayContaining(["timer", "track", "audio"]))
+    const clip = await s.recorder.stop()
+    expect(clip).toMatchObject({ durationMs: 3_000 })
+    expect(clip!.blob.size).toBeGreaterThan(0)
+    expect(s.recorder.state.peek()).toBe("idle")
+    await s.recorder.start()
+    s.advance(1_000)
+    expect(await s.recorder.stop()).toMatchObject({ durationMs: 1_000 })
   })
 
   it("gives a second Send the same recording instead of dropping it", async () => {

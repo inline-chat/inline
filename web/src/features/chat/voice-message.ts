@@ -62,7 +62,10 @@ export class VoiceMessage {
     this.#cancelled = false
     this.#options.onStart?.()
     try {
-      await this.recorder.start(() => void this.send())
+      await this.recorder.start(
+        () => void this.send(),
+        () => this.#error.set("The microphone was disconnected."),
+      )
     } catch (error) {
       if (this.#cancelled) return
       const name = (error as { name?: string } | undefined)?.name

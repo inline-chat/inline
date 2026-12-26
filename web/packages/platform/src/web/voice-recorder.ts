@@ -8,7 +8,8 @@
  * gesture). While recording, an `AnalyserNode` is read every 50 ms for the
  * level (the live meter) and the samples become the message's waveform:
  * bytes 0 to 255, at most 100, as the Mac sends them. `stop` returns the
- * recording; `cancel` drops it. Either releases the microphone.
+ * recording; `cancel` drops it. Either releases the microphone. When the
+ * microphone goes away by itself, the recording waits as it is for one of them.
  *
  * The browser parts come through `VoiceRecorderEnv` so tests pass stand-ins.
  */
@@ -130,6 +131,8 @@ export class VoiceRecorder {
   #chunks: Blob[] = []
   #levels: number[] = []
   #startedAt = 0
+  /** How long it lasted, once the browser has ended it. */
+  #endedAfter: number | undefined
   #mimeType = ""
   #onMax: (() => void) | undefined
   #stopping: Promise<VoiceRecording | undefined> | undefined
@@ -145,9 +148,10 @@ export class VoiceRecorder {
 
   /**
    * Ask for the microphone and start. Rejects when it is refused or missing
-   * (the caller says so). `onMax` runs when the recording reaches its cap.
+   * (the caller says so). `onMax` runs when the recording reaches its cap,
+   * `onLost` when the microphone went away before `stop`.
    */
-  async start(onMax?: () => void): Promise<void> {
+  async start(onMax?: () => void, onLost?: () => void): Promise<void> {
     if (this.#state.peek() !== "idle") return
     const mimeType = voiceMimeType(this.#env.isTypeSupported)
     if (!mimeType || !this.#env.mediaDevices) throw new Error("unsupported")
@@ -173,8 +177,16 @@ export class VoiceRecorder {
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) this.#chunks.push(event.data)
     }
-    // The browser ended it (the microphone went away): drop it, release everything.
-    recorder.onerror = () => this.cancel()
+    // The browser ended it: unplugged headphones, a phone call.
+    const lost = () => {
+      if (this.#recorder !== recorder || this.#state.peek() !== "recording" || this.#endedAfter !== undefined) return
+      this.#endedAfter = this.#env.now() - this.#startedAt
+      this.#elapsed.set(this.#endedAfter)
+      this.#releaseMicrophone()
+      onLost?.()
+    }
+    recorder.onstop = lost
+    recorder.onerror = lost
     this.#recorder = recorder
     this.#analyser = this.#env.createAnalyser?.(stream)
     this.#startedAt = this.#env.now()
@@ -211,7 +223,7 @@ export class VoiceRecorder {
     this.#state.set("stopping")
     if (this.#timer !== undefined) this.#env.clearInterval(this.#timer)
     this.#timer = undefined
-    const durationMs = this.#env.now() - this.#startedAt
+    const durationMs = this.#endedAfter ?? this.#env.now() - this.#startedAt
     this.#stopping = new Promise<VoiceRecording | undefined>((resolve) => {
       const finish = () => {
         const type = this.#mimeType.split(";")[0]!
@@ -249,18 +261,23 @@ export class VoiceRecorder {
     this.#release()
   }
 
-  #release(): void {
+  #releaseMicrophone(): void {
     if (this.#timer !== undefined) this.#env.clearInterval(this.#timer)
     this.#timer = undefined
     for (const track of this.#stream?.getTracks() ?? []) track.stop()
     this.#stream = undefined
-    this.#recorder = undefined
     this.#analyser?.close()
     this.#analyser = undefined
+    this.#level.set(0)
+  }
+
+  #release(): void {
+    this.#releaseMicrophone()
+    this.#recorder = undefined
+    this.#endedAfter = undefined
     this.#chunks = []
     this.#levels = []
     this.#elapsed.set(0)
-    this.#level.set(0)
     this.#state.set("idle")
   }
 }
