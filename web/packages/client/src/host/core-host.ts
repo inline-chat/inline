@@ -248,7 +248,7 @@ export class CoreHost {
     )
     this.contexts.add(context)
     for (const { resumed, contexts, latest } of this.intents.values()) {
-      if (!resumed || latest?.status !== "accepted") continue
+      if (!resumed || !latest) continue
       contexts.add(context)
       context.queries.settle(latest)
     }
@@ -536,7 +536,11 @@ export class CoreHost {
           void this.enqueueSession(() => this.stopAccount({ erase: true, revoked: true }))
         },
         onResume: (tx) => {
-          const entry: IntentEntry = { contexts: new Set(this.contexts), resumed: true }
+          // The page may have posted it again already: that one waits for this start, and leaves it to the record.
+          const posted = this.intents.get(tx)
+          const entry: IntentEntry = posted && !posted.latest ? posted : { contexts: new Set() }
+          entry.resumed = true
+          for (const context of this.contexts) entry.contexts.add(context)
           this.intents.set(tx, entry)
           return (result) => {
             if (generation === this.generation) this.reportIntent(tx, entry, result)
@@ -971,6 +975,7 @@ export class CoreHost {
       (async () => {
         // Commands are ordered: an intent posted after `session start` waits for it.
         while (this.phase === "starting" || this.sessionOperations > 0) await this.sessionQueue
+        if (entry.resumed) return
         const account = this.account
         if (!account || this.phase !== "ready") {
           report({

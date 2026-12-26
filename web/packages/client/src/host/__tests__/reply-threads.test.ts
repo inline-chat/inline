@@ -272,6 +272,29 @@ describe("a message somebody else answered first", () => {
     expect(to).toEqual([THEIRS, THEIRS])
   })
 
+  it("a forward that went to theirs is not sent again after a restart, though its answer was lost", async () => {
+    const mh = await boot()
+    let forwards = 0
+    mh.respond = (method) => {
+      if (method !== Method.FORWARD_MESSAGES) return undefined
+      forwards += 1
+      return { result: { oneofKind: "forwardMessages", forwardMessages: { updates: [] } } }
+    }
+    await goOffline(mh)
+    theirs(mh)
+    const chatId = await reply(mh)
+    mh.intent(tx("forward"), { kind: "forwardMessages", chatId: PARENT, messageIds: [ANCHOR], toChatId: chatId })
+    await mh.until(() => mh.ui.result(tx("forward"))?.status === "accepted", "kept")
+    mh.late("forwardMessages")
+    goOnline(mh)
+    await mh.until(() => forwards === 1, "went out")
+    await mh.stop()
+    await mh.start()
+    await mh.synced()
+    await mh.synced()
+    expect(forwards).toBe(1)
+  })
+
   it("sends no message that was deleted before its turn", async () => {
     const mh = await boot()
     await goOffline(mh)

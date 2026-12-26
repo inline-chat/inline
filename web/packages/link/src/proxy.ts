@@ -362,7 +362,9 @@ export class CoreProxy implements CoreEndpoint {
   private withLost(results: IntentResult[]): IntentResult[] {
     if (this.lost.size === 0 || !this.route) return results
     for (const { tx, status } of results) if (this.lost.delete(tx) && status === "accepted") this.held.add(tx)
-    if ([...this.coreResources.values()].some(({ phase }) => phase === "starting")) return results
+    // A core that has said nothing about itself yet has not said what it kept either.
+    const cores = [...this.coreResources.values()]
+    if (cores.length === 0 || cores.some(({ phase }) => phase === "starting")) return results
     const lost = [...this.lost].map((tx): IntentResult => ({ tx, status: "uncertain" }))
     this.lost.clear()
     return [...results, ...lost]

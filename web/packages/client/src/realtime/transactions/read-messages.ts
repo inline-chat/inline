@@ -137,7 +137,9 @@ export class ReadMessagesTransaction
     } else {
       db.replace({ ...read, unreadMark: false })
     }
-    readHere(db, dialog, read, this, { ...dialog, ...this.context.before })
+    const { before } = this.context
+    // Spelled out: the disk leaves out what is not set.
+    readHere(db, dialog, read, this, before && { ...dialog, readMaxId: before.readMaxId, unreadCount: before.unreadCount })
   }
 
   apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {

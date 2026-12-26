@@ -139,6 +139,75 @@ describe("work done without a connection, after a restart", () => {
     expect(sent(mh)).toEqual(["editMessage"])
   })
 
+  it("goes out once when the page posts it again while the next core starts", async () => {
+    const mh = await boot()
+    let forwards = 0
+    mh.respond = (_method, input) => {
+      if (input.oneofKind !== "forwardMessages") return undefined
+      forwards += 1
+      return { result: { oneofKind: "forwardMessages", forwardMessages: { updates: [] } } }
+    }
+    const forward: Intent = { kind: "forwardMessages", chatId: chat, messageIds: [id(1)], toChatId: chat }
+    await doneOffline(mh, { f1: forward })
+    const started = mh.start()
+    mh.intent("f1", forward)
+    await started
+    expect((await mh.final("f1")).status).toBe("confirmed")
+    await mh.synced()
+    expect(forwards).toBe(1)
+  })
+
+  it("a page that comes after it went out is told how it ended", async () => {
+    const mh = await boot()
+    await doneOffline(mh, { e1: edit("done") })
+    await mh.start()
+    await mh.until(() => sent(mh).length === 1, "sent")
+    await mh.synced()
+    const settled: string[] = []
+    mh.host.openContext().subscribe((message) => {
+      if (message.kind === "snapshot") settled.push(...(message.snapshot.settled ?? []).map(({ tx, status }) => `${tx} ${status}`))
+    })
+    await mh.synced()
+    expect(settled).toEqual(["e1 confirmed"])
+  })
+
+  it.each([
+    ["pinned and unpinned", [1, -1], []],
+    ["and another pinned after it", [1, -1, 2], ["2"]],
+    ["pinned again", [1, 2, -1, 1], ["1", "2"]],
+  ])("the pins are as they were left: %s", async (_what, steps, pins) => {
+    const mh = await boot()
+    await doneOffline(mh, Object.fromEntries(steps.map((step, index) => [
+      `p${index}`,
+      { kind: "pinMessage", chatId: chat, messageId: id(Math.abs(step)), ...(step < 0 ? { unpin: true } : {}) } as const,
+    ])))
+    await mh.start({ online: false })
+    await show(mh)
+    await mh.synced()
+    mh.ui.subscribeTo(3, { kind: "chat", chatId: chat })
+    await mh.until(() => mh.ui.rows(3).length > 0, "chat")
+    const row = mh.ui.rows(3).find((candidate) => candidate.kind === "chat")
+    expect(row?.kind === "chat" ? (row.pinnedMessageIds ?? []) : undefined).toEqual(pins)
+  })
+
+  it("a delete of what the server has does not wait for a message that is still on its way", async () => {
+    const mh = await boot()
+    await mh.start()
+    await show(mh)
+    mh.late("sendMessage")
+    mh.intent("s1", { kind: "sendText", chatId: chat, clientKey: "77", text: "hello" })
+    await mh.until(() => sent(mh).includes("sendMessage") || mh.model.chatState(10n).messages.length === 4, "on its way")
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+    await mh.synced()
+    mh.intent("d1", { kind: "deleteMessages", chatId: chat, messageIds: [id(1)], clientKeys: ["77"] })
+    await mh.until(() => mh.ui.result("d1")?.status === "accepted", "accepted")
+    await mh.synced()
+    await mh.stop()
+    await mh.start()
+    await mh.synced()
+    expect(mh.model.chatState(10n).messages.map(({ text }) => text)).not.toContain("one")
+  })
+
   it("a refusal puts back what was there, and is not tried again", async () => {
     const mh = await boot()
     mh.fail = (input) => (input.oneofKind === "editMessage" ? RpcError_Code.BAD_REQUEST : undefined)

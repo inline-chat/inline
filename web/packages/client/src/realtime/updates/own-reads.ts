@@ -33,6 +33,12 @@ const recounted = (dialog: Dialog, then: Dialog, now: Dialog): Dialog => ({
   unreadCount: dialog.unreadCount == null ? undefined : Math.max(0, dialog.unreadCount + (now.unreadCount ?? 0) - (then.unreadCount ?? 0)),
 })
 
+export type ReadState = Pick<Dialog, "readMaxId" | "unreadCount" | "unreadMark" | (typeof ACTIVITY)[number]>
+
+/** All of them, also those that are not set: the disk leaves those out. */
+export const readStateOf = ({ readMaxId, unreadCount, unreadMark, unreadMentionsCount, unreadReactionsCount, unreadMentionIds, unreadReactionIds }: ReadState): ReadState =>
+  ({ readMaxId, unreadCount, unreadMark, unreadMentionsCount, unreadReactionsCount, unreadMentionIds, unreadReactionIds })
+
 /** What the server is known to have of a dialog: without what was read here and is not answered yet. */
 export const readOnServer = (db: Db, dialog: Dialog): Dialog => {
   const own = ownReads.get(db)?.get(dialog.id)
