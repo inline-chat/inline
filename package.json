@@ -44,6 +44,7 @@
     "matrix-inline:e2e": "bun run scripts/matrix-inline-e2e.ts",
     "lint:apple": "bash scripts/apple/swiftlint.sh",
     "check": "bun scripts/check/index.ts",
+    "android": "bash scripts/android/android.sh",
     "l10n": "bun scripts/l10n/index.ts",
     "check:apple": "bash scripts/apple/check-source-contracts.sh && bash scripts/apple/swiftlint.sh --quiet --reporter summary",
     "db:migrate": "cd server && bun run db:migrate",
