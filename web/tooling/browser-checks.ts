@@ -7,7 +7,8 @@
  *   3. every page with no errors or warnings (`tooling/smoke-pages.ts`),
  *   4. photos sent from the composer (`tooling/photo-check.ts`),
  *   5. the storage lab: SQLite on real OPFS, two workers, an erase and a
- *      damaged file (`tooling/run-lab.ts storage`).
+ *      damaged file (`tooling/run-lab.ts storage`),
+ *   6. what a person does all day, in the demo (`tooling/journey-check.ts`).
  *
  * Starts its own development server (Solid's diagnostics exist only in
  * development builds) on --port (default 8021) and stops it at the end, or
@@ -85,6 +86,7 @@ try {
   ok = (await run("Pages", ["bun", "tooling/smoke-pages.ts", "--base", base])) && ok
   ok = (await run("Photos", ["bun", "tooling/photo-check.ts", "--base", base])) && ok
   ok = (await run("Storage lab", ["bun", "tooling/run-lab.ts", "storage", "--base", base])) && ok
+  ok = (await run("Journey", ["bun", "tooling/journey-check.ts", "--base", base])) && ok
 } finally {
   stop()
   if (server && !ok) console.log(`\n== The development server\n${said.trim() || "It said nothing."}`)
