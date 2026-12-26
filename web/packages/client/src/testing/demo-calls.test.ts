@@ -135,6 +135,7 @@ const CALLS: Record<string, (world: World) => Input> = {
   GET_AGENT_RUNTIME: () => ({ oneofKind: "getAgentRuntime", getAgentRuntime: { botUserId: AGENT } }),
   GET_AGENT_SESSION_STATES: ({ chat }) => ({ oneofKind: "getAgentSessionStates", getAgentSessionStates: { peerId: chatInputPeer(chat("Checkout is slow in Safari")) } }),
   GET_CHAT: ({ chat }) => ({ oneofKind: "getChat", getChat: { peerId: chatInputPeer(chat("Lunch")), includeRecentMessages: false } }),
+  GET_CHAT_TRANSCRIPT: ({ chat }) => ({ oneofKind: "getChatTranscript", getChatTranscript: { peerId: chatInputPeer(chat("Lunch")) } }),
   GET_CHATS: () => ({ oneofKind: "getChats", getChats: GetChatsInput.create({}) }),
   GET_CHAT_HISTORY: ({ chat }) => ({ oneofKind: "getChatHistory", getChatHistory: { peerId: chatInputPeer(chat("Lunch")), mode: GetChatHistoryMode.HISTORY_MODE_LATEST } }),
   GET_CHAT_PARTICIPANTS: ({ chat }) => ({ oneofKind: "getChatParticipants", getChatParticipants: { chatId: chat("Lunch") } }),

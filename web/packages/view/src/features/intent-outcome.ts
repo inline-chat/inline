@@ -92,6 +92,8 @@ export type ActionOutcome =
       readonly bots?: IntentResult["bots"]
       /** A `translateMessages`'s translations. */
       readonly translations?: IntentResult["translations"]
+      /** A `chatTranscript`'s Markdown. */
+      readonly transcript?: IntentResult["transcript"]
       /** A bot's token (`createBot`, `revealBotToken`, `rotateBotToken`). */
       readonly token?: IntentResult["token"]
     }
@@ -192,6 +194,7 @@ export const actionOutcomeOf = (result: IntentResult, what: string): ActionOutco
         ...(result.messageIds ? { messageIds: result.messageIds } : {}),
         ...(result.bots ? { bots: result.bots } : {}),
         ...(result.translations ? { translations: result.translations } : {}),
+        ...(result.transcript ? { transcript: result.transcript } : {}),
         ...(result.token ? { token: result.token } : {}),
       }
     case "rejected":
