@@ -751,7 +751,7 @@ export const withAttachments = (options: ComposerModelOptions, attachments: Comp
       options.onFiles?.(files)
     },
     hasAttachments: attachments.hasAttachments,
-    errorText: (reason) => attachmentSendErrorText(reason) ?? describe(reason),
+    errorText: (reason, editing) => attachmentSendErrorText(reason) ?? describe(reason, editing),
   }
 }
 

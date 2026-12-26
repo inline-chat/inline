@@ -63,7 +63,7 @@ export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "
   /** Escape in an empty composer: move focus to the message list. */
   onEscapeEmpty?: () => void
   /** Words for a rejected send's reason. Default `sendErrorText`. */
-  errorText?: (reason: string) => string
+  errorText?: (reason: string, editing: boolean) => string
   /** The autocomplete chunk, already loaded (tests, labs), or its loader. Default: loaded on the first trigger. */
   autocompleteChunk?: ComposerAutocompleteOptions["chunk"]
   /** "Send as Silent" for this composer (Mac compose menu); the host adds it to each send. */
@@ -222,7 +222,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
   const describeError = errorTextOption ?? sendErrorText
   const errorText = computed(() => {
     const reason = composer.error.get()
-    return reason === null ? null : describeError(reason)
+    return reason === null ? null : describeError(reason, composer.editing.get() !== null)
   })
 
   // -------------------------------------------------------------------------

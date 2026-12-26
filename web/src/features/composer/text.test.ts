@@ -31,6 +31,13 @@ describe("send errors", () => {
   })
 })
 
+describe("an edit that could not be saved", () => {
+  it("says there is no connection, and that the edit is still here", () => {
+    expect(sendErrorText("offline", true)).toMatch(/You're offline.*edit is still here/)
+    expect(sendErrorText("server", true)).toMatch(/Couldn't save your edit.*still here/)
+  })
+})
+
 describe("type anywhere to focus", () => {
   const outside = { targetIsEditable: false, composerFocused: false }
 

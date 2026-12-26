@@ -275,7 +275,7 @@ export const attachmentOptions = (
       options.onFiles?.(files)
     },
     hasAttachments: attachments.hasAttachments,
-    errorText: (reason) => session.errorText(reason) ?? describe(reason),
+    errorText: (reason, editing) => session.errorText(reason) ?? describe(reason, editing),
   }
 }
 
