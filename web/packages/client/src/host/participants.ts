@@ -49,9 +49,6 @@ export type ParticipantIntent = Extract<Intent, { kind: "addChatParticipants" | 
 
 export const PARTICIPANT_INTENTS = new Set<Intent["kind"]>(["addChatParticipants", "removeChatParticipant"])
 
-/** At most this many people and groups in one `addChatParticipants`. */
-export const MAX_PARTICIPANTS_PER_INTENT = 50
-
 export type ParticipantAccount = {
   readonly db: Db
   readonly auth: AuthStore
@@ -98,8 +95,7 @@ export const runParticipantIntent = async (
       !Array.isArray(groupIds) ||
       !userIds.every(isPositiveId) ||
       !groupIds.every(isPositiveId) ||
-      userIds.length + groupIds.length === 0 ||
-      userIds.length + groupIds.length > MAX_PARTICIPANTS_PER_INTENT
+      userIds.length + groupIds.length === 0
     ) {
       return invalid()
     }

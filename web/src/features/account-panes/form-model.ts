@@ -388,6 +388,8 @@ export class ServerList<T> {
   }
 }
 
+const BOT_USERNAME = /^[A-Za-z0-9_]*bot$/i
+
 /**
  * The bots this account made (Mac Settings > Bots): listed from the server,
  * made with a name and a username ending in "bot", their token shown on
@@ -417,7 +419,7 @@ export class BotList {
       this.form.fail("Give the bot a name.")
       return false
     }
-    if (!/^[A-Za-z0-9_]{2,32}bot$/i.test(handle)) {
+    if (!BOT_USERNAME.test(handle)) {
       this.form.fail("The username ends in \u201cbot\u201d and has only letters, digits and underscores.")
       return false
     }
@@ -460,7 +462,7 @@ export class BotList {
       this.form.fail("Give the bot a name.")
       return false
     }
-    if (!/^[A-Za-z0-9_]{2,32}bot$/i.test(handle)) {
+    if (!BOT_USERNAME.test(handle)) {
       this.form.fail("The username ends in \u201cbot\u201d and has only letters, digits and underscores.")
       return false
     }

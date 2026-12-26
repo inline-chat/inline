@@ -44,7 +44,6 @@ export class CreateSubthreadTransaction implements Transaction<CreateSubthreadCo
     if (
       BigInt(context.parentChatId) <= 0n ||
       (context.parentMessageId != null && BigInt(context.parentMessageId) <= 0n) ||
-      participants.length > 100 ||
       participants.some((id) => BigInt(id) <= 0n) ||
       (context.title?.length ?? 0) > 1_024 ||
       (context.description?.length ?? 0) > 10_000 ||

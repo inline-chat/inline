@@ -137,9 +137,6 @@ export type IntentReport = (result: IntentResult) => void
 /** How long a delete waits for a send already on the wire to land before it gives up. */
 export const CANCEL_LANDING_TIMEOUT_MS = 120_000
 
-/** At most this many messages in one delete. */
-const MAX_DELETE = 100
-
 const result = (
   tx: TxId,
   status: IntentStatus,
@@ -780,8 +777,7 @@ const runDelete = async (
     !Array.isArray(clientKeys) ||
     !messageIds.every(isPositiveId) ||
     !clientKeys.every(isClientKey) ||
-    messageIds.length + clientKeys.length === 0 ||
-    messageIds.length + clientKeys.length > MAX_DELETE
+    messageIds.length + clientKeys.length === 0
   ) {
     report(result(tx, "rejected", { reason: "invalid" }))
     return

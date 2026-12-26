@@ -240,7 +240,6 @@ const validateCreateThreadInput = (
     typeof input.isPublic !== "boolean" ||
     (participants.length === 0 && !publicSpaceThread) ||
     (participants.length > 0 && publicSpaceThread) ||
-    participants.length > 100 ||
     participants.some((participant) => participant == null) ||
     (input.title != null && typeof input.title !== "string") ||
     (input.emoji != null && typeof input.emoji !== "string") ||

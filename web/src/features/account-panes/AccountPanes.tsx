@@ -996,7 +996,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                 separated
               >
                 <h2 {...stylex.attrs(styles.subtitle)}>{group() ? "Edit Group" : "New Group"}</h2>
-                <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={100} autocomplete="off" busy={busy()} />
+                <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={80} autocomplete="off" busy={busy()} />
                 <ul {...stylex.attrs(styles.memberList)}>
                   <For each={props.members} keyed={memberKey}>
                     {(entry) => {
@@ -1223,7 +1223,7 @@ export function BotsSection(props: Common) {
                   onSubmit={(form) => model.update(bot().userId, value(form, "name"), value(form, "username"))}
                 >
                   <TextField label="Bot Name" name="name" defaultValue={bot().name} maxlength={64} autocomplete="off" busy={busy()} />
-                  <TextField label="Username" name="username" defaultValue={bot().username ?? ""} maxlength={40} autocomplete="off" busy={busy()} />
+                  <TextField label="Username" name="username" defaultValue={bot().username ?? ""} maxlength={64} autocomplete="off" busy={busy()} />
                   <ErrorText form={model.form} />
                   <div {...stylex.attrs(styles.actions, styles.start)}>
                     <Button type="submit" variant="primary" busy={busy()}>
@@ -1278,7 +1278,7 @@ export function BotsSection(props: Common) {
       >
         <InlineForm forms={forms} onSubmit={(form) => model.create(value(form, "name"), value(form, "username"))}>
           <TextField label="Bot Name" name="name" maxlength={64} autocomplete="off" busy={busy()} />
-          <TextField label="Username" name="username" placeholder="username_bot" maxlength={40} autocomplete="off" busy={busy()} />
+          <TextField label="Username" name="username" placeholder="username_bot" maxlength={64} autocomplete="off" busy={busy()} />
           <p {...stylex.attrs(styles.description)}>Usernames end with “bot” and are not case-sensitive.</p>
           <ErrorText form={model.form} />
           <div {...stylex.attrs(styles.actions, styles.start)}>

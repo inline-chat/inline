@@ -276,8 +276,7 @@ const valid = (intent: AccountActionIntent): boolean => {
         intent.title.trim().length > 0 &&
         optionalText(intent.emoji, MAX_EMOJI) &&
         (intent.spaceId === undefined || isPositiveId(intent.spaceId)) &&
-        (intent.participantIds ?? []).every(isPositiveId) &&
-        (intent.participantIds ?? []).length <= 100
+        (intent.participantIds ?? []).every(isPositiveId)
       )
     case "openDirectChat":
       return isPositiveId(intent.userId)
@@ -347,7 +346,6 @@ const valid = (intent: AccountActionIntent): boolean => {
         isPositiveId(intent.toChatId) &&
         Array.isArray(intent.messageIds) &&
         intent.messageIds.length > 0 &&
-        intent.messageIds.length <= 100 &&
         intent.messageIds.every(isPositiveId)
       )
     case "pinMessage":
@@ -382,7 +380,7 @@ const valid = (intent: AccountActionIntent): boolean => {
         intent.name.trim().length > 0 &&
         intent.name.length <= 64 &&
         typeof intent.username === "string" &&
-        /^[A-Za-z0-9_]{2,32}bot$/i.test(intent.username.trim())
+        /^[A-Za-z0-9_]*bot$/i.test(intent.username.trim())
       )
     case "revealBotToken":
     case "rotateBotToken":
@@ -392,7 +390,7 @@ const valid = (intent: AccountActionIntent): boolean => {
       return (
         isPositiveId(intent.botUserId) &&
         (intent.name === undefined || (typeof intent.name === "string" && intent.name.trim().length > 0 && intent.name.length <= 64)) &&
-        (intent.username === undefined || (typeof intent.username === "string" && /^[A-Za-z0-9_]{2,32}bot$/i.test(intent.username.trim()))) &&
+        (intent.username === undefined || (typeof intent.username === "string" && /^[A-Za-z0-9_]*bot$/i.test(intent.username.trim()))) &&
         (intent.photo === undefined ||
           (typeof Blob !== "undefined" &&
             intent.photo.file instanceof Blob &&
@@ -406,7 +404,6 @@ const valid = (intent: AccountActionIntent): boolean => {
       return (
         isPositiveId(intent.chatId) &&
         typeof intent.isPublic === "boolean" &&
-        (intent.participantIds ?? []).length <= 500 &&
         (intent.participantIds ?? []).every(isPositiveId)
       )
     case "moveThread":

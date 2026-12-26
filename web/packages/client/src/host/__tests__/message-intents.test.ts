@@ -144,6 +144,24 @@ describe("deleteMessages", () => {
     expect(mh.model.chatState(10n).messages.map((message) => message.id)).toEqual([2n, 3n])
   })
 
+  it("deletes and forwards as many as were picked", async () => {
+    const mh = await boot()
+    const picked = Array.from({ length: 150 }, (_, index) => makeMessageId(index + 1))
+    const asked: number[] = []
+    mh.respond = (_method, input) => {
+      if (input.oneofKind !== "forwardMessages") return undefined
+      asked.push(input.forwardMessages.messageIds.length)
+      return { result: { oneofKind: "forwardMessages", forwardMessages: { updates: [] } } }
+    }
+    mh.intent("f1", { kind: "forwardMessages", chatId: chat, messageIds: picked, toChatId: chat })
+    expect((await mh.final("f1")).status).toBe("confirmed")
+    expect(asked).toEqual([150])
+    mh.intent("d1", { kind: "deleteMessages", chatId: chat, messageIds: picked })
+    expect((await mh.final("d1")).status).toBe("confirmed")
+    await mh.synced()
+    expect(texts(mh)).toEqual([])
+  })
+
   it("is done when somebody else deleted it first, also before their update is here", async () => {
     const mh = await boot()
     mh.ui.subscribeTo(3, { kind: "sidebar", mode: "all" })

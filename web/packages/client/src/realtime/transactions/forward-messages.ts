@@ -29,7 +29,6 @@ export class ForwardMessagesTransaction
     if (
       BigInt(context.fromChatId) <= 0n ||
       context.messageIds.length === 0 ||
-      context.messageIds.length > 100 ||
       context.messageIds.some((id) => BigInt(id) <= 0n)
     ) {
       throw new TypeError("Invalid Inline forward request")
