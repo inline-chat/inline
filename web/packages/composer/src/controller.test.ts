@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest"
 import {
   collapsed,
   createComposerController,
+  type ComposerEntity,
   type ComposerOptions,
   type KeyInput,
   type SendOutcome,
@@ -772,6 +773,35 @@ describe("DOM read-back", () => {
 })
 
 describe("paste and links", () => {
+  it("links the selected words to an address pasted over them, as one step", () => {
+    const { controller } = setup({ initial: { text: "see docs now", revision: 1 } })
+    controller.setSelection({ anchor: 4, focus: 8 })
+    // As a browser's address bar gives it, rich text and all.
+    controller.paste({ text: " https://example.com/a\n", html: '<a href="https://example.com/a">x</a>' })
+    expect(controller.doc.peek().text).toBe("see docs now")
+    expect(controller.doc.peek().entities).toEqual([{ type: "textUrl", offset: 4, length: 4, url: "https://example.com/a" }])
+    expect(controller.doc.peek().selection).toEqual(collapsed(8))
+    controller.insertText("!")
+    expect(controller.doc.peek().text).toBe("see docs! now")
+    controller.undo()
+    controller.undo()
+    expect(controller.doc.peek()).toMatchObject({ text: "see docs now", entities: [], selection: { anchor: 4, focus: 8 } })
+  })
+
+  it("replaces the selection for anything else: plain paste, more than an address, an address over an address, a mention", () => {
+    const over = (text: string, pasted: string, options?: { plain: boolean }, entities: ComposerEntity[] = []) => {
+      const { controller } = setup({ initial: { text, entities, revision: 1 } })
+      controller.selectAll()
+      controller.paste({ text: pasted }, options)
+      return controller.doc.peek().text
+    }
+    expect(over("docs", "https://a.example", { plain: true })).toBe("https://a.example")
+    expect(over("docs", "see https://a.example")).toBe("see https://a.example")
+    expect(over("docs", "javascript:alert(1)")).toBe("javascript:alert(1)")
+    expect(over("https://old.example", "https://a.example")).toBe("https://a.example")
+    expect(over("@Mo", "https://a.example", undefined, [{ type: "mention", offset: 0, length: 3, userId: "1" as UserID }])).toBe("https://a.example")
+  })
+
   it("pastes sanitized content as one step", () => {
     const { controller } = setup()
     controller.paste({ text: "a\r\nb" })

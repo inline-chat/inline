@@ -15,6 +15,7 @@ import {
   detectTrigger,
   diffText,
   emptyHistory,
+  entityKind,
   expandRange,
   insertAtom,
   insertContent,
@@ -871,8 +872,26 @@ export const createComposerController = (options: ComposerOptions) => {
   const sameSelectionOf = (a: DocState, b: DocState) =>
     a.selection.anchor === b.selection.anchor && a.selection.focus === b.selection.focus
 
+  /**
+   * One address pasted over words links the words, as on the Mac. Another address is replaced
+   * (linked, it would show one place and lead to another), and so are a mention and code.
+   */
+  const linkSelection = (text: string): boolean => {
+    const address = text.trim()
+    const { from, to } = selectionRange(doc.peek().selection)
+    const words = doc.peek().text.slice(from, to).trim()
+    if (address === "" || /\s/u.test(address) || words === "" || options.safeUrl(words)) return false
+    const url = options.safeUrl(address)
+    const fixed = doc.peek().entities.some(
+      (e) => (entityKind(e.type) === "atom" || e.type === "code" || e.type === "pre") && e.offset < to && from < e.offset + e.length,
+    )
+    // The caret goes after the link: the next word is not typed over it.
+    return url !== null && !fixed && edit((s) => setSelection(setLink(s, url), collapsed(to)), "structural")
+  }
+
   /** Returns true when the paste was taken (inserted now, or queued until the paste module arrives). */
   const paste = (content: ClipboardContent, pasteOptions: { plain?: boolean } = {}) => {
+    if (!pasteOptions.plain && content.text && linkSelection(content.text)) return true
     const parsed = parseNow(content, pasteOptions.plain === true)
     if (parsed) {
       if (parsed.text === "") return false
