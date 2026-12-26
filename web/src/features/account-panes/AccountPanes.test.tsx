@@ -8,6 +8,7 @@ import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
+import type { ComposerEmojiSource } from "../chat/composer-emoji"
 import { ThreadDraft } from "./form-model"
 import { BotsSection, DeviceSessions, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
 
@@ -80,13 +81,13 @@ describe("a thread's settings", () => {
   const id = chatId("10")
   const renaming = signal<ChatID | undefined>(undefined)
   const deleted: string[] = []
-  const open = async (chat: Partial<ChatRow> = {}) => {
+  const open = async (chat: Partial<ChatRow> = {}, emoji?: ComposerEmojiSource) => {
     deleted.length = 0
     const row: ChatRow = { kind: "chat", id, title: "Launch week", createdBy: me, ...chat }
     h.core.setChat(row)
     session.client.subscribe({ kind: "chat", chatId: id })
     const draft = new ThreadDraft(session, id)
-    await show(() => <ThreadSettings session={session} chatId={id} draft={draft} renaming={renaming} onDeleted={(text) => deleted.push(text)} />)
+    await show(() => <ThreadSettings session={session} chatId={id} draft={draft} renaming={renaming} emoji={emoji} onDeleted={(text) => deleted.push(text)} />)
     return draft
   }
 
@@ -155,6 +156,20 @@ describe("a thread's settings", () => {
     h.core.setSpaceMembers(team, [{ userId: me, role: "admin" }, { userId: ada, role: "owner" }])
     await settle()
     expect(has("Delete Chat…")).toBe(true)
+  })
+
+  it("holds the icon and the place while they are saved, without disabling them, which would drop the focus", async () => {
+    const draft = await open({ spaceId: team, isPublic: false }, { services: signal(undefined), pickers: signal(undefined), use: async () => {} })
+    const place = () => document.querySelector<HTMLSelectElement>('select[name="space"]')!
+    const icon = () => document.querySelector<HTMLButtonElement>('button[aria-label="Thread icon"]')!
+    const state = (element: HTMLSelectElement | HTMLButtonElement) => [element.disabled, element.getAttribute("aria-disabled")]
+    expect([state(place()), state(icon())]).toEqual([[false, null], [false, null]])
+    place().focus()
+    await press(button("Move"))
+    expect(state(place())).toEqual([false, "true"])
+    update(() => draft.setTitle("Launch day"))
+    await press(button("Save"))
+    expect(state(icon())).toEqual([false, "true"])
   })
 
   it("makes a thread public only after the alert, which stays to say why it could not", async () => {

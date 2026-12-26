@@ -135,6 +135,19 @@ describe("deleting a chat's history", () => {
     expect(sent("clearChatHistory")).toEqual([{ kind: "clearChatHistory", chatId: id, keepLastDays: 12 }])
   })
 
+  it("holds the choices while it deletes, without disabling them, which would drop the focus", async () => {
+    await open()
+    await pick("Custom")
+    await click("Delete…")
+    await click("Delete History")
+    const fields = [...alertDialog()!.querySelectorAll("input")]
+    expect(fields.map((field) => [field.disabled, field.getAttribute("aria-disabled")])).toEqual(fields.map(() => [false, "true"]))
+    expect(alertDialog()!.querySelector<HTMLInputElement>('input[type="number"]')!.readOnly).toBe(true)
+    // The browser takes a prevented press back.
+    expect(choice("Delete all history").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))).toBe(false)
+    expect(sent("clearChatHistory")).toEqual([{ kind: "clearChatHistory", chatId: id, keepLastDays: 90 }])
+  })
+
   it("stays open and says why when it was refused", async () => {
     await open()
     await click("Delete…")

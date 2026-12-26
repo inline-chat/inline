@@ -11,7 +11,7 @@ The UI lab (`web/lab-ui.html`, source in `web/src/lab/ui/`) renders every primit
 
 | Primitive | Controller | View | Pattern |
 | --- | --- | --- | --- |
-| Button, IconButton | none (native `<button>`) | `Button`, `IconButton` (tooltip = accessible name) | APG Button. `busy` while what it started runs: disabled to look at and to press, but it keeps the focus |
+| Button, IconButton | none (native `<button>`) | `Button`, `IconButton` (tooltip = accessible name) | APG Button. `busy` while what it started runs, or once its press has left it nothing to do (the largest text size): disabled to look at and to press, but it keeps the focus. `holdWhileBusy` is the same for a native select, checkbox or radio and a plain button: `<select ref={attach(holdWhileBusy)} aria-disabled={busy() ? "true" : undefined}>` |
 | TextField | none (native `<input>`) | `TextField` (label, description, error wired; `invalid` and `describedBy` for an error shown elsewhere; `busy` as on `Button`) | |
 | Menu | `MenuController` | `MenuButton`, `MenuContent` | APG Menu Button, Menu |
 | ContextMenu | `ContextMenuController` | `ContextMenuArea` | APG Menu |

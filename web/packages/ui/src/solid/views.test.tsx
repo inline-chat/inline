@@ -4,6 +4,7 @@
  * props and signals only where they render (no untracked-read reports).
  */
 import { signal } from "@inline/reactive"
+import { attach } from "@inline/reactive/solid"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { createSignal, flush, Show } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -29,6 +30,7 @@ import {
   TextSizeStepper,
   ThemeSwatchGrid,
 } from "./Appearance"
+import { holdWhileBusy } from "./busy"
 import { Button, IconButton } from "./Button"
 import { Combobox, Listbox, Tabs } from "./Collections"
 import { SplitView, ToastRegion, ToggleButton } from "./Controls"
@@ -149,6 +151,43 @@ describe("Dialog", () => {
       expect(document.activeElement).toBe(first)
     }
     update(() => controller.dispose())
+  })
+})
+
+describe("a busy select, radio or checkbox", () => {
+  it("keeps the focus and its value: presses, Return and the arrows wait until it is done, Tab and shortcuts do not", () => {
+    const [busy, setBusy] = createSignal(false)
+    const chosen: string[] = []
+    mounted = mount(() => (
+      <>
+        <select ref={attach(holdWhileBusy)} aria-disabled={busy() ? "true" : undefined}>
+          <option>Home</option>
+        </select>
+        <input type="radio" ref={attach(holdWhileBusy)} aria-disabled={busy() ? "true" : undefined} onChange={() => chosen.push("radio")} />
+        <input type="checkbox" ref={attach(holdWhileBusy)} aria-disabled={busy() ? "true" : undefined} onChange={() => chosen.push("checkbox")} />
+      </>
+    ))
+    const select = document.querySelector("select")!
+    const [radio, checkbox] = document.querySelectorAll("input")
+    /** Whether the browser would go on with it. */
+    const goesOn = (event: Event) => select.dispatchEvent(event)
+    const press = () => goesOn(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    const key = (key: string, init: KeyboardEventInit = {}) => goesOn(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }))
+    expect([press(), key("ArrowDown"), key("Enter")]).toEqual([true, true, true])
+    select.focus()
+    setBusy(true)
+    flush()
+    expect(document.activeElement).toBe(select)
+    expect([press(), key("ArrowDown"), key("h"), key("Enter")]).toEqual([false, false, false, false])
+    expect([key("Tab"), key("Escape"), key("k", { metaKey: true })]).toEqual([true, true, true])
+    radio!.click()
+    checkbox!.click()
+    expect([radio!.checked, checkbox!.checked, chosen]).toEqual([false, false, []])
+    setBusy(false)
+    flush()
+    radio!.click()
+    checkbox!.click()
+    expect(chosen).toEqual(["radio", "checkbox"])
   })
 })
 

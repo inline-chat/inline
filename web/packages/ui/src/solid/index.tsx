@@ -16,6 +16,7 @@ export {
   ThemeSwatchGrid,
 } from "./Appearance"
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant, IconButton, type IconButtonProps, keepFocus } from "./Button"
+export { holdWhileBusy } from "./busy"
 export { Combobox, Listbox, Tabs } from "./Collections"
 export { type PaneSpec, SplitView, ToastRegion, ToggleButton } from "./Controls"
 export { AvatarPhoto, shownPhoto } from "./AvatarPhoto"

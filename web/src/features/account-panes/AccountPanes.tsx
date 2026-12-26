@@ -19,7 +19,7 @@ import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDo
 import { computed, effect, untracked, type ReadSignal, type Signal } from "@inline/reactive"
 import { attach, attachCurrent, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
-import { Avatar, Button, ChevronDownIcon, IconButton, LazyMenuContent, sx, TextField, ThreadAvatar } from "@inline/ui/solid"
+import { Avatar, Button, ChevronDownIcon, holdWhileBusy, IconButton, LazyMenuContent, sx, TextField, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -175,10 +175,11 @@ export function NewThreadPane(props: Common & { form: NewThreadForm; spaceId?: S
           <span {...stylex.attrs(styles.label)}>Where</span>
           <SelectFrame>
             <select
+              ref={attach(holdWhileBusy)}
               name="space"
-              disabled={busy()}
+              aria-disabled={busy() ? "true" : undefined}
               onChange={(event) => props.form.choose(event.currentTarget.value === "home" ? undefined : (event.currentTarget.value as SpaceID))}
-              {...stylex.attrs(styles.select)}
+              {...sx(styles.select, busy() && styles.busy)}
             >
               <option value="home" selected={props.form.where.get() === undefined}>
                 Home (only people you add)
@@ -843,7 +844,7 @@ export function ThreadSettings(
                 emoji={emoji()}
                 icon={draft().emoji.get()}
                 reply={placement().chat.get()?.parentMessageId !== undefined}
-                disabled={busy()}
+                busy={busy()}
                 onChoose={(value) => draft().setEmoji(value)}
               />
               <Show when={draft().emoji.get()}>
@@ -909,7 +910,7 @@ function ThreadIconButton(props: {
   emoji: ComposerEmojiSource
   icon: string
   reply: boolean
-  disabled: boolean
+  busy: boolean
   onChoose: (emoji: string) => void
 }) {
   // The session's emoji is fixed for the signed-in shell's life.
@@ -919,15 +920,16 @@ function ThreadIconButton(props: {
     <>
       <button
         type="button"
-        ref={attachCurrent(() => slot.picker.get()?.trigger)}
+        // Held first: the picker's own click comes after.
+        ref={[attach(holdWhileBusy), attachCurrent(() => slot.picker.get()?.trigger)]}
         aria-label="Thread icon"
         title="Choose an emoji for this thread"
-        disabled={props.disabled}
+        aria-disabled={props.busy ? "true" : undefined}
         // Once the picker is there the press is its own.
         onClick={() => {
           if (!slot.picker.peek()) slot.request()
         }}
-        {...stylex.attrs(styles.threadIcon)}
+        {...stylex.attrs(styles.threadIcon, props.busy && styles.busy)}
       >
         <ThreadAvatar size={56} emoji={props.icon} reply={props.reply} />
       </button>
@@ -1006,7 +1008,12 @@ function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
                   <label {...stylex.attrs(styles.field)}>
                     <span {...stylex.attrs(styles.label)}>Move to</span>
                     <SelectFrame>
-                      <select name="space" disabled={busy()} {...stylex.attrs(styles.select)}>
+                      <select
+                        ref={attach(holdWhileBusy)}
+                        name="space"
+                        aria-disabled={busy() ? "true" : undefined}
+                        {...sx(styles.select, busy() && styles.busy)}
+                      >
                         <option value="home" defaultSelected={current() === undefined}>
                           Home
                         </option>
@@ -1587,7 +1594,7 @@ const styles = stylex.create({
     borderRadius: radius.pill,
     backgroundColor: "transparent",
     cursor: "default",
-    opacity: { default: 1, ":hover": 0.8, ":disabled": 0.5 },
+    opacity: { default: 1, ":hover": 0.8 },
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: "2px",
   },
@@ -1614,6 +1621,7 @@ const styles = stylex.create({
     textOverflow: "ellipsis",
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
   },
+  busy: { opacity: 0.5 },
   selectArrow: {
     position: "absolute",
     insetBlock: 0,
