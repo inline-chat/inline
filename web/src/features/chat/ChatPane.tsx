@@ -504,6 +504,11 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
                 placeholder={placeholder()}
                 {...(attachments ? { attachments } : {})}
                 trailing={emojiSlot ? <ComposerEmojiControl slot={emojiSlot} /> : undefined}
+                suggestion={
+                  <Show when={content.chunk.get()} keyed>
+                    {(chunk) => <chunk.SuggestedMessage session={session} chatId={chat.chatId} model={composer.model} />}
+                  </Show>
+                }
                 beside={
                   <Show when={content.chunk.get()} keyed>
                     {(chunk) => (

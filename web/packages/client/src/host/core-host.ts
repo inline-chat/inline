@@ -519,6 +519,13 @@ export class CoreHost implements CoreEndpoint {
           }
           this.scheduleFlush()
         },
+        onSuggestionChange: (chatId) => {
+          if (generation !== this.generation) return
+          for (const context of this.contexts) {
+            context.queries.invalidate((query) => query.kind === "composeSuggestion" && query.chatId === chatId)
+          }
+          this.scheduleFlush()
+        },
         onAgentWorkChange: (chatId) => {
           if (generation !== this.generation) return
           for (const context of this.contexts) {

@@ -1,7 +1,8 @@
 /**
  * The demo's agent at work: one turn that runs until somebody stops it, in
  * the chat the account names (`agentAtWork`). Stopping it goes as with a real
- * agent: the session says it is stopping, then that it is idle.
+ * agent: the session says it is stopping, then that it is idle, and the agent
+ * suggests what to write next.
  */
 import {
   AgentRunState,
@@ -49,7 +50,10 @@ export class DemoAgentTurn {
         }
         if (this.runState === AgentRunState.WORKING) {
           this.report(chatId, AgentRunState.STOPPING)
-          this.host.schedule(1_500, () => this.report(chatId, AgentRunState.IDLE))
+          this.host.schedule(1_500, () => {
+            this.report(chatId, AgentRunState.IDLE)
+            this.suggest(chatId)
+          })
         }
         return { result: { oneofKind: "controlAgentSession", controlAgentSession: { interactionId: 0n } } }
       }
@@ -65,6 +69,15 @@ export class DemoAgentTurn {
     this.host.push([
       Update.create({ update: { oneofKind: "agentSessionState", agentSessionState: { agentSession, bucketPeerId: agentSession.peerId } } }),
     ])
+  }
+
+  private suggest(chatId: bigint) {
+    const suggestion = {
+      userId: this.host.account.agentUserId,
+      peerId: { type: { oneofKind: "chat" as const, chat: { chatId } } },
+      text: "Skip the CDN and look at the payment sheet",
+    }
+    this.host.push([Update.create({ update: { oneofKind: "composeSuggestion", composeSuggestion: suggestion } })])
   }
 
   private session(chatId: bigint): AgentSession {

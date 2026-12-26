@@ -89,6 +89,7 @@ export class FakeChatCore {
   #connection: CoreResource["connection"] | undefined
   #compose: ComposeActivity[] = []
   #agentWork: readonly AgentWork[] = []
+  #suggestion: string | undefined
   readonly #chatMedia = new Map<string, { rows: MessageRow[]; resource: Omit<ChatMediaResource, "kind"> }>()
   /** `ensure` commands, in order. */
   readonly ensures: { query: QueryDescriptor | undefined; range: Extract<Command, { kind: "ensure" }>["range"] }[] = []
@@ -207,6 +208,12 @@ export class FakeChatCore {
 
   setCompose(activities: readonly ComposeActivity[]): void {
     this.#compose = [...activities]
+    this.publish()
+  }
+
+  /** A bot's suggested message, whatever the chat. */
+  setSuggestion(text: string | undefined): void {
+    this.#suggestion = text
     this.publish()
   }
 
@@ -330,6 +337,8 @@ export class FakeChatCore {
         }
         return { keys: entry.rows.map(rowKeyOf), rows, resource: { kind: "chatMedia", ...entry.resource } }
       }
+      case "composeSuggestion":
+        return { keys: [], rows: [], resource: { kind: "composeSuggestion", ...(this.#suggestion ? { text: this.#suggestion } : {}) } }
       case "agentWork": {
         const users = this.#agentWork.flatMap(({ botUserId }) => this.#users.get(botUserId) ?? [])
         return { keys: users.map(rowKeyOf), rows: users, resource: { kind: "agentWork", work: [...this.#agentWork] } }

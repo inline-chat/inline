@@ -110,6 +110,7 @@ export type IntentAccount = {
   rememberSendTx?(clientKey: string, tx: TxId, recordId: string): void
   /** Media sends, attachments and compose activity; absent without a media core. */
   readonly sends?: MediaSendIntents
+  dismissSuggestion?(chatId: ChatID): void
   setComposeAction?(chatId: ChatID, action: ComposeActionKind | null): void
 }
 
@@ -243,6 +244,7 @@ const SUPPORTED = new Set<Intent["kind"]>([
   "sendMedia",
   "retrySend",
   "composeAction",
+  "dismissSuggestion",
   ...PARTICIPANT_INTENTS,
   ...ACCOUNT_ACTION_INTENTS,
 ])
@@ -340,6 +342,10 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
       return await account.sends.run(tx, intent, report, options.now)
     case "retrySend":
       return await runRetrySend(account, tx, intent, report)
+    case "dismissSuggestion":
+      account.dismissSuggestion?.(intent.chatId)
+      report(result(tx, "confirmed"))
+      return
     case "composeAction": {
       if (intent.action !== null && !COMPOSE_ACTIONS.has(intent.action)) {
         report(result(tx, "rejected", { reason: "invalid" }))

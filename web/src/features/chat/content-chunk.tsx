@@ -33,6 +33,8 @@ export { attachMessageReader } from "./message-reader"
 export { ActivityButtons } from "./ActivityButtons"
 /** Nudge and Urgent Nudge in a direct chat's title strip. */
 export { NudgeButton } from "./NudgeButton"
+/** A bot's suggested next message in the composer. */
+export { SuggestedMessage } from "./SuggestedMessage"
 /** Stopping an agent at work, beside the composer. */
 export { AgentRunButton } from "./AgentRunButton"
 /** The pane of a chat the account cannot reach. */

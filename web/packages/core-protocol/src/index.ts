@@ -28,6 +28,7 @@ import type {
   ChatMediaResource,
   ComposeActionKind,
   ComposeResource,
+  ComposeSuggestionResource,
   CountMessagesRequest,
   FindInChatRequestValue,
   FolderRow,
@@ -406,6 +407,8 @@ export type QueryDescriptor =
    * when the chat opens and on each connection.
    */
   | { kind: "agentWork"; chatId: ChatID }
+  /** A bot's suggested next message (`ComposeSuggestionResource`, no list). Live only, never written to the replica. */
+  | { kind: "composeSuggestion"; chatId: ChatID }
   /** Local message search, request and answer (`SearchResource`, no list). */
   | { kind: "searchMessages"; request: SearchMessagesRequest }
   | { kind: "findInChat"; request: FindInChatRequestValue }
@@ -593,6 +596,7 @@ export type ResourceValue =
   | MediaResource
   | ComposeResource
   | AgentWorkResource
+  | ComposeSuggestionResource
   | SearchResource
   | ChatMediaResource
   | RemoteSearchResource
@@ -878,6 +882,8 @@ export type Intent =
   | { kind: "mediaHints"; nearby: MediaRef[] }
   /** What the user is doing in a chat's composer; `null` stops it. Ephemeral; `confirmed` at once. */
   | { kind: "composeAction"; chatId: ChatID; action: ComposeActionKind | null }
+  /** The user typed over, took or dismissed the chat's suggestion. `confirmed` at once; nothing is sent. */
+  | { kind: "dismissSuggestion"; chatId: ChatID }
   /**
    * Add people (and user groups) to a private thread (`ADD_CHAT_PARTICIPANT`,
    * once per user or group). Durable: committed with the new `member` rows

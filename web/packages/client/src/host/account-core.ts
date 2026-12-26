@@ -85,6 +85,7 @@ import { sendComposeAction } from "../realtime/transactions/send-compose-action"
 import { getMessages } from "../realtime/transactions"
 import { agentSessions } from "./account-actions"
 import { AgentWorkStore } from "./agent-work"
+import { SuggestionStore } from "./suggestions"
 import { inputPeerForChat, type PeerContext } from "./peers"
 import type { Transport } from "../realtime/transport/transport"
 import { draftFor } from "./drafts"
@@ -183,6 +184,8 @@ export type AccountCoreOptions = {
   onComposeChange?: (chatId: ChatID) => void
   /** What an agent does in this chat changed. */
   onAgentWorkChange?: (chatId: ChatID) => void
+  /** A chat's suggested message changed. */
+  onSuggestionChange?: (chatId: ChatID) => void
   /** A roster fetch started or ended (`chatParticipants`, `spaceMembers`). */
   onRosterChange?: (scope: "chat" | "space", id: string) => void
   /** Milliseconds since the epoch. */
@@ -217,6 +220,7 @@ export class AccountCore implements QueryAccount {
   sends: AttachmentCoordinator | undefined
   readonly compose: ComposeActivityStore
   readonly agentWork: AgentWorkStore
+  readonly suggestions: SuggestionStore
   /** Local message search, once the replica is open (absent on a memory store). */
   search: HostSearch | undefined
   /** `chatMedia` subscriptions' server pages. */
@@ -271,6 +275,7 @@ export class AccountCore implements QueryAccount {
               this.feed.noteDelivered(updates)
               this.compose.observe(updates)
               this.agentWork.observe(updates)
+              this.suggestions.observe(updates)
             },
             onStallsChanged: () => {
               options.onState()
@@ -314,6 +319,11 @@ export class AccountCore implements QueryAccount {
       online,
       ask: (chatId) => options.track(agentSessions(this.realtime, this.db, chatId)),
       onChange: (chatId) => options.onAgentWorkChange?.(chatId),
+    })
+    this.suggestions = new SuggestionStore({
+      ...peers,
+      lastMessage: (chatId) => this.db.get(this.db.ref(DbObjectKind.Chat, chatId))?.lastMsgId,
+      onChange: (chatId) => options.onSuggestionChange?.(chatId),
     })
     this.chatMedia = new HostChatMedia({
       db: this.db,
@@ -382,6 +392,7 @@ export class AccountCore implements QueryAccount {
         this.countInactiveChatMessages(batch)
         options.onChanges(batch)
         this.feed.admit(inserted, this.committed)
+        this.suggestions.landed(batch)
         this.wantDirectChats(batch, inserted)
         this.wantRejoinedSpaces(batch)
         if (this.media) {
@@ -617,6 +628,14 @@ export class AccountCore implements QueryAccount {
   agentWorkIn(chatId: ChatID): readonly AgentWork[] {
     this.agentWork.want(chatId)
     return this.agentWork.work(chatId)
+  }
+
+  suggestionIn(chatId: ChatID): string | undefined {
+    return this.suggestions.text(chatId)
+  }
+
+  dismissSuggestion(chatId: ChatID) {
+    this.suggestions.dismiss(chatId)
   }
 
   composeActivities(chatId?: ChatID): readonly ComposeActivity[] {
@@ -1207,6 +1226,7 @@ export class AccountCore implements QueryAccount {
     this.feed.stop()
     this.compose.stop()
     this.agentWork.stop()
+    this.suggestions.stop()
     this.chatMedia.stop()
     this.remoteSearch.stop()
     this.sends?.stop()

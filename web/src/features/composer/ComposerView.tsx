@@ -53,6 +53,8 @@ export type ComposerViewProps = {
   trailing?: JSX.Element
   /** Round buttons between the field and the microphone (the agent's stop button). Out of sight while recording. */
   beside?: JSX.Element
+  /** What draws `model.suggested` over the empty field, in the placeholder's place. */
+  suggestion?: JSX.Element
 }
 
 type DivMouseEvent = MouseEvent & { currentTarget: HTMLDivElement; target: Element }
@@ -100,12 +102,13 @@ function Composer(props: ComposerViewProps) {
               <div
                 ref={attach(surface)}
                 aria-label={props.label ?? placeholder()}
-                aria-placeholder={placeholder()}
+                aria-placeholder={props.model.suggested.get()?.concat(", press Tab to use") ?? placeholder()}
                 aria-describedby={errorId}
                 spellcheck={props.spellcheck ?? true}
                 {...stylex.attrs(styles.editor)}
               />
               <Placeholder model={props.model} text={placeholder()} />
+              {props.suggestion}
             </div>
             <FieldEnd model={props.model} trailing={props.trailing} />
           </div>
@@ -135,7 +138,7 @@ function AutocompleteLayer(props: { model: ComposerModel }) {
 
 function Placeholder(props: { model: ComposerModel; text: string }) {
   return (
-    <Show when={props.model.empty.get()}>
+    <Show when={props.model.empty.get() && props.model.suggested.get() === undefined}>
       <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
         <span {...stylex.attrs(styles.placeholderText)}>{props.text}</span>
       </div>
@@ -564,6 +567,8 @@ const styles = stylex.create({
 
 /** The look of the round buttons beside the field, for one the caller adds (`beside`). */
 export const composerSideButton = styles.side
+/** The placeholder's place and look, for a suggested message. */
+export const composerPlaceholder = styles.placeholder
 
 const dynamic = stylex.create({
   levelScale: (scale: number) => ({ transform: `scale(${scale})` }),

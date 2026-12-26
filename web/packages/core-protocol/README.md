@@ -65,7 +65,7 @@ A ready `MediaResource` carries `blob`: a handle to bytes the core keeps (an OPF
 
 | | Core host |
 | --- | --- |
-| `core`, `me`, `sidebar`, `chatWindow`, `chat`, `user`, `draft`, `newMessages`, `chatParticipants`, `spaceMembers`, `userGroups`, `spaces`, `userSettings`, `dialogFolders`, `media`, `composeActions`, `agentWork`, `searchMessages`, `findInChat`, `countMessages`, `chatMedia`, `searchServerMessages`, `searchUsers` | materialized |
+| `core`, `me`, `sidebar`, `chatWindow`, `chat`, `user`, `draft`, `newMessages`, `chatParticipants`, `spaceMembers`, `userGroups`, `spaces`, `userSettings`, `dialogFolders`, `media`, `composeActions`, `agentWork`, `composeSuggestion`, `searchMessages`, `findInChat`, `countMessages`, `chatMedia`, `searchServerMessages`, `searchUsers` | materialized |
 | any other query kind | stays an empty list with no resource |
 | `sendText`, `markRead`, `saveDraft`, `setDialogOpen`, `editText`, `deleteMessages`, `react`, `retrySync`, `invokeAction`, `submitForm`, `updateUserSettings`, `setDialogNotifications`, `setDialogFollow`, `setDialogPinned`, `moveDialog`, `setDialogArchived`, `setDialogTranslation`, `markUnread`, `readAll`, `attachFile`, `discardAttachment`, `sendMedia`, `retrySend`, `mediaHints`, `composeAction`, `addChatParticipants`, `removeChatParticipant` | implemented |
 | account actions, online and not replayed (`client/src/host/account-actions.ts`; `createReplyThread` alone opens at once and waits in the outbox): `createThread`, `openDirectChat`, `createReplyThread`, `updateProfile`, `setProfilePhoto`, `listSessions`, `botCommands`, `stopAgent`, `revokeSession`, `createSpace`, `joinSpaceByInvite`, `joinPublicSpace`, `spaceInviteLink`, `inviteToSpace`, `leaveSpace`, `updateChatInfo`, `deleteChat`, `clearChatHistory`, `forwardMessages`, `pinMessage`, `unreadActivity`, `translateMessages`, `readActivity`, `setMemberRole`, `removeMember`, `setChatVisibility`, `moveThread`, `deleteSpace`, `createUserGroup`, `updateUserGroup`, `deleteUserGroup`, `listBots`, `createBot`, `revealBotToken`, `rotateBotToken`, `deleteBot`, `updateBot` | implemented |
@@ -77,6 +77,7 @@ UI-to-core only; every one uses an RPC or field the server already has. An older
 
 - Query `agentWork { chatId }` with `AgentWorkResource` and `AgentWork`: the agents at work in a chat, live only.
 - Intent `stopAgent { chatId, sessionId }`; its `confirmed` carries the bot's `answer`.
+- Query `composeSuggestion { chatId }` with `ComposeSuggestionResource { text? }`, live only, and intent `dismissSuggestion { chatId }`, `confirmed` at once.
 - `sendText.nudge`: a Nudge, whose `text` is its emoji. Its row has the media `{ kind: "nudge" }` from the start.
 
 ## Changes on 30 November and 1 December (all additive and optional)

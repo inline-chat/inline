@@ -285,6 +285,12 @@ export type AgentWorkResource = {
   work: AgentWork[]
 }
 
+/** A bot's suggestion for this user's next message in one chat, for a `composeSuggestion` subscription. */
+export type ComposeSuggestionResource = {
+  kind: "composeSuggestion"
+  text?: string
+}
+
 /** The Mac's rules (`ComposeActions.swift`). */
 export const COMPOSE_ACTION_RULE = {
   /** A continuing action is sent again this often. */

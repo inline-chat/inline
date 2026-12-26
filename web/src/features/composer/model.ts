@@ -23,7 +23,7 @@ import {
   type SendKey,
 } from "@inline/composer"
 import type { MessageID } from "@inline/ids"
-import { computed, effect, scoped, signal, type ReadSignal } from "@inline/reactive"
+import { computed, effect, scoped, signal, type ReadSignal, type Signal } from "@inline/reactive"
 import type { Part } from "@inline/ui"
 import { eventKey } from "@inline/view"
 import {
@@ -113,6 +113,8 @@ export type ComposerModel = {
   /** No text, also none an input method still holds: show the placeholder. */
   readonly empty: ReadSignal<boolean>
   readonly focused: ReadSignal<boolean>
+  /** A suggested message in the placeholder's place, set by what draws it (`ComposerView`'s `suggestion`). */
+  readonly suggested: Signal<string | undefined>
   readonly banner: ReadSignal<ComposerBanner | null>
   /** The rejected send's reason in words, or null. Cleared by the next edit. */
   readonly errorText: ReadSignal<string | null>
@@ -179,6 +181,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
       : signal<SendKey>(sendKeyOption ?? "enter")
 
   const focused = signal(false)
+  const suggested = signal<string | undefined>(undefined)
   let surfaceElement: HTMLElement | null = null
 
   // The autocomplete is created after the controller it reads; the key hook reaches it lazily.
@@ -354,6 +357,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     sendKey,
     empty,
     focused,
+    suggested,
     banner,
     errorText,
     surface,
