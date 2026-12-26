@@ -207,6 +207,22 @@ describe("proxy", () => {
     expect(second.posted.some((command) => command.kind === "trimWindow")).toBe(false)
   })
 
+  it("opens a chat window on the next core where its reader is", () => {
+    const p = proxy()
+    const around = { kind: "chatWindow", chatId: chat, anchor: { around: "7" as never } } as const
+    for (const sub of [1, 2]) p.post({ kind: "subscribe", sub, query: windowQuery })
+    p.post({ kind: "subscribe", sub: 3, query: around })
+    const windows = () => {
+      const route = new ScriptedRoute()
+      p.attach(route)
+      return route.posted.flatMap((command) => (command.kind === "subscribe" && command.query.kind === "chatWindow" ? [command.query.anchor] : []))
+    }
+    expect(windows()).toEqual(["latest", "latest", { around: "7" }])
+    p.post({ kind: "readingAt", sub: 1, messageId: "40" as never })
+    p.post({ kind: "readingAt", sub: 3 })
+    expect(windows()).toEqual([{ around: "40" }, "latest", "latest"])
+  })
+
   it("reports a core that cannot start on core subscriptions, and clears it when one attaches", () => {
     const p = proxy()
     const ui = new RecordingUi(p)

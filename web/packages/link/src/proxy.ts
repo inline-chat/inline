@@ -39,6 +39,7 @@ import type {
   Snapshot,
   SubId,
   TxId,
+  WindowAnchor,
 } from "@inline/core-protocol"
 import { Log } from "@inline/log"
 
@@ -89,6 +90,8 @@ export class CoreProxy implements CoreEndpoint {
   private attachedOnce = false
 
   private readonly subs = new Map<SubId, QueryDescriptor>()
+  /** Where each chat window's reader is (`readingAt`). */
+  private readonly places = new Map<SubId, WindowAnchor>()
   private readonly pending = new Map<TxId, IntentCommand>()
   /** Accepted by the core of this route, and maybe gone with it (`sentOnce`). */
   private readonly held = new Set<TxId>()
@@ -146,6 +149,7 @@ export class CoreProxy implements CoreEndpoint {
         break
       case "unsubscribe":
         this.subs.delete(command.sub)
+        this.places.delete(command.sub)
         this.coreResources.delete(command.sub)
         break
       case "intent":
@@ -160,6 +164,9 @@ export class CoreProxy implements CoreEndpoint {
       case "trimWindow":
         // Advisory: dropped while detached, never replayed.
         break
+      case "readingAt":
+        if (this.subs.has(command.sub)) this.places.set(command.sub, command.messageId ? { around: command.messageId } : "latest")
+        return
       case "resync":
         if (this.withholding) return
         break
@@ -205,7 +212,10 @@ export class CoreProxy implements CoreEndpoint {
 
     if (this.session) route.post(this.session)
     for (const signal of this.signals.values()) route.post(signal)
-    for (const [sub, query] of this.subs) route.post({ kind: "subscribe", sub, query })
+    for (const [sub, query] of this.subs) {
+      const place = this.places.get(sub)
+      route.post({ kind: "subscribe", sub, query: place && query.kind === "chatWindow" ? { ...query, anchor: place } : query })
+    }
     if (!fresh) {
       // A new core: the UI's state came from another one. Replace it.
       this.withholding = true

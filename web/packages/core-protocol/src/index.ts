@@ -1057,6 +1057,11 @@ export type Command =
    * context has not heard of.
    */
   | { kind: "trimWindow"; sub: SubId; keep: { from?: MessageID; to?: MessageID } }
+  /**
+   * The message at the top of the reader's view; none at the end of the chat.
+   * Kept by the link, never sent to a core: the next core opens the window there.
+   */
+  | { kind: "readingAt"; sub: SubId; messageId?: MessageID }
 
 // ---------------------------------------------------------------------------
 // Patches: core to UI

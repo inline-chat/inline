@@ -32,11 +32,13 @@ export const chatOfContext = (context: unknown): ChatID | undefined => {
   return type?.oneofKind === "chat" ? toChatId(type.chat.chatId) : undefined
 }
 
+export const chatPeer = (chatId: ChatID): InputPeer => ({ type: { oneofKind: "chat", chat: { chatId: BigInt(chatId) } } })
+
 /** A message to one chat, to this thread instead: the one it was written in is this one on the server. */
 export const inThread = <Context extends { chatId: ChatID; peerId?: InputPeer }>(context: Context, chatId: ChatID): Context => ({
   ...context,
   chatId,
-  peerId: { type: { oneofKind: "chat", chat: { chatId: BigInt(chatId) } } },
+  peerId: chatPeer(chatId),
 })
 
 const randomUint32 = () => {

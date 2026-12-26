@@ -551,6 +551,11 @@ export class ChatModel {
     return from !== undefined && to !== undefined ? this.trimWindow({ from, to }) : false
   }
 
+  /** Where the reader is, for when another tab's core takes over. None: at the end. */
+  readingAt(messageId: MessageID | undefined): void {
+    if (!this.#disposed) this.#options.post?.({ kind: "readingAt", sub: this.#window.sub, ...(messageId ? { messageId } : {}) })
+  }
+
   #serverId(key: RowKey): MessageID | undefined {
     return (this.#client.store.peekRow(key) as MessageRow | undefined)?.messageId
   }
