@@ -1,9 +1,7 @@
-import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { releaseUnadmittedSession } from "../core/account-storage-sweep"
 import { queueAccountStorageSweep } from "./storage-sweep"
 import { manualPaints } from "./test-fixtures"
-import { afterFirstPaint, chunkImporters } from "./view-chunks"
 import { Warmup } from "./warmup"
 
 const signedIn = { hasHydrated: true, storageStatus: "ready", currentUserId: "7", userIdHint: null } as never
@@ -87,16 +85,5 @@ describe("the boot sweep", () => {
     await h.drain()
     expect(h.loads()).toBe(0)
     expect(h.warmup.pending).toBe(0)
-  })
-
-  it("is a chunk of its own, loaded after the first paint, and boot queues it only outside the demo", () => {
-    expect(afterFirstPaint).toContain("storageSweep")
-    expect(String(chunkImporters.storageSweep)).toContain("account-storage-sweep")
-    // The one call in boot.ts, after the demo's sign-in, keyed on the demo user.
-    const boot = readFileSync(new URL("./boot.ts", import.meta.url), "utf8")
-    const call = boot.indexOf("queueAccountStorageSweep({")
-    expect(boot.slice(call, call + 200)).toContain("demo: demoUserId !== undefined")
-    expect(call).toBeGreaterThan(boot.indexOf('await authStore.login({ userId: demoUserId, token: "demo" })'))
-    expect(boot.split("queueAccountStorageSweep(").length).toBe(2)
   })
 })

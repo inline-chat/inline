@@ -9,7 +9,6 @@
     "dev": "vite dev",
     "build": "vite build",
     "preview": "vite preview",
-    "size": "bun tooling/measure-initial-js.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "oxlint --ignore-path ../.oxlintignore src packages vite.config.ts vitest.config.ts",
     "test": "vitest run --passWithNoTests",

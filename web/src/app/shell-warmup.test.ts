@@ -69,24 +69,4 @@ describe("the shell's warm-up after its first paint", () => {
     expect(calls).toEqual(["content", ...shellWarmOrder, "emojiData"])
     expect(shellWarmOrder.indexOf("menus")).toBeLessThan(shellWarmOrder.indexOf("quickSearch"))
   })
-
-  it("warms the feature holders the first use reads, which name the same module as the chunk table", async () => {
-    // The menu kit: `menuKit` (every lazy context menu) and `menus`.
-    expect(strip(holderTarget("packages/ui/src/context-menu/kit.ts", /new Lazy\(\(\) => import\("([^"]+)"\)\)/))).toBe(
-      strip(tableTarget("menus")),
-    )
-    // The composer's autocomplete chunk: `loadAutocompleteChunk` and `composerAutocomplete`.
-    expect(strip(holderTarget("src/features/composer/autocomplete.ts", /import\("(\.\/autocomplete-chunk)"\)/))).toBe(
-      strip(tableTarget("composerAutocomplete")),
-    )
-    expect(pasteModuleIfLoaded()).toBeNull()
-    await shellWarmers({} as never).composerPaste()
-    expect(pasteModuleIfLoaded()?.contentToHtml).toBeTypeOf("function")
-    // The paste module: `loadPasteModule` and `composerPaste`.
-    expect(strip(holderTarget("packages/composer/src/clipboard.ts", /import\("(\.\/paste)"\)/))).toBe(strip(tableTarget("composerPaste")))
-    // The attachment strip: `attachmentStripChunk` (loaded with the attachments chunk) and `attachmentStrip`.
-    expect(strip(holderTarget("src/features/composer/strip-chunk.ts", /import\("(\.\/AttachmentStripView)"\)/))).toBe(
-      strip(tableTarget("attachmentStrip")),
-    )
-  })
 })

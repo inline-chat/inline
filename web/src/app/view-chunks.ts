@@ -9,12 +9,7 @@
  * order. Chunks a feature loads through its own holder (the menu kit, the
  * composer's autocomplete, paste and attachment strip) are named here with
  * the holder's specifier, so both are one chunk; the holder is what the
- * warm-up and first use call (`shell-warmup.ts`, `chat-attachments.ts`). The bundle measurement
- * (`tooling/measure-initial-js.ts`, `bun run size`) reads this same file to
- * decide what counts as the initial set, so the number follows the code.
- *
- * Keep each importer one literal `name: () => import("...")` on its own
- * line: the measurement parses them to find each chunk in the build.
+ * warm-up and first use call (`shell-warmup.ts`, `chat-attachments.ts`).
  */
 
 export const chunkImporters = {
