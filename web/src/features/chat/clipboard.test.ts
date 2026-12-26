@@ -110,10 +110,10 @@ describe("a selection on the page", () => {
 
   it("keeps the empty lines between paragraphs, but not above the first one", () => {
     const area = page()
-    area.querySelector("[data-kind=messageText]")!.innerHTML = '<p data-blank-lines="1">one</p><p data-blank-lines="2">two</p><p>three</p><blockquote data-blank-lines="1"><p>four</p></blockquote>'
+    area.querySelector("[data-kind=messageText]")!.innerHTML = '<p data-blank-lines="1">one</p><p data-blank-lines="2">two</p><p>three</p><blockquote data-blank-lines="1"><p>four</p></blockquote><code data-kind="mathBlock" data-blank-lines="1">x</code><p data-blank-lines="1">five</p>'
     const text = area.querySelector("[data-kind=messageText]")!
-    select(text, 0, text, 4)
-    expect(selectedContent(area)?.text).toBe("one\n\n\ntwo\nthree\n\nfour")
+    select(text, 0, text, 6)
+    expect(selectedContent(area)?.text).toBe("one\n\n\ntwo\nthree\n\nfour\n\nx\n\nfive")
   })
 
   it("leaves a part of one code block, and no selection, to the browser", () => {
