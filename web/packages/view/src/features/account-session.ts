@@ -39,7 +39,7 @@ import type { OS } from "../commands/platform"
 import { CommandRegistry } from "../commands/registry"
 import type { HistoryBinding } from "../workspace/history-binding"
 import { createWorkspaceStore, restoreWorkspace, type StorageLike, type WorkspaceStore } from "../workspace/persistence"
-import type { ExternalOpener, Workspace } from "../workspace/workspace"
+import type { EntryId, ExternalOpener, Workspace } from "../workspace/workspace"
 import { ChatCache, defaultResidentChats, type ChatLease } from "./chat-cache"
 import { ChatModel } from "./chat-model"
 import { DraftSaves } from "./drafts"
@@ -391,7 +391,10 @@ export class AccountSession {
         selectAdjacentUnreadChat: (direction) => {
           this.sidebar.selectAdjacentUnread(direction)
         },
-        canSelectAdjacentChat: this.sidebar.canSelectAdjacent,
+        // Settings shows no list of chats to step through.
+        canSelectAdjacentChat: computed(
+          () => this.workspace.focusedDestination.get().kind !== "settings" && this.sidebar.canSelectAdjacent.get(),
+        ),
         focusRegion: (region) => this.#view.focusRegion(region),
         openQuickSearch: () => this.#view.openQuickSearch(),
         toggleSidebar: () => this.#view.toggleSidebar(),
@@ -497,6 +500,12 @@ export class AccountSession {
   /** The history binding, once the app created it for the workspace. Back and Forward use it. */
   setHistory(history: HistoryBinding | undefined): void {
     this.#history = history
+  }
+
+  /** Take the focused pane back to one of its entries, over those between, with the browser's Back in step. */
+  backTo(entryId: EntryId): boolean {
+    const { workspace } = this
+    return this.#history ? this.#history.backTo(entryId) : workspace.goToEntry(workspace.focusedPaneId.peek(), entryId)
   }
 
   /** Connect the view callbacks. Returns a function that disconnects them. */

@@ -27,7 +27,8 @@
  * 6. The in-app Back and Forward commands act on the focused pane only. When
  *    the neighboring browser entry is that pane's neighboring entry, they move
  *    the browser (`history.go`) so the two stay in step; otherwise they move
- *    the pane and replace the current browser entry.
+ *    the pane and replace the current browser entry. Going back over several
+ *    entries at once is the same, when all of them are the pane's.
  * 7. A browser traversal (`history.go`) is asynchronous: its `popstate`
  *    arrives on a later task. So the in-app commands move the pane at once,
  *    expect the traversal's `popstate` (and do not apply it again), and hold
@@ -76,6 +77,8 @@ export type HistoryBinding = {
   back(): boolean
   /** The in-app Forward command for the focused pane. */
   forward(): boolean
+  /** Take the focused pane back to an earlier entry, over all those between: leaving Settings from one of its pages. */
+  backTo(entry: EntryId): boolean
   dispose(): void
 }
 
@@ -300,6 +303,31 @@ export const bindWorkspaceToHistory = (
     write("replace")
   }
 
+  /** Rule 7: move the pane now; the browser follows on a later task. */
+  const travel = (seq: number, steps: number, move: () => void) => {
+    apply(move)
+    expected.push(seq)
+    currentSeq = seq
+    traversalTarget = seq
+    cancelTimeout?.()
+    cancelTimeout = setTimer(settleTraversals, TRAVERSAL_TIMEOUT_MS)
+    history.go(steps)
+  }
+
+  const backTo = (entry: EntryId): boolean => {
+    const paneId = workspace.focusedPaneId.peek()
+    if (currentSeq !== undefined && held.length === 0) {
+      const earlier = [...known.values()].filter(({ seq }) => seq < currentSeq!).sort((left, right) => right.seq - left.seq)
+      const others = earlier.findIndex((stamp) => stamp.pane !== paneId)
+      const steps = (others < 0 ? earlier : earlier.slice(0, others)).findIndex((stamp) => stamp.entry === entry) + 1
+      if (steps > 0 && workspace.pane(paneId)?.entries.some(({ id }) => id === entry)) {
+        travel(earlier[steps - 1]!.seq, -steps, () => workspace.goToEntry(paneId, entry))
+        return true
+      }
+    }
+    return workspace.goToEntry(paneId, entry)
+  }
+
   const stepTo = (direction: -1 | 1): boolean => {
     const paneId = workspace.focusedPaneId.peek()
     const pane = workspace.pane(paneId)
@@ -311,17 +339,10 @@ export const bindWorkspaceToHistory = (
       const seqs = [...known.keys()].filter((seq) => (direction < 0 ? seq < currentSeq! : seq > currentSeq!))
       const neighbor = seqs.length > 0 ? known.get(direction < 0 ? Math.max(...seqs) : Math.min(...seqs)) : undefined
       if (neighbor && neighbor.pane === paneId && neighbor.entry === target.id) {
-        // Rule 7: move the pane now; the browser follows on a later task.
-        apply(() => {
+        travel(neighbor.seq, direction, () => {
           if (direction < 0) workspace.back(paneId)
           else workspace.forward(paneId)
         })
-        expected.push(neighbor.seq)
-        currentSeq = neighbor.seq
-        traversalTarget = neighbor.seq
-        cancelTimeout?.()
-        cancelTimeout = setTimer(settleTraversals, TRAVERSAL_TIMEOUT_MS)
-        history.go(direction)
         return true
       }
     }
@@ -335,6 +356,7 @@ export const bindWorkspaceToHistory = (
   return {
     back: () => stepTo(-1),
     forward: () => stepTo(1),
+    backTo,
     dispose: () => {
       cancelTimeout?.()
       unsubscribeWorkspace()
