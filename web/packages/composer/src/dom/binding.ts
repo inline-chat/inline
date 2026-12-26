@@ -121,7 +121,6 @@ export const attachComposer = (
   root.setAttribute("role", "textbox")
   root.setAttribute("aria-multiline", "true")
   root.setAttribute("spellcheck", options.spellcheck === false ? "false" : "true")
-  root.setAttribute("enterkeyhint", "send")
   if (options.label) root.setAttribute("aria-label", options.label)
   if (options.placeholder) root.setAttribute("data-placeholder", options.placeholder)
   while (root.firstChild) root.removeChild(root.firstChild)
@@ -522,12 +521,15 @@ export const attachComposer = (
     const state = controller.doc.get()
     untracked(() => render(state))
   })
+  // What Return does, on a keyboard that shows it.
+  const stopHint = effect(() => root.setAttribute("enterkeyhint", controller.sendKey.get() === "enter" ? "send" : "enter"))
   observer.observe(root, { childList: true, characterData: true, subtree: true })
 
   return () => {
     if (detached) return
     detached = true
     stopRendering()
+    stopHint()
     observer.disconnect()
     root.removeEventListener("beforeinput", onBeforeInput)
     root.removeEventListener("input", onInput)

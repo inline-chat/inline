@@ -14,6 +14,7 @@ import {
   attachComposer,
   createComposerController,
   detectPlatform,
+  isTouchFirst,
   writeSelection,
   type ComposerClassNames,
   type ComposerController,
@@ -50,7 +51,7 @@ export type ComposerBanner = {
 }
 
 export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "sendKey" | "platform"> & {
-  /** The send key preference; a signal follows the setting live. Default `enter`. */
+  /** The send key preference; a signal follows the setting live. Default `enter`. On a touch device Return is a new line whatever it says. */
   sendKey?: SendKey | ReadSignal<SendKey>
   /** Default: detected from the browser. */
   platform?: Platform
@@ -170,7 +171,11 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     ...rest
   } = options
   const platform = platformOption ?? detectPlatform()
-  const sendKey: ReadSignal<SendKey> = isSignal<SendKey>(sendKeyOption) ? sendKeyOption : signal<SendKey>(sendKeyOption ?? "enter")
+  const sendKey: ReadSignal<SendKey> = isTouchFirst()
+    ? signal<SendKey>("modEnter")
+    : isSignal<SendKey>(sendKeyOption)
+      ? sendKeyOption
+      : signal<SendKey>(sendKeyOption ?? "enter")
 
   const focused = signal(false)
   let surfaceElement: HTMLElement | null = null

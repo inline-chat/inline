@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import type { UserID } from "@inline/ids"
-import { manualTime } from "@inline/reactive"
+import { manualTime, signal } from "@inline/reactive"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createComposerController, type ComposerOptions, type SendRequest } from "../controller"
 import { collapsed, docLines, type ComposerEntity } from "../model"
@@ -461,6 +461,14 @@ describe("keys", () => {
     expect(fire(root, key("Enter", { isComposing: true }))).toBe(false)
     expect(fire(root, key("Enter", { keyCode: 229 } as KeyboardEventInit))).toBe(false)
     expect(fire(root, key("a"))).toBe(false)
+  })
+
+  it("names Return by what it does", () => {
+    const sendKey = signal<"enter" | "modEnter">("enter")
+    const { root } = mount({ text: "" }, { sendKey })
+    expect(root.getAttribute("enterkeyhint")).toBe("send")
+    sendKey.set("modEnter")
+    expect(root.getAttribute("enterkeyhint")).toBe("enter")
   })
 
   it("stops handling events after detach", () => {

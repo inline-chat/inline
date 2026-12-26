@@ -9,7 +9,7 @@ import {
 } from "@inline/composer"
 import { messageId, userId } from "@inline/ids"
 import { effect, manualTime, signal } from "@inline/reactive"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createComposerAutocomplete, type ComposerSuggestion } from "./autocomplete"
 import { createAutocompleteCursor } from "./autocomplete-cursor"
 
@@ -52,6 +52,7 @@ const plain = (k: string, mods: Partial<KeyInput> = {}): KeyInput => ({
 
 let model: ComposerModel | undefined
 afterEach(() => {
+  vi.unstubAllGlobals()
   model?.dispose()
   model = undefined
 })
@@ -306,6 +307,17 @@ describe("composer model", () => {
     model.composer.handleKeyDown(plain("Enter"))
     expect(sent).toHaveLength(0)
     expect(model.composer.doc.peek().text).toBe("x\n")
+    model.composer.handleKeyDown(plain("Enter", { metaKey: true }))
+    expect(sent).toHaveLength(1)
+  })
+
+  it("makes a new line of Return on a touch device, whatever the preference; Mod+Return sends", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(hover: none) and (pointer: coarse)" }))
+    const { model, sent } = setup({ sendKey: signal<SendKey>("enter") })
+    model.composer.insertText("Hi Ann,")
+    model.composer.handleKeyDown(plain("Enter"))
+    expect(model.composer.doc.peek().text).toBe("Hi Ann,\n")
+    expect(sent).toHaveLength(0)
     model.composer.handleKeyDown(plain("Enter", { metaKey: true }))
     expect(sent).toHaveLength(1)
   })

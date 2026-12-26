@@ -166,13 +166,14 @@ export type ComposerHeir = {
 /** What the core stores no draft for. */
 const isBlank = (state: DocState): boolean => state.entities.length === 0 && state.text.trim().length === 0
 
-const readValue = <T>(value: T | ReadSignal<T>): T =>
-  typeof value === "object" && value !== null && "peek" in value ? (value as ReadSignal<T>).peek() : (value as T)
+const isSignal = <T>(value: T | ReadSignal<T> | undefined): value is ReadSignal<T> =>
+  typeof value === "object" && value !== null && "peek" in value
 
 export const createComposerController = (options: ComposerOptions) => {
   const clock = options.clock ?? browserClock()
   const debounceMs = options.draftDebounceMs ?? 300
   const platform = options.platform ?? "other"
+  const sendKey: ReadSignal<SendKey> = isSignal(options.sendKey) ? options.sendKey : signal(options.sendKey ?? "enter")
 
   const initial = options.initial
     ? createDoc({ text: options.initial.text, entities: options.initial.entities ?? [], revision: options.initial.revision })
@@ -617,7 +618,7 @@ export const createComposerController = (options: ComposerOptions) => {
     const active = autocomplete.peek()
     const command = keyCommand(input, {
       platform,
-      sendKey: readValue(options.sendKey ?? "enter"),
+      sendKey: sendKey.peek(),
       autocomplete: active !== null,
       empty: state.text.length === 0,
     })
@@ -633,7 +634,7 @@ export const createComposerController = (options: ComposerOptions) => {
         // Not handled by a list: fall through to the plain meaning of the key.
         const plainCommand = keyCommand(input, {
           platform,
-          sendKey: readValue(options.sendKey ?? "enter"),
+          sendKey: sendKey.peek(),
           autocomplete: false,
           empty: state.text.length === 0,
         })
@@ -946,6 +947,7 @@ export const createComposerController = (options: ComposerOptions) => {
     canUndo: undoable,
     canRedo: redoable,
     platform,
+    sendKey,
     /** Whether the last document change came from DOM read-back. For the binding. */
     lastChangeFromDom: () => lastOrigin === "dom",
 
