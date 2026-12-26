@@ -18,7 +18,7 @@ export const STRIPE_RENEWAL_GRACE_MS = 3 * 24 * 60 * 60 * 1000
  * A plan without credit gets no grace and lapses at paid-through.
  */
 export const CREDIT_RENEWAL_GRACE_MS = 3 * 24 * 60 * 60 * 1000
-/** Stripe statuses after which the subscription never comes back. */
+/** Stripe statuses that end the plan here. `unpaid` still exists at Stripe, so the sweep also cancels it there. */
 export const endedStripeStatuses = new Set(["canceled", "incomplete_expired", "unpaid"])
 
 /**
@@ -37,6 +37,15 @@ export const grantsAccess = (
     : subscription.funding === "wallet" && creditBalance > 0 ? CREDIT_RENEWAL_GRACE_MS : 0
   return subscription.paidThrough.getTime() + grace > now
 }
+
+/**
+ * Stripe still has this subscription and may charge for it, even while a failed card has paused
+ * its access. Only Stripe ends such a plan, and nobody may buy or be given a second one beside it.
+ */
+export const billedByStripe = (
+  subscription: Pick<DbBillingSubscription, "endedAt" | "funding" | "livemode"> | null,
+  live: boolean | undefined,
+): boolean => subscription?.funding === "stripe" && !subscription.endedAt && subscription.livemode === live
 
 export const subjectWhere = (subject: Subject) =>
   subject.userId !== undefined
@@ -153,22 +162,30 @@ export const refreshProFlag = async (tx: Transaction, subject: Subject, now = Da
 }
 
 /**
- * Ends live rows whose paid period (plus Stripe grace) is over, except `keep` (plans the sweep
- * couldn't renew this run). Returns affected subjects.
+ * Ends live rows whose paid period is over, except `keep` (plans the sweep couldn't renew this
+ * run). Stripe plans are not ended here: Stripe may still be retrying the card, and an ended row
+ * would hide Manage Billing and allow a second purchase. Past the grace they only stop granting
+ * Pro. The exception is a leftover test-mode row on a server that no longer talks to test Stripe
+ * (`stripeLive` is not false). Returns the subjects whose Pro flag may have changed.
  */
-export const expireLapsedSubscriptions = async (tx: Transaction, now = new Date(), keep: number[] = []): Promise<Subject[]> => {
-  const stripeCutoff = new Date(now.getTime() - STRIPE_RENEWAL_GRACE_MS)
+export const expireLapsedSubscriptions = async (
+  tx: Transaction, now = new Date(), keep: number[] = [], stripeLive?: boolean,
+): Promise<Subject[]> => {
+  const isStripe = eq(billingSubscriptions.funding, "stripe")
+  const pastGrace = and(isStripe, lt(billingSubscriptions.paidThrough, new Date(now.getTime() - STRIPE_RENEWAL_GRACE_MS)))
+  const subject = { userId: billingSubscriptions.userId, spaceId: billingSubscriptions.spaceId }
   const lapsed = await tx.update(billingSubscriptions)
     .set({ endedAt: now, status: "expired", updatedAt: now })
     .where(and(
       isNull(billingSubscriptions.endedAt),
       or(
-        and(eq(billingSubscriptions.funding, "stripe"), lt(billingSubscriptions.paidThrough, stripeCutoff)),
+        stripeLive === false ? undefined : and(pastGrace, eq(billingSubscriptions.livemode, false)),
         and(ne(billingSubscriptions.funding, "stripe"), lt(billingSubscriptions.paidThrough, now)),
       ),
       keep.length > 0 ? notInArray(billingSubscriptions.id, keep) : undefined,
     ))
-    .returning({ userId: billingSubscriptions.userId, spaceId: billingSubscriptions.spaceId })
-  return lapsed.map(subjectOf)
+    .returning(subject)
+  const paused = await tx.select(subject).from(billingSubscriptions).where(and(isNull(billingSubscriptions.endedAt), pastGrace))
+  return [...lapsed, ...paused].map(subjectOf)
 }
 

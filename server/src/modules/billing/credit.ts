@@ -1,7 +1,7 @@
 import { db } from "@in/server/db"
-import { billingSubscriptions, billingWalletEntries, type DbBillingSubscription } from "@in/server/db/schema"
+import { billingSubscriptions, billingWalletEntries, spaces, type DbBillingSubscription } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { and, eq, isNotNull, isNull, lte } from "drizzle-orm"
+import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
 import { btcUsdForPeriod } from "./btcPrice"
 import { creditBalance, subjectOf } from "./entitlements"
 
@@ -148,6 +148,8 @@ export const dueCreditPlanIds = async (now = new Date()) => {
     eq(billingSubscriptions.funding, "wallet"),
     isNotNull(billingSubscriptions.chargeCurrency),
     lte(billingSubscriptions.paidThrough, new Date(now.getTime() + RENEW_AHEAD_MS)),
+    // A deleted space keeps the time it paid for, then stops drawing its credit.
+    sql`not exists (select 1 from ${spaces} where ${spaces.id} = ${billingSubscriptions.spaceId} and ${spaces.deleted} is not null)`,
   ))
   return rows.map((row) => row.id)
 }

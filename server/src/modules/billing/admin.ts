@@ -4,8 +4,9 @@ import type { Transaction } from "@in/server/db/types"
 import { and, desc, eq, isNull, sql } from "drizzle-orm"
 import { listMonthlyUsdCents, listPeriodUsdCents, plansBySubject, type BillingPlan } from "./catalog"
 import { btcUsdSpot } from "./btcPrice"
+import { checkoutConfig } from "./checkoutClient"
 import { creditRunsOutAt, prefetchRates, renewCreditPlan, satsForUsdCents, type RateFor } from "./credit"
-import { grantsAccess, liveGrantsAccess, liveSubscription, privateBillingSpace, refreshProFlag, subjectKey, subjectOf, type Subject } from "./entitlements"
+import { billedByStripe, grantsAccess, liveGrantsAccess, liveSubscription, privateBillingSpace, refreshProFlag, subjectKey, subjectOf, type Subject } from "./entitlements"
 import { runProPushes, type ProPush } from "./notify"
 import { walletBalances } from "./service"
 
@@ -241,6 +242,10 @@ const validatePlan = (subject: Subject, input: Pick<ManualPlanInput, "plan" | "f
   if (input.seats !== undefined && !(Number.isSafeInteger(input.seats) && input.seats >= 1 && input.seats <= 100_000)) throw new BillingAdminError("invalid_input")
 }
 
+/** Replacing a plan Stripe may still charge for, even one paused by a failed card, would leave it billing. */
+const managedAtStripe = (live: DbBillingSubscription) =>
+  live.funding === "stripe" && (grantsAccess(live) || billedByStripe(live, checkoutConfig()?.live))
+
 /** Ends the live manual plan (never a paid Stripe one) and starts the new one. */
 const replaceWithManualPlan = async (
   tx: Transaction,
@@ -250,7 +255,7 @@ const replaceWithManualPlan = async (
   const now = new Date()
   const live = await liveSubscription(tx, subject, true)
   if (subject.spaceId !== undefined && !await privateBillingSpace(tx, subject.spaceId)) throw new BillingAdminError("invalid_input")
-  if (live?.funding === "stripe" && grantsAccess(live)) throw new BillingAdminError("stripe_managed")
+  if (live && managedAtStripe(live)) throw new BillingAdminError("stripe_managed")
   if (live) {
     await tx.update(billingSubscriptions).set({ endedAt: now, status: "replaced", updatedAt: now })
       .where(eq(billingSubscriptions.id, live.id))
@@ -302,7 +307,7 @@ export const adminEndPlan = async (subject: Subject) => {
   const ended = await db.transaction(async (tx) => {
     const live = await liveSubscription(tx, subject, true)
     if (!live) return null
-    if (live.funding === "stripe" && grantsAccess(live)) throw new BillingAdminError("stripe_managed")
+    if (managedAtStripe(live)) throw new BillingAdminError("stripe_managed")
     const now = new Date()
     const [row] = await tx.update(billingSubscriptions).set({ endedAt: now, status: "canceled", updatedAt: now })
       .where(and(eq(billingSubscriptions.id, live.id), isNull(billingSubscriptions.endedAt))).returning()

@@ -118,6 +118,13 @@ export const checkoutService = {
   stopEmptyRenewal: (config: CheckoutConfig, id: string, input: {
     orderId: string; plan: string; periodEnd: number; paid: number
   }) => request<CheckoutSubscriptionInfo>(config, "POST", `/subscriptions/${encodeURIComponent(id)}/empty-team`, input),
+  /** Sets what an annual plan renews at. Never bills now, and never more than the seats already paid for. */
+  setRenewalSeats: (config: CheckoutConfig, id: string, input: {
+    orderId: string; plan: string; periodEnd: number; paid: number; target: number
+  }) => request<CheckoutSubscriptionInfo>(config, "POST", `/subscriptions/${encodeURIComponent(id)}/renewal-seats`, input),
+  /** Ends the subscription at Stripe now, with no refund or final bill. Safe to repeat. */
+  cancelSubscription: (config: CheckoutConfig, id: string, input: { orderId: string; plan: string }) =>
+    request<CheckoutSubscriptionInfo>(config, "POST", `/subscriptions/${encodeURIComponent(id)}/cancel`, input),
   seatReview: (config: CheckoutConfig, id: string, input: {
     orderId: string; plan: string; reviewKey: string; paid: number; target: number; periodEnd: number; invoiceId?: string
   }) => request<{ url: string; target: number; invoiceId?: string }>(

@@ -6,6 +6,7 @@ import {
   checkoutConfig,
   createCheckout,
   createPortal,
+  hasLivePlan,
   hasManagedSubscription,
   manageableSpaceIds,
   reviewTeamSeats,
@@ -87,7 +88,7 @@ export async function getBillingHandler(_input: GetBillingInput, context: Handle
   limit(context, "get", 60)
   if (context.isBot) throw RealtimeRpcError.BadRequestWithReason("billing_unavailable")
   const open = await billingOpenFor(context.userId)
-  if (!open && !(await hasManagedSubscription(context.userId))) throw RealtimeRpcError.BadRequestWithReason("billing_unavailable")
+  if (!open && !(await hasManagedSubscription(context.userId)) && !(await hasLivePlan(context.userId))) throw RealtimeRpcError.BadRequestWithReason("billing_unavailable")
   const spaceIds = await manageableSpaceIds(context.userId)
   return {
     me: encodeAccount(await subjectBilling({ userId: context.userId }), context.userId),
