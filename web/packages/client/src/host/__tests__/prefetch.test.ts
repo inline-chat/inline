@@ -71,7 +71,9 @@ describe("first load", () => {
   it("says the chats could not be loaded after the server kept refusing, and loads them when asked again", async () => {
     const { mh, catalog } = create(2)
     catalog.refuse = true
-    await mh.start()
+    // Not "connected" while it goes on: catching up asks for the same list.
+    await mh.start({ online: false })
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
     expect(mh.ui.core(1)?.firstLoad).toBe("loading")
     await mh.until(() => mh.ui.core(1)?.firstLoad === "failed", "failed", 120_000)
     expect(catalog.asked).toBeGreaterThanOrEqual(4)

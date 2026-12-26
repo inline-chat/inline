@@ -149,6 +149,10 @@ const createEngine = (
   }),
 })
 
+/** "Something is new in chat 10, through `seq`." */
+const chatHint = (seq: number) =>
+  Update.create({ update: { oneofKind: "chatHasNewUpdates", chatHasNewUpdates: { chatId: 10n, peerId: chatKey.peer, updateSeq: seq } } })
+
 describe("SyncEngine", () => {
   it("fetches a user hint without advancing its cursor before the replay commits", async () => {
     const context = createEngine()
@@ -214,11 +218,12 @@ describe("SyncEngine", () => {
     await context.engine.stop()
   })
 
-  it("reads a stretch too long to replay in one go in slices, to its end", async () => {
+  it("reads a stretch of a chat too long to replay in one go in slices, to its end", async () => {
     const context = createEngine()
-    context.client.userUpdates = ({ getUpdates: { startSeq, seqEnd } }) => {
-      const tooLong = seqEnd === 0n && startSeq === 0n
-      const end = tooLong || seqEnd === 0n ? 1_500n : seqEnd
+    await context.storage.setBucketState(chatKey, { seq: 100, date: 1_000 })
+    context.client.chatUpdates = ({ getUpdates: { startSeq, seqEnd } }) => {
+      const tooLong = seqEnd === 0n && startSeq === 100n
+      const end = tooLong || seqEnd === 0n ? 1_600n : seqEnd
       return {
         oneofKind: "getUpdates",
         getUpdates: {
@@ -238,27 +243,29 @@ describe("SyncEngine", () => {
     }
 
     await context.engine.connectionOpened()
+    await context.engine.processPush([chatHint(1_600)])
     await context.engine.idle()
 
     const requests = context.client.calls.flatMap(({ method, input }) =>
       method === Method.GET_UPDATES &&
         input.oneofKind === "getUpdates" &&
-        input.getUpdates.bucket?.type.oneofKind === "user"
+        input.getUpdates.bucket?.type.oneofKind === "chat"
         ? [input.getUpdates]
         : [],
     )
     expect(requests.map(({ startSeq, seqEnd, totalLimit }) => [startSeq, seqEnd, totalLimit])).toEqual([
-      [0n, 0n, 50],
-      [0n, 1_000n, 1_000],
-      [1_000n, 0n, 1_000],
+      [100n, 0n, 1_000],
+      [100n, 1_100n, 1_000],
+      [1_100n, 0n, 1_000],
     ])
-    expect(await context.storage.getBucketState({ kind: "user" })).toEqual({ seq: 1_500, date: 1_500 })
+    expect(await context.storage.getBucketState(chatKey)).toEqual({ seq: 1_600, date: 1_500 })
     await context.engine.stop()
   })
 
   it("backs off instead of busy-looping when a server repeats a TOO_LONG boundary", async () => {
     const context = createEngine()
-    context.client.userUpdates = () => ({
+    await context.storage.setBucketState(chatKey, { seq: 100, date: 1_000 })
+    context.client.chatUpdates = () => ({
       oneofKind: "getUpdates",
       getUpdates: {
         updates: [],
@@ -271,18 +278,19 @@ describe("SyncEngine", () => {
     })
 
     await context.engine.connectionOpened()
+    await context.engine.processPush([chatHint(500)])
     await context.engine.idle()
 
-    const userFetchCount = () =>
+    const fetchCount = () =>
       context.client.calls.filter(
         ({ method, input }) =>
           method === Method.GET_UPDATES &&
           input.oneofKind === "getUpdates" &&
-          input.getUpdates.bucket?.type.oneofKind === "user",
+          input.getUpdates.bucket?.type.oneofKind === "chat",
       ).length
-    expect(userFetchCount()).toBe(2)
+    expect(fetchCount()).toBe(2)
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(userFetchCount()).toBe(2)
+    expect(fetchCount()).toBe(2)
     await context.engine.stop()
   })
 
