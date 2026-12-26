@@ -399,13 +399,17 @@ export class ServerModel {
   editMessage(chatId: bigint, messageId: bigint, text: string) {
     const message = this.requireMessage(chatId, messageId)
     message.text = text
-    message.editDate = BigInt(this.now())
+    this.markEdited(message)
     message.rev = (message.rev ?? 0n) + 1n
     const live = this.journalChat(chatId, (seq, date) =>
       this.messageUpdate("editMessage", chatId, messageId, seq, date),
     )
     this.publish(chatId, { updates: [live], kind: "durable" })
     return live
+  }
+
+  protected markEdited(message: ModelMessage) {
+    message.editDate = BigInt(this.now())
   }
 
   deleteMessages(chatId: bigint, messageIds: bigint[]) {

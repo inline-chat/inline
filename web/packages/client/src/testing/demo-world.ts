@@ -1,6 +1,7 @@
 import { DialogNotificationSettings_Mode, MessageEntity_Type } from "@inline-chat/protocol/core"
 import { Log } from "@inline/log"
 import { createDemoAccount, isDemoScale, type DemoAccount, type DemoChatPlan, type DemoScale } from "./demo-account"
+import { DemoColleagues } from "./demo-colleagues"
 import {
   botMessage,
   emojiOnly,
@@ -104,7 +105,7 @@ const AGENT_EMOJI = ["👍", "🎉", "👀", "🔥", "✅", "🙏", "😂", "❤
 const COMPOSE_REFRESH_MS = 3_000
 const ACTIVITY_TICK_MS = 1_000
 /** Chance per tick that someone starts typing somewhere, by level. */
-const ACTIVITY_RATE: Record<DemoActivityLevel, number> = { off: 0, low: 0.08, normal: 0.25, busy: 0.6 }
+const ACTIVITY_RATE: Record<DemoActivityLevel, number> = { off: 0, answers: 0, low: 0.08, normal: 0.25, busy: 0.6 }
 const SAMPLES_DELAY_MS = 1_500
 const RTL_TEXTS = [
   "مرحبا بالجميع، الإصدار جاهز للمراجعة غدا",
@@ -260,6 +261,16 @@ export class DemoWorld {
       this.scheduleSave(change.kind === "user" && !this.answering)
     }
     model.schedule = (delayMs, run) => this.later(delayMs, run)
+    if (scale === "team") {
+      const colleagues = new DemoColleagues({
+        model,
+        random: this.random,
+        later: (delayMs, run) => this.later(delayMs, run),
+        showTyping: (chatId, userId, ms, action) => this.startTyping(chatId.toString(), userId.toString(), ms, action),
+        isOff: () => this.activityLevel === "off",
+      })
+      model.onSent = (message) => colleagues.heard(message)
+    }
     const { turn } = this.options
     const endpoint = new ModelServerEndpoint(model, this.transport, {
       ...(turn ? { turn } : {}),
@@ -906,7 +917,7 @@ export class DemoWorld {
     this.activityLevel = level
     if (this.activityTimer) clearInterval(this.activityTimer)
     this.activityTimer = undefined
-    if (level === "off" || this.disposed) return
+    if (ACTIVITY_RATE[level] === 0 || this.disposed) return
     this.activityTimer = setInterval(() => this.activityTick(), ACTIVITY_TICK_MS)
   }
 

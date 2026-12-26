@@ -668,17 +668,18 @@ describe("demo search", () => {
 })
 
 describe("demo bot actions", () => {
-  const botMessage = (account: ReturnType<typeof createDemoAccount>, kind: "actions" | "form") =>
-    allSeeded(account).find(({ message }) =>
+  const botMessages = (account: ReturnType<typeof createDemoAccount>, kind: "actions" | "form") =>
+    allSeeded(account).filter(({ message }) =>
       kind === "actions"
         ? extrasOf(message)?.actions
         : extrasOf(message)?.blockContent?.blocks.some((block) => block.kind.oneofKind === "form"),
-    )!
+    )
 
   it("answers buttons after a delay, fails on a control, and closes a submitted form", () => {
     const { account, server, rpc, error, scheduled, pushes } = setup("medium")
-    const buttons = botMessage(account, "actions")
-    const invoke = { peerId: chatInputPeer(buttons.plan.id), messageId: buttons.message.id, actionId: "approve" }
+    const [buttons, others] = botMessages(account, "actions")
+    const approve = ({ plan, message }: NonNullable<typeof buttons>) => ({ peerId: chatInputPeer(plan.id), messageId: message.id, actionId: "approve" })
+    const invoke = approve(buttons!)
     const answered = rpc({ oneofKind: "invokeMessageAction", invokeMessageAction: invoke }, "invokeMessageAction")
     expect(answered.interactionId).toBeGreaterThan(0n)
     pushes.length = 0
@@ -688,11 +689,14 @@ describe("demo bot actions", () => {
     expect(error({ oneofKind: "invokeMessageAction", invokeMessageAction: { ...invoke, actionId: "nope" } }).code).toBe(
       RpcError_Code.BAD_REQUEST,
     )
+    // Answered once: the buttons are gone.
+    expect(error({ oneofKind: "invokeMessageAction", invokeMessageAction: invoke }).code).toBe(RpcError_Code.BAD_REQUEST)
     server.actionSettings.failNext = 1
-    expect(error({ oneofKind: "invokeMessageAction", invokeMessageAction: invoke }).code).toBe(RpcError_Code.INTERNAL_ERROR)
-    rpc({ oneofKind: "invokeMessageAction", invokeMessageAction: invoke }, "invokeMessageAction")
+    const next = approve(others!)
+    expect(error({ oneofKind: "invokeMessageAction", invokeMessageAction: next }).code).toBe(RpcError_Code.INTERNAL_ERROR)
+    rpc({ oneofKind: "invokeMessageAction", invokeMessageAction: next }, "invokeMessageAction")
 
-    const form = botMessage(account, "form")
+    const form = botMessages(account, "form")[0]!
     rpc(
       {
         oneofKind: "invokeMessageAction",
@@ -707,7 +711,7 @@ describe("demo bot actions", () => {
     )
     pushes.length = 0
     scheduled.splice(0).forEach((run) => run())
-    const edit = pushedUpdates(pushes).find((update): update is Update & { update: { oneofKind: "editMessage" } } => update.update.oneofKind === "editMessage")
+    const edit = pushedUpdates(pushes).find((update): update is Update & { update: { oneofKind: "editMessage" } } => update.update.oneofKind === "editMessage" && update.update.editMessage.message?.id === form.message.id)
     const block = edit?.update.editMessage.message?.blockContent?.blocks.find((entry) => entry.kind.oneofKind === "form")
     expect(block?.kind.oneofKind === "form" && block.kind.form.closed).toBe(true)
   })
@@ -720,7 +724,6 @@ describe("demo persistence", () => {
     const chat = account.chats.find((plan) => plan.isPublic === false && plan.count > 3)!
     const peerId = chatInputPeer(chat.id)
     rpc({ oneofKind: "updateDialogOrder", updateDialogOrder: { peerId, pinned: true } }, "updateDialogOrder")
-    rpc({ oneofKind: "updateDialogArchived", updateDialogArchived: { peerId, archived: true } }, "updateDialogArchived")
     const latest = server.lazy(chat.id)!.latest()!.id
     rpc({ oneofKind: "pinMessage", pinMessage: { peerId, messageId: latest, unpin: false } }, "pinMessage")
     rpc({ oneofKind: "updateChatInfo", updateChatInfo: { chatId: chat.id, title: "Launch plan" } }, "updateChatInfo")
@@ -734,6 +737,8 @@ describe("demo persistence", () => {
       text: "",
       extras: { media: photoSpec(3, "tall"), entities: [] },
     })
+    // Last: a message from somebody takes a chat out of the archive.
+    rpc({ oneofKind: "updateDialogArchived", updateDialogArchived: { peerId, archived: true } }, "updateDialogArchived")
     rpc({ oneofKind: "updateUserSettings", updateUserSettings: { userSettings: { notificationSettings: { silent: true } } } }, "updateUserSettings")
 
     const state = JSON.parse(JSON.stringify(server.persistedState(), (_key, value) => (typeof value === "bigint" ? String(value) : value))) as unknown

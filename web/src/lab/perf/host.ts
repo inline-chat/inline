@@ -84,6 +84,7 @@ export class AppFrame {
     this.iframe.src = `/${search}`
     await withTimeout(loaded, BOOT_TIMEOUT_MS, "the app frame to load")
     await this.waitReady()
+    await this.#quiet()
   }
 
   /** Reload the app's current page (its own URL, `/c/<id>` when a chat is open); the demo choice is remembered for the tab. */
@@ -92,6 +93,12 @@ export class AppFrame {
     this.win().location.reload()
     await withTimeout(loaded, BOOT_TIMEOUT_MS, "the app frame to reload")
     await this.waitReady()
+    await this.#quiet()
+  }
+
+  /** Nobody in the demo types or answers while something is measured. A reload starts them again. */
+  async #quiet(): Promise<void> {
+    await this.demo().send({ kind: "activity", level: "off" })
   }
 
   #nextLoad(): Promise<void> {

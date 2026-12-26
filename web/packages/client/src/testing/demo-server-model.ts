@@ -27,6 +27,7 @@ import { DemoAccountCalls } from "./demo-account-calls"
 import { badRequest, fail, unsequenced } from "./demo-answers"
 import {
   closeForm,
+  decided,
   encodeExtras,
   extrasFromJson,
   extrasOf,
@@ -138,6 +139,8 @@ export class DemoServerModel extends ServerModel {
   readonly transfers: DemoTransfers
   readonly actionSettings: DemoActionSettings = { failNext: 0, failureRate: 0, answerDelayMs: 600 }
   onChange: ((change: DemoModelChange) => void) | undefined
+  /** The account sent a message. */
+  onSent: ((message: DemoModelMessage) => void) | undefined
   /** Runs a server event later (a bot's answer). The world replaces it to track its timers. */
   schedule: (delayMs: number, run: () => void) => void = (delayMs, run) => {
     setTimeout(run, delayMs)
@@ -378,8 +381,20 @@ export class DemoServerModel extends ServerModel {
   override postMessage(options: Parameters<ServerModel["postMessage"]>[0]): ModelMessage {
     const message = super.postMessage(options)
     this.changed(options.chatId)
-    this.threadCalls.noteMessage(message, this.pending.get(`${message.chatId}:${message.id}`))
+    const forAccount = this.threadCalls.noteMessage(message, this.pending.get(`${message.chatId}:${message.id}`))
+    if (message.fromId !== this.selfUserId) this.surface(message.chatId, forAccount)
     return message
+  }
+
+  /** The chat of a message goes back to where the account sees it (`openRecipientDialogs`). */
+  private surface(chatId: bigint, forAccount: boolean) {
+    const plan = this.plans.get(chatId)
+    const state = this.dialogState.get(chatId)
+    const archived = state?.archived ?? plan?.archived
+    const shown = (state?.open ?? plan?.open) && !state?.hidden && !archived
+    const opens = !shown && (forAccount || plan?.peerUserId != null || state?.followMode === DialogFollowMode.FOLLOWING)
+    if (opens) this.updateDialog(chatId, { open: true, hidden: false, archived: false, order: this.nextOrder() })
+    else if (archived && !plan?.parent) this.updateDialog(chatId, { archived: false })
   }
 
   /**
@@ -415,6 +430,12 @@ export class DemoServerModel extends ServerModel {
     this.markModified(chatId, messageId)
     this.changed(chatId)
     return live
+  }
+
+  /** A bot writes its answers by editing them, so its messages do not say that they were (`suppressEditDate`). */
+  protected override markEdited(message: ModelMessage) {
+    if (this.demoUser(message.fromId)?.bot) delete message.editDate
+    else super.markEdited(message)
   }
 
   override deleteMessages(chatId: bigint, messageIds: bigint[]) {
@@ -1396,13 +1417,14 @@ export class DemoServerModel extends ServerModel {
     return live
   }
 
-  /** A message changed by the server itself (a bot closing its form): an edit for everyone. */
-  replaceExtras(chatId: bigint, messageId: bigint, extras: DemoExtras) {
+  /** A message changed by its bot (its form closed, its question answered): an edit for everyone. */
+  replaceContent(chatId: bigint, messageId: bigint, extras: DemoExtras, text?: string) {
     const message = this.lazy(chatId)?.get(messageId) ?? this.storedMessage(chatId, messageId)
     if (!message) return
     this.journalMessage("editMessage", chatId, messageId, () => {
       ;(message as DemoModelMessage).extras = extras
-      message.editDate = BigInt(this.now())
+      if (text != null) message.text = text
+      this.markEdited(message)
     })
     this.markModified(chatId, messageId)
     this.changed(chatId)
@@ -1416,6 +1438,7 @@ export class DemoServerModel extends ServerModel {
     const chatId = inputPeerChatId(value.peerId)
     const chat = this.chatFor(chatId)
     if (!chat) return fail(RpcError_Code.PEER_ID_INVALID, "peer")
+    const again = value.randomId != null && this.messagesWithRandomId(value.randomId).length > 0
     const extras: DemoExtras = {}
     const media = value.media?.media
     if (media?.oneofKind) {
@@ -1431,8 +1454,7 @@ export class DemoServerModel extends ServerModel {
                 : undefined
       const kind = media.oneofKind
       const found = id != null && kind !== "nudge" ? this.transfers.media(kind, id) : undefined
-      const known = value.randomId != null && this.messagesWithRandomId(value.randomId).length > 0
-      if (!found && !known) return fail(RpcError_Code.MEDIA_NOT_OWNED, "media")
+      if (!found && !again) return fail(RpcError_Code.MEDIA_NOT_OWNED, "media")
       if (found) extras.media = { kind: "wire", media: found }
     }
     const entities = value.entities?.entities ?? []
@@ -1449,6 +1471,8 @@ export class DemoServerModel extends ServerModel {
       // `super.handleRpc` logged the call; the caller logs it again.
       this.rpcLog.pop()
       if ("result" in outcome) this.changed(chat.id)
+      const sent = !again && "result" in outcome ? this.latest(chat) : undefined
+      if (sent) this.onSent?.(sent as DemoModelMessage)
       return outcome
     } finally {
       this.pending.delete(key)
@@ -1503,9 +1527,14 @@ export class DemoServerModel extends ServerModel {
       return fail(RpcError_Code.INTERNAL_ERROR, "The bot did not answer")
     }
     const interactionId = this.nextInteraction++
-    const text = isForm ? "Thanks, the release checklist is saved." : `${action?.text ?? "Done"}: recorded.`
+    const choice = ({ approve: "Approved", reject: "Rejected" } as Record<string, string>)[input.actionId]
+    const text = isForm ? "Thanks, the release checklist is saved." : (choice ?? `${action?.text ?? "Done"}: recorded.`)
     this.schedule(settings.answerDelayMs, () => {
-      if (form) this.replaceExtras(chat.id, input.messageId, form)
+      if (form) this.replaceContent(chat.id, input.messageId, form)
+      else if (choice) {
+        const answered = decided(message, `${choice} by ${this.demoUser(this.selfUserId)!.firstName}`)
+        this.replaceContent(chat.id, input.messageId, answered.extras, answered.text)
+      }
       this.push(
         [
           Update.create({

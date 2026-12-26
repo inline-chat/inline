@@ -624,6 +624,18 @@ export const closeForm = (extras: DemoExtras | undefined, formId: string): DemoE
   }
 }
 
+/** A bot's question once it is answered: without its buttons, and with what was chosen under it. */
+export const decided = (message: DemoModelMessage, line: string): { text: string; extras: DemoExtras } => {
+  const { actions: _actions, ...extras } = extrasOf(message) ?? {}
+  const text = `${message.text}\n${line}`
+  const paragraph: BlockText = { offset: BigInt(message.text.length + 1), length: BigInt(line.length) }
+  const blocks = extras.blockContent?.blocks
+  return {
+    text,
+    extras: blocks ? { ...extras, blockContent: { blocks: [...blocks, { kind: { oneofKind: "paragraph", paragraph } }] } } : extras,
+  }
+}
+
 // ---- Seeded content ---------------------------------------------------------------
 
 export type SeededContentContext = {

@@ -315,13 +315,16 @@ export class DemoThreadCalls {
     return { unreadMentionsCount: unread.mentions.size, unreadReactionsCount: unread.reactions.size }
   }
 
-  /** A message came: one that names the account, or answers it, is kept until it is seen. */
-  noteMessage(message: ModelMessage, extras: DemoExtras | undefined) {
+  /** A message came: one that names the account, or answers it, is kept until it is seen. Answers whether it is one. */
+  noteMessage(message: ModelMessage, extras: DemoExtras | undefined): boolean {
     // First, so that the seeded ones are counted without this one.
     const unread = this.unreadOf(message.chatId)
-    if (!this.isForAccount(message, extras) || unread.mentions.has(message.id)) return
-    unread.mentions.add(message.id)
-    this.tell(message.chatId, { unreadMentionIds: [message.id] })
+    const forAccount = this.isForAccount(message, extras)
+    if (forAccount && !unread.mentions.has(message.id)) {
+      unread.mentions.add(message.id)
+      this.tell(message.chatId, { unreadMentionIds: [message.id] })
+    }
+    return forAccount
   }
 
   noteReactions(chatId: bigint, messageId: bigint) {
