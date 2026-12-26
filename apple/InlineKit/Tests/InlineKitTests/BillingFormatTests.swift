@@ -124,7 +124,7 @@ struct BillingFormatTests {
     #expect(BillingFormat.summary(credit).hasSuffix(" · 11 seats"))
   }
 
-  @Test func aFailedCardKeepsThePlanInViewForItsPayerOnly() {
+  @Test func aFailedCardKeepsThePlanInView() {
     var account = BillingAccount.with {
       $0.subscription = .with {
         $0.plan = "pro"
@@ -136,9 +136,10 @@ struct BillingFormatTests {
     #expect(BillingFormat.showsPlan(account))
     #expect(BillingFormat.status(account.subscription).contains("Update your card"))
     account.subscription.canManage = false
-    #expect(!BillingFormat.showsPlan(account))
-    account.isPro = true
     #expect(BillingFormat.showsPlan(account))
+    #expect(BillingFormat.status(account.subscription).contains("The payer needs to update their card"))
+    account.subscription.status = "incomplete"
+    #expect(!BillingFormat.showsPlan(account))
     #expect(!BillingFormat.showsPlan(BillingAccount()))
   }
 
