@@ -45,7 +45,7 @@ import {
   type Part,
 } from "@inline/ui"
 import type { ChatInfoTab } from "@inline/view"
-import { actionHandle, chatAvatar, chatTitle, type ActionNotice, type AvatarInput, type IntentTracker } from "@inline/view/features"
+import { actionHandle, chatAvatar, chatTitle, type ActionHandle, type ActionNotice, type AvatarInput, type IntentTracker } from "@inline/view/features"
 import type { MediaSources, OpenMediaInput, RowDownloads } from "../content"
 import { PeerLocalTime } from "../chat/peer-local-time"
 import type { MediaVisibility } from "../media/visibility"
@@ -150,6 +150,8 @@ export type ChatInfoModelOptions = {
   readonly onTabChange?: (tab: ChatInfoTab) => void
   /** Open a person's profile (`{ kind: "user", userId }` destination). */
   readonly onOpenProfile: (userId: UserID) => void
+  /** The chat is being archived with the switch. */
+  readonly onArchiving?: (sent: ActionHandle) => void
   /** Copy a person's username, with a toast. */
   readonly copyUsername?: (username: string) => void
   /** The viewer's time zone. Default: the device's. */
@@ -477,6 +479,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
       else if (outcome.status === "rejected") state.set({ kind: "failed", notice: outcome.notice })
       else state.set({ kind: "uncertain", notice: outcome.notice })
     })
+    return handle
   }
 
   const setNotifications = (choice: NotificationChoice) => {
@@ -497,7 +500,8 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   }
   const setArchived = (archived: boolean) => {
     if (!dialog.peek() || settings.peek().archived === archived) return
-    run("archive", archived ? "archive the chat" : "unarchive the chat", { kind: "setDialogArchived", chatId, archived }, { archived })
+    const sent = run("archive", archived ? "archive the chat" : "unarchive the chat", { kind: "setDialogArchived", chatId, archived }, { archived })
+    if (archived) options.onArchiving?.(sent)
   }
   const markUnread = () => {
     if (!dialog.peek() || settings.peek().unread) return

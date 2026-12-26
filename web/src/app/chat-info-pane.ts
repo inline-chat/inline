@@ -35,7 +35,7 @@ export type ChatInfoMediaInput = {
 }
 
 export type ChatInfoPaneInput = {
-  readonly session: Pick<AccountSession, "client" | "userId" | "dialogFor" | "intents" | "health" | "workspace" | "chats">
+  readonly session: Pick<AccountSession, "client" | "userId" | "dialogFor" | "intents" | "health" | "workspace" | "chats" | "actions">
   readonly paneId: PaneId
   readonly chatId: ChatID
   readonly tab?: ChatInfoTab
@@ -80,6 +80,7 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
     ...(input.tab ? { tab: input.tab } : {}),
     onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, tab: next }, paneId),
     onOpenProfile: (userId) => void session.workspace.openInPane(paneId, { kind: "user", userId }),
+    onArchiving: (sent) => session.actions.archiving(chatId, sent),
     ...(input.copyText
       ? {
           copyUsername: (username: string) =>

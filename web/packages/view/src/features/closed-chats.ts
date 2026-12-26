@@ -3,8 +3,9 @@
  * last one with Cmd+Z, an archived one also with the Undo of its toast.
  *
  * An archived chat keeps its pin and its place, so taking that back is only
- * unarchiving it. A closed one loses its place: what was above it is
- * remembered, and it goes back below the nearest of those that is still there.
+ * unarchiving it. A closed one loses its place: what was around it is
+ * remembered, and it goes back between the nearest of those that are still
+ * there.
  */
 
 import type { DialogRow, Intent } from "@inline/core-protocol"
@@ -15,11 +16,12 @@ import type { ActionHandle } from "./intent-outcome"
 type ClosedChat = {
   readonly chatId: ChatID
   readonly pinned: boolean
-  /** The chats above it in its part of the sidebar; undefined when that is not on screen. */
-  readonly above: readonly ChatID[] | undefined
+  /** The chats above and below it in its part of the sidebar; undefined when that was not on screen. */
+  readonly place: { readonly above: readonly ChatID[]; readonly below: readonly ChatID[] } | undefined
 }
 
-type Entry = { readonly closed: readonly ClosedChat[] } | { readonly archived: ChatID }
+/** `sent`: once it shows here. Until then there is nothing to take back. */
+type Entry = { readonly sent: PromiseLike<unknown> } & ({ readonly closed: readonly ClosedChat[] } | { readonly archived: ChatID })
 
 export type ClosedChatsOptions = {
   /** Send an intent; a refusal is shown as "Couldn't <what>". */
@@ -38,6 +40,8 @@ export class ClosedChats {
   readonly canUndo: ReadSignal<boolean>
   readonly #options: ClosedChatsOptions
   readonly #entries = signal<readonly Entry[]>([])
+  /** One at a time: where a chat goes depends on the one before. */
+  #undoing: Promise<void> = Promise.resolve()
 
   constructor(options: ClosedChatsOptions) {
     this.#options = options
@@ -52,22 +56,26 @@ export class ClosedChats {
       const pinned = dialog(chatId)?.pinned === true
       const list = pinned ? lanes.pinned : lanes.open
       const at = list?.indexOf(chatId) ?? -1
-      return { chatId, pinned, above: at < 0 ? undefined : list!.slice(0, at) }
+      return { chatId, pinned, place: at < 0 ? undefined : { above: list!.slice(0, at), below: list!.slice(at + 1) } }
     })
     if (closed.length === 0) return
-    this.#remember({ closed })
-    for (const { chatId, pinned } of closed) {
-      if (pinned) void send({ kind: "setDialogPinned", chatId, pinned: false }, "unpin the chat")
-      void send({ kind: "setDialogOpen", chatId, open: false }, "close the chat")
-    }
+    const sent = closed.flatMap(({ chatId, pinned }) => [
+      ...(pinned ? [send({ kind: "setDialogPinned", chatId, pinned: false }, "unpin the chat")] : []),
+      send({ kind: "setDialogOpen", chatId, open: false }, "close the chat"),
+    ])
+    this.#remember({ closed, sent: Promise.all(sent) })
   }
 
   /** Archive a chat. `onArchived` gets what takes it back, once it is archived here. */
   archive(chatId: ChatID, onArchived?: (undo: () => void) => void): void {
-    const entry: Entry = { archived: chatId }
+    this.archiving(chatId, this.#options.send({ kind: "setDialogArchived", chatId, archived: true }, "archive the chat"), onArchived)
+  }
+
+  /** A chat is being archived with an intent of the caller's own. */
+  archiving(chatId: ChatID, sent: ActionHandle, onArchived?: (undo: () => void) => void): void {
+    const entry: Entry = { archived: chatId, sent }
     this.#remember(entry)
-    const handle = this.#options.send({ kind: "setDialogArchived", chatId, archived: true }, "archive the chat")
-    void handle.then((first) => {
+    void sent.then((first) => {
       if (first.status === "accepted") onArchived?.(() => void this.#undo(entry))
       else this.#forget(entry)
     })
@@ -90,30 +98,33 @@ export class ClosedChats {
     return this.#entries.peek().length < before.length
   }
 
-  async #undo(entry: Entry): Promise<void> {
-    if (!this.#forget(entry)) return
-    const { dialog, lane, send } = this.#options
+  #undo(entry: Entry): Promise<void> {
+    if (this.#forget(entry)) this.#undoing = this.#undoing.then(() => this.#takeBack(entry))
+    return this.#undoing
+  }
+
+  async #takeBack(entry: Entry): Promise<void> {
+    const { dialog, send } = this.#options
+    await entry.sent
     if ("archived" in entry) {
       if (dialog(entry.archived)?.archived) void send({ kind: "setDialogArchived", chatId: entry.archived, archived: false }, "unarchive the chat")
       return
     }
-    const lanes = { pinned: [...(lane?.(true) ?? [])], open: [...(lane?.(false) ?? [])] }
-    for (const { chatId, pinned, above } of entry.closed) {
+    for (const { chatId, pinned, place } of entry.closed) {
       const row = dialog(chatId)
       // Opened again since: it is where the person put it.
       if (!row || row.open || row.pinned) continue
-      const list = pinned ? lanes.pinned : lanes.open
-      if (above && lane?.(pinned)) {
-        const after = above.findLast((id) => list.includes(id))
-        const at = after === undefined ? 0 : list.indexOf(after) + 1
-        const before = list[at]
+      if (place) {
+        const isThere = (id: ChatID) => {
+          const other = dialog(id)
+          return other !== undefined && (other.pinned === true) === pinned && (pinned || other.open === true)
+        }
+        const after = place.above.findLast(isThere)
+        const before = place.below.find(isThere)
         const moved = await this.#options.try({
           kind: "moveDialog", chatId, pinned, ...(after === undefined ? {} : { after }), ...(before === undefined ? {} : { before }),
         })
-        if (moved.status === "accepted") {
-          list.splice(at, 0, chatId)
-          continue
-        }
+        if (moved.status === "accepted") continue
       }
       // No such place any more, or not known: at the top, as a chat that is opened.
       void send(pinned ? { kind: "setDialogPinned", chatId, pinned: true } : { kind: "setDialogOpen", chatId, open: true }, "reopen the chat")
