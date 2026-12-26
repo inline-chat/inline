@@ -71,7 +71,6 @@ export class CoreProxy implements CoreEndpoint {
   private readonly subs = new Map<SubId, QueryDescriptor>()
   private readonly pending = new Map<TxId, IntentCommand>()
   private readonly queued: Command[] = []
-  private hello: Command | undefined
   private session: Command | undefined
   private readonly signals = new Map<"online" | "visibility", SignalCommand>()
 
@@ -114,9 +113,6 @@ export class CoreProxy implements CoreEndpoint {
   post(command: Command): void {
     if (this.state !== "open") return
     switch (command.kind) {
-      case "hello":
-        this.hello = command
-        break
       case "session":
         if (command.action !== "resetData") this.session = command.action === "start" ? command : undefined
         if (command.action === "signOut" && !this.route) this.queued.push(command)
@@ -143,13 +139,6 @@ export class CoreProxy implements CoreEndpoint {
       case "resync":
         if (this.withholding) return
         break
-      default: {
-        // A new command kind is a type error here until it is handled. At run
-        // time it is forwarded untouched and not replayed.
-        const unknown: never = command
-        this.route?.post(unknown)
-        return
-      }
     }
     // While detached, the state recorded above is replayed on the next route.
     this.route?.post(command)
@@ -190,7 +179,6 @@ export class CoreProxy implements CoreEndpoint {
     const fresh = !this.attachedOnce
     this.attachedOnce = true
 
-    if (this.hello) route.post(this.hello)
     if (this.session) route.post(this.session)
     for (const signal of this.signals.values()) route.post(signal)
     for (const [sub, query] of this.subs) route.post({ kind: "subscribe", sub, query })
@@ -272,9 +260,6 @@ export class CoreProxy implements CoreEndpoint {
   private receive(route: CoreEndpoint, message: CoreMessage) {
     if (route !== this.route || this.state !== "open") return
     switch (message.kind) {
-      case "hello":
-        this.emit(message)
-        return
       case "snapshot":
         this.receiveSnapshot(message.snapshot)
         return

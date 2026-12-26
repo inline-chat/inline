@@ -14,6 +14,7 @@ export {
 export {
   type CarrierHandle,
   type ConnectCarrierOptions,
+  type CoreContexts,
   type CoreHandle,
   type CreateCore,
   type InProcessCore,
@@ -26,7 +27,6 @@ export {
   serveCore,
   workerCore,
 } from "./carrier"
-export { type CoreContexts, type MultiplexOptions, multiplexEndpoint } from "./multiplex"
 export { CoreProxy, type CoreProxyOptions } from "./proxy"
 export {
   type ChannelFactory,

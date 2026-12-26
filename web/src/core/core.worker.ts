@@ -26,6 +26,6 @@ serveCore(self, () => {
   })
   return {
     open: () => host.openContext(),
-    close: () => host.close(),
+    close: () => host.shutdown(),
   }
 })

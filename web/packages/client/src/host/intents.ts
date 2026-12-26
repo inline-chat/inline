@@ -75,10 +75,10 @@ import { entitiesToProtocol } from "../queries/rows"
 import type { AuthStore } from "../auth"
 import type { ComposeActionKind } from "@inline/core-protocol"
 import { consumeDraft, saveDraft } from "./drafts"
-import { PARTICIPANT_INTENTS, runParticipantIntent, type ParticipantIntent } from "./participants"
+import { runParticipantIntent } from "./participants"
 import { SEND_TX_RECORD, newHostRecordId, writeHostRecord } from "./durable"
-import { runSettingsIntent, SETTINGS_INTENTS, type SettingsIntent } from "./settings-intents"
-import { ACCOUNT_ACTION_INTENTS, actionAnswer, runAccountAction, type AccountActionIntent } from "./account-actions"
+import { runSettingsIntent } from "./settings-intents"
+import { actionAnswer, runAccountAction } from "./account-actions"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
 import type { MovedThreads } from "./moved-threads"
@@ -222,28 +222,6 @@ export type RunIntentOptions = {
   now: number
 }
 
-const SUPPORTED = new Set<Intent["kind"]>([
-  "sendText",
-  "editText",
-  "deleteMessages",
-  "react",
-  "markRead",
-  "saveDraft",
-  "setDialogOpen",
-  "retrySync",
-  "invokeAction",
-  "submitForm",
-  ...SETTINGS_INTENTS,
-  "attachFile",
-  "discardAttachment",
-  "sendMedia",
-  "retrySend",
-  "composeAction",
-  "dismissSuggestion",
-  ...PARTICIPANT_INTENTS,
-  ...ACCOUNT_ACTION_INTENTS,
-])
-
 /**
  * Run one intent to its final result, reporting `accepted` on the way. The
  * promise settles when the outcome is known (a send waits for the server).
@@ -252,10 +230,6 @@ const SUPPORTED = new Set<Intent["kind"]>([
 export const runIntent = async (options: RunIntentOptions): Promise<void> => {
   const { account, tx, report } = options
   const intent = account.threads.redirect(options.intent)
-  if (!SUPPORTED.has(intent.kind)) {
-    report(result(tx, "rejected", { reason: "unsupported" }))
-    return
-  }
   if (account.threads.tooLate(intent)) {
     report(result(tx, "rejected", { reason: "server" }))
     return
@@ -265,70 +239,63 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     report(await here.then(() => result(tx, "confirmed"), (error: unknown) => settledResult(tx, error, undefined)))
     return
   }
-  if (intent.kind === "retrySync") {
-    account.retrySync()
-    report(result(tx, "confirmed"))
-    return
-  }
-  if (intent.kind === "updateUserSettings") {
-    return await runSettingsIntent(account, tx, intent, report, options.now)
-  }
-  if (ACCOUNT_ACTION_INTENTS.has(intent.kind)) {
-    return await runAccountAction(account, tx, intent as AccountActionIntent, report)
-  }
-  if (intent.kind === "attachFile" || intent.kind === "discardAttachment") {
-    if (!account.sends) {
-      report(result(tx, "rejected", { reason: "unsupported" }))
-      return
-    }
-    return await account.sends.run(tx, intent, report, options.now)
-  }
-  if (intent.kind === "mediaHints") {
-    // Handled by the host, which knows the context; nothing reaches here.
-    report(result(tx, "confirmed"))
-    return
-  }
-  if (SETTINGS_INTENTS.has(intent.kind)) {
-    return await runSettingsIntent(account, tx, intent as SettingsIntent, report, options.now)
-  }
-  if (PARTICIPANT_INTENTS.has(intent.kind)) {
-    return await runParticipantIntent(account, tx, intent as ParticipantIntent, report, options.now)
-  }
-
+  const { now } = options
   switch (intent.kind) {
+    case "sendText":
+      return await runSend(account, tx, intent, report, now)
+    case "retrySend":
+      return await runRetrySend(account, tx, intent, report)
+    case "attachFile":
+    case "discardAttachment":
+    case "sendMedia":
+      if (!account.sends) {
+        report(result(tx, "rejected", { reason: "unsupported" }))
+        return
+      }
+      return await account.sends.run(tx, intent, report, now)
     case "saveDraft":
-      return await runSaveDraft(account, tx, intent, report, options.now)
+      return await runSaveDraft(account, tx, intent, report, now)
     case "editText":
-      return await runEdit(account, tx, intent, report, options.now)
+      return await runEdit(account, tx, intent, report, now)
     case "deleteMessages":
       return await runDelete(account, tx, intent, report)
     case "react":
       return await runReact(account, tx, intent, report)
-    case "sendText":
-      return await runSend(account, tx, intent, report, options.now)
     case "markRead":
     case "setDialogOpen":
       return await runDialogIntent(account, tx, intent, report)
     case "invokeAction":
     case "submitForm":
       return await runMessageAction(account, tx, intent, report)
-    case "sendMedia":
-      if (!account.sends) {
-        report(result(tx, "rejected", { reason: "unsupported" }))
-        return
-      }
-      return await account.sends.run(tx, intent, report, options.now)
-    case "retrySend":
-      return await runRetrySend(account, tx, intent, report)
+    case "updateUserSettings":
+    case "setDialogNotifications":
+    case "setDialogFollow":
+    case "setDialogPinned":
+    case "moveDialog":
+    case "setDialogArchived":
+    case "setDialogTranslation":
+    case "markUnread":
+    case "readAll":
+      return await runSettingsIntent(account, tx, intent, report, now)
+    case "addChatParticipants":
+    case "removeChatParticipant":
+      return await runParticipantIntent(account, tx, intent, report, now)
     case "dismissSuggestion":
       account.dismissSuggestion?.(intent.chatId)
-      report(result(tx, "confirmed"))
-      return
+      break
     case "composeAction":
       account.setComposeAction?.(intent.chatId, intent.action)
-      report(result(tx, "confirmed"))
-      return
+      break
+    case "retrySync":
+      account.retrySync()
+      break
+    case "mediaHints":
+      // The host's, which knows the context.
+      break
+    default:
+      return await runAccountAction(account, tx, intent, report)
   }
+  report(result(tx, "confirmed"))
 }
 
 /** Send again a failed send from this device: a media send through its coordinator, a text send through the outbox. */

@@ -139,7 +139,6 @@ export type AppRuntimeOptions<S extends SignInModelLike> = {
   /** `localStorage`: workspaces and layouts, keyed by account. */
   readonly storage?: StorageLike
   readonly buildId?: string
-  readonly protocol?: number
   /**
    * The session history to bind each workspace to (the browser's, wrapped by
    * `createSessionHistory`, whose `endSession` the runtime calls when an
@@ -265,8 +264,6 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       session: {
         connect: (userId) => this.#connect(userId),
         clock: options.clock,
-        ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
-        ...(options.protocol !== undefined ? { protocol: options.protocol } : {}),
         ...(options.storage ? { storage: options.storage } : {}),
         ...(options.opener ? { opener: options.opener } : {}),
       },

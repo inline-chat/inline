@@ -1,5 +1,5 @@
 import type { Command, CoreEndpoint, CoreMessage, CoreMessageListener, Intent, Patch } from "@inline/core-protocol"
-import { CoreProxy, multiplexEndpoint } from "@inline/link"
+import { CoreProxy } from "@inline/link"
 import { FakeCore, FakeDurable, RecordingUi } from "@inline/link/testing"
 import { describe, expect, it } from "vitest"
 
@@ -82,11 +82,10 @@ describe("proxy", () => {
 
   it("replays subscriptions, resyncs and re-sends unaccepted intents on a new route", async () => {
     const durable = new FakeDurable()
-    const first = multiplexEndpoint(new FakeCore(durable))
+    const first = new FakeCore(durable)
     const p = proxy()
     const ui = new RecordingUi(p)
-    p.attach(first.open("tab"))
-    p.post({ kind: "hello", buildId: "build-1", protocol: 0 })
+    p.attach(first.open())
     p.post({ kind: "subscribe", sub: 1, query: { kind: "core" } })
     p.post({ kind: "subscribe", sub: 2, query: windowQuery })
     p.post({ kind: "signal", signal: { kind: "online", online: true } })
@@ -96,18 +95,17 @@ describe("proxy", () => {
 
     // The core goes away. Commands posted meanwhile wait.
     p.detach()
-    void first.close()
+    first.close()
     p.post(send("t2"))
     p.post({ kind: "subscribe", sub: 3, query: { kind: "core" } })
     p.post({ kind: "unsubscribe", sub: 3 })
     expect(p.pendingIntents()).toEqual(["t2"])
 
     const secondCore = new FakeCore(durable)
-    p.attach(multiplexEndpoint(secondCore).open("tab"))
+    p.attach(secondCore.open())
     await flush()
 
     expect(secondCore.received.map((command) => command.kind)).toEqual([
-      "hello",
       "signal",
       "subscribe",
       "subscribe",
@@ -128,7 +126,7 @@ describe("proxy", () => {
     const firstCore = new FakeCore(durable)
     const p = proxy()
     const ui = new RecordingUi(p)
-    p.attach(multiplexEndpoint(firstCore).open("tab"))
+    p.attach(firstCore.open())
     p.post({ kind: "subscribe", sub: 1, query: windowQuery })
     await flush()
     // The core commits, then dies before its result is delivered.
@@ -141,7 +139,7 @@ describe("proxy", () => {
     p.detach()
 
     const secondCore = new FakeCore(durable)
-    p.attach(multiplexEndpoint(secondCore).open("tab"))
+    p.attach(secondCore.open())
     await flush()
 
     expect(secondCore.commandsOf("intent")).toHaveLength(1)

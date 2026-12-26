@@ -18,14 +18,14 @@ import { DemoWorld } from "./demo-world"
 const enabled = typeof process !== "undefined" && process.env.DEMO_TIMINGS === "1"
 
 /** Resolve once `predicate` holds after a message from the core. */
-const when = (ui: TestContext, host: CoreHost, predicate: () => boolean) =>
+const when = (ui: TestContext, predicate: () => boolean) =>
   new Promise<void>((resolve, reject) => {
     if (predicate()) return resolve()
     const timeout = setTimeout(() => {
       unsubscribe()
       reject(new Error("timed out"))
     }, 120_000)
-    const unsubscribe = host.subscribe(() => {
+    const unsubscribe = ui.endpoint.subscribe(() => {
       queueMicrotask(() => {
         if (!predicate()) return
         clearTimeout(timeout)
@@ -33,7 +33,6 @@ const when = (ui: TestContext, host: CoreHost, predicate: () => boolean) =>
         resolve()
       })
     })
-    void ui
   })
 
 const mediaCost = (world: DemoWorld) => {
@@ -53,22 +52,22 @@ const measure = async (scale: DemoScale) => {
     createTransport: () => world.transport,
     logger: new Log("Core", { sink: false }),
   })
-  const ui = new TestContext(host)
+  const ui = new TestContext(host.openContext())
   ui.post({ kind: "session", action: "start", session: { userId: DEMO_USER_ID as UserID, token: "demo" } })
   ui.subscribeTo(1, { kind: "core" })
   ui.subscribeTo(2, { kind: "sidebar", mode: "inbox" })
   await world.ready
   const seeded = elapsed()
-  await when(ui, host, () => ui.list(2).length > 0)
+  await when(ui, () => ui.list(2).length > 0)
   const sidebar = elapsed()
   const first = (ui.rows(2)[0] as DialogRow).chatId as ChatID
   const opened = performance.now()
   ui.subscribeTo(3, { kind: "chatWindow", chatId: first, anchor: "latest" })
-  await when(ui, host, () => ui.list(3).length > 0)
+  await when(ui, () => ui.list(3).length > 0)
   const firstRows = Math.round(performance.now() - opened)
   // What the server's latest page holds (seeded holes are skipped).
   const count = world.server?.lazy(BigInt(first))?.idsBefore(undefined, 50).length ?? 0
-  await when(ui, host, () => ui.list(3).length >= count)
+  await when(ui, () => ui.list(3).length >= count)
   const window = Math.round(performance.now() - opened)
   await host.idle()
   const result = {

@@ -16,12 +16,6 @@ export { TransactionId as TransactionIdFactory } from "./transaction-id"
 export type { TransactionWrapper } from "./transaction-wrapper"
 export { Transactions } from "./transactions"
 export { decodePendingTransaction } from "./transaction-registry"
-export {
-  decodeCoreTransaction,
-  encodeCoreTransaction,
-  UnsupportedCoreTransaction,
-  type CoreTransactionEnvelope,
-} from "./core-transaction-codec"
 export { GetMeTransaction, getMe } from "./get-me"
 export { GetChatsTransaction, getChats } from "./get-chats"
 export { LogOutTransaction, logOut } from "./log-out"

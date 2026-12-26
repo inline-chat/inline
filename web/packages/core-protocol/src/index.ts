@@ -53,8 +53,6 @@ export * from "./content"
 export * from "./data"
 export * from "./unseen-draft"
 
-export const CORE_PROTOCOL_VERSION = 0
-
 // ---------------------------------------------------------------------------
 // Identity
 
@@ -1029,7 +1027,6 @@ export type BrowserSignal =
   | { kind: "wake" }
 
 export type Command =
-  | { kind: "hello"; buildId: string; protocol: number }
   | { kind: "session"; action: "start"; session: SessionInfo }
   | { kind: "session"; action: "signOut" }
   /** Only while the core resource says `damaged`: remove the account's data from this device and start again, still signed in. */
@@ -1090,7 +1087,6 @@ export type Snapshot = {
 }
 
 export type CoreMessage =
-  | { kind: "hello"; buildId: string; protocol: number }
   | { kind: "patch"; patch: Patch }
   | { kind: "snapshot"; snapshot: Snapshot }
 

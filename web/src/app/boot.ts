@@ -24,7 +24,6 @@
 import { AuthStore, BrowserAuthSessionPersistence } from "@inline/auth/core"
 import { safeLink } from "@inline/chat-ui"
 import { getApiBaseUrl, getServerUrl } from "@inline/config"
-import { CORE_PROTOCOL_VERSION } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { Log, LogRingBuffer } from "@inline/log"
 import { createWebPlatform, writeClipboardText, type ClipboardDocument } from "@inline/platform"
@@ -291,7 +290,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     metrics,
     ...(browserStorage ? { storage: browserStorage } : {}),
     buildId: BUILD_ID,
-    protocol: CORE_PROTOCOL_VERSION,
     history: () => history,
     eraseAccountData: async (userId) => {
       try {

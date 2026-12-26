@@ -167,7 +167,7 @@ export class ModelHost {
       now: () => this.time.now(),
       ...this.hostOptions,
     })
-    this.ui = new TestContext(this.host)
+    this.ui = new TestContext(this.host.openContext())
     // The browser's word comes with the network it is about. `claimNetwork` says it alone.
     const post = this.ui.post.bind(this.ui)
     this.claimNetwork = (claimed) => post({ kind: "signal", signal: { kind: "online", online: claimed } })

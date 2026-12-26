@@ -81,7 +81,7 @@ const start = async (pageSize = 20, backoffDelayMs?: () => number, rows = seed()
     now: () => 1_000_000,
   })
   hosts.push(host)
-  const ui = new TestContext(host)
+  const ui = new TestContext(host.openContext())
   ui.post({ kind: "session", action: "start", session: { userId: me, token: "token" } })
   ui.subscribeTo(1, { kind: "core" })
   await ui.until(() => ui.core(1)?.phase === "ready", "ready")
@@ -261,7 +261,7 @@ describe("invariant 5: chat windows follow certified history", () => {
       now: () => 1_000_000,
     })
     hosts.push(host)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     ui.post({ kind: "session", action: "start", session: { userId: me, token: "token" } })
     ui.subscribeTo(1, { kind: "core" })
     await ui.until(() => ui.core(1)?.phase === "ready", "ready")
@@ -375,7 +375,7 @@ describe("invariant 5: chat windows follow certified history", () => {
       now: () => 1_000_000,
     })
     hosts.push(host)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     ui.post({ kind: "session", action: "start", session: { userId: me, token: "token" } })
     ui.subscribeTo(1, { kind: "core" })
     await ui.until(() => ui.core(1)?.phase === "ready", "ready")
@@ -576,7 +576,7 @@ describe("invariant 5: chat windows follow certified history", () => {
       now: () => 1_000_000,
     })
     hosts.push(host)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     // The rows of the last visit show at once; their reader is at the top before the core has started.
     ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
     ui.post({ kind: "ensure", sub: 2, range: "older" })

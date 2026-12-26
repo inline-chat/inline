@@ -67,18 +67,6 @@ export type SettingsIntent = Extract<
   }
 >
 
-export const SETTINGS_INTENTS = new Set<Intent["kind"]>([
-  "updateUserSettings",
-  "setDialogNotifications",
-  "setDialogFollow",
-  "setDialogPinned",
-  "moveDialog",
-  "setDialogArchived",
-  "setDialogTranslation",
-  "markUnread",
-  "readAll",
-])
-
 export type SettingsAccount = {
   readonly db: Db
   readonly auth: AuthStore

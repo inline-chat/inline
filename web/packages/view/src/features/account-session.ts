@@ -91,10 +91,6 @@ export type AccountSessionOptions = {
   readonly userId: UserID
   readonly token: string
   readonly connect: AccountConnector
-  /** Sent in `hello`. Without it no `hello` is posted (tests). */
-  readonly buildId?: string
-  /** Protocol version for `hello`. */
-  readonly protocol?: number
   readonly clock: Clock
   /** Wall clock in milliseconds since the epoch. Default `Date.now`. */
   readonly now?: () => number
@@ -295,9 +291,6 @@ export class AccountSession {
     this.intents = new IntentTracker({ core: this.core, store: this.client.store })
     this.drafts = new DraftSaves(this.client)
 
-    if (options.buildId !== undefined) {
-      this.core.post({ kind: "hello", buildId: options.buildId, protocol: options.protocol ?? 0 })
-    }
     this.core.post({ kind: "session", action: "start", session: { userId: options.userId, token: options.token } })
 
     // After the session start (the core answers a subscription made before it

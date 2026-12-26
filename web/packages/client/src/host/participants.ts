@@ -46,8 +46,6 @@ import { rejectionReason } from "./errors"
 
 export type ParticipantIntent = Extract<Intent, { kind: "addChatParticipants" | "removeChatParticipant" }>
 
-export const PARTICIPANT_INTENTS = new Set<Intent["kind"]>(["addChatParticipants", "removeChatParticipant"])
-
 export type ParticipantAccount = {
   readonly db: Db
   readonly auth: AuthStore

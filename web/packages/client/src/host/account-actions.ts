@@ -103,47 +103,6 @@ export type AccountActionIntent = Extract<
   }
 >
 
-export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
-  "createThread",
-  "openDirectChat",
-  "createReplyThread",
-  "updateProfile",
-  "setProfilePhoto",
-  "listSessions",
-  "botCommands",
-  "revokeSession",
-  "createSpace",
-  "joinSpaceByInvite",
-  "joinPublicSpace",
-  "spaceInviteLink",
-  "inviteToSpace",
-  "leaveSpace",
-  "updateChatInfo",
-  "deleteChat",
-  "clearChatHistory",
-  "forwardMessages",
-  "pinMessage",
-  "removeLinkPreview",
-  "unreadActivity",
-  "translateMessages",
-  "readActivity",
-  "setMemberRole",
-  "removeMember",
-  "setChatVisibility",
-  "moveThread",
-  "deleteSpace",
-  "createUserGroup",
-  "updateUserGroup",
-  "deleteUserGroup",
-  "listBots",
-  "createBot",
-  "revealBotToken",
-  "rotateBotToken",
-  "deleteBot",
-  "updateBot",
-  "stopAgent",
-])
-
 export type AccountActionsAccount = {
   readonly userId: UserID
   readonly db: Db

@@ -1,6 +1,6 @@
 /**
- * The core host for one account at a time. It implements `CoreEndpoint`
- * in-process: UI contexts post commands and receive patches. `link` carries
+ * The core host for one account at a time. Each UI context has a `CoreEndpoint`
+ * on it (`openContext`): it posts commands and receives patches. `link` carries
  * the same interface across a worker or between tabs; nothing here knows
  * about either.
  *
@@ -13,7 +13,6 @@
  * - Sign-out and server revocation stop the core and erase the replica.
  */
 import {
-  CORE_PROTOCOL_VERSION,
   type BrowserSignal,
   type Command,
   type ConnectionState,
@@ -174,10 +173,9 @@ export class HostContext implements CoreEndpoint {
   }
 }
 
-export class CoreHost implements CoreEndpoint {
+export class CoreHost {
   private readonly log: Log
   private readonly contexts = new Set<HostContext>()
-  private readonly primary: HostContext
   private readonly now: () => number
   private readonly pageSize: number
 
@@ -231,27 +229,6 @@ export class CoreHost implements CoreEndpoint {
     this.log = options.logger ?? new Log("Core.Host")
     this.now = options.now ?? Date.now
     this.pageSize = Math.min(200, Math.max(1, options.pageSize ?? 50))
-    this.primary = this.openContext()
-  }
-
-  // -------------------------------------------------------------------------
-  // CoreEndpoint (the primary context)
-
-  post(command: Command): void {
-    this.primary.post(command)
-  }
-
-  subscribe(listener: CoreMessageListener): () => void {
-    return this.primary.subscribe(listener)
-  }
-
-  /**
-   * The host as an endpoint owns the core: closing it shuts the core down
-   * (see `shutdown`) and resolves once storage and the connection are
-   * released. Contexts from `openContext` close on their own.
-   */
-  close(): Promise<void> {
-    return this.shutdown()
   }
 
   // -------------------------------------------------------------------------
@@ -270,11 +247,6 @@ export class CoreHost implements CoreEndpoint {
     this.contexts.add(context)
     this.scheduleFlush()
     return context
-  }
-
-  /** Alias of `openContext`. */
-  connect(): HostContext {
-    return this.openContext()
   }
 
   /** The current `core` resource. */
@@ -356,13 +328,6 @@ export class CoreHost implements CoreEndpoint {
 
   private handle(context: HostContext, command: Command) {
     switch (command.kind) {
-      case "hello":
-        context.emit({
-          kind: "hello",
-          buildId: this.options.buildId,
-          protocol: CORE_PROTOCOL_VERSION,
-        })
-        return
       case "session":
         if (command.action === "start") {
           const session = command.session

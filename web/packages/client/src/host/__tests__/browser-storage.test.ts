@@ -66,7 +66,7 @@ const start = async () => {
     createTransport: () => new ScriptedTransport(),
     logger: new Log("Test", { sink: false }),
   })
-  stops.push(() => host.close())
+  stops.push(() => host.shutdown())
   const ui = new TestContext(host.openContext())
   ui.subscribeTo(1, { kind: "core" })
   ui.post({ kind: "session", action: "start", session: { userId: self, token: "1:token" } } as never)
