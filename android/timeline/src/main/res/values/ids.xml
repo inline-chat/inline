@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android keeps a view's place only if it has a fixed ID. -->
+    <item name="timeline" type="id" />
+</resources>
