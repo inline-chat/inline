@@ -8,7 +8,7 @@
  * else stateful.
  */
 
-import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRow, RowKey, SpaceRow, UserGroupRow, UserRow } from "@inline/core-protocol"
+import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, RowKey, SpaceRow, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
@@ -146,6 +146,8 @@ export class ThreadPlacement {
   readonly form: ActionForm
   readonly chat: ReadSignal<ChatRow | undefined>
   readonly spaces: SpacesList
+  /** The viewer's role in the thread's space. */
+  readonly role: ReadSignal<MemberRole | undefined>
   readonly #participants: ReadSignal<readonly UserID[]>
   readonly #unsubscribe: () => void
 
@@ -158,6 +160,11 @@ export class ThreadPlacement {
     const store = session.client.store
     const row = store.row("chat", chatId)
     this.chat = computed(() => row.get() as ChatRow | undefined)
+    this.role = computed(() => {
+      const spaceId = this.chat.get()?.spaceId
+      if (spaceId === undefined) return undefined
+      return this.spaceMembers(spaceId).get().find(({ member }) => member.userId === session.userId)?.member.role
+    })
     const roster = session.client.subscribe({ kind: "chatParticipants", chatId })
     this.#unsubscribe = () => roster.unsubscribe()
     this.#participants = computed(() =>

@@ -108,6 +108,15 @@ describe("a thread's settings", () => {
     expect(deleted).toEqual(["Chat deleted"])
   })
 
+  it("offers Delete Chat only to who may delete it: its creator and the space's admins", async () => {
+    h.core.setSpaceMembers(team, [{ userId: me, role: "member" }, { userId: ada, role: "owner" }])
+    await open({ createdBy: ada, spaceId: team, isPublic: true })
+    expect(has("Delete Chat…")).toBe(false)
+    h.core.setSpaceMembers(team, [{ userId: me, role: "admin" }, { userId: ada, role: "owner" }])
+    await settle()
+    expect(has("Delete Chat…")).toBe(true)
+  })
+
   it("makes a thread public only after the alert, which stays to say why it could not", async () => {
     await open({ spaceId: team, isPublic: false })
     update(() => {

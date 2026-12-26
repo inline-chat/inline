@@ -30,6 +30,7 @@ import type { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
+import { canDeleteChat } from "../chat/chat-exit"
 import { ChatExitLauncher } from "../chat/ChatExitDialog"
 import { AddPeopleBody } from "../chat-info"
 import { ConfirmDialog } from "./ConfirmDialog"
@@ -751,6 +752,10 @@ export function ThreadSettings(
 ) {
   const form = createModel(() => new ActionForm(props.session))
   const busy = () => form.busy.get()
+  // Chat info can move to another chat while this stays: a new chat builds a new model.
+  const chatId = createMemo(() => props.chatId)
+  const placement = createDerivedModel(() => new ThreadPlacement(props.session, chatId()))
+  const deletable = () => canDeleteChat(placement().chat.get(), props.session.userId, placement().role.get())
   // View-local: Delete Chat's alert, a fresh one each time it is asked for.
   const [deleting, setDeleting] = createSignal<object | undefined>(undefined)
   const submit = async (event: FormSubmitEvent) => {
@@ -802,14 +807,16 @@ export function ThreadSettings(
           </div>
         </form>
       </Show>
-      <ThreadPlacementForm session={props.session} chatId={props.chatId} />
-      <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
-        <div {...stylex.attrs(styles.actions, styles.start)}>
-          <Button variant="destructive" onClick={() => setDeleting({})}>
-            Delete Chat…
-          </Button>
+      <ThreadPlacementForm session={props.session} model={placement()} />
+      <Show when={deletable()}>
+        <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
+          <div {...stylex.attrs(styles.actions, styles.start)}>
+            <Button variant="destructive" onClick={() => setDeleting({})}>
+              Delete Chat…
+            </Button>
+          </div>
         </div>
-      </div>
+      </Show>
       <Show when={deleting()} keyed>
         {(_asked) => (
           <ChatExitLauncher
@@ -826,17 +833,11 @@ export function ThreadSettings(
 }
 
 /** Public or private, and which space (or Home): the Mac's thread visibility and Move Thread. */
-function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
-  // Chat info can move to another chat while this stays: a new chat builds a new model.
-  const chatId = createMemo(() => props.chatId)
-  const model = createDerivedModel(() => new ThreadPlacement(props.session, chatId()))
+function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
+  const model = () => props.model
   const chat = () => model().chat.get()
   const spaces = () => model().spaces.spaces.get()
   const busy = () => model().form.busy.get()
-  const spaceMembers = () => {
-    const spaceId = chat()?.spaceId
-    return spaceId !== undefined ? model().spaceMembers(spaceId).get() : noMembers
-  }
   // View-local: choosing who keeps a thread made private.
   const [choosing, setChoosing] = createSignal(false)
   const publishing = createModel(() => new Confirmation(props.session))
@@ -844,9 +845,8 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
   const editable = () => {
     const row = chat()
     if (!row || row.peerUserId !== undefined) return undefined
-    const me = props.session.userId
-    const role = spaceMembers().find(({ member }) => member.userId === me)?.member.role
-    if (row.createdBy !== me && role !== "owner" && role !== "admin") return undefined
+    const role = model().role.get()
+    if (row.createdBy !== props.session.userId && role !== "owner" && role !== "admin") return undefined
     return row
   }
   const current = () => chat()?.spaceId
@@ -942,8 +942,6 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
 
 /** A destructive button's second click counts only after this long (not the same double click). */
 const CONFIRM_DELAY_MS = 400
-
-const noMembers: readonly SpaceMemberEntry[] = []
 
 /** The space's user groups: everyone sees them; admins and the owner create, edit and delete them. */
 function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly SpaceMemberEntry[]; canManage: boolean }) {
