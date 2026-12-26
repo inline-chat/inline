@@ -113,6 +113,33 @@ struct BillingFormatTests {
       $0.status = "active"
     }
     #expect(BillingFormat.status(comp) == "Provided by Inline")
+    let credit = BillingSubscription.with {
+      $0.plan = "business"
+      $0.funding = "wallet"
+      $0.status = "active"
+      $0.seats = 5
+      $0.paidThrough = 1_804_680_000
+    }
+    #expect(BillingFormat.summary(credit).hasPrefix("Business · Paid from credit through "))
+    #expect(BillingFormat.summary(credit).hasSuffix(" · 5 seats"))
+  }
+
+  @Test func aFailedCardKeepsThePlanInViewForItsPayerOnly() {
+    var account = BillingAccount.with {
+      $0.subscription = .with {
+        $0.plan = "pro"
+        $0.funding = "stripe"
+        $0.status = "past_due"
+        $0.canManage = true
+      }
+    }
+    #expect(BillingFormat.showsPlan(account))
+    #expect(BillingFormat.status(account.subscription).contains("Update your card"))
+    account.subscription.canManage = false
+    #expect(!BillingFormat.showsPlan(account))
+    account.isPro = true
+    #expect(BillingFormat.showsPlan(account))
+    #expect(!BillingFormat.showsPlan(BillingAccount()))
   }
 
   @Test func seatReviewMatchesTheServerWireFormat() throws {
