@@ -1,3 +1,4 @@
+import { signal } from "@inline/reactive"
 import { ContextMenuController, Lazy, type MenuKitCore } from "@inline/ui"
 import { describe, expect, it } from "vitest"
 import { MessageActionsController, menuEntries, quickActions, type MessageAction } from "./actions"
@@ -94,6 +95,22 @@ describe("row menu, loaded on first use", () => {
     expect(menu?.entries.peek().map((entry) => entry.id)).toEqual(["edit", "delete"])
     menu?.close()
     expect(controller.menuRowId.peek()).toBeNull()
+    controller.dispose()
+  })
+
+  it("a menu asked for before the list is here opens with the list", async () => {
+    const list = signal<MessageAction[] | undefined>(undefined)
+    const kit = new Lazy<MenuKitCore>(async () => {
+      list.set(actions())
+      return { ContextMenuController }
+    })
+    const controller = new MessageActionsController({ actionsFor: () => list.get(), menuKit: kit })
+    expect(controller.actionsFor("7:1")).toEqual([])
+    controller.openMenu("7:1", { x: 10, y: 20, width: 24, height: 24 })
+    expect(controller.menuRowId.peek()).toBe("7:1")
+    await kit.load()
+    await Promise.resolve()
+    expect(controller.contextMenu.controller.peek()?.menu.entries.peek().map((entry) => entry.id)).toEqual(["edit", "delete"])
     controller.dispose()
   })
 

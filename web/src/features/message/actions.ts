@@ -63,8 +63,10 @@ export type MessageAction = {
 /**
  * The actions for a row, in menu order. Called while the menu is built (inside
  * a computed: signals it reads are tracked) and when a row becomes active.
+ * Undefined while the list's code is on its way: a menu asked for then opens
+ * when `menuKit` has it.
  */
-export type MessageActionsSource = (rowId: MessageRowId) => readonly MessageAction[]
+export type MessageActionsSource = (rowId: MessageRowId) => readonly MessageAction[] | undefined
 
 /** The attribute every message row carries, naming its row ID. */
 export const MESSAGE_ROW_ATTRIBUTE = "data-message-row"
@@ -164,14 +166,14 @@ export class MessageActionsController {
       ...(options.menuKit ? { kit: options.menuKit } : {}),
       items: () => {
         const rowId = this.#menuRow.get()
-        return rowId === null ? [] : menuEntries(options.actionsFor(rowId), rowId)
+        return rowId === null ? [] : menuEntries(options.actionsFor(rowId) ?? [], rowId)
       },
       shouldOpen: (event) => {
         // Links keep the browser's menu (open in new tab, copy link); so do fields.
         if (isLinkOrEditable(event.target)) return false
         const rowId = rowIdOf(event.target)
         if (rowId === null) return false
-        if (options.actionsFor(rowId).length === 0) return false
+        if (options.actionsFor(rowId)?.length === 0) return false
         this.#menuRow.set(rowId)
         return true
       },
@@ -190,7 +192,7 @@ export class MessageActionsController {
 
   /** The actions for a row. */
   actionsFor(rowId: MessageRowId): readonly MessageAction[] {
-    return this.#options.actionsFor(rowId)
+    return this.#options.actionsFor(rowId) ?? []
   }
 
   /**
@@ -225,7 +227,7 @@ export class MessageActionsController {
   /** Open the row's menu at a rectangle. From a `button` (the "more" quick action), its next click closes it. */
   openMenu(rowId: MessageRowId, anchor: Rect, options: { keyboard?: boolean; button?: Element } = {}): void {
     if (options.button && this.contextMenu.isOpenFrom(options.button)) return this.contextMenu.close()
-    if (this.#options.actionsFor(rowId).length === 0) return
+    if (this.#options.actionsFor(rowId)?.length === 0) return
     this.contextMenu.close({ restoreFocus: false })
     this.#menuRow.set(rowId)
     this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false, button: options.button ?? null })

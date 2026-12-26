@@ -384,6 +384,24 @@ describe("SidebarController", () => {
     expect(s.controller.unreadBelow.peek().target).toBeGreaterThan(14)
   })
 
+  it("before the list of actions is here: a menu waits for it, and the close button closes the chat when it comes", async () => {
+    const s = setup()
+    const { rows, dialogs } = seed(3)
+    s.deliver(rows, dialogs)
+    s.time.frame()
+    const closed: string[] = []
+    let here = false
+    s.controller.setCallbacks({ actions: (item) => (here ? [{ id: "close", label: "Close", run: () => void closed.push(item.title) }] : undefined) })
+    expect(s.controller.targetMenu(rowKeyOf(dialogs[1]!))).toBe(true)
+    expect(s.controller.close(rowKeyOf(dialogs[0]!))).toBe(true)
+    expect(closed).toEqual([])
+    here = true
+    await s.controller.contextMenu.warm()
+    await Promise.resolve()
+    expect(closed).toEqual(["Chat 1"])
+    s.controller.dispose()
+  })
+
   it("supplies the context menu from the caller's actions for one row", async () => {
     const s = setup()
     await s.controller.contextMenu.warm()

@@ -20,6 +20,7 @@ import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "./focus"
 import { BackIcon, BellIcon, ChevronIcon, GearIcon, PlusIcon, SearchIcon, SidebarIcon } from "./icons"
+import { menuKitWith } from "../features/chat/menu-kit"
 import { SidebarView } from "../features/sidebar"
 import { modeLabels, switchModes } from "../features/sidebar/labels"
 import type { PaneId } from "@inline/view"
@@ -29,6 +30,8 @@ import { SidebarStatus } from "./StatusSurfaces"
 import { TitleStrip } from "./TitleStrip"
 
 export function SidebarColumn(props: { services: AppServices; shell: ShellModel }) {
+  // A row's menu needs its list too, which comes with the content chunk.
+  const rowMenus = createModel(() => menuKitWith(props.services.views.content))
   return (
     <nav
       ref={attach(props.shell.sidebarElement)}
@@ -49,7 +52,8 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           ready={props.shell.sidebarReady}
           failed={props.shell.sidebarFailed}
           onRetry={() => void props.shell.session.retrySync()}
-          actions={props.shell.session.actions.sidebarActionsFor}
+          actions={(item) => props.services.views.content.value.get()?.sidebarRowActions(props.shell.session.actions, item)}
+          menuKit={rowMenus}
           typingFor={props.shell.typingFor}
           handle={props.shell.sidebarHandle}
           density={props.services.appearance.sidebarItemSize.get()}

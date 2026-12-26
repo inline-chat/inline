@@ -4,7 +4,7 @@ import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
 import { message } from "@inline/reactive/testing"
 import type { DialogController, PopoverController } from "@inline/ui"
-import { AccountSession } from "@inline/view/features"
+import { AccountSession, messageRowActions } from "@inline/view/features"
 import { MessageSelection } from "./message-selection"
 import { describe, expect, it } from "vitest"
 import { coreHarness, microtasks } from "../../app/test-fixtures"
@@ -90,11 +90,12 @@ const setup = async (layers?: MessageActionsOptions["layers"]) => {
     },
   }
   const intents = () => core.endpoint.commands("intent").map((command) => command.intent as { kind: string })
-  return { time, core, session, lease, actions, toasts, copied, composer, calls, intents }
+  const actionsFor = (rowId: string) => messageRowActions(session.actions, rowId)
+  return { time, core, session, lease, actions, actionsFor, toasts, copied, composer, calls, intents }
 }
 
 const run = (s: Awaited<ReturnType<typeof setup>>, row: MessageRow, id: string) => {
-  const action = s.actions.actionsFor(row.id).find((candidate) => candidate.id === id)
+  const action = s.actionsFor(row.id).find((candidate) => candidate.id === id)
   if (!action) throw new Error(`no ${id} action`)
   action.run({ rowId: row.id, via: "menu" })
 }
@@ -107,7 +108,7 @@ describe("message actions", () => {
     run(s, own, "edit")
     expect(s.calls).toEqual([`reply:${"1" as MessageID}`, "focus", `edit:${"2" as MessageID}:from me`, "focus"])
     // Not offered on someone else's message.
-    expect(s.actions.actionsFor(theirs.id).map((action) => action.id)).not.toContain("edit")
+    expect(s.actionsFor(theirs.id).map((action) => action.id)).not.toContain("edit")
     stop()
     run(s, theirs, "reply")
     expect(s.calls).toHaveLength(4)
@@ -240,7 +241,7 @@ describe("message actions", () => {
       return standIns(callbacks)
     })
     // The real row actions controller of the chat's list (no DOM here: its own anchor is null).
-    const list = new MessageActionsController({ actionsFor: s.actions.actionsFor })
+    const list = new MessageActionsController({ actionsFor: s.actionsFor })
     const asked: string[] = []
     const reactButton = { x: 40, y: 300, width: 24, height: 24 }
     const detach = s.actions.registerPickerAnchors(chat, {
@@ -322,11 +323,11 @@ describe("message actions", () => {
   it("Add Reaction again closes the picker it opened; another message's button moves it there", async () => {
     // The kit's own popover, and the row actions as the chat's list has them.
     const s = await setup(kitLayers)
-    const list = new MessageActionsController({ actionsFor: s.actions.actionsFor })
+    const list = new MessageActionsController({ actionsFor: s.actionsFor })
     const detach = s.actions.registerPickerAnchors(chat, list)
     const addReaction = (row: MessageRow) => {
       const button = document.body.appendChild(document.createElement("button"))
-      const action = s.actions.actionsFor(row.id).find((candidate) => candidate.id === "react")!
+      const action = s.actionsFor(row.id).find((candidate) => candidate.id === "react")!
       return () => {
         button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
         list.runQuick(row.id, action, { x: 1, y: 2, width: 24, height: 24 }, button)
@@ -354,7 +355,7 @@ describe("message actions", () => {
 
   it("a picker opened from the message's menu stands at its Add Reaction button, which closes it", async () => {
     const s = await setup(kitLayers)
-    const list = new MessageActionsController({ actionsFor: s.actions.actionsFor })
+    const list = new MessageActionsController({ actionsFor: s.actionsFor })
     const element = document.body.appendChild(document.createElement("div"))
     const row = element.appendChild(document.createElement("div"))
     row.setAttribute(MESSAGE_ROW_ATTRIBUTE, theirs.id)
@@ -365,7 +366,7 @@ describe("message actions", () => {
     run(s, theirs, "react")
     expect(s.actions.picker?.isOpen.peek()).toBe(true)
     button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
-    list.runQuick(theirs.id, s.actions.actionsFor(theirs.id).find((action) => action.id === "react")!, undefined, button)
+    list.runQuick(theirs.id, s.actionsFor(theirs.id).find((action) => action.id === "react")!, undefined, button)
     expect(s.actions.picker?.isOpen.peek()).toBe(false)
     detach()
     detachList()

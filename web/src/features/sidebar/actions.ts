@@ -42,8 +42,11 @@ export type SidebarAction =
     }
   | { readonly kind: "separator"; readonly id: string }
 
-/** The actions for one item, read when its menu opens (and again if the item changes while open). */
-export type SidebarActions = (item: SidebarItem) => readonly SidebarAction[]
+/**
+ * The actions for one item, read when its menu opens (and again if the item changes while open).
+ * Undefined while the list's code is on its way: a menu asked for then opens when `menuKit` has it.
+ */
+export type SidebarActions = (item: SidebarItem) => readonly SidebarAction[] | undefined
 
 /** Map actions to the kit's menu entries. Leading, trailing and doubled separators are dropped. */
 export const toMenuEntries = (actions: readonly SidebarAction[]): MenuEntry[] => {

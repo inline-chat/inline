@@ -144,5 +144,5 @@ The sidebar's title strip is the app's (`web/src/app/SidebarColumn.tsx`, `TitleS
 
 - `SidebarModel`: a `ready` (answered) signal per mode, and holding the previous list across `setMode` in the model; then the view's hold and the `ready` prop can go.
 - `SidebarItem`: the last message's sender for thread previews ("Ada: …").
-- Done (fifth integration pass): `SessionActions.sidebarActionsFor` lists Notifications ▸ and Follow or Unfollow Thread after Archive, and `SidebarRowAction` takes the `radio` and `submenu` variants; the app passes `typingFor`.
+- Done (fifth integration pass): `sidebarRowActions` (`@inline/view/features`) lists Notifications ▸ and Follow or Unfollow Thread after Archive, and `SidebarRowAction` takes the `radio` and `submenu` variants; the app passes `typingFor`.
 - The command registry should own the modifier-to-intent map; Cmd-click will collide with multi-select toggling (phase 3).

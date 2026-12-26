@@ -35,6 +35,7 @@ import {
   combineParts,
   Lazy,
   LazyContextMenu,
+  menuKit,
   systemClock,
   Timer,
   type Clock,
@@ -44,7 +45,7 @@ import {
 } from "@inline/ui"
 import { detectOS, type OpenIntent, type OS } from "@inline/view"
 import type { SidebarItem, SidebarMode, SidebarModel, SidebarPlace } from "@inline/view/features"
-import { toMenuEntries, type SidebarActions } from "./actions"
+import { toMenuEntries, type SidebarAction, type SidebarActions } from "./actions"
 import { sameActivityStatus, type SidebarActivityStatus, type SidebarTypingSource } from "./activity"
 import {
   contentHeight,
@@ -133,7 +134,7 @@ export type SidebarControllerOptions = {
   /** Assumed before the scroller is measured, so the first render covers a tall window. */
   readonly initialViewportHeight?: number
   readonly label?: string
-  /** Where the context menu's code comes from. Default the kit's shared menu chunk; tests pass their own. */
+  /** Where the context menu's code comes from, and the code of `actions` when that loads too. Default the kit's shared menu chunk. */
   readonly menuKit?: MenuKitSource
 }
 
@@ -223,6 +224,7 @@ export class SidebarController {
   #callbacks: SidebarCallbacks = {}
   readonly #activitySignals = new Map<RowKey, ReadSignal<SidebarActivityStatus | undefined>>()
   readonly #ready: ReadSignal<boolean>
+  readonly #menuKit: MenuKitSource
   readonly #scrollTop = signal(0)
   readonly #viewportHeight: Signal<number>
   readonly #focused = signal<RowKey | undefined>(undefined)
@@ -267,6 +269,7 @@ export class SidebarController {
     this.label = options.label ?? LIST_LABEL
     this.listId = `sidebar-list-${nextListId++}`
     this.#ready = options.ready ?? computed(() => true)
+    this.#menuKit = options.menuKit ?? menuKit
     this.#viewportHeight = signal(options.initialViewportHeight ?? 900)
     this.#typeahead = new TitleTypeahead(options.clock ? { clock: options.clock } : {})
     this.#unreadTimer = new Timer(options.clock ?? systemClock)
@@ -390,7 +393,7 @@ export class SidebarController {
 
     this.contextMenu = new LazyContextMenu({
       label: "Chat actions",
-      ...(options.menuKit ? { kit: options.menuKit } : {}),
+      kit: this.#menuKit,
       items: () => this.#menuEntries(),
       shouldOpen: (event) => this.#shouldOpenMenu(event),
       onOpenChange: (open) => {
@@ -704,7 +707,18 @@ export class SidebarController {
   close(key: RowKey): boolean {
     const item = this.model.item(key).peek()
     if (!item || !untracked(() => this.closable(item))) return false
-    const action = untracked(() => this.#callbacks.actions?.(item))?.find((entry) => entry.id === "close")
+    const actions = untracked(() => this.#callbacks.actions?.(item))
+    if (actions) return this.#runClose(actions)
+    // The list's code is on its way: the row closes when it is here.
+    void this.#menuKit.load().then(
+      () => this.#runClose(untracked(() => this.#callbacks.actions?.(item)) ?? []),
+      () => {},
+    )
+    return true
+  }
+
+  #runClose(actions: readonly SidebarAction[]): boolean {
+    const action = actions.find((entry) => entry.id === "close")
     if (!action || (action.kind !== undefined && action.kind !== "action")) return false
     action.run()
     return true
@@ -717,7 +731,7 @@ export class SidebarController {
   targetMenu(key: RowKey): boolean {
     const actions = this.#callbacks.actions
     const item = this.model.item(key).peek()
-    if (!actions || !item || actions(item).length === 0) return false
+    if (!actions || !item || actions(item)?.length === 0) return false
     this.#contextKey.set(key)
     return true
   }
@@ -1204,6 +1218,6 @@ export class SidebarController {
     const item: SidebarItem | undefined = this.model.item(key).get()
     const actions = this.#callbacks.actions
     if (!item || !actions) return []
-    return toMenuEntries(untracked(() => actions(item)))
+    return toMenuEntries(untracked(() => actions(item)) ?? [])
   }
 }

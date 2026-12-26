@@ -1,7 +1,8 @@
 /**
  * Message actions for a signed-in session: what only views can do for the
  * session's `SessionActions` (`@inline/view/features`, `session.actions`),
- * and the row actions the message lists show.
+ * and the layers they open. The lists the menus show are the content chunk's
+ * (`messageRowActions`; their Delete asks through the hook below).
  *
  * - `attach()` connects the hooks (`session.attachActions`): reply and edit
  *   go to the composer of the pane showing the message's chat (each chat
@@ -16,8 +17,6 @@
  *   and any later native menu all end in) calls before deleting a sent
  *   message. A message still sending is cancelled without asking (the
  *   Mac's Cancel); the session decides that, not this file.
- * - `actionsFor(rowId)`: the session's row actions (their Delete asks
- *   through the hook above).
  * - `ask(...)`: the same alert for anything else that confirms first (a bot
  *   button with a confirm step).
  * - The picker's anchor: each chat list registers its row actions
@@ -48,7 +47,6 @@ import type { ActionHooks, ActionNotice, MessageTarget, SessionActions } from "@
 import { replaceRange, type DocState } from "@inline/composer"
 import type { MessageSelection } from "./message-selection"
 import { albumOf } from "./albums"
-import type { MessageAction } from "../message"
 
 /** The few reactions the picker offers until the emoji picker's code is there (first use right after load). */
 export const QUICK_REACTIONS: readonly string[] = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "✅"]
@@ -69,7 +67,7 @@ export type ActionComposer = {
 export type MessageActionsOptions = {
   readonly session: {
     readonly userId: UserID
-    readonly actions: Pick<SessionActions, "actionsFor" | "target" | "toggleReaction"> &
+    readonly actions: Pick<SessionActions, "target" | "toggleReaction"> &
       Partial<Pick<SessionActions, "forwardTo" | "deleteMany">>
     attachActions(hooks: ActionHooks): () => void
   }
@@ -468,10 +466,6 @@ export class MessageActions {
       ...(options.isTextSelected ? { isTextSelected: options.isTextSelected } : {}),
     }
   }
-
-  /** A row's actions for `MessageActionsController` (Delete asks through `confirmDelete`). */
-  readonly actionsFor = (rowId: MessageRowId): readonly MessageAction[] =>
-    this.#options.session.actions.actionsFor(rowId) as readonly MessageAction[]
 
   /** The user confirmed what the alert asks. */
   confirmPending(): void {

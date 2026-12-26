@@ -348,7 +348,10 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
   // Hover quick actions and the context menu of this chat's rows; keyboard focus on a row
   // is the target of the message commands (Mod+E, Mod+Backspace, ...).
   const rowActions = createModel(() => {
-    const controller = new MessageActionsController({ actionsFor: shell.messageActions.actionsFor })
+    const controller = new MessageActionsController({
+      actionsFor: (rowId) => services.views.content.value.get()?.messageRowActions(session.actions, rowId),
+      menuKit: menuKitWith(services.views.content),
+    })
     const actions = session.actions
     const stopFocus = effect(() => {
       const rowId = controller.focusedRowId.get()
