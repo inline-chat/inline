@@ -5,6 +5,7 @@ import { defineConfig, type HtmlTagDescriptor, type Plugin } from "vite"
 import { contentSecurityPolicy as hostingPolicy, headersFile } from "./tooling/hosting-headers"
 import { hoverRules } from "./tooling/hover-rules"
 import { serviceWorkerPlugin } from "./tooling/service-worker-plugin"
+import { shortClassNames } from "./tooling/short-class-names"
 
 // The production document policy, from the hosting headers
 // (tooling/hosting-headers.ts). A meta tag cannot carry `frame-ancestors`;
@@ -246,6 +247,8 @@ if (process.env.VITE_ENABLE_DEMO !== undefined) {
   )
 }
 
+const classNames = shortClassNames()
+
 export default defineConfig({
   define: {
     __INLINE_BUILD_ID__: JSON.stringify(buildId),
@@ -258,13 +261,14 @@ export default defineConfig({
       devMode: "full",
       useCSSLayers: true,
       // The types want whole Lightning CSS rules; the visitor names the parts it reads.
-      lightningcssOptions: { visitor: hoverRules as never },
+      lightningcssOptions: { visitor: { ...hoverRules, ...classNames.visitor } as never },
       // StyleX resolves token imports itself, so it needs the alias too.
       aliases: {
         "~/*": [`${sourceDirectory}/*`],
         "@inline/ui/tokens/*": [`${packagesDirectory}/ui/src/tokens/*`],
       },
     }),
+    classNames.plugin,
     solid(),
     appearanceBoot(),
     documentPolicy(),
