@@ -38,6 +38,13 @@ const isCreditPlan = (sub: DbBillingSubscription) =>
   && (sub.chargeAmount !== null || (sub.chargeUsdCents ?? 0) > 0)
   && (sub.chargeInterval === "month" || sub.chargeInterval === "year") && sub.paidThrough !== null
 
+/** What one renewal costs in USD cents. Null when the plan isn't renewed from credit, or is priced in BTC. */
+export const renewalUsdCents = (sub: DbBillingSubscription): number | null => {
+  if (!isCreditPlan(sub)) return null
+  if (sub.chargeAmount === null) return sub.chargeUsdCents
+  return sub.chargeCurrency === "usd" ? sub.chargeAmount : null
+}
+
 /** BTC price (USD per BTC) to charge a period starting at the given date with; null when unknown. */
 export type RateFor = (periodStart: Date) => number | null
 
@@ -160,10 +167,11 @@ export const dueCreditPlanIds = async (now = new Date()) => {
  */
 export const creditRunsOutAt = (sub: DbBillingSubscription, balance: number, spotBtcUsd: number | null = null): Date | null => {
   if (!isCreditPlan(sub)) return null
+  if (balance <= 0) return sub.paidThrough
   const per = periodCharge(sub, sub.paidThrough!, () => spotBtcUsd)
   if (!per) return null
   let end = sub.paidThrough!
-  let remaining = Math.max(0, balance)
+  let remaining = balance
   for (let i = 0; i < 240 && remaining > 0; i++) {
     const amount = Math.min(per.amount, remaining)
     end = periodEnd(end, sub.chargeInterval as ChargeInterval, amount / per.amount)

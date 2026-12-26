@@ -4,6 +4,7 @@ import { db } from "../../db"
 import { billingEvents, billingOrders, billingSubscriptions, billingTeamSeats, billingWalletEntries, members, spaces, users } from "../../db/schema"
 import { adminEndPlan, adminSetPlan } from "../../modules/billing/admin"
 import * as teamChat from "../../modules/bot-events"
+import { setBtcUsdForTests } from "../../modules/billing/btcPrice"
 import { checkoutService, CheckoutServiceError, type CheckoutConfig, type CheckoutSubscriptionInfo } from "../../modules/billing/checkoutClient"
 import { recoverPendingCheckouts } from "../../modules/billing/recovery"
 import { reportOwedRefunds } from "../../modules/billing/refunds"
@@ -86,6 +87,7 @@ describe("plans Stripe owns", () => {
     )
   })
   afterEach(() => {
+    setBtcUsdForTests(null)
     for (const spy of spies.splice(0)) spy.mockRestore()
     setCheckoutConfigForTests(undefined)
     setBillingOpenForTests(undefined)
@@ -573,6 +575,7 @@ describe("plans Stripe owns", () => {
       paidThrough: new Date(Date.now() + 10 * DAY * 1000), chargeCurrency: "btc", chargeInterval: "month", chargeUsdCents: 6_000,
     })
     setBillingOpenForTests(false)
+    setBtcUsdForTests(() => 100_000)
     const result = await getBillingHandler({}, context(userId))
     expect(result.plans).toEqual([])
     expect(result.spaces[0]).toMatchObject({

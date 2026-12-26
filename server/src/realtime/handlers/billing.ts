@@ -1,4 +1,6 @@
 import type { DbBillingSubscription } from "@in/server/db/schema"
+import { btcUsdSpot } from "@in/server/modules/billing/btcPrice"
+import { creditRunsOutAt, renewalUsdCents } from "@in/server/modules/billing/credit"
 import {
   availablePlans,
   BillingError,
@@ -55,30 +57,55 @@ const spaceIdOf = (value: bigint | undefined) => {
   return spaceId
 }
 
+const unixSeconds = (date: Date | null) => date ? BigInt(Math.floor(date.getTime() / 1000)) : undefined
+const optionalBigInt = (value: number | null | undefined) => value === null || value === undefined ? undefined : BigInt(value)
+
+/** The end of BTC credit is only an estimate, so a slow price source must not hold up the plan screen. */
+const PRICE_WAIT_MS = 1_500
+
+/** Asked for at most once per request, and only when a date depends on it. */
+const priceForRequest = () => {
+  let price: Promise<number | null> | undefined
+  return () => price ??= Promise.race([btcUsdSpot(), Bun.sleep(PRICE_WAIT_MS).then(() => null)])
+}
+
+const coversUntil = async (subscription: DbBillingSubscription, balance: number, btcUsd: () => Promise<number | null>) => {
+  const needsPrice = subscription.chargeCurrency === "btc" && subscription.chargeAmount === null && balance > 0
+  return creditRunsOutAt(subscription, balance, needsPrice ? await btcUsd() : null)
+}
+
 const encodeSubscription = (subscription: DbBillingSubscription, viewerUserId: number): BillingSubscription => ({
   plan: subscription.plan,
-  interval: subscription.interval,
+  interval: subscription.chargeInterval ?? subscription.interval,
   funding: subscription.funding,
   status: subscription.status,
   seats: subscription.seats,
-  paidThrough: subscription.paidThrough ? BigInt(Math.floor(subscription.paidThrough.getTime() / 1000)) : undefined,
+  paidThrough: unixSeconds(subscription.paidThrough),
   cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
   canManage: subscription.funding === "stripe" && !!subscription.stripeSubscriptionId
     && subscription.livemode === checkoutConfig()?.live && subscription.payerUserId === viewerUserId,
+  renewalUsdCents: optionalBigInt(renewalUsdCents(subscription)),
 })
 
-const encodeAccount = (billing: SubjectBilling, viewerUserId: number, spaceId?: number): BillingAccount => {
-  // Show credit only when some balance remains; a top-up fully spent on a plan nets to zero.
-  const usd = billing.wallet.usd ? billing.wallet.usd : undefined
-  const btc = billing.wallet.btc ? billing.wallet.btc : undefined
+/** `wallet` is null for a viewer who may not see the space's credit. */
+type VisibleBilling = Omit<SubjectBilling, "wallet"> & { readonly wallet: SubjectBilling["wallet"] | null }
+
+const encodeAccount = async (billing: VisibleBilling, viewerUserId: number, btcUsd: () => Promise<number | null>, spaceId?: number): Promise<BillingAccount> => {
+  const { subscription, wallet } = billing
+  // The credit that pays for a plan shows even at zero. Otherwise show only what remains; a top-up
+  // fully spent on a plan nets to zero.
+  const paying = wallet && subscription?.funding === "wallet" ? subscription.chargeCurrency : null
+  const usd = wallet?.usd || (paying === "usd" ? 0 : undefined)
+  const btc = wallet?.btc || (paying === "btc" ? 0 : undefined)
   return {
     spaceId: spaceId !== undefined ? BigInt(spaceId) : undefined,
     isPro: billing.isPro,
     subscription: billing.subscription ? encodeSubscription(billing.subscription, viewerUserId) : undefined,
     wallet: usd !== undefined || btc !== undefined
       ? {
-          usdCents: usd !== undefined ? BigInt(usd) : undefined,
-          btcSats: btc !== undefined ? BigInt(btc) : undefined,
+          usdCents: optionalBigInt(usd),
+          btcSats: optionalBigInt(btc),
+          coversUntil: subscription && paying ? unixSeconds(await coversUntil(subscription, (paying === "usd" ? usd : btc) ?? 0, btcUsd)) : undefined,
         }
       : undefined,
   }
@@ -90,14 +117,15 @@ export async function getBillingHandler(_input: GetBillingInput, context: Handle
   const open = await billingOpenFor(context.userId)
   if (!open && !(await hasManagedSubscription(context.userId)) && !(await hasLivePlan(context.userId))) throw RealtimeRpcError.BadRequestWithReason("billing_unavailable")
   const spaceIds = await manageableSpaceIds(context.userId)
+  const btcUsd = priceForRequest()
   return {
-    me: encodeAccount(await subjectBilling({ userId: context.userId }), context.userId),
+    me: await encodeAccount(await subjectBilling({ userId: context.userId }), context.userId, btcUsd),
     spaces: (await Promise.all(spaceIds.map(async (spaceId): Promise<BillingAccount | null> => {
       const summary = await spaceSeatSummary(spaceId, context.userId, open)
       if (!summary) return null
-      const wallet = summary.admin ? await walletBalances({ spaceId }) : {}
+      const wallet = summary.admin ? await walletBalances({ spaceId }) : null
       return {
-        ...encodeAccount({ subscription: summary.sub, isPro: summary.isPro, wallet }, context.userId, spaceId),
+        ...await encodeAccount({ subscription: summary.sub, isPro: summary.isPro, wallet }, context.userId, btcUsd, spaceId),
         billableMembers: summary.billableMembers,
         seatReview: summary.seatReview,
       }
