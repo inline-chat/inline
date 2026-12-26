@@ -168,8 +168,9 @@ const styles = stylex.create({
     animationName: sheetIn,
   },
   header: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: space.md, flexShrink: 0 },
-  title: { margin: 0, minInlineSize: 0, overflowWrap: "anywhere", fontSize: font.sizeTitle3, fontWeight: font.weightSemibold },
-  description: { margin: 0, flexShrink: 0, overflowWrap: "anywhere", color: color.secondaryLabel },
+  // The words of a question are not selected by the second press of the double click that asked it, nor by any other.
+  title: { margin: 0, minInlineSize: 0, overflowWrap: "anywhere", userSelect: "none", fontSize: font.sizeTitle3, fontWeight: font.weightSemibold },
+  description: { margin: 0, flexShrink: 0, overflowWrap: "anywhere", userSelect: "none", color: color.secondaryLabel },
   body: {
     display: "flex",
     flexDirection: "column",

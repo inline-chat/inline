@@ -72,6 +72,15 @@ function Page(props: { title?: string; description?: JSX.Element; children: JSX.
   )
 }
 
+/** Said in the middle, as chat info does for a chat. */
+function Missing(props: { children: string }) {
+  return (
+    <p role="status" {...stylex.attrs(styles.missing)}>
+      {props.children}
+    </p>
+  )
+}
+
 /** The platform's own menu, drawn as the kit's text field (`styles.select` on the select). */
 function SelectFrame(props: { children: JSX.Element }) {
   return (
@@ -490,7 +499,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
       fallback={
         // An old link, or a space the viewer is no longer in.
         <Show when={model.known.get()}>
-          <Page description="This space isn't available.">{null}</Page>
+          <Missing>This space isn't available.</Missing>
         </Show>
       }
     >
@@ -671,30 +680,29 @@ export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => 
     onChatOpened?.()
   }
   return (
-    <Page title="">
-      <div {...stylex.attrs(styles.profile)}>
-        <Show when={user()}>
-          {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="large" label={`${name()}'s photo`} />}
-        </Show>
-        <h1 dir="auto" {...stylex.attrs(styles.title)}>
-          {name()}
-        </h1>
-        <Show when={user()?.username}>
-          <p dir="auto" {...stylex.attrs(styles.description)}>
-            @{user()?.username}
-          </p>
-        </Show>
-        <ErrorText form={form} />
-        <Show when={!user() && profile.known.get()}>
-          <p {...stylex.attrs(styles.description)}>This person isn't available.</p>
-        </Show>
-        <Show when={user() && props.userId !== props.session.userId}>
-          <Button variant="primary" onClick={() => void message()} disabled={busy()}>
-            {busy() ? "Opening…" : "Send Message"}
-          </Button>
-        </Show>
-      </div>
-    </Page>
+    <Show when={user() || !profile.known.get()} fallback={<Missing>This person isn't available.</Missing>}>
+      <Page title="">
+        <div {...stylex.attrs(styles.profile)}>
+          <Show when={user()}>
+            {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="large" label={`${name()}'s photo`} />}
+          </Show>
+          <h1 dir="auto" {...stylex.attrs(styles.title)}>
+            {name()}
+          </h1>
+          <Show when={user()?.username}>
+            <p dir="auto" {...stylex.attrs(styles.description)}>
+              @{user()?.username}
+            </p>
+          </Show>
+          <ErrorText form={form} />
+          <Show when={user() && props.userId !== props.session.userId}>
+            <Button variant="primary" onClick={() => void message()} disabled={busy()}>
+              {busy() ? "Opening…" : "Send Message"}
+            </Button>
+          </Show>
+        </div>
+      </Page>
+    </Show>
   )
 }
 
@@ -1537,6 +1545,16 @@ const styles = stylex.create({
     blockSize: "100%",
     overflow: "auto",
     backgroundColor: color.windowBackground,
+  },
+  missing: {
+    display: "grid",
+    placeItems: "center",
+    boxSizing: "border-box",
+    blockSize: "100%",
+    margin: 0,
+    padding: space.xxl,
+    color: color.secondaryLabel,
+    fontSize: font.sizeBody,
   },
   column: {
     display: "flex",
