@@ -374,16 +374,34 @@ export const createComposerController = (options: ComposerOptions) => {
     synced = current.revision
     sending.set(true)
     const outcome = await settled(request)
+    // An edit started meanwhile has the composer: the message waits behind it.
+    const behind = editing.peek() ? stash : null
     if (disposed) {
-      if (outcome.status === "accepted") return true
+      const now = behind ? behind.doc : doc.peek()
+      const changed = now.revision !== current.revision
+      if (outcome.status === "accepted") {
+        // What was typed after it was saved when the chat was left, with the sent text in front.
+        // A composer that shows the chat again has that text, and maybe more by now.
+        const rest = changed && !options.heir?.() ? withoutSent(now, current) : null
+        if (rest) store(rest)
+        return true
+      }
       // Kept until now, so leaving the chat did not save it. Text typed after it was saved then, with it in front.
-      if (doc.peek().revision === current.revision) returnLate(current, replyTo ?? undefined, outcome.reason)
+      if (!changed) returnLate(current, replyTo ?? undefined, outcome.reason)
       return false
     }
     batch(() => {
       sending.set(false)
+      if (outcome.status !== "accepted") error.set(outcome.reason ?? "rejected")
+      if (behind) {
+        // Edits save nothing, so what is left of it is saved here.
+        const rest = outcome.status === "accepted" ? withoutSent(behind.doc, current) : behind.doc
+        if (!rest) return
+        stash = { doc: rest, history: emptyHistory() }
+        store(rest)
+        return
+      }
       if (outcome.status !== "accepted") {
-        error.set(outcome.reason ?? "rejected")
         // Nothing was consumed: the text is a draft again.
         if (lastSaved === current.revision) lastSaved = savedBefore
         scheduleSave()
@@ -395,13 +413,12 @@ export const createComposerController = (options: ComposerOptions) => {
         // after the sent text stays and the sent text goes, so a second Return
         // does not send it again. A change inside the sent text keeps
         // everything: nothing typed is lost.
-        if (now.text.length > current.text.length && now.text.startsWith(current.text)) {
-          let cut = current.text.length
-          while (cut < now.text.length && /\s/u.test(now.text[cut]!)) cut++
+        const rest = withoutSent(now, current)
+        if (rest) {
           history.set(emptyHistory())
           reply.set(null)
           dismissed.set(null)
-          setDoc(deleteRange(now, { from: 0, to: cut }), "model")
+          setDoc(rest, "model")
         }
         scheduleSave()
         return
@@ -410,6 +427,14 @@ export const createComposerController = (options: ComposerOptions) => {
     })
     if (outcome.status === "accepted") consumed(current.revision)
     return outcome.status === "accepted"
+  }
+
+  /** `now` without the sent text it still starts with; null when that text was changed. */
+  const withoutSent = (now: DocState, sent: DocState): DocState | null => {
+    if (!now.text.startsWith(sent.text)) return null
+    let cut = sent.text.length
+    while (cut < now.text.length && /\s/u.test(now.text[cut]!)) cut++
+    return deleteRange(now, { from: 0, to: cut })
   }
 
   const settled = async (request: SendRequest): Promise<SendOutcome> => {
@@ -493,7 +518,8 @@ export const createComposerController = (options: ComposerOptions) => {
     if (heir) return heir.takeBack(sent, replyTo, reason)
     const behind = editing.peek() ? stash : null
     const now = behind ? behind.doc : doc.peek()
-    const merged = now === sent ? sent : withUnsent(now, sent)
+    // Still there, as with files (the caret may have moved): not put in front of itself.
+    const merged = now.revision === sent.revision ? now : withUnsent(now, sent)
     // Kept here too, so the next refusal adds to it.
     if (behind) stash = { doc: merged, history: emptyHistory() }
     else doc.set(merged)
@@ -590,8 +616,8 @@ export const createComposerController = (options: ComposerOptions) => {
       const restored = saved
         ? { ...saved.doc, revision: current.revision + 1, pendingMarks: null }
         : createDoc({ revision: current.revision + 1 })
-      // Identical to the draft saved before the edit started.
-      lastSaved = restored.revision
+      // Identical to the draft saved before the edit started. A message on its way with files was not saved.
+      if (!sending.peek()) lastSaved = restored.revision
       history.set(saved?.history ?? emptyHistory())
       setDoc(restored, "model")
     })
@@ -869,7 +895,9 @@ export const createComposerController = (options: ComposerOptions) => {
           // The text changed meanwhile: put the paste where it was asked for.
           const change = diffText(before.text, now.text, now.selection.focus)
           const from = mapOffset(range.from, change)
-          const to = Math.max(from, mapOffset(range.to, change))
+          // Typed over what was selected for the paste: that is gone already, and what was typed stays.
+          const typedOver = change !== null && change.from < range.to && range.from < change.to + change.inserted.length
+          const to = typedOver ? from : Math.max(from, mapOffset(range.to, change))
           const inserted = replaceRange(now, { from, to }, parsed)
           const grow = inserted.text.length - now.text.length
           const keep = (offset: number) => (offset >= to ? offset + grow : offset <= from ? offset : from + parsed.text.length)

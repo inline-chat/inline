@@ -569,6 +569,70 @@ describe("send", () => {
     expect(controller.reply.peek()).toBeNull()
   })
 
+  describe("with files, while the message is on its way", () => {
+    const sending = (text = "caption") => {
+      const ctx = setup({ hasAttachments: signal(true) })
+      ctx.controller.insertText(text)
+      void ctx.controller.send()
+      return ctx
+    }
+
+    it("a word typed and taken back does not keep the sent text to be sent again", async () => {
+      const { time, controller, settle } = sending()
+      time.advance(10_000)
+      controller.insertText(" more")
+      controller.undo()
+      expect(controller.doc.peek().text).toBe("caption")
+      await settle({ status: "accepted" })
+      expect(controller.doc.peek().text).toBe("")
+    })
+
+    it("what was typed after it is the draft without it, also when the chat was left", async () => {
+      const { saves, controller, settle } = sending()
+      controller.insertText(" and more")
+      controller.dispose()
+      expect(saves.map((save) => save.text)).toEqual(["caption and more"])
+      await settle({ status: "accepted" })
+      expect(saves.at(-1)!.text).toBe("and more")
+      expect(saves.at(-1)!.revision).toBeGreaterThan(saves[0]!.revision)
+    })
+
+    it("moving the caret and leaving the chat does not save a refused text twice over", async () => {
+      const { saves, controller, settle } = sending()
+      controller.setSelection(collapsed(2))
+      controller.dispose()
+      await settle({ status: "rejected", reason: "storageFull" })
+      expect(saves.map((save) => save.text)).toEqual(["caption"])
+    })
+
+    it("an edit started meanwhile gives way to an empty composer once it was sent, and to the text when it was refused", async () => {
+      for (const [outcome, text] of [
+        [{ status: "accepted" }, ""],
+        [{ status: "rejected", reason: "storageFull" }, "caption"],
+      ] as const) {
+        const { controller, settle, saves } = sending()
+        controller.startEdit({ messageId: msg("9") }, { text: "message" })
+        await settle(outcome)
+        expect(controller.doc.peek().text).toBe("message")
+        // Edits save nothing, so the refused text is saved as it comes back.
+        expect(saves.at(-1)?.text ?? "").toBe(text)
+        controller.cancelEdit()
+        expect(controller.doc.peek().text).toBe(text)
+      }
+    })
+
+    it("an edit started meanwhile, and the chat left, still saves a refused text", async () => {
+      for (const cancelled of [false, true]) {
+        const { controller, settle, saves } = sending()
+        controller.startEdit({ messageId: msg("9") }, { text: "message" })
+        if (cancelled) controller.cancelEdit()
+        controller.dispose()
+        await settle({ status: "rejected", reason: "storageFull" })
+        expect(saves.at(-1)?.text).toBe("caption")
+      }
+    })
+  })
+
   it("with files, saves the text as the draft again when the send is refused", async () => {
     const { time, saves, controller, settle } = setup({ hasAttachments: signal(true) })
     controller.insertText("caption")
@@ -939,6 +1003,16 @@ describe("paste before the paste module arrives", () => {
     })
     return { ...ctx, arrivals, failures, loads }
   }
+
+  it("keeps what was typed over the selection the paste was for", async () => {
+    const { controller, arrivals } = lateSetup("one two")
+    controller.setSelection({ anchor: 4, focus: 7 })
+    controller.paste({ text: "X", html: "<b>X</b>" })
+    controller.insertText("three")
+    arrivals[0]!(fakeModule())
+    await controller.latePastes()
+    expect(controller.doc.peek().text).toBe("one Xthree")
+  })
 
   it("pastes plain text and its own payloads at once, without loading the module", () => {
     const { controller, loads } = lateSetup("")
