@@ -2,7 +2,7 @@
 
 use super::InvalidEncryptedRecord;
 use aes::Aes256;
-use cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+use cipher::{Array, BlockCipherEncrypt, KeyInit};
 
 const FORBIDDEN_PREFIXES: [u32; 7] = [
     0x4441_4548,
@@ -37,7 +37,7 @@ impl AesCtrStream {
         let mut output = Vec::with_capacity(input.len());
         for byte in input {
             if self.position == 16 {
-                let mut block = GenericArray::clone_from_slice(&self.counter);
+                let mut block = Array::from(self.counter);
                 self.cipher.encrypt_block(&mut block);
                 self.keystream.copy_from_slice(&block);
                 self.position = 0;
