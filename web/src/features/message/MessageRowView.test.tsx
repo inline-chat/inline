@@ -183,6 +183,18 @@ describe("MessageRowSignalView", () => {
     expect(mounted.container.querySelector("[data-slot=file]")).toBe(slot)
   })
 
+  it("a new copy of the message leaves its blocks as they are: a form in them keeps what was typed", () => {
+    const plan: ContentPlan = { ...noContent, blocks: true }
+    const content = slottedContent((_message, slot) => <input data-slot={slot} />, () => plan)
+    const row = signal<MessageRow | undefined>(message("Hello"))
+    const context: MessageRowContext = { times, isDM: true, handlers: {}, content, highlightRangesFor: () => signal(undefined) }
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
+    const field = mounted.container.querySelector("input")!
+    field.value = "Watch the invoices"
+    update(() => row.set(message("Hello", { reactions: [reaction("🎉", 1)] })))
+    expect(mounted.container.querySelector("input")).toBe(field)
+  })
+
   it("a picture alone has the time on it and its reactions under the bubble; words bring both into the bubble", () => {
     const plan: ContentPlan = { ...noContent, picture: true }
     const content = slottedContent((_message, slot) => <span data-slot={slot} />, () => plan)
