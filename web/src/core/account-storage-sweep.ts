@@ -237,7 +237,10 @@ export const opfsSweepFileSystem = (root: () => Promise<DirectoryHandle>): Sweep
       const parent = await directory(path.slice(0, -1), true)
       const name = path.at(-1)
       if (!parent || name === undefined) throw new TypeError("empty path")
-      const writable = await (await parent.getFileHandle(name, { create: true })).createWritable()
+      const file = await parent.getFileHandle(name, { create: true })
+      // Safari before 26 writes files in workers only. It is there, which is what `fileExists` asks.
+      if (typeof file.createWritable !== "function") return
+      const writable = await file.createWritable()
       await writable.write(text)
       await writable.close()
     },

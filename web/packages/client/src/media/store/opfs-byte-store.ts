@@ -1,24 +1,70 @@
+import { hasWritableStreams, moveOpfsFile, openSyncAccess, writeAt, writeOpfsFile, type SyncAccess } from "./opfs-write"
 import { validatePath, validatePrefix, type ByteStore, type ByteWriter, type StoredItem } from "./byte-store"
 
 /**
  * `ByteStore` over the origin private file system.
  *
- * UNVERIFIED: written against the File System Access and OPFS specifications
- * and never run in a browser. Writes go through `createWritable`, which
- * commits a swap file on `close`; that gives atomic replacement and is where a
- * writer's `checkpoint` comes from. Safari added `createWritable` late; where
- * it is missing this store throws and the core must say media is not being
- * kept. Check in Chromium, Safari and Firefox before relying on it.
+ * A file is replaced as a whole, and a writer's `checkpoint` is where its
+ * bytes count: the commit of a writable stream, or the flush of a sync access
+ * handle in a Safari that has no such streams (`opfs-write.ts`).
  */
 
 type DirectoryEntries = AsyncIterable<[string, FileSystemHandle]>
-type MovableFileHandle = FileSystemFileHandle & { move?: (parent: FileSystemDirectoryHandle, name: string) => Promise<void> }
 
 const entriesOf = (directory: FileSystemDirectoryHandle): DirectoryEntries =>
   (directory as unknown as { entries(): DirectoryEntries }).entries()
 
 const isNotFound = (error: unknown): boolean =>
   error instanceof DOMException && (error.name === "NotFoundError" || error.name === "TypeMismatchError")
+
+/** Writes in place, and lets go of the file at each checkpoint: a handle that is open keeps others out. */
+const syncWriter = async (handle: FileSystemFileHandle, from: number): Promise<ByteWriter> => {
+  let committed = from
+  let written = 0
+  let access: SyncAccess | undefined
+  let open = true
+  const ensure = async () => {
+    if (!open) throw new Error("Writer is closed")
+    if (!access) {
+      access = await openSyncAccess(handle)
+      access.truncate(committed)
+    }
+    return access
+  }
+  const release = () => {
+    access?.close()
+    access = undefined
+  }
+  const checkpoint = async () => {
+    if (!open) throw new Error("Writer is closed")
+    if (!access) return
+    access.flush()
+    release()
+    committed += written
+    written = 0
+  }
+  await ensure()
+  await checkpoint()
+  return {
+    get size() {
+      return committed + written
+    },
+    async write(chunk) {
+      writeAt(await ensure(), chunk, committed + written)
+      written += chunk.length
+    },
+    checkpoint,
+    async close() {
+      await checkpoint()
+      open = false
+    },
+    async abort() {
+      open = false
+      access?.truncate(committed)
+      release()
+    },
+  }
+}
 
 export class OpfsByteStore implements ByteStore {
   constructor(
@@ -52,15 +98,9 @@ export class OpfsByteStore implements ByteStore {
   }
 
   async write(path: string, data: Blob | Uint8Array): Promise<void> {
-    const file = await this.#file(path, true)
-    const writable = await file!.handle.createWritable({ keepExistingData: false })
-    try {
-      await writable.write(data instanceof Uint8Array ? new Blob([data as Uint8Array<ArrayBuffer>]) : data)
-      await writable.close()
-    } catch (error) {
-      await writable.abort().catch(() => {})
-      throw error
-    }
+    const segments = validatePath(path)
+    const parent = (await this.#directory(segments.slice(0, -1), true))!
+    await writeOpfsFile(parent, segments.at(-1)!, data instanceof Uint8Array ? new Blob([data as Uint8Array<ArrayBuffer>]) : data)
   }
 
   async read(path: string, offset = 0, length?: number): Promise<Uint8Array | undefined> {
@@ -102,6 +142,7 @@ export class OpfsByteStore implements ByteStore {
     const file = (await this.#file(path, true))!
     let committed = (await file.handle.getFile()).size
     if (options.truncateTo !== undefined && options.truncateTo < committed) committed = options.truncateTo
+    if (!hasWritableStreams(file.handle)) return syncWriter(file.handle, committed)
     let writable: FileSystemWritableFileStream | undefined
     let written = 0
     let open = true
@@ -153,11 +194,7 @@ export class OpfsByteStore implements ByteStore {
     if (!source) throw new Error(`No file at ${from}`)
     const segments = validatePath(to)
     const parent = (await this.#directory(segments.slice(0, -1), true))!
-    const movable = source.handle as MovableFileHandle
-    if (typeof movable.move === "function") {
-      await movable.move(parent, segments.at(-1)!)
-      return
-    }
+    if (await moveOpfsFile(source.handle, parent, segments.at(-1)!)) return
     await this.write(to, await source.handle.getFile())
     await source.parent.removeEntry(source.name)
   }
