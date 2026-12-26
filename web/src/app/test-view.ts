@@ -12,7 +12,7 @@ const nameOf = (element: Element) => element.getAttribute("aria-label") ?? eleme
 const onScreen = (element: Element) => !element.closest("dialog:not([open])")
 
 const buttons = (name: string, root: ParentNode) =>
-  [...root.querySelectorAll<HTMLButtonElement>("button, [role=menuitem]")].filter((item) => nameOf(item) === name && onScreen(item))
+  [...root.querySelectorAll<HTMLButtonElement>("button, [role^=menuitem]")].filter((item) => nameOf(item) === name && onScreen(item))
 
 export const hasButton = (name: string, root: ParentNode = document) => buttons(name, root).length > 0
 
