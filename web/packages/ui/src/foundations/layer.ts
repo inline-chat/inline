@@ -3,7 +3,7 @@
  * keeping it placed. Putting it in the top layer is `top-layer.ts`.
  */
 
-import { type Dispose, directionOf, listen, type Rect, rectOf, viewportRect } from "./dom"
+import { type Dispose, directionOf, listen, type Rect, rectOf, visibleRect } from "./dom"
 import { computePosition, type PositionInput, type PositionResult } from "./position"
 
 export type AnchorSource = Element | Rect | (() => Element | Rect | null)
@@ -38,7 +38,7 @@ export const placeLayer = (floating: HTMLElement, options: PlaceOptions): Positi
       width: Math.max(measured.width, floating.scrollWidth),
       height: Math.min(cap, Math.max(measured.height, floating.scrollHeight)),
     },
-    boundary: options.boundary?.() ?? viewportRect(doc),
+    boundary: options.boundary?.() ?? visibleRect(doc),
     dir: directionOf(floating),
   })
   const style = floating.style
@@ -72,6 +72,8 @@ export const trackLayer = (floating: HTMLElement, options: PlaceOptions): Dispos
   if (view) {
     disposers.push(listen(view, "resize", schedule), listen(view, "scroll", schedule, { capture: true, passive: true }))
   }
+  const visual = view?.visualViewport
+  if (visual) disposers.push(listen(visual, "resize", schedule), listen(visual, "scroll", schedule))
   if (view && "ResizeObserver" in view) {
     const observer = new view.ResizeObserver(schedule)
     observer.observe(floating)

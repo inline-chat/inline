@@ -85,6 +85,16 @@ export const viewportRect = (doc: Document): Rect => {
   }
 }
 
+/**
+ * The part of the viewport a person sees. The on-screen keyboard of an iPhone
+ * or iPad and a pinch zoom shrink and move only this; elements with a fixed
+ * position, and their rectangles, stay on the whole viewport.
+ */
+export const visibleRect = (doc: Document): Rect => {
+  const visual = doc.defaultView?.visualViewport
+  return visual ? { x: visual.offsetLeft, y: visual.offsetTop, width: visual.width, height: visual.height } : viewportRect(doc)
+}
+
 /** Keyboard event fields controllers read; real KeyboardEvents satisfy it. */
 export type KeyInput = {
   key: string

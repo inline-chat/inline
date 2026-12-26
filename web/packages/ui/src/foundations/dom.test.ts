@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import { h, keydown, mount, setRect } from "../testing/dom"
 import { type DismissReason, openLayerCount, pushDismissLayer } from "./dismiss"
 import { activateFocusScope, getTabbables, RovingTabIndex } from "./focus"
-import { placeLayer } from "./layer"
+import { placeLayer, trackLayer } from "./layer"
 import { showLayer } from "./top-layer"
 import { createModalityTracker } from "./modality"
 
@@ -252,6 +252,24 @@ describe("layer placement", () => {
     placeLayer(layer, { anchor, placement: "top-start", offset: 6, maxHeight: 170, boundary: () => ({ x: 0, y: 0, width: 400, height: 800 }) })
     expect(layer.style.top).toBe(`${600 - 6 - 170}px`)
     expect(layer.style.getPropertyValue("--ui-available-height")).toBe("170px")
+  })
+
+  test("stays in what is visible above an on-screen keyboard, and follows as that changes", async () => {
+    const visual = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 100, width: 400, height: 300 })
+    vi.stubGlobal("visualViewport", visual)
+    const anchor = mount(h("button", {}, "anchor"))
+    const layer = mount(h("div", {}, "layer"))
+    setRect(anchor, 10, 360, 50, 20)
+    setRect(layer, 0, 0, 100, 60)
+    // The window has room below; what is visible ends at 400.
+    const stop = trackLayer(layer, { anchor, placement: "bottom-start" })
+    expect(layer.style.top).toBe("300px")
+    Object.assign(visual, { offsetTop: 0, height: 700 })
+    visual.dispatchEvent(new Event("resize"))
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    expect(layer.style.top).toBe("380px")
+    stop()
+    vi.unstubAllGlobals()
   })
 
   test("reads the writing direction from the closest dir attribute", () => {
