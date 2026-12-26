@@ -123,6 +123,19 @@ impl ClaudeHarnessConfig {
         }
     }
 
+    /// A process that only answers what can be picked and used in `cwd`. The
+    /// bridge starts one every few minutes while nobody uses the agent, so it
+    /// runs none of the person's hooks and starts none of their MCP servers.
+    fn listing(&self, cwd: PathBuf) -> LaunchOptions {
+        let mut options = self.launch(cwd, SessionStart::Fresh);
+        options.settings = Some(json!({"disableAllHooks": true}).to_string());
+        options.mcp_config = None;
+        options
+            .extra_args
+            .push(("strict-mcp-config".to_owned(), None));
+        options
+    }
+
     fn launch(&self, cwd: PathBuf, session: SessionStart) -> LaunchOptions {
         let mut options = LaunchOptions::new(&self.executable, cwd);
         options.session = session;
@@ -407,7 +420,10 @@ impl ClaudeHarness {
 
     /// Launch options with the flags this CLI lacks dropped.
     fn launch(&self, cwd: PathBuf, session: SessionStart) -> LaunchOptions {
-        let mut options = self.config.launch(cwd, session);
+        self.supported(self.config.launch(cwd, session))
+    }
+
+    fn supported(&self, mut options: LaunchOptions) -> LaunchOptions {
         let version = self.state().version;
         let dropped = options.retain_supported(&self.help(), version);
         if !dropped.is_empty() {
@@ -641,7 +657,7 @@ impl HarnessDriver for ClaudeHarness {
                 return Ok(self.with_saved_projects(catalog));
             }
             // A short-lived process answers initialize with the folder's catalog.
-            let options = self.launch(folder.clone(), SessionStart::Fresh);
+            let options = self.supported(self.config.listing(folder.clone()));
             let (client, _events, init) = ClaudeClient::connect(
                 &options,
                 ClientConfig::default(),
@@ -2278,6 +2294,27 @@ mod launch_tests {
 #[cfg(test)]
 mod catalog_tests {
     use super::*;
+
+    #[test]
+    fn a_listing_runs_no_hooks_and_starts_no_mcp_servers() {
+        let mut config = ClaudeHarnessConfig::new("claude", "0.0.0");
+        config.stdio_mcp_servers = vec![StdioMcpServer {
+            name: "computer".to_owned(),
+            command: PathBuf::from("inline"),
+            args: Vec::new(),
+            tools: Vec::new(),
+        }];
+        let args = |options: LaunchOptions| options.cli_arguments();
+        let has = |args: &[String], flag: &str| args.iter().any(|arg| arg.starts_with(flag));
+
+        let session = args(config.launch(PathBuf::from("/"), SessionStart::Fresh));
+        assert!(has(&session, "--mcp-config=") && !has(&session, "--settings="));
+
+        let listing = args(config.listing(PathBuf::from("/")));
+        assert!(!has(&listing, "--mcp-config="));
+        assert!(listing.contains(&"--strict-mcp-config".to_owned()));
+        assert!(listing.contains(&r#"--settings={"disableAllHooks":true}"#.to_owned()));
+    }
 
     /// The answers of Claude Code 2.1.356.
     #[test]
