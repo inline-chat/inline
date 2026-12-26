@@ -46,7 +46,7 @@ const model = createModel(
 | `clipboard` | no | The composer's own clipboard payloads. Default `appClipboard` (`clipboard-key.ts`): tagged with this browser's key, so a copy in one tab of the app pastes with its mentions and formatting in another. |
 | everything else | no | Passed to `createComposerController` (`clock`, `draftDebounceMs`, `history`, `onRequestLink`, `onFiles`, `hasAttachments`, `parseHtml`, `loadPaste`). |
 
-`ComposerView` props: `model`, `placeholder` (default "Message"; the Mac app says "Message {first name}" in a DM, "Reply" in a reply thread, "New thread"), `label` (accessible name, default the placeholder), `spellcheck` (default true), `attachments`, `trailing` (what stands at the end of the field while there is nothing to send, at Send's size from the first frame: the chat pane's emoji button).
+`ComposerView` props: `model`, `placeholder` (default "Message"; the Mac app says "Message {first name}" in a DM, "Reply" in a reply thread, "New thread"), `label` (accessible name, default the placeholder), `spellcheck` (default true), `attachments`, `trailing` (what stands at the end of the field while there is nothing to send, at Send's size from the first frame: the chat pane's emoji button), `beside` (round buttons between the field and the microphone, `composerSideButton`: the chat pane's agent stop button).
 
 ### What the pane calls
 

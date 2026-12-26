@@ -21,6 +21,7 @@ import type {
 } from "./content"
 
 import type {
+  AgentWorkResource,
   AttachmentId,
   AttachmentInfo,
   ChatMediaFilter,
@@ -399,6 +400,12 @@ export type QueryDescriptor =
   | { kind: "media"; media: MediaRef; priority?: "visible" | "opened" }
   /** Who is composing in one chat, or in every chat (`ComposeResource`; the list carries their user rows). */
   | { kind: "composeActions"; chatId?: ChatID }
+  /**
+   * The agents at work in a chat (`AgentWorkResource`; the list carries their
+   * user rows). Live only, never written to the replica: the server is asked
+   * when the chat opens and on each connection.
+   */
+  | { kind: "agentWork"; chatId: ChatID }
   /** Local message search, request and answer (`SearchResource`, no list). */
   | { kind: "searchMessages"; request: SearchMessagesRequest }
   | { kind: "findInChat"; request: FindInChatRequestValue }
@@ -585,6 +592,7 @@ export type ResourceValue =
   | RosterResource
   | MediaResource
   | ComposeResource
+  | AgentWorkResource
   | SearchResource
   | ChatMediaResource
   | RemoteSearchResource
@@ -644,6 +652,12 @@ export type Intent =
    * answered within `ACTION_ANSWER_TIMEOUT_MS`.
    */
   | { kind: "invokeAction"; chatId: ChatID; messageId: MessageID; actionId: string }
+  /**
+   * Stop what an agent is doing in a chat (`CONTROL_AGENT_SESSION`), by the
+   * session ID of `agentWork`. Needs a connection; sent once. `confirmed`
+   * carries the bot's `answer`, as `invokeAction` does.
+   */
+  | { kind: "stopAgent"; chatId: ChatID; sessionId: string }
   /** Submit a form block (`blocks[].kind === "form"`). Like `invokeAction`. */
   | {
       kind: "submitForm"
@@ -899,7 +913,7 @@ export type ActionAnswer =
   | { kind: "toast"; text: string }
   | { kind: "alert"; title?: string; text: string }
 
-/** How long `confirmed` of an `invokeAction` or `submitForm` waits for the bot's answer. */
+/** How long `confirmed` of an `invokeAction`, `submitForm` or `stopAgent` waits for the bot's answer. */
 export const ACTION_ANSWER_TIMEOUT_MS = 10_000
 
 /**
@@ -962,7 +976,7 @@ export type IntentResult = {
   reason?: IntentRejection
   /** Row keys this intent's optimistic state is now represented by, if any. */
   rows?: RowKey[]
-  /** For a `confirmed` `invokeAction` or `submitForm`: the bot's answer, if it gave one in time. */
+  /** For a `confirmed` `invokeAction`, `submitForm` or `stopAgent`: the bot's answer, if it gave one in time. */
   answer?: ActionAnswer
   /** For a `confirmed` account action, and an `accepted` `createReplyThread`: what it made or opened. */
   created?: { chatId?: ChatID; spaceId?: SpaceID }

@@ -31,6 +31,8 @@ export { attachSelection, SelectionBar } from "./SelectionBar"
 export { attachMessageReader } from "./message-reader"
 /** The unread mentions and reactions above jump-to-latest. */
 export { ActivityButtons } from "./ActivityButtons"
+/** Stopping an agent at work, beside the composer. */
+export { AgentRunButton } from "./AgentRunButton"
 /** The pane of a chat the account cannot reach. */
 export { NoAccess } from "./NoAccess"
 

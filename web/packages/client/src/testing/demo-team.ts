@@ -652,6 +652,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
     selfUserId,
     agentUserId: AGENT_USER_ID,
     self: SELF,
+    agentAtWork: chatIdOf("Checkout is slow in Safari"),
     users,
     spaces,
     groups,

@@ -14,13 +14,17 @@
  * outbox, and made on the next connection when this one ends first.
  */
 import {
+  AgentSessionControl,
   Method,
   RpcError_Code,
+  type AgentSession,
   type InputPeer,
+  type MessageActionResponseUi,
   type RpcCall,
   type RpcResult,
 } from "@inline-chat/protocol/core"
-import type { BotCommandInfo, BotSummary, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
+import { ACTION_ANSWER_TIMEOUT_MS } from "@inline/core-protocol"
+import type { ActionAnswer, BotCommandInfo, BotSummary, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
 import {
   chatId as toChatId,
   inlineId,
@@ -93,6 +97,7 @@ export type AccountActionIntent = Extract<
       | "rotateBotToken"
       | "deleteBot"
       | "updateBot"
+      | "stopAgent"
   }
 >
 
@@ -133,6 +138,7 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "rotateBotToken",
   "deleteBot",
   "updateBot",
+  "stopAgent",
 ])
 
 export type AccountActionsAccount = {
@@ -205,6 +211,8 @@ const refusalMessage = (code: number | undefined, message: string | undefined): 
     case RpcError_Code.PEER_ID_INVALID:
     case RpcError_Code.CHAT_ID_INVALID:
       return "This chat isn't available."
+    case RpcError_Code.AGENT_GRANT_REQUIRED:
+      return "You don't have access to this agent."
     case RpcError_Code.RATE_LIMIT:
       return "Too many attempts. Wait a minute and try again."
     case RpcError_Code.BAD_REQUEST:
@@ -284,6 +292,8 @@ const valid = (intent: AccountActionIntent): boolean => {
       return true
     case "botCommands":
       return isPositiveId(intent.chatId)
+    case "stopAgent":
+      return isPositiveId(intent.chatId) && isPositiveId(intent.sessionId)
     case "revokeSession":
       return typeof intent.sessionId === "string" && /^[1-9]\d{0,18}$/.test(intent.sessionId)
     case "setProfilePhoto":
@@ -416,6 +426,37 @@ const valid = (intent: AccountActionIntent): boolean => {
         ((intent.messageIds ?? []).length > 0 || intent.allMentions === true || intent.allReactions === true)
       )
   }
+}
+
+/** What a bot answers to a button, a form or a stop. */
+export const actionAnswer = (ui: MessageActionResponseUi | undefined): ActionAnswer | undefined => {
+  const kind = ui?.kind
+  if (kind?.oneofKind === "toast") return { kind: "toast", text: kind.toast.text }
+  if (kind?.oneofKind === "alert") {
+    return {
+      kind: "alert",
+      text: kind.alert.text,
+      ...(kind.alert.title ? { title: kind.alert.title } : {}),
+    }
+  }
+  return undefined
+}
+
+/** A chat's agent sessions, with what each is doing. */
+export const agentSessions = async (realtime: RealtimeClient, db: Db, chatId: ChatID): Promise<AgentSession[]> => {
+  let sessions: AgentSession[] = []
+  await realtime.execute(
+    new RpcQueryTransaction(
+      Method.GET_AGENT_SESSION_STATES,
+      { oneofKind: "getAgentSessionStates", getAgentSessionStates: { peerId: inputPeerForChat(db, chatId) } },
+      (result) => {
+        if (result?.oneofKind !== "getAgentSessionStates") throw new Error("invalid")
+        sessions = result.getAgentSessionStates.sessions
+      },
+      { chatId },
+    ),
+  )
+  return sessions
 }
 
 const botSummary = (user: { id: bigint; firstName?: string; lastName?: string; username?: string }): BotSummary => ({
@@ -632,6 +673,24 @@ const perform = async (
         ),
       )
       return confirmed({ commands })
+    }
+
+    case "stopAgent": {
+      const result = await realtime.execute(
+        new RpcActionTransaction(
+          Method.CONTROL_AGENT_SESSION,
+          {
+            oneofKind: "controlAgentSession",
+            controlAgentSession: { agentSessionId: BigInt(intent.sessionId), op: AgentSessionControl.STOP },
+          },
+          undefined,
+          { chatId: intent.chatId },
+        ),
+      )
+      const interactionId = result?.oneofKind === "controlAgentSession" ? result.controlAgentSession.interactionId : 0n
+      const answered = await realtime.waitForMessageActionAnswer(interactionId, { timeoutMs: ACTION_ANSWER_TIMEOUT_MS })
+      const answer = actionAnswer(answered?.ui)
+      return confirmed(answer ? { answer } : {})
     }
 
     case "revokeSession": {

@@ -51,6 +51,8 @@ export type ComposerViewProps = {
    * Send's size from the first frame, so nothing moves when its code arrives.
    */
   trailing?: JSX.Element
+  /** Round buttons between the field and the microphone (the agent's stop button). Out of sight while recording. */
+  beside?: JSX.Element
 }
 
 type DivMouseEvent = MouseEvent & { currentTarget: HTMLDivElement; target: Element }
@@ -108,6 +110,7 @@ function Composer(props: ComposerViewProps) {
             <FieldEnd model={props.model} trailing={props.trailing} />
           </div>
         </div>
+        <div {...sx(styles.beside, recording() && styles.away)}>{props.beside}</div>
         <Show when={recording() ? undefined : props.model.voice}>{(voice) => <MicButton model={props.model} voice={voice()} />}</Show>
       </div>
       <ErrorLine model={props.model} id={errorId} />
@@ -407,6 +410,8 @@ const styles = stylex.create({
     backgroundColor: { default: color.textBackground, ":hover": color.controlHover, ":active": color.controlPressed },
     color: color.label,
   },
+  // No box of its own: empty, it leaves no gap.
+  beside: { display: "contents" },
   // The glyph dims, the circle stays.
   sideIdle: { opacity: 1, color: color.tertiaryLabel },
   pill: {
@@ -556,6 +561,9 @@ const styles = stylex.create({
     display: { default: "block", ":empty": "none" },
   },
 })
+
+/** The look of the round buttons beside the field, for one the caller adds (`beside`). */
+export const composerSideButton = styles.side
 
 const dynamic = stylex.create({
   levelScale: (scale: number) => ({ transform: `scale(${scale})` }),

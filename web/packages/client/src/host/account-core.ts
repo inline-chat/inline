@@ -54,6 +54,7 @@ import { HostChatMedia } from "./chat-media"
 import { HostRemoteSearch } from "./remote-search"
 import { HistoryPrefetch } from "./prefetch"
 import type {
+  AgentWork,
   ComposeActionKind,
   ComposeActivity,
   CoreResource,
@@ -82,7 +83,9 @@ import { HostMedia, nameForType } from "./media"
 import { HostSearch } from "./search"
 import { sendComposeAction } from "../realtime/transactions/send-compose-action"
 import { getMessages } from "../realtime/transactions"
-import { inputPeerForChat } from "./peers"
+import { agentSessions } from "./account-actions"
+import { AgentWorkStore } from "./agent-work"
+import { inputPeerForChat, type PeerContext } from "./peers"
 import type { Transport } from "../realtime/transport/transport"
 import { draftFor } from "./drafts"
 import { MessageIdentity } from "./message-identity"
@@ -178,6 +181,8 @@ export type AccountCoreOptions = {
   onHandleChange?: (handle: number) => void
   /** Incoming compose activity changed in this chat. */
   onComposeChange?: (chatId: ChatID) => void
+  /** What an agent does in this chat changed. */
+  onAgentWorkChange?: (chatId: ChatID) => void
   /** A roster fetch started or ended (`chatParticipants`, `spaceMembers`). */
   onRosterChange?: (scope: "chat" | "space", id: string) => void
   /** Milliseconds since the epoch. */
@@ -211,6 +216,7 @@ export class AccountCore implements QueryAccount {
   media: HostMedia | undefined
   sends: AttachmentCoordinator | undefined
   readonly compose: ComposeActivityStore
+  readonly agentWork: AgentWorkStore
   /** Local message search, once the replica is open (absent on a memory store). */
   search: HostSearch | undefined
   /** `chatMedia` subscriptions' server pages. */
@@ -264,6 +270,7 @@ export class AccountCore implements QueryAccount {
             onDelivered: (updates) => {
               this.feed.noteDelivered(updates)
               this.compose.observe(updates)
+              this.agentWork.observe(updates)
             },
             onStallsChanged: () => {
               options.onState()
@@ -286,19 +293,28 @@ export class AccountCore implements QueryAccount {
       threads: this.threads,
       ...(options.transport ? { transport: options.transport } : {}),
     })
-    this.compose = new ComposeActivityStore({
+    const online = () => this.realtime.connectionState === "connected"
+    const peers: PeerContext = {
       userId: this.userId,
+      chatForUser: (userId) =>
+        this.committed.all(DbObjectKind.Dialog).find((dialog) => dialog.peerUserId === userId)?.chatId ??
+        this.committed.all(DbObjectKind.Chat).find((chat) => chat.peerUserId === userId)?.id,
+    }
+    this.compose = new ComposeActivityStore({
+      ...peers,
       now,
       send: (chatId, action) =>
         this.realtime.execute(
           sendComposeAction({ peerId: inputPeerForChat(this.db, chatId), ...(action != null ? { action } : {}) }),
         ),
-      chatForUser: (userId) =>
-        this.committed.all(DbObjectKind.Dialog).find((dialog) => dialog.peerUserId === userId)?.chatId ??
-        this.committed.all(DbObjectKind.Chat).find((chat) => chat.peerUserId === userId)?.id,
       onChange: (chatId) => options.onComposeChange?.(chatId),
     })
-    const online = () => this.realtime.connectionState === "connected"
+    this.agentWork = new AgentWorkStore({
+      ...peers,
+      online,
+      ask: (chatId) => options.track(agentSessions(this.realtime, this.db, chatId)),
+      onChange: (chatId) => options.onAgentWorkChange?.(chatId),
+    })
     this.chatMedia = new HostChatMedia({
       db: this.db,
       realtime: this.realtime,
@@ -406,6 +422,7 @@ export class AccountCore implements QueryAccount {
           this.catalogAttempts = 0
           this.ensureCatalog()
           this.windows.reconnected()
+          this.agentWork.reconnected()
           this.drainWaitingFetches()
           // A new account's name may still be on its way (see followPendingSetup).
           if (this.catalogState === "done") this.followPendingSetup()
@@ -595,6 +612,11 @@ export class AccountCore implements QueryAccount {
   /** The resource of a handled subscription (media, search). */
   handleResource(handle: number): ResourceValue | undefined {
     return this.media?.resource(handle) ?? this.search?.resource(handle) ?? this.remoteSearch.resource(handle)
+  }
+
+  agentWorkIn(chatId: ChatID): readonly AgentWork[] {
+    this.agentWork.want(chatId)
+    return this.agentWork.work(chatId)
   }
 
   composeActivities(chatId?: ChatID): readonly ComposeActivity[] {
@@ -1184,6 +1206,7 @@ export class AccountCore implements QueryAccount {
     this.prefetch.stop()
     this.feed.stop()
     this.compose.stop()
+    this.agentWork.stop()
     this.chatMedia.stop()
     this.remoteSearch.stop()
     this.sends?.stop()

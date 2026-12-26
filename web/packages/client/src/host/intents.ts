@@ -24,7 +24,6 @@
  */
 import {
   RpcError_Code,
-  type MessageActionResponseUi,
   type MessageFormValue,
   type RpcResult,
 } from "@inline-chat/protocol/core"
@@ -81,7 +80,7 @@ import { consumeDraft, saveDraft } from "./drafts"
 import { PARTICIPANT_INTENTS, runParticipantIntent, type ParticipantIntent } from "./participants"
 import { SEND_TX_RECORD, newHostRecordId, writeHostRecord } from "./durable"
 import { runSettingsIntent, SETTINGS_INTENTS, type SettingsIntent } from "./settings-intents"
-import { ACCOUNT_ACTION_INTENTS, runAccountAction, type AccountActionIntent } from "./account-actions"
+import { ACCOUNT_ACTION_INTENTS, actionAnswer, runAccountAction, type AccountActionIntent } from "./account-actions"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
 import type { MovedThreads } from "./moved-threads"
@@ -690,19 +689,6 @@ const formValue = (value: unknown): MessageFormValue | undefined => {
     default:
       return undefined
   }
-}
-
-const actionAnswer = (ui: MessageActionResponseUi | undefined): ActionAnswer | undefined => {
-  const kind = ui?.kind
-  if (kind?.oneofKind === "toast") return { kind: "toast", text: kind.toast.text }
-  if (kind?.oneofKind === "alert") {
-    return {
-      kind: "alert",
-      text: kind.alert.text,
-      ...(kind.alert.title ? { title: kind.alert.title } : {}),
-    }
-  }
-  return undefined
 }
 
 const runMessageAction = async (

@@ -22,6 +22,7 @@ import {
   type RpcResult,
   type User,
 } from "@inline-chat/protocol/core"
+import { DemoAgentTurn } from "./demo-agent-turn"
 import type { DemoAccount, DemoChatPlan } from "./demo-account"
 import { DemoAccountCalls } from "./demo-account-calls"
 import { badRequest, fail, unsequenced } from "./demo-answers"
@@ -180,6 +181,7 @@ export class DemoServerModel extends ServerModel {
   private userSettings: UserSettings
   private settingsChanged = false
   private nextInteraction = 1n
+  private readonly agentTurn: DemoAgentTurn
 
   constructor(account: DemoAccount, options: { now: () => number }) {
     super({ selfUserId: account.selfUserId, now: options.now })
@@ -194,6 +196,12 @@ export class DemoServerModel extends ServerModel {
     }
     this.transfers = new DemoTransfers(() => options.now() * 1_000)
     this.random = new SeededRandom(account.seed).fork("demo-server")
+    this.agentTurn = new DemoAgentTurn({
+      account,
+      now: options.now,
+      schedule: (delayMs, run) => this.schedule(delayMs, run),
+      push: (updates) => this.push(updates, "hint"),
+    })
     this.users.set(this.selfUserId, { id: this.selfUserId, firstName: (account.self ?? SELF_USER).firstName })
     for (const user of account.users) this.addUser(user.id, user.firstName)
     this.accountCalls = new DemoAccountCalls(this, account.self ?? SELF_USER)
@@ -1350,7 +1358,7 @@ export class DemoServerModel extends ServerModel {
         return { result: { oneofKind: "searchUsers", searchUsers: { users } } }
       }
       default:
-        return undefined
+        return this.agentTurn.handle(input)
     }
   }
 

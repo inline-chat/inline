@@ -65,11 +65,18 @@ A ready `MediaResource` carries `blob`: a handle to bytes the core keeps (an OPF
 
 | | Core host |
 | --- | --- |
-| `core`, `me`, `sidebar`, `chatWindow`, `chat`, `user`, `draft`, `newMessages`, `chatParticipants`, `spaceMembers`, `userGroups`, `spaces`, `userSettings`, `dialogFolders`, `media`, `composeActions`, `searchMessages`, `findInChat`, `countMessages`, `chatMedia`, `searchServerMessages`, `searchUsers` | materialized |
+| `core`, `me`, `sidebar`, `chatWindow`, `chat`, `user`, `draft`, `newMessages`, `chatParticipants`, `spaceMembers`, `userGroups`, `spaces`, `userSettings`, `dialogFolders`, `media`, `composeActions`, `agentWork`, `searchMessages`, `findInChat`, `countMessages`, `chatMedia`, `searchServerMessages`, `searchUsers` | materialized |
 | any other query kind | stays an empty list with no resource |
 | `sendText`, `markRead`, `saveDraft`, `setDialogOpen`, `editText`, `deleteMessages`, `react`, `retrySync`, `invokeAction`, `submitForm`, `updateUserSettings`, `setDialogNotifications`, `setDialogFollow`, `setDialogPinned`, `moveDialog`, `setDialogArchived`, `setDialogTranslation`, `markUnread`, `readAll`, `attachFile`, `discardAttachment`, `sendMedia`, `retrySend`, `mediaHints`, `composeAction`, `addChatParticipants`, `removeChatParticipant` | implemented |
-| account actions, online and not replayed (`client/src/host/account-actions.ts`; `createReplyThread` alone opens at once and waits in the outbox): `createThread`, `openDirectChat`, `createReplyThread`, `updateProfile`, `setProfilePhoto`, `listSessions`, `botCommands`, `revokeSession`, `createSpace`, `joinSpaceByInvite`, `joinPublicSpace`, `spaceInviteLink`, `inviteToSpace`, `leaveSpace`, `updateChatInfo`, `deleteChat`, `clearChatHistory`, `forwardMessages`, `pinMessage`, `unreadActivity`, `translateMessages`, `readActivity`, `setMemberRole`, `removeMember`, `setChatVisibility`, `moveThread`, `deleteSpace`, `createUserGroup`, `updateUserGroup`, `deleteUserGroup`, `listBots`, `createBot`, `revealBotToken`, `rotateBotToken`, `deleteBot`, `updateBot` | implemented |
+| account actions, online and not replayed (`client/src/host/account-actions.ts`; `createReplyThread` alone opens at once and waits in the outbox): `createThread`, `openDirectChat`, `createReplyThread`, `updateProfile`, `setProfilePhoto`, `listSessions`, `botCommands`, `stopAgent`, `revokeSession`, `createSpace`, `joinSpaceByInvite`, `joinPublicSpace`, `spaceInviteLink`, `inviteToSpace`, `leaveSpace`, `updateChatInfo`, `deleteChat`, `clearChatHistory`, `forwardMessages`, `pinMessage`, `unreadActivity`, `translateMessages`, `readActivity`, `setMemberRole`, `removeMember`, `setChatVisibility`, `moveThread`, `deleteSpace`, `createUserGroup`, `updateUserGroup`, `deleteUserGroup`, `listBots`, `createBot`, `revealBotToken`, `rotateBotToken`, `deleteBot`, `updateBot` | implemented |
 | any other kind | rejected with reason `unsupported` |
+
+## Changes on 26 December (all additive and optional)
+
+UI-to-core only; every one uses an RPC or field the server already has. An older core keeps the new queries without a resource and refuses the new intents with `unsupported`.
+
+- Query `agentWork { chatId }` with `AgentWorkResource` and `AgentWork`: the agents at work in a chat, live only.
+- Intent `stopAgent { chatId, sessionId }`; its `confirmed` carries the bot's `answer`.
 
 ## Changes on 30 November and 1 December (all additive and optional)
 

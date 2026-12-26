@@ -7,6 +7,7 @@ import {
   rowKeyOf,
   type ChatMediaFilter,
   type ChatRow,
+  type AgentWork,
   type ComposeActivity,
   type CoreResource,
   type QueryDescriptor,
@@ -106,6 +107,8 @@ export type QueryAccount = {
   roster?(scope: "chat" | "space", id: string): { loading: boolean; failed: boolean }
   /** The resource of a subscription the host answers itself (media, search), by its handle. */
   handleResource?(handle: number): ResourceValue | undefined
+  /** What agents do in a chat on screen; reading it asks the server once per connection. */
+  agentWorkIn?(chatId: ChatID): readonly AgentWork[]
   /** Live compose activity in one chat or every chat. */
   composeActivities?(chatId?: ChatID): readonly ComposeActivity[]
   /** A media send's attachment, by the message's random ID (for `MessageRow.upload`). */
@@ -335,6 +338,9 @@ export const computeQuery = (
     if (query.kind === "composeActions") {
       return { ...emptyList(), resource: { kind: "compose", activities: [] } }
     }
+    if (query.kind === "agentWork") {
+      return { ...emptyList(), resource: { kind: "agentWork", work: [] } }
+    }
     if (query.kind === "media") {
       return { rows: noRows, deps: emptyDeps(), resource: { kind: "media", state: "absent" } }
     }
@@ -448,6 +454,11 @@ export const computeQuery = (
         if (key) keys.push(key)
       }
       return collect.result(keys, { kind: "compose", activities })
+    }
+    case "agentWork": {
+      const work = (account.agentWorkIn?.(query.chatId) ?? []).slice()
+      const keys = work.flatMap(({ botUserId }) => collect.addUser(botUserId) ?? [])
+      return collect.result(keys, { kind: "agentWork", work })
     }
     case "media":
     case "searchMessages":

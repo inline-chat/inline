@@ -13,6 +13,7 @@
  */
 
 import type {
+  AgentWork,
   ChatMediaFilter,
   ChatMediaResource,
   ChatRow,
@@ -87,6 +88,7 @@ export class FakeChatCore {
   #spaces: readonly SpaceRow[] = []
   #connection: CoreResource["connection"] | undefined
   #compose: ComposeActivity[] = []
+  #agentWork: readonly AgentWork[] = []
   readonly #chatMedia = new Map<string, { rows: MessageRow[]; resource: Omit<ChatMediaResource, "kind"> }>()
   /** `ensure` commands, in order. */
   readonly ensures: { query: QueryDescriptor | undefined; range: Extract<Command, { kind: "ensure" }>["range"] }[] = []
@@ -208,6 +210,12 @@ export class FakeChatCore {
     this.publish()
   }
 
+  /** The agents at work, whatever the chat. */
+  setAgentWork(work: readonly AgentWork[]): void {
+    this.#agentWork = work
+    this.publish()
+  }
+
   // MARK: Subscriptions
 
   /** Live subscriptions. */
@@ -321,6 +329,10 @@ export class FakeChatCore {
           if (sender) rows.push(sender)
         }
         return { keys: entry.rows.map(rowKeyOf), rows, resource: { kind: "chatMedia", ...entry.resource } }
+      }
+      case "agentWork": {
+        const users = this.#agentWork.flatMap(({ botUserId }) => this.#users.get(botUserId) ?? [])
+        return { keys: users.map(rowKeyOf), rows: users, resource: { kind: "agentWork", work: [...this.#agentWork] } }
       }
       case "composeActions": {
         const activities = this.#compose.filter((entry) => !query.chatId || entry.chatId === query.chatId)

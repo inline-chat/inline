@@ -519,6 +519,13 @@ export class CoreHost implements CoreEndpoint {
           }
           this.scheduleFlush()
         },
+        onAgentWorkChange: (chatId) => {
+          if (generation !== this.generation) return
+          for (const context of this.contexts) {
+            context.queries.invalidate((query) => query.kind === "agentWork" && query.chatId === chatId)
+          }
+          this.scheduleFlush()
+        },
         pageSize: this.pageSize,
         now: this.now,
         facts: { ...this.facts },
@@ -824,6 +831,7 @@ export class CoreHost implements CoreEndpoint {
     if (account && query.kind === "chat") account.retryChat(query.chatId)
     if (account && query.kind === "chatParticipants") account.retryRoster("chat", query.chatId)
     if (account && query.kind === "spaceMembers") account.retryRoster("space", query.spaceId)
+    if (account && query.kind === "agentWork") account.agentWork.reopen(query.chatId)
     if (account && query.kind === "userSettings") account.ensureSettings()
     if (account && handledQuery(query)) {
       const handle = this.nextHandle++

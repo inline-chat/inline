@@ -271,6 +271,20 @@ export type ComposeResource = {
   activities: ComposeActivity[]
 }
 
+/** An agent's current turn in a chat: `waiting` waits for a person, `stopping` was told to stop. */
+export type AgentWork = {
+  botUserId: UserID
+  /** Its session, for `stopAgent`. */
+  sessionId: string
+  state: "working" | "waiting" | "stopping"
+}
+
+/** The agents at work in one chat, for an `agentWork` subscription. */
+export type AgentWorkResource = {
+  kind: "agentWork"
+  work: AgentWork[]
+}
+
 /** The Mac's rules (`ComposeActions.swift`). */
 export const COMPOSE_ACTION_RULE = {
   /** A continuing action is sent again this often. */

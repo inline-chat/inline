@@ -100,6 +100,8 @@ export type DemoAccount = {
   readonly agentUserId: bigint
   /** Who the account is, where that is written. */
   readonly self?: Omit<DemoUser, "id">
+  /** The chat its agent is at work in, until it is stopped. */
+  readonly agentAtWork?: bigint
   readonly users: ReadonlyArray<DemoUser>
   readonly spaces: ReadonlyArray<DemoSpace>
   readonly groups?: ReadonlyArray<DemoGroup>

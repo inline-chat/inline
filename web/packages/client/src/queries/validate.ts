@@ -41,6 +41,7 @@ export const isValidQuery = (query: unknown): query is QueryDescriptor => {
     }
     case "chat":
     case "draft":
+    case "agentWork":
       return positive(candidate.chatId)
     case "user":
       return positive(candidate.userId)

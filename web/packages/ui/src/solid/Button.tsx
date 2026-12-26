@@ -70,6 +70,8 @@ export type IconButtonProps = Omit<ButtonProps, "children" | "icon" | "variant" 
   /** The accessible name, also shown as the tooltip. */
   label: string
   icon: JSX.Element
+  /** A second line in the tooltip, for what the name cannot say. */
+  description?: string
   /** Another controller part for the same button, e.g. a menu trigger. Read once. */
   part?: Part
   /** Pressed state for toolbar toggles. */
@@ -88,7 +90,7 @@ export const keepFocus = (event: MouseEvent): void => event.preventDefault()
 
 /** A square icon-only button with a tooltip that is its accessible name. A mouse press leaves focus alone. */
 export function IconButton(props: IconButtonProps) {
-  const rest = omit(props, "label", "icon", "part", "pressed", "shortcut", "keyshortcuts", "size", "style", "ref", "busy", "onClick")
+  const rest = omit(props, "label", "icon", "description", "part", "pressed", "shortcut", "keyshortcuts", "size", "style", "ref", "busy", "onClick")
   const tooltip = createModel(() => new TooltipController())
   const trigger = createModel(() => (props.part ? combineParts(tooltip.trigger, props.part) : tooltip.trigger))
   return (
@@ -123,6 +125,9 @@ export function IconButton(props: IconButtonProps) {
             {props.shortcut}
           </span>
         </Show>
+        <Show when={props.description}>
+          <div {...stylex.attrs(styles.tooltipDescription)}>{props.description}</div>
+        </Show>
       </TooltipContent>
     </>
   )
@@ -130,6 +135,7 @@ export function IconButton(props: IconButtonProps) {
 
 const styles = stylex.create({
   tooltipShortcut: { marginInlineStart: space.md, color: color.secondaryLabel, letterSpacing: "0.04em" },
+  tooltipDescription: { color: color.secondaryLabel },
   base: {
     display: "inline-flex",
     alignItems: "center",

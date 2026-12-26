@@ -503,6 +503,19 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
                 placeholder={placeholder()}
                 {...(attachments ? { attachments } : {})}
                 trailing={emojiSlot ? <ComposerEmojiControl slot={emojiSlot} /> : undefined}
+                beside={
+                  <Show when={content.chunk.get()} keyed>
+                    {(chunk) => (
+                      <chunk.AgentRunButton
+                        session={session}
+                        chatId={chat.chatId}
+                        composer={composer.model.composer}
+                        focusComposer={() => composer.model.focus()}
+                        toast={(toast) => void shell.toasts.show({ duration: 4000, ...toast })}
+                      />
+                    )}
+                  </Show>
+                }
               />
             </div>
           }
