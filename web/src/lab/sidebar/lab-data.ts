@@ -173,6 +173,7 @@ export const generateAccount = (count: number, seed = 7): LabAccount => {
       pinned: n <= 3,
       archived: false,
       open: n <= 3 || next() < 0.8,
+      ...(unreadRoll < 0.04 || unreadRoll > 0.97 ? { unreadMentionsCount: 1 } : unreadRoll < 0.08 || unreadRoll > 0.94 ? { unreadReactionsCount: 1 } : {}),
       unreadCount: unreadRoll < 0.18 ? 1 + Math.floor(next() * (next() < 0.1 ? 240 : 9)) : 0,
       unreadMark: unreadRoll >= 0.18 && unreadRoll < 0.22,
     }

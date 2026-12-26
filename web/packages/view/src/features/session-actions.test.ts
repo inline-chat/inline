@@ -437,6 +437,13 @@ describe("sidebar row actions", () => {
     if (markUnread.kind === undefined || markUnread.kind === "action") markUnread.run()
     expect(s.lastIntent().intent).toEqual({ kind: "markUnread", chatId: cid(5) })
 
+    // Read, but a mention or a reaction in it is not seen yet.
+    for (const waiting of [{ unreadMentionsCount: 1 }, { unreadReactionsCount: 2 }]) {
+      const waits = item(s, waiting)
+      await s.flush()
+      expect(s.session.actions.sidebarActionsFor(waits.peek()!).find((a) => a.id === "read")).toMatchObject({ label: "Mark as Read" })
+    }
+
     const temporary = item(s, { open: false })
     await s.flush()
     const actions = sidebarRowActions(s.session.actions, temporary.peek()!)

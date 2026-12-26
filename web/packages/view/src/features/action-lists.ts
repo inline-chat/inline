@@ -13,7 +13,7 @@
 import type { ChatRow, Intent, MessageRow, MessageRowId } from "@inline/core-protocol"
 import { messageAbilities } from "./message-abilities"
 import { messageCommandIds, targetOf, type MessageRowAction, type SessionActions, type SidebarRowAction } from "./session-actions"
-import type { SidebarMenuItem } from "./sidebar-model"
+import { activityBadge, type SidebarMenuItem } from "./sidebar-model"
 
 /** `text` as composer quote lines: "> " before each line, ">" for an empty one, a newline after (Mac `MessageMarkdown.quoteLines`). */
 export const quoteLines = (text: string): string =>
@@ -187,7 +187,7 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
       run: intent(item.pinned ? "unpin the chat" : "pin the chat", { kind: "setDialogPinned", chatId, pinned: !item.pinned }),
     })
     actions.push(
-      item.hasUnread
+      item.hasUnread || activityBadge(item)
         ? { id: "read", label: "Mark as Read", run: intent("mark the chat read", { kind: "readAll", chatId }) }
         : { id: "read", label: "Mark as Unread", run: intent("mark the chat unread", { kind: "markUnread", chatId }) },
     )

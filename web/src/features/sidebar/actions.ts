@@ -6,7 +6,7 @@
  */
 
 import type { MenuEntry } from "@inline/ui"
-import type { SidebarItem } from "@inline/view/features"
+import { activityBadge, type SidebarItem } from "@inline/view/features"
 
 export type SidebarAction =
   | {
@@ -198,9 +198,10 @@ export const basicActions = (item: SidebarItem, handlers: BasicActionHandlers): 
     if (handlers.togglePin) {
       actions.push({ id: "pin", label: item.pinned ? "Unpin" : "Pin", run: () => handlers.togglePin?.(item) })
     }
-    if (item.hasUnread && handlers.markRead) {
+    const unread = item.hasUnread || activityBadge(item) !== undefined
+    if (unread && handlers.markRead) {
       actions.push({ id: "read", label: "Mark as Read", run: () => handlers.markRead?.(item) })
-    } else if (!item.hasUnread && handlers.markUnread) {
+    } else if (!unread && handlers.markUnread) {
       actions.push({ id: "read", label: "Mark as Unread", run: () => handlers.markUnread?.(item) })
     }
     if (handlers.close) actions.push({ id: "close", label: "Close from Sidebar", run: () => handlers.close?.(item) })

@@ -39,6 +39,9 @@ describe("labels", () => {
     expect(rowLabel(item({ unreadMark: true, hasUnread: true, preview: { kind: "message", text: "hi", outgoing: true } }))).toBe(
       "Launch, marked unread, You: hi",
     )
+    // Being named comes before a reaction: a row has one such badge.
+    expect(rowLabel(item({ unreadMentionCount: 1, unreadReactionCount: 2, unreadCount: 3, hasUnread: true }))).toBe("Launch, unread mention, 3 unread")
+    expect(rowLabel(item({ unreadReactionCount: 2 }))).toBe("Launch, unread reaction")
     // Someone composing replaces the preview in the name, as it does on screen.
     expect(rowLabel(item({ unreadCount: 2, hasUnread: true, preview: { kind: "draft", text: "half" } }), "Ada is typing")).toBe(
       "Launch, 2 unread, Ada is typing",

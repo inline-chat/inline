@@ -23,13 +23,13 @@ import { countRender } from "@inline/reactive/solid/testing"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
-import type { AvatarInput, SidebarItem, SidebarPreview } from "@inline/view/features"
+import { activityBadge, type AvatarInput, type SidebarItem, type SidebarPreview } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { AvatarPhoto, CloseIcon, keepFocus, shownPhoto, sx, ThreadAvatar } from "@inline/ui/solid"
 import { Match, Show, Switch } from "solid-js"
 import type { SidebarActivityStatus } from "./activity"
 import { avatarFace } from "./avatar"
-import { NewThreadIcon, PinIcon } from "./icons"
+import { HeartIcon, NewThreadIcon, PinIcon } from "./icons"
 import { badgeText, DRAFT_LABEL, NEW_THREAD_LABEL, rowLabel } from "./labels"
 import type { SidebarController } from "./sidebar-controller"
 
@@ -132,7 +132,7 @@ export function SidebarRow(props: SidebarRowProps) {
                     <Show when={activity()} fallback={<Preview preview={current().preview} />}>
                       {(status) => <ActivityPreview status={status()} />}
                     </Show>
-                    <Show when={current().hasUnread}>
+                    <Show when={current().hasUnread || activityBadge(current())}>
                       <span {...stylex.attrs(styles.trailing)}>
                         <Trailing item={current()} showCount={!dot()} pin={pinMark()} />
                       </span>
@@ -176,21 +176,31 @@ export function NewThreadRow(props: { controller: SidebarController; onPress: ()
   )
 }
 
-/** The trailing accessory: the unread count (or a dot for a mark), else a pin. */
+/** The trailing accessory: "@" or a heart for what waits for you, then the unread count (or a dot for a mark), else a pin. */
 function Trailing(props: { item: SidebarItem; showCount: boolean; pin: boolean }) {
   const tone = () => (props.item.prominent ? styles.prominentFill : styles.mutedFill)
+  const activity = () => activityBadge(props.item)
   return (
-    <Switch>
-      <Match when={props.item.hasUnread && props.showCount && props.item.unreadCount > 0}>
-        <span {...sx(styles.badge, tone())}>{badgeText(props.item.unreadCount)}</span>
-      </Match>
-      <Match when={props.item.hasUnread && props.showCount}>
-        <span {...sx(styles.markDot, props.item.prominent ? styles.prominentFill : styles.mutedDot)} />
-      </Match>
-      <Match when={!props.item.hasUnread && props.pin}>
-        <PinIcon style={styles.pin} />
-      </Match>
-    </Switch>
+    <>
+      <Show when={activity()}>
+        <span {...sx(styles.badge, styles.activityBadge, activity() === "mention" ? styles.accentFill : props.item.prominent ? styles.heartFill : styles.mutedFill)}>
+          <Show when={activity() === "mention"} fallback={<HeartIcon />}>
+            @
+          </Show>
+        </span>
+      </Show>
+      <Switch>
+        <Match when={props.item.hasUnread && props.showCount && props.item.unreadCount > 0}>
+          <span {...sx(styles.badge, tone())}>{badgeText(props.item.unreadCount)}</span>
+        </Match>
+        <Match when={props.item.hasUnread && props.showCount}>
+          <span {...sx(styles.markDot, props.item.prominent ? styles.prominentFill : styles.mutedDot)} />
+        </Match>
+        <Match when={!props.item.hasUnread && props.pin}>
+          <PinIcon style={styles.pin} />
+        </Match>
+      </Switch>
+    </>
   )
 }
 
@@ -472,7 +482,8 @@ const styles = stylex.create({
     gap: "6px",
     minWidth: 0,
   },
-  previewLine: { gap: "5px" },
+  // The height of its text: a badge beside it does not move the title.
+  previewLine: { gap: "5px", blockSize: "14px" },
   title: {
     flexGrow: 1,
     flexShrink: 1,
@@ -514,6 +525,9 @@ const styles = stylex.create({
     lineHeight: 1,
     forcedColorAdjust: "none",
   },
+  activityBadge: { paddingInline: 0, fontSize: "11px", fontWeight: font.weightBold },
+  accentFill: { backgroundColor: color.accent, color: color.onAccent },
+  heartFill: { backgroundColor: color.pink, color: color.onAccent },
   markDot: {
     flexShrink: 0,
     width: "8px",

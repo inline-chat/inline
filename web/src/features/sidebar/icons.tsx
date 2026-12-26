@@ -16,6 +16,15 @@ export function PinIcon(props: IconProps) {
   )
 }
 
+/** A heart, for an unseen reaction (Mac `heart.fill`). */
+export function HeartIcon(props: IconProps) {
+  return (
+    <svg width={props.size ?? 9} height={props.size ?? 9} viewBox="0 0 16 16" aria-hidden="true" {...stylex.attrs(props.style)}>
+      <path fill="currentColor" d="M8 14.8 2 8.7a3.9 3.9 0 0 1 0-5.6 4.1 4.1 0 0 1 5.7 0l.3.3.3-.3a4.1 4.1 0 0 1 5.7 0 3.9 3.9 0 0 1 0 5.6z" />
+    </svg>
+  )
+}
+
 /** A square with a pencil, for "New thread" (Mac `square.and.pencil`). */
 export function NewThreadIcon(props: IconProps) {
   return (

@@ -88,7 +88,7 @@ export class ChatMenus {
     untracked(() => this.followRole())
     const row = dialog.get()
     const archived = row?.archived === true
-    const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true
+    const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true || (row?.unreadMentionsCount ?? 0) + (row?.unreadReactionsCount ?? 0) > 0
     const { copy, translation } = actions
     // The Mac's last group: Delete History, then the way out of the thread.
     const exit = chatExit(this.#chat(), session.userId)

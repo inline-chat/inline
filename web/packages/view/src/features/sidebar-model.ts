@@ -100,10 +100,14 @@ export type SidebarItem = {
   readonly notificationMode?: DialogRow["notificationMode"]
 }
 
+/** The one badge beside a row's unread count: being named or answered, before a reaction (Mac `ChatListActivityBadge`). */
+export const activityBadge = (item: Pick<SidebarItem, "unreadMentionCount" | "unreadReactionCount">): "mention" | "reaction" | undefined =>
+  (item.unreadMentionCount ?? 0) > 0 ? "mention" : (item.unreadReactionCount ?? 0) > 0 ? "reaction" : undefined
+
 /** What a row's menu depends on (`sidebarRowActions`). */
 export type SidebarMenuItem = Pick<
   SidebarItem,
-  "chatId" | "peerUserId" | "hasUnread" | "pinned" | "selected" | "open" | "archived" | "temporary" | "followMode" | "notificationMode"
+  "chatId" | "peerUserId" | "hasUnread" | "unreadMentionCount" | "unreadReactionCount" | "pinned" | "selected" | "open" | "archived" | "temporary" | "followMode" | "notificationMode"
 >
 
 /** Where a chat dragged in the sidebar goes: among the pinned chats or the others, below `after` and above `before` (none at an end). */
