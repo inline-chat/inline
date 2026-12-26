@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { h, keydown, mount, setRect } from "../testing/dom"
-import { type DismissReason, openLayerCount, pushDismissLayer } from "./dismiss"
+import { type DismissReason, dismissTopLayer, openLayerCount, pushDismissLayer } from "./dismiss"
 import { activateFocusScope, getTabbables } from "./focus"
 import { placeLayer, trackLayer } from "./layer"
 import { showLayer } from "./top-layer"
@@ -42,10 +42,26 @@ describe("dismiss stack", () => {
   }
 
   test("a press inside the parent closes only the submenu", () => {
-    const { menu, log } = setup()
+    const { menu, log, root } = setup()
     press(menu.querySelector("#item")!)
     expect(log).toEqual(["child:outside-press"])
     expect(openLayerCount(document)).toBe(1)
+    root.dispose()
+  })
+
+  test("Back closes the topmost layer, one at a time, and passes over a tooltip", () => {
+    const { log } = setup()
+    const tooltip = pushDismissLayer(document, { elements: () => [], outsidePress: false, onDismiss: () => log.push("tooltip") })
+    expect([dismissTopLayer(document), dismissTopLayer(document), dismissTopLayer(document)]).toEqual([true, true, false])
+    expect(log).toEqual(["child:escape", "root:escape"])
+    tooltip.dispose()
+  })
+
+  test("Back does nothing behind a layer that must be answered", () => {
+    const element = document.createElement("div")
+    const layer = pushDismissLayer(document, { elements: () => [element], escape: false, onDismiss: () => expect.unreachable() })
+    expect(dismissTopLayer(document)).toBe(true)
+    layer.dispose()
   })
 
   test("a press inside the submenu closes nothing", () => {

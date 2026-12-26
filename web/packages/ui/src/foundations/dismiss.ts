@@ -143,6 +143,19 @@ export const pushDismissLayer = (doc: Document, options: DismissLayerOptions): D
 }
 
 /**
+ * The browser's Back with something open over the page: it closes the topmost
+ * layer, as Escape does. False with nothing to close. One that may not close
+ * now stays, and Back does nothing. Tooltips, which hold no element of their
+ * own, are not something to go back from.
+ */
+export const dismissTopLayer = (doc: Document): boolean => {
+  const layer = stacks.get(doc)?.layers.findLast(({ disposed, options }) => !disposed && options.elements().length > 0)
+  if (!layer) return false
+  if (layer.options.escape !== false) layer.options.onDismiss("escape", new Event("back"))
+  return true
+}
+
+/**
  * Keep the rest of the current press from the page. The press that closes a
  * modal layer on its way down is not also a press on what was under it, and
  * focus stays where the layer put it back. Ends with the press.

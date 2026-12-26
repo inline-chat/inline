@@ -21,6 +21,7 @@
  *  9. in development, `globalThis.__inlineApp`
  */
 
+import { bindDropGuard } from "./drop-guard"
 import { AuthStore, BrowserAuthSessionPersistence } from "@inline/auth/core"
 import { safeLink } from "@inline/chat-ui"
 import { getApiBaseUrl, getServerUrl } from "@inline/config"
@@ -29,6 +30,7 @@ import { Log, LogRingBuffer } from "@inline/log"
 import { createWebPlatform, writeClipboardText, type ClipboardDocument } from "@inline/platform"
 import { browserClock, browserScheduler, effect, signal } from "@inline/reactive"
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
+import { dismissTopLayer } from "@inline/ui"
 import type { AppearanceController } from "@inline/ui/theme"
 import { appearanceCommands } from "@inline/ui/theme"
 import { createBrowserHistory, detectOS, encodeDestination, parseLink, toAppUrl } from "@inline/view"
@@ -266,6 +268,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     ...(browserStorage ? { storage: browserStorage } : {}),
     buildId: BUILD_ID,
     history: () => history,
+    closeOnTop: () => dismissTopLayer(document),
     eraseAccountData: async (userId) => {
       try {
         localStorage.removeItem(quickSearchUsageKey(userId))
@@ -320,6 +323,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
 
   bindWindowKeyboard(window, runtime.app.keyboard)
   bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
+  bindDropGuard(window)
   for (const spec of appearanceCommands(appearance)) runtime.app.registry.register(spec)
 
   const views: AppViews = {
