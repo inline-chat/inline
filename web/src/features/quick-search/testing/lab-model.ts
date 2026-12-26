@@ -29,7 +29,7 @@ import {
   type CoreRemoteSource,
   type QuickSearchWiring,
   type RemoteFailureReason,
-} from "../../features/quick-search"
+} from ".."
 import { generateLabData, type LabData, type LabMessage } from "./fixtures"
 
 export type LabSettings = {

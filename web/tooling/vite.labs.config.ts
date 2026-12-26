@@ -6,7 +6,7 @@
  *
  *   bunx vite build -c tooling/vite.labs.config.ts
  *   bunx vite preview -c tooling/vite.labs.config.ts
- *   then open http://localhost:8001/lab-core.html (or any lab-*.html)
+ *   then open http://localhost:8001/lab-perf.html (or any lab-*.html)
  */
 
 import { existsSync, readdirSync } from "node:fs"

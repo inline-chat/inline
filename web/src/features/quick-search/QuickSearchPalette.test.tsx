@@ -8,7 +8,7 @@
  */
 import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { QuickSearchLab } from "../../lab/quicksearch/lab-model"
+import { QuickSearchLab } from "./testing/lab-model"
 import { QuickSearchPalette } from "./QuickSearchPalette"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.

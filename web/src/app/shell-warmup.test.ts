@@ -1,36 +1,6 @@
-import { pasteModuleIfLoaded } from "@inline/composer"
 import { describe, expect, it } from "vitest"
-import { readFileSync } from "node:fs"
-import { dirname, join, normalize } from "node:path"
-import { fileURLToPath } from "node:url"
 import { queueShellWarmup, shellWarmers, shellWarmOrder, type ShellWarmers } from "./shell-warmup"
-import { afterFirstPaint, bootWarmed, chunkImporters } from "./view-chunks"
-
-const here = dirname(fileURLToPath(import.meta.url))
-const web = normalize(join(here, "../.."))
-
-/** The `import("...")` specifier a module's loader uses, resolved to a file under `web/`. */
-const holderTarget = (file: string, pattern: RegExp): string => {
-  const source = readFileSync(join(web, file), "utf8")
-  const specifier = pattern.exec(source)?.[1]
-  if (!specifier) throw new Error(`no import in ${file}`)
-  return normalize(join(dirname(file), specifier))
-}
-
-/** `chunkImporters[name]`'s specifier, resolved like the measurement does (`@inline/x/y` through the package's exports). */
-const tableTarget = (name: keyof typeof chunkImporters): string => {
-  const source = readFileSync(join(here, "view-chunks.ts"), "utf8")
-  const specifier = new RegExp(`^\\s*${name}:\\s*\\(\\)\\s*=>\\s*import\\("([^"]+)"\\)`, "m").exec(source)?.[1]
-  if (!specifier) throw new Error(`no importer for ${name}`)
-  if (specifier.startsWith(".")) return normalize(join("src/app", specifier))
-  const [, pkg, sub] = /^@inline\/([^/]+)(?:\/(.+))?$/.exec(specifier) ?? []
-  const exports = (JSON.parse(readFileSync(join(web, "packages", pkg!, "package.json"), "utf8")) as { exports: Record<string, { default: string }> })
-    .exports
-  const target = exports[sub ? `./${sub}` : "."]!.default
-  return normalize(join("packages", pkg!, target))
-}
-
-const strip = (path: string) => path.replace(/\.(tsx?|js)$/, "")
+import { afterFirstPaint, bootWarmed } from "./view-chunks"
 
 describe("the shell's warm-up after its first paint", () => {
   it("covers every after-paint name boot does not queue, in the table's order", () => {

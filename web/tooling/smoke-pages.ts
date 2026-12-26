@@ -6,7 +6,7 @@
  * Solid reports those only in development builds.
  *
  *   bun tooling/smoke-pages.ts --base http://localhost:8011
- *   bun tooling/smoke-pages.ts --base ... lab-sidebar.html "?demo=small"
+ *   bun tooling/smoke-pages.ts --base ... lab-ui.html "?demo=small"
  *
  * The demo account also opens two chats, Settings, its Data & Storage page and
  * a search for people in New Thread: a pane's views are created on the first
@@ -33,12 +33,7 @@ const accepted: { page: RegExp; message: RegExp; reason: string }[] = [
     reason: "The content lab revokes two preview object URLs before an image reads them; the same on React. Fix in the lab's media fixtures.",
   },
   {
-    page: /lab-find\.html/,
-    message: /HUGE_FAN_IN/,
-    reason: "The find lab renders all 4000 messages without a window on purpose; Solid notes the list's insert effect tracking every row.",
-  },
-  {
-    page: /lab-(core|storage|sw|perf)\.html/,
+    page: /lab-(storage|perf)\.html/,
     message: /WebSocketTransport|ERR_CONNECTION_REFUSED|websocket|protocol\.connection\.rejected/i,
     reason: "Core labs try the local API server (http://localhost:8000), which the check does not start; one that runs refuses their made-up token.",
   },
