@@ -191,7 +191,7 @@ function NewButton(props: { shell: ShellModel }) {
           { type: "item", id: "thread", label: "New Thread", onSelect: () => void workspace.open({ kind: "newThread" }) },
           { type: "item", id: "message", label: "New Message…", onSelect: () => shell.openQuickSearch() },
           { type: "separator", id: "spaces" },
-          ...spaces.slice(0, 20).map((space) => ({
+          ...spaces.map((space) => ({
             type: "item" as const,
             id: `space-${space.spaceId}`,
             label: `${space.title}…`,
