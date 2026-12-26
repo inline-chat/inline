@@ -167,6 +167,8 @@ export type QuickSearchOutcome =
 export type QuickSearchContext = {
   /** The selected space; enables the Create row and scopes message search, as on the Mac. */
   readonly spaceId?: SpaceID
+  /** The chat on screen; an empty query leaves it out. */
+  readonly chatId?: ChatID
 }
 
 export type QuickSearchOptions = {
@@ -627,16 +629,21 @@ export class QuickSearchModel {
     }
 
     if (!query) {
-      // Empty query: what the user goes to most, then the top of the sidebar.
-      const suggested = chats
+      // Empty query: the chat visited last, so Return goes back to it, then what the user
+      // goes to most, then the top of the sidebar. Not the open chat: going there does nothing.
+      const openChat = this.#context.get().chatId
+      const others = chats.filter((candidate) => candidate.chatId !== openChat)
+      const visited = others
         .map((candidate, order) => ({ candidate, order, usage: usageOf(candidate.key) }))
         .filter((entry) => entry.usage.switchFrecency > 0)
         .sort(compareSuggestions)
-        .slice(0, quickSearchLimits.suggestions)
+      const lastVisit = Math.max(...visited.map((entry) => entry.usage.lastUsedAt ?? 0))
+      const previous = visited.find((entry) => entry.usage.lastUsedAt === lastVisit)
+      const suggested = (previous ? [previous, ...visited.filter((entry) => entry !== previous)] : visited).slice(0, quickSearchLimits.suggestions)
       const suggestedKeys = new Set(suggested.map((entry) => entry.candidate.key))
       const suggestions = suggested.map((entry) => chatItem(entry.candidate, "suggestions"))
       const rest: QuickSearchItem[] = []
-      for (const candidate of chats) {
+      for (const candidate of others) {
         if (rest.length >= quickSearchLimits.emptyQueryChats) break
         if (!suggestedKeys.has(candidate.key)) rest.push(chatItem(candidate, "chats"))
       }

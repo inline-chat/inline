@@ -138,6 +138,35 @@ describe("empty query", () => {
     expect(model.emptyState.peek()).toBe("results")
   })
 
+  it("leaves out the open chat and starts with the one visited before it, so Return goes back", () => {
+    const { model, usage, time, context } = setup()
+    for (const key of ["chat:4", "chat:4", "chat:4", "chat:7", "chat:3"]) {
+      usage.recordSwitch(key)
+      time.advance(1000)
+    }
+    context.set({ chatId: chatId(3) })
+    model.open()
+    const [suggestions, chats] = model.sections.peek()
+    expect(ids(suggestions?.items ?? [])).toEqual(["chat:7", "chat:4"])
+    expect(ids(chats?.items ?? [])).toEqual(["user:10", "chat:2", "chat:5", "chat:6", "chat:8"])
+    expect(model.activeId.peek()).toBe("chat:7")
+    // Typing still finds it.
+    model.setQuery("product")
+    expect(ids(model.items.peek())).toContain("chat:3")
+  })
+
+  it("starts with the chat visited before also when five others are used more", () => {
+    const { model, usage, time } = setup()
+    for (const key of ["chat:2", "chat:3", "chat:4", "chat:5", "chat:6"]) {
+      usage.recordSwitch(key)
+      usage.recordSwitch(key)
+    }
+    time.advance(1000)
+    usage.recordSwitch("chat:7")
+    model.open()
+    expect(ids(model.sections.peek()[0]?.items ?? [])).toEqual(["chat:7", "chat:2", "chat:3", "chat:4", "chat:5"])
+  })
+
   it("follows usage recorded while open", () => {
     const { model, usage } = setup()
     model.open()

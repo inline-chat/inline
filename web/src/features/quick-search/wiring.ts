@@ -97,7 +97,7 @@ export interface QuickSearchWiring {
   readonly commands: CommandRegistry
   /** The local candidates, for tests and labs. */
   readonly local: QuickSearchLocalSource
-  /** The space results are scoped to (from the focused pane). */
+  /** The space results are scoped to and the chat on screen (from the focused pane). */
   readonly context: ReadSignal<QuickSearchContext>
   readonly isOpen: ReadSignal<boolean>
   /** Open with an empty query. Already open: nothing changes. */
@@ -210,10 +210,13 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
   const chatRow = (chatId: ChatID) => store.rowByKey(rowKey("chat", chatId)).get() as ChatRow | undefined
   const context = computed<QuickSearchContext>(
     () => {
-      const spaceId = spaceOfDestination(session.workspace.focusedDestination.get(), (chatId) => chatRow(chatId)?.spaceId)
-      return spaceId !== undefined ? { spaceId } : {}
+      const destination = session.workspace.focusedDestination.get()
+      const spaceId = spaceOfDestination(destination, (chatId) => chatRow(chatId)?.spaceId)
+      // From Chat Info the chat itself is a place to go back to.
+      const chatId = destination.kind === "chatInfo" ? undefined : destinationChatId(destination)
+      return { ...(spaceId !== undefined ? { spaceId } : {}), ...(chatId !== undefined ? { chatId } : {}) }
     },
-    { equals: (a, b) => a.spaceId === b.spaceId },
+    { equals: (a, b) => a.spaceId === b.spaceId && a.chatId === b.chatId },
   )
 
   const usage = new UsageStore({

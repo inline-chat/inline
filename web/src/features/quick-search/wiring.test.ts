@@ -326,7 +326,7 @@ describe("wireQuickSearch", () => {
 
     // Focused chat in Platform: Create "zzqx" there.
     s.session.workspace.open({ kind: "chat", chatId: cid(11) })
-    expect(s.quickSearch.context.peek()).toEqual({ spaceId: data.platform.id })
+    expect(s.quickSearch.context.peek()).toEqual({ spaceId: data.platform.id, chatId: cid(11) })
     s.quickSearch.open()
     s.quickSearch.model.setQuery("zzqx")
     expect(titles(s)).toEqual(['commands:Create "zzqx"'])
@@ -391,6 +391,18 @@ describe("wireQuickSearch", () => {
     // The empty query now suggests what was visited.
     s.quickSearch.open()
     expect(s.quickSearch.model.sections.peek()[0]?.kind).toBe("suggestions")
+  })
+
+  it("goes back to the chat before with Return on an empty query", async () => {
+    const s = setup()
+    await s.seed(standardData())
+    s.session.workspace.open({ kind: "chat", chatId: cid(11) })
+    s.session.workspace.open({ kind: "chat", chatId: cid(10) })
+    for (const id of [11, 10]) {
+      s.quickSearch.open()
+      s.quickSearch.activate()
+      expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "chat", chatId: cid(id) })
+    }
   })
 
   it("does not record the chat already visible when it is wired (a restored workspace)", async () => {
