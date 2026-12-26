@@ -167,6 +167,31 @@ describe("proxy", () => {
     expect(ui.errors).toEqual([])
   })
 
+  it("follows an edit that still waits for a connection into the next core, also when that one takes time to start", () => {
+    const p = proxy()
+    const ui = new RecordingUi(p)
+    const first = new ScriptedRoute()
+    p.attach(first)
+    p.post({ kind: "subscribe", sub: 1, query: { kind: "core" } })
+    for (const tx of ["kept", "gone"]) {
+      p.post({ kind: "intent", tx, intent: { kind: "editText", chatId: "7", messageId: "1", text: "x" } as never })
+    }
+    first.patch(0, { settled: ["kept", "gone"].map((tx) => ({ tx, status: "accepted" })) })
+    p.detach()
+
+    const core = (phase: "starting" | "ready") =>
+      [{ sub: 1, value: { kind: "core", phase, connection: "idle", storage: "persistent", buildId: "build-1" } as const }]
+    const second = new ScriptedRoute()
+    p.attach(second)
+    second.emit({ kind: "snapshot", snapshot: { revision: 1, rows: [], lists: [], resources: core("starting") } })
+    expect([ui.settledFor("kept"), ui.settledFor("gone")]).toEqual([["accepted"], ["accepted"]])
+    second.patch(1, { settled: [{ tx: "kept", status: "accepted" }] })
+    second.patch(2, { resources: core("ready") })
+    expect([ui.settledFor("kept"), ui.settledFor("gone")]).toEqual([["accepted"], ["accepted", "uncertain"]])
+    second.patch(3, { settled: [{ tx: "kept", status: "confirmed" }] })
+    expect(ui.settledFor("kept")).toEqual(["accepted", "confirmed"])
+  })
+
   it("routes trimWindow only while attached and never replays it", () => {
     const p = proxy()
     const first = new ScriptedRoute()
