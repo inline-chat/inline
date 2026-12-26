@@ -11,6 +11,7 @@
  *   dropped on it and calls `preventDefault`) is not added twice.
  */
 
+import { transferFiles } from "@inline/composer"
 import { type ReadSignal, signal } from "@inline/reactive"
 
 export type DropTargetOptions = {
@@ -74,7 +75,7 @@ export class DropTarget {
       reset()
       if (!carriesFiles(event) || event.defaultPrevented || !this.#enabled()) return
       event.preventDefault()
-      const files = Array.from(event.dataTransfer?.files ?? [])
+      const files = event.dataTransfer ? transferFiles(event.dataTransfer) : []
       if (files.length > 0) this.#onFiles(files)
     }
     element.addEventListener("dragenter", onEnter)

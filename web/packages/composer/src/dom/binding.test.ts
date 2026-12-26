@@ -505,6 +505,27 @@ describe("clipboard", () => {
     return new ClipboardEvent(type, { clipboardData: transfer, bubbles: true, cancelable: true })
   }
 
+  it("attaches an image dragged or copied from a web page, whatever comes with it", () => {
+    const { root, controller, files } = mount({ text: "ab" })
+    const image = new File(["x"], "photo.png", { type: "image/png" })
+    const url = "https://example.com/photo.png"
+    const page = { "text/html": `<img src="${url}">`, "text/uri-list": url }
+    const drop = (data: Record<string, string>) => {
+      const event = new Event("drop", { bubbles: true, cancelable: true })
+      Object.defineProperty(event, "dataTransfer", { value: clipboard("copy", data, [image]).clipboardData })
+      return fire(root, event)
+    }
+    expect(drop(page)).toBe(true)
+    // Firefox adds the address as text.
+    drop({ ...page, "text/plain": url })
+    fire(root, clipboard("paste", { ...page, "text/plain": url }, [image]))
+    expect(files.map((list) => list.map((file) => file.name))).toEqual([["photo.png"], ["photo.png"], ["photo.png"]])
+    expect(controller.doc.peek().text).toBe("ab")
+    // A selection from a document, with a picture of it: the text.
+    drop({ "text/html": "<b>c</b>", "text/plain": "c" })
+    expect(files).toHaveLength(3)
+  })
+
   it("pastes sanitized HTML at the caret", async () => {
     await loadPasteModule()
     const { root, controller } = mount({ text: "ab" })

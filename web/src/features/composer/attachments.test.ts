@@ -315,6 +315,13 @@ describe("composer attachments: limits", () => {
     attachments.dismissNotice()
     expect(attachments.notice.peek()).toBeNull()
   })
+
+  it("refuses a folder in words, and takes the files beside it", () => {
+    const { attachments } = setup()
+    attachments.add([new File([], "Designs", { type: "inode/directory" }), file("a.jpg", "image/jpeg")])
+    expect(attachments.notice.peek()).toBe("Folders can’t be attached. Drop the files inside instead.")
+    expect(attachments.items.peek().map((item) => item.fileName)).toEqual(["a.jpg"])
+  })
 })
 
 describe("composer attachments: in the composer", () => {

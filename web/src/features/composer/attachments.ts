@@ -26,7 +26,7 @@
  */
 
 import { formatFileSize } from "@inline/chat-ui"
-import type { SendOutcome, SendRequest } from "@inline/composer"
+import { FOLDER_TYPE, type SendOutcome, type SendRequest } from "@inline/composer"
 import {
   ATTACHMENT_PREVIEW_MAX_BYTES,
   ATTACHMENT_THUMBNAIL_MAX_BYTES,
@@ -498,12 +498,14 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     loadView?.()
     const tooLarge: string[] = []
     const empty: string[] = []
+    let folders = false
     let overCount = 0
     const added: Item[] = []
     const current = items.peek().length
     for (const file of files) {
       const name = fileNameOf(file)
-      if (file.size === 0) empty.push(name)
+      if (file.type === FOLDER_TYPE) folders = true
+      else if (file.size === 0) empty.push(name)
       else if (file.size > limits.maxBytes) tooLarge.push(name)
       else if (current + added.length >= maxCount) overCount += 1
       else added.push(start(file, makeId()))
@@ -513,6 +515,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     else if (tooLarge.length > 1) notes.push(`${tooLarge.length} files are too large. The upload limit is ${megabytes(limits.maxBytes)}.`)
     if (empty.length === 1) notes.push(`${quoted(empty[0]!)} is empty.`)
     else if (empty.length > 1) notes.push(`${empty.length} files are empty.`)
+    if (folders) notes.push("Folders can’t be attached. Drop the files inside instead.")
     if (overCount > 0) notes.push(`You can attach up to ${maxCount} files at a time.`)
     batch(() => {
       notice.set(notes.length > 0 ? notes.join(" ") : null)

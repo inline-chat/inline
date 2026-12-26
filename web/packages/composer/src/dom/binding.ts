@@ -16,6 +16,7 @@ import {
   type Range,
 } from "../model"
 import { INTERNAL_MIME, type ClipboardContent } from "../internal"
+import { transferFiles } from "./files"
 import { fillLine, isLineElement, lineMatchesDom, renderLine, type ComposerClassNames } from "./render"
 import { domPointToOffset, readDomText, readSelection, revealCaret, writeSelection } from "./selection"
 
@@ -423,7 +424,16 @@ export const attachComposer = (
     return content
   }
 
-  const filesOf = (data: DataTransfer): File[] => Array.from(data.files ?? [])
+  /**
+   * The files, when they are what was copied or dragged. An image from a web page is a file with an HTML
+   * fragment (`<img src=…>`), and its address where a browser adds text. A spreadsheet or document
+   * selection is text with a picture of it: there the text is.
+   */
+  const filesMeant = (data: DataTransfer, content: ClipboardContent): File[] => {
+    const text = content.text?.trim()
+    if (content.internal || (text && text !== data.getData("text/uri-list").trim())) return []
+    return transferFiles(data)
+  }
 
   const onPaste = (event: ClipboardEvent) => {
     const data = event.clipboardData
@@ -433,12 +443,8 @@ export const attachComposer = (
     if (!data) return
     syncSelection()
     const content = clipboardContent(data)
-    const files = filesOf(data)
-    // An image copied from a web page arrives as a file plus an HTML fragment
-    // (`<img src=…>`) and no plain text: the file is what the user copied. A
-    // spreadsheet or document selection arrives as plain text plus HTML plus a
-    // picture of the selection: there the text is what the user copied.
-    if (files.length > 0 && !content.text && !content.internal) {
+    const files = filesMeant(data, content)
+    if (files.length > 0) {
       controller.pasteFiles(files)
       return
     }
@@ -498,9 +504,9 @@ export const attachComposer = (
     const source = dragSource
     dragSource = null
     if (!data) return
-    const files = filesOf(data)
     const content = clipboardContent(data)
-    if (files.length > 0 && !content.text && !content.html) {
+    const files = filesMeant(data, content)
+    if (files.length > 0) {
       controller.pasteFiles(files)
       return
     }

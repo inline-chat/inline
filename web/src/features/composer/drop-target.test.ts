@@ -39,6 +39,20 @@ const setup = (enabled = () => true) => {
 }
 
 describe("DropTarget", () => {
+  it("says which of the files is a folder: it can only be told during the drop", () => {
+    const { pane, dropped } = setup()
+    const folder = new File(["x"], "Designs")
+    const photo = new File(["x"], "a.png", { type: "image/png" })
+    const event = new Event("drop", { bubbles: true, cancelable: true })
+    const item = (isDirectory: boolean) => ({ kind: "file", webkitGetAsEntry: () => ({ isDirectory }) })
+    Object.defineProperty(event, "dataTransfer", {
+      value: { types: ["Files"], files: [folder, photo], items: [{ kind: "string" }, item(true), item(false)] },
+    })
+    pane.dispatchEvent(event)
+    expect(dropped[0]!.map((file) => [file.name, file.type])).toEqual([["Designs", "inode/directory"], ["a.png", "image/png"]])
+    expect(dropped[0]![1]).toBe(photo)
+  })
+
   it("shows while files are dragged over the pane, through crossings of its children, and takes the drop", () => {
     const { pane, child, target, dropped } = setup()
     const files = [new File(["x"], "a.png", { type: "image/png" })]
