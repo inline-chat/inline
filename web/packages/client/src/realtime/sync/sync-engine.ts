@@ -498,7 +498,7 @@ export class SyncEngine {
         })
         applyUpdates(this.db, known, "realtime")
       })
-      await this.updateLastSyncDate(maxUpdateDate(direct))
+      await this.noteAppliedDate(maxUpdateDate(direct))
     } finally {
       for (const { key, seq, known } of pushedChats) this.requestBucket(key, seq, !known)
       // Fetch every candidate bucket of an ambiguous sequence without
@@ -543,8 +543,8 @@ export class SyncEngine {
           .filter((task): task is Promise<void> => task != null),
         ...(this.discoveryTask ? [this.discoveryTask] : []),
       ]
+      await Promise.allSettled(tasks.length > 0 ? tasks : [this.globalStateTask])
       if (tasks.length === 0) return
-      await Promise.allSettled(tasks)
     }
   }
 
@@ -632,6 +632,7 @@ export class SyncEngine {
       }
       this.confirmDiscoveryWhenIdle()
       this.settleCatchUp()
+      this.storeHeldDate().catch((error: unknown) => this.log.warn("sync.date.not_stored", { error }))
     })
   }
 
@@ -914,7 +915,7 @@ export class SyncEngine {
       throw new Error("Could not persist sync cursor")
     }
     if (key.kind === "user") this.readRegainedChats(updates)
-    await this.updateLastSyncDate(next.date)
+    await this.noteAppliedDate(next.date)
     this.log.debug("sync.bucket.committed", {
       bucketKind: key.kind,
       source,
@@ -1160,7 +1161,7 @@ export class SyncEngine {
       if (fence.state.fenced) throw new SyncBucketAccessLost(syncBucketId(key))
       throw new Error("Could not persist repaired sync cursor")
     }
-    await this.updateLastSyncDate(next.date)
+    await this.noteAppliedDate(next.date)
   }
 
   private async repairChatBucket(
@@ -1309,7 +1310,7 @@ export class SyncEngine {
       if (fence.state.fenced) throw new SyncBucketAccessLost(syncBucketId(key))
       throw new Error("Could not persist repaired sync cursor")
     }
-    await this.updateLastSyncDate(targetDate)
+    await this.noteAppliedDate(targetDate)
     this.log.debug("sync.bucket.repaired", {
       bucketKind: key.kind,
       messageCount: messages.length,
@@ -1354,12 +1355,13 @@ export class SyncEngine {
         state ??= await this.preparedGlobalState()
         const round = this.discoveryRound?.generation === generation ? this.discoveryRound : undefined
         const heard = this.hintsHeard
+        const asked = Math.max(state.lastSyncDate, round?.scannedAt ?? 0)
         const result = await this.client.callRpc(
           Method.GET_UPDATES_STATE,
           {
             oneofKind: "getUpdatesState",
             getUpdatesState: {
-              date: BigInt(Math.max(state.lastSyncDate, round?.scannedAt ?? 0)),
+              date: BigInt(asked),
             },
           },
           { timeoutMs: rpcTimeoutMs },
@@ -1369,10 +1371,22 @@ export class SyncEngine {
         }
         if (!this.isCurrentConnection(generation)) return
         const scannedAt = Number(result.getUpdatesState.date)
+        if (scannedAt < asked) {
+          // The server's own time, and nothing was looked up: the date here is in the future, from a clock that was
+          // ahead when it was made. It would find nothing until then. The server's time takes its place, going back too.
+          this.log.warn("sync.date.ahead", { seconds: asked - scannedAt })
+          this.closeDiscoveryRound()
+          state = { lastSyncDate: Math.max(0, scannedAt - initialLookbackSeconds) }
+          const { lastSyncDate } = state
+          await this.writeSyncDate(() => lastSyncDate)
+          attempt = -1
+          continue
+        }
         if (result.getUpdatesState.updatesFound === false) {
           this.closeDiscoveryRound()
           this.discoveryAnswered = true
-          await this.updateLastSyncDate(Math.max(scannedAt, this.heldDate), true)
+          await this.advanceSyncDate(scannedAt)
+          await this.storeHeldDate()
         } else {
           this.discoveryRound = {
             generation,
@@ -1461,21 +1475,36 @@ export class SyncEngine {
     }, this.discoveryConfirmDelayMs)
   }
 
-  private updateLastSyncDate(maxAppliedDate: number, fromDiscovery = false) {
-    if (maxAppliedDate <= 0) return this.globalStateTask
-    if (!fromDiscovery && (!this.discoveryAnswered || this.discoveryRound)) {
-      this.heldDate = Math.max(this.heldDate, maxAppliedDate)
-      return this.globalStateTask
-    }
+  /** Through when things are applied here. Not yet the date to ask from: see `storeHeldDate`. */
+  private noteAppliedDate(date: number) {
+    this.heldDate = Math.max(this.heldDate, date)
+    return this.storeHeldDate()
+  }
 
+  /**
+   * The next start asks what changed since the stored date, and that is all
+   * that leads it to a chat that is behind: which one it is, and how far, is
+   * known in memory only. So the date waits until discovery has answered on
+   * this connection and no bucket is being read, retried or stalled.
+   */
+  private storeHeldDate() {
+    if (this.heldDate <= 0 || !this.discoveryAnswered || this.discoveryRound) return this.globalStateTask
+    for (const work of this.workById.values()) if (isUnfinished(work)) return this.globalStateTask
+    const date = this.heldDate
+    this.heldDate = 0
+    return this.advanceSyncDate(date)
+  }
+
+  private advanceSyncDate(date: number) {
+    return this.writeSyncDate((stored) => Math.max(stored, date - syncSafetyGapSeconds))
+  }
+
+  private writeSyncDate(next: (stored: number) => number) {
     this.globalStateTask = this.globalStateTask.catch(() => undefined).then(async () => {
-      const current = await this.storage.getState()
-      const proposed = Math.max(
-        current.lastSyncDate,
-        maxAppliedDate - syncSafetyGapSeconds,
-      )
-      if (proposed === current.lastSyncDate) return
-      if (!(await this.storage.setState({ lastSyncDate: proposed }))) {
+      const { lastSyncDate: stored } = await this.storage.getState()
+      const lastSyncDate = next(stored)
+      if (lastSyncDate === stored) return
+      if (!(await this.storage.setState({ lastSyncDate }))) {
         throw new Error("Could not persist global sync date")
       }
     })
