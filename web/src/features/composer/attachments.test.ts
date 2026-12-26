@@ -517,6 +517,37 @@ describe("composer attachments: in the composer", () => {
     expect([names("9" as ChatID), names(other)]).toEqual([[], ["a.jpg"]])
     drafts.dispose()
   })
+
+  it("lets one whose send was not answered go on under its own IDs, so a second send is the same message", async () => {
+    const core = scriptedCore()
+    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls: fakeBlobUrls(), clock: core.time, prober: false, loadView: false })
+    const other = "8" as ChatID
+    const press = (id: ChatID) => drafts.forChat(id).send({ kind: "send", text: "", entities: [], revision: 1 })
+    const staged = async () => {
+      const { intent, tx } = core.intents("attachFile").at(-1)!
+      const { sub } = core.mediaSubs((ref) => ref.kind === "attachment" && ref.attachmentId === intent.attachmentId).at(-1)!
+      core.media(sub, { state: "ready", blob: new Blob([]), attachment: photoInfo(), upload: { state: "staged", sentBytes: 0, totalBytes: 900 } })
+      core.settle(tx, "confirmed")
+      await core.flush()
+    }
+    drafts.forChat(chat).add([file("a.jpg", "image/jpeg")])
+    const first = press(chat)
+    await staged()
+    drafts.move(chat, other)
+    const sent = core.intents("sendMedia").at(-1)!
+    core.settle(sent.tx, "uncertain")
+    expect(await first).toEqual({ status: "rejected", reason: "uncertain" })
+    await core.flush()
+    expect(core.intents("discardAttachment")).toEqual([])
+    const second = press(other)
+    await staged()
+    const again = core.intents("sendMedia").at(-1)!
+    expect(again.tx).not.toBe(sent.tx)
+    expect(again.intent).toMatchObject({ chatId: other, attachmentId: sent.intent.attachmentId, clientKey: sent.intent.clientKey })
+    core.settle(again.tx, "accepted")
+    expect(await second).toEqual({ status: "accepted" })
+    drafts.dispose()
+  })
 })
 
 describe("composer attachments: size, length and preview before attachFile", () => {

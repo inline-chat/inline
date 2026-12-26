@@ -163,8 +163,8 @@ export type ComposerAttachments = {
    * so other implementations (the chat feature's lazy one) can forward it.
    */
   readonly activity?: ReadSignal<UploadActivity | null>
-  /** Files pasted, dropped or picked, while there are fewer than `maxCount`. Refused ones are named in `notice`. */
-  add(files: readonly Blob[], maxCount?: number): void
+  /** Files pasted, dropped or picked, up to the limit. Refused ones are named in `notice`. */
+  add(files: readonly Blob[]): void
   /** The strip's remove control: forget it here and in the core. */
   remove(id: AttachmentId): void
   /** A failed attachment: hand its file to the core again. */
@@ -180,10 +180,18 @@ export type ComposerAttachments = {
   discardAll(): void
 }
 
+/**
+ * A file that waits. With `sent`, a send of it was never answered and may have gone out: it goes on
+ * under the same IDs, by which the core and the server know a second send as the same message.
+ */
+export type WaitingFile = { readonly file: Blob; readonly sent?: { readonly id: AttachmentId; readonly clientKey: string } }
+
 /** One chat's among the session's (`AttachmentDrafts`). */
 export type DraftAttachments = ComposerAttachments & {
   /** Let the files that wait here go to `take`. Those being sent stay for the answer, and go only if the core refused them. */
-  handOver(take: (files: readonly Blob[]) => void): void
+  handOver(take: (files: readonly WaitingFile[]) => void): void
+  /** Files another chat let go. They were taken there: none is refused, or over the count. */
+  receive(files: readonly WaitingFile[]): void
 }
 
 /** Words for the reasons `send` rejects with that the composer's own `sendErrorText` does not know. */
@@ -237,6 +245,8 @@ type Item = {
   stop: Dispose | undefined
   clientKey: string | undefined
   released: boolean
+  /** A send of it was not answered: it may have gone out. */
+  unanswered: boolean
   /** `attachFile` was posted (a probe may hold it back a moment). */
   posted: boolean
   /** Sent, its upload still running: it reports activity until the upload ends. */
@@ -422,6 +432,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       stop: undefined,
       clientKey: undefined,
       released: false,
+      unanswered: false,
       posted: false,
       sending: false,
       thumbnailRevoked: false,
@@ -492,7 +503,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
   // -------------------------------------------------------------------------
   // Commands
 
-  const add = (files: readonly Blob[], maxCount = limits.maxCount) => {
+  const add = (files: readonly Blob[]) => {
     if (disposed || files.length === 0) return
     // The strip's view loads with the first file (a no-op once it is here).
     loadView?.()
@@ -507,7 +518,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       if (file.type === FOLDER_TYPE) folders = true
       else if (file.size === 0) empty.push(name)
       else if (file.size > limits.maxBytes) tooLarge.push(name)
-      else if (current + added.length >= maxCount) overCount += 1
+      else if (current + added.length >= limits.maxCount) overCount += 1
       else added.push(start(file, makeId()))
     }
     const notes: string[] = []
@@ -516,7 +527,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     if (empty.length === 1) notes.push(`${quoted(empty[0]!)} is empty.`)
     else if (empty.length > 1) notes.push(`${empty.length} files are empty.`)
     if (folders) notes.push("Folders can’t be attached. Drop the files inside instead.")
-    if (overCount > 0) notes.push(`You can attach up to ${maxCount} files at a time.`)
+    if (overCount > 0) notes.push(`You can attach up to ${limits.maxCount} files at a time.`)
     batch(() => {
       notice.set(notes.length > 0 ? notes.join(" ") : null)
       if (added.length > 0) items.set([...items.peek(), ...added])
@@ -625,6 +636,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     request.onShown?.()
     const results = await Promise.all(pending)
     const sent = batchItems.filter((_, index) => accepted(results[index]))
+    for (const [index, item] of batchItems.entries()) item.unanswered = results[index] === undefined || results[index].status === "uncertain"
     const kept = batchItems.length - sent.length
     batch(() => {
       if (accepted(results[0])) notice.set(null)
@@ -694,12 +706,29 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     discardAll,
     handOver: (take) => {
       const give = () => {
-        const files = items.peek().map((item) => item.file)
-        discardAll()
+        const list = items.peek()
+        const files = list.map((item): WaitingFile =>
+          item.unanswered && item.clientKey ? { file: item.file, sent: { id: item.view.id, clientKey: item.clientKey } } : { file: item.file },
+        )
+        items.set([])
+        for (const item of list) release(item, !item.unanswered)
         if (files.length > 0) take(files)
       }
       if (sending) void sending.then(give, give)
       else give()
+    },
+    receive: (files) => {
+      if (disposed || files.length === 0) return
+      loadView?.()
+      const added = files.map(({ file, sent }) => {
+        const item = start(file, sent?.id ?? makeId())
+        if (sent) {
+          item.clientKey = sent.clientKey
+          item.unanswered = true
+        }
+        return item
+      })
+      items.set([...items.peek(), ...added])
     },
   }
 }
@@ -761,8 +790,7 @@ export const createAttachmentDrafts = (options: Omit<ComposerAttachmentsOptions,
   return {
     forChat,
     move: (from, to) => {
-      // They were taken here already: none is over the count there.
-      byChat.get(from)?.handOver((files) => forChat(to).add(files, Infinity))
+      byChat.get(from)?.handOver((files) => forChat(to).receive(files))
     },
     get waiting() {
       for (const attachments of byChat.values()) if (attachments.hasAttachments.peek()) return true
