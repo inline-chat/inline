@@ -239,6 +239,7 @@ export const messageRow = (
     ...(entities.length > 0 ? { entities } : {}),
     ...(message.replyToMsgId ? { replyToMessageId: message.replyToMsgId } : {}),
     ...(message.editDate ? { editDate: message.editDate } : {}),
+    ...(message.editWaiting ? { editWaiting: true } : {}),
     state: messageState(message),
     ...(reactions.length > 0 ? { reactions } : {}),
     ...(content.unsupported ? { hasUnsupportedContent: true } : {}),

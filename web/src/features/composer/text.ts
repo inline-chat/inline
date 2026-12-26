@@ -18,14 +18,10 @@ export const sendShortcut = (sendKey: SendKey, platform: Platform): string =>
  * normally the core's `IntentRejection` passed through; `failed` is what the
  * controller reports when `send` threw, so the outcome is unknown. The text
  * always says the message is still there, because the composer keeps it.
- * `editing`: the composer holds an edit, which cannot wait for a connection
- * as a new message does.
+ * `editing`: the composer holds an edit.
  */
 export const sendErrorText = (reason: IntentRejection | "failed" | "uncertain" | (string & {}), editing = false): string => {
-  if (editing) {
-    if (reason === "offline") return "You're offline. Your edit is still here; save it when you're back online."
-    if (reason === "server") return "Couldn't save your edit. It is still here; try again."
-  }
+  if (editing && reason === "server") return "Couldn't save your edit. It is still here; try again."
   switch (reason) {
     case "storageFull":
     case "storage-full":

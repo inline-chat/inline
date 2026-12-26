@@ -52,7 +52,7 @@ import {
 } from "@inline/reactive"
 import { DraftSaves, type UnfinishedEdit } from "./drafts"
 import { chatAvatar, chatTitle, compareMessageIds, type AvatarInput } from "./helpers"
-import { actionHandle, type ActionHandle, type IntentTracker } from "./intent-outcome"
+import { actionHandle, type ActionHandle, type ActionNotice, type IntentTracker } from "./intent-outcome"
 import { canEditMessage, messageAbilities, type MessageAbilities } from "./message-abilities"
 import { ReadMarker } from "./read-marker"
 
@@ -212,6 +212,8 @@ export type ChatModelOptions = {
    * one frame.
    */
   readonly intents?: IntentTracker
+  /** Tells the user that an edit saved from the composer was refused, or is uncertain. */
+  readonly notify?: (notice: ActionNotice) => void
   /** Where drafts are saved. The session passes its own, so a refused draft outlives this model. */
   readonly drafts?: DraftSaves
   /**
@@ -569,13 +571,20 @@ export class ChatModel {
   /**
    * The composer's `send` option. An edit maps onto `edit`: `accepted` (the
    * edit is shown; the composer leaves edit mode) or a rejection with its
-   * reason (`offline`, `uncertain`, ...), which keeps the text.
+   * reason (`unavailable`, `uncertain`, ...), which keeps the text. What the
+   * server says later, once the composer let go of it, goes to `notify`.
    */
   sendFromComposer = async (request: ComposerSendRequest): Promise<ComposerSendOutcome> => {
     if (request.kind === "edit") {
       if (!request.edit) return { status: "rejected", reason: "invalid" }
-      const result = await this.edit(request.edit.messageId, request.text, request.entities)
-      if (result.status === "accepted") return { status: "accepted" }
+      const handle = this.edit(request.edit.messageId, request.text, request.entities)
+      const result = await handle
+      if (result.status === "accepted") {
+        void handle.outcome.then((outcome) => {
+          if (outcome.status !== "confirmed") this.#options.notify?.(outcome.notice)
+        })
+        return { status: "accepted" }
+      }
       return { status: "rejected", reason: result.status === "uncertain" ? "uncertain" : result.reason }
     }
     const result = await this.send(request.text, request.entities, request.replyTo?.messageId, {
@@ -668,8 +677,8 @@ export class ChatModel {
   // MARK: - Message actions
   //
   // Each returns an `ActionHandle`: its first result (`accepted`, or a
-  // refusal such as `offline` before anything showed), and `outcome`, the
-  // final one. What the user sees in between is the core's overlay of open
+  // refusal before anything showed), and `outcome`, the final one, which
+  // waits for the connection as the action does. What the user sees in between is the core's overlay of open
   // edits, deletes and reactions (client host README), except where noted:
   //
   // - Reactions and edits are also predicted in the UI overlay, installed in
@@ -677,7 +686,7 @@ export class ChatModel {
   //   echo), because the core's overlay arrives one worker round trip later,
   //   which can be a frame after the input. The prediction is dropped in the
   //   batch that brings the core's row or settles the transaction, so a
-  //   refusal (`offline`) shows the row as it was.
+  //   refusal shows the row as it was.
   // - Deletes are not predicted: the overlay cannot remove a row (no
   //   tombstones); the row goes with the core's patch.
 

@@ -10,8 +10,9 @@
  * `offline` before anything is sent), is sent once, and settles `confirmed`
  * after its result is committed, carrying what it made (`created`) or a
  * `link`. A refusal the server names (a taken username, a bad invite)
- * carries a short readable `message`. A thread is the exception: it is in the
- * outbox, and made on the next connection when this one ends first.
+ * carries a short readable `message`. There are two exceptions: a thread is
+ * in the outbox, and made on the next connection when this one ends first,
+ * and a forward or a pin waits for the connection in memory.
  */
 import {
   AgentRuntimeStatus,
@@ -285,6 +286,7 @@ export const runAccountAction = async (
   }
   if (intent.kind === "createThread" && (await openNewThread(account, tx, intent, report))) return
   if (intent.kind === "createReplyThread" && (await openReplyThread(account, tx, intent, report))) return
+  if (intent.kind === "forwardMessages" || intent.kind === "pinMessage") return await sendWhenConnected(account, tx, intent, report)
   if (account.realtime.connectionState !== "connected") {
     report({ tx, status: "rejected", reason: "offline" })
     return
@@ -305,6 +307,40 @@ export const runAccountAction = async (
   }
 }
 
+/** The outcome of something that was accepted. Stopped before the server answered, nobody knows. */
+const failureAfterAccepted = (tx: TxId, error: unknown): IntentResult =>
+  error instanceof TransactionFailure && error.kind === "stopped" ? { tx, status: "uncertain" } : failure(tx, error)
+
+type WaitingIntent = Extract<AccountActionIntent, { kind: "forwardMessages" | "pinMessage" }>
+
+const sendWhenConnected = async (
+  { db, realtime }: AccountActionsAccount,
+  tx: TxId,
+  intent: WaitingIntent,
+  report: Report,
+): Promise<void> => {
+  const transaction =
+    intent.kind === "pinMessage"
+      ? pinMessage({
+          peerId: inputPeerForChat(db, intent.chatId),
+          messageId: intent.messageId,
+          unpin: intent.unpin === true,
+        })
+      : new ForwardMessagesTransaction({
+          fromChatId: intent.chatId,
+          fromPeerId: inputPeerForChat(db, intent.chatId),
+          toPeerId: inputPeerForChat(db, intent.toChatId),
+          messageIds: intent.messageIds,
+          shareForwardHeader: true,
+        })
+  try {
+    await realtime.execute(transaction, { onAccepted: () => report({ tx, status: "accepted" }) })
+    report({ tx, status: "confirmed" })
+  } catch (error) {
+    report(failureAfterAccepted(tx, error))
+  }
+}
+
 /**
  * The thread of a message opens at once, connected or not, and is made
  * meanwhile. False when this device has no ID for it: the server makes it first then.
@@ -321,9 +357,8 @@ const openReplyThread = async (
   try {
     report({ tx, status: "confirmed", created: { chatId: await thread.made } })
   } catch (error) {
-    // Stopped before the server answered: it is still to be made, and goes out at the next start.
-    const stopped = error instanceof TransactionFailure && error.kind === "stopped"
-    report(stopped ? { tx, status: "uncertain" } : failure(tx, error))
+    // Stopped: it is still to be made, and goes out at the next start.
+    report(failureAfterAccepted(tx, error))
   }
   return true
 }
@@ -369,7 +404,7 @@ export const UPLOAD_DEADLINE_MS = 180_000
 const perform = async (
   account: AccountActionsAccount,
   tx: TxId,
-  intent: AccountActionIntent,
+  intent: Exclude<AccountActionIntent, WaitingIntent>,
 ): Promise<IntentResult> => {
   const { realtime, db } = account
   const confirmed = (extra: Partial<IntentResult> = {}): IntentResult => ({ tx, status: "confirmed", ...extra })
@@ -982,30 +1017,6 @@ const perform = async (
           },
           { chatId: intent.chatId },
         ),
-      )
-      return confirmed()
-    }
-
-    case "forwardMessages": {
-      await realtime.execute(
-        new ForwardMessagesTransaction({
-          fromChatId: intent.chatId,
-          fromPeerId: inputPeerForChat(db, intent.chatId),
-          toPeerId: inputPeerForChat(db, intent.toChatId),
-          messageIds: intent.messageIds,
-          shareForwardHeader: true,
-        }),
-      )
-      return confirmed({ created: { chatId: intent.toChatId } })
-    }
-
-    case "pinMessage": {
-      await realtime.execute(
-        pinMessage({
-          peerId: inputPeerForChat(db, intent.chatId),
-          messageId: intent.messageId,
-          unpin: intent.unpin === true,
-        }),
       )
       return confirmed()
     }

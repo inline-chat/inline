@@ -35,7 +35,7 @@ import { reactionChipLabel, type Reactor } from "../emoji/display"
 import type { EmojiEngine } from "../emoji/engine"
 import { orderReactions, reactionChipTooltip } from "./reactions"
 import type { QuickActionsProps } from "./QuickActions"
-import { statePresentation } from "./state"
+import { shownState, statePresentation } from "./state"
 import { outgoingTextClasses, textClasses } from "./text-classes"
 import { createMessageTextMemo } from "./text-memo"
 
@@ -433,7 +433,7 @@ type TimePlace = "beside" | "under" | "framedPicture" | "picture" | "emoji"
 
 /** What sent the message for its sender, "edited", the time and the sending state. */
 function Meta(props: { message: MessageRow; times: MessageTimes; via: ViaModel | undefined; bubble: BubbleKind; place: TimePlace }) {
-  const state = () => statePresentation(props.message.state, props.message.out)
+  const state = () => statePresentation(shownState(props.message), props.message.out)
   const inWords = () => props.place === "beside" || props.place === "under"
   return (
     <span {...stylex.attrs(styles.metaLine)}>

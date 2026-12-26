@@ -154,7 +154,8 @@ export const sessionStatusSignal = (
  *   `superseded`, `failed`, `signedOut`); `status` has the screen to show.
  * - `refused`: the server refused this session (revoked); sign-out follows.
  * - `offline`: the device has no network (`waitingForNetwork`). Actions that
- *   need a connection are refused with `offline`; sends wait in the outbox.
+ *   need an answer are refused with `offline`; sends, edits, deletes,
+ *   reactions, forwards and pins wait.
  * - `connecting`: the device has network and the app is reaching the
  *   server (shown by the rule 15 delay, like `connection`).
  * - `updating`: connected and catching up.

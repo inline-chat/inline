@@ -518,7 +518,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
 
   #wireSession(session: AccountSession): Dispose {
     const { platform, metrics, log } = { platform: this.#options.platform, metrics: this.metrics, log: this.#options.log }
-    const disposers: (() => void)[] = [this.unsavedWork.register(() => session.drafts.unsaved)]
+    const disposers: (() => void)[] = [this.unsavedWork.register(() => session.drafts.unsaved || session.intents.size > 0)]
     log?.info("session started")
 
     const provisional = this.#provisional

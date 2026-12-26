@@ -9,7 +9,7 @@
  * the muted tone of `sending`, with its own label.
  */
 
-import type { MessageState } from "@inline/core-protocol"
+import type { MessageRow, MessageState } from "@inline/core-protocol"
 
 export type StateGlyph = "clock" | "check" | "warning" | "unknown"
 
@@ -39,3 +39,7 @@ export const statePresentation = (state: MessageState, out: boolean): StatePrese
   if (!out) return undefined
   return presentations[state] ?? presentations.uncertain
 }
+
+/** The state a message shows: one whose edit waits for the connection is on its way again. */
+export const shownState = (message: Pick<MessageRow, "state" | "editWaiting">): MessageState =>
+  message.editWaiting ? "sending" : message.state

@@ -464,6 +464,11 @@ export class SessionActions {
     this.#hooks.peek().renameThread?.(chatId)
   }
 
+  /** Tell the user about an outcome that nothing on screen shows. */
+  notify(notice: ActionNotice): void {
+    this.#hooks.peek().notify?.(notice)
+  }
+
   #dialogIntent(intent: Intent, what: string): ActionHandle {
     const { client, intents } = this.#options
     return this.#report(actionHandle(client.intent(intent), what, { store: client.store, ...(intents ? { tracker: intents } : {}) }))
@@ -473,7 +478,7 @@ export class SessionActions {
   #report(handle: ActionHandle): ActionHandle {
     void handle.then((first) => {
       if (first.status !== "accepted") {
-        this.#hooks.peek().notify?.(first.notice)
+        this.notify(first.notice)
         return
       }
       void handle.outcome.then((outcome) => {
@@ -481,7 +486,7 @@ export class SessionActions {
           if (outcome.answer) this.#hooks.peek().answer?.(outcome.answer)
         } else if (outcome.status === "rejected" || !first.created) {
           // What is here already and still on its way goes out on the next connection: nothing to say.
-          this.#hooks.peek().notify?.(outcome.notice)
+          this.notify(outcome.notice)
         }
       })
     })

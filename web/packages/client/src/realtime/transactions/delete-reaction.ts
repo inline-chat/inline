@@ -23,7 +23,7 @@ export type DeleteReactionContext = {
 
 export class DeleteReactionTransaction implements Transaction<DeleteReactionContext> {
   readonly method = Method.DELETE_REACTION
-  readonly kind = Mutation({ transient: true })
+  readonly kind = Mutation()
   readonly context: DeleteReactionContext
 
   constructor(context: DeleteReactionContext) {

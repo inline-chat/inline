@@ -22,7 +22,7 @@ export type ForwardMessagesContext = {
 export class ForwardMessagesTransaction
   implements Transaction<ForwardMessagesContext> {
   readonly method = Method.FORWARD_MESSAGES
-  readonly kind = Mutation({ transient: true })
+  readonly kind = Mutation()
   readonly context: ForwardMessagesContext
 
   constructor(context: ForwardMessagesContext) {

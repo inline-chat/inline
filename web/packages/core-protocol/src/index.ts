@@ -269,6 +269,8 @@ export type MessageRow = {
   entities?: Entity[]
   replyToMessageId?: MessageID
   editDate?: number
+  /** The text is an edit made here that waits for the connection. */
+  editWaiting?: true
   state: MessageState
   reactions?: ReactionSummary[]
   /**
@@ -673,7 +675,7 @@ export type Intent =
   /**
    * Online account actions (`host/account-actions.ts`). Each needs a
    * connection, is sent once, and is not durable: offline it is `rejected`
-   * with `offline`. `confirmed` carries what it made in `created` (a chat,
+   * with `offline`, but a forward or a pin waits. `confirmed` carries what it made in `created` (a chat,
    * a space) or a `link`.
    */
   /**
@@ -947,9 +949,9 @@ export type IntentRejection =
   /** The core is not ready to take intents: starting failed, outdated, or stopping. */
   | "unavailable"
   /**
-   * The intent needs a connection and the core is offline. Only intents that
-   * are not safe to replay (edit, delete, react) are refused this way; the
-   * others wait in the outbox.
+   * The intent needs an answer now and the core is offline (a bot button, a
+   * form, most account actions). What can go later waits instead: in the
+   * outbox, or in memory (edit, delete, react, forward, pin).
    */
   | "offline"
 

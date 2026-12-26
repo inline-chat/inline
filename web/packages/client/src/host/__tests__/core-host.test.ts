@@ -287,14 +287,14 @@ describe("CoreHost", () => {
     expect(ui.result("early")).toEqual({ tx: "early", status: "rejected", reason: "notSignedIn" })
 
     signIn(ui)
-    // An edit is not replay-safe: offline it is refused before anything shows.
+    // A bot button needs an answer now.
     ui.post({
       kind: "intent",
-      tx: "edit",
-      intent: { kind: "editText", chatId: thread, messageId: messageId(1), text: "x" },
+      tx: "button",
+      intent: { kind: "invokeAction", chatId: thread, messageId: messageId(1), actionId: "x" },
     })
-    await ui.until(() => ui.result("edit") != null, "edit result")
-    expect(ui.result("edit")).toEqual({ tx: "edit", status: "rejected", reason: "offline" })
+    await ui.until(() => ui.result("button") != null, "button result")
+    expect(ui.result("button")).toEqual({ tx: "button", status: "rejected", reason: "offline" })
 
     ui.post({
       kind: "intent",

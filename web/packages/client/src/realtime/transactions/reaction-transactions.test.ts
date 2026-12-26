@@ -51,7 +51,7 @@ describe("reaction transactions", () => {
 
     expect(transaction.kind).toEqual({
       kind: "mutation",
-      config: { transient: true },
+      config: {},
     })
     expect("persistence" in transaction).toBe(false)
     transaction.optimistic?.(db, auth())

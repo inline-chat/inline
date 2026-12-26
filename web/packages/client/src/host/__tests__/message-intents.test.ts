@@ -95,7 +95,7 @@ describe("editText", () => {
     // The server refuses the second; the first lands.
     mh.fail = (input) =>
       input.oneofKind === "editMessage" && input.editMessage.text === "second"
-        ? RpcError_Code.MESSAGE_ID_INVALID
+        ? RpcError_Code.BAD_REQUEST
         : undefined
     await mh.settleUntil(mh.transport.release())
     await mh.final("e1")
@@ -119,18 +119,6 @@ describe("editText", () => {
     expect(serverText(mh, 3n)).toBe("first")
   })
 
-  it("is refused offline before anything shows", async () => {
-    const mh = await boot()
-    mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
-    await mh.until(() => mh.ui.core(1)?.connection === "waitingForNetwork", "offline")
-    const before = mh.ui.patches.length
-    mh.intent("e1", edit(3, "offline edit"))
-    expect(await mh.final("e1")).toMatchObject({ status: "rejected", reason: "offline" })
-    expect(texts(mh).at(2)).toBe("mine")
-    expect(
-      mh.ui.patches.slice(before).some((patch) => patch.rows.some((change) => change.op === "upsert")),
-    ).toBe(false)
-  })
 })
 
 describe("deleteMessages", () => {
@@ -252,13 +240,112 @@ describe("react", () => {
     expect(mh.model.chatState(10n).messages[0]!.reactions).toEqual([])
   })
 
-  it("is refused offline", async () => {
-    const mh = await boot()
-    mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+})
+
+describe("without a connection", () => {
+  const online = (mh: ModelHost, online: boolean) => mh.ui.post({ kind: "signal", signal: { kind: "online", online } })
+  const offline = async (mh: ModelHost) => {
+    online(mh, false)
     await mh.until(() => mh.ui.core(1)?.connection === "waitingForNetwork", "offline")
-    mh.intent("r1", { kind: "react", chatId: chat, messageId: makeMessageId(1), emoji: "👍", action: "add" })
-    expect(await mh.final("r1")).toMatchObject({ status: "rejected", reason: "offline" })
-    expect(rows(mh)[0]!.reactions).toBeUndefined()
+  }
+  const waiting = (mh: ModelHost) => rows(mh).at(2)!.editWaiting
+
+  it("an edit shows as waiting, and goes once when the connection is back", async () => {
+    const mh = await boot()
+    await offline(mh)
+    mh.intent("e1", edit(3, "written offline"))
+    await mh.until(() => texts(mh).at(2) === "written offline", "shown")
+    expect(mh.results("e1")).toEqual(["accepted"])
+    expect(waiting(mh)).toBe(true)
+    expect(rpcCount(mh, "editMessage")).toBe(0)
+    online(mh, true)
+    expect((await mh.final("e1")).status).toBe("confirmed")
+    await mh.synced()
+    expect([serverText(mh, 3n), texts(mh).at(2), waiting(mh)]).toEqual(["written offline", "written offline", undefined])
+    expect(rpcCount(mh, "editMessage")).toBe(1)
+  })
+
+  it("an edit behind one on the wire shows as waiting once the connection drops, and goes on the next", async () => {
+    const mh = await boot()
+    mh.transport.hold()
+    mh.intent("e1", edit(3, "first"))
+    mh.intent("e2", edit(3, "second"))
+    await mh.until(() => texts(mh).at(2) === "second", "newest edit shows")
+    expect(waiting(mh)).toBeUndefined()
+    await mh.settleUntil(mh.transport.disconnect("lost"))
+    await mh.until(() => waiting(mh) === true, "waits")
+    await mh.settleUntil(mh.transport.release())
+    expect((await mh.final("e1")).status).toBe("uncertain")
+    expect((await mh.final("e2")).status).toBe("confirmed")
+    expect(serverText(mh, 3n)).toBe("second")
+  })
+
+  it("two edits of a message, a reaction to it and its deletion happen in order", async () => {
+    const mh = await boot()
+    await offline(mh)
+    mh.intent("e1", edit(3, "first"))
+    mh.intent("e2", edit(3, "second"))
+    mh.intent("r1", { kind: "react", chatId: chat, messageId: makeMessageId(3), emoji: "👍", action: "add" })
+    await mh.until(() => texts(mh).at(2) === "second" && rows(mh)[2]!.reactions?.[0]?.mine === true, "edits and reaction shown")
+    mh.intent("d1", { kind: "deleteMessages", chatId: chat, messageIds: [makeMessageId(1)] })
+    await mh.until(() => texts(mh).join() === "two,second", "all shown")
+    online(mh, true)
+    for (const tx of ["e1", "e2", "r1", "d1"]) expect((await mh.final(tx)).status).toBe("confirmed")
+    await mh.synced()
+    expect(mh.extraRpcs.map((rpc) => rpc.input.oneofKind)).toEqual([
+      "editMessage",
+      "editMessage",
+      "addReaction",
+      "deleteMessages",
+    ])
+    expect(serverText(mh, 3n)).toBe("second")
+    expect(texts(mh)).toEqual(["two", "second"])
+  })
+
+  it("an edit the server refuses in the end says so, and the message is as it was", async () => {
+    const mh = await boot()
+    await offline(mh)
+    mh.fail = (input) => (input.oneofKind === "editMessage" ? RpcError_Code.BAD_REQUEST : undefined)
+    mh.intent("e1", edit(3, "refused"))
+    await mh.until(() => texts(mh).at(2) === "refused", "shown")
+    online(mh, true)
+    expect(await mh.final("e1")).toMatchObject({ status: "rejected", reason: "server" })
+    await mh.until(() => texts(mh).at(2) === "mine", "back")
+  })
+
+  it("an edit of a message deleted meanwhile ends quietly", async () => {
+    const mh = await boot()
+    await offline(mh)
+    mh.intent("e1", edit(3, "too late"))
+    await mh.until(() => texts(mh).at(2) === "too late", "shown")
+    mh.model.deleteMessages(10n, [3n])
+    mh.fail = (input) => (input.oneofKind === "editMessage" ? RpcError_Code.MESSAGE_ID_INVALID : undefined)
+    online(mh, true)
+    expect((await mh.final("e1")).status).toBe("confirmed")
+    await mh.until(() => texts(mh).join() === "one,two", "gone")
+  })
+
+  it("a forward and a pin wait and go once", async () => {
+    const mh = await boot()
+    const asked: string[] = []
+    mh.respond = (_method, input) => {
+      if (input.oneofKind !== "forwardMessages" && input.oneofKind !== "pinMessage") return undefined
+      asked.push(input.oneofKind)
+      return input.oneofKind === "pinMessage"
+        ? { result: { oneofKind: "pinMessage", pinMessage: { updates: [] } } }
+        : { result: { oneofKind: "forwardMessages", forwardMessages: { updates: [] } } }
+    }
+    await offline(mh)
+    mh.intent("f1", { kind: "forwardMessages", chatId: chat, messageIds: [makeMessageId(1)], toChatId: chat })
+    mh.intent("p1", { kind: "pinMessage", chatId: chat, messageId: makeMessageId(2) })
+    await mh.until(() => mh.ui.result("f1") != null && mh.ui.result("p1") != null, "accepted")
+    // Longer than an action that needs an answer is given.
+    await mh.time.advance(30_000)
+    expect([mh.results("f1"), mh.results("p1"), asked]).toEqual([["accepted"], ["accepted"], []])
+    online(mh, true)
+    expect((await mh.final("f1")).status).toBe("confirmed")
+    expect((await mh.final("p1")).status).toBe("confirmed")
+    expect(asked.sort()).toEqual(["forwardMessages", "pinMessage"])
   })
 })
 

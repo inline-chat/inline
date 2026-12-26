@@ -149,6 +149,24 @@ describe("proxy", () => {
     expect(p.pendingIntents()).toEqual([])
   })
 
+  it("says that nobody knows about an edit that went with its core, and does not send it again", async () => {
+    const p = proxy()
+    const ui = new RecordingUi(p)
+    const first = new ScriptedRoute()
+    p.attach(first)
+    p.post({ kind: "intent", tx: "edit", intent: { kind: "editText", chatId: "7", messageId: "1", text: "x" } as never })
+    p.post(send("kept"))
+    first.patch(0, { settled: [{ tx: "edit", status: "accepted" }, { tx: "kept", status: "accepted" }] })
+    p.detach()
+    const second = new FakeCore(new FakeDurable())
+    p.attach(second.open())
+    await flush()
+    expect(ui.settledFor("edit")).toEqual(["accepted", "uncertain"])
+    expect(ui.settledFor("kept")).toEqual(["accepted"])
+    expect(second.commandsOf("intent")).toEqual([])
+    expect(ui.errors).toEqual([])
+  })
+
   it("routes trimWindow only while attached and never replays it", () => {
     const p = proxy()
     const first = new ScriptedRoute()

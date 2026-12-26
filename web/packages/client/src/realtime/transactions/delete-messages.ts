@@ -17,7 +17,7 @@ export class DeleteMessagesTransaction implements Transaction<DeleteMessagesCont
   readonly method = Method.DELETE_MESSAGES
   // DELETE_MESSAGES fails when the target is already absent, so replay after
   // an ambiguous response is not idempotent in the current server contract.
-  readonly kind = Mutation({ transient: true })
+  readonly kind = Mutation()
   readonly context: DeleteMessagesContext
 
   constructor(context: DeleteMessagesContext) {

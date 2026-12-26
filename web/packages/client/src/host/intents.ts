@@ -11,9 +11,8 @@
  *
  * Intents the server cannot take twice safely (`editText`, `deleteMessages`,
  * `react`) never enter the durable outbox and are not restored after a
- * restart. They need a connection (offline they are `rejected` with
- * `offline`, before anything is shown), are sent once, and a request in
- * flight when the connection drops settles `uncertain`.
+ * restart. They wait for the connection in memory, are sent once, and a
+ * request in flight when the connection drops settles `uncertain`.
  * - `react` keeps its optimistic overlay on the message row (the reaction
  *   transactions' `reactionIntents`, committed with the row but never
  *   written to disk); `accepted` follows that commit.
@@ -82,7 +81,7 @@ import { actionAnswer, runAccountAction } from "./account-actions"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
 import type { MovedThreads } from "./moved-threads"
-import type { PendingOverlay } from "./overlay"
+import type { PendingEdit, PendingOverlay } from "./overlay"
 import { inputPeerForChat } from "./peers"
 
 export type IntentAccount = {
@@ -151,7 +150,7 @@ const outcomeOfFailure = (
     case "dependency-failed":
       return { status: "rejected", reason: "invalid" }
     case "not-connected":
-      // Only transient intents fail this way, and only before they are sent.
+      // Only bot buttons and forms fail this way, and only before they are sent.
       return { status: "rejected", reason: "offline" }
     case "ambiguous-result":
     case "timeout":
@@ -463,9 +462,11 @@ const runDialogIntent = async (
 }
 
 // ---------------------------------------------------------------------------
-// Edit, delete, react (transient: not replay-safe on the server)
+// Edit, delete, react: not replay-safe on the server. In memory they wait for
+// the connection; what went out when it drops is uncertain, and not sent again.
 
-const offline = (account: IntentAccount) => account.realtime.connectionState !== "connected"
+/** The server has no such message: somebody deleted it first. */
+const isGone = (error: unknown) => error instanceof TransactionFailure && error.errorCode === RpcError_Code.MESSAGE_ID_INVALID
 
 /** The row key a message has in the UI (by client key for a send from this device). */
 const messageRowKey = (account: IntentAccount, chatId: ChatID, id: MessageID): RowKey => {
@@ -489,38 +490,45 @@ const runEdit = async (
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
-  if (offline(account)) {
-    report(result(tx, "rejected", { reason: "offline" }))
-    return
-  }
   const { chatId, messageId } = intent
   const key = messageKey(chatId, messageId)
   const rows = [messageRowKey(account, chatId, messageId)]
   const entities = entitiesToProtocol(intent.entities)
-  account.overlay.addEdit(key, {
+  const { realtime } = account
+  const edit: PendingEdit = {
     tx,
     text: intent.text,
     ...(entities ? { entities } : {}),
     date: Math.floor(now / 1000),
-  })
+    waiting: realtime.connectionState !== "connected",
+  }
+  account.overlay.addEdit(key, edit)
   account.displayChanged([key])
+  const stopWatching = realtime.onConnectionState((state) => {
+    if (state === "connected" || edit.waiting) return
+    edit.waiting = true
+    account.displayChanged([key])
+  })
   report(result(tx, "accepted", { rows }))
   try {
-    await account.realtime.execute(
-      editMessage({
-        chatId,
-        messageId,
-        peerId: inputPeerForChat(account.db, chatId),
-        text: intent.text,
-        ...(entities ? { entities } : {}),
-      }),
-    )
+    const call = editMessage({
+      chatId,
+      messageId,
+      peerId: inputPeerForChat(account.db, chatId),
+      text: intent.text,
+      ...(entities ? { entities } : {}),
+    })
+    await realtime.execute(call).catch((error: unknown) => {
+      if (!isGone(error)) throw error
+      return realtime.dropMessages(chatId, [messageId])
+    })
     // The server's update has committed (the result resolves after its
     // commit), so the base already shows this text when the overlay goes.
     report(result(tx, "confirmed", { rows }))
   } catch (error) {
     report(settledResult(tx, error, rows))
   } finally {
+    stopWatching()
     account.overlay.removeEdit(key, tx)
     account.displayChanged([key])
   }
@@ -539,8 +547,6 @@ const runReact = async (
     peerId: inputPeerForChat(account.db, intent.chatId),
   }
   const rows = [messageRowKey(account, intent.chatId, intent.messageId)]
-  // Not in the outbox: the realtime client refuses it offline, sends it
-  // once, and reports one in flight across a reconnect as ambiguous.
   await executeAccepted(
     account.realtime,
     intent.action === "add" ? addReaction(context) : deleteReaction(context),
@@ -647,11 +653,6 @@ const runDelete = async (
     report(result(tx, "confirmed"))
     return
   }
-  // A send still in the outbox is cancelled locally, online or not.
-  if (targets.some((target) => target.kind === "server") && offline(account)) {
-    report(result(tx, "rejected", { reason: "offline" }))
-    return
-  }
 
   const hidden = new Set<MessageKey>()
   const hide = (key: MessageKey) => {
@@ -699,7 +700,7 @@ const runDelete = async (
       })
       await account.realtime.execute(call).catch((error: unknown) => {
         // Refused so when it has none of them: somebody else was first.
-        if (!(error instanceof TransactionFailure) || error.errorCode !== RpcError_Code.MESSAGE_ID_INVALID) throw error
+        if (!isGone(error)) throw error
         return account.realtime.dropMessages(chatId, toDelete)
       })
     }

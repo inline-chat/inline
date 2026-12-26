@@ -681,6 +681,7 @@ export class AccountSession {
       ...(options.newClientKey ? { newClientKey: options.newClientKey } : {}),
       dialog: this.dialogFor(chatId),
       intents: this.intents,
+      notify: (notice) => this.actions.notify(notice),
       drafts: this.drafts,
       post: (command) => {
         if (!this.#disposed) this.core.post(command)

@@ -94,6 +94,8 @@ export type StoredMessageExtras = {
   replyQuote?: string
   via?: MessageVia
   subthread?: MessageSubthread
+  /** Not from the proto: its open edit waits for the connection (`host/overlay.ts`). */
+  editWaiting?: true
 }
 
 // ---------------------------------------------------------------------------
