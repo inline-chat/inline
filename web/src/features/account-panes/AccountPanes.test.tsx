@@ -8,7 +8,7 @@ import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
-import { ThreadSettings } from "./AccountPanes"
+import { SpacePane, ThreadSettings } from "./AccountPanes"
 
 const me = userId("1")
 const ada = userId("2")
@@ -128,6 +128,40 @@ describe("a thread's settings", () => {
     expect(alert()?.textContent).toContain("Everyone in this space will be able to read and join it.")
     await press(button("Make Public", alert()!))
     expect(sent("setChatVisibility")).toEqual([{ kind: "setChatVisibility", chatId: id, isPublic: true }])
+    await answer({ status: "rejected", reason: "server", message: "Not now." })
+    expect(alert()?.querySelector('[role="alert"]')?.textContent).toBe("Not now.")
+  })
+})
+
+describe("a space's page", () => {
+  const open = async (mine: "owner" | "admin" | "member" = "owner") => {
+    h.core.setSpaceMembers(team, [{ userId: me, role: mine }, { userId: ada }])
+    await show(() => <SpacePane session={session} spaceId={team} />)
+  }
+
+  it("asks before it removes somebody, in an alert that gives the focus back and says what went wrong", async () => {
+    await open()
+    const more = document.querySelector<HTMLButtonElement>('button[aria-label="Actions for Ada"]')!
+    const pick = async (label: string) => {
+      more.focus()
+      await press(more)
+      const item = await vi.waitFor(() => {
+        update(() => {})
+        const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) => row.textContent?.trim() === label)
+        if (!found) throw new Error(`No item "${label}"`)
+        return found
+      })
+      await press(item)
+    }
+    await pick("Remove from Space…")
+    expect(alert()?.textContent).toContain("Remove Ada?")
+    expect(document.activeElement?.textContent?.trim()).toBe("Cancel")
+    await press(button("Cancel", alert()!))
+    expect(alert()).toBeNull()
+    expect(document.activeElement).toBe(more)
+    await pick("Block and Remove…")
+    await press(button("Block and Remove", alert()!))
+    expect(sent("removeMember")).toEqual([{ kind: "removeMember", spaceId: team, userId: ada, block: true }])
     await answer({ status: "rejected", reason: "server", message: "Not now." })
     expect(alert()?.querySelector('[role="alert"]')?.textContent).toBe("Not now.")
   })

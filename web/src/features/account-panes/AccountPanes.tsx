@@ -419,8 +419,17 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const isOwner = () => members().some(({ member }) => member.userId === props.session.userId && member.role === "owner")
   const canManage = () =>
     members().some(({ member }) => member.userId === props.session.userId && (member.role === "owner" || member.role === "admin"))
-  // View-local: a removal waiting for its confirmation.
+  // View-local: whose removal the alert asks about.
   const [removing, setRemoving] = createSignal<{ userId: UserID; name: string; block: boolean } | undefined>(undefined)
+  const removal = createModel(() => new Confirmation(props.session))
+  const remove = () => {
+    const target = removing()
+    if (!target) return
+    const { spaceId } = props
+    void removal.confirm((form) =>
+      form.run({ kind: "removeMember", spaceId, userId: target.userId, ...(target.block ? { block: true } : {}) }, "remove them"),
+    )
+  }
   const leave = async () => {
     if (!confirmLeave()) {
       setConfirmLeave(true)
@@ -537,7 +546,10 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                             "change their role",
                           )
                         }
-                        remove={(block) => setRemoving({ userId: member().userId, name: name(), block })}
+                        remove={(block) => {
+                          setRemoving({ userId: member().userId, name: name(), block })
+                          removal.ask()
+                        }}
                       />
                     </Show>
                   </li>
@@ -546,32 +558,18 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
             </For>
           </ul>
           <ErrorText form={model.memberForm} />
-          <Show when={removing()}>
-            {(removing) => (
-              <div role="alertdialog" aria-label="Remove member" {...stylex.attrs(styles.actions, styles.start)}>
-                <p dir="auto" {...stylex.attrs(styles.description)}>
-                  {removing().block
-                    ? `Remove ${removing().name} and keep them from joining again through a link?`
-                    : `Remove ${removing().name} from this space? They lose its threads.`}
-                </p>
-                <Button
-                  variant="destructive"
-                  disabled={managing()}
-                  onClick={() => {
-                    const target = removing()
-                    setRemoving(undefined)
-                    void model.memberForm.run(
-                      { kind: "removeMember", spaceId: props.spaceId, userId: target.userId, ...(target.block ? { block: true } : {}) },
-                      "remove them",
-                    )
-                  }}
-                >
-                  {removing().block ? "Block and Remove" : "Remove"}
-                </Button>
-                <Button onClick={() => setRemoving(undefined)}>Cancel</Button>
-              </div>
-            )}
-          </Show>
+          <ConfirmDialog
+            confirmation={removal}
+            title={`Remove ${removing()?.name ?? ""}?`}
+            description={
+              removing()?.block
+                ? "They lose access to this space and won’t be able to rejoin from a link."
+                : "They lose access to this space. They can rejoin with an active invite link."
+            }
+            action={removing()?.block ? "Block and Remove" : "Remove"}
+            busyAction="Removing…"
+            onConfirm={remove}
+          />
         </section>
         <GroupsSection session={props.session} spaceId={props.spaceId} members={members()} canManage={canManage()} />
         <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
