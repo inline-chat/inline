@@ -1,10 +1,10 @@
 import { billingInvoices, type DbBillingOrder, type DbBillingSubscription } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { and, eq, sql } from "drizzle-orm"
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm"
 import type { CheckoutInvoice, CheckoutSubscriptionInfo } from "./checkoutClient"
 
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0
-const baseReasons = new Set(["subscription_create", "subscription_cycle", "subscription"])
+export const baseReasons = new Set(["subscription_create", "subscription_cycle", "subscription"])
 
 export function isCheckoutInvoice(value: unknown): value is CheckoutInvoice {
   if (typeof value !== "object" || !value) return false
@@ -45,6 +45,13 @@ export async function refundPayment(tx: Transaction, orderId: string, intent: st
   return invoice
 }
 
+/** Whether any payment on this order has not been sent back. */
+export async function hasUnrefundedPayment(tx: Transaction, orderId: string) {
+  const [row] = await tx.select({ id: billingInvoices.id }).from(billingInvoices)
+    .where(and(eq(billingInvoices.orderId, orderId), isNull(billingInvoices.refundedAt))).limit(1)
+  return !!row
+}
+
 /** The paid term comes from an initial or renewal invoice. A subscription update is never a renewal.
  * Paid adjustments can land before Stripe applies the quantity, and can be refunded in any order. */
 export async function paidCapacity(tx: Transaction, order: DbBillingOrder, existing: DbBillingSubscription | undefined,
@@ -57,7 +64,14 @@ export async function paidCapacity(tx: Transaction, order: DbBillingOrder, exist
     .where(and(eq(billingInvoices.orderId, order.id), eq(billingInvoices.periodEnd, end)))
   const base = invoices.find((invoice) => baseReasons.has(invoice.reason) && invoice.paidAt)
   const paidThrough = base || initialOrLegacyPayment ? end : prior
-  if (!paidThrough || paidThrough < end) return { paidThrough: prior, seats: existing?.seats ?? order.quantity, refunded: false }
+  if (!paidThrough || paidThrough < end) {
+    // The renewal isn't paid, so the last paid term still decides: refunding that one ends the plan.
+    const refunded = prior ? await tx.select({ id: billingInvoices.id }).from(billingInvoices).where(and(
+      eq(billingInvoices.orderId, order.id), eq(billingInvoices.periodEnd, prior),
+      inArray(billingInvoices.reason, [...baseReasons]), isNotNull(billingInvoices.refundedAt),
+    )).limit(1) : []
+    return { paidThrough: prior, seats: existing?.seats ?? order.quantity, refunded: refunded.length > 0 }
+  }
   if (!annual) return { paidThrough, seats: remote.quantity ?? existing?.seats ?? order.quantity, refunded: !!base?.refundedAt }
 
   const adjustments = invoices.filter((invoice) => invoice.reason === "subscription_update" && invoice.paidAt)
