@@ -87,4 +87,56 @@ describe("QuickSearchPalette", () => {
     expect(options()[0]).toBe(first)
     expect(counter.total()).toBe(0)
   })
+
+  const opened = async () => {
+    lab = new QuickSearchLab({ toggleTheme: () => {} })
+    const wiring = lab.quickSearch
+    mounted = mount(() => <QuickSearchPalette quickSearch={wiring} />)
+    update(() => wiring.open())
+    await settle()
+    const input = mounted.container.querySelector<HTMLInputElement>('input[aria-label="Search"]')!
+    const fire = (event: Event) => {
+      update(() => input.dispatchEvent(event))
+      return event
+    }
+    return { model: wiring.model, input, fire }
+  }
+
+  it("waits for an input method's word: no search for half of it, and its keys move and open nothing", async () => {
+    const { model, input, fire } = await opened()
+    fire(new CompositionEvent("compositionstart", { bubbles: true }))
+    input.value = "a"
+    fire(new InputEvent("input", { bubbles: true, isComposing: true }))
+    fire(new InputEvent("input", { bubbles: true }))
+    expect(model.query.peek()).toBe("")
+    const before = active()
+    // Some browsers say nothing of the composition on the key itself.
+    for (const key of ["ArrowDown", "Enter"]) {
+      expect(fire(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })).defaultPrevented).toBe(false)
+    }
+    expect(active()).toEqual(before)
+    expect(model.isOpen.peek()).toBe(true)
+    fire(new CompositionEvent("compositionend", { bubbles: true }))
+    expect(model.query.peek()).toBe("a")
+  })
+
+  it("brings the active row into view when the arrows take it past the edge", async () => {
+    const { fire } = await opened()
+    const list = mounted!.container.querySelector<HTMLElement>("[role=listbox]")!
+    const scroller = list.parentElement!
+    // Rows of 40 px under a window 60 px high (no layout here).
+    const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0 }) as DOMRect
+    scroller.getBoundingClientRect = () => box(0, 60)
+    options().forEach((option, index) => (option.getBoundingClientRect = () => box(index * 40 - scroller.scrollTop, 40)))
+    const inView = () => {
+      const { top, bottom } = active()[0]!.getBoundingClientRect()
+      return top >= 0 && bottom <= 60
+    }
+    for (let i = 0; i < 2; i++) {
+      fire(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
+      await settle()
+    }
+    expect(scroller.scrollTop).toBeGreaterThan(0)
+    expect(inView()).toBe(true)
+  })
 })

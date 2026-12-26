@@ -116,6 +116,24 @@ describe("FindBar", () => {
     expect(find.isOpen.peek()).toBe(false)
   })
 
+  it("waits for an input method's word: no search for half of it, and its keys do nothing here", () => {
+    const { find } = setup()
+    update(() => find.open())
+    const field = input()!
+    const fire = (event: Event) => update(() => field.dispatchEvent(event))
+    fire(new CompositionEvent("compositionstart", { bubbles: true }))
+    field.value = "ni"
+    fire(new InputEvent("input", { bubbles: true }))
+    expect(find.query.peek()).toBe("")
+    // Some browsers say nothing of the composition on the key itself.
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    fire(enter)
+    expect(enter.defaultPrevented).toBe(false)
+    field.value = "\u4f60"
+    fire(new CompositionEvent("compositionend", { bubbles: true }))
+    expect(find.query.peek()).toBe("\u4f60")
+  })
+
   it("stays open when Escape cancels an input method's word, also in Safari, where the key comes after it", () => {
     const { find } = setup()
     update(() => find.open())
