@@ -44,6 +44,15 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
     if (event.target instanceof Element && event.target.closest("[role=menu]")) return
     // A focused video's own keys: the arrows seek.
     if (event.target instanceof Element && event.target.localName === "video") return
+    if (event.key === " ") {
+      if (event.target instanceof Element && event.target.closest("button, a")) return
+      event.preventDefault()
+      const video = event.currentTarget.querySelector("video")
+      if (!video) props.model.close()
+      else if (video.paused) void video.play().catch(() => undefined)
+      else video.pause()
+      return
+    }
     if (props.model.key(event.key, directionOf(event.currentTarget))) event.preventDefault()
   }
   // The frame fills the window, so the dialog never sees a press outside its surface. A click closes
@@ -52,7 +61,8 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
   return (
     <dialog ref={attach(props.model.dialog.content)} onKeyDown={onKeyDown} {...stylex.attrs(styles.dialog)}>
       <div
-        ref={attach(props.model.dialog.surface)}
+        ref={attach(props.model.frame)}
+        tabindex={-1}
         onPointerDown={(event) => {
           pressedStage = onStage(event)
         }}
@@ -253,6 +263,7 @@ const styles = stylex.create({
     },
   },
   frame: {
+    outlineStyle: "none",
     display: "flex",
     flexDirection: "column",
     blockSize: "100%",

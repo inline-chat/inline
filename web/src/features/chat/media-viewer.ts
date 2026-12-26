@@ -19,9 +19,10 @@
 
 import type { MessageRow, MessageRowId, PhotoInfo, VideoInfo } from "@inline/core-protocol"
 import { computed, effect, signal, type Dispose, type ReadSignal } from "@inline/reactive"
-import { ContextMenuController, DialogController } from "@inline/ui"
+import { ContextMenuController, DialogController, type Part } from "@inline/ui"
 import type { OpenMediaInput } from "../content/env"
 import type { MediaOwner, MediaSource, MediaSources } from "../content/sources"
+import { pauseVoice } from "../content/voice-playback"
 import { menuEntries, type MessageAction } from "../message/actions"
 import { ViewerZoom } from "./viewer-zoom"
 
@@ -154,10 +155,12 @@ export class VideoPlayback {
       const onMetadata = () => {
         if (video.videoWidth === 0) this.#unplayable.set(true)
       }
+      video.addEventListener("play", pauseVoice)
       video.addEventListener("error", onError)
       video.addEventListener("loadedmetadata", onMetadata)
       if (video.error) onError()
       return () => {
+        video.removeEventListener("play", pauseVoice)
         video.removeEventListener("error", onError)
         video.removeEventListener("loadedmetadata", onMetadata)
       }
@@ -181,6 +184,18 @@ export class MediaViewerModel {
   /** The actions for the item shown, in menu order; none where it has none. */
   readonly actions: ReadSignal<readonly MessageAction[]>
   readonly menu: ContextMenuController
+  /** Takes focus when the viewer opens. */
+  readonly frame: Part = {
+    attach: (element) => {
+      this.#frame = element
+      const detach = this.dialog.surface?.attach(element)
+      return () => {
+        this.#frame = null
+        detach?.()
+      }
+    },
+  }
+  #frame: HTMLElement | null = null
   readonly #index: ReturnType<typeof signal<number>>
   readonly #stop: Dispose
   readonly #stopBeside: Dispose
@@ -220,7 +235,13 @@ export class MediaViewerModel {
     }
     this.dialog = options.dialog
       ? options.dialog(onOpenChange)
-      : new DialogController({ label: "Media", closeOnBackdropPress: true, onOpenChange })
+      : new DialogController({
+          label: "Media",
+          closeOnBackdropPress: true,
+          onOpenChange,
+          // Not the first button: Space is for the video.
+          initialFocus: () => this.#frame,
+        })
     // Hold what is shown and ask for it first; let go when it changes.
     this.#stop = effect(() => {
       const source = this.source.get()

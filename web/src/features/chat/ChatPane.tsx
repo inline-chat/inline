@@ -52,6 +52,7 @@ import type { FindSender } from "../find/find-bar-controller"
 import { DayPill, MessageActionsController, MessageActionsRegion } from "../message"
 import { createTimelineSurface, TimelineView } from "../timeline"
 import { createComposeReporter } from "../typing/outgoing"
+import { pauseVoice } from "../content/voice-playback"
 import { ActivityButtons } from "./ActivityButtons"
 import { AgentRunButton } from "./AgentRunButton"
 import { createChatComposer } from "./chat-composer"
@@ -286,7 +287,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         client: session.client,
         userId: session.userId,
         placeRow: (row) => (chat.model.window.peek().atLatest ? { row, appendTo: [chat.model.windowSub] } : { row }),
-        onStart: () => content.env.playback.pauseAll(),
+        onStart: pauseVoice,
       },
       attachments: { model: attachments, session: shell.attachments },
     }),
