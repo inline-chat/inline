@@ -1,8 +1,8 @@
 /**
  * The first commands: navigation, focus and app-level ones. Shortcuts follow
  * the Mac app (apple/InlineMac/App/AppMenu.swift and GlobalHotkeys.swift)
- * where it has them; the browser variants avoid what the browser owns (see
- * `reserved.ts`).
+ * where it has them, unless a browser never gives the key to the page
+ * (Cmd+N, Cmd+T, Cmd+W) or it is the browser's own Back and Forward.
  */
 
 import type { ReadSignal } from "@inline/reactive"
@@ -57,9 +57,8 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       id: navigationCommandIds.back,
       title: "Back",
       category: "navigation",
-      // Mac app: Cmd+[. In a browser tab the browser's own Back (Cmd+[, Alt+Left,
-      // the button) already moves the focused pane through popstate.
-      shortcuts: { mac: "Mod+[", default: "Alt+ArrowLeft", browser: { default: [] } },
+      // No key: the browser's own Back (Cmd+[, Alt+Left, the button) already
+      // moves the focused pane through popstate.
       enabled: workspace.canGoBack,
       run: () => {
         if (deps.history) deps.history.back()
@@ -70,7 +69,6 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       id: navigationCommandIds.forward,
       title: "Forward",
       category: "navigation",
-      shortcuts: { mac: "Mod+]", default: "Alt+ArrowRight", browser: { default: [] } },
       enabled: workspace.canGoForward,
       run: () => {
         if (deps.history) deps.history.forward()
@@ -117,9 +115,8 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       id: navigationCommandIds.focusSidebar,
       title: "Focus Sidebar",
       category: "navigation",
-      // Not in the Mac app. Firefox owns Ctrl+Shift+E (network monitor) in a
-      // browser tab on Windows and Linux, so it is unbound there.
-      shortcuts: { default: "Mod+Shift+E", browser: { windows: [], linux: [] } },
+      // Not in the Mac app. Ctrl+Shift+E opens Firefox's network monitor.
+      shortcuts: { mac: "Mod+Shift+E" },
       run: () => deps.focusRegion("sidebar"),
     },
     {
@@ -144,8 +141,8 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       title: "New Thread",
       category: "app",
       keywords: ["new", "chat", "message", "conversation", "create", "compose"],
-      // Mac app: Cmd+N. A browser owns it (new window).
-      shortcuts: { default: "Mod+N", browser: { default: [] } },
+      // Mac app: Cmd+N, which a browser keeps for a new window. Ctrl+N is Next Chat on a Mac.
+      shortcuts: { mac: "Ctrl+Shift+N", default: "Alt+N" },
       run: () => void workspace.open({ kind: "newThread" }),
     },
     {
@@ -168,8 +165,8 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       title: "Settings…",
       category: "app",
       keywords: ["preferences", "prefs", "config", "configuration", "appearance", "theme"],
-      // Mac app: Cmd+,. Safari and Chrome on Mac open their own settings with it.
-      shortcuts: { default: "Mod+,", browser: { mac: [] } },
+      // Mac app: Cmd+,.
+      shortcuts: { default: "Mod+," },
       run: () => {
         if (deps.openSettings) deps.openSettings()
         else workspace.open({ kind: "settings" })
@@ -179,10 +176,7 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       id: navigationCommandIds.closePane,
       title: "Close Pane",
       category: "window",
-      // In the desktop app Cmd/Ctrl+W closes a pane; with one pane the command
-      // is disabled and the key falls through to the native Close Window.
-      // A browser owns Cmd/Ctrl+W.
-      shortcuts: { default: "Mod+W", browser: { default: [] } },
+      // No key: a browser never gives Cmd+W or Ctrl+W to the page.
       enabled: workspace.canClosePane,
       run: () => {
         workspace.closePane()

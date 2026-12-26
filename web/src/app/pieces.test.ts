@@ -287,7 +287,7 @@ describe("settings pane model", () => {
     signOut: async () => {},
     deviceName,
     registry: new CommandRegistry(),
-    platform: { os: "mac", surface: "browser" } as const,
+    platform: "mac" as const,
   })
 
   it("opens pages in its pane and builds the account once the device name is known", async () => {

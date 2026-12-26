@@ -292,22 +292,3 @@ export const formatCombo = (combo: KeyCombo, os: OS): string => {
   parts.push(keyLabel(otherNames))
   return parts.join("+")
 }
-
-/** Electron accelerator syntax, for the native menu. */
-export const toAccelerator = (combo: KeyCombo): string => {
-  const parts: string[] = []
-  if (combo.ctrl) parts.push("Ctrl")
-  if (combo.meta) parts.push("Cmd")
-  if (combo.alt) parts.push("Alt")
-  if (combo.shift) parts.push("Shift")
-  const names: Record<string, string> = {
-    ArrowUp: "Up",
-    ArrowDown: "Down",
-    ArrowLeft: "Left",
-    ArrowRight: "Right",
-    Escape: "Esc",
-    Enter: "Return",
-  }
-  parts.push(names[combo.key] ?? (combo.key.length === 1 ? combo.key.toUpperCase() : combo.key))
-  return parts.join("+")
-}

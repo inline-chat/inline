@@ -31,7 +31,7 @@ import { browserClock, browserScheduler, effect, signal } from "@inline/reactive
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
 import type { AppearanceController } from "@inline/ui/theme"
 import { appearanceCommands } from "@inline/ui/theme"
-import { createBrowserHistory, detectPlatform, encodeDestination, parseLink, toAppUrl } from "@inline/view"
+import { createBrowserHistory, detectOS, encodeDestination, parseLink, toAppUrl } from "@inline/view"
 import type { AccountConnector } from "@inline/view/features"
 import { BUILD_ID } from "../core/build"
 import { connectAccount } from "../core/connect"
@@ -274,7 +274,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     },
     connect,
     platform,
-    keyboardPlatform: detectPlatform({ navigator, desktop: false }),
+    keyboardPlatform: detectOS(navigator),
     clock: browserClock(),
     metrics,
     ...(browserStorage ? { storage: browserStorage } : {}),

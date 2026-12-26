@@ -3,8 +3,7 @@ import type { Intent, IntentResult, MessageRow } from "@inline/core-protocol"
 import { rowKeyOf, sentMessageRowId } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { message } from "@inline/reactive/testing"
-import { allPlatforms, type Platform } from "../commands/platform"
-import { reservedComboIds } from "../commands/reserved"
+import type { OS } from "../commands/platform"
 import { AccountSession } from "./account-session"
 import { messageRowActions, sidebarRowActions } from "./action-lists"
 import type { ActionNotice } from "./intent-outcome"
@@ -23,7 +22,7 @@ import {
 } from "./test-support"
 
 const me = uid(1)
-const mac: Platform = { os: "mac", surface: "desktop" }
+const mac: OS = "mac"
 
 const sendRow = (clientKey: string, state: MessageRow["state"]): MessageRow => ({
   kind: "message",
@@ -43,7 +42,7 @@ const own = message(5, 2, "from me", { fromId: me, out: true })
 const sending = sendRow("80", "sending")
 const failed = sendRow("81", "failed")
 
-const setup = async (options: { platform?: Platform } = {}) => {
+const setup = async (options: { platform?: OS } = {}) => {
   const h = harness()
   const session = new AccountSession({
     userId: me,
@@ -81,19 +80,14 @@ const setup = async (options: { platform?: Platform } = {}) => {
 const ids = (actions: readonly { id: string }[]) => actions.map((action) => action.id)
 
 describe("message commands", () => {
-  it("registers the message commands with the Mac's shortcuts, none the browser or OS owns", async () => {
+  it("registers the message commands with the Mac's shortcuts, and none twice", async () => {
     const s = await setup()
     const registry = s.session.registry
     for (const id of Object.values(messageCommandIds)) expect(registry.get(id)?.scope).toBe("timeline")
-    expect(registry.get(messageCommandIds.reply)!.shortcutsFor(mac).map((c) => c.key)).toEqual(["r"])
-    expect(registry.get(messageCommandIds.reply)!.shortcutsFor({ os: "mac", surface: "browser" })).toEqual([])
+    // Cmd+R reloads the page.
+    expect(registry.get(messageCommandIds.reply)!.shortcutsFor(mac)).toEqual([])
     expect(registry.get(messageCommandIds.delete)!.shortcutsFor(mac)[0]).toMatchObject({ key: "Backspace", meta: true })
-    for (const platform of allPlatforms) {
-      const reserved = reservedComboIds(platform)
-      const offending = [...registry.bindings(platform).keys()].filter((id) => reserved.has(id))
-      expect(offending, `${platform.surface}-${platform.os}`).toEqual([])
-      expect(registry.conflicts(platform)).toEqual([])
-    }
+    for (const os of ["mac", "windows", "linux"] as const) expect(registry.conflicts(os)).toEqual([])
   })
 
   it("enables each command from the focused message and the hooks attached", async () => {
@@ -257,7 +251,7 @@ describe("message row actions", () => {
     s.session.attachActions(s.hooks)
     const actions = messageRowActions(s.session.actions, own.id)
     expect(ids(actions)).toEqual(["reply", "edit", "react", "pin", "copyLink", "copyText", "delete"])
-    expect(actions.find((a) => a.id === "reply")).toMatchObject({ shortcut: "⌘R", icon: "reply", group: "reply" })
+    expect(actions.find((a) => a.id === "reply")).toMatchObject({ icon: "reply", group: "reply" })
     expect(actions.find((a) => a.id === "edit")?.shortcut).toBe("⌘E")
     expect(actions.find((a) => a.id === "copyText")?.shortcut).toBe("⌘C")
     expect(actions.find((a) => a.id === "delete")).toMatchObject({ shortcut: "⌘⌫", destructive: true, enabled: true })
@@ -275,7 +269,7 @@ describe("message row actions", () => {
   })
 
   it("lists someone else's message without Edit", async () => {
-    const s = await setup({ platform: { os: "windows", surface: "browser" } })
+    const s = await setup({ platform: "windows" })
     s.session.attachActions(s.hooks)
     const actions = messageRowActions(s.session.actions, theirs.id)
     expect(ids(actions)).toEqual(["reply", "react", "pin", "copyLink", "copyText", "delete"])

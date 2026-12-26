@@ -59,7 +59,7 @@ describe("filterShortcuts", () => {
   registry.register({ id: "app.quickSearch", title: "Quick Search", category: "app", shortcuts: { default: "Mod+K" }, run: () => {} })
   registry.register({ id: "view.toggleSidebar", title: "Toggle Sidebar", category: "view", shortcuts: { default: "Mod+S" }, run: () => {} })
   registry.register({ id: "app.unbound", title: "Unbound Thing", category: "app", run: () => {} })
-  const reference = buildShortcutReference(registry, { os: "mac", surface: "browser" })
+  const reference = buildShortcutReference(registry, "mac")
 
   it("drops commands without a key here and empty categories", () => {
     const all = filterShortcuts(reference, "")

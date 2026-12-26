@@ -21,7 +21,7 @@
  */
 
 import { computed, signal, type ReadSignal } from "@inline/reactive"
-import type { Platform } from "./platform"
+import type { OS } from "./platform"
 import type { Binding, Command, CommandRegistry, ScopeId } from "./registry"
 import { comboId, eventCombo, isComposingEvent, isPrintableKey, type KeyCombo, type KeyEventLike } from "./shortcut"
 
@@ -67,16 +67,16 @@ const nonTextInputTypes = new Set([
 ])
 
 /** Whether a combo can be typing on an OS, given the event (for AltGr). */
-export const canBeTyping = (combo: KeyCombo, platform: Platform, event?: KeyEventLike): boolean => {
+export const canBeTyping = (combo: KeyCombo, os: OS, event?: KeyEventLike): boolean => {
   if (event?.getModifierState?.("AltGraph")) return true
   const printable = isPrintableKey(combo.key)
   if (combo.ctrl || combo.meta) {
     // AltGr arrives as Ctrl+Alt on Windows and Linux.
-    return platform.os !== "mac" && combo.ctrl && combo.alt && !combo.meta && printable
+    return os !== "mac" && combo.ctrl && combo.alt && !combo.meta && printable
   }
   if (combo.alt) {
     // Option types characters on Mac; Alt with a letter does not type elsewhere.
-    return platform.os === "mac" && printable
+    return os === "mac" && printable
   }
   if (/^F\d+$/.test(combo.key)) return false
   // Plain or shifted keys: characters type, and named keys (arrows, Enter,
@@ -84,7 +84,7 @@ export const canBeTyping = (combo: KeyCombo, platform: Platform, event?: KeyEven
   return true
 }
 
-const allowedWhileTyping = (command: Command, combo: KeyCombo, platform: Platform, event: KeyEventLike): boolean => {
+const allowedWhileTyping = (command: Command, combo: KeyCombo, os: OS, event: KeyEventLike): boolean => {
   if (typeof command.whileTyping === "function") return command.whileTyping(event.target)
   switch (command.whileTyping) {
     case "always":
@@ -92,13 +92,13 @@ const allowedWhileTyping = (command: Command, combo: KeyCombo, platform: Platfor
     case "never":
       return false
     default:
-      return !canBeTyping(combo, platform, event)
+      return !canBeTyping(combo, os, event)
   }
 }
 
 export type KeyboardDispatcherOptions = {
   readonly registry: CommandRegistry
-  readonly platform: Platform
+  readonly platform: OS
   /** Decides whether the event target is a text field. Defaults to `isTextInputTarget`. */
   readonly isTextInput?: (target: unknown) => boolean
   /**
@@ -111,7 +111,7 @@ export type KeyboardDispatcherOptions = {
 
 export class KeyboardDispatcher {
   readonly registry: CommandRegistry
-  readonly platform: Platform
+  readonly platform: OS
   readonly #isTextInput: (target: unknown) => boolean
   readonly #onTypeToFocus: ((event: KeyEventLike) => void) | undefined
   readonly #focusScopes = signal<readonly ScopeId[]>([])

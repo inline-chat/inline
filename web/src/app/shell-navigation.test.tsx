@@ -58,7 +58,7 @@ beforeEach(() => {
     toasts: new ToastQueue({ clock: createManualClock() }),
     nextFrame: (fn) => void fn(),
   })
-  unbind = bindWindowKeyboard(window, new KeyboardDispatcher({ registry: session.registry, platform: { os: "mac", surface: "browser" } }))
+  unbind = bindWindowKeyboard(window, new KeyboardDispatcher({ registry: session.registry, platform: "mac" }))
 })
 afterEach(() => {
   mounted?.unmount()

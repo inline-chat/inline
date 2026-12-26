@@ -37,7 +37,7 @@ import {
   type ExternalOpener,
   type FocusRegion,
   type HistoryAdapter,
-  type Platform as KeyboardPlatform,
+  type OS,
   type StorageLike,
 } from "@inline/view"
 import {
@@ -133,7 +133,7 @@ export type AppRuntimeOptions<S extends SignInModelLike> = {
   readonly createSignIn: (deps: { readonly signOut: () => Promise<unknown> }) => S
   readonly connect: AccountConnector
   readonly platform: RuntimePlatform
-  readonly keyboardPlatform: KeyboardPlatform
+  readonly keyboardPlatform: OS
   readonly clock: Clock
   readonly metrics: BootMetrics
   /** `localStorage`: workspaces and layouts, keyed by account. */

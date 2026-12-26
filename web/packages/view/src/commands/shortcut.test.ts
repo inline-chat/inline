@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { detectOS, detectPlatform } from "./platform"
+import { detectOS } from "./platform"
 import {
   comboId,
   eventCombo,
@@ -8,7 +8,6 @@ import {
   parseCombo,
   parseShortcut,
   ShortcutParseError,
-  toAccelerator,
   type KeyEventLike,
 } from "./shortcut"
 
@@ -138,11 +137,6 @@ describe("display", () => {
   ] as const)("%s on %s is %s", (text, os, display) => {
     expect(formatCombo(parseCombo(text, os), os)).toBe(display)
   })
-
-  test("Electron accelerators", () => {
-    expect(toAccelerator(parseCombo("Mod+Shift+E", "mac"))).toBe("Cmd+Shift+E")
-    expect(toAccelerator(parseCombo("Alt+ArrowUp", "windows"))).toBe("Alt+Up")
-  })
 })
 
 describe("platform detection", () => {
@@ -158,10 +152,5 @@ describe("platform detection", () => {
     [undefined, "windows"],
   ] as const)("%j is %s", (navigator, os) => {
     expect(detectOS(navigator)).toBe(os)
-  })
-
-  test("the surface comes from the host", () => {
-    expect(detectPlatform({ navigator: { platform: "MacIntel" }, desktop: true })).toEqual({ os: "mac", surface: "desktop" })
-    expect(detectPlatform({ navigator: { platform: "Win32" } })).toEqual({ os: "windows", surface: "browser" })
   })
 })

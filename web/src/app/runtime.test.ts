@@ -66,7 +66,7 @@ const openTab = (
       return harness.connection
     },
     platform: fake.platform,
-    keyboardPlatform: { os: "mac", surface: "browser" },
+    keyboardPlatform: "mac",
     clock: time,
     metrics,
     storage: local,

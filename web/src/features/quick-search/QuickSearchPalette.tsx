@@ -64,7 +64,7 @@ function Palette(props: QuickSearchPaletteProps) {
         <Show when={controller.model.isOpen.get()} fallback={<div {...stylex.attrs(styles.scroller)} />}>
           <Results controller={controller} />
         </Show>
-        <Footer mac={controller.quickSearch.platform.os === "mac"} />
+        <Footer mac={controller.quickSearch.platform === "mac"} />
       </div>
     </dialog>
   )

@@ -12,7 +12,7 @@ const setup = async () => {
     token: "t",
     clock: h.time,
     residentChats: 1,
-    platform: { os: "mac", surface: "desktop" },
+    platform: "mac",
     connect: () => h.connection(),
   })
   const coreSub = h.sub((query) => query.kind === "core")

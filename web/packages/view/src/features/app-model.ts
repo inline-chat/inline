@@ -17,7 +17,7 @@ import type { UserID } from "@inline/ids"
 import { effect, scope, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { KeyboardDispatcher } from "../commands/keyboard"
 import type { KeyEventLike } from "../commands/shortcut"
-import type { Platform } from "../commands/platform"
+import type { OS } from "../commands/platform"
 import { CommandRegistry } from "../commands/registry"
 import { AccountSession, type AccountSessionOptions } from "./account-session"
 
@@ -73,7 +73,7 @@ export type AppModelOptions<S extends SignInModelLike> = {
    * end. Default: `authStore.logout()`.
    */
   readonly signOut?: () => Promise<unknown>
-  readonly platform: Platform
+  readonly platform: OS
   /** A character typed outside any field with no command bound (focus the composer). */
   readonly onTypeToFocus?: (event: KeyEventLike) => void
 }

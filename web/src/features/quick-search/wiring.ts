@@ -21,7 +21,7 @@ import { personPhoto, type PersonPhoto } from "@inline/chat-ui"
 import { rowKey, type ChatRow, type DialogRow, type RowKey, type SpaceRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, untracked, type Clock, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
-import { detectPlatform, type CommandRegistry, type Destination, type OpenIntent, type Platform, type ScopeId } from "@inline/view"
+import { detectOS, type CommandRegistry, type Destination, type OpenIntent, type OS, type ScopeId } from "@inline/view"
 import { destinationChatId, threadPicture, type AccountSession, type ThreadPicture } from "@inline/view/features"
 import {
   QuickSearchModel,
@@ -59,7 +59,7 @@ export type QuickSearchWiringOptions = {
   /** Where usage is kept (`localStorage`). Without it, usage lives in memory. */
   readonly storage?: StorageLike
   /** For shortcut labels and the platform modifier. Default: detected from `navigator`. */
-  readonly platform?: Platform
+  readonly platform?: OS
   /**
    * The app's keyboard dispatcher. While the palette is open a modal
    * `dialog` layer is pushed, so global shortcuts do not fire under it.
@@ -92,7 +92,7 @@ export type QuickSearchWiringOptions = {
 export interface QuickSearchWiring {
   readonly model: QuickSearchModel
   readonly usage: UsageStore
-  readonly platform: Platform
+  readonly platform: OS
   /** The session's command registry (titles and shortcuts of command rows). */
   readonly commands: CommandRegistry
   /** The local candidates, for tests and labs. */
@@ -189,7 +189,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
   const disposers: Dispose[] = []
   const store = session.client.store
   const now = options.now ?? Date.now
-  const platform = options.platform ?? detectPlatform({ ...(typeof navigator !== "undefined" ? { navigator } : {}), desktop: false })
+  const platform = options.platform ?? detectOS(typeof navigator !== "undefined" ? navigator : undefined)
 
   // Lists: the visible sidebar always; the spaces, `all` and `archived` for the session's life.
   const spaces = session.client.subscribe({ kind: "spaces" })

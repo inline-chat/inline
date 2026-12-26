@@ -10,7 +10,7 @@ import { rowKeyOf, type Command, type CoreEndpoint, type QueryDescriptor, type S
 import type { SpaceID } from "@inline/ids"
 import { browserClock, browserScheduler, createStoreClient, signal, type ReadSignal } from "@inline/reactive"
 import { scriptedEndpoint } from "@inline/reactive/testing"
-import { detectPlatform, KeyboardDispatcher, type CommandSpec, type Destination, type Platform } from "@inline/view"
+import { detectOS, KeyboardDispatcher, type CommandSpec, type Destination, type OS } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
 import {
   isMessageSearchable,
@@ -106,10 +106,10 @@ const searchMessages = (messages: readonly LabMessage[], query: string, spaceId:
 
 /** Commands beyond the session's navigation set, so the Commands section has variety. */
 const labCommands = (log: (text: string) => void, toggleTheme: () => void): CommandSpec[] => [
-  { id: "lab.newThread", title: "New Thread", category: "chat", shortcuts: { default: "Mod+Shift+N", browser: { default: [] } }, run: () => log("New Thread") },
-  { id: "lab.markAllRead", title: "Mark All as Read", category: "chat", shortcuts: { default: "Mod+Shift+R", browser: { default: [] } }, run: () => log("Mark All as Read") },
+  { id: "lab.newThread", title: "New Thread", category: "chat", shortcuts: { default: "Mod+Shift+N" }, run: () => log("New Thread") },
+  { id: "lab.markAllRead", title: "Mark All as Read", category: "chat", shortcuts: { default: "Mod+Shift+R" }, run: () => log("Mark All as Read") },
   { id: "lab.toggleAppearance", title: "Toggle Dark Appearance", category: "view", shortcuts: { default: "Mod+Shift+L" }, run: toggleTheme },
-  { id: "lab.copyLink", title: "Copy Link to Chat", category: "chat", shortcuts: { default: "Mod+Shift+C", browser: { default: [] } }, run: () => log("Copy Link to Chat") },
+  { id: "lab.copyLink", title: "Copy Link to Chat", category: "chat", shortcuts: { default: "Mod+Shift+C" }, run: () => log("Copy Link to Chat") },
   { id: "lab.shortcuts", title: "Keyboard Shortcuts", category: "app", shortcuts: { default: "Mod+/" }, run: () => log("Keyboard Shortcuts") },
   { id: "lab.archive", title: "Archive Chat", category: "chat", run: () => log("Archive Chat") },
   { id: "lab.pin", title: "Pin Chat", category: "chat", run: () => log("Pin Chat") },
@@ -127,7 +127,7 @@ export class QuickSearchLab {
   readonly session: AccountSession
   readonly quickSearch: QuickSearchWiring
   readonly keyboard: KeyboardDispatcher
-  readonly platform: Platform
+  readonly platform: OS
   readonly #settings = signal<LabSettings>(defaultLabSettings)
   readonly #outcomes = signal<readonly string[]>([])
   readonly settings: ReadSignal<LabSettings> = this.#settings
@@ -137,7 +137,7 @@ export class QuickSearchLab {
 
   constructor(options: { toggleTheme: () => void }) {
     this.data = generateLabData()
-    this.platform = detectPlatform({ navigator, desktop: false })
+    this.platform = detectOS(navigator)
     // The core end: the scripted endpoint, plus the lab answering `searchUsers` as the core would.
     const core: CoreEndpoint = {
       post: (command) => {

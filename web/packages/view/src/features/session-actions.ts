@@ -23,7 +23,7 @@ import {
 } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { computed, signal, type ReadSignal, type StoreClient } from "@inline/reactive"
-import type { Platform } from "../commands/platform"
+import type { OS } from "../commands/platform"
 import type { CommandRegistry, CommandSpec } from "../commands/registry"
 import { formatCombo } from "../commands/shortcut"
 import type { Destination } from "../workspace/destination"
@@ -156,7 +156,7 @@ export type SessionActionsOptions = {
   readonly chat: (chatId: ChatID) => ChatModel | undefined
   readonly intents?: IntentTracker
   /** For the menus' shortcut hints. Without it menus show none. */
-  readonly platform?: Platform
+  readonly platform?: OS
 }
 
 export class SessionActions {
@@ -252,8 +252,7 @@ export class SessionActions {
         ...common,
         id: ids.reply,
         title: "Reply",
-        // Mac: Cmd+R. A browser owns Cmd/Ctrl+R (reload).
-        shortcuts: { default: "Mod+R", browser: { default: [] } },
+        // No key: the Mac's Cmd+R reloads the page in a browser.
         enabled: can("reply", "reply"),
         run: onFocused((target) => this.reply(target)),
       },
@@ -498,7 +497,7 @@ export class SessionActions {
     const command = this.#registry?.get(commandId)
     if (!platform || !command) return undefined
     const combo = command.shortcutsFor(platform)[0]
-    return combo ? formatCombo(combo, platform.os) : undefined
+    return combo ? formatCombo(combo, platform) : undefined
   }
 }
 

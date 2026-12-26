@@ -1,15 +1,14 @@
 /**
  * The command registry. Every user action is a command with a stable ID, a
  * title, a category, shortcuts per platform, an enabled state and a handler.
- * Menus, context menus, the command bar, the shortcut reference and
- * Electron's native menu all read from here; the keyboard dispatcher resolves
- * keys to commands through it.
+ * Menus, context menus, the command bar and the shortcut reference all read
+ * from here; the keyboard dispatcher resolves keys to commands through it.
  */
 
 import { computed, signal, type ReadSignal } from "@inline/reactive"
 import type { KeyEventLike } from "./shortcut"
 import { comboId, parseShortcut, resolveShortcut, type KeyCombo, type ParsedShortcut } from "./shortcut"
-import type { OS, Platform } from "./platform"
+import type { OS } from "./platform"
 
 /**
  * A focus region whose commands apply while it is focused. `global` is
@@ -33,21 +32,14 @@ export type CommandCategory = keyof typeof commandCategories
 /** One or more shortcuts; an empty list means none. */
 export type ShortcutList = string | readonly string[]
 
-export type ShortcutVariant = {
+/** Shortcuts per operating system. */
+export type ShortcutSpec = {
   /** Used for any OS not listed. */
   readonly default?: ShortcutList
   readonly mac?: ShortcutList
   readonly windows?: ShortcutList
   readonly linux?: ShortcutList
 }
-
-/**
- * Shortcuts per platform. The top level is the desktop app. `browser`
- * overrides it in a browser tab, where the browser owns new tab, new window,
- * close, tab switching and history keys; any OS it leaves out inherits the
- * desktop shortcut. `browser: { default: [] }` unbinds in every browser.
- */
-export type ShortcutSpec = ShortcutVariant & { readonly browser?: ShortcutVariant }
 
 /**
  * Whether a shortcut fires while a text field has focus.
@@ -93,8 +85,8 @@ export type Command = CommandSpec & {
   readonly enabled: ReadSignal<boolean>
   readonly repeat: boolean
   readonly whileTyping: WhileTyping
-  /** The parsed shortcuts for a platform. */
-  shortcutsFor(platform: Platform): readonly KeyCombo[]
+  /** The parsed shortcuts on an OS. */
+  shortcutsFor(os: OS): readonly KeyCombo[]
 }
 
 export type Binding = {
@@ -108,44 +100,31 @@ const alwaysEnabled: ReadSignal<boolean> = { get: () => true, peek: () => true }
 const asList = (value: ShortcutList | undefined): readonly string[] | undefined =>
   value === undefined ? undefined : typeof value === "string" ? [value] : value
 
-const pick = (variant: ShortcutVariant | undefined, os: OS): readonly string[] | undefined =>
-  variant ? (asList(variant[os]) ?? asList(variant.default)) : undefined
+/** The shortcut texts that apply on an OS, before parsing. */
+export const shortcutTextsFor = (spec: ShortcutSpec | undefined, os: OS): readonly string[] =>
+  asList(spec?.[os]) ?? asList(spec?.default) ?? []
 
-/** The shortcut texts that apply on a platform, before parsing. */
-export const shortcutTextsFor = (spec: ShortcutSpec | undefined, platform: Platform): readonly string[] => {
-  if (!spec) return []
-  if (platform.surface === "browser") {
-    const browser = pick(spec.browser, platform.os)
-    if (browser) return browser
-  }
-  return pick(spec, platform.os) ?? []
-}
-
-const allTexts = (spec: ShortcutSpec | undefined): string[] => {
-  if (!spec) return []
-  const variants = [spec, spec.browser].filter((v): v is ShortcutVariant => v !== undefined)
-  return variants.flatMap((v) => [v.default, v.mac, v.windows, v.linux].flatMap((list) => asList(list) ?? []))
-}
+const allTexts = (spec: ShortcutSpec | undefined): string[] =>
+  [spec?.default, spec?.mac, spec?.windows, spec?.linux].flatMap((list) => asList(list) ?? [])
 
 const createCommand = (spec: CommandSpec): Command => {
   const parsed = new Map<string, ParsedShortcut>()
   // Parse every text now so a bad shortcut fails at registration, not on a key press.
   for (const text of allTexts(spec.shortcuts)) parsed.set(text, parseShortcut(text))
-  const cache = new Map<string, readonly KeyCombo[]>()
+  const cache = new Map<OS, readonly KeyCombo[]>()
   return {
     ...spec,
     scope: spec.scope ?? "global",
     enabled: spec.enabled ?? alwaysEnabled,
     repeat: spec.repeat ?? false,
     whileTyping: spec.whileTyping ?? "auto",
-    shortcutsFor: (platform) => {
-      const key = `${platform.surface}-${platform.os}`
-      const cached = cache.get(key)
+    shortcutsFor: (os) => {
+      const cached = cache.get(os)
       if (cached) return cached
-      const combos = shortcutTextsFor(spec.shortcuts, platform).map((text) =>
-        resolveShortcut(parsed.get(text) ?? parseShortcut(text), platform.os),
+      const combos = shortcutTextsFor(spec.shortcuts, os).map((text) =>
+        resolveShortcut(parsed.get(text) ?? parseShortcut(text), os),
       )
-      cache.set(key, combos)
+      cache.set(os, combos)
       return combos
     },
   }
@@ -153,7 +132,7 @@ const createCommand = (spec: CommandSpec): Command => {
 
 export class CommandRegistry {
   readonly #commands = signal<readonly Command[]>([])
-  readonly #bindingCache = new Map<string, Map<string, Binding[]>>()
+  readonly #bindingCache = new Map<OS, Map<string, Binding[]>>()
 
   /** Every registered command, in registration order. */
   readonly commands: ReadSignal<readonly Command[]> = computed(() => this.#commands.get())
@@ -188,28 +167,27 @@ export class CommandRegistry {
     return true
   }
 
-  /** Bindings on a platform, keyed by `comboId`, in registration order. */
-  bindings(platform: Platform): ReadonlyMap<string, readonly Binding[]> {
-    const key = `${platform.surface}-${platform.os}`
-    const cached = this.#bindingCache.get(key)
+  /** Bindings on an OS, keyed by `comboId`, in registration order. */
+  bindings(os: OS): ReadonlyMap<string, readonly Binding[]> {
+    const cached = this.#bindingCache.get(os)
     if (cached) return cached
     const map = new Map<string, Binding[]>()
     for (const command of this.#commands.peek()) {
-      for (const combo of command.shortcutsFor(platform)) {
+      for (const combo of command.shortcutsFor(os)) {
         const id = comboId(combo)
         const list = map.get(id) ?? []
         list.push({ command, combo, comboId: id })
         map.set(id, list)
       }
     }
-    this.#bindingCache.set(key, map)
+    this.#bindingCache.set(os, map)
     return map
   }
 
-  /** Combos bound more than once in the same scope on a platform. Should be empty. */
-  conflicts(platform: Platform): readonly { comboId: string; scope: ScopeId; commandIds: string[] }[] {
+  /** Combos bound more than once in the same scope on an OS. Should be empty. */
+  conflicts(os: OS): readonly { comboId: string; scope: ScopeId; commandIds: string[] }[] {
     const result: { comboId: string; scope: ScopeId; commandIds: string[] }[] = []
-    for (const [id, bindings] of this.bindings(platform)) {
+    for (const [id, bindings] of this.bindings(os)) {
       const byScope = new Map<ScopeId, string[]>()
       for (const binding of bindings) {
         const ids = byScope.get(binding.command.scope) ?? []

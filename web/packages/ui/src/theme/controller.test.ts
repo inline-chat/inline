@@ -373,13 +373,6 @@ describe("appearance commands", () => {
     expect(reset?.enabled?.get()).toBe(false)
   })
 
-  it("leave the browser's zoom keys alone in a browser tab", () => {
-    const { controller } = setup()
-    for (const command of appearanceCommands(controller)) {
-      if (command.shortcuts) expect(command.shortcuts.browser?.default).toEqual([])
-    }
-  })
-
   it("switch appearance", () => {
     const { controller } = setup()
     const commands = new Map(appearanceCommands(controller).map((c) => [c.id, c]))

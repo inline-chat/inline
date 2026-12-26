@@ -93,7 +93,7 @@ const setup = (options: Partial<QuickSearchWiringOptions> = {}, before?: (sessio
     clock: time,
     now: () => NOW,
     storage,
-    platform: { os: "mac", surface: "browser" },
+    platform: "mac",
     keyboard: {
       pushLayer: (scope, layerOptions) => {
         const entry = `${scope}${layerOptions?.modal ? " modal" : ""}`

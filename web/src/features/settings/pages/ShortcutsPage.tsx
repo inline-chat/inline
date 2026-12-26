@@ -15,11 +15,11 @@ import type { SettingsModel } from "../settings-model"
 export function ShortcutsPage(props: { model: SettingsModel; shortcuts: ShortcutReference }) {
   // View-only filter text: not restored, not shared.
   const [filter, setFilter] = createSignal("")
-  const os = () => props.shortcuts.platform.os
+  const os = () => props.shortcuts.os
   const categories = () => filterShortcuts(props.shortcuts, filter())
   return (
     <>
-      <Section title="Shortcuts" description={`Shortcuts for ${props.shortcuts.label}.`}>
+      <Section title="Shortcuts">
         <Row
           model={props.model}
           item="shortcuts"

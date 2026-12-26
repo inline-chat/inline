@@ -49,7 +49,7 @@ const setup = async (options: { seed?: AuthSession } = {}) => {
   let holdErase = false
   const app = new AppModel<SignIn>({
     authStore,
-    platform: { os: "mac", surface: "browser" },
+    platform: "mac",
     createSignIn: () => {
       const model: SignIn = {
         id: signIns.length + 1,

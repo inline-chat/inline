@@ -20,7 +20,7 @@ import {
   buildShortcutReference,
   type CommandRegistry,
   type PaneId,
-  type Platform,
+  type OS,
   type SettingsPage,
   type ShortcutReference,
   type Workspace,
@@ -41,7 +41,7 @@ export type SettingsPaneOptions = {
   /** This device's name; loads the sign-in flows' chunk. */
   readonly deviceName: () => Promise<string>
   readonly registry: CommandRegistry
-  readonly platform: Platform
+  readonly platform: OS
 }
 
 /** What the Account page says when the device's name could not be worked out. */

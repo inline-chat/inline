@@ -8,7 +8,7 @@
 
 import { createModel } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
-import { detectPlatform } from "@inline/view"
+import { detectOS } from "@inline/view"
 import { createMemo, Show } from "solid-js"
 import { BotsSection, DeviceSessions, NotificationModePicker, PrivacyControl, ProfileEditor, ReactionsSwitch } from "../features/account-panes"
 import { SettingsView, UnsentMessages, type RowIds } from "../features/settings"
@@ -26,7 +26,7 @@ export function SettingsBody(props: Omit<PaneViewProps, "leading" | "trailing">)
         signOut: () => props.services.runtime.signOut(),
         deviceName: props.services.deviceName,
         registry: props.services.runtime.app.registry,
-        platform: detectPlatform({ navigator, desktop: false }),
+        platform: detectOS(navigator),
       }),
   )
   const unsent = createModel(() => new UnsentMessages(props.shell.session.client))

@@ -35,7 +35,7 @@ import {
   type SubscriptionHandle,
 } from "@inline/reactive"
 import { registerNavigationCommands, type FocusRegion } from "../commands/navigation"
-import type { Platform } from "../commands/platform"
+import type { OS } from "../commands/platform"
 import { CommandRegistry } from "../commands/registry"
 import type { HistoryBinding } from "../workspace/history-binding"
 import { createWorkspaceStore, restoreWorkspace, type StorageLike, type WorkspaceStore } from "../workspace/persistence"
@@ -105,7 +105,7 @@ export type AccountSessionOptions = {
   readonly sidebarHooks?: SidebarHooks
   readonly residentChats?: number
   /** For shortcut hints in action menus. `AppModel` passes its own. */
-  readonly platform?: Platform
+  readonly platform?: OS
   /**
    * How long `end` keeps the connection open for the core to report the
    * replica erased. Default `SIGN_OUT_WAIT_MS`.

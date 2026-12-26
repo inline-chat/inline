@@ -26,7 +26,7 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import type { Platform } from "@inline/view"
+import type { OS } from "@inline/view"
 import * as stylex from "@stylexjs/stylex"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
@@ -38,7 +38,7 @@ import { ariaShortcut, listHeight, shortcutHint } from "./present"
 export type FindBarProps = {
   /** The chat pane's `FindInChatModel`. */
   readonly model: FindInChatModel
-  readonly platform: Platform
+  readonly platform: OS
   /** The sender of a match, for its preview (see `FindBarControllerOptions.sender`). */
   readonly sender?: FindBarControllerOptions["sender"]
   /** Wall clock in milliseconds. */

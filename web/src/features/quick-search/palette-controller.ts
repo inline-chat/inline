@@ -272,7 +272,7 @@ export class QuickSearchPaletteController {
   #onKeyDown(event: KeyboardEvent): void {
     if (event.defaultPrevented || this.#composing) return
     const input = this.#input
-    const action = paletteKeyAction(event, this.quickSearch.platform.os, !input || input.value.length === 0)
+    const action = paletteKeyAction(event, this.quickSearch.platform, !input || input.value.length === 0)
     if (!action) return
     event.preventDefault()
     switch (action.kind) {
@@ -306,7 +306,7 @@ export class QuickSearchPaletteController {
   #onClick(event: MouseEvent): void {
     const id = this.#optionAt(event.target)
     if (id === undefined) return
-    const intent = pointerIntent(event, this.quickSearch.platform.os)
+    const intent = pointerIntent(event, this.quickSearch.platform)
     if (!intent) return
     const item = this.model.items.peek().find((candidate) => candidate.id === id)
     if (!item) return
@@ -406,7 +406,7 @@ export class QuickSearchPaletteController {
       case "command": {
         const command = this.quickSearch.commands.get(item.commandId)
         const combo = command?.shortcutsFor(this.quickSearch.platform)[0]
-        const shortcut = combo ? shortcutKeys(combo, this.quickSearch.platform.os) : undefined
+        const shortcut = combo ? shortcutKeys(combo, this.quickSearch.platform) : undefined
         const extra = combo ? shortcut?.join(" ") : undefined
         return {
           visual: { kind: "command" },
