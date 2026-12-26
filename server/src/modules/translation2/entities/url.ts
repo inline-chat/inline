@@ -23,5 +23,7 @@ export const urlEntities = (text: string): MessageEntity[] => {
 }
 
 const trimUrlPunctuation = (value: string): string => {
-  return value.replace(/[.,!?;:]+$/g, "")
+  let end = value.length
+  while (end > 0 && ".,!?;:".includes(value[end - 1]!)) end -= 1
+  return value.slice(0, end)
 }
