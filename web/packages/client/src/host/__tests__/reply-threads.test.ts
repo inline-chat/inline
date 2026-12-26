@@ -251,6 +251,27 @@ describe("a message somebody else answered first", () => {
     expect(refused(mh)).toEqual([])
   })
 
+  it("takes what was forwarded to ours, before and after it is known", async () => {
+    const mh = await boot()
+    const to: string[] = []
+    mh.respond = (method, input) => {
+      if (method !== Method.FORWARD_MESSAGES || input.oneofKind !== "forwardMessages") return undefined
+      const { type } = input.forwardMessages.toPeerId!
+      to.push(type.oneofKind === "chat" ? String(type.chat.chatId) : "")
+      return { result: { oneofKind: "forwardMessages", forwardMessages: { updates: [] } } }
+    }
+    await goOffline(mh)
+    theirs(mh)
+    const chatId = await reply(mh)
+    const forward = (name: string) => mh.intent(tx(name), { kind: "forwardMessages", chatId: PARENT, messageIds: [ANCHOR], toChatId: chatId })
+    forward("before")
+    goOnline(mh)
+    await mh.until(() => mh.ui.window(6)?.replacedBy === THEIRS, "the other thread")
+    forward("after")
+    for (const name of ["before", "after"]) expect(await mh.final(tx(name))).toMatchObject({ status: "confirmed" })
+    expect(to).toEqual([THEIRS, THEIRS])
+  })
+
   it("sends no message that was deleted before its turn", async () => {
     const mh = await boot()
     await goOffline(mh)
