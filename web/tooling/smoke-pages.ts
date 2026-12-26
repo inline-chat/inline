@@ -2,7 +2,8 @@
  * Load every page headless in the installed Google Chrome and fail on any
  * page error, console error or console warning, including Solid's
  * development diagnostics (a value read once that will never update, an
- * uncaught error that halts updates). Run it against the development server:
+ * uncaught error that halts updates). Four at a time. Run it against the
+ * development server:
  * Solid reports those only in development builds.
  *
  *   bun tooling/smoke-pages.ts --base http://localhost:8011
@@ -47,6 +48,8 @@ const option = (flag: string) => {
 const base = option("--base") ?? "http://localhost:8001"
 const waitMs = Number(option("--wait") ?? 3500)
 const named = args.filter((arg, index) => !arg.startsWith("--") && !["--base", "--wait"].includes(args[index - 1] ?? ""))
+/** Pages checked at a time. */
+const AT_ONCE = 4
 const root = new URL("..", import.meta.url).pathname
 /**
  * Pages with no view code, left out of the default set: the storage lab is
@@ -61,82 +64,90 @@ const pages =
 
 const browser = await chromium.launch({ channel: "chrome", headless: true })
 let failed = 0
-try {
-  for (const path of pages) {
-    const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, serviceWorkers: "block" })
-    const page = await context.newPage()
-    const problems: string[] = []
-    const note = (text: string) => {
-      const line = text.split("\n")[0]!.slice(0, 300)
-      if (accepted.some((entry) => entry.page.test(path || "/") && entry.message.test(line))) return
-      if (!problems.includes(line)) problems.push(line)
-    }
-    page.on("pageerror", (error) => note(`page error: ${error.message}`))
-    page.on("console", (message) => {
-      if (message.type() === "error" || message.type() === "warning") note(`${message.type()}: ${message.text()}`)
-    })
-    await page.goto(`${base}/${path}`)
-    // A busy machine takes longer to draw a page than `waitMs`. One that never draws fails below.
-    await page.waitForFunction(() => document.body.querySelectorAll("*").length >= 5, undefined, { timeout: 20_000 }).catch(() => undefined)
-    await page.waitForTimeout(waitMs)
-    if (path.startsWith("?demo=")) {
-      const rows = page.locator('nav [role="option"]')
-      for (const index of [1, 2]) {
-        await rows.nth(index).click({ timeout: 10_000 })
-        await page
-          .waitForSelector("[data-message-bubble]", { timeout: 10_000 })
-          .catch(() => note(`chat ${index} showed no messages`))
-        // Long enough for the code each chat loads after its first paint.
-        await page.waitForTimeout(1_000)
-      }
-      await page.getByRole("button", { name: "Settings", exact: true }).click({ timeout: 10_000 })
-      await page.waitForTimeout(500)
-      await page.getByRole("option", { name: "Data & Storage" }).click({ timeout: 10_000 })
-      await page.getByText("Storage Usage").waitFor({ timeout: 10_000 })
-      // The team demo, whose people have names to search for.
-      await page.goto(`${base}/new?demo=team`)
-      await page.getByLabel("Where").selectOption("home", { timeout: 20_000 })
-      await page.getByRole("button", { name: "Add People" }).click()
-      await page.getByLabel("Search people").fill("noah", { timeout: 20_000 })
-      await page.getByRole("listbox", { name: "People" }).getByRole("option").first().waitFor({ timeout: 20_000 })
-      await page.waitForTimeout(500)
-    }
-    const unread = await page.evaluate(() => {
-      const read = new Set<string>()
-      const walk = (rules: CSSRuleList) => {
-        for (const rule of Array.from(rules)) {
-          if ("cssRules" in rule && (rule as CSSGroupingRule).cssRules) walk((rule as CSSGroupingRule).cssRules)
-          for (const match of rule.cssText.matchAll(/var\((--x-[\w-]+)/g)) read.add(match[1]!)
-        }
-      }
-      for (const sheet of Array.from(document.styleSheets)) {
-        try {
-          walk(sheet.cssRules)
-        } catch {
-          // A cross-origin sheet; ours are same-origin.
-        }
-      }
-      const set = new Set<string>()
-      for (const element of Array.from(document.querySelectorAll<HTMLElement>("[style]"))) {
-        for (const name of Array.from(element.style)) if (name.startsWith("--x-")) set.add(name)
-      }
-      return [...set].filter((name) => !read.has(name))
-    })
-    for (const name of unread) note(`dynamic style: an element sets ${name}, which no stylesheet reads`)
-    const tailsOver = await page.evaluate(
-      () =>
-        Array.from(document.querySelectorAll("[data-message-bubble] > svg")).filter(
-          (tail) => !(Number(getComputedStyle(tail).zIndex) < 0 && getComputedStyle(tail.parentElement!).isolation === "isolate"),
-        ).length,
-    )
-    if (tailsOver > 0) note(`bubble tail: ${tailsOver} paint over their message's content`)
-    const elements = await page.evaluate(() => document.body.querySelectorAll("*").length)
-    if (elements < 5) note("the page rendered nothing")
-    console.log(`${problems.length === 0 ? "ok  " : "FAIL"} ${(path || "/").padEnd(24)} ${String(elements).padStart(6)} elements`)
-    for (const problem of problems) console.log(`       ${problem}`)
-    if (problems.length > 0) failed++
-    await context.close()
+
+const check = async (path: string): Promise<void> => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, serviceWorkers: "block" })
+  const page = await context.newPage()
+  const problems: string[] = []
+  const note = (text: string) => {
+    const line = text.split("\n")[0]!.slice(0, 300)
+    if (accepted.some((entry) => entry.page.test(path || "/") && entry.message.test(line))) return
+    if (!problems.includes(line)) problems.push(line)
   }
+  page.on("pageerror", (error) => note(`page error: ${error.message}`))
+  page.on("console", (message) => {
+    if (message.type() === "error" || message.type() === "warning") note(`${message.type()}: ${message.text()}`)
+  })
+  await page.goto(`${base}/${path}`)
+  // A busy machine takes longer to draw a page than `waitMs`. One that never draws fails below.
+  await page.waitForFunction(() => document.body.querySelectorAll("*").length >= 5, undefined, { timeout: 20_000 }).catch(() => undefined)
+  await page.waitForTimeout(waitMs)
+  if (path.startsWith("?demo=")) {
+    const rows = page.locator('nav [role="option"]')
+    for (const index of [1, 2]) {
+      await rows.nth(index).click({ timeout: 10_000 })
+      await page
+        .waitForSelector("[data-message-bubble]", { timeout: 10_000 })
+        .catch(() => note(`chat ${index} showed no messages`))
+      // Long enough for the code each chat loads after its first paint.
+      await page.waitForTimeout(1_000)
+    }
+    await page.getByRole("button", { name: "Settings", exact: true }).click({ timeout: 10_000 })
+    await page.waitForTimeout(500)
+    await page.getByRole("option", { name: "Data & Storage" }).click({ timeout: 10_000 })
+    await page.getByText("Storage Usage").waitFor({ timeout: 10_000 })
+    // The team demo, whose people have names to search for.
+    await page.goto(`${base}/new?demo=team`)
+    await page.getByLabel("Where").selectOption("home", { timeout: 20_000 })
+    await page.getByRole("button", { name: "Add People" }).click()
+    await page.getByLabel("Search people").fill("noah", { timeout: 20_000 })
+    await page.getByRole("listbox", { name: "People" }).getByRole("option").first().waitFor({ timeout: 20_000 })
+    await page.waitForTimeout(500)
+  }
+  const unread = await page.evaluate(() => {
+    const read = new Set<string>()
+    const walk = (rules: CSSRuleList) => {
+      for (const rule of Array.from(rules)) {
+        if ("cssRules" in rule && (rule as CSSGroupingRule).cssRules) walk((rule as CSSGroupingRule).cssRules)
+        for (const match of rule.cssText.matchAll(/var\((--x-[\w-]+)/g)) read.add(match[1]!)
+      }
+    }
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        walk(sheet.cssRules)
+      } catch {
+        // A cross-origin sheet; ours are same-origin.
+      }
+    }
+    const set = new Set<string>()
+    for (const element of Array.from(document.querySelectorAll<HTMLElement>("[style]"))) {
+      for (const name of Array.from(element.style)) if (name.startsWith("--x-")) set.add(name)
+    }
+    return [...set].filter((name) => !read.has(name))
+  })
+  for (const name of unread) note(`dynamic style: an element sets ${name}, which no stylesheet reads`)
+  const tailsOver = await page.evaluate(
+    () =>
+      Array.from(document.querySelectorAll("[data-message-bubble] > svg")).filter(
+        (tail) => !(Number(getComputedStyle(tail).zIndex) < 0 && getComputedStyle(tail.parentElement!).isolation === "isolate"),
+      ).length,
+  )
+  if (tailsOver > 0) note(`bubble tail: ${tailsOver} paint over their message's content`)
+  const elements = await page.evaluate(() => document.body.querySelectorAll("*").length)
+  if (elements < 5) note("the page rendered nothing")
+  const report = [`${problems.length === 0 ? "ok  " : "FAIL"} ${(path || "/").padEnd(24)} ${String(elements).padStart(6)} elements`, ...problems.map((problem) => `       ${problem}`)]
+  console.log(report.join("\n"))
+  if (problems.length > 0) failed++
+  await context.close()
+}
+
+try {
+  const waiting = [...pages]
+  await Promise.all(
+    Array.from({ length: AT_ONCE }, async () => {
+      for (let path = waiting.shift(); path !== undefined; path = waiting.shift()) await check(path)
+    }),
+  )
 } finally {
   await browser.close()
 }
