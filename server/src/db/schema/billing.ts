@@ -139,7 +139,7 @@ export const billingTeamSeats = pgTable("billing_team_seats", {
 export type DbBillingTeamSeats = typeof billingTeamSeats.$inferSelect
 export type DbBillingInvoice = typeof billingInvoices.$inferSelect
 
-/** What has been handled once: checkout notifications by Stripe event id, and sent low-credit warnings. */
+/** What has been handled once: checkout notifications by Stripe event id, sent low-credit warnings and owed refunds the team was told about. */
 export const billingEvents = pgTable("billing_events", {
   id: varchar({ length: 255 }).primaryKey(),
   orderId: varchar("order_id", { length: 64 }),
