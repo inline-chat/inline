@@ -206,7 +206,10 @@ describe("a chat's composer", () => {
         const s = setup()
         const { model } = s.open({ voice: {} as never })
         model.composer.setReply(nine)
+        expect(model.voice!.Controls.peek()).toBeUndefined()
         await model.voice!.start()
+        // What the field shows while recording comes with the recorder, before it records.
+        expect(model.voice!.Controls.peek()).toBeDefined()
         expect(voiceMessages.at(-1)!.takeReply!()).toBe("9")
         expect(model.composer.reply.peek()).toBeNull()
         expect(voiceMessages.at(-1)!.takeReply!()).toBeUndefined()

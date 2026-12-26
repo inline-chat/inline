@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ComposerSuggestion } from "./autocomplete"
 import * as autocompleteChunk from "./autocomplete-chunk"
 import { ComposerView } from "./ComposerView"
+import { RecordingControls } from "./RecordingControls"
 import { createComposerModel, type ComposerModel } from "./model"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
@@ -156,6 +157,7 @@ describe("ComposerView", () => {
     const start = vi.fn(async () => state.set("recording"))
     const voice = {
       recorder: { state, elapsed: signal(2_400), level: signal(0) },
+      Controls: signal(RecordingControls),
       error: signal(null),
       start,
       cancel: () => state.set("idle"),

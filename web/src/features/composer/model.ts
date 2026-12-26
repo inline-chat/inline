@@ -34,6 +34,7 @@ import {
 } from "./autocomplete"
 import type { ComposerAttachments } from "./attachments"
 import { appClipboard } from "./clipboard-key"
+import type { RecordingControls } from "./RecordingControls"
 import { escapeLeavesComposer, isPlainEscape, pageKey, sendErrorText } from "./text"
 
 /** What a banner shows about the message being replied to or edited. */
@@ -82,6 +83,8 @@ export type VoiceControl = {
     readonly elapsed: ReadSignal<number>
     readonly level: ReadSignal<number>
   }
+  /** What the end of the field shows while recording: here before `state` first leaves "idle". */
+  readonly Controls: ReadSignal<typeof RecordingControls | undefined>
   readonly error: ReadSignal<string | null>
   start(): Promise<void>
   cancel(): void

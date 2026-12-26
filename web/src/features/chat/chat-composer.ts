@@ -23,6 +23,7 @@ import type { MessageID } from "@inline/ids"
 import { effect, signal, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { VoiceMessage, VoiceMessageOptions } from "./voice-message"
 import type { VoiceControl } from "../composer/model"
+import type { RecordingControls } from "../composer/RecordingControls"
 import type { PaneId } from "@inline/view"
 import { receivedMessageKey, type ComposerSendRequest } from "@inline/view/features"
 import type { AttachmentSendRequest } from "../composer/attachments"
@@ -102,20 +103,22 @@ const canRecordVoice = (): boolean =>
   !!navigator.mediaDevices?.getUserMedia &&
   ["audio/mp4", "audio/ogg;codecs=opus"].some((type) => MediaRecorder.isTypeSupported(type))
 
-/** The composer's voice control, whose recorder (`voice-message.ts`) loads on the first start. */
+/** The composer's voice control, whose recorder (`voice-chunk.ts`) loads on the first start. */
 const lazyVoice = (options: VoiceMessageOptions): VoiceControl & { dispose(): void } => {
   const state = signal<"idle" | "starting" | "recording" | "stopping">("idle")
   const elapsed = signal(0)
   const level = signal(0)
+  const Controls = signal<typeof RecordingControls | undefined>(undefined)
   const error = signal<string | null>(null)
   let real: VoiceMessage | undefined
   let loading: Promise<VoiceMessage | undefined> | undefined
   let stopMirror: (() => void) | undefined
   let disposed = false
   const load = () =>
-    (loading ??= import("./voice-message").then(
-      ({ VoiceMessage }) => {
+    (loading ??= import("./voice-chunk").then(
+      ({ VoiceMessage, RecordingControls }) => {
         if (disposed) return undefined
+        Controls.set(RecordingControls)
         real = new VoiceMessage(options)
         const recorder = real.recorder
         const source = real
@@ -136,6 +139,7 @@ const lazyVoice = (options: VoiceMessageOptions): VoiceControl & { dispose(): vo
   return {
     supported: true,
     recorder: { state, elapsed, level },
+    Controls,
     error,
     start: async () => {
       await (await load())?.start()
