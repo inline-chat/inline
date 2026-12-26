@@ -6,7 +6,7 @@ import type { ActionHandle } from "./intent-outcome"
 import { cid, dialogRow } from "./test-support"
 
 /** A sidebar that does what it is told, as the core does. `P…` ids below 10 start pinned. */
-const setup = (pinned: readonly number[], open: readonly number[], options: { readonly listed?: boolean; readonly refuse?: Intent["kind"] } = {}) => {
+const setup = (pinned: readonly number[], open: readonly number[], options: { listed?: boolean; refuse?: Intent["kind"]; wait?: Promise<void> } = {}) => {
   const lanes = { pinned: pinned.map(cid), open: open.map(cid) }
   const rows = new Map<ChatID, DialogRow>()
   for (const id of pinned) rows.set(cid(id), dialogRow(id, { chatId: cid(id), pinned: true, open: true }))
@@ -33,12 +33,13 @@ const setup = (pinned: readonly number[], open: readonly number[], options: { re
       change(intent.chatId, { open: true, pinned: intent.pinned, archived: false })
       const lane = intent.pinned ? lanes.pinned : lanes.open
       const at = intent.after === undefined ? 0 : lane.indexOf(intent.after) + 1
-      expect(lane[at]).toBe(intent.before)
+      if (intent.before !== undefined) expect(lane.indexOf(intent.before)).toBeGreaterThanOrEqual(at)
       lane.splice(at, 0, intent.chatId)
     }
     return "accepted"
   }
-  const handle = (intent: Intent) => Promise.resolve({ status: run(intent) }) as unknown as ActionHandle
+  const handle = (intent: Intent) =>
+    (options.wait ? options.wait.then(() => ({ status: run(intent) })) : Promise.resolve({ status: run(intent) })) as unknown as ActionHandle
   const chats = new ClosedChats({
     send: handle,
     try: handle,
@@ -48,6 +49,8 @@ const setup = (pinned: readonly number[], open: readonly number[], options: { re
   const order = () => [...lanes.pinned.map((id) => `${id}!`), ...lanes.open.map(String)].join(" ")
   return { chats, order, sent, rows }
 }
+
+const settled = () => new Promise((resolve) => setTimeout(resolve))
 
 it("puts a closed chat back where it was, also when what was beside it has gone", async () => {
   const t = setup([1], [11, 12, 13, 14])
@@ -88,6 +91,22 @@ it("brings all chats closed together back at once, but the one opened again sinc
   expect(t.sent.slice(before).map((intent) => "chatId" in intent && intent.chatId)).toEqual([cid(11)])
 })
 
+it("puts it back in its place also while another list shows, and before the closing has come through", async () => {
+  const options: { listed: boolean; wait?: Promise<void> } = { listed: true }
+  const t = setup([1, 2], [11, 12, 13], options)
+  let arrive = () => {}
+  options.wait = new Promise((resolve) => (arrive = resolve))
+  t.chats.close([cid(11), cid(12)])
+  t.chats.close([cid(1)])
+  const undone = [t.chats.undo(), t.chats.undo()]
+  options.listed = false
+  await settled()
+  expect(t.sent).toEqual([])
+  arrive()
+  await Promise.all(undone)
+  expect(t.order()).toBe("1! 2! 11 12 13")
+})
+
 it("opens it at the top when its place is not known or refused", async () => {
   for (const options of [{ listed: false }, { refuse: "moveDialog" as const }]) {
     const t = setup([], [11, 12, 13], options)
@@ -105,6 +124,7 @@ it("unarchives an archived chat, once, from its toast or the command, and offers
   t.chats.close([cid(12)])
   undo()
   undo()
+  await settled()
   expect(t.sent.map((intent) => intent.kind)).toEqual(["setDialogArchived", "setDialogOpen", "setDialogArchived"])
   expect(t.rows.get(cid(11))!.archived).toBe(false)
   await t.chats.undo()

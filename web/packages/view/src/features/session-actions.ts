@@ -490,9 +490,16 @@ export class SessionActions {
 
   /** Archive a chat, with an Undo (the `archived` hook), or unarchive it. */
   archiveChat(chatId: ChatID, archived: boolean): void {
-    if (archived) this.#closed.archive(chatId, (undo) => this.#hooks.peek().archived?.(undo))
+    if (archived) this.#closed.archive(chatId, this.#offerUndo)
     else void this.#dialogIntent({ kind: "setDialogArchived", chatId, archived }, "unarchive the chat")
   }
+
+  /** Something else is archiving a chat, and says itself when it could not (Chat Info's switch): the same Undo. */
+  archiving(chatId: ChatID, sent: ActionHandle): void {
+    this.#closed.archiving(chatId, sent, this.#offerUndo)
+  }
+
+  #offerUndo = (undo: () => void) => this.#hooks.peek().archived?.(undo)
 
   /** Follow a thread, or stop. */
   followThread(chatId: ChatID, follow: boolean): ActionHandle {
