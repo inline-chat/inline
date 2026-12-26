@@ -136,6 +136,19 @@ describe("New Thread", () => {
     expect(thread.where.peek()).toBe("4")
   })
 
+  it("takes the space every time it is opened for it, also after another place was chosen; a return keeps the choice", () => {
+    h.core.setSpaces([space("3")])
+    const { workspace } = session
+    workspace.open({ kind: "newThread", spaceId: spaceId("3") })
+    expect(thread.where.peek()).toBe("3")
+    thread.choose(undefined)
+    workspace.open({ kind: "settings" })
+    workspace.back()
+    expect(thread.where.peek()).toBeUndefined()
+    workspace.open({ kind: "newThread", spaceId: spaceId("3") })
+    expect(thread.where.peek()).toBe("3")
+  })
+
   it("goes to Home, as the page says, once the space chosen was left", async () => {
     h.core.setSpaces([space("3")])
     thread.choose(spaceId("3"))
