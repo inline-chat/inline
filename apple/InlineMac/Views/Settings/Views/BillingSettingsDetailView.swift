@@ -87,12 +87,18 @@ struct BillingSettingsDetailView: View {
     let me = billing.me
     let offers = Self.allowsCheckout ? billing.plans.filter { !$0.forSpace } : []
     Section {
-      if me.isPro, me.hasSubscription {
+      if BillingFormat.showsPlan(me) {
         planRow(me.subscription, spaceID: nil)
           .settingsSearchAnchor(.plan)
       } else {
-        SettingsRowLabel("Free", dynamicDescription: offers.isEmpty ? "" : BillingFormat.personalPitch)
-          .settingsSearchAnchor(.plan)
+        Group {
+          if offers.isEmpty {
+            SettingsRowLabel("Free")
+          } else {
+            SettingsRowLabel("Free", dynamicDescription: BillingFormat.personalPitch)
+          }
+        }
+        .settingsSearchAnchor(.plan)
         ForEach(offers, id: \.code) { offer in
           offerRow(offer)
         }
@@ -203,7 +209,7 @@ struct BillingSettingsDetailView: View {
 
   @ViewBuilder
   private func spaceAction(_ account: BillingAccount, offers: [BillingPlanOffer]) -> some View {
-    if account.hasSubscription, account.isPro || account.subscription.canManage {
+    if BillingFormat.showsPlan(account) {
       if Self.allowsCheckout, account.subscription.canManage {
         manageButton(spaceID: account.spaceID)
       }
@@ -222,7 +228,7 @@ struct BillingSettingsDetailView: View {
   }
 
   private func spaceStatus(_ account: BillingAccount) -> String {
-    guard account.hasSubscription, account.isPro || account.subscription.canManage else {
+    guard BillingFormat.showsPlan(account) else {
       return account.hasBillableMembers && account.billableMembers == 0 ? "Free · No billable members" : "Free"
     }
     return BillingFormat.summary(account.subscription)
