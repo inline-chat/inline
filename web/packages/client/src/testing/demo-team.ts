@@ -370,6 +370,17 @@ const CHATS: readonly Chat[] = [
     older: 110,
     lines: [["sam", 0, "Everybody home? That was a good one"]],
   },
+  // The IDs of the chats go by this list: a new one goes last.
+  {
+    people: ["agent"],
+    ago: 3 * HOUR,
+    lines: [
+      ["me", 0, "What is still open for the launch?"],
+      ["agent", 1, "Three things:\n\n1. The changelog. You said you would write it today.\n2. The times in the changelog show as UTC for Kenta.\n3. The pull request that makes checkout fast again in Safari."],
+      ["me", 6, "Which of them can wait?"],
+      ["agent", 1, "The last two can land after the launch. Only **the changelog** has to be there on the day.", { react: ["👍", ["me"]] }],
+    ],
+  },
 ]
 
 const OLDER_LINES = [

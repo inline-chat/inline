@@ -126,6 +126,8 @@ type DemoMadeThread = {
   spaceId?: string
   isPublic?: boolean
   participants: string[]
+  /** A direct message: who it is with. */
+  peerUserId?: string
   /** The message it answers: chat ID, message ID. */
   parent?: [string, string]
   date: number
@@ -303,6 +305,7 @@ export class DemoServerModel extends ServerModel {
       id,
       title: made.title,
       ...(made.spaceId != null ? { spaceId: BigInt(made.spaceId), isPublic: made.isPublic ?? false } : {}),
+      ...(made.peerUserId != null ? { peerUserId: BigInt(made.peerUserId) } : {}),
       ...(made.parent ? { parent: { chatId: BigInt(made.parent[0]), messageId: BigInt(made.parent[1]) } } : {}),
       participants,
       // Somebody to write in it when a demo control asks for a message.
@@ -326,20 +329,28 @@ export class DemoServerModel extends ServerModel {
   }
 
   /** The account makes a thread, on its own or as the reply thread of a message. */
-  private makeThread(options: { id?: bigint; title?: string; emoji?: string; spaceId?: bigint; isPublic?: boolean; participants: bigint[]; parent?: DemoChatPlan["parent"] }) {
+  private makeThread(options: { id?: bigint; title?: string; emoji?: string; spaceId?: bigint; isPublic?: boolean; participants: bigint[]; parent?: DemoChatPlan["parent"]; peerUserId?: bigint; dialog?: DemoDialogOverrides }) {
     const id = options.id ?? this.freeChatId()
     this.installMade(id, {
       title: options.title?.trim() ?? "",
       ...(options.spaceId != null ? { spaceId: String(options.spaceId), isPublic: options.isPublic ?? false } : {}),
       participants: Array.from(new Set([this.selfUserId, ...options.participants]), String),
+      ...(options.peerUserId != null ? { peerUserId: String(options.peerUserId) } : {}),
       ...(options.parent ? { parent: [String(options.parent.chatId), String(options.parent.messageId)] } : {}),
       date: this.now(),
     })
     if (options.emoji) this.infos.set(id, { emoji: options.emoji })
-    // Its message leads to a reply thread, not a list, and its maker follows it (`autoFollowCreatedReplyThread`).
-    if (options.parent) this.dialogState.set(id, { hidden: true, followMode: DialogFollowMode.FOLLOWING })
+    if (options.dialog) this.dialogState.set(id, options.dialog)
     this.changed(id, true)
     return this.requireDemoChat(id)
+  }
+
+  /** The first call that opens or writes a direct message makes it (`createUserChatAndDialog`), on top of the list. */
+  private startDirectChat(input: RpcCall["input"]) {
+    const peer = input.oneofKind === "getChat" ? input.getChat.peerId : input.oneofKind === "sendMessage" ? input.sendMessage.peerId : undefined
+    const userId = peer?.type.oneofKind === "user" ? peer.type.user.userId : undefined
+    if (userId == null || this.chatForUser.has(userId) || !this.demoUser(userId)) return
+    this.makeThread({ peerUserId: userId, participants: [userId], dialog: { open: true, order: this.nextOrder() } })
   }
 
   plan(chatId: bigint): DemoChatPlan | undefined {
@@ -881,6 +892,7 @@ export class DemoServerModel extends ServerModel {
   // ---- RPC -------------------------------------------------------------------------
 
   override handleRpc(sessionId: number, method: Method, input: RpcCall["input"]): RpcOutcome {
+    this.startDirectChat(input)
     const normalized = this.chatForUser.size > 0 ? inputPeersToChats(input, this.chatForUser) : input
     let outcome: RpcOutcome | undefined
     try {
@@ -912,7 +924,11 @@ export class DemoServerModel extends ServerModel {
         return this.demoChats()
       case "getChat": {
         const chat = this.chatFor(inputPeerChatId(input.getChat.peerId))
-        if (!chat) return fail(RpcError_Code.PEER_ID_INVALID, "peer")
+        if (!chat) {
+          return input.getChat.peerId?.type.oneofKind === "user"
+            ? fail(RpcError_Code.USER_ID_INVALID, "user")
+            : fail(RpcError_Code.PEER_ID_INVALID, "peer")
+        }
         const peerUserId = this.userForChat.get(chat.id)
         return {
           result: {
@@ -1095,6 +1111,8 @@ export class DemoServerModel extends ServerModel {
               ...(parent.spaceId != null ? { spaceId: parent.spaceId, isPublic: this.plans.get(parent.id)?.isPublic ?? false } : {}),
               participants: [...parent.participants, ...participants.flatMap((entry) => entry.userId ?? [])],
               parent: { chatId: parentChatId, messageId: message.id },
+              // Its message leads to it, not a list, and its maker follows it (`autoFollowCreatedReplyThread`).
+              dialog: { hidden: true, followMode: DialogFollowMode.FOLLOWING },
             })
         const anchorMessage = this.encodeDemoMessage(message)
         anchorMessage.replies ??= { chatId: chat.id, replyCount: 0, hasUnread: false, recentReplierUserIds: [] }
@@ -1909,7 +1927,7 @@ export const isDemoPersistedState = (value: unknown): value is DemoPersistedStat
         typeof chat.seq === "number" &&
         isId(chat.nextId) &&
         isId(chat.readMaxId) &&
-        (chat.made == null || (typeof chat.made === "object" && Array.isArray(chat.made.participants) && chat.made.participants.every(isId))) &&
+        (chat.made == null || (typeof chat.made === "object" && (chat.made.peerUserId == null || isId(chat.made.peerUserId)) && Array.isArray(chat.made.participants) && chat.made.participants.every(isId))) &&
         Array.isArray(chat.deleted) &&
         chat.deleted.every(isId) &&
         (chat.dialog == null || typeof chat.dialog === "object") &&

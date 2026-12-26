@@ -45,7 +45,7 @@ const ANCHOR = 1_800_000_000
 
 type Input = RpcCall["input"]
 
-const setup = (scale: "small" | "medium" = "small") => {
+const setup = (scale: "small" | "medium" | "team" = "small") => {
   const account = createDemoAccount({ seed: 5, scale, anchor: ANCHOR })
   let now = ANCHOR
   const server = new DemoServerModel(account, { now: () => now })
@@ -575,6 +575,30 @@ describe("demo threads", () => {
     expect(second.rpc(peer(id), "getChat").chat).toMatchObject({ title: "Launch plan", emoji: "🚀", spaceId: space.id })
     expect(second.rpc(peer(reply), "getChat").chat).toMatchObject({ parentChatId: id, parentMessageId: answer.id, title: "Hello" })
     expect(second.rpc(replyTo(id, answer.id), "createSubthread").chat!.id).toBe(reply)
+  })
+
+  it("starts a direct message with a person, or the agent, when it is first asked for, and keeps it", () => {
+    const { server, rpc, error } = setup("team")
+    const sam = 10n
+    const peer = (userId: bigint) => ({ type: { oneofKind: "user" as const, user: { userId } } })
+    const getChat = (userId: bigint) => ({ oneofKind: "getChat" as const, getChat: GetChatInput.create({ peerId: peer(userId) }) })
+    expect(server.directChat(sam)).toBeUndefined()
+    const made = rpc(getChat(sam), "getChat")
+    expect(made.chat!.peerId).toEqual(peer(sam))
+    expect(made.user).toMatchObject({ id: sam, firstName: "Sam" })
+    expect(made.dialog).toMatchObject({ open: true, peer: peer(sam) })
+    expect(rpc(getChat(sam), "getChat").chat!.id).toBe(made.chat!.id)
+    // The first message can also make it, and an unknown person has none.
+    const kenta = 9n
+    rpc({ oneofKind: "sendMessage", sendMessage: { peerId: peer(kenta), message: "Hi", randomId: 5n } }, "sendMessage")
+    expect(history(rpc, server.directChat(kenta)!).map((message) => message.message)).toEqual(["Hi"])
+    expect(error(getChat(424_242n)).code).toBe(RpcError_Code.USER_ID_INVALID)
+
+    const second = setup("team")
+    second.server.restore(server.persistedState())
+    expect(second.rpc(getChat(sam), "getChat")).toMatchObject({ chat: { id: made.chat!.id }, dialog: { open: true, order: made.dialog!.order } })
+    // The team talks to the agent already.
+    expect(server.directChat(server.account.agentUserId)).toBeDefined()
   })
 
   it("lists a new thread first once it is opened, and a reply thread only once it is asked for", () => {
