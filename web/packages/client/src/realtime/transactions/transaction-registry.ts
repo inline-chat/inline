@@ -103,7 +103,7 @@ export const decodePendingTransaction = (
       // Pin refreshes server ordering and is not replay-safe. Only the exact
       // idempotent Unpin shape can ever be restored from the durable outbox.
       if (context.unpin !== true) return undefined
-      return new PinMessageTransaction(context)
+      return new PinMessageTransaction(context, true)
     }
     default:
       return undefined

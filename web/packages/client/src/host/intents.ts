@@ -696,9 +696,22 @@ const runDelete = async (
   report(result(tx, "accepted", { rows }))
 
   let uncertain = false
-  const toDelete = targets.flatMap((target) =>
-    target.kind === "server" ? [target.messageId] : [],
-  )
+  const remove = async (messageIds: MessageID[]) => {
+    await account.threads.emptied(chatId)
+    if (messageIds.length === 0) return
+    const call = deleteMessages({ chatId, messageIds, peerId: inputPeerForChat(account.db, chatId) })
+    await sendOrKeep(account, call, { tx, intent: { kind: "deleteMessages", chatId, messageIds }, now, kept }).catch((error: unknown) => {
+      // Refused so when it has none of them: somebody else was first.
+      if (!isGone(error)) throw error
+      return account.realtime.dropMessages(chatId, messageIds)
+    })
+  }
+  // What the server has goes now: one of ours that is still on its way can take minutes to land.
+  const known = targets.some(({ kind }) => kind === "server")
+    ? remove(targets.flatMap((target) => (target.kind === "server" ? [target.messageId] : [])))
+    : undefined
+  known?.catch(() => undefined)
+  const toDelete: MessageID[] = []
   try {
     for (const target of targets) {
       if (target.kind === "media") {
@@ -712,20 +725,8 @@ const runDelete = async (
       if (landed === "unknown") uncertain = true
       else if (landed !== "cancelled") toDelete.push(landed)
     }
-    await account.threads.emptied(chatId)
-    if (toDelete.length > 0) {
-      const call = deleteMessages({
-        chatId,
-        messageIds: toDelete,
-        peerId: inputPeerForChat(account.db, chatId),
-      })
-      const asked = { kind: "deleteMessages" as const, chatId, messageIds: toDelete }
-      await sendOrKeep(account, call, { tx, intent: asked, now, kept }).catch((error: unknown) => {
-        // Refused so when it has none of them: somebody else was first.
-        if (!isGone(error)) throw error
-        return account.realtime.dropMessages(chatId, toDelete)
-      })
-    }
+    if (targets.some(({ kind }) => kind !== "server")) await remove(toDelete)
+    await known
     report(result(tx, uncertain ? "uncertain" : "confirmed", { rows }))
   } catch (error) {
     report(settledResult(tx, error, rows))

@@ -154,6 +154,7 @@ describe("proxy", () => {
     const ui = new RecordingUi(p)
     const first = new ScriptedRoute()
     p.attach(first)
+    p.post({ kind: "subscribe", sub: 1, query: { kind: "core" } })
     p.post({ kind: "intent", tx: "edit", intent: { kind: "editText", chatId: "7", messageId: "1", text: "x" } as never })
     p.post(send("kept"))
     first.patch(0, { settled: [{ tx: "edit", status: "accepted" }, { tx: "kept", status: "accepted" }] })
@@ -183,12 +184,14 @@ describe("proxy", () => {
       [{ sub: 1, value: { kind: "core", phase, connection: "idle", storage: "persistent", buildId: "build-1" } as const }]
     const second = new ScriptedRoute()
     p.attach(second)
-    second.emit({ kind: "snapshot", snapshot: { revision: 1, rows: [], lists: [], resources: core("starting") } })
+    // A core's first message comes before it has heard what is asked of it.
+    second.emit({ kind: "snapshot", snapshot: { revision: 1, rows: [], lists: [], resources: [] } })
     expect([ui.settledFor("kept"), ui.settledFor("gone")]).toEqual([["accepted"], ["accepted"]])
-    second.patch(1, { settled: [{ tx: "kept", status: "accepted" }] })
-    second.patch(2, { resources: core("ready") })
+    second.patch(1, { resources: core("starting") })
+    second.patch(2, { settled: [{ tx: "kept", status: "accepted" }] })
+    second.patch(3, { resources: core("ready") })
     expect([ui.settledFor("kept"), ui.settledFor("gone")]).toEqual([["accepted"], ["accepted", "uncertain"]])
-    second.patch(3, { settled: [{ tx: "kept", status: "confirmed" }] })
+    second.patch(4, { settled: [{ tx: "kept", status: "confirmed" }] })
     expect(ui.settledFor("kept")).toEqual(["accepted", "confirmed"])
   })
 

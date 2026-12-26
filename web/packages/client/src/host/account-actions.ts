@@ -340,7 +340,7 @@ const sendWhenConnected = async (
           messageId: intent.messageId,
           unpin: intent.unpin === true,
           ...kept?.pins,
-        })
+        }, kept !== undefined)
       : new ForwardMessagesTransaction({
           fromChatId: intent.chatId,
           fromPeerId: inputPeerForChat(db, intent.chatId),

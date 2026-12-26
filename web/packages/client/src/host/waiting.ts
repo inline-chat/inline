@@ -102,10 +102,11 @@ export const sendOrKeep = async (
     }
   }
   onAccepted?.()
-  const send = hostSend(transaction, id)
-  send.leaves = (store) => deleteHostRecord(store, id)
-  send.comesBack = (store) => {
-    if (record) writeHostRecord(store, id, record.payload, record.at)
-  }
+  const send = hostSend(transaction, id, {
+    leaves: (store) => deleteHostRecord(store, id),
+    comesBack: (store) => {
+      if (record) writeHostRecord(store, id, record.payload, record.at)
+    },
+  })
   return await realtime.execute(send, { id })
 }

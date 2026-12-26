@@ -68,10 +68,13 @@ describe("a read the server refuses", () => {
     expect(unread(mh)).toBe(mh.model.unreadCount(10n))
   })
 
-  it("is taken back also after a restart", async () => {
+  it.each<[string, Intent]>([
+    ["a chat that was read", { kind: "markRead", chatId: CHAT, maxId: "5" as MessageID }],
+    ["one marked as read", { kind: "readAll", chatId: CHAT }],
+  ])("is taken back also after a restart: %s", async (_what, intent) => {
     const mh = await boot()
     mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
-    read(mh, "read", 5)
+    mh.intent("read" as TxId, intent)
     await mh.until(() => unread(mh) === 0, "read at once")
     refuse(mh)
     await mh.stop()

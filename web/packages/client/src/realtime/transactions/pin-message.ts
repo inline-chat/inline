@@ -64,7 +64,8 @@ export class PinMessageTransaction
   readonly context: PinMessageContext
   private made: number | undefined
 
-  constructor(context: PinMessageContext) {
+  /** `restored`: from an earlier session, which left the pins as this and the changes after it made them. */
+  constructor(context: PinMessageContext, private readonly restored = false) {
     this.context = context
     this.kind = Mutation(
       context.unpin
@@ -126,7 +127,7 @@ export class PinMessageTransaction
   optimistic(db: Db) {
     this.prepare(db)
     this.made = changeRevision(db)
-    if (this.context.previousPinnedMessageIds === null) return
+    if (this.restored || this.context.previousPinnedMessageIds === null) return
     const chat = chatForPeer(db, this.context.peerId)
     if (!chat || !this.context.optimisticPinnedMessageIds) return
     db.replace({
@@ -162,5 +163,5 @@ export class PinMessageTransaction
   }
 }
 
-export const pinMessage = (context: PinMessageContext) =>
-  new PinMessageTransaction(context)
+export const pinMessage = (context: PinMessageContext, restored = false) =>
+  new PinMessageTransaction(context, restored)
