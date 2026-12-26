@@ -24,6 +24,11 @@ describe("web notifications", () => {
     expect(createWebNotifications(t.env).capability).toEqual({ available: false, reason: "no-notification-api" })
   })
 
+  it("is unavailable on Android, whose browsers refuse a page's notifications", () => {
+    const t = makeTestEnv({ userAgent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36" })
+    expect(createWebNotifications(t.env).capability).toEqual({ available: false, reason: "page-notifications-refused" })
+  })
+
   it("prompts and publishes the answer", async () => {
     const { t, n } = setup("default")
     expect(n.permission.get()).toBe("default")
