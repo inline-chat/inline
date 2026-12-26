@@ -5,10 +5,12 @@
  *   1. the Solid binding tests in Chrome (packages/reactive, `test:chrome`),
  *   2. the timeline lab's 25 operations (`tooling/run-lab.ts timeline`),
  *   3. every page with no errors or warnings (`tooling/smoke-pages.ts`),
- *   4. photos sent from the composer (`tooling/photo-check.ts`),
- *   5. the storage lab: SQLite on real OPFS, two workers, an erase and a
+ *   4. nothing on screen blinking on a reload or a chat switch
+ *      (`tooling/steady-check.ts`),
+ *   5. photos sent from the composer (`tooling/photo-check.ts`),
+ *   6. the storage lab: SQLite on real OPFS, two workers, an erase and a
  *      damaged file (`tooling/run-lab.ts storage`),
- *   6. what a person does all day, in the demo (`tooling/journey-check.ts`).
+ *   7. what a person does all day, in the demo (`tooling/journey-check.ts`).
  *
  * Starts its own development server (Solid's diagnostics exist only in
  * development builds) on --port (default 8021) and stops it at the end, or
@@ -84,6 +86,7 @@ try {
   ok = await run("Solid binding tests in Chrome", ["bun", "run", "test:chrome"], `${web}packages/reactive`)
   ok = (await run("Timeline lab", ["bun", "tooling/run-lab.ts", "timeline", "--base", base, "--timeout", "300"])) && ok
   ok = (await run("Pages", ["bun", "tooling/smoke-pages.ts", "--base", base])) && ok
+  ok = (await run("Steady", ["bun", "tooling/steady-check.ts", "--base", base])) && ok
   ok = (await run("Photos", ["bun", "tooling/photo-check.ts", "--base", base])) && ok
   ok = (await run("Storage lab", ["bun", "tooling/run-lab.ts", "storage", "--base", base])) && ok
   ok = (await run("Journey", ["bun", "tooling/journey-check.ts", "--base", base])) && ok
