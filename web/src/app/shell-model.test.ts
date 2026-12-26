@@ -313,6 +313,37 @@ describe("ShellModel", () => {
     expect(s.shell.narrowShowsList.peek()).toBe(true)
   })
 
+  it("has nothing to show instead of the list while nothing is open, on a phone", () => {
+    const s = setup()
+    s.shell.narrow.set(true)
+    s.shell.toggleSidebar()
+    expect(s.shell.narrowShowsList.peek()).toBe(true)
+  })
+
+  it("goes to the list, search or place an address names, and opens nothing in the pane", async () => {
+    const searches: string[] = []
+    const s = quickSearchShell(async () => () =>
+      ({ open: () => {}, dispose: () => {}, model: { setQuery: (text: string) => searches.push(text) } }) as unknown as QuickSearchWiring)
+    const { workspace, sidebar } = s.session
+    const shown = () => workspace.focusedDestination.peek()
+    workspace.open({ kind: "archived" })
+    expect(sidebar.mode.peek()).toBe("archived")
+    expect(shown()).toEqual({ kind: "empty" })
+    workspace.open({ kind: "allChats" })
+    expect(sidebar.mode.peek()).toBe("all")
+    expect(shown()).toEqual({ kind: "empty" })
+    workspace.open({ kind: "search", query: "launch" })
+    expect(shown()).toEqual({ kind: "empty" })
+    await microtasks()
+    for (const frame of s.frames.splice(0)) frame()
+    expect(searches).toEqual(["launch"])
+    // Already signed in: on to where signing in was to lead.
+    workspace.open({ kind: "signIn", next: { kind: "settings" } })
+    expect(shown()).toEqual({ kind: "settings" })
+    workspace.open({ kind: "signIn" })
+    expect(shown()).toEqual({ kind: "empty" })
+  })
+
   it("detaches its hooks on dispose", () => {
     const s = setup()
     expect(s.hooks()).toBeDefined()

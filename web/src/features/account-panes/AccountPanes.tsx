@@ -277,7 +277,7 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
 
 /** Where joining a space leads: the space, or the chats when the answer does not name it. */
 const joinedDestination = (spaceId: SpaceID | undefined): Destination =>
-  spaceId !== undefined ? { kind: "space", spaceId, page: "members" } : { kind: "allChats" }
+  spaceId !== undefined ? { kind: "space", spaceId, page: "members" } : { kind: "empty" }
 
 /** Join Space with its error; `children` (the link's field) comes first on Create a Space. */
 function JoinForm(props: { form: ActionForm; onSubmit: () => Promise<unknown>; children?: JSX.Element }) {

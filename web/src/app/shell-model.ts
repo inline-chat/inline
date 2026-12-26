@@ -337,6 +337,7 @@ export class ShellModel {
       options.session.workspace.subscribe(() => {
         const destination = options.session.workspace.focusedDestination.peek()
         this.narrowShowsList.set(destination.kind === "empty")
+        this.#leaveListAddress(destination)
         // Gone before the title field came: opening that chat info later is not a rename.
         if (destination.kind !== "chatInfo" || destination.chatId !== this.renaming.peek()) this.renaming.set(undefined)
       }),
@@ -364,6 +365,22 @@ export class ShellModel {
         unsaved: () => (this.#pageForms?.unsaved ?? false) || (this.attachments?.unsaved ?? false),
       }),
     )
+    // The address the app was opened at.
+    this.#leaveListAddress(this.session.workspace.focusedDestination.peek())
+  }
+
+  /**
+   * An address that names no page but a list of the sidebar (`/chats`, `/archived`), a search (`/search?q=`) or
+   * signing in, which is done: go to what it names, with nothing opened in the pane.
+   */
+  #leaveListAddress(destination: Destination): void {
+    let next: Destination = { kind: "empty" }
+    if (destination.kind === "allChats") this.session.sidebar.setMode("all")
+    else if (destination.kind === "archived") this.session.sidebar.setMode("archived")
+    else if (destination.kind === "search") this.openQuickSearch(destination.query)
+    else if (destination.kind === "signIn") next = destination.next ?? next
+    else return
+    this.session.workspace.replace(next)
   }
 
   #watchComposerFocus(doc: Document): () => void {
@@ -646,14 +663,15 @@ export class ShellModel {
    * Open Quick Search. Before its code has loaded (the first Mod+K within
    * moments of start), it loads, the palette mounts, and it opens on the
    * next frame with what was typed since; without a loader, or when loading
-   * fails, a toast says so instead of doing nothing.
+   * fails, a toast says so instead of doing nothing. `query` is searched at once.
    */
-  openQuickSearch(): void {
+  openQuickSearch(query = ""): void {
     // Already on its way.
     if (this.#quickSearchTyping) return
     const wiring = this.#quickSearch.peek()
     if (wiring) {
       wiring.open()
+      if (query) wiring.model.setQuery(query)
       return
     }
     if (!this.#options.quickSearch) {
@@ -681,7 +699,7 @@ export class ShellModel {
       nextFrame(() => {
         if (this.#disposed || cancelled) return
         settled()
-        const typed = held?.release()
+        const typed = query + (held?.release() ?? "")
         loaded.open()
         if (typed) loaded.model.setQuery(typed)
       })

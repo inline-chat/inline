@@ -19,12 +19,12 @@ import { ChatPane } from "../features/chat"
 import { ChunkPane } from "./ChunkPane"
 import { focusWithoutScroll } from "./focus"
 import { InlineMark } from "./icons"
-import { destinationDescription, destinationOf, destinationTitle, paneViewKind, type PaneViewKind } from "./pane-registry"
+import { destinationOf, destinationTitle, paneViewKind, type PaneViewKind } from "./pane-registry"
 import { Problem } from "./Problem"
 import type { AppServices } from "./services"
 import { isPage, type ShellModel } from "./shell-model"
 import { PageBack, SidebarToggle } from "./SidebarColumn"
-import { StripTitle, TitleStrip } from "./TitleStrip"
+import { TitleStrip } from "./TitleStrip"
 
 /** What every pane view receives. */
 export type PaneViewProps = {
@@ -67,24 +67,6 @@ function EmptyPane(props: PaneViewProps) {
             <Button onClick={() => void workspace().open({ kind: "createSpace" })}>Create or Join a Space</Button>
           </div>
         </Show>
-      </div>
-    </div>
-  )
-}
-
-/** A destination whose view is not built yet: says where the pane is, and navigation keeps working. */
-function UnbuiltPane(props: PaneViewProps) {
-  const title = () => destinationTitle(props.destination)
-  return (
-    <div {...stylex.attrs(styles.pane)}>
-      <TitleStrip leading={props.leading} trailing={props.trailing}>
-        <StripTitle>{title()}</StripTitle>
-      </TitleStrip>
-      <div {...stylex.attrs(styles.centered, styles.column)}>
-        <p {...stylex.attrs(styles.text)}>{title()} isn't available in this version yet.</p>
-        <code dir="ltr" {...stylex.attrs(styles.path)}>
-          {destinationDescription(props.destination)}
-        </code>
       </div>
     </div>
   )
@@ -174,7 +156,6 @@ export const paneViews: Record<PaneViewKind, Component<PaneViewProps>> = {
   settings: SettingsPaneView,
   account: AccountPaneView,
   empty: EmptyPane,
-  unbuilt: UnbuiltPane,
 }
 
 export function PaneArea(props: { services: AppServices; shell: ShellModel }) {
@@ -329,10 +310,5 @@ const styles = stylex.create({
     justifyContent: "center",
     gap: space.sm,
     marginBlockStart: space.md,
-  },
-  path: {
-    fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
-    color: color.tertiaryLabel,
   },
 })

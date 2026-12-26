@@ -3,7 +3,7 @@ import { CommandRegistry, type Destination } from "@inline/view"
 import { describe, expect, it } from "vitest"
 import { buildDiagnostics } from "./diagnostics"
 import { regionOf } from "./focus"
-import { destinationDescription, paneViewKind } from "./pane-registry"
+import { paneViewKind } from "./pane-registry"
 import { createBootMetrics, perfNames } from "./perf"
 import { statusSurface } from "./status"
 import { statusScreenText } from "./StatusScreen"
@@ -39,19 +39,9 @@ describe("pane registry", () => {
     for (const destination of account) expect(paneViewKind(destination)).toBe("account")
   })
 
-  it("shows the empty pane for nothing selected and the unbuilt pane for everything else", () => {
-    expect(paneViewKind({ kind: "empty" })).toBe("empty")
-    const others: Destination[] = [
-      { kind: "search", query: "x" },
-      { kind: "allChats" },
-      { kind: "archived" },
-    ]
-    for (const destination of others) expect(paneViewKind(destination)).toBe("unbuilt")
-  })
-
-  it("never shows an invitation's token", () => {
-    expect(destinationDescription({ kind: "invite", token: "secret-token" })).not.toContain("secret")
-    expect(destinationDescription({ kind: "settings", page: "appearance" })).toBe("/settings/appearance")
+  it("shows the empty pane for nothing selected and for an address that is no page", () => {
+    const none: Destination[] = [{ kind: "empty" }, { kind: "search", query: "x" }, { kind: "allChats" }, { kind: "archived" }]
+    for (const destination of none) expect(paneViewKind(destination)).toBe("empty")
   })
 })
 

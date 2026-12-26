@@ -11,7 +11,7 @@ The running program: boot, the sign-in gate, the window, and the wiring that tur
 | `boot-snapshot/` | The boot snapshot: read at start, paint from it before the core exists, reconcile, save on hide, erase on every end (its README). |
 | `runtime.ts` | `AppRuntime`: the `AppModel` plus per-session wiring (history binding, badge, `pagehide` flush, boot marks, link role, the session hook), the "why the last account ended" notice, the shell hooks. DOM-free; tested with fakes. |
 | `shell-model.ts` | `ShellModel`, one per session: the sidebar/pane split (sizes and collapse kept per account under `inline:layout:<userId>`), toasts, the status surface, the focus registry, the session's view hooks, type anywhere, the one-column phone layout (any `workspace.open` shows the pane), and leaving a page (`leavePage`: Escape and the strip's Back on the destinations in `isPage`). |
-| `pane-registry.ts` | Destination kind to pane view kind (`chat`, `chatInfo`, `settings`, `empty`, `unbuilt`); titles. `PaneArea.tsx` maps kinds to components (`paneViews`). |
+| `pane-registry.ts` | Destination kind to pane view kind (`chat`, `chatInfo`, `settings`, `account`, `empty`); titles. `PaneArea.tsx` maps kinds to components (`paneViews`). |
 | `warmup.ts` | `Warmup`: loads queued until after the first paint, one per idle slice, or from a timer when no idle slice comes for a second. |
 | `view-chunks.ts` | Every code-split chunk by name (`chunkImporters`), what each phase requests before its first paint (`firstPaint`) and what loads right after it (`afterFirstPaint`; `bootWarmed` are boot's, the rest the shell's). `boot.ts` loads from it; `bun run size` reads it to decide what counts as initial. A chunk a feature loads through its own holder (the menu kit, the composer's autocomplete, paste and attachment strip) is named with the holder's specifier, so both are one chunk (`shell-warmup.test.ts` checks the specifiers match). |
 | `notifications-chunk.ts` | Message notifications, the badge and the window's title for a session (`attachMessageNotifications`), attached on the idle lane after the first paint; the permission prompt is made at once in `boot.ts`. |
@@ -308,7 +308,7 @@ One pass, top to bottom, in one browser profile. Each line: what to do, then wha
 
 ### Chat info
 
-42. Click the chat title in `s.privateThread.chatId` → "Chat Info": the header (title, kind, count), Participants and Settings; a tab change replaces the URL without a history entry; Enter on a participant opens their profile (unbuilt pane) and Back returns.
+42. Click the chat title in `s.privateThread.chatId` → "Chat Info": the header (title, kind, count), Participants and Settings; a tab change replaces the URL without a history entry; Enter on a participant opens their profile and Back returns.
 43. Media tab of `s.photo.chatId` → a square grid; thumbnails fill in near the viewport; Enter or a click opens the viewer, and Left and Right step through this tab's photos and videos.
 44. Files tab of `s.document.chatId` → Download saves the file as in the chat. Voice tab plays. Links tab: an app link opens in the app, another in a new tab.
 45. Add People (a private thread) → pick `s.privateThread.outsiderUserId`'s name, add → they appear at once and a toast says so; secondary click their row → Remove Participant asks "Remove participant?", then a toast.
@@ -334,7 +334,7 @@ One pass, top to bottom, in one browser profile. Each line: what to do, then wha
 53. Open three chats, Back twice, Forward once → the pane and the address bar follow.
 54. Drag the separator, reload → the width is kept; collapse, reload → still collapsed. ★ At 600 px the panes stay usable; with `dir="rtl"` the sidebar is on the right.
 55. Open `/settings` → its strip, the page list and General; arrow through pages (the URL follows, Back walks them); change the send key to Cmd/Ctrl+Enter → the composer's hint changes at once, Enter makes a new line; turn spell check off → no underlines.
-56. Open `/u/1` → an unbuilt pane names the destination and its path; the sidebar and Back still work.
+56. Open `/archived` → the sidebar shows Archive, the pane is empty and the address is `/`; `/search?q=launch` opens Quick Search with it.
 
 ### Connection and tabs
 
