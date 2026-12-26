@@ -651,7 +651,7 @@ describe("invariant 5: chat windows follow certified history", () => {
       ui.post({ kind: "signal", signal: { kind: "online", online: true } })
       await tick()
       await transport.open()
-      await ui.until(() => transport.sent.slice(sent).some(around), "asked again")
+      await transport.rpc("getChatHistory", (message) => around(message) && transport.sent.indexOf(message) >= sent)
       for (const request of transport.sent.slice(sent).filter(around)) await transport.reply(request as never, page(30, 50))
       await tick()
       await host.idle()

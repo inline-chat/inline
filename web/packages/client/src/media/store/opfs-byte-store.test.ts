@@ -19,7 +19,8 @@ describe.each([
     const { store } = setup()
     const large = testBytes(2_500_000)
     await store.write("a/one", large)
-    expect(await store.read("a/one")).toEqual(large)
+    // Compared at once: `toEqual` looks at each byte by itself.
+    expect(Buffer.from((await store.read("a/one"))!).equals(large)).toBe(true)
     await store.write("a/one", testBytes(10))
     expect(await store.read("a/one")).toEqual(testBytes(10))
     await store.write("a/two", testBytes(5))
