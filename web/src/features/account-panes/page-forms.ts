@@ -9,10 +9,10 @@
  */
 
 import type { SpaceID } from "@inline/ids"
-import { batch, computed, signal, untracked, type ReadSignal } from "@inline/reactive"
+import { signal, untracked } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
 import { NewThread } from "../new-thread/new-thread"
-import { ActionForm, inviteTokenFrom, SpacesList } from "./form-model"
+import { ActionForm, inviteTokenFrom } from "./form-model"
 
 export class CreateSpaceForm {
   readonly name = signal("")

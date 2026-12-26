@@ -6,8 +6,7 @@
  * and go and share what was typed and picked, so leaving loses nothing.
  */
 
-import { createChatText, type SendOutcome, type SendRequest } from "@inline/composer"
-import { prepareOutgoingText } from "@inline/composer/outgoing"
+import { createChatText, prepareOutgoingText, type SendOutcome, type SendRequest } from "@inline/composer"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { batch, computed, signal, type ReadSignal } from "@inline/reactive"
 import { actionHandle, type AccountSession } from "@inline/view/features"
