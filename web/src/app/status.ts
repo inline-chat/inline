@@ -49,16 +49,6 @@ export const statusSurface = (status: SessionStatus, core?: { readonly signingOu
 }
 
 
-/**
- * Said on the sign-in screen when the last sign-out could not confirm the
- * erase (`AccountSession.end` resolved `eraseFailed` or `timedOut`). The boot
- * sweep and the account's next start remove what is left.
- */
-export const eraseIncompleteText = {
-  title: "Some data from your last session may still be on this device.",
-  body: "It will be removed the next time Inline starts.",
-} as const
-
 /** Words for each storage state, and the whole story for its tooltip. */
 const storageText: Record<StatusBannerKind, SidebarNotice> = {
   storageNotKept: {

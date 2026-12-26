@@ -358,7 +358,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
 
   // The chunks (view-chunks.ts, which the bundle measurement reads too).
   const views: AppViews = {
-    signIn: loadable(() => chunkImporters.signIn().then((module) => module.SignInScreen)),
+    signIn: loadable(() => chunkImporters.signIn().then((module) => module.SignInPage)),
     shell: loadable(() => chunkImporters.shell().then((module) => module.Shell)),
     quickSearch: loadable(chunkImporters.quickSearch),
     settings: loadable(chunkImporters.settings),

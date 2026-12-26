@@ -14,13 +14,12 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import { emptyDestination, type Destination, type PaneId, type PaneState } from "@inline/view"
 import { Dynamic, type JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { For, Match, Show, Switch, type Component } from "solid-js"
+import { For, Show, type Component } from "solid-js"
 import { ChatPane } from "../features/chat"
-import type { AccountPanesChunk } from "./account-panes-chunk"
 import { ChunkPane } from "./ChunkPane"
 import { focusWithoutScroll } from "./focus"
 import { InlineMark } from "./icons"
-import { destinationDescription, destinationTitle, paneViewKind, type PaneViewKind } from "./pane-registry"
+import { destinationDescription, destinationOf, destinationTitle, paneViewKind, type PaneViewKind } from "./pane-registry"
 import { Problem } from "./Problem"
 import type { AppServices } from "./services"
 import { isPage, type ShellModel } from "./shell-model"
@@ -37,10 +36,6 @@ export type PaneViewProps = {
   /** Controls for the leading edge of the pane's title strip (the sidebar toggle while it is hidden, a page's Back). */
   readonly leading: JSX.Element
 }
-
-/** The destination as kind `kind`, or undefined: narrows in `<Show>` and `<Match>`. */
-const destinationOf = <K extends Destination["kind"]>(destination: Destination, kind: K) =>
-  destination.kind === kind ? (destination as Extract<Destination, { kind: K }>) : undefined
 
 function ChatPaneView(props: PaneViewProps) {
   return <ChatPane services={props.services} shell={props.shell} paneId={props.paneId} leading={props.leading} />
@@ -161,51 +156,11 @@ function AccountPaneView(props: PaneViewProps) {
       {(chunk) => (
         <Show when={accountPaneKey(props.destination)} keyed>
           {(_key) => (
-            <AccountPaneBody chunk={chunk} services={props.services} shell={props.shell} destination={props.destination} />
+            <chunk.AccountPaneBody services={props.services} shell={props.shell} destination={props.destination} />
           )}
         </Show>
       )}
     </ChunkPane>
-  )
-}
-
-function AccountPaneBody(props: { chunk: AccountPanesChunk; services: AppServices; shell: ShellModel; destination: Destination }) {
-  const session = () => props.shell.session
-  const forms = () => props.shell.pageForms(() => new props.chunk.PageForms(session()))
-  const copyText = (text: string) => {
-    void Promise.resolve(props.services.copyText(text)).then((copied) => {
-      if (copied !== false) props.shell.toasts.show({ title: "Copied" })
-    })
-  }
-  const focusChat = () => props.shell.focusComposerWhenReady()
-  return (
-    <Switch>
-      <Match when={destinationOf(props.destination, "newThread")}>
-        {(destination) => (
-          <props.chunk.NewThreadPane
-            session={session()}
-            form={forms().newThread}
-            spaceId={destination().spaceId}
-            onChatOpened={focusChat}
-          />
-        )}
-      </Match>
-      <Match when={destinationOf(props.destination, "createSpace")}>
-        <props.chunk.CreateSpacePane session={session()} form={forms().createSpace} />
-      </Match>
-      <Match when={destinationOf(props.destination, "invite")}>
-        {(destination) => <props.chunk.InvitePane session={session()} token={destination().token} />}
-      </Match>
-      <Match when={destinationOf(props.destination, "joinSpace")}>
-        {(destination) => <props.chunk.JoinPublicSpacePane session={session()} handle={destination().handle} />}
-      </Match>
-      <Match when={destinationOf(props.destination, "space")}>
-        {(destination) => <props.chunk.SpacePane session={session()} spaceId={destination().spaceId} copyText={copyText} />}
-      </Match>
-      <Match when={destinationOf(props.destination, "user")}>
-        {(destination) => <props.chunk.UserPane session={session()} userId={destination().userId} onChatOpened={focusChat} />}
-      </Match>
-    </Switch>
   )
 }
 

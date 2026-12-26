@@ -35,7 +35,6 @@ import { Match, Show, Switch } from "solid-js"
 import { Problem } from "./Problem"
 import type { AppServices } from "./services"
 import type { LazySignIn } from "./signin-loader"
-import { eraseIncompleteText } from "./status"
 
 /** The gate, and in its place a way to start again if it, the sidebar or a layer over the panes throws. */
 export function App(props: { services: AppServices }) {
@@ -110,64 +109,21 @@ function LoadFailed(props: { services: AppServices; failed: () => boolean; load:
   )
 }
 
-/** Google and Apple through the API's web hand-off (`return_to`, server `supportedWebReturnUrl`). */
-const WEB_PROVIDERS = ["google", "apple"] as const
-
 function SignInGate(props: { services: AppServices; signIn: LazySignIn }) {
-  const Screen = () => props.services.views.signIn.value.get()
+  const Page = () => props.services.views.signIn.value.get()
   const model = () => props.signIn.model.get()
   const failed = () => !!props.services.views.signIn.error.get() || !!props.signIn.error.get()
-  const reason = () => props.services.runtime.signedOutReason.get()
-  const eraseIncomplete = () => props.services.runtime.eraseIncomplete.get()
-  const marker = (_element: HTMLElement) => {
-    props.services.runtime.metrics.markAfterPaint("signInPaint")
-    props.services.warmup.painted()
-  }
   const load = () => Promise.all([props.services.views.signIn.load(), props.signIn.retry()])
   return (
     <Show
-      when={Screen() && model() ? { Screen: Screen()!, model: model()! } : undefined}
+      when={Page() && model() ? { Page: Page()!, model: model()! } : undefined}
       fallback={
         <Show when={failed()} fallback={<NeutralFrame label="Opening Inline" />}>
           <LoadFailed services={props.services} failed={failed} load={load} />
         </Show>
       }
     >
-      {(loaded) => (
-        <div ref={attach(marker)} {...stylex.attrs(styles.signIn)}>
-          <Show when={reason() || eraseIncomplete()}>
-            <div role="status" {...stylex.attrs(styles.notice)}>
-              <span>
-                {reason() === "revoked"
-                  ? "This session was ended. Sign in again to continue."
-                  : reason() === "elsewhere"
-                    ? "You were signed out in another tab or window."
-                    : reason() === "unreadable"
-                      ? "Inline couldn't read your saved session. Reload to try again before signing in."
-                      : null}
-                {reason() && eraseIncomplete() ? " " : null}
-                {eraseIncomplete() ? `${eraseIncompleteText.title} ${eraseIncompleteText.body}` : null}
-              </span>
-              <Show when={reason() === "unreadable"}>
-                <Button size="small" onClick={() => props.services.reload()}>
-                  Reload
-                </Button>
-              </Show>
-              <Button variant="plain" size="small" onClick={() => props.services.runtime.dismissSignedOutReason()}>
-                Dismiss
-              </Button>
-            </div>
-          </Show>
-          <div {...stylex.attrs(styles.signInScreen)}>
-            <Dynamic
-              component={loaded().Screen}
-              model={loaded().model}
-              codeLength={props.services.codeLength}
-              enabledProviders={WEB_PROVIDERS}
-            />
-          </div>
-        </div>
-      )}
+      {(loaded) => <Dynamic component={loaded().Page} services={props.services} model={loaded().model} />}
     </Show>
   )
 }
@@ -236,28 +192,5 @@ const styles = stylex.create({
     overflow: "hidden",
     clipPath: "inset(50%)",
     whiteSpace: "nowrap",
-  },
-  signIn: {
-    display: "flex",
-    flexDirection: "column",
-    blockSize: "100%",
-    backgroundColor: color.windowBackground,
-  },
-  signInScreen: {
-    flexGrow: 1,
-    minBlockSize: 0,
-    overflowY: "auto",
-  },
-  notice: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: space.md,
-    paddingBlock: space.sm,
-    paddingInline: space.xl,
-    backgroundColor: color.controlHover,
-    color: color.label,
-    fontFamily: font.familySystem,
-    fontSize: font.sizeCallout,
   },
 })

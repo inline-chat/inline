@@ -29,6 +29,10 @@ export const paneViewKind = (destination: Destination): PaneViewKind => {
   return "unbuilt"
 }
 
+/** The destination as kind `kind`, or undefined: narrows in `<Show>` and `<Match>`. */
+export const destinationOf = <K extends Destination["kind"]>(destination: Destination, kind: K) =>
+  destination.kind === kind ? (destination as Extract<Destination, { kind: K }>) : undefined
+
 const destinationTitles: Record<DestinationKind, string> = {
   empty: "No chat selected",
   chat: "Chat",

@@ -135,7 +135,7 @@ const bootGroup = (id: string, graph: ModuleGraph): string | null =>
  */
 const shellEntry = new URL("./src/app/Shell.tsx", import.meta.url).pathname
 const withoutShell = [
-  "./src/features/signin/index.ts",
+  "./src/app/signin-chunk.ts",
   "./packages/auth/src/flows/index.ts",
   "./src/sw/register.ts",
   "./src/core/account-storage-sweep.ts",

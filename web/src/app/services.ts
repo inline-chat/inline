@@ -10,7 +10,7 @@ import type { AppearanceController } from "@inline/ui/theme"
 import type { Destination } from "@inline/view"
 import type { PermissionPrompt } from "../features/notifications"
 import type { PreferencesStore } from "../features/settings/preferences"
-import type { SignInScreen } from "../features/signin"
+import type { SignInPage } from "./SignInPage"
 import type { AttachmentsChunk } from "../features/chat/attachments-chunk"
 import type { ContentChunk } from "../features/chat/content-chunk"
 import type { FindChunk } from "../features/chat/find-chunk"
@@ -36,7 +36,7 @@ import type { Warmup } from "./warmup"
  * opens chat info, `mediaViewer` on the first photo or video opened.
  */
 export type AppViews = {
-  readonly signIn: Loadable<typeof SignInScreen>
+  readonly signIn: Loadable<typeof SignInPage>
   readonly shell: Loadable<typeof Shell>
   readonly quickSearch: Loadable<QuickSearchChunk>
   readonly settings: Loadable<SettingsChunk>

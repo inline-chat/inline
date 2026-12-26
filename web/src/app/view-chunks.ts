@@ -19,7 +19,7 @@
 
 export const chunkImporters = {
   shell: () => import("./Shell"),
-  signIn: () => import("../features/signin"),
+  signIn: () => import("./signin-chunk"),
   authFlows: () => import("@inline/auth/flows"),
   serviceWorker: () => import("../sw/register"),
   storageSweep: () => import("../core/account-storage-sweep"),

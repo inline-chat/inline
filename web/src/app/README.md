@@ -70,7 +70,7 @@ Nothing waits on the network. The neutral frame stands in while the auth store h
 | Phase | Renders |
 | --- | --- |
 | `booting` | Neutral frame in the window color (no sign-in flash for a signed-in user). |
-| `signedOut` | `SignInScreen` (its own chunk) over the `LazySignIn`'s model (the flows' chunk), full window, `codeLength` 6; the neutral frame until both are there. Above it, when the account ended elsewhere: "You were signed out in another tab or window", or after a revocation "This session was ended". |
+| `signedOut` | `SignInPage` with the `SignInScreen` in it (their own chunk) over the `LazySignIn`'s model (the flows' chunk), full window, `codeLength` 6; the neutral frame until both are there. Above it, when the account ended elsewhere: "You were signed out in another tab or window", or after a revocation "This session was ended". |
 | `signedIn` | `Shell` (its own chunk), keyed by the session (one per signed-in account; another account comes after `signingOut`, so this is keying by user). While `runtime.heldSignIn` is set (a new account at `setup`), the sign-in screen instead. |
 | `signingOut` | Neutral frame, "Signing out…" (silent when the session ending was only painted from the boot snapshot and the auth store did not confirm it). Before the gate gets here, a core that reports `signingOut: true` (erasing; every intent refused) turns the whole shell into the "Signing out…" screen with no controls (`statusSurface`). |
 
