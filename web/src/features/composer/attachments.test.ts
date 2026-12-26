@@ -303,13 +303,17 @@ describe("composer attachments: sending", () => {
 
 describe("composer attachments: limits", () => {
   it("refuses files over the server's limit, empty files, and more than the strip holds, saying so", () => {
-    const { core, attachments } = setup({ maxCount: 2 })
+    const { core, attachments, ids } = setup({ maxCount: 2 })
     attachments.add([sized("huge.mov", 500_000_001)])
     expect(attachments.notice.peek()).toBe("“huge.mov” is too large. The upload limit is 500 MB.")
     attachments.add([file("a.jpg", "image/jpeg"), new File([], "empty.txt"), file("b.jpg", "image/jpeg"), file("c.jpg", "image/jpeg")])
     expect(attachments.notice.peek()).toBe("“empty.txt” is empty. You can attach up to 2 files at a time.")
     expect(attachments.items.peek().map((item) => item.fileName)).toEqual(["a.jpg", "b.jpg"])
     expect(core.intents("attachFile")).toHaveLength(2)
+    // The limit is on what the strip holds, not on one drop.
+    attachments.add([file("d.jpg", "image/jpeg")])
+    expect(attachments.notice.peek()).toBe("You can attach up to 2 files at a time.")
+    expect(ids()).toHaveLength(2)
     attachments.add([sized("x.mov", 600_000_000), sized("y.mov", 600_000_000)])
     expect(attachments.notice.peek()).toBe("2 files are too large. The upload limit is 500 MB.")
     attachments.dismissNotice()
