@@ -47,6 +47,7 @@ import {
   type ReadDecision,
   type WindowRequest,
 } from "./policy"
+import { ReplyReturns } from "./reply-returns"
 
 export type TimelineMode =
   /** At the bottom; new rows keep it at the bottom. */
@@ -140,8 +141,11 @@ export interface TimelineController {
   open(input: { target: OpenTarget; items: readonly TimelineItem[]; window: TimelineWindow }): void
   setItems(items: readonly TimelineItem[], window: TimelineWindow): void
   setReadState(state: ReadState): void
-  jumpToMessage(messageId: MessageID, options?: { highlight?: boolean }): void
+  /** `from`: the reply whose quote was clicked, which `jumpDown` then goes back to. */
+  jumpToMessage(messageId: MessageID, options?: { highlight?: boolean; from?: MessageID }): void
   jumpToLatest(): void
+  /** The scroll button: back to the reply the reader jumped from, if there is one below, else to latest. */
+  jumpDown(): void
   /** The arrow keys moved to a rendered row: bring it into view, at once. `travel` is the way they went. */
   showRow(key: ItemKey, travel: "up" | "down"): void
   /** The user sent a message from this chat's composer. */
@@ -314,6 +318,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
   let openBoundary: MessageID | undefined
   let activity: Activity = { visible: false, active: false }
   let highlightSeq = 0
+  const returns = new ReplyReturns()
   let lastPlace: SavedPlace | null | undefined
   let cancelReveal: (() => void) | undefined
 
@@ -459,7 +464,17 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       ;(rect.top >= -MIN_CORRECTION_PX ? started : cut).push({ key, offset: rect.top })
     }
     anchors = started.concat(cut)
+    if (!returns.isEmpty) {
+      const newest = visibleMessageIds().at(-1)
+      if (newest !== undefined) returns.scrolled(newest)
+    }
   }
+
+  const visibleMessageIds = (): MessageID[] =>
+    host.visibleKeys().flatMap((key) => {
+      const item = messageItemAt(key)
+      return item ? (item.album ?? [item.row]).flatMap((row) => row.messageId ?? []) : []
+    })
 
   const anchorKeys = () => anchors.map((anchor) => anchor.key)
 
@@ -1404,6 +1419,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       lastPlace = undefined
       scrolledAway = false
       pinned = true
+      returns.clear()
       highlight.set(null)
       hidden.set(false)
       spinner.set(false)
@@ -1709,8 +1725,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }
   }
 
-  function jumpToMessage(messageId: MessageID, jumpOptions: { highlight?: boolean } = {}) {
+  function jumpToMessage(messageId: MessageID, jumpOptions: { highlight?: boolean; from?: MessageID } = {}) {
     if (disposed) return
+    if (jumpOptions.from !== undefined) returns.jumped(jumpOptions.from, messageId)
     const highlightTarget = jumpOptions.highlight ?? true
     endUnreadFetch()
     const travel = travelTo(messageId)
@@ -1756,8 +1773,15 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     send(() => options.request?.({ around: messageId }))
   }
 
+  const jumpDown = () => {
+    const reply = returns.next(visibleMessageIds())
+    if (reply !== undefined) jumpToMessage(reply)
+    else jumpToLatest()
+  }
+
   const jumpToLatest = () => {
     if (disposed) return
+    returns.clear()
     if (unreadFetch) {
       fallbackToLatest()
       return
@@ -1839,6 +1863,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }),
     jumpToMessage: guard(jumpToMessage),
     jumpToLatest: guard(jumpToLatest),
+    jumpDown: guard(jumpDown),
     showRow: guard(showRow),
     userSent: guard(() => {
       if (unreadFetch) {

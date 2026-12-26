@@ -32,7 +32,7 @@ const stubSurface = (initial: StubItem[]) => {
       hidden: signal(false),
       spinner: signal(false),
       latestButton: signal({ visible: false, count: 0 }),
-      jumpToLatest: () => {},
+      jumpDown: () => {},
     },
     keys,
     item: (key: ItemKey) => {

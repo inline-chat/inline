@@ -386,7 +386,10 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
       openDestination: (destination) => session.workspace.open(destination),
       openPerson: (userId) => props.openPerson(userId),
       content,
-      onReplyClick: (_rowId, messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true }),
+      onReplyClick: (rowId, messageId) => {
+        const from = (session.client.store.peekRow(rowKey("message", rowId)) as MessageRow | undefined)?.messageId
+        chat.timeline.jumpToMessage(messageId, { highlight: true, ...(from ? { from } : {}) })
+      },
       onReactionClick: (rowId, reaction) => shell.messageActions.toggleReaction(rowId, reaction.emoji),
       actions: rowActions.controller,
       highlightRangesFor: (rowId) => find.highlights.rangesFor(rowId),

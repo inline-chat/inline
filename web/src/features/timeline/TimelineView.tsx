@@ -240,7 +240,7 @@ function TimelineStatus(props: { surface: TimelineSurface; empty: JSX.Element | 
 const keepFocus = (event: MouseEvent) => event.preventDefault()
 
 /**
- * "Jump to latest", placed like the Mac's: a 34 px circle centered 32 px from
+ * "Jump to latest" (first back to a reply the reader jumped from), placed like the Mac's: a 34 px circle centered 32 px from
  * the trailing edge, 10 px above the bottom inset. Always mounted and
  * absolutely positioned, so showing it shifts nothing.
  */
@@ -256,7 +256,7 @@ function LatestButton(props: { surface: TimelineSurface }) {
         onClick={(event) => {
           // Reached by keyboard: it hides on the way down, so the list takes the focus it has.
           if (event.currentTarget.matches(":focus")) props.surface.focus()
-          props.surface.controller.jumpToLatest()
+          props.surface.controller.jumpDown()
         }}
         style={styles.latestButton}
       />
