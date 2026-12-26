@@ -98,7 +98,7 @@ const check = async (path: string): Promise<void> => {
     await page.getByText("Storage Usage").waitFor({ timeout: 10_000 })
     // The team demo, whose people have names to search for.
     await page.goto(`${base}/new?demo=team`)
-    await page.getByLabel("Where").selectOption("home", { timeout: 20_000 })
+    await page.getByLabel("Where", { exact: true }).selectOption("home", { timeout: 20_000 })
     await page.getByRole("button", { name: "Add People" }).click()
     await page.getByLabel("Search people").fill("noah", { timeout: 20_000 })
     await page.getByRole("listbox", { name: "People" }).getByRole("option").first().waitFor({ timeout: 20_000 })
