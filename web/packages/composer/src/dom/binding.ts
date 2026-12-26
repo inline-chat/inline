@@ -392,6 +392,21 @@ export const attachComposer = (
     readBack()
   }
 
+  /**
+   * A triple click selects a line. Browsers let that range run into the start of the next one, and
+   * typing over it would join the two: end it where the line ends.
+   */
+  const onMouseUp = (event: MouseEvent) => {
+    if (event.detail < 3) return
+    syncSelection()
+    const { text, selection } = controller.doc.peek()
+    const { from, to } = selectionRange(selection)
+    if (from === to || text[to - 1] !== "\n") return
+    const line = { anchor: from, focus: to - 1 }
+    controller.setSelection(line)
+    writeSelection(root, line)
+  }
+
   const clipboardContent = (data: DataTransfer): ClipboardContent => {
     const content: ClipboardContent = {}
     const html = data.getData("text/html")
@@ -505,6 +520,7 @@ export const attachComposer = (
   root.addEventListener("compositionend", onCompositionEnd)
   root.addEventListener("blur", onBlur)
   root.addEventListener("keydown", onKeyDown)
+  root.addEventListener("mouseup", onMouseUp)
   root.addEventListener("paste", onPaste)
   root.addEventListener("copy", onCopy)
   root.addEventListener("cut", onCut)
@@ -537,6 +553,7 @@ export const attachComposer = (
     root.removeEventListener("compositionend", onCompositionEnd)
     root.removeEventListener("blur", onBlur)
     root.removeEventListener("keydown", onKeyDown)
+    root.removeEventListener("mouseup", onMouseUp)
     root.removeEventListener("paste", onPaste)
     root.removeEventListener("copy", onCopy)
     root.removeEventListener("cut", onCut)

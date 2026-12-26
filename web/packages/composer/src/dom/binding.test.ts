@@ -187,6 +187,24 @@ describe("selection mapping", () => {
   })
 })
 
+describe("triple click", () => {
+  it("selects the line without its line break; a drag keeps what it selected", () => {
+    const { root, controller } = mount({ text: "first line\nsecond line" })
+    const [first, second] = lines(root)
+    // What a browser selects: up to the start of the next line.
+    const select = () => document.getSelection()!.setBaseAndExtent(first!.firstChild!, 0, second!, 0)
+    const up = (detail: number) => fire(root, new MouseEvent("mouseup", { detail, bubbles: true }))
+    select()
+    up(1)
+    fire(document, new Event("selectionchange"))
+    expect(controller.doc.peek().selection).toEqual({ anchor: 0, focus: 11 })
+    up(3)
+    expect(controller.doc.peek().selection).toEqual({ anchor: 0, focus: 10 })
+    controller.insertText("X")
+    expect(controller.doc.peek().text).toBe("X\nsecond line")
+  })
+})
+
 describe("the caret in a long text", () => {
   const box = (top: number) => ({ top, bottom: top + 20, height: 20 }) as DOMRect
 
