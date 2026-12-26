@@ -329,7 +329,8 @@ export class ProtocolClient {
   }
 
   private generateId(): bigint {
-    const timestamp = this.currentTimestamp()
+    // A clock that steps back would give an ID out again, and the call that has it another's answer.
+    const timestamp = Math.max(this.currentTimestamp(), this.lastTimestamp)
     if (timestamp === this.lastTimestamp) {
       this.sequence = (this.sequence + 1) >>> 0
     } else {
