@@ -6,6 +6,8 @@
  * the view mounts, or after it unmounts, do nothing and return false.
  */
 
+import type { RowKey } from "@inline/core-protocol"
+
 export type SidebarHandleTarget = {
   focus(quiet?: boolean): boolean
   revealSelected(): boolean
@@ -28,7 +30,11 @@ export type SidebarSnapshot = {
   readonly slots: number
 }
 
+/** Where the list was when its view went (Settings, a chat on a phone): the next view is there again. */
+export type SidebarPlace = { readonly scrollTop: number; readonly selected: RowKey | undefined }
+
 export class SidebarHandle {
+  place: SidebarPlace | undefined
   #target: SidebarHandleTarget | undefined
 
   /** Move keyboard focus into the list: the selected chat, else the last focused or the first row. `quiet`: without its ring. */

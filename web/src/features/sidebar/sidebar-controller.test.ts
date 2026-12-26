@@ -38,7 +38,7 @@ const chat = (n: number, extra: Partial<ChatRow> = {}): ChatRow => ({ kind: "cha
 const user = (n: number, firstName: string): UserRow => ({ kind: "user", id: uid(n), firstName })
 const upserts = (rows: Row[]) => rows.map((row) => ({ op: "upsert" as const, row }))
 
-const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean>; newThread?: boolean } = {}) => {
+const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean>; newThread?: boolean } = {}, handle = new SidebarHandle()) => {
   const time = manualTime()
   const scheduler = createScheduler({ clock: time, frames: time.frames, idleSource: time.idleSource })
   const endpoint = scriptedEndpoint()
@@ -47,7 +47,6 @@ const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean>; newThre
   const model = new SidebarModel({ client, workspace })
   const ready = signal(options.ready ?? true)
   const clock = createManualClock()
-  const handle = new SidebarHandle()
   const controller = new SidebarController({
     model,
     os: "mac",
@@ -119,6 +118,21 @@ describe("SidebarController", () => {
     // The current row (the first, nothing selected) stays rendered, first in order.
     expect(window[0]).toBe(keyOf(1))
     expect(window[1]).toBe(keyOf(1999))
+  })
+
+  it("starts where the view before it was, and still goes to a chat chosen since", () => {
+    const { rows, dialogs } = seed(200)
+    const first = setup()
+    first.workspace.open({ kind: "chat", chatId: cid(1) })
+    first.deliver(rows, dialogs)
+    first.controller.setViewport(rowTop(100, 40), 406)
+    first.controller.dispose()
+    const again = setup({}, first.handle)
+    again.workspace.open({ kind: "chat", chatId: cid(1) })
+    again.deliver(rows, dialogs)
+    expect(again.controller.windowKeys.peek()).toContain(keyOf(101))
+    again.workspace.open({ kind: "chat", chatId: cid(190) })
+    expect(again.controller.windowKeys.peek()).toContain(keyOf(189))
   })
 
   it("keeps the window's identity when an item changes, and changes it on a reorder", () => {

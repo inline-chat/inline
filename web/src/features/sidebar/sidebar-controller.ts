@@ -429,17 +429,23 @@ export class SidebarController {
     )
     // Reveal the selected chat when the selection changes from elsewhere
     // (next and previous chat, a link), as the Mac sidebar does.
+    const { handle } = options
+    let last = handle?.place?.selected
+    if (handle?.place) this.#scrollTop.set(handle.place.scrollTop)
     this.#disposers.push(
       effect(() => {
         const key = this.selectedKey.get()
         untracked(() => {
-          if (key !== undefined && !this.#hasFocus.peek()) this.#revealKey(key)
+          // The one it was at: the list is where the user left it, in view or not.
+          if (key !== undefined && key !== last && !this.#hasFocus.peek()) this.#revealKey(key)
+          if (key !== undefined) last = key
         })
       }),
     )
-    if (options.handle) {
+    if (handle) {
       this.#disposers.push(
-        options.handle.bind({
+        () => (handle.place = { scrollTop: this.#scrollTop.peek(), selected: last }),
+        handle.bind({
           focus: (quiet) => this.focus(quiet),
           revealSelected: () => this.revealSelected(),
           snapshot: () => this.snapshot(),
