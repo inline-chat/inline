@@ -195,12 +195,18 @@ export function filterPreviewUrl(url: URL): UrlFilterResult {
 }
 
 export function isBlockedHostname(hostname: string): boolean {
-  const host = stripIpv6Brackets(hostname).toLowerCase().replace(/\.+$/, "")
+  const host = withoutTrailingDots(stripIpv6Brackets(hostname).toLowerCase())
   return (
     host === "localhost" ||
     localHostSuffixes.some((suffix) => host.endsWith(suffix)) ||
     protectedHostSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
   )
+}
+
+function withoutTrailingDots(hostname: string): string {
+  let end = hostname.length
+  while (end > 0 && hostname[end - 1] === ".") end -= 1
+  return hostname.slice(0, end)
 }
 
 export function isBlockedIp(ip: string): boolean {
