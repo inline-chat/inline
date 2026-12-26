@@ -33,6 +33,7 @@ const measure = async (list: string): Promise<Cost> => {
   shell(`am force-stop ${app}`)
   shell(`am start -W -n ${app}/chat.inline.android.MainActivity --ez demo true --el chat 10 --es list ${list}`)
   await sleep(3)
+  if (shell(`logcat -d -s Inline --pid=$(pidof ${app})`).includes("the made-up account stays closed")) throw new Error("Someone is signed in to the demo app. Sign out there, and start this again.")
   shell(`dumpsys gfxinfo ${app} reset`)
   const before = cpu()
   const y = [0.35, 0.75].map((part) => Math.round(height * part)) as [number, number]

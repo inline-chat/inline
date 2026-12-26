@@ -3,18 +3,24 @@
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { Method } from "../../../packages/protocol/src/core.ts"
+import { MessageEntity_Type, Method } from "../../../packages/protocol/src/core.ts"
 import { Actor, ensureDm, signIn, waitFor } from "../lib/actors.ts"
 import type { Scenario } from "../lib/scenario.ts"
 import { apiBaseUrl, outboxDir, repoRoot } from "../lib/stack.ts"
 
 export const scenario: Scenario = {
   name: "android-core",
-  title: "The Android core signs up, syncs, sends, catches up after being away, and keeps the threads of a chat it was added to again",
+  title: "The Android core signs up, syncs, sends, catches up after being away, and has the chats in its list that the person keeps open",
   async run(proof, ctx) {
     const mark = ctx.runId
     const bob = await proof.step("Bob signs in", async () => {
       const account = await signIn(ctx.email("bob"), { firstName: "Bob" })
+      const actor = await Actor.connect(account.token, account.userId)
+      ctx.cleanup(() => actor.close())
+      return actor
+    })
+    const carol = await proof.step("Carol signs in", async () => {
+      const account = await signIn(ctx.email("carol"), { firstName: "Carol" })
       const actor = await Actor.connect(account.token, account.userId)
       ctx.cleanup(() => actor.close())
       return actor
@@ -73,30 +79,66 @@ export const scenario: Scenario = {
       writeFileSync(join(outboxDir, `android-${mark}.done`), "")
     })
 
-    await proof.step("Bob takes the phone's person out of a chat with a thread, and back in", async () => {
+    await proof.step("a chat and its threads are opened for the phone's person, who is taken out and back in, and closes the chat", async () => {
       await heard(`ready ${mark}`)
       const call = async (actor: Actor, method: Method, input: unknown) => (await actor.client.invokeUncheckedRaw(method, input as never)) as any
-      const made = await call(bob, Method.CREATE_CHAT, {
+      const start = (title: string, ...others: number[]) => call(bob, Method.CREATE_CHAT, {
         oneofKind: "createChat",
-        createChat: { title: `Plan ${mark}`, isPublic: false, participants: [{ userId: BigInt(bob.userId) }, { userId: BigInt(user) }] },
+        createChat: { title: `${title} ${mark}`, isPublic: false, participants: [bob.userId, ...others].map((id) => ({ userId: BigInt(id) })) },
       })
+      const made = await start("Plan", user, carol.userId)
       const chatId: bigint = made.createChat.chat.id
+      // The list shows only the last message, so nothing tells the phone who Carol is.
+      await carol.client.sendMessage({ chatId, text: `from carol ${mark}` })
       const { messageId } = await bob.client.sendMessage({ chatId, text: `plan ${mark}` })
-      const inside = await call(bob, Method.CREATE_SUBTHREAD, {
-        oneofKind: "createSubthread", createSubthread: { parentChatId: chatId, parentMessageId: messageId, title: `Detail ${mark}` },
-      })
-      const thread: bigint = inside.createSubthread.chat.id
-      await bob.client.sendMessage({ chatId: thread, text: `detail ${mark}` })
-      // The person puts the thread in their list, somewhere else.
       const other = await Actor.connect(token, user)
       ctx.cleanup(() => other.close())
-      await call(other, Method.SHOW_IN_CHAT_LIST, { oneofKind: "showInChatList", showInChatList: { peerId: { type: { oneofKind: "chat", chat: { chatId: thread } } } } })
+      const peer = (id: bigint) => ({ type: { oneofKind: "chat", chat: { chatId: id } } })
+      const set = (id: bigint, open: boolean) => call(other, Method.UPDATE_DIALOG_OPEN, { oneofKind: "updateDialogOpen", updateDialogOpen: { peerId: peer(id), open } })
+      // One thread about a message, and one of its own. Nobody opens the chat they are in.
+      for (const [title, parentMessageId] of [["Detail", messageId], ["Loose", undefined]] as const) {
+        const inside = await call(bob, Method.CREATE_SUBTHREAD, {
+          oneofKind: "createSubthread", createSubthread: { parentChatId: chatId, parentMessageId, title: `${title} ${mark}` },
+        })
+        const thread: bigint = inside.createSubthread.chat.id
+        await bob.client.sendMessage({ chatId: thread, text: `${title} ${mark}` })
+        // In this order the server tells every session, also the phone's, once the thread is both open and shown.
+        await set(thread, true)
+        await call(other, Method.SHOW_IN_CHAT_LIST, { oneofKind: "showInChatList", showInChatList: { peerId: peer(thread) } })
+      }
 
-      await heard(`both there ${mark}`)
+      await heard(`threads there ${mark}`)
+      // A mention opens it for whoever is mentioned.
+      await bob.client.sendMessage({
+        chatId, text: "@Ann", entities: { entities: [{ type: MessageEntity_Type.MENTION, offset: 0n, length: 4n, entity: { oneofKind: "mention", mention: { userId: BigInt(user) } } }] },
+      })
+      await heard(`all there ${mark}`)
       const who = { chatId, userId: BigInt(user) }
       await call(bob, Method.REMOVE_CHAT_PARTICIPANT, { oneofKind: "removeChatParticipant", removeChatParticipant: who })
-      await heard(`both gone ${mark}`)
+      await heard(`all gone ${mark}`)
       await call(bob, Method.ADD_CHAT_PARTICIPANT, { oneofKind: "addChatParticipant", addChatParticipant: who })
+      await heard(`all back ${mark}`)
+      // The server doesn't tell a session what it did itself, and this is the phone's. The next change shows it that it missed one.
+      await set(chatId, false)
+      await start("Never opened", user)
+
+      // A thread that is ours in a chat of others. Being taken out of it and added again is told by a change of permissions only.
+      await heard(`closed ${mark}`)
+      const others = await start("Others", carol.userId)
+      const inside = await call(bob, Method.CREATE_SUBTHREAD, {
+        oneofKind: "createSubthread",
+        createSubthread: { parentChatId: others.createChat.chat.id, title: `Guest ${mark}`, participants: [{ userId: BigInt(user) }] },
+      })
+      const thread: bigint = inside.createSubthread.chat.id
+      const guest = { chatId: thread, userId: BigInt(user) }
+      await bob.client.sendMessage({ chatId: thread, text: `Guest ${mark}` })
+      await set(thread, true)
+      await call(other, Method.SHOW_IN_CHAT_LIST, { oneofKind: "showInChatList", showInChatList: { peerId: peer(thread) } })
+      await heard(`guest here ${mark}`)
+      await call(bob, Method.REMOVE_CHAT_PARTICIPANT, { oneofKind: "removeChatParticipant", removeChatParticipant: guest })
+      await heard(`guest gone ${mark}`)
+      await call(bob, Method.ADD_CHAT_PARTICIPANT, { oneofKind: "addChatParticipant", addChatParticipant: guest })
+      await heard(`guest back ${mark}`)
     })
 
     await proof.step("the phone has all of it, and so does an empty phone that pages back", async () => {
