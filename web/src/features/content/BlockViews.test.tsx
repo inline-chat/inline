@@ -108,6 +108,26 @@ describe("buttons", () => {
   })
 })
 
+describe("a long diff", () => {
+  it("starts with its first 400 lines, and its footer shows the rest", () => {
+    const diff = Array.from({ length: 1000 }, (_, index) => `+line ${index}`).join("\n")
+    const root = show((t) => [{ kind: "diff", path: t("a.txt"), text: t(diff), change: "added", additions: 1000, deletions: 0 }])
+    document.body.append(root)
+    const lines = () => all(one(root, "pre"), "span").map((line) => line.textContent)
+    expect(lines()).toHaveLength(400)
+    const first = one(root, "pre span")
+    const more = one(root, "button")
+    expect(more.textContent).toBe("600 more lines")
+    more.focus()
+    update(() => more.click())
+    expect(lines()).toHaveLength(1000)
+    expect(lines().at(-1)).toBe("+line 999")
+    expect(one(root, "pre span")).toBe(first)
+    expect(root.querySelector("button")).toBeNull()
+    expect(document.activeElement).toBe(one(root, "pre"))
+  })
+})
+
 describe("lists", () => {
   it("are lists to a screen reader, with their numbers and whether a task is done", () => {
     const root = show((t) => [

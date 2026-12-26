@@ -57,7 +57,7 @@ export const blockLimits = {
   maxFormFields: 32,
   maxSelectOptions: 64,
   menuAfterOptions: 6,
-  maxDiffLines: 400,
+  closedDiffLines: 400,
   maxReviewFindings: 200,
   maxPrompts: 8,
   widgetDefaultHeight: 240,
@@ -460,14 +460,15 @@ const formField = (ctx: Context, field: Extract<ContentBlock, { kind: "form" }>[
   }
 }
 
-const diffLines = (text: string | undefined, key: string): { lines: DiffLine[]; hidden: number } => {
+/** A long diff starts with its first lines; open, it has them all. */
+const diffLines = (text: string | undefined, key: string, open: boolean): { lines: DiffLine[]; hidden: number } => {
   if (text === undefined || text.length === 0) return { lines: [], hidden: 0 }
   const all = text.replace(/\n$/, "").split("\n")
-  const lines = all.slice(0, blockLimits.maxDiffLines).map((line, index): DiffLine => {
+  const lines = (open ? all : all.slice(0, blockLimits.closedDiffLines)).map((line, index): DiffLine => {
     const kind = line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "delete" : "context"
     return { key: `${key}.l${index}`, kind, text: line }
   })
-  return { lines, hidden: Math.max(0, all.length - lines.length) }
+  return { lines, hidden: all.length - lines.length }
 }
 
 const isOpen = (ctx: Context, key: string, initiallyOpen: boolean): boolean => ctx.options.openDisclosures?.get(key) ?? initiallyOpen
@@ -575,7 +576,7 @@ const buildBlock = (ctx: Context, block: ContentBlock, path: string, slot: Span,
     }
     case "diff": {
       const path = need(plain(ctx, block.path))
-      const { lines, hidden } = diffLines(plain(ctx, block.text), key)
+      const { lines, hidden } = diffLines(plain(ctx, block.text), key, isOpen(ctx, key, false))
       return {
         ...base,
         kind: "diff",
@@ -587,7 +588,7 @@ const buildBlock = (ctx: Context, block: ContentBlock, path: string, slot: Span,
         language: block.language && languagePattern.test(block.language) ? block.language : undefined,
         lines,
         hiddenLines: hidden,
-        footer: hidden > 0 ? `${hidden} more lines` : block.truncated ? "Diff shortened by the agent" : undefined,
+        footer: hidden > 0 ? `${hidden} more ${hidden === 1 ? "line" : "lines"}` : block.truncated ? "Diff shortened by the agent" : undefined,
       }
     }
     case "fields": {

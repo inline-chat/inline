@@ -294,6 +294,14 @@ export const blockFixtures = (media: MediaFactory): Fixture[] => [
     }),
   },
   {
+    title: "A long diff: its first 400 lines, then all of it",
+    row: blockMessage("5", (t) => {
+      const path = t.add("web/bun.lock")
+      const text = t.add(["@@ -0,0 +1,900 @@", ...Array.from({ length: 900 }, (_, index) => `+line ${index + 1}`)].join("\n"))
+      return [{ kind: "diff", path, text, change: "added", additions: 900, deletions: 0 }]
+    }),
+  },
+  {
     title: "Table (scrolls inside), diff, fields",
     row: blockMessage("5", (t) => {
       const cells = ["Budget", "Measured", "Status", "Warm start", "150 ms", "142 ms", "Chat switch", "1 frame", "1 frame", "Send", "1 frame", "2 frames"].map(

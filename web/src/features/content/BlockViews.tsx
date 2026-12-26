@@ -32,7 +32,7 @@ import type {
 import { CodeText } from "@inline/chat-ui/solid"
 import type { BlockStatus } from "@inline/core-protocol"
 import { createDerivedModel, createModel } from "@inline/reactive/solid"
-import { IconButton, Progress, sx } from "@inline/ui/solid"
+import { IconButton, keepFocus, Progress, sx } from "@inline/ui/solid"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -459,6 +459,7 @@ const changeLabels: Record<DiffBlock["change"], string> = {
 function DiffView(props: { block: DiffBlock; ctx: RowContent }) {
   const path = () => (props.block.previousPath ? `${props.block.previousPath} → ${props.block.path}` : props.block.path)
   const ctx = () => props.ctx.onCard()
+  let lines: HTMLPreElement | undefined
   return (
     <figure dir="ltr" {...sx(styles.figure, textCards.code, ctx().cardOnAccent && contentText.cardOnAccent)}>
       <figcaption {...stylex.attrs(styles.codeHeader, styles.diffHeader)}>
@@ -472,7 +473,7 @@ function DiffView(props: { block: DiffBlock; ctx: RowContent }) {
         </span>
       </figcaption>
       <Show when={props.block.lines.length > 0}>
-        <pre tabindex={0} {...stylex.attrs(textCards.codeText, styles.codeBody, styles.diffBody)}>
+        <pre ref={(element) => (lines = element)} tabindex={0} {...stylex.attrs(textCards.codeText, styles.codeBody, styles.diffBody)}>
           <For each={props.block.lines} keyed={(line) => line.key}>
             {(line) => (
               <span {...sx(styles.diffLine, diffLineStyles[line().kind])}>
@@ -482,7 +483,23 @@ function DiffView(props: { block: DiffBlock; ctx: RowContent }) {
           </For>
         </pre>
       </Show>
-      {props.block.footer && <div {...stylex.attrs(styles.diffFooter, contentText.secondary)}>{props.block.footer}</div>}
+      <Show
+        when={props.block.hiddenLines > 0}
+        fallback={props.block.footer && <div {...stylex.attrs(styles.diffFooter, contentText.secondary)}>{props.block.footer}</div>}
+      >
+        <button
+          type="button"
+          onMouseDown={keepFocus}
+          onClick={(event) => {
+            // The button goes with the press; from the keyboard, focus goes on in the lines.
+            if (document.activeElement === event.currentTarget) lines?.focus({ preventScroll: true })
+            props.ctx.disclosures.set(props.block.key, true)
+          }}
+          {...stylex.attrs(styles.diffFooter, styles.diffMore, contentText.secondary)}
+        >
+          {props.block.footer}
+        </button>
+      </Show>
     </figure>
   )
 }
@@ -856,6 +873,20 @@ const styles = stylex.create({
     borderBlockStartStyle: "solid",
     borderBlockStartColor: FAINT_LINE,
     fontSize: `calc(${chatText.messageFontSize} * 11 / 13)`,
+  },
+  diffMore: {
+    display: "block",
+    inlineSize: "100%",
+    minBlockSize: { default: null, "@media (pointer: coarse)": "40px" },
+    margin: 0,
+    borderWidth: 0,
+    backgroundColor: { default: "transparent", ":hover": color.controlHover, ":active": color.controlPressed },
+    fontFamily: "inherit",
+    lineHeight: "inherit",
+    textAlign: "start",
+    cursor: "default",
+    outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
+    outlineOffset: "-2px",
   },
   fields: {
     display: "grid",

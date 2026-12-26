@@ -141,10 +141,10 @@ export type DiffBlock = NodeBase & {
   readonly additions: number | undefined
   readonly deletions: number | undefined
   readonly language: string | undefined
-  /** At most 400 lines. */
+  /** The first 400 until the diff is opened, as a disclosure is. */
   readonly lines: readonly DiffLine[]
   readonly hiddenLines: number
-  /** "12 more lines", or "Diff shortened by the agent". */
+  /** "12 more lines", which opens it, or "Diff shortened by the agent". */
   readonly footer: string | undefined
 }
 
