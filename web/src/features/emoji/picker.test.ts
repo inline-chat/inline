@@ -5,7 +5,7 @@
  * button, and the drawability scan.
  */
 
-import { signal } from "@inline/reactive"
+import { effect, signal } from "@inline/reactive"
 import type { Trigger } from "@inline/composer"
 import { describe, expect, it } from "vitest"
 import { createAutocompleteCursor } from "../composer/autocomplete-cursor"
@@ -167,6 +167,16 @@ describe("full picker: search and keys (EmojiPickerPopover2.swift lines 548-567,
     expect(controller.activeTab.peek()).toBeNull()
     expect(controller.handleKey(key("Enter"), "search")).toBe(true)
     expect(chosen).toEqual(["🎉"])
+  })
+
+  it("the name shown follows the search while the first result stays highlighted", () => {
+    const { controller } = picker(makeServices().services)
+    const names: (string | undefined)[] = []
+    const stop = effect(() => void names.push(controller.preview.get()?.info.shortcode))
+    controller.setQuery("ta")
+    controller.setQuery("tada")
+    stop()
+    expect(names.at(-1)).toBe("tada")
   })
 
   it("an initial query (typed in the reaction row) searches from the start", () => {

@@ -224,7 +224,8 @@ export class EmojiPickerController {
     })
     this.preview = computed(() => {
       const position = this.#highlight.get()
-      return position ? this.itemAt(position) ?? null : null
+      // Another search leaves the highlight where it is, over another emoji.
+      return (position && this.sections.get()[position.section]?.items[position.item]) || null
     })
     this.isEmpty = computed(() => this.isSearching.get() && this.sections.get().length === 0)
 
