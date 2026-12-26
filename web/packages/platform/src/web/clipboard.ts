@@ -25,7 +25,8 @@ export type ClipboardDocument = {
 }
 
 export type ClipboardEnv = {
-  readonly clipboard?: { writeText(text: string): Promise<void> }
+  readonly clipboard?: { writeText(text: string): Promise<void>; write?(items: unknown[]): Promise<void> }
+  readonly ClipboardItem?: ClipboardImageEnv["ClipboardItem"]
   readonly document: ClipboardDocument
 }
 
@@ -57,8 +58,20 @@ const copyWithTextarea = (document: ClipboardDocument, text: string): boolean =>
   return copied
 }
 
-/** Copy `text`; resolves true when it reached the clipboard. Call from a user gesture. */
-export const writeClipboardText = async (env: ClipboardEnv, text: string): Promise<boolean> => {
+/**
+ * Copy `text`, and `html` for apps that take formatting; resolves true when the text reached the clipboard. Call from
+ * a user gesture.
+ */
+export const writeClipboardText = async (env: ClipboardEnv, text: string, html?: string): Promise<boolean> => {
+  if (html && env.clipboard?.write && env.ClipboardItem) {
+    const blob = (type: string, content: string) => new Blob([content], { type })
+    try {
+      await env.clipboard.write([new env.ClipboardItem({ "text/plain": blob("text/plain", text), "text/html": blob("text/html", html) })])
+      return true
+    } catch {
+      // Refused: the text alone.
+    }
+  }
   if (env.clipboard) {
     try {
       await env.clipboard.writeText(text)

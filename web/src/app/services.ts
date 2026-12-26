@@ -63,7 +63,7 @@ export type AppServices = {
   /** Open an external link after the link allowlist. */
   readonly openExternal: (url: string) => void
   /** Write plain text to the clipboard. Resolves to whether it worked. */
-  readonly copyText: (text: string) => Promise<boolean>
+  readonly copyText: (text: string, html?: string) => Promise<boolean>
   /** An app link (`inline://`, `https://inline.chat/c/...`) to a destination, if Inline understands it. */
   readonly parseAppLink: (href: string) => Destination | undefined
   /** The link allowlist, as the composer wants it (normalized URL or null). */

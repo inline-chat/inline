@@ -76,9 +76,10 @@ export type ActionHooks = {
   readonly renameThread?: (chatId: ChatID) => void
   /**
    * The text the user has selected inside this message, trimmed, or
-   * undefined. With `quote`, the menu then offers Quote (Mac selection menu).
+   * undefined. The menu then offers Copy Selected Text and, with `quote`,
+   * Quote (Mac selection menu).
    */
-  readonly selectedText?: (target: MessageTarget) => string | undefined
+  readonly selection?: (target: MessageTarget) => { readonly text: string; readonly copy: () => void } | undefined
   /** Reply to the message with `markdown` (quote lines) added to its chat's composer. */
   readonly quote?: (target: MessageTarget, markdown: string) => void
   /** Start selecting messages in its chat with this one (Select). Without it Select is left out. */

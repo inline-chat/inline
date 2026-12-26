@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import type { MessageRowId } from "@inline/core-protocol"
 import type { MessageID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
@@ -30,6 +31,35 @@ describe("MessageSelection", () => {
     expect([...selection.selected.peek()]).toEqual(["other"])
     selection.toggle(id("bubble"))
     expect([...selection.selected.peek()].sort()).toEqual(["bubble", "other", "p1", "p2"])
+  })
+
+  it("has the Mac's keys while it is on: all, copy, forward and delete, but not a button's Return or a field's keys", () => {
+    const pressed: string[] = []
+    const say = (what: string) => () => void pressed.push(what)
+    const selection = new MessageSelection({
+      selectable: (rowId) => rowId !== "service",
+      order: () => [id("a"), id("service"), id("b"), id("c")],
+      onKey: { copy: say("copy"), forward: say("forward"), delete: say("delete") },
+    })
+    document.body.innerHTML = `<div><div id="root" tabindex="-1"></div><button></button><input></div>`
+    const detach = selection.attach(document.getElementById("root")!)
+    const key = (name: string, init: KeyboardEventInit = {}, target: Element = document.getElementById("root")!) => {
+      ;(target as HTMLElement).focus()
+      const event = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...init })
+      target.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect(key("a", { metaKey: true })).toBe(false)
+    selection.begin(id("b"))
+    expect(key("a", { metaKey: true })).toBe(true)
+    expect([...selection.selected.peek()]).toEqual(["b", "a", "c"])
+    expect([key("c", { metaKey: true }), key("Enter"), key("Backspace")]).toEqual([true, true, true])
+    expect(pressed).toEqual(["copy", "forward", "delete"])
+    expect([key("Enter", {}, document.querySelector("button")!), key("Backspace", {}, document.querySelector("input")!), key("c")]).toEqual([false, false, false])
+    expect(key("Escape")).toBe(true)
+    expect(key("c", { metaKey: true })).toBe(false)
+    expect(pressed).toHaveLength(3)
+    detach()
   })
 
   it("ends when its last message is deleted, and goes on with the others before", () => {

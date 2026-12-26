@@ -4,7 +4,9 @@
  * a selection with that message; while it is on, a click on a row adds or
  * removes it (and does nothing else: no link, no media), a Shift-click selects
  * from the last clicked row to it, Escape or Cancel ends it, and a bar takes
- * the composer's place with Forward and Delete.
+ * the composer's place with Forward and Delete. Its keys are the Mac's:
+ * Cmd/Ctrl+A selects what is loaded, Cmd/Ctrl+C copies, Return forwards and
+ * Delete asks.
  *
  * Rows never update for it: the controller marks the mounted rows
  * (`data-selected`, a tint and an accent edge through the CSSOM, which the
@@ -41,6 +43,8 @@ export type MessageSelectionOptions = {
   readonly group?: (rowId: MessageRowId) => readonly MessageRowId[] | undefined
   /** The loaded rows in the timeline's order, for a Shift-click (the page holds only the rows near the screen). */
   readonly order?: () => readonly MessageRowId[]
+  /** What the keys do with the selection. */
+  readonly onKey?: Readonly<Record<"copy" | "forward" | "delete", () => void>>
   /** Paint for a selected row (CSS values; tokens are `var(...)`). */
   readonly paint?: { readonly background: string; readonly edge: string }
 }
@@ -131,6 +135,30 @@ export class MessageSelection {
     if (next.size === 0) this.#active.set(false)
   }
 
+  /** Every loaded message that can be selected. */
+  selectAll(): void {
+    const rows = (this.#options.order?.() ?? []).filter((row) => this.#options.selectable(row))
+    if (this.#active.peek() && rows.length > 0) this.#selected.set(new Set([...this.#selected.peek(), ...rows]))
+  }
+
+  /** What a key does while selecting, or undefined when it is not the selection's. */
+  #keyed(event: KeyboardEvent): (() => void) | undefined {
+    const { onKey } = this.#options
+    const key = event.key.toLowerCase()
+    if (event.altKey || event.shiftKey || event.isComposing) return undefined
+    if (event.metaKey !== event.ctrlKey) {
+      if (key === "a") return () => this.selectAll()
+      // Words selected on the page are copied by the browser.
+      const text = (event.view?.getSelection() ?? undefined)?.isCollapsed === false
+      return key === "c" && !text ? onKey?.copy : undefined
+    }
+    if (event.metaKey) return undefined
+    if (key === "delete" || key === "backspace") return onKey?.delete
+    // On a button Return presses it.
+    const pressed = (event.target as Element | null)?.closest?.("button, a, summary, [role=button], [role=link]")
+    return key === "enter" && !pressed ? onKey?.forward : undefined
+  }
+
   /** End the selection. */
   clear(): void {
     this.#selected.set(new Set())
@@ -199,17 +227,28 @@ export class MessageSelection {
     const onPress = (event: MouseEvent) => {
       if (this.#active.peek() && event.shiftKey) event.preventDefault()
     }
-    const onKey = (event: KeyboardEvent) => {
-      if (!this.#active.peek() || event.key !== "Escape" || event.defaultPrevented) return
-      // Escape in the Forward picker or the confirmation closes that, not the selection.
-      if ((event.target as Element | null)?.closest?.("dialog, [popover], [data-ui-layer]")) return
-      // Only this pane's selection (another pane may show the same chat).
+    /** A key meant for this selection: not for the Forward picker, the confirmation or a field, nor for another pane. */
+    const isOurs = (event: KeyboardEvent) => {
+      if (!this.#active.peek() || event.defaultPrevented) return false
+      if ((event.target as Element | null)?.closest?.("dialog, [popover], [data-ui-layer]")) return false
       const pane = root.parentElement ?? root
       const active = doc.activeElement
-      if (active && active !== doc.body && !pane.contains(active)) return
+      return !active || active === doc.body || pane.contains(active)
+    }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !isOurs(event)) return
       event.preventDefault()
       event.stopPropagation()
       this.clear()
+    }
+    // Before the commands of the message in focus, which have some of these keys too.
+    const onKey = (event: KeyboardEvent) => {
+      if (!isOurs(event) || (event.target as Element | null)?.closest?.("input, textarea, [contenteditable=true]")) return
+      const run = this.#keyed(event)
+      if (!run) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) run()
     }
     // New rows (scrolling, history loading) are marked as they mount; only while selecting.
     const observer = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(() => mark())
@@ -227,7 +266,8 @@ export class MessageSelection {
     root.addEventListener("pointerdown", touched, true)
     root.addEventListener("contextmenu", touched, true)
     root.addEventListener("focusin", touched, true)
-    doc.addEventListener("keydown", onKey)
+    doc.addEventListener("keydown", onEscape)
+    doc.addEventListener("keydown", onKey, true)
     return () => {
       stop()
       observer?.disconnect()
@@ -236,7 +276,8 @@ export class MessageSelection {
       root.removeEventListener("pointerdown", touched, true)
       root.removeEventListener("contextmenu", touched, true)
       root.removeEventListener("focusin", touched, true)
-      doc.removeEventListener("keydown", onKey)
+      doc.removeEventListener("keydown", onEscape)
+      doc.removeEventListener("keydown", onKey, true)
       for (const element of marked) unmark(element)
       marked.clear()
       delete root.dataset["selecting"]
