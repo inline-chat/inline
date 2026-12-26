@@ -154,6 +154,23 @@ describe("capturing the boot snapshot", () => {
     expect(tight.snapshot.client.store.rows.some((row) => row.kind === "member")).toBe(false)
   })
 
+  it("brings back a voice message's waveform and a photo's preview as the bytes they were", async () => {
+    const data = account()
+    const waveform = Uint8Array.from({ length: 300 }, (_, index) => index % 256)
+    const stripped = new Uint8Array([1, 40, 30, 255, 0])
+    const media = [
+      { kind: "voice", voice: { id: "3", durationMs: 4000, waveform } },
+      { kind: "photo", photo: { id: "9", sizes: [], stripped } },
+    ]
+    const window = data.window.map((row, index) => (media[index] ? { ...row, media: media[index] } : row)) as typeof data.window
+    const { session } = await running({ ...data, window })
+    const read = parseBootSnapshot(captureBootSnapshot(session, options)!.text, BUILD)
+    if (!("snapshot" in read)) throw new Error(read.problem)
+    const rows = read.snapshot.client.store.rows.filter((row) => row.kind === "message" && row.media)
+    expect(rows).toEqual(window.slice(0, 2))
+    expect(rows[0]).toMatchObject({ media: { voice: { waveform: expect.any(Uint8Array) as Uint8Array } } })
+  })
+
   it("leaves the chat out while its window has not loaded", async () => {
     const time = manualTime()
     const core = coreHarness(time)

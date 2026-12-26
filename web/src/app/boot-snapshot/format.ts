@@ -21,7 +21,7 @@ export const BOOT_SNAPSHOT_FORMAT = "inline.boot-snapshot"
  * Builds are compared too (below), so this matters for a development
  * server, whose build ID is fixed while the code changes.
  */
-export const BOOT_SNAPSHOT_VERSION = 1
+export const BOOT_SNAPSHOT_VERSION = 2
 
 /**
  * The most the serialized snapshot may be, in UTF-16 code units (what
@@ -93,6 +93,25 @@ const isClientData = (value: unknown): value is ClientSnapshotData => {
 }
 
 /**
+ * How a row's bytes (a voice message's waveform, a photo's preview) are
+ * written: JSON has none, and a `Uint8Array` would come back as an object
+ * that only looks like one. An object with this one key holds them in base64.
+ */
+export const BYTES_KEY = "$bytes"
+
+/** Put the bytes back in place, everywhere under `value`. */
+const reviveBytes = (value: unknown): void => {
+  if (!isRecord(value)) return
+  for (const key in value) {
+    const inner = value[key]
+    if (!isRecord(inner)) continue
+    const bytes = inner[BYTES_KEY]
+    if (typeof bytes === "string") value[key] = Uint8Array.from(atob(bytes), (char) => char.charCodeAt(0))
+    else reviveBytes(inner)
+  }
+}
+
+/**
  * Parse and check a stored snapshot for this build. The rows' inner fields
  * are trusted: the same build wrote them with the same row types.
  */
@@ -103,6 +122,7 @@ export const parseBootSnapshot = (
   let value: unknown
   try {
     value = JSON.parse(text)
+    reviveBytes(value)
   } catch {
     return { problem: "damaged" }
   }

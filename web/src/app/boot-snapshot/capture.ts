@@ -20,6 +20,7 @@ import {
   BOOT_SNAPSHOT_BUDGET,
   BOOT_SNAPSHOT_FORMAT,
   BOOT_SNAPSHOT_VERSION,
+  BYTES_KEY,
   SNAPSHOT_FACES,
   SNAPSHOT_ROWS_ABOVE_PLACE,
   SNAPSHOT_SIDEBAR_ITEMS,
@@ -121,6 +122,11 @@ const withSidebarItems = (data: ClientSnapshotData, count: number): ClientSnapsh
   })
 }
 
+const serialize = (snapshot: BootSnapshot): string =>
+  JSON.stringify(snapshot, (_key, value: unknown) =>
+    value instanceof Uint8Array ? { [BYTES_KEY]: btoa(Array.from(value, (byte) => String.fromCharCode(byte)).join("")) } : value,
+  )
+
 /**
  * Capture what to paint the next start from. Undefined when nothing fits
  * the budget (or the session is gone); the caller then erases what is stored.
@@ -194,13 +200,13 @@ export const captureBootSnapshot = (session: CaptureSession, options: CaptureOpt
   const dropped: Dropped[] = []
   let withChat = chat !== undefined
   let snapshot = make(data, withChat)
-  let text = JSON.stringify(snapshot)
+  let text = serialize(snapshot)
   if (text.length > budget && data.queries.some((entry) => isPeople(entry.query))) {
     // The faces go before the messages.
     data = withoutQuery(data, isPeople)
     dropped.push("people")
     snapshot = make(data, withChat)
-    text = JSON.stringify(snapshot)
+    text = serialize(snapshot)
   }
   if (text.length > budget && withChat) {
     // Then the chat window: the sidebar is what every start shows.
@@ -208,14 +214,14 @@ export const captureBootSnapshot = (session: CaptureSession, options: CaptureOpt
     withChat = false
     dropped.push("chat")
     snapshot = make(data, withChat)
-    text = JSON.stringify(snapshot)
+    text = serialize(snapshot)
   }
   for (let count = sidebarLength(data); text.length > budget && count > 0; ) {
     count = Math.floor(count / 2)
     data = withSidebarItems(data, count)
     if (!dropped.includes("sidebarRows")) dropped.push("sidebarRows")
     snapshot = make(data, withChat)
-    text = JSON.stringify(snapshot)
+    text = serialize(snapshot)
   }
   if (text.length > budget) return undefined
   return { snapshot, text, dropped }
