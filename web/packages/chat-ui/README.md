@@ -152,7 +152,7 @@ Framework-free, pure and total like the text model. Input is a `MessageRow` (or 
 | `attachmentModels(row, { style })` | URL previews and external tasks in order; unknown kinds left out |
 | `urlPreviewModel(preview)`, `prefersLargeMedia` | The Mac's large-or-compact rule (what the server asks for; a video with a picture when it says nothing), title and source fallbacks, " • " subtitle, 110 / 420 character description caps, 260 (bubble) or 350 (minimal) wide, a post on X as its words (`body`), with or without a picture, and the author's line for YouTube and X. `link` is set only for a safe web link; external streams too; embeds are never framed |
 | `externalTaskModel(task)`, `externalTaskHeadline(model, name)` | "Ada created a Linear issue", "Ada will do", "Unassigned"; "Untitled" |
-| `buttonRowsModel(actions, claimed)`, `buttonsById(actions, ids)`, `buttonModel`, `grantReason(requirement, names)` | Button behaviors (`callback`, `copy`, `openUrl` with a `SafeLink`, `openLink`, `compose` trimmed to 1 to 4000 characters, `unavailable` with "This action isn’t available"), confirm dialogs, the Mac's grant wording |
+| `buttonRowsModel(actions, claimed)`, `buttonRowHeight(row)` (taller when a button has a second line), `buttonsById(actions, ids)`, `buttonModel`, `grantReason(requirement, names)` | Button behaviors (`callback`, `copy`, `openUrl` with a `SafeLink`, `openLink`, `compose` trimmed to 1 to 4000 characters, `unavailable` with "This action isn’t available"), confirm dialogs, the Mac's grant wording |
 
 `openUrl` buttons are stricter than the Mac: a scheme `safeLink` refuses (including other apps' schemes such as `codex://`, which the Mac opens after a confirmation) makes the button unavailable.
 

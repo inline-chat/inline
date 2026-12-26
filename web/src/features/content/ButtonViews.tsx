@@ -7,7 +7,7 @@
  */
 
 import * as stylex from "@stylexjs/stylex"
-import type { ButtonModel, ButtonRowsModel } from "@inline/chat-ui"
+import { buttonRowHeight, type ButtonModel, type ButtonRowsModel } from "@inline/chat-ui"
 import { Progress, sx } from "@inline/ui/solid"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -41,6 +41,21 @@ function ReasonLines(props: { reasons: Reasons; style: stylex.StyleXStyles }) {
   )
 }
 
+/** The label, and under a bubble the second line; the button's tooltip has what is cut off. */
+function Label(props: { button: ButtonModel; grow?: boolean }) {
+  const subtitle = () => (props.grow ? props.button.subtitle : undefined)
+  return (
+    <Show when={subtitle()} fallback={<span {...stylex.attrs(styles.label)}>{props.button.label}</span>}>
+      {(line) => (
+        <span title={`${props.button.label}\n${line()}`} {...stylex.attrs(styles.lines)}>
+          <span {...stylex.attrs(styles.label)}>{props.button.label}</span>
+          <span {...sx(styles.label, styles.subtitle, props.button.style === "default" && styles.subtitlePlain)}>{line()}</span>
+        </span>
+      )}
+    </Show>
+  )
+}
+
 function ActionButton(props: { button: ButtonModel; ctx: RowContent; reasons: Reasons; grow?: boolean }) {
   const presentation = createMemo(() => presentButton(props.button, props.ctx.env.canUse))
   const pending = () => props.ctx.runner.isPending(props.button.actionId).get()
@@ -66,7 +81,7 @@ function ActionButton(props: { button: ButtonModel; ctx: RowContent; reasons: Re
           {...sx(...look(), !props.ctx.env.handlers.onAction && styles.disabled)}
         >
           {pending() && <Progress variant="spinner" label="Waiting for the bot" />}
-          <span {...stylex.attrs(styles.label)}>{props.button.label}</span>
+          <Label button={props.button} grow={props.grow} />
         </button>
       }
     >
@@ -80,7 +95,7 @@ function ActionButton(props: { button: ButtonModel; ctx: RowContent; reasons: Re
             onClick={(event) => props.ctx.env.handlers.onExternalLink?.(link(), event)}
             {...sx(...look())}
           >
-            <span {...stylex.attrs(styles.label)}>{props.button.label}</span>
+            <Label button={props.button} grow={props.grow} />
             <ExternalIcon />
           </a>
         )}
@@ -88,7 +103,7 @@ function ActionButton(props: { button: ButtonModel; ctx: RowContent; reasons: Re
       <Match when={reasonOf(presentation())}>
         {(reason) => (
           <button type="button" disabled aria-describedby={props.reasons.idOf(reason())} {...sx(...look(), styles.disabled)}>
-            <span {...stylex.attrs(styles.label)}>{props.button.label}</span>
+            <Label button={props.button} grow={props.grow} />
           </button>
         )}
       </Match>
@@ -104,7 +119,7 @@ export function ButtonRows(props: { model: ButtonRowsModel; ctx: RowContent }) {
       <div role="group" aria-label="Message actions" {...stylex.attrs(styles.rows)}>
         <For each={props.model.rows} keyed={(row) => row.map((button) => button.key).join("|")}>
           {(row) => (
-            <div {...stylex.attrs(styles.row)}>
+            <div {...sx(styles.row, dynamic.rowHeight(`${buttonRowHeight(row())}px`))}>
               <For each={row()} keyed={(button) => button.key}>
                 {(button) => <ActionButton button={button()} ctx={props.ctx} reasons={reasons} grow />}
               </For>
@@ -169,11 +184,21 @@ const styles = stylex.create({
     userSelect: "none",
   },
   label: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
+  lines: { display: "flex", flexDirection: "column", minInlineSize: 0, textAlign: "center", lineHeight: "18px" },
+  subtitle: {
+    fontSize: `clamp(10px, ${chatText.messageFontSize} - 2px, 18px)`,
+    fontWeight: font.weightRegular,
+    lineHeight: "14px",
+    opacity: 0.75,
+  },
+  subtitlePlain: { color: color.secondaryLabel, opacity: 1 },
   disabled: { opacity: 0.5 },
   reasons: { display: "flex", flexDirection: "column", fontSize: font.sizeSubheadline, lineHeight: "14px", color: color.secondaryLabel },
   reasonsUnderBubble: { paddingInline: space.sm },
   reasonsInCard: { order: 1, flexBasis: "100%" },
 })
+
+const dynamic = stylex.create({ rowHeight: (height: string) => ({ gridAutoRows: `minmax(${height}, auto)` }) })
 
 const toneStyles = stylex.create({
   default: {

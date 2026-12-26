@@ -1,7 +1,7 @@
 import type { ExternalTaskAttachment, MessageActionButton, MessageActionRows, PhotoInfo, UrlPreviewAttachment } from "@inline/core-protocol"
 import type { InlineID, PhotoID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { buttonRowsModel, buttonsById, grantReason, unavailableActionText } from "./buttons"
+import { buttonRowHeight, buttonRowsModel, buttonsById, grantReason, unavailableActionText } from "./buttons"
 import { externalTaskHeadline, externalTaskModel } from "./external-task"
 import { attachmentModels } from "./model"
 import { urlPreviewModel } from "./url-preview"
@@ -169,6 +169,15 @@ describe("bot buttons", () => {
     style: "default",
     action,
     ...extra,
+  })
+
+  it("makes every button of a row taller when one has a second line", () => {
+    const { rows } = buttonRowsModel([
+      [button("a", { kind: "callback" }, { subtitle: "on main" }), button("b", { kind: "callback" })],
+      [button("c", { kind: "callback" })],
+    ])
+    expect(rows[0]!.map((item) => item.subtitle)).toEqual(["on main", undefined])
+    expect(rows.map(buttonRowHeight)).toEqual([42, 28])
   })
 
   it("resolves behaviors and refuses unsafe URLs", () => {

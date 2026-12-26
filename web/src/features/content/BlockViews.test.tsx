@@ -51,6 +51,21 @@ const one = (root: ParentNode, selector: string) => {
 }
 
 describe("buttons", () => {
+  it("draw a second line under the label", () => {
+    const button = (actionId: string, subtitle?: string) => ({
+      actionId,
+      text: actionId,
+      style: "default" as const,
+      action: { kind: "callback" as const },
+      ...(subtitle ? { subtitle } : {}),
+    })
+    const root = show((text) => [{ kind: "paragraph", text: text("Ready") }], { actions: [[button("Run", "on main"), button("Stop")]] })
+    const [run, stop] = all(root, "button")
+    expect(run!.textContent).toBe("Runon main")
+    expect(one(run!, "[title]").title).toBe("Run\non main")
+    expect(stop!.textContent).toBe("Stop")
+  })
+
   it("say once, under all of them, why somebody cannot use them", () => {
     const button = (actionId: string, text: string, requiredGrant?: "approve") => ({
       actionId,

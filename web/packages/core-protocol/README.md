@@ -78,6 +78,7 @@ UI-to-core only; every one uses an RPC or field the server already has. An older
 - Query `agentWork { chatId }` with `AgentWorkResource` and `AgentWork`: the agents at work in a chat, live only.
 - Intent `stopAgent { chatId, sessionId }`; its `confirmed` carries the bot's `answer`.
 - Query `composeSuggestion { chatId }` with `ComposeSuggestionResource { text? }`, live only, and intent `dismissSuggestion { chatId }`, `confirmed` at once.
+- `MessageActionButton.subtitle`: a button's second line.
 - `sendText.nudge`: a Nudge, whose `text` is its emoji. Its row has the media `{ kind: "nudge" }` from the start.
 
 ## Changes on 30 November and 1 December (all additive and optional)

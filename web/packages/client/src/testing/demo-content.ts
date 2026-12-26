@@ -458,7 +458,7 @@ export const botMessage = (
         text: text.text,
         extras: {
           blockContent: { blocks: [{ kind: { oneofKind: "paragraph", paragraph } }] },
-          actions: approval([openUrl("dashboard", "Open dashboard"), copyText("copy-build", "Copy build ID", String(build))]),
+          actions: approval([{ ...openUrl("dashboard", "Open dashboard"), subtitle: "Canary at 5 % for an hour" }, copyText("copy-build", "Copy build ID", String(build))]),
         },
       }
     }

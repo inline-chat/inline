@@ -342,6 +342,7 @@ describe("attachments, headers, service, buttons", () => {
                   style: MessageAction_Style.PRIMARY,
                   action: { oneofKind: "callback", callback: { data: new Uint8Array([1]) } },
                   confirm: { title: "Sure?", confirmText: "Yes" },
+                  subtitle: " on main ",
                   requiredGrant: AgentGrantRequirement.APPROVE,
                 },
                 {
@@ -385,6 +386,7 @@ describe("attachments, headers, service, buttons", () => {
           style: "primary",
           action: { kind: "callback" },
           confirm: { title: "Sure?", confirmText: "Yes" },
+          subtitle: "on main",
           requiredGrant: "approve",
         },
         { actionId: "copy", text: "Copy", style: "default", action: { kind: "copyText", text: "abc" } },

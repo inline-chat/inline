@@ -272,6 +272,8 @@ export type MessageActionKind =
 export type MessageActionButton = {
   actionId: string
   text: string
+  /** A second line under the label. */
+  subtitle?: string
   style: "default" | "primary" | "destructive"
   action: MessageActionKind
   confirm?: { title: string; text?: string; confirmText?: string }

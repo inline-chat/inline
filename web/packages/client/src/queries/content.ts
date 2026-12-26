@@ -598,6 +598,7 @@ const actionButton = (value: unknown): MessageActionButton | undefined => {
   return {
     actionId,
     text: text(action.text) ?? "",
+    ...opt("subtitle", nonEmpty(text(action.subtitle)?.trim())),
     style: enumValue(actionStyle, action.style) ?? "default",
     action: actionKind(action.action),
     ...(confirm
