@@ -127,7 +127,15 @@ export type ChatPaneOptions = {
   readonly clock: TimelineClock
   readonly frames: FrameSource
   readonly hooks?: ChatPaneHooks
+  /** The entry of the pane's history on screen (`Workspace.currentEntry`): each navigation has its own. */
+  readonly entry?: () => object | undefined
 }
+
+/**
+ * The history entries whose message was gone to. A pane is built again when the window's width changes, and when the
+ * reader comes back from another chat: it goes to the place they were reading then, not to the message once more.
+ */
+const landed = new WeakSet<object>()
 
 /** What is kept per chat in the workspace's view-state bag. */
 type ChatViewState = { readonly place?: SavedPlace }
@@ -184,6 +192,8 @@ export class OpenChat {
    */
   readonly source: ReadSignal<OpenChatSource | undefined>
   #target: ChatPaneTarget
+  /** Taken with the target: by the time the place is saved, the pane may be at another. */
+  #entry: object | undefined
   readonly #lease: ChatLease
   readonly #typing: ChatTypingModel
   readonly #options: ChatPaneOptions
@@ -197,7 +207,9 @@ export class OpenChat {
     this.#options = options
     this.chatId = target.chatId
     this.drafts = options.session.drafts
-    const anchor: WindowAnchor | undefined = target.messageId ? { around: target.messageId } : undefined
+    this.#entry = options.entry?.()
+    const linked = this.#linkedMessage()
+    const anchor: WindowAnchor | undefined = linked ? { around: linked } : undefined
     this.#lease = options.session.openChat(target.chatId, anchor)
     const model = this.#lease.model
     this.model = model
@@ -324,6 +336,7 @@ export class OpenChat {
   retarget(target: ChatPaneTarget): void {
     const previous = this.#target
     this.#target = target
+    this.#entry = this.#options.entry?.()
     if (target.messageId && target.messageId !== previous.messageId) {
       this.timeline.jumpToMessage(target.messageId, { highlight: true })
     }
@@ -365,8 +378,14 @@ export class OpenChat {
     this.#lease.release()
   }
 
+  /** The destination's message, until this navigation has been to it. */
+  #linkedMessage(): MessageID | undefined {
+    return this.#entry && landed.has(this.#entry) ? undefined : this.#target.messageId
+  }
+
   #openTarget(window: ChatWindowState): OpenTarget {
-    if (this.#target.messageId) return { kind: "message", messageId: this.#target.messageId, highlight: true }
+    const linked = this.#linkedMessage()
+    if (linked) return { kind: "message", messageId: linked, highlight: true }
     const stored = this.#options.session.workspace.viewState.get<ChatViewState>(this.#target.destination)
     if (stored && isSavedPlace(stored.place)) return { kind: "place", place: stored.place }
     const unread = this.model.readState.peek()?.unreadCount ?? 0
@@ -374,7 +393,9 @@ export class OpenChat {
     return { kind: "latest" }
   }
 
+  /** The timeline has a place to save only once it is where it was told to go. */
   #savePlace(place: SavedPlace | null): void {
+    if (this.#entry && this.#target.messageId) landed.add(this.#entry)
     const viewState = this.#options.session.workspace.viewState
     const destination: Destination = { kind: "chat", chatId: this.chatId }
     viewState.set(destination, place ? ({ place } satisfies ChatViewState) : undefined)

@@ -96,6 +96,7 @@ export function ChatPane(props: ChatPaneProps) {
       timeZone: services.timeZone,
       clock: services.timelineClock,
       frames: services.frames,
+      entry: () => shell.session.workspace.currentEntry(paneId),
       hooks: {
         onSwitch: () => metrics.chatSwitchStarted(),
         onRowsShown: () => {

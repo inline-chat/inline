@@ -247,6 +247,66 @@ describe("ChatPaneModel", () => {
     })
   })
 
+  it("goes to a linked message once for each time it is opened, not each time the pane is built again", async () => {
+    const s = setup()
+    const { workspace } = s.session
+    const paneId = workspace.focusedPaneId.peek()
+    const build = () => {
+      const fake = createFakeHost({ viewportHeight: 200 })
+      const pane = new ChatPaneModel({ ...s.options, clock: fake.clock, frames: fake.frames, entry: () => workspace.currentEntry(paneId) })
+      pane.follow(paneDestination(workspace, paneId))
+      const chat = pane.current.peek()!
+      /** Render what the timeline wants, so it can go where it is told. */
+      const show = () => {
+        for (let turn = 0; turn < 3; turn += 1) {
+          fake.setRows(chat.timeline.rendered.peek().map(({ key }) => ({ key, height: 40 })))
+          fake.advance(1_000)
+        }
+      }
+      return {
+        pane,
+        chat,
+        show: () => {
+          chat.timeline.attach(fake.host)
+          show()
+        },
+        toLatest: () => {
+          chat.timeline.jumpToLatest()
+          show()
+        },
+      }
+    }
+    s.pane.dispose()
+    const link = { kind: "message", chatId: cid(5), messageId: mid(3) } as const
+    workspace.open(link)
+    const rows = Array.from({ length: 40 }, (_, index) => message(5, index + 1))
+    let view = build()
+    await s.answer(5, rows)
+    expect(view.chat.timeline.mode.peek()).toBe("target")
+
+    // Built again before it got there: it still has to go.
+    view.pane.dispose()
+    view = build()
+    expect(view.chat.timeline.mode.peek()).toBe("target")
+    view.show()
+    expect(view.chat.timeline.highlight.peek()?.key).toContain("5:3")
+
+    // There, and the reader has gone on to the newest: that is where the next one opens.
+    view.toLatest()
+    view.pane.dispose()
+    view = build()
+    expect(view.chat.timeline.mode.peek()).not.toBe("target")
+    expect(view.chat.timeline.highlight.peek()).toBeNull()
+
+    // The same link opened from elsewhere is another navigation.
+    view.pane.dispose()
+    workspace.open({ kind: "chat", chatId: cid(6) })
+    workspace.open(link)
+    view = build()
+    expect(view.chat.timeline.mode.peek()).toBe("target")
+    view.pane.dispose()
+  })
+
   it("opens a message link around that message", () => {
     const s = setup()
     s.session.workspace.open({ kind: "message", chatId: cid(5), messageId: mid(40) })
