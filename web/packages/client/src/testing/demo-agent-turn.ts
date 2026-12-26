@@ -37,6 +37,9 @@ export class DemoAgentTurn {
   /** The agent calls; undefined for every other one. */
   handle(input: RpcCall["input"]): RpcOutcome | undefined {
     switch (input.oneofKind) {
+      case "getAgentRuntime":
+        // The demo's bots have no bridge that could go away.
+        return { result: { oneofKind: "getAgentRuntime", getAgentRuntime: {} } }
       case "getAgentSessionStates": {
         const chatId = inputPeerChatId(input.getAgentSessionStates.peerId)
         const sessions = chatId !== undefined && chatId === this.host.account.agentAtWork ? [this.session(chatId)] : []

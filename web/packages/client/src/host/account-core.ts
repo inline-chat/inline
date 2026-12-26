@@ -84,7 +84,7 @@ import { HostMedia, nameForType } from "./media"
 import { HostSearch } from "./search"
 import { sendComposeAction } from "../realtime/transactions/send-compose-action"
 import { getMessages } from "../realtime/transactions"
-import { agentSessions } from "./account-actions"
+import { agentOffline, agentSessions } from "./account-actions"
 import { AgentWorkStore } from "./agent-work"
 import { SuggestionStore } from "./suggestions"
 import { inputPeerForChat, type PeerContext } from "./peers"
@@ -319,6 +319,7 @@ export class AccountCore implements QueryAccount {
       ...peers,
       online,
       ask: (chatId) => options.track(agentSessions(this.realtime, this.db, chatId)),
+      askOffline: (botUserId) => options.track(agentOffline(this.realtime, botUserId)),
       onChange: (chatId) => options.onAgentWorkChange?.(chatId),
     })
     this.suggestions = new SuggestionStore({

@@ -9,7 +9,9 @@
  *
  * A report never replaces a later one of the same session, whatever order
  * they come in: the bridge numbers them (`revision`). An agent whose bridge
- * went offline shows no work, since nothing is there to stop.
+ * went offline shows no work, since nothing is there to stop; an agent that an
+ * answer has at work is asked about (`GET_AGENT_RUNTIME`), since the server
+ * keeps the state a bridge left when it went.
  */
 import { AgentRunState, AgentRuntimeStatus, type AgentSession, type Update } from "@inline-chat/protocol/core"
 import type { AgentWork } from "@inline/core-protocol"
@@ -19,6 +21,8 @@ import { chatOfPeer, type PeerContext } from "./peers"
 export type AgentWorkOptions = PeerContext & {
   /** One chat's sessions, from the server. */
   ask: (chatId: ChatID) => Promise<readonly AgentSession[]>
+  /** Whether an agent's bridge is offline, or undefined when nobody can say. */
+  askOffline: (botUserId: UserID) => Promise<boolean | undefined>
   online: () => boolean
   onChange: (chatId: ChatID) => void
 }
@@ -52,8 +56,12 @@ const supersedes = (next: Held, held: Held) =>
 export class AgentWorkStore {
   private readonly held = new Map<string, Held>()
   private readonly offline = new Set<UserID>()
-  /** Chats asked for on this connection. */
+  /** Chats asked for on this connection, or waiting for one. */
   private readonly asked = new Set<ChatID>()
+  /** Agents asked about on this connection, or heard of since. */
+  private readonly heardOf = new Set<UserID>()
+  /** Agents an update spoke of since they were asked about: it is newer than the answer. */
+  private readonly told = new Set<UserID>()
   private order = 0
   private connection = 0
   private stopped = false
@@ -73,8 +81,10 @@ export class AgentWorkStore {
 
   /** The chat is shown: ask for its sessions, once per connection. */
   want(chatId: ChatID) {
-    if (this.stopped || !this.options.online() || this.asked.has(chatId)) return
+    if (this.stopped || this.asked.has(chatId)) return
     this.asked.add(chatId)
+    // `reconnected` has it asked.
+    if (!this.options.online()) return
     const since = this.order
     const connection = this.connection
     this.options.ask(chatId).then(
@@ -97,6 +107,7 @@ export class AgentWorkStore {
     this.connection += 1
     const chats = [...this.asked]
     this.asked.clear()
+    this.heardOf.clear()
     for (const chatId of chats) this.options.onChange(chatId)
   }
 
@@ -109,8 +120,11 @@ export class AgentWorkStore {
         const chatId = session && chatOfPeer(session.peerId, makeUserId(session.botUserId), this.options)
         if (chatId) this.report(session, chatId)
       } else if (update.oneofKind === "agentRuntime" && update.agentRuntime.runtime) {
-        const { botUserId, status } = update.agentRuntime.runtime
-        this.runtime(makeUserId(botUserId), status === AgentRuntimeStatus.OFFLINE)
+        const { status } = update.agentRuntime.runtime
+        const botUserId = makeUserId(update.agentRuntime.runtime.botUserId)
+        this.heardOf.add(botUserId)
+        this.told.add(botUserId)
+        this.runtime(botUserId, status === AgentRuntimeStatus.OFFLINE)
       }
     }
   }
@@ -121,7 +135,10 @@ export class AgentWorkStore {
   }
 
   private answered(chatId: ChatID, sessions: readonly AgentSession[], since: number) {
-    for (const session of sessions) this.report(session, chatId)
+    for (const session of sessions) {
+      this.report(session, chatId)
+      if (session.state && SHOWN[session.state.runState]) this.askRuntime(makeUserId(session.botUserId))
+    }
     const named = new Set(sessions.map((session) => keyOf(chatId, makeUserId(session.botUserId))))
     for (const [key, entry] of this.held) {
       if (entry.chatId === chatId && !named.has(key) && entry.order <= since) this.drop(key, entry)
@@ -152,6 +169,20 @@ export class AgentWorkStore {
     for (const [other, entry] of entries) if (other !== key) this.drop(other, entry)
     this.held.set(key, next)
     this.options.onChange(chatId)
+  }
+
+  private askRuntime(botUserId: UserID) {
+    if (this.heardOf.has(botUserId)) return
+    this.heardOf.add(botUserId)
+    this.told.delete(botUserId)
+    const connection = this.connection
+    this.options.askOffline(botUserId).then(
+      (offline) => {
+        if (this.stopped || connection !== this.connection || offline === undefined || this.told.has(botUserId)) return
+        this.runtime(botUserId, offline)
+      },
+      () => undefined,
+    )
   }
 
   private runtime(botUserId: UserID, offline: boolean) {

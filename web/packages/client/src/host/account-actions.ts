@@ -14,6 +14,7 @@
  * outbox, and made on the next connection when this one ends first.
  */
 import {
+  AgentRuntimeStatus,
   AgentSessionControl,
   Method,
   RpcError_Code,
@@ -461,6 +462,24 @@ export const agentSessions = async (realtime: RealtimeClient, db: Db, chatId: Ch
     ),
   )
   return sessions
+}
+
+/** Whether an agent's bridge is offline; undefined for one that never reported (an older bridge, another bot). */
+export const agentOffline = async (realtime: RealtimeClient, botUserId: UserID): Promise<boolean | undefined> => {
+  let offline: boolean | undefined
+  await realtime.execute(
+    new RpcQueryTransaction(
+      Method.GET_AGENT_RUNTIME,
+      { oneofKind: "getAgentRuntime", getAgentRuntime: { botUserId: BigInt(botUserId) } },
+      (result) => {
+        if (result?.oneofKind !== "getAgentRuntime") throw new Error("invalid")
+        const { runtime } = result.getAgentRuntime
+        offline = runtime && runtime.status === AgentRuntimeStatus.OFFLINE
+      },
+      {},
+    ),
+  )
+  return offline
 }
 
 const botSummary = (user: { id: bigint; firstName?: string; lastName?: string; username?: string }): BotSummary => ({

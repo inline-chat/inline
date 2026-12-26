@@ -1,5 +1,6 @@
 import {
   AgentRunState,
+  AgentRuntime,
   AgentRuntimeStatus,
   AgentSession,
   AgentSessionControl,
@@ -38,18 +39,23 @@ const session = ({ id = 1n, chat = 10n, bot = BOT, run, revision, updatedAt = re
     state: { runState: run, revision, updatedAt },
   })
 
-const boot = async () => {
+const boot = async ({ online = true } = {}) => {
   const mh = new ModelHost()
   running.push(mh)
   mh.model.addUser(BOT, "Codex")
   mh.model.addUser(3n, "Bo")
   mh.model.addChat({ id: 10n, title: "Checkout", participants: [BOT, 3n] })
   mh.model.addChat({ id: 11n, title: "Reply", participants: [BOT, 3n] })
-  const server = { sessions: [] as AgentSession[], asked: 0 }
+  const server = { sessions: [] as AgentSession[], asked: 0, runtime: undefined as AgentRuntimeStatus | undefined, askedRuntime: 0 }
   mh.respond = (_method, input) => {
     if (input.oneofKind === "getAgentSessionStates") {
       server.asked += 1
       return { result: { oneofKind: "getAgentSessionStates", getAgentSessionStates: { sessions: server.sessions } } }
+    }
+    if (input.oneofKind === "getAgentRuntime") {
+      server.askedRuntime += 1
+      const runtime = server.runtime !== undefined ? AgentRuntime.create({ botUserId: BOT, status: server.runtime }) : undefined
+      return { result: { oneofKind: "getAgentRuntime", getAgentRuntime: { runtime } } }
     }
     if (input.oneofKind === "controlAgentSession") {
       return { result: { oneofKind: "controlAgentSession", controlAgentSession: { interactionId: 5n } } }
@@ -57,7 +63,7 @@ const boot = async () => {
     return undefined
   }
   await mh.seedDisk()
-  await mh.start()
+  await mh.start(online ? {} : { online: false })
   const push = async (...reports: Report[]) => {
     await mh.transport.pushUpdates(
       reports.map(
@@ -131,6 +137,33 @@ describe("what agents do in a chat", () => {
     expect(states()).toEqual([])
     await push({ id: 9n, run: WORKING, revision: 1n, updatedAt: 9n })
     expect(states()).toEqual(["working"])
+  })
+
+  it("asks once it is online about a chat that was opened before", async () => {
+    const { mh, server, states } = await boot({ online: false })
+    server.sessions = [session({ run: WORKING, revision: 3n })]
+    mh.ui.subscribeTo(5, { kind: "agentWork", chatId: chat })
+    await mh.time.advance(100)
+    expect(server.asked).toBe(0)
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+    await mh.synced()
+    expect(server.asked).toBe(1)
+    expect(states()).toEqual(["working"])
+  })
+
+  it("shows nothing for an agent whose bridge went offline before the chat was opened, and asks about it once", async () => {
+    const { mh, server, states, open } = await boot()
+    server.sessions = [session({ run: WORKING, revision: 3n })]
+    server.runtime = AgentRuntimeStatus.OFFLINE
+    await open()
+    expect(states()).toEqual([])
+    mh.ui.post({ kind: "unsubscribe", sub: 5 })
+    await open(6)
+    expect(states(6)).toEqual([])
+    expect(server.askedRuntime).toBe(1)
+    server.runtime = AgentRuntimeStatus.ONLINE
+    await mh.reconnect()
+    expect(states(6)).toEqual(["working"])
   })
 
   it("shows nothing for an agent whose bridge is offline", async () => {
