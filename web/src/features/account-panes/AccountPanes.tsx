@@ -1079,13 +1079,15 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                               value={entry().member.userId}
                               defaultChecked={group()?.userIds.includes(entry().member.userId) ?? false}
                             />
-                            <Avatar
-                              name={name()}
-                              seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
-                              src={entry().user?.photoUrl}
-                              transparent={entry().user?.photoTransparent}
-                              size="small"
-                            />
+                            <span aria-hidden="true" {...stylex.attrs(styles.memberAvatar)}>
+                              <Avatar
+                                name={name()}
+                                seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
+                                src={entry().user?.photoUrl}
+                                transparent={entry().user?.photoTransparent}
+                                size="small"
+                              />
+                            </span>
                             <span dir="auto" {...stylex.attrs(styles.memberName)}>
                               {name()}
                             </span>
@@ -1193,13 +1195,15 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
                     defaultChecked={self() || props.model.participants.length === 0 || props.model.participants.includes(entry().member.userId)}
                     disabled={self()}
                   />
-                  <Avatar
-                    name={name()}
-                    seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
-                    src={entry().user?.photoUrl}
-                    transparent={entry().user?.photoTransparent}
-                    size="small"
-                  />
+                  <span aria-hidden="true" {...stylex.attrs(styles.memberAvatar)}>
+                    <Avatar
+                      name={name()}
+                      seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
+                      src={entry().user?.photoUrl}
+                      transparent={entry().user?.photoTransparent}
+                      size="small"
+                    />
+                  </span>
                   <span dir="auto" {...stylex.attrs(styles.memberName)}>
                     {self() ? `${name()} (you)` : name()}
                   </span>
