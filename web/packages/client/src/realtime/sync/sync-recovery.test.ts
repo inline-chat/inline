@@ -158,7 +158,7 @@ describe("SyncEngine bounded recovery", () => {
     vi.useRealTimers()
   })
 
-  it("repairs a user bucket whose bounded replay is still TOO_LONG from an authoritative snapshot", async () => {
+  it("replaces an account whose history is too long to replay with a snapshot of it at once", async () => {
     const context = createEngine()
     context.client.handlers.set(Method.GET_UPDATES, () => tooLong(20_000))
     context.client.handlers.set(Method.GET_UPDATES_STATE, (input) => ({
@@ -195,8 +195,8 @@ describe("SyncEngine bounded recovery", () => {
     // chat-bucket work, so the chat's coverage starts over.
     expect(context.db.historyCoverage(chatId(10))).toEqual([])
 
-    // Two replay attempts (the second bounded), then the snapshot.
-    expect(context.client.count(Method.GET_UPDATES, "user")).toBe(2)
+    // Not in slices: the lists would go through every state the account was in.
+    expect(context.client.count(Method.GET_UPDATES, "user")).toBe(1)
     expect(context.client.count(Method.GET_CHATS)).toBe(1)
     expect(context.client.count(Method.GET_ME)).toBe(1)
     expect(
@@ -431,7 +431,7 @@ describe("SyncEngine bounded recovery", () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     await context.engine.idle()
 
-    expect(context.client.count(Method.GET_UPDATES, "user")).toBe(2)
+    expect(context.client.count(Method.GET_UPDATES, "user")).toBe(1)
     expect(context.stalls).toHaveLength(1)
     expect(context.engine.stalledBuckets()).toMatchObject([
       { bucketId: "user", reason: "repair-unavailable", attempts: 1 },

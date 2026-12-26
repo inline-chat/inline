@@ -108,6 +108,13 @@ export type SyncEngineOptions = {
   discoveryRetryDelayMs?: number
   /** `catchingUp` changed. */
   onCatchUpChanged?: () => void
+  /**
+   * An account that was never read on this device starts from how it is now
+   * (`repairUserBucket`), as on the Mac (`fresh_account_bootstrap`). Its
+   * history says how it came to that: every chat opened and closed since the
+   * account was made, which the lists would go through one page at a time.
+   */
+  startFromSnapshot?: boolean
 }
 
 type BucketWork = {
@@ -202,6 +209,7 @@ export class SyncEngine {
   private readonly discoveryConfirmDelayMs: number
   private readonly discoveryRetryDelayMs: number
   private readonly onCatchUpChanged?: () => void
+  private readonly startFromSnapshot: boolean
   private readonly maxRetryAttempts: number
   private readonly onBucketStalled?: (stall: SyncBucketStall) => void
   private readonly workById = new Map<string, BucketWork>()
@@ -255,6 +263,7 @@ export class SyncEngine {
     this.discoveryConfirmDelayMs = options.discoveryConfirmDelayMs ?? 2_000
     this.discoveryRetryDelayMs = options.discoveryRetryDelayMs ?? 30_000
     this.onCatchUpChanged = options.onCatchUpChanged
+    this.startFromSnapshot = options.startFromSnapshot ?? false
   }
 
   /**
@@ -689,7 +698,7 @@ export class SyncEngine {
    * last one is taken as it is. The same page is not asked for again.
    */
   private async fetchBucket(key: SyncBucketKey) {
-    // A stretch the server does not replay in one go (`TOO_LONG`) is read in slices.
+    // A stretch of a chat or a space the server does not replay in one go (`TOO_LONG`) is read in slices.
     let sliceEnd: number | undefined
     let waiting: FetchedPage[] = []
 
@@ -697,6 +706,8 @@ export class SyncEngine {
       const since = changeRevision(this.db)
       const state = await this.storage.getBucketState(key)
       const startSeq = waiting.at(-1)?.seq ?? state.seq
+      // No page and no snapshot was ever stored: both leave their date.
+      if (this.startFromSnapshot && key.kind === "user" && startSeq === 0 && state.date === 0) return await this.repairUserBucket(0)
       const input: RpcCall["input"] = {
         oneofKind: "getUpdates",
         getUpdates: {
@@ -734,6 +745,8 @@ export class SyncEngine {
             Number(payload.date),
           )
         }
+        // The lists show the account while it catches up, and would go through all of it: the state now replaces it, as on the Mac.
+        if (key.kind === "user") return await this.repairUserBucket(serverSeq)
         const nextSliceEnd = Math.min(
           serverSeq,
           startSeq + maxTotalUpdates,
