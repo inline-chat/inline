@@ -65,7 +65,7 @@ fun ChatScreen(account: Account, chat: Long, kind: ListKind, onKind: (ListKind) 
         combine(account.lines(chat, limit), account.people, ::Pair).conflate().map { (lines, now) ->
             if (now != people) { names.clear(); people = now }
             if (direct == null) direct = account.chat(chat).first()?.let { it.person != null }
-            val new = lines.lines.mapTo(HashSet()) { it.message.from_id } - names.keys
+            val new = lines.lines.filterNot { it.message.out_ }.mapTo(HashSet()) { it.message.from_id } - names.keys
             if (direct != true && new.isNotEmpty()) account.users(new).forEach { (id, user) -> names[id] = user.fullName().ifBlank { words.nobody } }
             Page(lines, rows(lines.lines, names.takeIf { direct != true }, words))
         }.flowOn(Dispatchers.Default)

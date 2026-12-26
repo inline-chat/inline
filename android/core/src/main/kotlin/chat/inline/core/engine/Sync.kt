@@ -66,7 +66,7 @@ internal class Sync(
 
     /** What was heard of while the whole account is being read, or before it ever was. */
     private var meanwhile: HashMap<Bucket, Long>? = null
-    /** What came then and has no number, such as a reaction. Nobody would say it again. */
+    /** What came then and has no number, such as a reaction: nobody would say it again. And what is about a direct chat with someone we don't know yet. */
     private val loose = ArrayList<Update>()
 
     private class Reading {
@@ -163,10 +163,10 @@ internal class Sync(
     /** While the whole account is read, changes are only noted: whether it has them in it shows when it is here. */
     private fun hold(updates: List<Update>, noted: HashMap<Bucket, Long>) {
         for (update in updates) {
-            learn(update); val hint = update.hint()
-            if (hint != null) noted.merge(hint.first, hint.second, ::maxOf)
-            // From one of two streams: one more than we can know of makes sure that both are looked at.
-            else update.buckets { direct[it] }.let { of -> if (of.isEmpty()) loose += update; for (bucket in of) noted.merge(bucket, if (of.size == 1) (update.seq ?: 0).toLong() else Long.MAX_VALUE, ::maxOf) }
+            learn(update); val hint = update.hint(); if (hint != null) { noted.merge(hint.first, hint.second, ::maxOf); continue }
+            val buckets = update.buckets { direct[it] }; val seq = update.seq?.toLong() ?: 0; if (buckets.isEmpty()) loose += update
+            // Without a number, or from one of two streams: one more than we can know of makes sure that it is looked at.
+            for (bucket in buckets) noted.merge(bucket, if (buckets.size == 1 && seq > 0) seq else Long.MAX_VALUE, ::maxOf)
         }
     }
 
@@ -197,18 +197,21 @@ internal class Sync(
         at -= stored.unclear
         // With a chat come and go the threads in it, also those that we haven't heard of.
         val comings = stored.gone.isNotEmpty() || stored.missing != null
+        // Whoever takes us out of a thread in a chat of others, or adds us again, changes what we may do there, and nothing else is said.
+        val allowed = steps.flatMap { it.updates }.mapNotNull { it.chat_permissions }.map { Bucket.Chat(it.chat_id) }
         // The store can't tell which chat with a person is meant until that chat is here.
-        val touched = stored.touched + steps.flatMap { it.updates }.mapNotNull { update -> direct[update.person()]?.let(Bucket::Chat) }
+        val touched = stored.touched + steps.flatMap { it.updates }.mapNotNull { update -> direct[update.person()]?.let(Bucket::Chat) } + allowed
         for ((bucket, now) in reading) if (comings || bucket in touched) now.stale = true
-        if (comings || steps.any { it.bucket == Bucket.Account }) looking?.stale = true
+        if (steps.any { it.bucket == Bucket.Account }) looking?.stale = true
         follow(stored)
-        // Whoever takes us out of a thread in a chat of others changes what we may do there, and nothing else is said.
-        val changed = steps.flatMap { it.updates }.mapNotNull { it.chat_permissions }.map { Bucket.Chat(it.chat_id) }.filter { it in at }
-        return stored.elsewhere.keys - stored.gone + stored.unclear + changed
+        for (bucket in allowed) heard(bucket, Long.MAX_VALUE)
+        return stored.elsewhere.keys - stored.gone + stored.unclear + allowed.filter { it in at }
     }
 
     private fun follow(stored: Stored) {
         at -= stored.gone; for (bucket in stored.gone) reading[bucket]?.lost = true
+        // The part of the list that is on its way can still name those that went, and can begin after those that came.
+        if (stored.gone.isNotEmpty() || stored.missing != null) looking?.stale = true
         stored.missing?.let { from -> missing = minOf(missing ?: from, from); lookAtTheOpen(); look() }
     }
 
@@ -356,7 +359,9 @@ internal class Sync(
             for (now in reading.values + listOfNotNull(looking)) now.stale = true
         }
         meanwhile = null
-        if (loose.isNotEmpty()) { val steps = loose.map { Step(null, 0, 0, listOf(it)) }; loose.clear(); store(steps) }
+        // The direct chats are known now. What has a number can be in what was just read, and something newer as well.
+        val (numbered, free) = loose.partition { (it.seq ?: 0) > 0 }; loose.clear(); hold(numbered, noted); loose.clear()
+        if (free.isNotEmpty()) for (bucket in store(free.map { Step(null, 0, 0, listOf(it)) })) catchUp(bucket)
         for ((bucket, seq) in noted) if (concerns(bucket) && (at[bucket] ?: -1) < seq) { heard(bucket, seq); catchUp(bucket) }
         lookAtTheRest()
     }

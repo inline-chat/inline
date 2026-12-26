@@ -34,7 +34,7 @@ class RandomSyncTest {
         // In half of the rounds the server never keeps a change to itself. Then everything has to be right without a new connection.
         val open = dice.nextBoolean()
         server.chat(20, "Two"); server.chat(21, "Three"); server.chat(22, "Thread", parent = 20); chats += 22
-        server.chat(23, "In a space", space = 5); server.chat(24, "Its thread", space = 5, parent = 23); chats += listOf(23, 24); server.chat(25, "In a chat of others", parent = 900); chats += 25; server.person(person(3, "Carol")); server.longest = dice.nextInt(5, 60)
+        server.chat(23, "In a space", space = 5); server.chat(24, "Its thread", space = 5, parent = 23); chats += listOf(23, 24); server.chat(25, "In a chat of others", parent = 900); server.chat(26, "Its thread", parent = 25); chats += listOf(25, 26); server.person(person(3, "Carol")); server.longest = dice.nextInt(5, 60)
         server.later = { answer -> test.backgroundScope.launch { delay(dice.nextLong(400)); answer() } }
         var refusing = 0; server.refuse = { if (it.method != Method.SEND_MESSAGE && refusing > 0 && refusing-- > 0) RpcError.Code.INTERNAL_ERROR else null }
         val there = chats.associateWithTo(HashMap()) { ArrayList<Long>() }; var watching: Job? = null; var cleared = false

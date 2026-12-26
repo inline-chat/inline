@@ -285,8 +285,10 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         if (before == Long.MAX_VALUE) hold(chat) { it.with(newest = null, heldFrom = 0) }
         else {
             findNewest(chat)
-            // The server rounds the date it tells us, and deletes by the exact one.
-            if (tables.anyAt(chat, before)) unclear += Bucket.Chat(chat)
+            // The server rounds the date it tells us, and deletes by the exact one. Those of that second and before are read again when someone gets there.
+            tables.lastAt(chat, before)?.let { last ->
+                if ((tables.chat(chat)?.newest ?: 0) <= last) unclear += Bucket.Chat(chat) else hold(chat) { it.with(newest = it.newest, heldFrom = it.heldFrom?.let { from -> maxOf(from, last + 1) }) }
+            }
         }
         val dialog = tables.dialog(chat)?.let { Dialog.ADAPTER.decode(it.content) } ?: return
         if ((dialog.unread_count ?: 0) > 0 && !read(chat, dialog, seq, seq)) unclear += Bucket.Chat(chat)
