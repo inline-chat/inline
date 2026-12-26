@@ -5,27 +5,29 @@
  * menu.
  */
 
-import type { ChatID } from "@inline/ids"
-import { rowKey, type MessageRow, type RowKey } from "@inline/core-protocol"
-import type { Dispose, ReadSignal } from "@inline/reactive"
+import type { MessageID } from "@inline/ids"
+import { rowKey, type MessageRow, type MessageRowId } from "@inline/core-protocol"
+import { effect, untracked, type Dispose } from "@inline/reactive"
 import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { PaneId } from "@inline/view"
+import type { ChatModel } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo } from "solid-js"
 import type { ShellModel } from "../../app/shell-model"
 import { albumOf } from "./albums"
-import { MessageSelection } from "./message-selection"
+import type { MessageActionsController } from "../message"
+import { isDeleted, MessageSelection } from "./message-selection"
 
 /** A chat's selection, over its message area, where Select in a message's menu finds it. */
 export const attachSelection = (
   area: HTMLElement,
   shell: ShellModel,
-  chatId: ChatID,
+  chat: ChatModel,
   paneId: PaneId,
-  rowKeys: ReadSignal<readonly RowKey[]>,
+  actions: MessageActionsController,
 ): { readonly selection: MessageSelection; readonly detach: Dispose } => {
   const store = shell.session.client.store
   const selection = new MessageSelection({
@@ -34,14 +36,32 @@ export const attachSelection = (
       return !!row && row.messageId !== undefined && row.state === "sent" && row.service === undefined
     },
     group: (rowId) => albumOf(rowId)?.map((row) => row.id),
-    order: () => rowKeys.peek().flatMap((key) => (store.peekRow(key) as MessageRow | undefined)?.id ?? []),
+    order: () => chat.rowKeys.peek().flatMap((key) => (store.peekRow(key) as MessageRow | undefined)?.id ?? []),
     paint: { background: `color-mix(in srgb, ${color.accent} 12%, transparent)`, edge: color.accent },
   })
-  const unregister = shell.messageActions.registerSelection(chatId, selection, paneId)
+  const unregister = shell.messageActions.registerSelection(chat.chatId, selection, paneId)
   const detach = selection.attach(area)
+  const stopQuick = effect(() => actions.setSelecting(selection.active.get()))
+  // Known while it is there: a deleted message's row no longer says which it was.
+  const messageIds = new Map<MessageRowId, MessageID>()
+  const stopDeleted = effect(() => {
+    const missing: MessageRowId[] = []
+    for (const rowId of selection.selected.get()) {
+      const row = store.row("message", rowId).get() as MessageRow | undefined
+      if (row?.messageId !== undefined) messageIds.set(rowId, row.messageId)
+      else if (!row) missing.push(rowId)
+    }
+    const { hasOlder, hasNewer, loading } = chat.window.get()
+    if (missing.length === 0 || loading === "initial") return
+    const loaded = { messageIds: chat.rowKeys.get().flatMap((key) => (store.peekRow(key) as MessageRow | undefined)?.messageId ?? []), hasOlder, hasNewer }
+    const gone = missing.filter((rowId) => messageIds.has(rowId) && isDeleted(messageIds.get(rowId)!, loaded))
+    untracked(() => selection.drop(gone))
+  })
   return {
     selection,
     detach: () => {
+      stopQuick()
+      stopDeleted()
       unregister()
       detach()
     },

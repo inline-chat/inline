@@ -1,6 +1,7 @@
 import type { MessageRowId } from "@inline/core-protocol"
+import type { MessageID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { MessageSelection } from "./message-selection"
+import { isDeleted, MessageSelection } from "./message-selection"
 
 const id = (value: string) => value as MessageRowId
 
@@ -29,6 +30,28 @@ describe("MessageSelection", () => {
     expect([...selection.selected.peek()]).toEqual(["other"])
     selection.toggle(id("bubble"))
     expect([...selection.selected.peek()].sort()).toEqual(["bubble", "other", "p1", "p2"])
+  })
+
+  it("ends when its last message is deleted, and goes on with the others before", () => {
+    const selection = make()
+    selection.begin(id("a"))
+    selection.begin(id("b"))
+    selection.drop([id("a"), id("c")])
+    expect([...selection.selected.peek()]).toEqual(["b"])
+    expect(selection.active.peek()).toBe(true)
+    selection.drop([id("b")])
+    expect(selection.active.peek()).toBe(false)
+  })
+
+  it("takes a message for deleted only where the loaded history goes past it", () => {
+    const at = (hasOlder: boolean, hasNewer: boolean) => ({ messageIds: ["9", "11"] as MessageID[], hasOlder, hasNewer })
+    const deleted = (messageId: string, range: ReturnType<typeof at>) => isDeleted(messageId as MessageID, range)
+    expect(deleted("10", at(true, true))).toBe(true)
+    expect(deleted("9", at(true, true))).toBe(false)
+    expect(deleted("8", at(true, false))).toBe(false)
+    expect(deleted("8", at(false, true))).toBe(true)
+    expect(deleted("12", at(false, true))).toBe(false)
+    expect(deleted("12", at(true, false))).toBe(true)
   })
 
   describe("a Shift-click", () => {

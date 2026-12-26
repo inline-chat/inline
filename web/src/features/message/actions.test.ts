@@ -114,6 +114,15 @@ describe("row menu, loaded on first use", () => {
     controller.dispose()
   })
 
+  it("shows no row's buttons while messages are being selected", () => {
+    const controller = new MessageActionsController({ actionsFor: () => [] })
+    controller.setHovered("7:1")
+    controller.setSelecting(true)
+    expect(controller.isActive("7:1").peek()).toBe(false)
+    controller.setSelecting(false)
+    expect(controller.isActive("7:1").peek()).toBe(true)
+  })
+
   it("warmMenu loads the code ahead of the first request", async () => {
     const kit = new Lazy<MenuKitCore>(async () => ({ ContextMenuController }))
     const controller = new MessageActionsController({ actionsFor: actions, menuKit: kit })

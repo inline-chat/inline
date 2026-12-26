@@ -315,7 +315,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
     const detachToasts = shell.toasts.container.attach(element)
     // Selecting messages, keys that move between them, and new ones said to a screen reader.
     const attachLate = (chunk: ContentChunk): Dispose => {
-      const { selection, detach } = chunk.attachSelection(element, shell, chat.chatId, paneId, chat.model.rowKeys)
+      const { selection, detach } = chunk.attachSelection(element, shell, chat.model, paneId, rowActions.controller)
       const detachReader = chunk.attachMessageReader(element, scroller, {
         surface,
         chat: chat.model,

@@ -14,7 +14,21 @@
  */
 
 import type { MessageRowId } from "@inline/core-protocol"
+import { compareInlineIds, type MessageID } from "@inline/ids"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+
+/** The loaded part of a chat, for telling a deleted message from one that is only not loaded. */
+export type LoadedRange = { readonly messageIds: readonly MessageID[]; readonly hasOlder: boolean; readonly hasNewer: boolean }
+
+/** Whether a message that is not in the loaded range belongs in it: then it was deleted. Farther up or down it is only not loaded. */
+export const isDeleted = (messageId: MessageID, loaded: LoadedRange): boolean => {
+  const { messageIds, hasOlder, hasNewer } = loaded
+  return (
+    !messageIds.includes(messageId) &&
+    (!hasOlder || messageIds.some((id) => compareInlineIds(id, messageId) < 0)) &&
+    (!hasNewer || messageIds.some((id) => compareInlineIds(id, messageId) > 0))
+  )
+}
 
 export type MessageSelectionOptions = {
   /** Only sent messages, not service rows, can be selected. */
@@ -107,6 +121,14 @@ export class MessageSelection {
   /** When a pointer, a right click or focus last landed in this pane's messages (a page-wide counter; 0: never). */
   get touchedAt(): number {
     return this.#touchedAt
+  }
+
+  /** Take out rows that are gone (deleted, by anyone). With none left the selection ends: the composer comes back. */
+  drop(rowIds: readonly MessageRowId[]): void {
+    const next = new Set(this.#selected.peek())
+    if (!rowIds.map((rowId) => next.delete(rowId)).includes(true)) return
+    this.#selected.set(next)
+    if (next.size === 0) this.#active.set(false)
   }
 
   /** End the selection. */

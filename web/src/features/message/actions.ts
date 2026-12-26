@@ -144,6 +144,7 @@ export class MessageActionsController {
   readonly #focused = signal<MessageRowId | null>(null)
   readonly #menuRow = signal<MessageRowId | null>(null)
   readonly #picker = signal<ReactionPickerAnchor | null>(null)
+  readonly #selecting = signal(false)
   readonly #active = new Map<MessageRowId, ReadSignal<boolean>>()
   #listElement: HTMLElement | null = null
 
@@ -196,7 +197,8 @@ export class MessageActionsController {
   }
 
   /**
-   * True while the row is hovered, holds focus, or has its menu open. Cached
+   * True while the row is hovered, holds focus, or has its menu open, but not
+   * while messages are being selected: a click only selects then. Cached
    * per row; the cache is dropped wholesale past a bound, and rows simply get
    * a fresh signal on their next render.
    */
@@ -206,14 +208,20 @@ export class MessageActionsController {
       if (this.#active.size >= ACTIVE_CACHE_LIMIT) this.#active.clear()
       active = computed(
         () =>
-          this.#hovered.get() === rowId ||
-          this.#focused.get() === rowId ||
-          this.#menuRow.get() === rowId ||
-          this.#picker.get()?.rowId === rowId,
+          !this.#selecting.get() &&
+          (this.#hovered.get() === rowId ||
+            this.#focused.get() === rowId ||
+            this.#menuRow.get() === rowId ||
+            this.#picker.get()?.rowId === rowId),
       )
       this.#active.set(rowId, active)
     }
     return active
+  }
+
+  /** Messages are being selected in this list (`MessageSelection`). */
+  setSelecting(selecting: boolean): void {
+    this.#selecting.set(selecting)
   }
 
   setHovered(rowId: MessageRowId | null): void {
