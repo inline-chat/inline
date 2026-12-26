@@ -290,7 +290,7 @@ class Walker {
     }
 
     if (tag === "br") {
-      this.lineBreak()
+      if (!endsCell(el)) this.lineBreak()
       return
     }
 
@@ -360,10 +360,11 @@ class Walker {
       this.leadEnd = this.out.length
     }
 
-    const childFrame: Frame = { marks, pre, space, inLink }
-    this.children(el, childFrame)
+    // What editors put in an empty cell, a line break or a non-breaking space, is not text of the row.
+    const isCell = tag === "td" || tag === "th"
+    if (!isCell || el.textContent?.trim()) this.children(el, { marks, pre, space, inLink })
     // An empty item or cell still ends its line.
-    if (tag === "li" || tag === "td" || tag === "th") this.leadEnd = -1
+    if (tag === "li" || isCell) this.leadEnd = -1
 
     if (tag === "ul" || tag === "ol") this.lists.pop()
     if (isBlock) this.breakLine()
@@ -372,6 +373,15 @@ class Walker {
   private children(node: Node, frame: Frame) {
     for (let child = node.firstChild; child; child = child.nextSibling) this.walk(child, frame)
   }
+}
+
+/** Whether nothing follows this line break in its table cell: the cell ends there anyway. */
+const endsCell = (br: Element): boolean => {
+  if (!br.closest("td, th")) return false
+  for (let node: Element = br; !node.matches("td, th"); node = node.parentElement!) {
+    for (let next = node.nextSibling; next; next = next.nextSibling) if (next.textContent?.trim()) return false
+  }
+  return true
 }
 
 const languageOf = (pre: Element): string | undefined => {

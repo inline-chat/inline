@@ -103,6 +103,7 @@ const structure: Case[] = [
   { name: "lists", markup: "<ul><li>one</li><li>two</li></ul><ol start=3><li>x</li><li>y</li></ol>", text: "• one\n• two\n3. x\n4. y" },
   { name: "tables", markup: "<table><tr><td>a</td><td>b</td></tr><tr><th>c</th><td>d</td></tr></table>", text: "a\tb\nc\td" },
   { name: "tables with empty cells", markup: "<table><tr><td></td><td>b</td><td></td></tr><tr><td>c</td><td></td><td><p></p></td></tr><tr><td>d</td></tr></table><p>after</p>", text: "\tb\t\nc\t\t\nd\nafter" },
+  { name: "tables with cells that hold only a line break or a space", markup: "<table><tr><td>a</td><td><br></td><td>c</td></tr><tr><td><p>&nbsp;</p></td><td>b<br>more<br></td><td><p>c<br></p></td></tr><tr><td><p><br></p></td><td>e</td></tr></table>", text: "a\t\tc\n\tb\nmore\tc\n\te" },
   { name: "lists with an empty item", markup: "<ul><li>one</li><li></li><li><p></p></li><li>two</li></ul>after", text: "• one\n• \n• \n• two\nafter" },
   { name: "headings", markup: "<h1>Title</h1>text", text: "Title\ntext" },
   { name: "non-breaking spaces", markup: "a&nbsp;&nbsp;b", text: "a  b" },

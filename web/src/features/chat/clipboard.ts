@@ -213,6 +213,12 @@ export const selectedContent = (area: HTMLElement): PastedContent | undefined =>
     for (const block of clone.querySelectorAll<HTMLElement>("[data-blank-lines]")) {
       if (block.previousElementSibling) block.before("\n".repeat(Number(block.dataset["blankLines"])))
     }
+    // A formula of its own has a line of its own.
+    for (const formula of clone.querySelectorAll('[data-kind="mathBlock"]')) {
+      const line = area.ownerDocument.createElement("div")
+      formula.replaceWith(line)
+      line.append(formula)
+    }
     // A diff's lines, a block each.
     for (const line of clone.querySelectorAll("pre > span")) line.append("\n")
     for (const element of clone.querySelectorAll(NOT_COPIED)) element.remove()
