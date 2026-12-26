@@ -49,6 +49,17 @@ describe("sidebar order (Mac rules)", () => {
     expect(order(sortSidebar(entries, "inbox", undefined))).toEqual([6, 5, 7, 2, 1, 4, 3])
   })
 
+  it("puts a chat just opened where the server will, on top of the open ones, before it answers", () => {
+    const entries = [
+      entry(1, { open: true, order: "V" }),
+      entry(2, { pinned: true, pinnedOrder: "V" }),
+      entry(3, { open: true, order: "~local:4" }),
+      entry(4, { open: true, order: "~local:10" }),
+      entry(5, { pinned: true, pinnedOrder: "~local:pinned:5" }),
+    ]
+    expect(order(sortSidebar(entries, "inbox", undefined))).toEqual([2, 5, 4, 3, 1])
+  })
+
   it("orders all and archived by activity, and filters by mode, space and hidden", () => {
     const entries = [
       entry(1, { open: true }, 10),
