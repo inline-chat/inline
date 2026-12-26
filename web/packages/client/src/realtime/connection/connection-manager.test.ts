@@ -27,6 +27,7 @@ const createConnection = (options?: {
   backoffDelayMs?: (attempt: number) => number
   returnProbeAfterMs?: number
   returnProbeTimeoutMs?: number
+  offlineRetryMs?: number
   now?: () => number
 }) => {
   const transport = new MockTransport()
@@ -45,6 +46,7 @@ const createConnection = (options?: {
     backoffDelayMs: options?.backoffDelayMs,
     returnProbeAfterMs: options?.returnProbeAfterMs,
     returnProbeTimeoutMs: options?.returnProbeTimeoutMs,
+    offlineRetryMs: options?.offlineRetryMs,
     now: options?.now,
   })
   return { transport, session, manager }
@@ -73,6 +75,12 @@ const openConnection = async (
     }),
   )
   await waitFor(() => context.manager.state === "open")
+}
+
+const answerPing = async ({ transport }: ReturnType<typeof createConnection>) => {
+  const pings = () => transport.sent.flatMap(({ body }) => (body.oneofKind === "ping" ? [body.ping.nonce] : []))
+  await waitFor(() => pings().length > 0)
+  await transport.emitMessage(ServerProtocolMessage.create({ body: { oneofKind: "pong", pong: { nonce: pings().at(-1)! } } }))
 }
 
 describe("ConnectionManager", () => {
@@ -241,28 +249,50 @@ describe("ConnectionManager", () => {
     expect(context.manager.state).toBe("stopped")
   })
 
-  it("stops retrying while offline and resumes once online", async () => {
-    const context = createConnection({
-      backoffDelayMs: () => 15,
-    })
+  it("tries further apart while the browser says there is no network, and at once when it is back", async () => {
+    const context = createConnection({ backoffDelayMs: () => 20, offlineRetryMs: 100 })
     const starts = vi.spyOn(context.transport, "start")
 
     await context.manager.start()
     await context.transport.disconnect("network")
     await waitFor(() => context.manager.state === "backoff")
     await context.manager.setNetworkAvailable(false)
-    await new Promise((resolve) => setTimeout(resolve, 25))
-
-    expect(context.manager.state).toBe(
-      "waitingForConstraints",
-    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(starts).toHaveBeenCalledTimes(1)
-
-    await context.manager.setNetworkAvailable(true)
+    // The browser can be wrong: it is tried all the same.
     await waitFor(() => starts.mock.calls.length === 2)
-    expect(context.manager.state).toBe(
-      "connectingTransport",
-    )
+
+    await context.transport.disconnect("network")
+    await waitFor(() => context.manager.state === "backoff")
+    await context.manager.setNetworkAvailable(true)
+    expect(starts).toHaveBeenCalledTimes(3)
+    expect(context.manager.state).toBe("connectingTransport")
+    await context.manager.stop()
+  })
+
+  it("keeps a connection that still answers when the browser says there is no network", async () => {
+    const context = createConnection({ wakeProbeTimeoutMs: 40 })
+    const starts = vi.spyOn(context.transport, "start")
+    await openConnection(context)
+
+    await context.manager.setNetworkAvailable(false)
+    await answerPing(context)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(context.manager.state).toBe("open")
+    expect(starts).toHaveBeenCalledTimes(1)
+    await context.manager.stop()
+  })
+
+  it("replaces one that no longer answers, and an attempt that hangs once the network is back", async () => {
+    const context = createConnection({ wakeProbeTimeoutMs: 15 })
+    const starts = vi.spyOn(context.transport, "start")
+    await openConnection(context)
+
+    await context.manager.setNetworkAvailable(false)
+    await waitFor(() => starts.mock.calls.length === 2)
+    expect(context.manager.state).toBe("connectingTransport")
+    await context.manager.setNetworkAvailable(true)
+    expect(starts).toHaveBeenCalledTimes(3)
     await context.manager.stop()
   })
 
@@ -324,6 +354,7 @@ describe("ConnectionManager", () => {
     expect(context.manager.state).not.toBe("backgroundSuspended")
 
     // And network loss while hidden resumes on its own too.
+    await context.transport.disconnect("network")
     await context.manager.setNetworkAvailable(false)
     await context.manager.setNetworkAvailable(true)
     await waitFor(() => starts.mock.calls.length === 3)
@@ -362,6 +393,16 @@ describe("ConnectionManager", () => {
 
     expect(context.manager.state).toBe("open")
     expect(starts).toHaveBeenCalledTimes(1)
+    await context.manager.stop()
+  })
+
+  it("a wake of a hidden app does not count as the app in front", async () => {
+    const context = createConnection({ backgroundGraceMs: Number.POSITIVE_INFINITY })
+    await openConnection(context)
+    await context.manager.setAppActive(false)
+    await context.manager.systemDidWake()
+    expect(context.manager.constraints.appActive).toBe(false)
+    expect(context.manager.state).toBe("open")
     await context.manager.stop()
   })
 

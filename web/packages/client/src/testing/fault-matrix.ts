@@ -35,6 +35,14 @@ export type FaultContext = {
   state: Record<string, unknown>
 }
 
+/** The network goes or comes back, and the browser says so. */
+const setNetwork = async (harness: CoreHarness, online: boolean) => {
+  const { transport, client } = harness.process
+  transport.connectPolicy = online ? "accept" : "refuse"
+  if (!online) await harness.settleUntil(transport.disconnect("no network"))
+  await harness.settleUntil(client.connection.setNetworkAvailable(online))
+}
+
 export type FaultCase = {
   id: string
   /** The row of the fault matrix in `docs/testing.md` this case covers. */
@@ -162,12 +170,12 @@ export const faultMatrix: readonly FaultCase[] = [
     row: "The connection drops mid-request and comes back; the device sleeps and wakes.",
     outcome: "applied-once",
     before: async ({ harness }) => {
-      await harness.settleUntil(harness.process.client.connection.setNetworkAvailable(false))
+      await setNetwork(harness, false)
     },
     after: async ({ harness }) => {
       await harness.clock.advance(60_000)
       await harness.settleUntil(harness.process.client.connection.systemDidWake())
-      await harness.settleUntil(harness.process.client.connection.setNetworkAvailable(true))
+      await setNetwork(harness, true)
     },
   },
   {
@@ -226,12 +234,12 @@ export const faultMatrix: readonly FaultCase[] = [
     row: "The user signs out with intents pending.",
     outcome: "never-sent",
     before: async ({ harness }) => {
-      await harness.settleUntil(harness.process.client.connection.setNetworkAvailable(false))
+      await setNetwork(harness, false)
     },
     after: async ({ harness }) => {
       await harness.settle()
       await harness.settleUntil(harness.process.client.stopSession())
-      await harness.settleUntil(harness.process.client.connection.setNetworkAvailable(true))
+      await setNetwork(harness, true)
       await harness.clock.advance(30_000)
     },
   },

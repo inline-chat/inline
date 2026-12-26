@@ -32,6 +32,8 @@ export type ConnectionManagerOptions = {
   returnProbeAfterMs?: number
   /** How long the return probe waits for its pong. */
   returnProbeTimeoutMs?: number
+  /** Between attempts while the browser says there is no network. */
+  offlineRetryMs?: number
   /** Wall clock; tests pass a fake. */
   now?: () => number
 }
@@ -69,6 +71,7 @@ export class ConnectionManager {
   private readonly backoffDelayMs: (attempt: number) => number
   private readonly returnProbeAfterMs: number
   private readonly returnProbeTimeoutMs: number
+  private readonly offlineRetryMs: number
   private readonly now: () => number
   private inactiveSince: number | null = null
   private userWantsConnection = false
@@ -102,6 +105,7 @@ export class ConnectionManager {
       options.backoffDelayMs ?? ((attempt) => defaultBackoffDelayMs(attempt))
     this.returnProbeAfterMs = options.returnProbeAfterMs ?? 10_000
     this.returnProbeTimeoutMs = options.returnProbeTimeoutMs ?? 5_000
+    this.offlineRetryMs = options.offlineRetryMs ?? 20_000
     this.now = options.now ?? (() => Date.now())
     this.startListener()
   }
@@ -157,15 +161,28 @@ export class ConnectionManager {
     await this.evaluateConstraints()
   }
 
+  /**
+   * What the browser says of the network is a hint. "Offline" can be wrong
+   * (a virtual network adapter is enough), and an app that believes it stays
+   * unreachable until the browser changes its mind. So an open connection is
+   * asked whether it still answers, and without one the attempts go on, only
+   * further apart. "Online" tries at once.
+   */
   async setNetworkAvailable(available: boolean) {
     if (this.networkAvailable === available) return
     this.networkAvailable = available
     this.resetAttempts()
-    if (!available) {
-      await this.handleConstraintLoss("network-unavailable")
+    if (this.state === "open") {
+      this.startWakeProbe()
       return
     }
-    await this.evaluateConstraints()
+    if (available) {
+      // An attempt from before may hang until its time limit.
+      if (this.state === "connectingTransport" || this.state === "authenticating") await this.reconnectNow("online")
+      else await this.evaluateConstraints()
+      return
+    }
+    if (this.backoffTimer) this.armBackoff()
   }
 
   async setAppActive(active: boolean) {
@@ -206,13 +223,10 @@ export class ConnectionManager {
     await this.evaluateConstraints()
   }
 
+  /** The device slept. Whether the app is in front is said by `setAppActive` alone. */
   async systemDidWake() {
     const connectionWasOpen = this.state === "open"
-    this.appActive = true
-    this.lifecycleGeneration += 1
     this.resetAttempts()
-    this.backgroundGraceActive = false
-    this.cancelBackgroundGrace()
     await this.evaluateConstraints()
 
     if (connectionWasOpen && this.state === "open") {
@@ -383,7 +397,7 @@ export class ConnectionManager {
       return
     }
 
-    if (!this.authAvailable || !this.networkAvailable) {
+    if (!this.authAvailable) {
       if (this.state !== "waitingForConstraints") {
         this.state = "waitingForConstraints"
         await this.events.send({ type: "connecting" })
@@ -476,11 +490,6 @@ export class ConnectionManager {
     this.state = "backoff"
     this.attempt += 1
     const generation = ++this.generation
-    const delay = this.backoffDelayMs(this.attempt)
-    this.log.debug("connection.reconnect.scheduled", {
-      attempt: this.attempt,
-      delayMs: delay,
-    })
     await this.events.send({ type: "connecting" })
     await this.session.stopTransport()
     if (
@@ -489,6 +498,17 @@ export class ConnectionManager {
     ) {
       return
     }
+    this.armBackoff()
+  }
+
+  private armBackoff() {
+    if (this.backoffTimer) clearTimeout(this.backoffTimer)
+    const generation = this.generation
+    const delay = this.networkAvailable ? this.backoffDelayMs(this.attempt) : this.offlineRetryMs * (0.8 + Math.random() * 0.4)
+    this.log.debug("connection.reconnect.scheduled", {
+      attempt: this.attempt,
+      delayMs: delay,
+    })
     this.backoffTimer = setTimeout(() => {
       this.backoffTimer = null
       if (
@@ -596,7 +616,6 @@ export class ConnectionManager {
     return (
       this.userWantsConnection &&
       this.authAvailable &&
-      this.networkAvailable &&
       (this.appActive || this.mayRunInBackground())
     )
   }
