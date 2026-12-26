@@ -169,8 +169,8 @@ export function TextSizeStepper(props: { controller: AppearanceController }) {
 
 const LINE_SPACING_OPTIONS = LINE_HEIGHT_STEPS.map((value) => ({ value, label: lineHeightTitle(value) }))
 const SIDEBAR_OPTIONS: readonly SegmentOption<SidebarItemSize>[] = [
-  { value: "compact", label: "Compact" },
-  { value: "standard", label: "Standard" },
+  { value: "compact", label: "Compact Rows" },
+  { value: "standard", label: "Rows with Previews" },
 ]
 const FONT_OPTIONS: readonly SegmentOption<MessageFont>[] = [
   { value: "system", label: "System" },

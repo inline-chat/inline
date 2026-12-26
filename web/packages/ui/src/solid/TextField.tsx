@@ -72,8 +72,36 @@ export function TextField(props: TextFieldProps) {
   )
 }
 
+export type TextAreaProps = Omit<JSX.TextareaHTMLAttributes<HTMLTextAreaElement>, "style" | "class" | "ref"> & {
+  label: string
+  busy?: boolean
+  ref?: JSX.Ref<HTMLTextAreaElement>
+}
+
+/** `TextField` for a few lines. It grows with its text where the browser can. */
+export function TextArea(props: TextAreaProps) {
+  const rest = omit(props, "label", "busy", "ref")
+  const id = createUniqueId()
+  return (
+    <div {...stylex.attrs(styles.field)}>
+      <label for={id} {...stylex.attrs(styles.label)}>
+        {props.label}
+      </label>
+      <textarea
+        id={id}
+        dir="auto"
+        aria-disabled={props.busy ? "true" : undefined}
+        readonly={props.busy}
+        {...rest}
+        ref={props.ref}
+        {...sx(styles.input, styles.area, props.busy && styles.disabled)}
+      />
+    </div>
+  )
+}
+
 const styles = stylex.create({
-  field: { display: "flex", flexDirection: "column", gap: space.xs, minWidth: 0 },
+  field: { display: "flex", flexDirection: "column", flexGrow: 1, gap: space.xs, minWidth: 0 },
   label: { fontSize: font.sizeCallout, fontWeight: font.weightMedium, color: color.secondaryLabel },
   hidden: {
     position: "absolute",
@@ -100,6 +128,15 @@ const styles = stylex.create({
     transitionProperty: "border-color",
     transitionDuration: motion.durationFast,
     "::placeholder": { color: color.placeholderText },
+  },
+  area: {
+    paddingBlock: space.sm,
+    fontSize: font.sizeBody,
+    lineHeight: font.lineHeightBody,
+    resize: "vertical",
+    fieldSizing: "content",
+    minHeight: "64px",
+    maxHeight: "240px",
   },
   invalid: { borderColor: color.red },
   disabled: { opacity: 0.5 },
