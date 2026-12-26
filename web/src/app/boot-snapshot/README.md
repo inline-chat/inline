@@ -24,7 +24,7 @@ One `localStorage` key, `inline:boot-snapshot`, holding JSON:
 ```ts
 {
   format: "inline.boot-snapshot",
-  version: 1,                 // BOOT_SNAPSHOT_VERSION: this format and the row types
+  version: BOOT_SNAPSHOT_VERSION, // this format and the row types (format.ts)
   build: "<build ID>",        // the build that wrote it
   user: "<user ID>",          // the account; also the synchronous sign-in hint
   savedAt: 1763340000000,     // wall clock, ms
