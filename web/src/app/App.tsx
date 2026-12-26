@@ -24,7 +24,6 @@
  */
 
 import { attach, Contained } from "@inline/reactive/solid"
-import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
