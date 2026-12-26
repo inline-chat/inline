@@ -70,6 +70,8 @@ describe("the gap for the line and \"New thread\"", () => {
 
   it("the rows on screen, and the first one below, are the ones that stand there", () => {
     const count = 30
+    // One expectation at the end: tens of thousands of them are slow on a busy machine.
+    const wrong: unknown[] = []
     for (const at of [0, 1, 7, 29, 30]) {
       for (const size of [0, 14, 44, 54]) {
         const below = { at, line: 0, size }
@@ -78,13 +80,17 @@ describe("the gap for the line and \"New thread\"", () => {
           const bottom = scrollTop + 200
           const { first, last } = visibleRange({ scrollTop, height: 200 }, count, 40, 0, below)
           const shown = tops.flatMap((top, index) => (top + 40 > scrollTop && top < bottom ? [index] : []))
-          expect({ scrollTop, shown: tops.slice(first, last).length }).toEqual({ scrollTop, shown: shown.length })
-          if (shown.length > 0) expect(first).toBe(shown[0])
           const next = tops.findIndex((top) => top >= bottom)
-          expect(Math.min(count, firstIndexBelow({ scrollTop, height: 200 }, 40, below))).toBe(next < 0 ? count : next)
+          const under = Math.min(count, firstIndexBelow({ scrollTop, height: 200 }, 40, below))
+          if (
+            tops.slice(first, last).length !== shown.length ||
+            (shown.length > 0 && first !== shown[0]) ||
+            under !== (next < 0 ? count : next)
+          ) wrong.push({ at, size, scrollTop, first, last, shown, under, next })
         }
       }
     }
+    expect(wrong).toEqual([])
   })
 
   it("comes along when the row under it is revealed upwards, so the first chat brings the top of the list", () => {

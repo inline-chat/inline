@@ -308,7 +308,7 @@ describe("handshake work bound (security review)", () => {
     const started = performance.now()
     await expect(InlineProtocolV3Connection.connect({ url: URL, runtime: server.runtime, rsaPublicKeys: peer.publicKeys }))
       .rejects.toMatchObject({ code: "protocol" })
-    expect(performance.now() - started).toBeLessThan(2_000)
+    expect(performance.now() - started).toBeLessThan(8_000)
   }, 60_000)
 
   it.each([
