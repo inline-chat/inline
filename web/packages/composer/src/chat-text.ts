@@ -44,6 +44,8 @@ export type SavedDraft = { readonly revision: number; readonly text: string }
 /** The part of a composer the others of its chat use. */
 export type ShownComposer = {
   state(): DraftState
+  /** Go on with the text of another composer of the chat; false when this one has newer. */
+  goOn(newest: DraftState): boolean
   /** The core committed a send made from `revision`, and dropped the stored draft with it. */
   consumed(revision: number): void
   /** Text that has no other place: back in front of what was typed since. */

@@ -1,4 +1,4 @@
-import type { SendOutcome, SendRequest } from "@inline/composer"
+import { createChatText, createComposerController, type SendOutcome, type SendRequest } from "@inline/composer"
 import { ATTACHMENT_PREVIEW_MAX_BYTES, type AttachmentInfo, type MessageRow, rowKey, sentMessageRowId } from "@inline/core-protocol"
 import { type ChatID, messageId, type UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
@@ -761,4 +761,30 @@ describe("composer attachments: upload activity", () => {
     attachments.dispose()
     expect(core.mediaSubs()).toEqual([])
   })
+})
+
+it("Return again in a chat opened again while its photo without words is on its way is the same message", async () => {
+  const { core, attachments, stage, ids } = setup()
+  attachments.add([file("a.jpg", "image/jpeg")])
+  await stage(ids()[0]!)
+  const texts: string[] = []
+  const send = attachments.wrapSend((request) => {
+    texts.push(request.text)
+    return { status: "rejected", reason: "invalid" }
+  })
+  const chatText = createChatText()
+  const open = () => createComposerController({ safeUrl: () => null, hasAttachments: attachments.hasAttachments, chatText, send })
+  const first = open()
+  first.followStored(null)
+  void first.send()
+  first.dispose()
+  const again = open()
+  again.followStored(null)
+  const answered = again.send()
+  await core.flush()
+  for (const { tx } of core.intents("sendMedia")) core.settle(tx, "accepted")
+  await answered
+  expect(core.intents("sendMedia")).toHaveLength(1)
+  expect(texts).toEqual([])
+  expect(again.error.peek()).toBeNull()
 })

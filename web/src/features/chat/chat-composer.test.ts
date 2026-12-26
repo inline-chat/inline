@@ -135,6 +135,79 @@ describe("a chat's composer", () => {
     expect(second.model.composer.reply.peek()).toEqual({ messageId: "9" })
   })
 
+  describe("in two panes, one of them left or opened while a message is on its way", () => {
+    const text = (chat: ReturnType<ReturnType<typeof setup>["open"]>) => chat.model.composer.doc.peek().text
+    /** The core makes the saves asked for so far, and those of the next pause in typing. */
+    const saved = async (s: ReturnType<typeof setup>) => {
+      for (const save of s.saves.splice(0)) save()
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      for (const save of s.saves.splice(0)) save()
+    }
+    const caption = async (s: ReturnType<typeof setup>, main: ReturnType<ReturnType<typeof setup>["open"]>) => {
+      chunk.arrive()
+      main.model.composer.insertText("caption")
+      await saved(s)
+      void main.model.composer.send()
+    }
+
+    it("the other pane has only what was typed after the message, or the message again when it is refused", async () => {
+      for (const [outcome, left] of [
+        [{ status: "accepted" }, " more"],
+        [{ status: "rejected", reason: "attachmentNotReady" }, "caption"],
+      ] as const) {
+        const s = setup()
+        const side = s.open({ attachments })
+        const main = s.open({ attachments })
+        await caption(s, main)
+        if (outcome.status === "accepted") main.model.composer.insertText(" more")
+        main.dispose()
+        await saved(s)
+        await s.answer(outcome)
+        await saved(s)
+        expect(text(side).trim()).toBe(left.trim())
+        expect(s.stored.peek()?.text.trim()).toBe(left.trim())
+        side.dispose()
+      }
+    })
+
+    it("a refused text joins what was typed after it, whichever is answered first", async () => {
+      chunk.arrive()
+      for (const savedFirst of [true, false]) {
+        const s = setup()
+        const side = s.open()
+        const main = s.open()
+        main.model.composer.insertText("first")
+        void main.model.composer.send()
+        main.model.composer.insertText("second")
+        main.dispose()
+        if (savedFirst) for (const save of s.saves.splice(0)) save()
+        await s.answer({ status: "rejected", reason: "storageFull" })
+        await saved(s)
+        expect(text(side)).toBe("first\nsecond")
+        expect(s.stored.peek()?.text).toBe("first\nsecond")
+        side.dispose()
+      }
+    })
+
+    it("a pane opened meanwhile gets a refused message back, and typing there does not lose it", async () => {
+      const s = setup()
+      const main = s.open({ attachments })
+      await caption(s, main)
+      const side = s.open({ attachments })
+      expect(text(side)).toBe("")
+      await s.answer({ status: "rejected", reason: "attachmentNotReady" })
+      await saved(s)
+      expect([text(main), text(side)]).toEqual(["caption", "caption"])
+      side.model.composer.insertText("x")
+      await saved(s)
+      expect(text(main)).toBe(text(side))
+      expect(text(side)).toContain("caption")
+      expect(s.stored.peek()?.text).toBe(text(side))
+      main.dispose()
+      side.dispose()
+    })
+  })
+
   describe("left and opened again before the core has answered", () => {
     const text = (chat: ReturnType<ReturnType<typeof setup>["open"]>) => chat.model.composer.doc.peek().text
 

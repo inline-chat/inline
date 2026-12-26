@@ -691,8 +691,11 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     send,
     wrapSend: (textSend) => async (request) => {
       // The files may be on their way already, sent before the chat was left and opened again: only what is left of them then goes with this one.
-      while (request.kind === "send" && sending) await sending.catch(() => {})
+      let before: SendOutcome | undefined
+      while (request.kind === "send" && sending) before = await sending.catch(() => undefined)
       if (request.kind === "send" && items.peek().length > 0) return send(request)
+      // Nothing is left of them and nothing was typed: this was the same message.
+      if (before && request.text === "") return before
       const outcome = await textSend(request)
       // What was refused is behind the person once they sent something.
       if (outcome.status === "accepted") notice.set(null)

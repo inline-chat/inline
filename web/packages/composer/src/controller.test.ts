@@ -1238,3 +1238,35 @@ describe("paste before the paste module arrives", () => {
     expect(controller.doc.peek().text).toBe("0abX")
   })
 })
+
+it("a paste sent with a file before the paste module arrived goes as it was, and nothing of it stays", async () => {
+  const time = manualTime()
+  const files = signal(true)
+  const settled = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+  let arrive = () => {}
+  let answer: (outcome: SendOutcome) => void = () => {}
+  const sent: string[] = []
+  const composer = createComposerController({
+    clock: time,
+    safeUrl: () => null,
+    hasAttachments: files,
+    send: (request) => {
+      sent.push(request.text)
+      return new Promise((resolve) => (answer = resolve))
+    },
+    loadPaste: () => new Promise((resolve) => (arrive = () => resolve({ sanitizePaste: () => ({ text: "• one\n• two", entities: [] }) } as never))),
+  })
+  composer.followStored(null)
+  composer.paste({ text: "one\ntwo", html: "<ul><li>one<li>two</ul>" })
+  void composer.send()
+  await settled()
+  arrive()
+  await settled()
+  files.set(false)
+  answer({ status: "accepted" })
+  await settled()
+  expect(sent).toEqual(["one\ntwo"])
+  expect(composer.doc.peek().text).toBe("")
+})

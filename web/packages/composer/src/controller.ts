@@ -185,7 +185,7 @@ export const createComposerController = (options: ComposerOptions) => {
 
   let stash: { doc: DocState; history: History } | null = null
   /** The text from before the store answered. */
-  const from = left ? left.from : initial.text
+  let from = left ? left.from : initial.text
   let lastSaved = left?.saved ?? initial.revision
   /**
    * The stored draft revision this composer's content answers to: restored, saved or sent from here.
@@ -202,6 +202,8 @@ export const createComposerController = (options: ComposerOptions) => {
   let returned = left?.returned ?? ""
   /** Where the pastes stand that wait for the paste module. */
   let latePlaces: { from: number; to: number }[] = []
+  /** The revision of a text taken over while the message it was typed after is on its way: saved with the answer. */
+  let held = left && left.saved !== left.doc.revision ? left.doc.revision : -1
   /** The message with files that is on its way: it keeps the composer until the answer. */
   let withFiles: DocState | null = null
   let saveTimer: unknown = null
@@ -272,7 +274,10 @@ export const createComposerController = (options: ComposerOptions) => {
     own = own.filter((save) => save.revision > revision)
     if (synced === revision || (stored === null && chat.sends === 0)) synced = 0
     // What was typed after a message with files, taken over from the composer that sent it.
-    if (saveTimer === null) scheduleSave()
+    if (held !== doc.peek().revision || editing.peek()) {
+      if (saveTimer === null) scheduleSave()
+    } else if (revision >= held) clearSent({ ...doc.peek(), revision })
+    else if (chat.shown.at(-1) === shownHere) saveNow()
   }
 
   // -------------------------------------------------------------------------
@@ -314,6 +319,35 @@ export const createComposerController = (options: ComposerOptions) => {
 
   const putBackInChat = (text: DocState, refused?: Refused) =>
     disposed ? inChat((composers) => composers.at(-1)!.putBack(text, refused)) : putBack(text, refused)
+
+  /** Another composer of the chat was left, or has a message back: go on with its text. False when this one has newer. */
+  const goOn = (newest: DraftState): boolean => {
+    const behind = editing.peek() ? stash : null
+    const current = behind ? behind.doc : doc.peek()
+    const unsaved = (!behind && current.revision !== lastSaved && current.revision !== held) || chat.saves.some((save) => save.text === current.text)
+    if (sending.peek() || unsaved || newest.synced < synced) return false
+    if (newest.synced === synced && newest.doc.text === current.text) return true
+    const next = { ...newest.doc, revision: Math.max(newest.doc.revision, current.revision + 1), pendingMarks: null }
+    const stays = newest.saved === newest.doc.revision
+    ;({ synced, own, from, savedUnseen, returned } = newest)
+    if (behind) {
+      stash = { doc: next, history: emptyHistory() }
+      if (!stays) store(next)
+      return true
+    }
+    lastSaved = next.revision
+    batch(() => {
+      newText()
+      dismissed.set(null)
+      setDoc(next, "model")
+    })
+    // What is left of a message on its way is saved with the answer (`consumed`).
+    if (!stays) {
+      lastSaved = newest.saved
+      held = next.revision
+    }
+    return true
+  }
 
   const scheduleSave = () => {
     if (disposed || editing.peek() || !options.saveDraft) return
@@ -424,6 +458,9 @@ export const createComposerController = (options: ComposerOptions) => {
     synced = current.revision
     sending.set(true)
     withFiles = current
+    // It goes as it is: a paste in it that waits for its formatting stays plain.
+    latePlaces = []
+    const shownThen = [...chat.shown]
     const answered = wait()
     const outcome = await settled(request)
     // An edit started meanwhile has the composer: the message waits behind it.
@@ -444,7 +481,15 @@ export const createComposerController = (options: ComposerOptions) => {
       if (outcome.status !== "accepted") {
         // Nothing was consumed: the text is a draft again.
         if (lastSaved === current.revision) lastSaved = savedBefore
-        scheduleSave()
+        // Another pane opened meanwhile started without it: it goes in front of what was typed there, or is saved anew to show there.
+        const without = chat.shown.filter((other) => !shownThen.includes(other) && withoutSent(other.state().doc, current) === null)
+        for (const other of without) if (other.state().doc.text.length > 0) other.putBack(current)
+        if (without.length > 0 && without.every((other) => other.state().doc.text.length === 0)) {
+          const now = doc.peek()
+          setDoc({ ...now, revision: Math.max(now.revision, stored ?? 0) + 1 }, "model")
+          error.set(outcome.reason ?? "rejected")
+          saveNow()
+        } else scheduleSave()
         return
       }
       const now = doc.peek()
@@ -604,7 +649,8 @@ export const createComposerController = (options: ComposerOptions) => {
     if (editing.peek() && !behind) return
     const current = behind ? behind.doc : doc.peek()
     // Also while the save of it is on its way: the store may hold it back for a draft of a higher revision that nobody saw here.
-    const unsaved = (!behind && current.revision !== lastSaved) || saves.some((save) => save.text === current.text)
+    const ours = held === current.revision && draft !== null && saves.some((save) => save.revision === draft.revision && save.text === draft.text)
+    const unsaved = !ours && ((!behind && current.revision !== lastSaved) || saves.some((save) => save.text === current.text))
     let next: DocState
     if (draft) {
       // At the first answer revisions say nothing yet: saves made before it counted from an older draft, or from none.
@@ -1034,10 +1080,11 @@ export const createComposerController = (options: ComposerOptions) => {
     chat.left = state()
     chat.shown.splice(chat.shown.indexOf(shownHere), 1)
     disposed = true
+    for (const other of chat.shown) other.goOn(chat.left)
     forget()
   }
 
-  const shownHere: ShownComposer = { state, consumed, putBack }
+  const shownHere: ShownComposer = { state, goOn, consumed, putBack }
   chat.shown.push(shownHere)
 
   return {
