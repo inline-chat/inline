@@ -14,6 +14,8 @@ const LIMIT = 50
 export const forwardTitle = (chat: ChatCandidate): string =>
   chat.parentChatId !== undefined && chat.subtitle ? `${chat.subtitle} › ${chat.title}` : chat.title
 
+const none: readonly ChatCandidate[] = []
+
 export class ForwardList {
   readonly query: ReadSignal<string>
   readonly shown: ReadSignal<readonly ChatCandidate[]>
@@ -26,6 +28,8 @@ export class ForwardList {
   constructor(chats: ReadSignal<readonly ChatCandidate[] | undefined>, targets: ReadSignal<unknown>) {
     this.query = this.#query
     this.shown = computed(() => {
+      // The closed dialog keeps no chat's row up to date.
+      if (!targets.get()) return none
       const needle = this.#query.get().trim().toLowerCase()
       return (chats.get() ?? [])
         .filter((chat) => !chat.archived && (needle === "" || forwardTitle(chat).toLowerCase().includes(needle)))

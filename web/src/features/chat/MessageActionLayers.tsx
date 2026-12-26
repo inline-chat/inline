@@ -108,7 +108,7 @@ function ForwardPicker(props: {
           )}
         </For>
         <Show when={list.shown.get().length === 0}>
-          <p {...stylex.attrs(styles.detail)}>{(props.chats ?? noChats).get()?.length ? "No chats match." : "Loading chats…"}</p>
+          <p {...stylex.attrs(styles.detail)}>{props.layers.forwardTargets.get() && (props.chats ?? noChats).get()?.length ? "No chats match." : "Loading chats…"}</p>
         </Show>
       </div>
     </Dialog>
