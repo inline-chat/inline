@@ -8,7 +8,6 @@ export const font = stylex.defineVars({
   familySystem: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',
   familyMono: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
 
-  sizeLargeTitle: "26px",
   sizeTitle1: "22px",
   sizeTitle2: "17px",
   sizeTitle3: "15px",

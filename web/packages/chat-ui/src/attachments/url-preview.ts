@@ -12,12 +12,11 @@
 import type { PhotoInfo, UrlPreviewAttachment, VideoInfo } from "@inline/core-protocol"
 import { safeLink, type WebLink } from "../links"
 import { formatDuration } from "../media/files"
-import { photoDimensions, type Box, type TimelineStyle } from "../media/layout"
+import { photoDimensions, type Box } from "../media/layout"
 import { strippedJpeg } from "../media/stripped"
 
 export const urlPreviewMetrics = {
-  bubbleWidth: 260,
-  minimalWidth: 350,
+  width: 260,
   compactDescriptionLimit: 110,
   largeDescriptionLimit: 420,
 } as const
@@ -147,11 +146,7 @@ const aspectOf = (preview: UrlPreviewAttachment): number => {
   return 16 / 9
 }
 
-export type UrlPreviewOptions = {
-  readonly style?: TimelineStyle
-}
-
-export const urlPreviewModel = (preview: UrlPreviewAttachment, options: UrlPreviewOptions = {}): UrlPreviewModel => {
+export const urlPreviewModel = (preview: UrlPreviewAttachment): UrlPreviewModel => {
   const provider = preview.provider?.toLowerCase()
   const providerName = provider ? providerNames[provider] : undefined
   const source = providerName ?? hostOf(preview.displayUrl) ?? hostOf(preview.url) ?? nonBlank(preview.siteName)
@@ -200,6 +195,6 @@ export const urlPreviewModel = (preview: UrlPreviewAttachment, options: UrlPrevi
     author,
     iconEmoji: nonBlank(preview.iconEmoji),
     media,
-    width: options.style === "minimal" ? urlPreviewMetrics.minimalWidth : urlPreviewMetrics.bubbleWidth,
+    width: urlPreviewMetrics.width,
   }
 }

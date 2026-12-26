@@ -102,12 +102,11 @@ export class ContentMemo {
         : undefined,
       media: mediaModel(row, {
         ...(layout.availableWidth !== undefined ? { availableWidth: layout.availableWidth } : {}),
-        ...(layout.style ? { style: layout.style } : {}),
         ...(layout.locale ? { locale: layout.locale } : {}),
       }),
       rawMedia: row.media,
       blocks,
-      attachments: attachmentModels(row, layout.style ? { style: layout.style } : {}),
+      attachments: attachmentModels(row),
       buttons: buttonRowsModel(row.actions, claimed, env.links),
       replies: repliesSummaryModel(row.replies, layout.locale),
     }

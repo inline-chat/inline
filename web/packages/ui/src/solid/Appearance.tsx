@@ -7,7 +7,6 @@
  */
 
 import * as stylex from "@stylexjs/stylex"
-import { attach } from "@inline/reactive/solid"
 import type { JSX } from "@solidjs/web"
 import { createUniqueId, For } from "solid-js"
 import { THEME_IDS, THEME_TITLES, type ThemeId } from "../theme/catalog"
@@ -27,15 +26,6 @@ import { radius } from "../tokens/radius.stylex"
 import { size } from "../tokens/size.stylex"
 import { space } from "../tokens/space.stylex"
 import { Button } from "./Button"
-
-/** A subtree with the controller's live settings applied (a settings preview). */
-export function AppearanceScope(props: { controller: AppearanceController; children: JSX.Element }) {
-  return (
-    <div ref={attach<HTMLDivElement>(props.controller)} {...stylex.attrs(styles.scope)}>
-      {props.children}
-    </div>
-  )
-}
 
 /** A subtree with a fixed theme and appearance, whatever the document uses. */
 export function ThemeScope(props: { theme: ThemeId; appearance: Appearance; children: JSX.Element; style?: stylex.StyleXStyles }) {

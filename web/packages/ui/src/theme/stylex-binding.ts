@@ -8,7 +8,6 @@
 import * as stylex from "@stylexjs/stylex"
 import { chatText } from "../tokens/chat-text.stylex"
 import { color } from "../tokens/color.stylex"
-import { density } from "../tokens/density.stylex"
 import { font } from "../tokens/font.stylex"
 import type { ThemeId } from "./catalog"
 import { type AppearanceBinding, AppearanceController, type AppearanceControllerOptions } from "./controller"
@@ -21,12 +20,6 @@ const schemes = stylex.create({
   dark: { colorScheme: "dark" },
   system: { colorScheme: "light dark" },
   root: { backgroundColor: color.windowBackground, color: color.label },
-})
-
-const standardDensity = stylex.createTheme(density, {
-  sidebarRowHeight: "40px",
-  sidebarFolderRowHeight: "32px",
-  sidebarRowIconSize: "30px",
 })
 
 const monospaceText = stylex.createTheme(chatText, { messageFontFamily: font.familyMono })
@@ -60,7 +53,6 @@ export const stylexAppearanceBinding: AppearanceBinding = {
     system: className(stylex.props(schemes.system)),
   },
   theme: themeClasses,
-  sidebarItemSize: { compact: "", standard: className(stylex.props(standardDensity)) },
   messageFont: { system: "", monospace: className(stylex.props(monospaceText)) },
   vars: {
     messageFontSize: customPropertyName(chatText.messageFontSize),

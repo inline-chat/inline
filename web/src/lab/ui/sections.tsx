@@ -3,7 +3,6 @@
 import { attach, createModel } from "@inline/reactive/solid"
 import { signal } from "@inline/reactive"
 import {
-  ComboboxController,
   ContextMenuController,
   ListboxController,
   type ListboxOption,
@@ -14,7 +13,7 @@ import {
   TabsController,
   ToggleController,
 } from "@inline/ui"
-import { Avatar, Badge, Button, CheckIcon, ChevronIcon, CloseIcon, Combobox, ContextMenuArea, Dialog, IconButton, Kbd, Listbox, MenuButton, PopoverContent, Progress, ScrollArea, Separator, SplitView, Switch, sx, Tabs, TextField, ThreadAvatar, ToastRegion, ToggleButton } from "@inline/ui/solid"
+import { Avatar, Badge, Button, CheckIcon, ChevronIcon, CloseIcon, ContextMenuArea, Dialog, IconButton, Kbd, Listbox, MenuContent, PopoverContent, Progress, SplitView, Switch, sx, Tabs, TextField, ThreadAvatar, ToastRegion } from "@inline/ui/solid"
 import * as stylex from "@stylexjs/stylex"
 import type { JSX } from "@solidjs/web"
 import { For, Repeat, Show } from "solid-js"
@@ -78,7 +77,6 @@ export function TokensSection() {
         </For>
       </div>
       <div {...stylex.attrs(styles.typeScale)}>
-        <span {...stylex.attrs(typeStyles.largeTitle)}>Large title 26</span>
         <span {...stylex.attrs(typeStyles.title1)}>Title 1 22</span>
         <span {...stylex.attrs(typeStyles.title2)}>Title 2 17</span>
         <span {...stylex.attrs(typeStyles.title3)}>Title 3 15</span>
@@ -258,20 +256,6 @@ export function DisplaySection() {
           <Progress label="Loading" variant="spinner" />
         </State>
       </Row>
-      <Row>
-        <State label="Separators">
-          <div {...stylex.attrs(styles.separatorDemo)}>
-            <span>One</span>
-            <Separator orientation="vertical" />
-            <span>Two</span>
-          </div>
-        </State>
-        <State label="ScrollArea (focusable, thin scrollbars)" wide>
-          <ScrollArea label="Scrollable list" style={styles.scrollDemo}>
-            <Repeat count={30}>{(index) => <div {...stylex.attrs(styles.scrollItem)}>Row {index + 1}</div>}</Repeat>
-          </ScrollArea>
-        </State>
-      </Row>
     </>
   )
 }
@@ -369,7 +353,8 @@ export function MenusSection() {
       </Note>
       <Row>
         <State label="Menu button with checkboxes, radios, nested submenus, disabled and destructive items">
-          <MenuButton menu={menu}>Edit</MenuButton>
+          <Button ref={attach(menu.trigger)}>Edit</Button>
+          <MenuContent menu={menu} />
         </State>
         <State label="Last action">
           <span>{state.last.get()}</span>
@@ -389,21 +374,21 @@ export function MenusSection() {
 // MARK: Overlays
 
 export function OverlaysSection() {
-  const popover = createModel(() => new PopoverController({ label: "Chat info", placement: "bottom", arrowSize: 10 }))
+  const popover = createModel(() => new PopoverController({ label: "Chat info", placement: "bottom" }))
   const plainPopover = createModel(() => new PopoverController({ label: "Filters", placement: "bottom-start" }))
-  const { dialog, alert, sheet, long } = labDialogs
-  const unreadOnly = createModel(() => new ToggleController({ kind: "switch", pressed: true }))
-  const mentions = createModel(() => new ToggleController({ kind: "switch" }))
+  const { dialog, alert, long } = labDialogs
+  const unreadOnly = createModel(() => new ToggleController({ pressed: true }))
+  const mentions = createModel(() => new ToggleController())
   return (
     <>
       <Note>
         Popovers close on Esc, an outside click, or focus leaving, and return focus to their button. Dialogs trap Tab, make
-        the page inert, and close on Esc; a dialog also closes on a backdrop click, a sheet and an alert do not.
+        the page inert, and close on Esc; a dialog also closes on a backdrop click, an alert does not.
       </Note>
       <Row>
-        <State label="Popover with arrow">
+        <State label="Popover, centered">
           <Button ref={attach(popover.trigger)}>Chat info</Button>
-          <PopoverContent controller={popover} arrow>
+          <PopoverContent controller={popover}>
             <div {...stylex.attrs(styles.popoverBody)}>
               <strong>Design review</strong>
               <span {...stylex.attrs(styles.muted)}>12 members · created by Ada</span>
@@ -414,7 +399,7 @@ export function OverlaysSection() {
             </div>
           </PopoverContent>
         </State>
-        <State label="Popover without arrow">
+        <State label="Popover, at the start edge">
           <Button ref={attach(plainPopover.trigger)}>Filters</Button>
           <PopoverContent controller={plainPopover}>
             <div {...stylex.attrs(styles.popoverBody)}>
@@ -430,9 +415,6 @@ export function OverlaysSection() {
           <Button variant="destructive" onClick={() => alert.open()}>
             Delete chat…
           </Button>
-        </State>
-        <State label="Sheet">
-          <Button onClick={() => sheet.open()}>New thread…</Button>
         </State>
         <State label="Long content: scrolls inside, never taller than the window (try a narrow window)">
           <Button onClick={() => long.open()}>Terms…</Button>
@@ -467,20 +449,6 @@ export function OverlaysSection() {
           </>
         }
       />
-      <Dialog
-        controller={sheet}
-        title="New thread"
-        footer={
-          <>
-            <Button onClick={() => sheet.close("button")}>Cancel</Button>
-            <Button variant="primary" onClick={() => sheet.close("action")}>
-              Create
-            </Button>
-          </>
-        }
-      >
-        <TextField label="Title" placeholder="What is this thread about?" />
-      </Dialog>
       <Dialog
         controller={long}
         title="Workspace terms with a long title that wraps at narrow widths"
@@ -517,43 +485,18 @@ const folders: ListboxOption[] = [
   { id: "spam", label: "Spam" },
 ]
 
-const people: ListboxOption[] = [
-  "Ada Lovelace",
-  "Alan Turing",
-  "Barbara Liskov",
-  "Edsger Dijkstra",
-  "Grace Hopper",
-  "Katherine Johnson",
-  "Ken Thompson",
-  "Margaret Hamilton",
-  "محمد الخوارزمي",
-].map((label) => ({ id: label.toLowerCase().replace(/\s+/g, "-"), label }))
-
-/** Simulated server search, so the async path shows loading and stale-result handling. */
-const searchPeople = (query: string, abort: AbortSignal): Promise<readonly ListboxOption[]> =>
-  new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      if (query.toLowerCase() === "error") reject(new Error("Simulated failure"))
-      else resolve(people.filter((person) => person.label.toLowerCase().includes(query.toLowerCase())))
-    }, 400)
-    abort.addEventListener("abort", () => clearTimeout(timer))
-  })
-
 export function CollectionsSection() {
   const single = createModel(() => new ListboxController({ items: () => folders, label: "Folder", selected: ["inbox"] }))
   const multiple = createModel(
     () => new ListboxController({ items: () => folders, label: "Folders to sync", selectionMode: "multiple", selected: ["inbox", "saved"] }),
   )
-  const local = createModel(() => new ComboboxController({ items: () => people, label: "People", openOnFocus: true }))
-  const remote = createModel(() => new ComboboxController({ load: searchPeople, debounce: 150, label: "Search people", selectionMode: "multiple" }))
   const tabs = createModel(() => new TabsController({ tabs: () => [{ id: "general" }, { id: "notifications" }, { id: "privacy", disabled: true }, { id: "advanced" }], label: "Settings" }))
   const manualTabs = createModel(() => new TabsController({ tabs: () => [{ id: "one" }, { id: "two" }, { id: "three" }], activation: "manual", label: "Manual" }))
   return (
     <>
       <Note>
         Listbox: ↑ ↓ move the selection; in the multiple list Shift+↑↓ and Shift+click extend, ⌘-click (Ctrl elsewhere)
-        toggles, ⌘A selects all. Combobox: type to filter; ↓ ↑ move, Enter commits, Esc closes then clears. Type “error”
-        in the async one to see the failure state.
+        toggles, ⌘A selects all.
       </Note>
       <Row>
         <State label={`Single: ${[...single.selected.get()].join(", ")}`}>
@@ -561,12 +504,6 @@ export function CollectionsSection() {
         </State>
         <State label={`Multiple: ${[...multiple.selected.get()].join(", ")}`}>
           <Listbox controller={multiple} style={styles.listbox} />
-        </State>
-        <State label="Combobox, local filter" wide>
-          <Combobox controller={local} label="Person" placeholder="Find a person" />
-        </State>
-        <State label="Combobox, async with multiple selection" wide>
-          <Combobox controller={remote} label="Search people" placeholder="Search (simulated 400 ms)" />
         </State>
       </Row>
       <Row>
@@ -601,19 +538,11 @@ export function CollectionsSection() {
 // MARK: Controls
 
 export function ControlsSection() {
-  const bold = createModel(() => new ToggleController())
-  const italic = createModel(() => new ToggleController({ pressed: true }))
-  const on = createModel(() => new ToggleController({ kind: "switch", pressed: true }))
-  const off = createModel(() => new ToggleController({ kind: "switch" }))
-  const disabled = createModel(() => new ToggleController({ kind: "switch", disabled: true }))
+  const on = createModel(() => new ToggleController({ pressed: true }))
+  const off = createModel(() => new ToggleController())
+  const disabled = createModel(() => new ToggleController({ disabled: true }))
   return (
     <Row>
-      <State label="Toggle off">
-        <ToggleButton controller={bold}>Bold</ToggleButton>
-      </State>
-      <State label="Toggle on">
-        <ToggleButton controller={italic}>Italic</ToggleButton>
-      </State>
       <State label="Switch on">
         <Switch controller={on} label="Notifications" />
       </State>
@@ -770,9 +699,6 @@ const styles = stylex.create({
   },
   swatchName: { fontSize: font.sizeCallout, color: color.secondaryLabel },
   typeScale: { display: "flex", flexDirection: "column", gap: space.xs },
-  separatorDemo: { display: "flex", alignItems: "center", gap: space.md, height: "24px" },
-  scrollDemo: { height: "120px", width: "100%", borderRadius: radius.control, boxShadow: `inset 0 0 0 1px ${color.separator}` },
-  scrollItem: { paddingBlock: space.xs, paddingInline: space.md },
   contextArea: { display: "block" },
   contextTarget: {
     padding: space.lg,
@@ -807,7 +733,6 @@ const styles = stylex.create({
 })
 
 const typeStyles = stylex.create({
-  largeTitle: { fontSize: font.sizeLargeTitle, fontWeight: font.weightBold },
   title1: { fontSize: font.sizeTitle1, fontWeight: font.weightBold },
   title2: { fontSize: font.sizeTitle2, fontWeight: font.weightSemibold },
   title3: { fontSize: font.sizeTitle3, fontWeight: font.weightSemibold },

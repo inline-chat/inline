@@ -7,7 +7,7 @@
 
 import type { DocumentInfo, MediaContent, MessageRow, PhotoInfo, VideoInfo, VoiceInfo } from "@inline/core-protocol"
 import { formatDuration, formatFileSize, type FormatLocale } from "./files"
-import { singleMediaBox, type Box, type TimelineStyle } from "./layout"
+import { singleMediaBox, type Box } from "./layout"
 import { strippedJpeg } from "./stripped"
 
 export type VisualMediaModel = {
@@ -64,7 +64,6 @@ export type MediaFrame = VisualMediaModel | DocumentFrame | VoiceFrame | NudgeMo
 
 export type MediaModelOptions = {
   readonly availableWidth?: number
-  readonly style?: TimelineStyle
   readonly locale?: FormatLocale
 }
 
@@ -129,7 +128,6 @@ export const mediaFrame = (
       const box = singleMediaBox(media, {
         hasCaption,
         ...(options.availableWidth !== undefined ? { availableWidth: options.availableWidth } : {}),
-        ...(options.style ? { style: options.style } : {}),
       }) ?? { width: 40, height: 40 }
       if (media.kind === "photo") {
         return {

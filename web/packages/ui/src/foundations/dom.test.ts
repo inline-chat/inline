@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { h, keydown, mount, setRect } from "../testing/dom"
 import { type DismissReason, openLayerCount, pushDismissLayer } from "./dismiss"
-import { activateFocusScope, getTabbables, RovingTabIndex } from "./focus"
+import { activateFocusScope, getTabbables } from "./focus"
 import { placeLayer, trackLayer } from "./layer"
 import { showLayer } from "./top-layer"
 import { createModalityTracker } from "./modality"
@@ -188,20 +188,6 @@ describe("focus scope", () => {
     panel.remove()
     scope.deactivate()
     expect(document.activeElement).toBe(opener)
-  })
-})
-
-describe("roving tab index", () => {
-  test("one item is tabbable and setCurrent moves focus", () => {
-    const a = mount(h("button", { id: "a" }, "a"))
-    const b = mount(h("button", { id: "b" }, "b"))
-    const roving = new RovingTabIndex("a")
-    roving.register("a", a)
-    roving.register("b", b)
-    expect([a.tabIndex, b.tabIndex]).toEqual([0, -1])
-    roving.setCurrent("b", true)
-    expect([a.tabIndex, b.tabIndex]).toEqual([-1, 0])
-    expect(document.activeElement).toBe(b)
   })
 })
 

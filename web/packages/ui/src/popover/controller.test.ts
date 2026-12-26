@@ -77,15 +77,14 @@ describe("popover", () => {
     expect(document.activeElement).toBe(outside)
   })
 
-  test("initialFocus none keeps focus on the trigger; the arrow offset is published", () => {
-    const { popover, trigger, content } = setup({ initialFocus: "none", arrowSize: 10, placement: "bottom" })
+  test("initialFocus none keeps focus on the trigger", () => {
+    const { popover, trigger, content } = setup({ initialFocus: "none", placement: "bottom" })
     setRect(trigger, 100, 100, 40, 20)
     setRect(content, 0, 0, 200, 80)
     trigger.focus()
     click(trigger)
     expect(document.activeElement).toBe(trigger)
     expect(content.getAttribute("data-side")).toBe("bottom")
-    expect(content.style.getPropertyValue("--ui-arrow-x")).toBe("95px")
     keydown(trigger, "Escape")
     expect(popover.isOpen.peek()).toBe(false)
   })

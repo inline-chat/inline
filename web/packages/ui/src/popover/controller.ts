@@ -18,8 +18,6 @@ import type { Part } from "../foundations/parts"
 export type PopoverOptions = {
   placement?: Placement
   offset?: number
-  /** Size of the arrow, when the view draws one. Its offset lands in `--ui-arrow-x/y`. */
-  arrowSize?: number
   /** Content role. Default "dialog". */
   role?: "dialog" | "region" | "group"
   /** Accessible name when the content has no heading wired with `aria-labelledby`. */
@@ -151,7 +149,6 @@ export class PopoverController {
               placement: this.#options.placement ?? "bottom",
               offset: this.#options.offset ?? 8,
               padding: 8,
-              arrow: this.#options.arrowSize ? { size: this.#options.arrowSize, padding: 12 } : undefined,
             })
             this.#scope?.deactivate({ restore: false })
             this.#scope = activateFocusScope(element, {

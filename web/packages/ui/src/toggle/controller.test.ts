@@ -7,24 +7,23 @@ import { ToggleController } from "./controller"
 afterEach(() => document.body.replaceChildren())
 
 describe("toggle", () => {
-  test("a toggle button reflects aria-pressed and flips on click", () => {
+  test("a switch reflects aria-checked and flips on click", () => {
     const changes: boolean[] = []
     const toggle = new ToggleController({ onChange: (pressed) => changes.push(pressed) })
-    const button = mount(h("button", {}, "Bold"))
+    const button = mount(h("button", {}, "Notifications"))
     toggle.root.attach(button)
-    expect(button.getAttribute("aria-pressed")).toBe("false")
+    expect(button.getAttribute("role")).toBe("switch")
+    expect(button.getAttribute("aria-checked")).toBe("false")
     click(button)
-    expect(button.getAttribute("aria-pressed")).toBe("true")
+    expect(button.getAttribute("aria-checked")).toBe("true")
     expect(button.getAttribute("data-state")).toBe("on")
     expect(changes).toEqual([true])
   })
 
-  test("a switch uses role switch and aria-checked; disabled ignores clicks", () => {
-    const toggle = new ToggleController({ kind: "switch", pressed: true })
+  test("disabled ignores clicks", () => {
+    const toggle = new ToggleController({ pressed: true })
     const button = mount(h("button", {}, "Notifications")) as HTMLButtonElement
     toggle.root.attach(button)
-    expect(button.getAttribute("role")).toBe("switch")
-    expect(button.getAttribute("aria-checked")).toBe("true")
     toggle.setDisabled(true)
     expect(button.disabled).toBe(true)
     toggle.toggle()

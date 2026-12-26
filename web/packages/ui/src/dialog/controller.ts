@@ -1,12 +1,9 @@
 /**
- * Dialog and Sheet (APG "Dialog (Modal)"), on the platform `<dialog>`:
+ * Dialog (APG "Dialog (Modal)"), on the platform `<dialog>`:
  * `showModal()` puts it in the top layer and makes the rest of the page inert;
  * we add a Tab trap that wraps, initial focus, focus restore, Escape and an
  * optional backdrop press through the dismiss stack, and keep the open state
  * in a signal so the view and the native element never disagree.
- *
- * A sheet is the same controller with `presentation: "sheet"`: attached to the
- * top of the window like a macOS sheet, and not closed by a backdrop press.
  */
 
 import { effect, type ReadSignal, type Signal, signal, untracked } from "@inline/reactive"
@@ -19,12 +16,9 @@ import type { Part } from "../foundations/parts"
 export type DialogCloseReason = "escape" | "backdrop" | "button" | "action" | "native"
 
 export type DialogOptions = {
-  /** Default true. A non-modal dialog uses `show()` and leaves the page interactive. */
-  modal?: boolean
   /** "alertdialog" for confirmations that interrupt. Default "dialog". */
   role?: "dialog" | "alertdialog"
-  presentation?: "dialog" | "sheet"
-  /** Default true for dialogs, false for sheets and alert dialogs. */
+  /** Default true, false for alert dialogs. */
   closeOnBackdropPress?: boolean
   /** Default true. */
   closeOnEscape?: boolean
@@ -57,25 +51,20 @@ export class DialogController {
     this.#options = options
   }
 
-  get presentation(): "dialog" | "sheet" {
-    return this.#options.presentation ?? "dialog"
-  }
-
   open(): void {
     if (this.#isOpen.peek()) return
     // No document at all (a model driven in Node, before any view attached): the state alone.
     const doc = this.#dialog?.ownerDocument ?? (typeof document === "undefined" ? null : document)
     const active = doc?.activeElement ?? null
     this.#restoreTarget = active !== null && doc !== null && active !== doc.body && "focus" in active ? (active as HTMLElement) : null
-    const backdrop =
-      this.#options.closeOnBackdropPress ?? (this.presentation === "dialog" && this.#options.role !== "alertdialog")
+    const backdrop = this.#options.closeOnBackdropPress ?? this.#options.role !== "alertdialog"
     this.#layer = doc
       ? pushDismissLayer(doc, {
           elements: () => [this.#surface ?? this.#dialog],
           outsidePress: backdrop,
           escape: this.#options.closeOnEscape ?? true,
           onDismiss: (reason) => {
-            if (reason === "outside-press" && (this.#options.modal ?? true)) swallowPress(doc)
+            if (reason === "outside-press") swallowPress(doc)
             if (this.#options.held?.()) return
             this.close(reason === "escape" ? "escape" : "backdrop")
           },
@@ -104,8 +93,7 @@ export class DialogController {
       this.#dialog = dialog
       dialog.id = this.id
       dialog.setAttribute("role", this.#options.role ?? "dialog")
-      dialog.setAttribute("data-presentation", this.presentation)
-      setAttr(dialog, "aria-modal", (this.#options.modal ?? true) ? "true" : null)
+      dialog.setAttribute("aria-modal", "true")
       if (this.#hasTitle) dialog.setAttribute("aria-labelledby", this.titleId)
       else setAttr(dialog, "aria-label", this.#options.label)
       if (this.#hasDescription) dialog.setAttribute("aria-describedby", this.descriptionId)
@@ -170,8 +158,7 @@ export class DialogController {
   #show(dialog: HTMLDialogElement): void {
     if (!dialog.open && dialog.isConnected) {
       try {
-        if (this.#options.modal ?? true) dialog.showModal()
-        else dialog.show()
+        dialog.showModal()
       } catch {
         // Not connected or already open in another mode; the state signal stays the source of truth.
       }
@@ -192,6 +179,3 @@ export class DialogController {
     this.close("action")
   }
 }
-
-export const createSheet = (options: Omit<DialogOptions, "presentation"> = {}): DialogController =>
-  new DialogController({ ...options, presentation: "sheet" })

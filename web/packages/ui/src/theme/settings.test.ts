@@ -21,9 +21,7 @@ describe("parseAppearanceSettings", () => {
       textSize: 13,
       lineHeight: 1.28,
       sidebarItemSize: "compact",
-      messageStyle: "bubble",
       unreadBadgeStyle: "dot",
-      compactToolbar: false,
       centeredChats: true,
     })
   })
@@ -37,9 +35,7 @@ describe("parseAppearanceSettings", () => {
       lineHeight: 1.4,
       messageFont: "monospace",
       sidebarItemSize: "standard",
-      messageStyle: "minimal",
       unreadBadgeStyle: "numbered",
-      compactToolbar: true,
       centeredChats: false,
     })
     expect(parseAppearanceSettings(serializeAppearanceSettings(settings))).toEqual(settings)
@@ -67,12 +63,13 @@ describe("parseAppearanceSettings", () => {
   })
 
   describe("migration", () => {
-    it("reads an unversioned object with legacy spellings", () => {
-      expect(
-        parseAppearanceSettings({ appearance: "Auto", theme: "CatppuccinMocha", textSize: "15", lineHeight: "1.4" }),
-      ).toEqual({ ...DEFAULT_APPEARANCE_SETTINGS, appearance: "system", theme: "pastel", textSize: 15, lineHeight: 1.4 })
-      expect(parseAppearanceSettings({ theme: "PeonyPink" }).theme).toBe("pastel")
-      expect(parseAppearanceSettings({ theme: "Orchid" }).theme).toBe("pastel")
+    it("reads an unversioned object, and numbers stored as text", () => {
+      expect(parseAppearanceSettings({ theme: "pastel", textSize: "15", lineHeight: "1.4" })).toEqual({
+        ...DEFAULT_APPEARANCE_SETTINGS,
+        theme: "pastel",
+        textSize: 15,
+        lineHeight: 1.4,
+      })
     })
 
     it("keeps the line spacing somebody had picked before the steps changed", () => {

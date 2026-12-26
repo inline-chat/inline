@@ -7,6 +7,5 @@ export const motion = stylex.defineVars({
   durationSlow: { default: "240ms", "@media (prefers-reduced-motion: reduce)": "0ms" },
   easeStandard: "cubic-bezier(0.2, 0, 0, 1)",
   easeOut: "cubic-bezier(0, 0, 0.2, 1)",
-  easeIn: "cubic-bezier(0.4, 0, 1, 1)",
   easeSpring: "cubic-bezier(0.34, 1.36, 0.64, 1)",
 })

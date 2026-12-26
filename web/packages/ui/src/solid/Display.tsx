@@ -1,4 +1,4 @@
-/** Small display primitives: Badge, Avatar, Progress, Separator, ScrollArea. */
+/** Small display primitives: Badge, Avatar, Progress. */
 
 import * as stylex from "@stylexjs/stylex"
 import { sx } from "./styles"
@@ -92,34 +92,6 @@ export function Progress(props: { value?: number; label: string; variant?: "bar"
   )
 }
 
-export function Separator(props: { orientation?: "horizontal" | "vertical" }) {
-  const vertical = () => props.orientation === "vertical"
-  return (
-    <div
-      role="separator"
-      aria-orientation={vertical() ? "vertical" : undefined}
-      {...sx(vertical() ? styles.separatorVertical : styles.separatorHorizontal)}
-    />
-  )
-}
-
-/**
- * A scrolling region with native scrolling and thin, theme-colored
- * scrollbars. Native scrolling keeps momentum, keyboard and accessibility.
- */
-export function ScrollArea(props: { children: JSX.Element; label?: string; style?: stylex.StyleXStyles }) {
-  return (
-    <div
-      tabindex={0}
-      role={props.label ? "region" : undefined}
-      aria-label={props.label}
-      {...stylex.attrs(styles.scrollArea, props.style)}
-    >
-      {props.children}
-    </div>
-  )
-}
-
 const spin = stylex.keyframes({ to: { transform: "rotate(360deg)" } })
 const slide = stylex.keyframes({
   from: { transform: "translateX(-100%)" },
@@ -198,15 +170,6 @@ const styles = stylex.create({
     animationDuration: "0.8s",
     animationIterationCount: "infinite",
     animationTimingFunction: "linear",
-  },
-  separatorHorizontal: { height: "1px", width: "100%", backgroundColor: color.separator },
-  separatorVertical: { width: "1px", alignSelf: "stretch", backgroundColor: color.separator },
-  scrollArea: {
-    overflow: "auto",
-    overscrollBehavior: "contain",
-    scrollbarWidth: "thin",
-    scrollbarColor: `${color.tertiaryLabel} transparent`,
-    outline: "none",
   },
 })
 

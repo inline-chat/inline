@@ -14,7 +14,6 @@ import type {
   SafeLinkOptions,
   ServiceLink,
   TextRenderOptions,
-  TimelineStyle,
 } from "@inline/chat-ui"
 import type { MessageTextHandlers } from "@inline/chat-ui/solid"
 import type {
@@ -97,7 +96,6 @@ export type ContentNames = {
 export type ContentLayout = {
   /** Width for the content in CSS px (default 420, the bubble maximum). */
   readonly availableWidth?: number
-  readonly style?: TimelineStyle
   readonly locale?: string
 }
 

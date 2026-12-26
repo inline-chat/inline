@@ -100,7 +100,6 @@ export const fakeBinding: AppearanceBinding = {
     pastel: "theme-pastel group-color group-theme-color",
     "neon-noir": "theme-neon-noir group-color group-theme-color",
   },
-  sidebarItemSize: { compact: "", standard: "density-standard" },
   messageFont: { system: "", monospace: "font-mono" },
   vars: {
     messageFontSize: "--message-font-size",

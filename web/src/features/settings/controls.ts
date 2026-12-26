@@ -19,7 +19,6 @@ export class BoundToggle {
 
   constructor(source: ReadSignal<boolean>, set: (on: boolean) => void, options: { readonly disabled?: boolean } = {}) {
     this.toggle = new ToggleController({
-      kind: "switch",
       pressed: source.peek(),
       disabled: options.disabled ?? false,
       onChange: (on) => {

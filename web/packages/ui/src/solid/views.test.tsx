@@ -15,7 +15,6 @@ import { MenuController, type MenuEntry } from "../menu/controller"
 import { SplitViewController } from "../split-view/controller"
 import { TabsController } from "../tabs/controller"
 import { ToastQueue } from "../toast/controller"
-import { ComboboxController } from "../combobox/controller"
 import { ContextMenuController } from "../context-menu/controller"
 import { PopoverController } from "../popover/controller"
 import { AppearanceController } from "../theme/controller"
@@ -23,7 +22,6 @@ import { memoryAppearanceStorage } from "../theme/storage"
 import { fakeBinding, fakeMatchMedia } from "../theme/testing"
 import { ToggleController } from "../toggle/controller"
 import {
-  AppearanceScope,
   AppearanceSwitch,
   LineSpacingControl,
   SegmentedControl,
@@ -32,9 +30,9 @@ import {
 } from "./Appearance"
 import { holdWhileBusy } from "./busy"
 import { Button, IconButton } from "./Button"
-import { Combobox, Listbox, Tabs } from "./Collections"
-import { SplitView, ToastRegion, ToggleButton } from "./Controls"
-import { Avatar, Badge, Progress, ScrollArea, Separator } from "./Display"
+import { Listbox, Tabs } from "./Collections"
+import { SplitView, ToastRegion } from "./Controls"
+import { Avatar, Badge, Progress } from "./Display"
 import { Kbd } from "./Kbd"
 import { MenuContent } from "./Menu"
 import { Dialog, PopoverContent } from "./Overlays"
@@ -383,12 +381,12 @@ describe("Appearance", () => {
   it("renders the controller's settings and follows them", () => {
     const controller = new AppearanceController({ storage: memoryAppearanceStorage({}), binding: fakeBinding, matchMedia: fakeMatchMedia(false) })
     const root = show(() => (
-      <AppearanceScope controller={controller}>
+      <>
         <AppearanceSwitch controller={controller} />
         <ThemeSwatchGrid controller={controller} />
         <TextSizeStepper controller={controller} />
         <LineSpacingControl controller={controller} />
-      </AppearanceScope>
+      </>
     ))
     const checked = (label: string) =>
       root.querySelector(`[aria-label="${label}"]`)?.querySelector<HTMLInputElement>("input:checked")?.parentElement?.textContent
@@ -417,25 +415,18 @@ describe("TextSizeStepper", () => {
   })
 })
 
-describe("Toggle, Combobox, Popover, context menu and display", () => {
+describe("Switch, Popover, context menu and display", () => {
   it("render without untracked reads and follow their controllers", () => {
-    const toggle = new ToggleController({ kind: "switch" })
-    const combobox = new ComboboxController({ items: () => [{ id: "a", label: "Alpha" }] })
+    const toggle = new ToggleController()
     const popover = new PopoverController()
     const context = new ContextMenuController({ items: [] })
     const [src, setSrc] = createSignal<string | undefined>(undefined)
     const root = show(() => (
       <>
-        <ToggleButton controller={toggle}>Bold</ToggleButton>
         <Switch controller={toggle} label="Wrap" />
-        <Combobox controller={combobox} label="Find" />
-        <PopoverContent controller={popover} arrow>
-          Hi
-        </PopoverContent>
+        <PopoverContent controller={popover}>Hi</PopoverContent>
         <MenuContent menu={context.menu} />
         <Avatar name="Ada Lovelace" src={src()} />
-        <Separator orientation="vertical" />
-        <ScrollArea label="List">Rows</ScrollArea>
       </>
     ))
     expect(root.querySelector('[role="img"]')?.textContent).toBe("A")
@@ -445,7 +436,6 @@ describe("Toggle, Combobox, Popover, context menu and display", () => {
     update(() => toggle.toggle())
     expect(root.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("true")
     context.dispose()
-    combobox.dispose()
   })
 
   it("an avatar reads a photo's pixels only when it isn't told whether the photo is transparent", () => {

@@ -6,7 +6,7 @@
  * apple/InlineMacUI/Sources/MacTheme/ChatTypography.swift).
  */
 
-import { isThemeId, LEGACY_THEME_IDS, type ThemeId } from "./catalog"
+import { isThemeId, type ThemeId } from "./catalog"
 
 export const APPEARANCE_SETTINGS_VERSION = 1
 
@@ -17,10 +17,6 @@ export const APPEARANCES: readonly Appearance[] = ["light", "dark", "system"]
 /** `SidebarItemSize`. Compact is the default for a new install. */
 export type SidebarItemSize = "compact" | "standard"
 export const SIDEBAR_ITEM_SIZES: readonly SidebarItemSize[] = ["compact", "standard"]
-
-/** `MessageRenderStyle`. */
-export type MessageStyle = "bubble" | "minimal"
-export const MESSAGE_STYLES: readonly MessageStyle[] = ["bubble", "minimal"]
 
 /** `UnreadBadgeStyle`. */
 export type UnreadBadgeStyle = "dot" | "numbered"
@@ -71,9 +67,7 @@ export type AppearanceSettings = {
   readonly lineHeight: number
   readonly messageFont: MessageFont
   readonly sidebarItemSize: SidebarItemSize
-  readonly messageStyle: MessageStyle
   readonly unreadBadgeStyle: UnreadBadgeStyle
-  readonly compactToolbar: boolean
   readonly centeredChats: boolean
 }
 
@@ -86,9 +80,7 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = Object.freeze({
   lineHeight: DEFAULT_LINE_HEIGHT,
   messageFont: "system",
   sidebarItemSize: "compact",
-  messageStyle: "bubble",
   unreadBadgeStyle: "dot",
-  compactToolbar: false,
   centeredChats: true,
 })
 
@@ -111,20 +103,6 @@ export const clampTextSize = (size: number): number =>
 /** Like `ChatTypography.resolvedLineHeight`: clamped to 1.2...2, in hundredths. */
 export const clampLineHeight = (multiple: number): number =>
   Math.round(Math.min(MAX_LINE_HEIGHT, Math.max(MIN_LINE_HEIGHT, multiple)) * 100) / 100
-
-const appearanceFrom = (value: unknown): Appearance | undefined => {
-  const direct = oneOf<Appearance>(["system", "light", "dark"])(value)
-  if (direct) return direct
-  // The Mac picker titles System "Auto".
-  return typeof value === "string" && value.toLowerCase() === "auto" ? "system" : undefined
-}
-
-const themeFrom = (value: unknown): ThemeId | undefined => {
-  if (isThemeId(value)) return value
-  if (typeof value !== "string") return undefined
-  // Unknown and removed themes fall back to System, like `ThemePreference.selectedPreset`.
-  return LEGACY_THEME_IDS[value] ?? "system"
-}
 
 const textSizeFrom = (value: unknown): number | undefined => {
   const n = numberFrom(value)
@@ -162,12 +140,9 @@ const asRecord = (input: unknown): Record<string, unknown> | undefined => {
  * nothing. Unknown or invalid fields take their defaults; known fields are
  * kept even when others are broken.
  *
- * Migrations: an object without `version` (or version 0) is read with the
- * current field names and legacy spellings: the Mac's `"auto"` appearance,
- * its legacy iOS theme names, sizes stored as strings. `lineSpacing` is read
- * where `lineHeight` is missing. A newer version is read field by field
- * (forward compatible): what this build understands is kept, the rest is
- * dropped on the next write.
+ * `lineSpacing` is read where `lineHeight` is missing. A newer version is read
+ * field by field: what this build understands is kept, the rest is dropped on
+ * the next write.
  */
 export function parseAppearanceSettings(input: unknown): AppearanceSettings {
   const record = asRecord(input)
@@ -175,15 +150,13 @@ export function parseAppearanceSettings(input: unknown): AppearanceSettings {
   const d = DEFAULT_APPEARANCE_SETTINGS
   return {
     version: APPEARANCE_SETTINGS_VERSION,
-    appearance: appearanceFrom(record.appearance) ?? d.appearance,
-    theme: themeFrom(record.theme) ?? d.theme,
+    appearance: oneOf(APPEARANCES)(record.appearance) ?? d.appearance,
+    theme: isThemeId(record.theme) ? record.theme : d.theme,
     textSize: textSizeFrom(record.textSize) ?? d.textSize,
     lineHeight: lineHeightFrom(record.lineHeight) ?? lineHeightFromSpacing(record.lineSpacing) ?? d.lineHeight,
     messageFont: oneOf(MESSAGE_FONTS)(record.messageFont) ?? d.messageFont,
     sidebarItemSize: oneOf(SIDEBAR_ITEM_SIZES)(record.sidebarItemSize) ?? d.sidebarItemSize,
-    messageStyle: oneOf(MESSAGE_STYLES)(record.messageStyle) ?? d.messageStyle,
     unreadBadgeStyle: oneOf(UNREAD_BADGE_STYLES)(record.unreadBadgeStyle) ?? d.unreadBadgeStyle,
-    compactToolbar: booleanFrom(record.compactToolbar) ?? d.compactToolbar,
     centeredChats: booleanFrom(record.centeredChats) ?? d.centeredChats,
   }
 }

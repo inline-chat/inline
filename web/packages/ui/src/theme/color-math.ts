@@ -166,7 +166,5 @@ export const contrastRatio = (foreground: Rgba, background: Rgba, canvas: Rgba =
   return (hi + 0.05) / (lo + 0.05)
 }
 
-/** WCAG 2.x AA thresholds. */
+/** WCAG 2 AA, for text at body size. */
 export const WCAG_AA_BODY_TEXT = 4.5
-export const WCAG_AA_LARGE_TEXT = 3
-export const WCAG_AA_NON_TEXT = 3

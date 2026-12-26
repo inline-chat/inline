@@ -20,10 +20,10 @@ const stored = (storage: ReturnType<typeof memoryAppearanceStorage>) =>
 
 describe("AppearanceController: applying to the root", () => {
   it("applies the stored settings on attach, before anything else runs", () => {
-    const { controller, root } = setup({ version: 1, appearance: "dark", theme: "pink", sidebarItemSize: "standard" })
+    const { controller, root } = setup({ version: 1, appearance: "dark", theme: "pink" })
     controller.attach(root)
     expect([...root.classes].sort()).toEqual(
-      ["density-standard", "group-color", "group-theme-color", "root-canvas", "scheme-dark", "theme-pink"].sort(),
+      ["group-color", "group-theme-color", "root-canvas", "scheme-dark", "theme-pink"].sort(),
     )
     expect(root.attributes.get(ROOT_ATTRIBUTES.appearance)).toBe("dark")
     expect(root.attributes.get(ROOT_ATTRIBUTES.resolvedAppearance)).toBe("dark")
@@ -37,7 +37,6 @@ describe("AppearanceController: applying to the root", () => {
     expect(controller.settings.get()).toEqual(DEFAULT_APPEARANCE_SETTINGS)
     expect(root.classes.has("scheme-system")).toBe(true)
     expect(root.classes.has("theme-system")).toBe(true)
-    expect(root.classes.has("density-standard")).toBe(false)
   })
 
   it("swaps classes in the same task as the setter and keeps classes it does not own", () => {
@@ -121,13 +120,11 @@ describe("AppearanceController: applying to the root", () => {
     expect(root.properties.size).toBe(0)
   })
 
-  it("applies the monospace message font and standard sidebar as classes", () => {
+  it("applies the monospace message font as a class", () => {
     const { controller, root } = setup()
     controller.attach(root)
     controller.setMessageFont("monospace")
-    controller.setSidebarItemSize("standard")
     expect(root.classes.has("font-mono")).toBe(true)
-    expect(root.classes.has("density-standard")).toBe(true)
     controller.setMessageFont("system")
     expect(root.classes.has("font-mono")).toBe(false)
   })
@@ -189,12 +186,10 @@ describe("AppearanceController: settings and persistence", () => {
     const { controller, storage } = setup()
     controller.setTheme("midnight")
     expect(stored(storage).theme).toBe("midnight")
-    controller.update({ compactToolbar: true, centeredChats: false, unreadBadgeStyle: "numbered", messageStyle: "minimal" })
+    controller.update({ centeredChats: false, unreadBadgeStyle: "numbered" })
     expect(stored(storage)).toMatchObject({
-      compactToolbar: true,
       centeredChats: false,
       unreadBadgeStyle: "numbered",
-      messageStyle: "minimal",
       version: 1,
     })
   })

@@ -59,7 +59,6 @@ describe("media boxes (Mac calculatePhotoSize)", () => {
     ["narrow column", 1600, 1200, { availableWidth: 200 }, { width: 200, height: 150 }],
     ["column below the minimum", 1600, 1200, { availableWidth: 10 }, { width: 40, height: 30 }],
     ["sticker box", 512, 512, { maxSide: 120 }, { width: 120, height: 120 }],
-    ["minimal style", 1600, 1200, { maxSide: 350, maxHeight: 300 }, { width: 350, height: 263 }],
   ]
   for (const [name, width, height, options, expected] of cases) {
     it(name, () => {

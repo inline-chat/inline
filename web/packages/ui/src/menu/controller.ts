@@ -728,5 +728,3 @@ export class MenuController {
     this.#submenus.clear()
   }
 }
-
-export const createMenu = (options: MenuOptions): MenuController => new MenuController(options)

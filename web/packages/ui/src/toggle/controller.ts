@@ -1,7 +1,6 @@
 /**
- * Toggle: a two-state button (APG "Button", toggle variant, `aria-pressed`)
- * or a switch (APG "Switch", `role="switch"` with `aria-checked`). Render it
- * on a native `<button>` so Enter and Space work without extra handling.
+ * The state of a switch (APG "Switch", `role="switch"` with `aria-checked`).
+ * Render it on a native `<button>` so Enter and Space work without extra handling.
  */
 
 import { effect, type ReadSignal, type Signal, signal } from "@inline/reactive"
@@ -10,7 +9,6 @@ import type { Part } from "../foundations/parts"
 
 export type ToggleOptions = {
   pressed?: boolean
-  kind?: "button" | "switch"
   disabled?: boolean
   onChange?: (pressed: boolean) => void
 }
@@ -31,10 +29,6 @@ export class ToggleController {
     this.disabled = this.#disabled
   }
 
-  get kind(): "button" | "switch" {
-    return this.#options.kind ?? "button"
-  }
-
   setPressed(pressed: boolean): void {
     if (this.#pressed.peek() === pressed) return
     this.#pressed.set(pressed)
@@ -51,12 +45,10 @@ export class ToggleController {
 
   readonly root: Part = {
     attach: (element) => {
-      if (this.kind === "switch") element.setAttribute("role", "switch")
+      element.setAttribute("role", "switch")
       const disposers: Dispose[] = [
         effect(() => {
-          const pressed = String(this.#pressed.get())
-          if (this.kind === "switch") element.setAttribute("aria-checked", pressed)
-          else element.setAttribute("aria-pressed", pressed)
+          element.setAttribute("aria-checked", String(this.#pressed.get()))
           setAttr(element, "data-state", this.#pressed.get() ? "on" : "off")
           const disabled = this.#disabled.get()
           if (element instanceof HTMLButtonElement) element.disabled = disabled

@@ -487,7 +487,6 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   let syncing = false
   const toggle = (apply: (on: boolean) => void) =>
     new ToggleController({
-      kind: "switch",
       onChange: (on) => {
         if (!syncing) apply(on)
       },

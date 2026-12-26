@@ -2,11 +2,11 @@
  * The UI lab's state and controls for browser checks without screenshots.
  *
  * `globalThis.__uiLab` reads (plain data):
- *   - `overlays()`: each dialog (`dialog`, `alert`, `sheet`, `long`): open,
+ *   - `overlays()`: each dialog (`dialog`, `alert`, `long`): open,
  *     its `<dialog>` and surface rectangles, the body's scroll and client
  *     heights, and the viewport. A centered dialog has equal space left and
- *     right and above and below; a sheet's top is 0; neither is ever taller
- *     or wider than the viewport, and the long one scrolls in its body.
+ *     right and above and below, is never taller or wider than the viewport,
+ *     and the long one scrolls in its body.
  *   - `toasts()`: the region's rectangle, the container's (when anchored),
  *     the placement variables, the visible titles, and the live texts (what
  *     a screen reader reads, once per toast).
@@ -20,7 +20,6 @@
 
 import { type ReadSignal, signal } from "@inline/reactive"
 import {
-  createSheet,
   DialogController,
   type Rect,
   type ToastInput,
@@ -38,7 +37,6 @@ const rectOf = (element: Element | null | undefined): Rect | null => {
 export const labDialogs = {
   dialog: new DialogController(),
   alert: new DialogController({ role: "alertdialog" }),
-  sheet: createSheet(),
   long: new DialogController(),
 }
 
@@ -52,7 +50,6 @@ const dialogState = (controller: DialogController) => {
   const body = surface ? Array.from(surface.children).find((child) => getComputedStyle(child).overflowY === "auto") : null
   return {
     open: controller.isOpen.peek(),
-    presentation: controller.presentation,
     dialog: rectOf(dialog),
     surface: rectOf(surface),
     body: body ? { scrollHeight: body.scrollHeight, clientHeight: body.clientHeight } : null,

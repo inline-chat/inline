@@ -22,7 +22,6 @@ import {
   DEFAULT_TEXT_SIZE,
   lineAdvance,
   type MessageFont,
-  type MessageStyle,
   nextLargerTextSize,
   nextSmallerTextSize,
   parseAppearanceSettings,
@@ -68,7 +67,6 @@ export interface AppearanceBinding {
   /** `color-scheme` per appearance choice ("light dark" for system). */
   readonly appearance: Record<Appearance, string>
   readonly theme: Record<ThemeId, string>
-  readonly sidebarItemSize: Record<SidebarItemSize, string>
   readonly messageFont: Record<MessageFont, string>
   readonly vars: {
     readonly messageFontSize: string
@@ -150,9 +148,7 @@ export class AppearanceController {
   readonly lineHeight: ReadSignal<number>
   readonly messageFont: ReadSignal<MessageFont>
   readonly sidebarItemSize: ReadSignal<SidebarItemSize>
-  readonly messageStyle: ReadSignal<MessageStyle>
   readonly unreadBadgeStyle: ReadSignal<UnreadBadgeStyle>
-  readonly compactToolbar: ReadSignal<boolean>
   readonly centeredChats: ReadSignal<boolean>
 
   private readonly state
@@ -186,9 +182,7 @@ export class AppearanceController {
     this.lineHeight = field("lineHeight")
     this.messageFont = field("messageFont")
     this.sidebarItemSize = field("sidebarItemSize")
-    this.messageStyle = field("messageStyle")
     this.unreadBadgeStyle = field("unreadBadgeStyle")
-    this.compactToolbar = field("compactToolbar")
     this.centeredChats = field("centeredChats")
     this.resolvedAppearance = computed<Variant>(() => {
       const choice = this.appearance.get()
@@ -237,7 +231,6 @@ export class AppearanceController {
         binding.root,
         binding.appearance[settings.appearance],
         binding.theme[settings.theme],
-        binding.sidebarItemSize[settings.sidebarItemSize],
         binding.messageFont[settings.messageFont],
       ].flatMap(classTokens)
       const nextSet = new Set(next)
@@ -347,16 +340,8 @@ export class AppearanceController {
     this.update({ sidebarItemSize })
   }
 
-  setMessageStyle(messageStyle: MessageStyle): void {
-    this.update({ messageStyle })
-  }
-
   setUnreadBadgeStyle(unreadBadgeStyle: UnreadBadgeStyle): void {
     this.update({ unreadBadgeStyle })
-  }
-
-  setCompactToolbar(compactToolbar: boolean): void {
-    this.update({ compactToolbar })
   }
 
   setCenteredChats(centeredChats: boolean): void {
@@ -392,7 +377,7 @@ export class AppearanceController {
   }
 
   private accepts(key: keyof AppearancePatch, value: unknown, parsed: AppearanceSettings): boolean {
-    // The parser normalizes numbers (clamping) and legacy names; accept those.
+    // The parser normalizes numbers (clamping); accept those.
     if (key === "textSize" || key === "lineHeight") return typeof value === "number" && Number.isFinite(value)
     return Object.is(parsed[key], value)
   }
