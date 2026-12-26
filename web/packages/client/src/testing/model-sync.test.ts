@@ -23,7 +23,7 @@ import {
  *   bug (`known-bugs.test.ts`); without it they are reported but tolerated.
  */
 
-const DEFAULT_SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 20, 58]
+const DEFAULT_SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 20, 58, 498_555]
 
 const steps = Number(process.env.MODEL_SYNC_STEPS ?? defaultConfig.steps)
 const config: ScheduleConfig = { ...defaultConfig, steps }

@@ -32,6 +32,7 @@ import { unansweredDialogState } from "./dialog-intent"
 import { settledAddress } from "./signed-address"
 import { dialogSnapshotState, dialogStateSince, markIsNewer, type DialogState } from "../updates/dialog-state"
 import { changedSince, noteChange } from "../updates/account-context"
+import { heardRead } from "../updates/own-reads"
 import { applyEarlyRead, chatCursor, countFromCopy, countOfNewChat, startCount } from "../updates/unread-count"
 
 const toSafeNumber = (value: bigint | number | undefined) => {
@@ -257,6 +258,7 @@ export const applySidecarDialog = (db: Db, dialog: Dialog, chat: Chat | undefine
     return
   }
   const incomingRead = toId(dialog.readMaxId, messageId)
+  heardRead(db, identity.id, incomingRead, dialog.unreadCount)
   const order = readFrontierOrder(incomingRead, existing.readMaxId)
   if (order < 0 || dialog.unreadCount == null) return
   const marked = markIsNewer(db, identity.id, asked)
@@ -326,6 +328,7 @@ export const upsertDialog = (
   // The read frontier never moves back: an older snapshot keeps the stored
   // frontier together with the count that belongs to it.
   const incomingRead = toId(dialog.readMaxId, messageId)
+  heardRead(db, id, incomingRead, dialog.unreadCount)
   const keepStoredRead =
     existing != null &&
     readFrontierOrder(incomingRead, existing.readMaxId) < 0
