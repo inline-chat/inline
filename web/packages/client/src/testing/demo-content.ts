@@ -4,12 +4,14 @@ import {
   BlockFormText_Kind,
   BlockList_Kind,
   MessageAction_Style,
+  MessageAttachments,
   MessageActions,
   MessageEntities,
   MessageEntity_Type,
   MessageFwdHeader,
   MessageMedia,
   Photo_Format,
+  UrlPreview_MediaType,
   type Block,
   type BlockImage,
   type BlockText,
@@ -57,6 +59,7 @@ export type DemoExtras = {
   fwdFrom?: MessageFwdHeader
   actions?: MessageActions
   blockContent?: BlockContent
+  attachments?: MessageAttachments
 }
 
 /** A model message with its demo content. */
@@ -139,6 +142,31 @@ const PHOTO_BOXES = [
   ["c", 320],
   ["d", 800],
 ] as const
+
+/** What the server shows for a link in a message, with a picture. */
+export const linkPreview = (id: bigint, date: bigint, link: { url: string; siteName: string; title: string; description: string }): MessageAttachments => {
+  const [w, h] = SHAPES.wide
+  const photo = photoWire(id + 1n, date, Number(id % 1_000_003n), w, h, PHOTO_BOXES)
+  return {
+    attachments: [
+      {
+        id,
+        attachment: {
+          oneofKind: "urlPreview",
+          urlPreview: {
+            id,
+            ...link,
+            displayUrl: link.url.replace("https://", ""),
+            photo,
+            media: { media: { oneofKind: "photo", photo } },
+            mediaType: UrlPreview_MediaType.ARTICLE,
+            layout: { hasLargeMedia: true, showLargeMedia: true },
+          },
+        },
+      },
+    ],
+  }
+}
 
 const memo = new Map<string, MessageMedia>()
 const MEMO_LIMIT = 2_000
@@ -677,6 +705,7 @@ export const encodeExtras = (
   ...(extras.fwdFrom ? { fwdFrom: extras.fwdFrom } : {}),
   ...(extras.actions ? { actions: extras.actions } : {}),
   ...(extras.blockContent ? { blockContent: extras.blockContent } : {}),
+  ...(extras.attachments ? { attachments: extras.attachments } : {}),
 })
 
 /** Extras as JSON for the saved state (bytes as base64, IDs as strings). */
@@ -693,6 +722,7 @@ export const extrasToJson = (extras: DemoExtras): unknown => ({
   ...(extras.fwdFrom ? { fwdFrom: MessageFwdHeader.toJson(extras.fwdFrom) } : {}),
   ...(extras.actions ? { actions: MessageActions.toJson(extras.actions) } : {}),
   ...(extras.blockContent ? { blockContent: BlockContent.toJson(extras.blockContent) } : {}),
+  ...(extras.attachments ? { attachments: MessageAttachments.toJson(extras.attachments) } : {}),
 })
 
 /** The inverse of `extrasToJson`; undefined for anything it does not recognize. */
@@ -712,6 +742,7 @@ export const extrasFromJson = (value: unknown): DemoExtras | undefined => {
     if (json.entities) extras.entities = MessageEntities.fromJson(json.entities as never).entities
     if (json.fwdFrom) extras.fwdFrom = MessageFwdHeader.fromJson(json.fwdFrom as never)
     if (json.actions) extras.actions = MessageActions.fromJson(json.actions as never)
+    if (json.attachments) extras.attachments = MessageAttachments.fromJson(json.attachments as never)
     if (json.blockContent) extras.blockContent = BlockContent.fromJson(json.blockContent as never)
     return extras
   } catch {

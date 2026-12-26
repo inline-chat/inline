@@ -2,6 +2,7 @@ import { MessageEntity_Type, type MessageEntity } from "@inline-chat/protocol/co
 import type { DemoAccount, DemoAccountOptions, DemoChatPlan } from "./demo-account"
 import {
   botMessage,
+  linkPreview,
   photoSpec,
   type DemoBotTemplate,
   type DemoExtras,
@@ -33,6 +34,9 @@ const PEOPLE = {
   agent: { id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: false, bot: true, mine: true },
 } as const satisfies Record<string, DemoUser>
 
+/** Whose account this is. */
+const SELF = { firstName: "Nora", lastName: "Berg", username: "nora", avatar: true } as const satisfies Omit<DemoUser, "id">
+
 type Who = keyof typeof PEOPLE | "me"
 
 type More = {
@@ -42,6 +46,14 @@ type More = {
   photo?: DemoPhotoShape
   file?: readonly [name: string, mimeType: string, size: number]
   voice?: number
+  /** Seconds. */
+  video?: number
+  /** A line of another thread (its title), with its text. */
+  forward?: readonly [chat: string, line: number]
+  edited?: true
+  pinned?: true
+  /** What the server shows for the link in the line. */
+  preview?: { siteName: string; title: string; description: string }
   bot?: DemoBotTemplate
 }
 
@@ -94,7 +106,12 @@ const CHATS: readonly Chat[] = [
     pinned: true,
     older: 240,
     lines: [
-      ["ava", 0, "Morning! The press kit is final: https://example.com/press-kit"],
+      [
+        "ava",
+        0,
+        "Morning! The press kit is final: https://example.com/press-kit",
+        { pinned: true, preview: { siteName: "Northwind", title: "Press kit", description: "Logos, screenshots, and who we are in two paragraphs" } },
+      ],
       ["noah", 6, "Read it on the train. The second screenshot still shows the old sidebar"],
       ["ava", 2, "Good catch, swapping it now"],
       ["me", 9, "The pricing page is approved too, so only the changelog is missing"],
@@ -107,9 +124,9 @@ const CHATS: readonly Chat[] = [
       ["noah", 1, "What did we do differently?"],
       ["priya", 3, "Mostly the shorter first run. People get to their first booking in about two minutes, it used to be six", { reply: 1 }],
       ["ava", 12, "Let's put that number in the announcement"],
-      ["me", 4, "Done. Second paragraph, have a look"],
+      ["me", 4, "Done. Second paragraph, have a look", { edited: true }],
       ["mia", 8, "The darker header works great, it is on staging now"],
-      ["noah", 5, "One thing before we freeze: Kenta still sees UTC times in the changelog"],
+      ["noah", 5, "@me one thing before we freeze: Kenta still sees UTC times in the changelog"],
     ],
   },
   {
@@ -142,7 +159,8 @@ const CHATS: readonly Chat[] = [
       ["theo", 0, "New empty states are ready for a look", { photo: "landscape" }],
       ["mia", 7, "The second one is my favourite, it says what to do next without a drawing"],
       ["layla", 4, "Agreed. The text could be shorter, two lines wrap on small phones"],
-      ["theo", 3, "Shortened both"],
+      ["theo", 3, "Shortened both", { edited: true }],
+      ["theo", 6, "And this is how they come in", { video: 8 }],
       ["me", 15, "Ship it"],
     ],
   },
@@ -222,6 +240,8 @@ const CHATS: readonly Chat[] = [
       ["jonas", 8, "I can take two of the interviews"],
       ["noah", 1, "I'll do the other one"],
       ["ava", 1, "Perfect, thanks both"],
+      ["priya", 7, "", { forward: ["Customer calls", 0] }],
+      ["priya", 1, "Not for this week, I just don't want us to lose it"],
     ],
   },
   {
@@ -234,6 +254,8 @@ const CHATS: readonly Chat[] = [
       ["kenta", 0, "@agent please write down what changed since 2.3"],
       ["agent", 2, "", { bot: "changes" }],
       ["kenta", 6, "Good start, I'll shorten it"],
+      ["jonas", 4, "@agent and please get the build ready for Thursday"],
+      ["agent", 1, "", { bot: "form" }],
     ],
   },
   {
@@ -319,7 +341,8 @@ const CHATS: readonly Chat[] = [
     older: 55,
     lines: [
       ["theo", 0, "Which of these two would you choose?", { photo: "square" }],
-      ["me", 4, "The left one"],
+      ["theo", 0, "", { photo: "square" }],
+      ["me", 4, "The second one"],
       ["theo", 1, "Thought so"],
     ],
   },
@@ -354,7 +377,8 @@ const CHATS: readonly Chat[] = [
     older: 30,
     lines: [
       ["layla", 0, "Thank you for the flowers, that was really kind"],
-      ["me", 21, "Get well soon!"],
+      ["layla", 1, "أمي تقول إن من اختارها عنده ذوق رفيع"],
+      ["me", 21, "Ha, tell her thank you! And get well soon"],
     ],
   },
   {
@@ -434,10 +458,9 @@ const OLDER_LINES = [
   "Have a good weekend everyone",
 ] as const
 
-const byName = new Map<string, DemoUser>(Object.entries(PEOPLE))
 
 /** `**bold**`, `` `code` ``, `@name` and links, as text with entities (UTF-16 offsets). */
-const marked = (source: string): { text: string; entities: MessageEntity[] } => {
+const marked = (source: string, byName: ReadonlyMap<string, DemoUser>): { text: string; entities: MessageEntity[] } => {
   const entities: MessageEntity[] = []
   let text = ""
   let from = 0
@@ -466,6 +489,7 @@ const OLDER_GAP = 47 * 60
 export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccountOptions): DemoAccount => {
   const users: DemoUser[] = Object.values(PEOPLE)
   const usersById = new Map(users.map((user) => [user.id, user]))
+  const byName = new Map<string, DemoUser>([...Object.entries(PEOPLE), ["me", { id: selfUserId, ...SELF }]])
   const idOf = (who: Who) => (who === "me" ? selfUserId : PEOPLE[who].id)
   const written = new Map<bigint, readonly Line[]>()
   const chatIdOf = (title: string) => FIRST_CHAT + BigInt(CHATS.findIndex((chat) => chat.title === title))
@@ -478,6 +502,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
     const older = chat.older ?? 0
     const count = older + chat.lines.length
     written.set(id, chat.lines)
+    const pinnedLines = chat.lines.flatMap((line, at) => (line[3]?.pinned ? BigInt(older + at + 1) : [])).reverse()
     const parent = chat.parent && {
       chatId: chatIdOf(chat.parent[0]),
       messageId: BigInt((CHATS.find((other) => other.title === chat.parent![0])?.older ?? 0) + chat.parent[1] + 1),
@@ -494,6 +519,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
       participants: [selfUserId, ...others],
       others,
       count,
+      ...(pinnedLines.length > 0 ? { pins: pinnedLines } : {}),
       lastDate: anchor - chat.ago * 60,
       gap: OLDER_GAP,
       readMaxId: BigInt(count - (chat.unread ?? 0)),
@@ -555,21 +581,37 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
       }
     }
     const [who, , source, more = {}] = line
+    const from = more.forward && chats.find((other) => other.title === more.forward![0])
+    const original = from && written.get(from.id)?.[more.forward![1]]
     const date = BigInt(lineDate(chat, lines, position - older - 1))
     const random = streamFor(chat, position)
     const bot = more.bot ? botMessage(more.bot, random) : undefined
-    const { text, entities } = marked(source)
+    const { text, entities } = marked(original?.[2] ?? source, byName)
     const media: DemoExtras["media"] = more.photo
       ? photoSpec(random.int(1, 1_000_000), more.photo)
       : more.file
         ? { kind: "document", seed: random.int(1, 1_000_000), fileName: more.file[0], mimeType: more.file[1], size: more.file[2] }
         : more.voice
           ? { kind: "voice", seed: random.int(1, 1_000_000), duration: more.voice }
-          : undefined
+          : more.video
+            ? { kind: "video", seed: random.int(1, 1_000_000), w: 1_920, h: 1_080, duration: more.video, size: more.video * 90_000 }
+            : undefined
     const extras: DemoExtras = {
       ...bot?.extras,
       ...(entities.length > 0 ? { entities } : {}),
       ...(media ? { media } : {}),
+      ...(from && original
+        ? {
+            fwdFrom: {
+              fromPeerId: { type: { oneofKind: "chat", chat: { chatId: from.id } } },
+              fromId: idOf(original[0]),
+              fromMessageId: BigInt(from.count - written.get(from.id)!.length + more.forward![1] + 1),
+            },
+          }
+        : {}),
+      ...(more.preview
+        ? { attachments: linkPreview(chat.id * 10_000n + id, date, { ...more.preview, url: /https:\S+/.exec(source)![0] }) }
+        : {}),
     }
     return {
       id,
@@ -577,6 +619,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
       fromId: idOf(who),
       text: bot?.text ?? text,
       date,
+      ...(more.edited ? { editDate: date + 40n } : {}),
       ...(more.reply ? { replyToMsgId: id - BigInt(more.reply) } : {}),
       reactions: (more.react?.[1] ?? []).map((by, index) => ({
         userId: idOf(by),
@@ -593,6 +636,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
     anchor,
     selfUserId,
     agentUserId: AGENT_USER_ID,
+    self: SELF,
     users,
     spaces,
     groups,

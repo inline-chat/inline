@@ -565,7 +565,7 @@ export class DemoWorld {
         break
       }
       case "mention": {
-        const mention = "@Demo"
+        const mention = `@${model.demoUser(model.selfUserId)!.firstName}`
         body = `${mention} ${body}`
         extras = {
           entities: [

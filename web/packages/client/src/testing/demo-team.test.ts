@@ -28,6 +28,52 @@ describe("the team account", () => {
     }
   })
 
+  it("shows every kind of content, an unread mention of the account among them", () => {
+    const seen = new Set<string>()
+    for (const chat of account.chats) {
+      if (chat.pins?.length) seen.add("pinned")
+      for (let id = 1n; id <= BigInt(chat.count); id += 1n) {
+        const message = account.messageAt(chat, id)
+        const extras = extrasOf(message)
+        seen.add(extras?.media?.kind ?? "text")
+        if (message.editDate) seen.add("edited")
+        if (extras?.fwdFrom) {
+          const from = extras.fwdFrom.fromPeerId?.type
+          const source = account.chats.find((plan) => from?.oneofKind === "chat" && plan.id === from.chat.chatId)!
+          const original = account.messageAt(source, extras.fwdFrom.fromMessageId)
+          expect([message.text, extras.fwdFrom.fromId]).toEqual([original.text, original.fromId])
+          expect(original.date < message.date).toBe(true)
+          seen.add("forward")
+        }
+        if (extras?.attachments) seen.add("link preview")
+        if (extras?.actions) seen.add("buttons")
+        if (extras?.blockContent?.blocks.some((block) => block.kind.oneofKind === "form")) seen.add("form")
+        if (/^[\u0590-\u06ff]/.test(message.text)) seen.add("right to left")
+        const mentioned = extras?.entities?.some(({ entity }) => entity.oneofKind === "mention" && entity.mention.userId === account.selfUserId)
+        if (mentioned && id > chat.readMaxId) seen.add("unread mention")
+      }
+    }
+    expect(Array.from(seen).sort()).toEqual(
+      ["buttons", "document", "edited", "form", "forward", "link preview", "photo", "pinned", "right to left", "text", "unread mention", "video", "voice"],
+    )
+  })
+
+  it("is somebody's, with a name of their own, and serves its pins and previews", () => {
+    const server = new DemoServerModel(account, { now: () => ANCHOR })
+    for (const plan of account.chats) server.installChat(plan)
+    expect(server.demoUser(account.selfUserId)).toMatchObject({ firstName: "Nora", lastName: "Berg", username: "nora" })
+    const launch = account.chats.find((plan) => plan.title === "Launch week")!
+    const [pin] = server.pinnedMessageIds(launch.id)
+    const wire = server.encodeDemoMessage(server.storedMessage(launch.id, pin!)!)
+    expect(wire.attachments?.attachments[0]?.attachment).toMatchObject({ oneofKind: "urlPreview", urlPreview: { title: "Press kit" } })
+    // Taken down, it stays down after a reload.
+    server.setPinned(launch.id, pin!, false)
+    const later = new DemoServerModel(account, { now: () => ANCHOR })
+    for (const plan of account.chats) later.installChat(plan)
+    later.restore(server.persistedState())
+    expect(later.pinnedMessageIds(launch.id)).toEqual([])
+  })
+
   it("is served with its emoji, its reply thread and what is unread", () => {
     const server = new DemoServerModel(account, { now: () => ANCHOR })
     for (const plan of account.chats) server.installChat(plan)
@@ -50,14 +96,12 @@ describe("the team account", () => {
   })
 
   it("has the agent answer what it was asked", () => {
-    const answer = (title: string) => {
+    const answers = (title: string) => {
       const chat = account.chats.find((plan) => plan.title === title)!
-      for (let id = BigInt(chat.count); ; id -= 1n) {
-        const message = account.messageAt(chat, id)
-        if (message.fromId === account.agentUserId) return message.text
-      }
+      const messages = Array.from({ length: chat.count }, (_, index) => account.messageAt(chat, BigInt(index + 1)))
+      return messages.filter((message) => message.fromId === account.agentUserId).map((message) => message.text)
     }
-    expect(answer("Release notes 2.4")).toMatch(/^What changed since 2\.3/)
-    expect(answer("Checkout is slow in Safari")).toMatch(/^The pull request is open/)
+    expect(answers("Release notes 2.4")[0]).toMatch(/^What changed since 2\.3/)
+    expect(answers("Checkout is slow in Safari").at(-1)).toMatch(/^The pull request is open/)
   })
 })

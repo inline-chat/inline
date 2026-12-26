@@ -73,6 +73,8 @@ export type DemoChatPlan = {
   peerUserId?: bigint
   /** A space thread every member of the space can see. */
   isPublic?: boolean
+  /** Pinned messages, latest first. */
+  pins?: bigint[]
   /** The agent is a member and posts rich content here. */
   agent?: boolean
   /** Who made the thread, who may delete, clear and move it like the admins of its space. */
@@ -96,6 +98,8 @@ export type DemoAccount = {
   readonly selfUserId: bigint
   /** A bot-like user that streams long answers (`DemoWorld` agent). */
   readonly agentUserId: bigint
+  /** Who the account is, where that is written. */
+  readonly self?: Omit<DemoUser, "id">
   readonly users: ReadonlyArray<DemoUser>
   readonly spaces: ReadonlyArray<DemoSpace>
   readonly groups?: ReadonlyArray<DemoGroup>

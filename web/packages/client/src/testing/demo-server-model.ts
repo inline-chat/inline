@@ -191,9 +191,9 @@ export class DemoServerModel extends ServerModel {
     }
     this.transfers = new DemoTransfers(() => options.now() * 1_000)
     this.random = new SeededRandom(account.seed).fork("demo-server")
-    this.users.set(this.selfUserId, { id: this.selfUserId, firstName: SELF_USER.firstName })
+    this.users.set(this.selfUserId, { id: this.selfUserId, firstName: (account.self ?? SELF_USER).firstName })
     for (const user of account.users) this.addUser(user.id, user.firstName)
-    this.accountCalls = new DemoAccountCalls(this, SELF_USER)
+    this.accountCalls = new DemoAccountCalls(this, account.self ?? SELF_USER)
     this.spaceCalls = new DemoSpaceCalls(this, account)
     this.threadCalls = new DemoThreadCalls(this)
     this.userSettings = UserSettings.create({
@@ -221,6 +221,7 @@ export class DemoServerModel extends ServerModel {
       (id) => this.account.holeAt(plan, id),
     )
     chat.nextMessageId = BigInt(plan.count) + 1n
+    if (plan.pins) chat.pins = plan.pins.slice()
     this.plans.set(plan.id, plan)
     if (plan.parent) this.replyThreads.set(plan.parent.chatId, (this.replyThreads.get(plan.parent.chatId) ?? new Set()).add(plan.id))
     if (plan.peerUserId != null) {
@@ -1757,7 +1758,7 @@ export class DemoServerModel extends ServerModel {
           }),
         deleted: messages.deletedSeeded().map((id) => id.toString()),
         ...(dialog ? { dialog } : {}),
-        ...(chat.pins && chat.pins.length > 0 ? { pins: chat.pins.map(String) } : {}),
+        ...(chat.pins && (chat.pins.length > 0 || plan.pins) ? { pins: chat.pins.map(String) } : {}),
         ...(info ? { info } : {}),
         ...(added && added.size > 0
           ? { added: Array.from(added, ([userId, date]) => [userId.toString(), date] as [string, number]) }

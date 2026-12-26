@@ -17,7 +17,7 @@ The simulated server lives in the client package's test infrastructure, so Node 
 | File | What |
 | --- | --- |
 | `demo-account.ts` | `createDemoAccount({ seed, scale, anchor })`: the account plan. Structure from `generateSeedAccount`, texts from a corpus it generates, people and membership from `demo-people.ts`, content from `demo-content.ts`; every seeded message a pure function of (seed, chat, message ID). |
-| `demo-team.ts` | `scale: "team"`: a small invented company written by hand, with real sentences, emoji threads, a reply thread and an agent's answer. For looking at the app; the generated accounts are random words. |
+| `demo-team.ts` | `scale: "team"`: a small invented company written by hand, with real sentences and one message at least of every kind of content. A line carries more through `More`; a new chat goes last, since the IDs go by the list. For looking at the app; the generated accounts are random words. |
 | `demo-people.ts` | Users (first and last names in five scripts, usernames, avatar or not), space rosters with roles. |
 | `demo-content.ts` | Message content: media specs and their wire encoding (memoized), entities, emoji-only, forwards, edits, bot blocks, buttons and forms, seeded holes; JSON for the saved state. |
 | `demo-bytes.ts` | Bytes made on demand: palette PNGs with stored deflate (size known from the dimensions alone), stripped thumbnails (a small JPEG encoder against the clients' fixed header), WAV voice notes, ASCII documents, seeded noise, avatar `data:` URLs. No canvas. |
@@ -117,8 +117,8 @@ At the `team` scale the account owns Northwind, where it may do everything, and 
 
 ## What differs from a real server
 
-- **Content.** Seeded threads and direct messages carry photos of six shapes, videos, documents, voice notes, entities, forwards, edits, emoji-only, right-to-left and long texts, replies, and in about one space thread in seven the agent's blocks, buttons and forms. Not modeled: folders, group mentions, link previews and external tasks, stickers and GIFs, service messages, agent sessions.
-- **Translation.** The server knows no languages: a translation is the text with the language it was asked for in front.
+- **Content.** Seeded threads and direct messages carry photos of six shapes, videos, documents, voice notes, entities, forwards, edits, emoji-only, right-to-left and long texts, replies, and in about one space thread in seven the agent's blocks, buttons and forms. Not modeled: folders, group mentions, previews of links people send (one is written in the team's), external tasks, stickers and GIFs, service messages, agent sessions.
+- **Translation.** The server knows no languages: a translation is the text with the language it was asked for in front, apart from the lines in `demo-translations.ts`.
 - **Media bytes.** Seeded files are made on demand from their file ID and the last eight are kept; photos are palette PNGs (gradients with a disc), documents are text or CSV (the `.zip` is noise), voice notes are 8 kHz WAV. **Video files are seeded noise and do not play**; their posters are real. No message carries a URL: every byte comes over the simulated socket (`GET_FILE_PART`), and the worker's media `fetch` refuses everything, so nothing leaves the worker. Uploaded files keep their bytes in memory only: after a reload a sent file is served from the client's cache, not by the server. Uploaded photos get no stripped preview (the server would make one); a video uploaded without a poster gets a drawn one; a voice note without a waveform gets a seeded one.
 - **People.** Public threads list their space's members as participants. Nobody accepts an invitation: who is invited by an address is a member at once, with an account that is not set up.
 - **Read state.** The protocol has no read receipts from other people (only acknowledgements, which the web core stores raw); `otherUser` `read` is the account's other device.
