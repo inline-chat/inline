@@ -3,7 +3,7 @@
 import * as stylex from "@stylexjs/stylex"
 import { sx } from "./styles"
 import type { JSX } from "@solidjs/web"
-import { Show } from "solid-js"
+import { createSignal, Show } from "solid-js"
 import { avatarLetter, avatarStyle } from "../avatar/avatar"
 import { AvatarPhoto } from "./AvatarPhoto"
 import { color } from "../tokens/color.stylex"
@@ -27,7 +27,7 @@ export function Badge(props: { children?: JSX.Element; count?: number; max?: num
 export type AvatarSize = "mini" | "small" | "medium" | "regular" | "large" | "hero"
 
 /**
- * A person's photo, or their letter on the Apple apps' color for `seed`
+ * A person's photo, or without one that can be shown their letter on the Apple apps' color for `seed`
  * (see avatarSeed). A thread's picture is `ThreadAvatar`. The image reserves its box before it loads.
  * `transparent` says whether the photo is see-through, when that is known.
  */
@@ -40,6 +40,8 @@ export function Avatar(props: {
   label?: string
 }) {
   const palette = () => avatarStyle(props.seed ?? props.name)
+  const [missing, setMissing] = createSignal<string | undefined>(undefined)
+  const photo = () => (props.src && props.src !== missing() ? props.src : undefined)
   return (
     <span
       role="img"
@@ -47,12 +49,12 @@ export function Avatar(props: {
       {...sx(
         styles.avatar,
         avatarSizes[props.size ?? "regular"],
-        !!props.src && styles.avatarWithPhoto,
-        !props.src && dynamic.avatarColors(palette().gradientTop, palette().background, palette().border),
+        !!photo() && styles.avatarWithPhoto,
+        !photo() && dynamic.avatarColors(palette().gradientTop, palette().background, palette().border),
       )}
     >
-      <Show when={props.src} fallback={<span aria-hidden="true">{avatarLetter(props.name)}</span>}>
-        {(src) => <AvatarPhoto src={src()} transparent={props.transparent} />}
+      <Show when={photo()} fallback={<span aria-hidden="true">{avatarLetter(props.name)}</span>}>
+        {(src) => <AvatarPhoto src={src()} transparent={props.transparent} onMissing={setMissing} />}
       </Show>
     </span>
   )

@@ -346,4 +346,26 @@ describe("Toggle, Combobox, Popover, lazy menu and display", () => {
     expect(read).toEqual(["https://example.com/unknown.png"])
     decode.mockRestore()
   })
+
+  it("an avatar whose photo cannot be shown is the letter, until there is another photo", () => {
+    const [src, setSrc] = createSignal("https://example.com/gone.png")
+    const root = show(() => (
+      <>
+        <Avatar name="Ada" src={src()} />
+        <Avatar name="Bo" src="https://example.com/gone.png" transparent={false} />
+      </>
+    ))
+    const [ada, bo] = root.querySelectorAll('[role="img"]')
+    const fail = (avatar: Element) => update(() => avatar.querySelector("img")!.dispatchEvent(new Event("error")))
+    fail(bo!)
+    expect(bo!.textContent).toBe("B")
+    // First without the pixels, which need a server that lets them be read.
+    fail(ada!)
+    expect(ada!.querySelector("img")?.hasAttribute("crossorigin")).toBe(false)
+    fail(ada!)
+    expect(ada!.textContent).toBe("A")
+    setSrc("https://example.com/new.png")
+    flush()
+    expect(ada!.querySelector("img")?.getAttribute("src")).toBe("https://example.com/new.png")
+  })
 })

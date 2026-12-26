@@ -12,8 +12,9 @@ import { sx } from "./styles"
  * nothing behind it when the photo is transparent. `transparent` is what the
  * server says; without it the photo's pixels are read once it loads (see
  * `photo-shape.ts`). The box must not clip or color itself.
+ * `onMissing` says the photo cannot be shown at all: no network and never cached, or gone.
  */
-export function AvatarPhoto(props: { src: string; transparent?: boolean; loading?: "lazy" }) {
+export function AvatarPhoto(props: { src: string; transparent?: boolean; loading?: "lazy"; onMissing?: (src: string) => void }) {
   const [detected, setDetected] = createSignal<string | undefined>(undefined)
   const [unreadable, setUnreadable] = createSignal<string | undefined>(undefined)
   const isTransparent = () => props.transparent ?? (detected() === props.src || isKnownTransparent(props.src))
@@ -35,7 +36,10 @@ export function AvatarPhoto(props: { src: string; transparent?: boolean; loading
             if (found) setDetected(src)
           })
         }}
-        onError={() => setUnreadable(props.src)}
+        onError={() => {
+          if (props.transparent === undefined && unreadable() !== props.src) setUnreadable(props.src)
+          else props.onMissing?.(props.src)
+        }}
         {...sx(styles.image, isTransparent() && styles.whole)}
       />
     </span>
