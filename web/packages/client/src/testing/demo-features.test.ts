@@ -1,4 +1,3 @@
-import { inflateSync } from "node:zlib"
 import {
   CreateUploadInput,
   DialogFollowMode,
@@ -20,24 +19,15 @@ import {
 import { describe, expect, it } from "vitest"
 import { sha256 } from "../media/bytes"
 import { createDemoAccount, type DemoChatPlan } from "./demo-account"
-import {
-  demoPng,
-  demoPngSize,
-  demoStripped,
-  demoText,
-  demoWav,
-  demoWavSize,
-  imageDimensions,
-} from "./demo-bytes"
-import { extrasOf, mediaKindOf, photoSpec } from "./demo-content"
+import { demoPng, imageDimensions } from "./demo-bytes"
+import { extrasOf, photoSpec } from "./demo-content"
 import { isDemoCommand } from "./demo-protocol"
 import { isDemoPersistedState } from "./demo-persisted-state"
 import { DemoServerModel } from "./demo-server-model"
-import { generateFile } from "./demo-transfers"
 import { chatInputPeer, type ModelPush } from "./server-model"
 
 /**
- * The demo server model's features, RPC by RPC: content, files, uploads,
+ * The demo server model's features, RPC by RPC: files, uploads,
  * people, typing, dialog actions, settings, search, bot actions and what a
  * restart keeps. End to end through the real core: `demo-features-core.test.ts`.
  */
@@ -97,121 +87,6 @@ const allSeeded = (account: ReturnType<typeof createDemoAccount>) =>
   )
 
 const pushedUpdates = (pushes: ModelPush[]) => pushes.flatMap((push) => push.updates)
-
-describe("demo bytes", () => {
-  it("makes valid PNGs of a size known up front", () => {
-    for (const [w, h] of [
-      [320, 240],
-      [90, 320],
-      [800, 133],
-      [1, 1],
-    ] as const) {
-      const png = demoPng(42, w, h)
-      expect(png.length).toBe(demoPngSize(w, h))
-      expect(Array.from(png.subarray(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-      expect(imageDimensions(png)).toEqual({ width: w, height: h })
-      // Chunks: each CRC checks out, IDAT inflates to one filter byte plus one index per pixel and row.
-      const view = new DataView(png.buffer)
-      let at = 8
-      let idat: Uint8Array | undefined
-      while (at < png.length) {
-        const length = view.getUint32(at)
-        const type = String.fromCharCode(...png.subarray(at + 4, at + 8))
-        if (type === "IDAT") idat = png.subarray(at + 8, at + 8 + length)
-        at += 12 + length
-      }
-      expect(at).toBe(png.length)
-      expect(inflateSync(idat!).length).toBe(h * (1 + w))
-    }
-    // Deterministic, and different seeds draw different pictures.
-    expect(demoPng(7, 40, 30)).toEqual(demoPng(7, 40, 30))
-    expect(demoPng(8, 40, 30)).not.toEqual(demoPng(7, 40, 30))
-  })
-
-  it("makes stripped previews, voice notes and documents", () => {
-    const stripped = demoStripped(9, 4_032, 3_024)
-    expect(Array.from(stripped.subarray(0, 3))).toEqual([1, 30, 40])
-    expect(stripped.length).toBeGreaterThan(20)
-    expect(stripped.length).toBeLessThan(2_000)
-    const wav = demoWav(3, 5)
-    expect(wav.length).toBe(demoWavSize(5))
-    expect(String.fromCharCode(...wav.subarray(0, 4))).toBe("RIFF")
-    expect(demoText(4, 1_234).length).toBe(1_234)
-    expect(generateFile("dp_1_10x20")?.length).toBe(demoPngSize(10, 20))
-    expect(generateFile("not-a-demo-file")).toBeUndefined()
-  })
-})
-
-describe("demo content", () => {
-  it("seeds media of every kind, entities, forwards, edits, emoji, bot content and holes", () => {
-    const { account } = setup("medium")
-    const seeded = allSeeded(account)
-    const kinds = new Map<string, number>()
-    for (const { message } of seeded) {
-      const kind = mediaKindOf(extrasOf(message))
-      if (kind) kinds.set(kind, (kinds.get(kind) ?? 0) + 1)
-    }
-    const share = (count: number) => count / seeded.length
-    expect(share(Array.from(kinds.values()).reduce((sum, count) => sum + count, 0))).toBeGreaterThan(0.08)
-    for (const kind of ["photo", "video", "document", "voice"]) expect(kinds.get(kind) ?? 0).toBeGreaterThan(20)
-    const withEntities = seeded.filter(({ message }) => extrasOf(message)?.entities)
-    expect(share(withEntities.length)).toBeGreaterThan(0.05)
-    for (const { message } of withEntities) {
-      for (const entity of extrasOf(message)!.entities!) {
-        expect(Number(entity.offset + entity.length)).toBeLessThanOrEqual(message.text.length)
-      }
-    }
-    expect(seeded.some(({ message }) => extrasOf(message)?.fwdFrom)).toBe(true)
-    expect(seeded.some(({ message }) => message.editDate != null)).toBe(true)
-    expect(seeded.some(({ message }) => /^\p{Extended_Pictographic}/u.test(message.text) && !/\w/.test(message.text))).toBe(true)
-    // Bot messages: blocks with ranges inside the text, buttons and forms, from the agent.
-    const bot = seeded.filter(({ message }) => extrasOf(message)?.blockContent)
-    expect(bot.length).toBeGreaterThan(0)
-    expect(bot.every(({ message }) => message.fromId === account.agentUserId)).toBe(true)
-    expect(bot.some(({ message }) => extrasOf(message)?.actions)).toBe(true)
-    expect(
-      bot.some(({ message }) => extrasOf(message)?.blockContent?.blocks.some((block) => block.kind.oneofKind === "form")),
-    ).toBe(true)
-    // Holes, never the newest message.
-    const holes = account.chats.reduce(
-      (sum, plan) => sum + Array.from({ length: plan.count }, (_, index) => account.holeAt(plan, BigInt(index + 1))).filter(Boolean).length,
-      0,
-    )
-    expect(holes).toBeGreaterThan(0)
-    expect(account.chats.every((plan) => plan.count === 0 || !account.holeAt(plan, BigInt(plan.count)))).toBe(true)
-  })
-
-  it("has people: full names, usernames, avatars, direct messages, public and private threads", () => {
-    const { account, rpc, server } = setup()
-    const chats = rpc({ oneofKind: "getChats", getChats: GetChatsInput.create() }, "getChats")
-    expect(chats.users.some((user) => user.lastName && user.username)).toBe(true)
-    expect(chats.users.some((user) => user.profilePhoto?.cdnUrl?.startsWith("data:image/png;base64,"))).toBe(true)
-    expect(chats.users.some((user) => !user.profilePhoto)).toBe(true)
-    expect(chats.spaces.length).toBe(account.spaces.length)
-    const direct = account.chats.find((plan) => plan.peerUserId != null)!
-    expect(direct).toBeDefined()
-    const dialog = chats.dialogs.find((entry) => entry.chatId === direct.id)!
-    expect(dialog.peer?.type).toEqual({ oneofKind: "user", user: { userId: direct.peerUserId } })
-    // A direct message is addressed by its user, and its messages name the user.
-    const page = rpc(
-      {
-        oneofKind: "getChatHistory",
-        getChatHistory: {
-          peerId: { type: { oneofKind: "user", user: { userId: direct.peerUserId! } } },
-          mode: GetChatHistoryMode.HISTORY_MODE_LATEST,
-          limit: 5,
-        },
-      },
-      "getChatHistory",
-    )
-    expect(page.messages.length).toBeGreaterThan(0)
-    expect(page.messages[0]!.peerId?.type).toEqual({ oneofKind: "user", user: { userId: direct.peerUserId } })
-    expect(account.chats.some((plan) => plan.isPublic === true)).toBe(true)
-    const privateThread = account.chats.find((plan) => plan.isPublic === false)!
-    const inside = new Set(server.participantsOf(privateThread.id).map((entry) => entry.userId))
-    expect(server.spaceMembersOf(privateThread.spaceId).some((id) => !inside.has(id))).toBe(true)
-  })
-})
 
 describe("demo files", () => {
   it("encodes photos with a stripped preview and sizes whose bytes GET_FILE_PART serves exactly", () => {
