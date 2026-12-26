@@ -1046,11 +1046,11 @@ export class ServerModel {
         }
       }
       case "createChat": {
-        const { title, spaceId, participants, reservedChatId } = input.createChat
+        const { title, placeholderTitle, spaceId, participants, reservedChatId } = input.createChat
         if (reservedChatId != null && !this.reservedChatIds.delete(reservedChatId)) return rpcError(RpcError_Code.BAD_REQUEST, "reservation")
         const chat = this.startChat({
           id: reservedChatId ?? this.nextReservedChatId++,
-          ...(title != null ? { title } : {}),
+          ...((title ?? placeholderTitle) != null ? { title: title ?? placeholderTitle } : {}),
           ...(spaceId != null ? { spaceId } : {}),
           participants: participants.flatMap((entry) => entry.userId ?? []),
         }, sessionId)

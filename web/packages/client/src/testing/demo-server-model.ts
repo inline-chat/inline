@@ -1189,17 +1189,17 @@ export class DemoServerModel extends ServerModel {
         return { result: { oneofKind: "reserveChatIds", reserveChatIds: { reservations } } }
       }
       case "createChat": {
-        const { title, emoji, spaceId, isPublic, participants, reservedChatId } = input.createChat
+        const { title, placeholderTitle, emoji, spaceId, isPublic, participants, reservedChatId } = input.createChat
         if (reservedChatId != null && this.chats.has(reservedChatId)) return badRequest("reservation")
         if (spaceId != null) {
           if (!this.spaces.has(spaceId)) return fail(RpcError_Code.SPACE_ID_INVALID, "Space ID is invalid")
           const roster = this.spaceCalls.roster(spaceId)
           if (!participants.every((entry) => entry.userId == null || roster.has(entry.userId))) return fail(RpcError_Code.USER_ID_INVALID, "User ID is invalid")
-          if (this.hasTitle(spaceId, title ?? "")) return badRequest("A thread with that name already exists")
+          if (title && this.hasTitle(spaceId, title)) return badRequest("A thread with that name already exists")
         }
         const chat = this.makeThread({
           ...(reservedChatId != null ? { id: reservedChatId } : {}),
-          ...(title ? { title } : {}),
+          ...((title ?? placeholderTitle) ? { title: title ?? placeholderTitle } : {}),
           ...(emoji ? { emoji } : {}),
           ...(spaceId != null ? { spaceId, isPublic } : {}),
           participants: participants.flatMap((entry) => entry.userId ?? []),
