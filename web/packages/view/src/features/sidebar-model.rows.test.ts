@@ -123,7 +123,7 @@ describe("SidebarModel on full sidebar rows", () => {
     const [k1, k2] = keys(d1, d2)
     expect(s.sidebar.item(k1!).peek()!).toMatchObject({ unreadMentionCount: 1, unreadReactionCount: 0, open: true, archived: false, temporary: false })
     expect(s.sidebar.item(k2!).peek()!).toMatchObject({ unreadReactionCount: 2, notificationMode: "mentions" })
-    // The selected chat shown though it is not open (rule 7).
+    // The selected chat shown though it is not open.
     s.endpoint.patch({ rows: upserts({ ...d2, open: false }) })
     await s.flush()
     expect(s.sidebar.item(k2!).peek()!).toMatchObject({ open: false, temporary: true })

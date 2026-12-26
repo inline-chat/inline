@@ -512,7 +512,7 @@ describe("session health", () => {
 
     set({ connection: "waitingForNetwork" })
     await s.flush()
-    // After a connection, the rule 15 delay applies as it does to `connection`.
+    // After a connection, the delay applies as it does to `connection`.
     expect(s.session.health.peek()).toEqual({ kind: "ok" })
     s.time.advance(1_000)
     expect(s.session.health.peek()).toEqual({ kind: "offline" })

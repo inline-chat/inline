@@ -1,7 +1,7 @@
 /**
  * Message views: timeline rows (messages, day separators, the unread line,
  * the loading row), row actions, and the pure helpers that prepare their
- * data. See README.md for the rules a caller keeps.
+ * data.
  */
 
 export {

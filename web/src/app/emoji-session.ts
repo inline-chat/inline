@@ -1,5 +1,5 @@
 /**
- * Emoji for one signed-in account (`web/src/features/emoji/README.md`): the
+ * Emoji for one signed-in account: the
  * services (usage, the table that loads on its own, the drawability check)
  * and the composer's `:` suggestions.
  *

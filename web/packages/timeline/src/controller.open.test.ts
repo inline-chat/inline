@@ -11,7 +11,7 @@ const atBottom = (h: Harness) => expect(Math.abs(h.distance())).toBeLessThanOrEq
 const LATEST_PAGE = { ...LIVE, hasOlder: true }
 const AROUND = { hasOlder: true, hasNewer: true, atLatest: false, loading: "none" as const }
 
-describe("opening at the unread line, cached (rule 1)", () => {
+describe("opening at the unread line, cached", () => {
   it("opens with the line at the top in the first frame", () => {
     const h = createHarness()
     h.open({ kind: "unread", boundary: mid(150) }, history(1, 200))

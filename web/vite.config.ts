@@ -24,7 +24,7 @@ const appearanceBootPath = new URL("./packages/ui/src/theme/boot.js", import.met
 /**
  * The saved appearance must be applied before first paint, and the content
  * policy forbids inline scripts. So a tiny same-origin classic script in
- * <head> does it (packages/ui/src/theme/README.md).
+ * <head> does it.
  */
 function appearanceBoot(): Plugin {
   return {
@@ -68,7 +68,7 @@ function documentPolicy(): Plugin {
 }
 
 // Build IDs sort lexically, newest last: the newest build leads when two
-// builds of the app meet (see web/docs/architecture.md, "Version skew").
+// builds of the app meet.
 const buildId = new Date().toISOString()
 // The release this build belongs to: package.json's version.
 const appVersion = (JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string }).version

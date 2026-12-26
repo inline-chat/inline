@@ -3,7 +3,7 @@
  * controls (appearance switch, theme swatches, text size stepper, and a
  * segmented control for the other choices). They render controller state and
  * call its setters; no effects. The document root is bound outside the view
- * layer by `startDocumentAppearance()` (see src/theme/README.md).
+ * layer by `startDocumentAppearance()`.
  */
 
 import * as stylex from "@stylexjs/stylex"

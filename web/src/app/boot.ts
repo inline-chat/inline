@@ -5,7 +5,7 @@
  * read from IndexedDB (local), the core connects in its worker, and the view
  * chunks load in parallel while the gate shows a neutral frame.
  *
- * Order (README, "Boot sequence"):
+ * Order:
  *  1. mark `inline.boot.start`; the app log with its ring buffer; the boot
  *     snapshot, read synchronously before any await and before a core exists
  *  2. the web platform (with the link allowlist)
@@ -93,7 +93,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   const log = new Log("App", { recordSinks: [logs], sink: import.meta.env.DEV ? undefined : false })
   logUncaught(window, log)
 
-  // The boot snapshot (boot-snapshot/README.md): read now, synchronously, so
+  // The boot snapshot: read now, synchronously, so
   // the first render can paint the sidebar and the last chat from it. The
   // auth persistence's logout tombstone (a sign-out that did not finish)
   // rules it out before anything is painted.
@@ -187,7 +187,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     signOut: () => runtime.signOut(),
   })
 
-  // Device-wide preferences (settings/README.md): created before any view reads them.
+  // Device-wide preferences: created before any view reads them.
   const preferences = new PreferencesStore(browserStorage)
   window.addEventListener("storage", (event) => preferences.storageChanged(event))
 

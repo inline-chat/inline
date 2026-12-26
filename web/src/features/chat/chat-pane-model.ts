@@ -174,7 +174,7 @@ export class OpenChat {
   readonly drafts: ChatPaneSession["drafts"]
   readonly header: ReadSignal<ChatHeader>
   /**
-   * The header's subtitle, rule 15's order: the connection state, then
+   * The header's subtitle, the connection state, then
    * typing and other compose activity (`activity`), then bot status for a
    * direct message with a bot.
    */

@@ -66,8 +66,7 @@ export type UploadJobRecord = {
 }
 
 /**
- * Durable storage for upload jobs. The replica has no table for them yet (see
- * the README for the recommended schema); the default implementation keeps
+ * Durable storage for upload jobs. The replica has no table for them yet; the default implementation keeps
  * one small JSON file per job in the media byte store.
  */
 export interface MediaJobStore {

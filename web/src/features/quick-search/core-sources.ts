@@ -155,7 +155,7 @@ export interface CoreMessageSource extends QuickSearchMessageSource {
    *
    * TODO(contract): `QuickSearchMessageSource.search` returns hits only, so
    * the Quick Search model cannot say "index incomplete" itself; a view can
-   * read this signal until the model's interface carries it (see README).
+   * read this signal until the model's interface carries it.
    */
   readonly resultsComplete: ReadSignal<boolean | undefined>
   /** Requests answered, cancelled and failed (diagnostics, labs, tests). */

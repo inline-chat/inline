@@ -2,8 +2,7 @@
  * Every number the timeline uses, with where it comes from. "Mac" is the
  * native client in `apple/InlineMac/Views/MessageList/MessageListAppKit.swift`
  * unless another file is named. Values are in CSS pixels, milliseconds or
- * seconds as named. The guide calls these start values: tune them with
- * measurements and record the change in `web/docs/decisions.md`.
+ * seconds as named. They are start values.
  */
 
 // ---------------------------------------------------------------------------

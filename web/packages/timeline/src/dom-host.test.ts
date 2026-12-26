@@ -5,7 +5,7 @@
  * the geometry queries given element rectangles. happy-dom has no layout
  * (every rectangle is zero, its ResizeObserver never fires), so rectangles are
  * stubbed here and real layout, resize observation, clamping and drift are
- * left to browser tests (see the README).
+ * left to browser tests.
  */
 import { afterEach, describe, expect, it } from "vitest"
 import { createDomHost, DEFAULT_KEY_ATTRIBUTE, type DomHost } from "./dom-host"

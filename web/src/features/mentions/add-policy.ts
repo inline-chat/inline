@@ -1,6 +1,5 @@
 /**
- * Mentioning someone who cannot read a private thread (feature-map rule 14,
- * `InlineKit/ViewModels/MentionedParticipantAddPolicy.swift`): the chat pane
+ * Mentioning someone who cannot read a private thread (`InlineKit/ViewModels/MentionedParticipantAddPolicy.swift`): the chat pane
  * asks this policy when a message is sent, and acts on the decision.
  *
  * - Only a private thread qualifies: not a direct message, not public.
@@ -13,7 +12,7 @@
  *
  * Pure. The intent that adds participants is not in the contract yet: the
  * pane can show the prompt, but `autoAdd` and the prompt's "Add" have
- * nothing to post until `addChatParticipants` exists (see README).
+ * nothing to post until `addChatParticipants` exists.
  */
 
 import type { ChatRow, Entity, MemberRow } from "@inline/core-protocol"

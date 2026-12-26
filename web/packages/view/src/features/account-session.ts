@@ -228,7 +228,7 @@ export class AccountSession {
   readonly core: CoreEndpoint
   /** The core's phase, connection and storage, as the core reports them. */
   readonly coreResource: ReadSignal<CoreResource | undefined>
-  /** The connection state worth showing now (rule 15). */
+  /** The connection state worth showing now. */
   readonly connection: ReadSignal<DisplayedConnection | undefined>
   readonly status: ReadSignal<SessionStatus>
   /**
@@ -245,7 +245,7 @@ export class AccountSession {
   readonly workspace: Workspace
   readonly registry: CommandRegistry
   readonly sidebar: SidebarModel
-  /** Prominent unread chats across every non-archived chat, for the badge (rule 9). */
+  /** Prominent unread chats across every non-archived chat, for the badge. */
   readonly badgeCount: ReadSignal<number>
   /** The account's chats are here and there is none, in no list the sidebar shows. */
   readonly hasNoChats: ReadSignal<boolean>

@@ -7,8 +7,8 @@ import { coreHarness, microtasks } from "../../app/test-fixtures"
 import { ChatPaneModel, paneDestination, type ChatPaneStage } from "./chat-pane-model"
 
 /**
- * Incoming message latency, the pane's part (performance.md: "painted within
- * one frame of the patch"). The store client applies the patch at the start
+ * Incoming message latency, the pane's part (painted within
+ * one frame of the patch). The store client applies the patch at the start
  * of a frame; from there every hand-off in the pane must happen in that same
  * task: the chat model's signals change inside the store's batch, the pane's
  * effect runs when the batch ends and calls `setItems` once, and the

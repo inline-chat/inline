@@ -72,9 +72,9 @@ export const readStamp = (state: unknown): HistoryStamp | undefined => {
 }
 
 export type HistoryBinding = {
-  /** The in-app Back command for the focused pane (policy rule 6). */
+  /** The in-app Back command for the focused pane. */
   back(): boolean
-  /** The in-app Forward command for the focused pane (policy rule 6). */
+  /** The in-app Forward command for the focused pane. */
   forward(): boolean
   dispose(): void
 }

@@ -2,8 +2,7 @@
  * Perf lab page: boots the app in demo mode in a same-origin frame, runs the
  * journeys against it and shows the table. Plain DOM, no view framework, no
  * HTML strings. `globalThis.__perfLab` is the state as plain data (a getter,
- * fresh on every read) and `globalThis.__perfLabControl` drives it. See
- * README.md in this folder.
+ * fresh on every read) and `globalThis.__perfLabControl` drives it.
  *
  * Query: `?scale=small|medium|large` (default medium), `seed`, `storage`,
  * `cpu=4` (declare DevTools CPU throttling), `run=all`.

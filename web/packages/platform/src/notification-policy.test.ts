@@ -30,7 +30,7 @@ const base: MessageNotificationFacts = {
 
 const decide = (overrides: Partial<MessageNotificationFacts>) => decideMessageNotification({ ...base, ...overrides })
 
-describe("rule 12: gates before the mode", () => {
+describe("gates before the mode", () => {
   const cases: [string, Partial<MessageNotificationFacts>, string][] = [
     ["outgoing", { outgoing: true }, "outgoing"],
     ["edit or re-delivery", { newlyInserted: false }, "not-new"],
@@ -57,7 +57,7 @@ describe("rule 12: gates before the mode", () => {
   })
 })
 
-describe("rule 12: urgent nudges", () => {
+describe("urgent nudges", () => {
   it("notify while viewing, in mode none, and always with sound", () => {
     expect(
       decide({ urgentNudge: true, nudge: true, viewingConversation: true, chatMode: "none", soundEnabled: false }),
@@ -72,7 +72,7 @@ describe("rule 12: urgent nudges", () => {
   })
 })
 
-describe("rule 12: mode table", () => {
+describe("mode table", () => {
   type Kind = "plain" | "dm" | "mention" | "reply" | "nudge"
   const kinds: Record<Kind, Partial<MessageNotificationFacts>> = {
     plain: {},

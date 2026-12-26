@@ -75,7 +75,7 @@ export type SidebarItem = {
   readonly unreadMark: boolean
   /** `unreadCount > 0 || unreadMark`. */
   readonly hasUnread: boolean
-  /** The chat's unread is accent-styled and counted in the badge (rule 9): a DM or a followed thread. */
+  /** The chat's unread is accent-styled and counted in the badge: a DM or a followed thread. */
   readonly prominent: boolean
   readonly pinned: boolean
   readonly selected: boolean
@@ -85,7 +85,7 @@ export type SidebarItem = {
   readonly open?: boolean
   readonly archived?: boolean
   /**
-   * Shown in the inbox only because its chat is selected (rule 7): not open
+   * Shown in the inbox only because its chat is selected: not open
    * and not pinned. The row shows it as temporary and its menu offers
    * "Close from Sidebar" and "Keep in Sidebar". Always false outside `inbox`.
    */
@@ -114,7 +114,7 @@ export type SidebarMenuItem = Pick<
 export type SidebarPlace = { readonly pinned: boolean; readonly after?: ChatID; readonly before?: ChatID }
 
 /**
- * Whether a chat's unread is prominent (feature-map rule 9, Mac
+ * Whether a chat's unread is prominent (Mac
  * `Dialog.prominentUnreadSQL`): a direct message (`peerUserId`, which is
  * also what the Mac's `chat.type = private` means), or a followed thread.
  */
@@ -188,14 +188,14 @@ export class SidebarModel {
   /** The chat shown in the focused pane, if any. */
   readonly selectedChatId: ReadSignal<ChatID | undefined>
   /**
-   * The items with prominent unread (rule 9), in list order, and their
+   * The items with prominent unread, in list order, and their
    * indices in `items`. Does not depend on the selection: selecting a chat
    * recomputes nothing here. The badge and "unread below" read it.
    */
   readonly prominentUnread: ReadSignal<ProminentUnread>
   /** `prominentUnread`'s keys. */
   readonly prominentUnreadKeys: ReadSignal<readonly RowKey[]>
-  /** Count of chats with prominent unread: the app badge and tab title (rule 9). */
+  /** Count of chats with prominent unread: the app badge and tab title. */
   readonly prominentUnreadCount: ReadSignal<number>
   readonly canSelectAdjacent: ReadSignal<boolean>
   /** Dialog rows by chat, for models that need a chat's dialog (unread count, read marker). */
@@ -632,7 +632,7 @@ export const sidebarPreview = (
   return { kind: "message", text, outgoing: last.out, ...(sender ? { sender } : {}) }
 }
 
-/** The badge count for a list of items: chats with prominent unread (rule 9). */
+/** The badge count for a list of items: chats with prominent unread. */
 export const prominentUnreadCount = (items: readonly (SidebarItem | undefined)[]): number =>
   items.reduce((count, item) => (item?.hasUnread && item.prominent ? count + 1 : count), 0)
 

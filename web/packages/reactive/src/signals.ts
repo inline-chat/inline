@@ -1,6 +1,6 @@
 /**
  * Signal primitives under our own names. Everything in web/ imports these,
- * never the library underneath. See web/docs/reactivity.md and the contract
+ * never the library underneath. See the contract
  * tests in signals.contract.test.ts, which are the specification.
  *
  * The implementation wraps alien-signals 3.2.1. The wrapper adds what the

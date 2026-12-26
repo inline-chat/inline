@@ -12,7 +12,7 @@
  * the correction right even when an anchor was captured after the browser
  * had already laid out a pending resize (a scroll event between layout and
  * the resize observer), and every height change is counted exactly once
- * through the size cache. See the README ("Compensation").
+ * through the size cache.
  */
 
 import type { ItemKey, RowSize } from "./host"

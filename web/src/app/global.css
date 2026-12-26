@@ -3,7 +3,7 @@
  * CSS beats layered CSS, so nothing here may set anything a theme or a StyleX
  * class could need to change (color-scheme, colors, backgrounds, fonts):
  * the appearance controller puts those on <html>, and the app root sets type
- * through StyleX tokens (see src/app/README.md, "global.css").
+ * through StyleX tokens.
  */
 
 html,

@@ -1,7 +1,7 @@
 /**
  * The contract the rest of web/ relies on. Any implementation behind
  * signals.ts (alien-signals today, perhaps @solidjs/signals later) has to pass
- * this file unchanged. See web/docs/reactivity.md.
+ * this file unchanged.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {

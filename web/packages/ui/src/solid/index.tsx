@@ -1,6 +1,6 @@
 /**
  * @inline/ui/solid: thin Solid views over the controllers in `@inline/ui`.
- * Styled with StyleX and the kit's tokens. See README.md.
+ * Styled with StyleX and the kit's tokens.
  */
 
 export {

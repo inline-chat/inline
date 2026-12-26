@@ -1,7 +1,7 @@
 /**
  * Emoji: the services, the composer's `:` source and the pure helpers. The
  * table with its search engine loads on its own, through the services'
- * loader. See README.md.
+ * loader.
  */
 
 export { createEmojiSuggest, type EmojiSuggest, type EmojiSuggestion, type EmojiSuggestOptions } from "./composer-source"

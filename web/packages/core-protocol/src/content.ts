@@ -459,7 +459,7 @@ export type ContentBlock =
       /**
        * A bot's HTML widget. Rendered only in a sandboxed frame on a separate
        * registrable domain, never in the app's document. The HTML itself is
-       * deliberately not on the row (see the README); `htmlLength` says
+       * deliberately not on the row; `htmlLength` says
        * whether there is any.
        */
       kind: "widget"

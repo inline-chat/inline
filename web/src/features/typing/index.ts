@@ -1,4 +1,4 @@
-/** Compose activity: who is typing (incoming) and this user's own (outgoing). See README.md. */
+/** Compose activity: who is typing (incoming) and this user's own (outgoing). */
 export { composeStatus, sameStatus, typingText, type ComposeStatus, type ComposeStatusInput, type TypingLength } from "./presentation"
 export {
   createChatTyping,

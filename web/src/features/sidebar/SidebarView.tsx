@@ -1,8 +1,8 @@
 /**
  * The sidebar region: header slot, the chat list, footer slot.
- * The list is windowed (see README.md, "Scale"); its controller owns
+ * The list is windowed; its controller owns
  * keyboard, focus, positioning and the "unread below" state, and this file
- * only renders. See README.md for the props and the rules a caller keeps.
+ * only renders.
  */
 
 import type { ReadSignal } from "@inline/reactive"

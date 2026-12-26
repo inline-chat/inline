@@ -1,5 +1,5 @@
 /**
- * The `chatInfo` destination's model options (`web/src/features/chat-info/README.md`):
+ * The `chatInfo` destination's model options:
  * the session's client, dialog row, intents and health; tab changes replace
  * the pane's destination (no new history entry); a participant opens their
  * profile in the same pane. Framework-free, so the wiring is tested.

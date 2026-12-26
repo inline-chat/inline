@@ -4,7 +4,7 @@
  * narrow width it is one column with a back control. The page comes from the
  * `settings` destination (`props.page`) and choosing one calls
  * `props.onNavigate`, so the URL and Back go through the workspace. Every
- * control applies at once; there is no Save. See README.md.
+ * control applies at once; there is no Save.
  */
 
 import { attach, createDerivedModel } from "@inline/reactive/solid"

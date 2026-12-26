@@ -1,5 +1,5 @@
 /**
- * Whether a new message notifies: feature-map rule 12, ported from the Mac
+ * Whether a new message notifies, ported from the Mac
  * client so both apps agree.
  *
  * Sources: `MacNotifications.shouldScheduleMessageNotification` and

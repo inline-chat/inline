@@ -725,7 +725,7 @@ const styles = stylex.create({
     whiteSpace: "nowrap",
   },
   timeline: {
-    // The find bar is an overlay positioned in the message area (find/README.md, "Overlay, not an inset").
+    // The find bar is an overlay positioned in the message area.
     position: "relative",
     display: "flex",
     flexDirection: "column",

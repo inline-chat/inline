@@ -112,8 +112,7 @@ export class FakeChatCore {
     this.endpoint = {
       // Commands are recorded at once and answered in a microtask, as a core
       // in a worker answers after a hop. (A synchronous answer to a subscribe
-      // posted from an effect at the end of a frame would be stranded: see
-      // the README's "Needs from others".)
+      // posted from an effect at the end of a frame would be stranded.)
       post: (command) => {
         scripted.post(command)
         this.#record(command)

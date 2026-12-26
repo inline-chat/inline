@@ -71,7 +71,7 @@ describe("portable V3 connection on the browser runtime", () => {
       .resolves.toEqual({ oneofKind: undefined })
     await expect(temporary.ping()).resolves.toBeUndefined()
     expect(peer.receivedRpcs.map((call) => call.method)).toEqual([Method.GET_ME, Method.GET_CHATS])
-    // Measured cost of a full handshake (RSA + DH) in Node with the cached pure-JS AES; recorded in the README.
+    // Measured cost of a full handshake (RSA + DH) in Node with the cached pure-JS AES.
     expect(permanentHandshakeMs).toBeGreaterThan(0)
     expect(temporaryHandshakeMs).toBeGreaterThan(0)
   }, 30_000)

@@ -1,4 +1,4 @@
-/** The settings view's inputs. The shell builds these once per signed-in session; see README.md. */
+/** The settings view's inputs. The shell builds these once per signed-in session. */
 
 import type { UserRow } from "@inline/core-protocol"
 import type { Platform } from "@inline/platform"

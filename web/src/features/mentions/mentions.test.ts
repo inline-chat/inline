@@ -209,7 +209,7 @@ describe("mention suggestions: updating", () => {
   })
 })
 
-describe("mention add policy (rule 14)", () => {
+describe("mention add policy", () => {
   const base = {
     isThread: true,
     isPublic: false,

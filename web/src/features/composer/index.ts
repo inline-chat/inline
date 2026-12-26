@@ -1,4 +1,4 @@
-/** The composer feature: create a `ComposerModel` and mount `ComposerView`. See README.md. */
+/** The composer feature: create a `ComposerModel` and mount `ComposerView`. */
 
 export { ComposerView, type ComposerViewProps } from "./ComposerView"
 export {

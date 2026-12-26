@@ -166,7 +166,7 @@ const SCROLL_STEP_PX = 80
 const SCROLL_MAX_FRAMES = 1_500
 const SIDEBAR_STEP_PX = 320
 const SIDEBAR_MAX_FRAMES = 900
-/** The sidebar README: about 30 to 45 rows rendered, whatever the list length. */
+/** About 30 to 45 rows rendered, whatever the list length. */
 const SIDEBAR_ROW_LIMIT = 50
 /** Candidate chats for switches: within the rows rendered at the top of the sidebar. */
 const CANDIDATE_ROWS = 25
@@ -1192,7 +1192,7 @@ export class Journeys {
           input: "passive",
           samples: [],
           notMeasured:
-            "needs a second tab and closing the leader with a send in flight; a single page cannot do it honestly (app README check 12 by hand)",
+            "needs a second tab and closing the leader with a send in flight; a single page cannot do it honestly (by hand)",
         }, { allowed: true }),
       ],
       raw: null,

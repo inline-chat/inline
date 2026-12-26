@@ -193,7 +193,7 @@ describe("lookup and tones", () => {
     expect(engine.withTone("👋🏽", "standard")).toBe("👋🏽")
   })
 
-  it("tones emoji with VS16 and multi-person sequences (the Mac misses the VS16 ones, see README)", () => {
+  it("tones emoji with VS16 and multi-person sequences (the Mac misses the VS16 ones)", () => {
     expect(engine.withTone("☝️", "dark")).toBe("☝🏿")
     expect(engine.withTone("🕵️‍♂️", "medium")).toBe("🕵🏽‍♂️")
     expect(engine.withTone("🧑‍🤝‍🧑", "mediumLight")).toBe("🧑🏼‍🤝‍🧑🏼")

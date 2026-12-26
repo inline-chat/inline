@@ -26,7 +26,7 @@ import { domPointToOffset, readDomText, readSelection, revealCaret, writeSelecti
  * editable surface for a controller. Framework-free; a view calls it from a
  * ref callback (or `useElement`) and calls the returned function on unmount.
  *
- * Two input paths (see README):
+ * Two input paths:
  * - structural edits (Enter, deleting across an atom or a line, formatting,
  *   paste, drop, undo and redo) are taken in `beforeinput` or `keydown`,
  *   applied to the model, and the affected lines re-rendered;
@@ -581,5 +581,5 @@ export const attachComposer = (
   }
 }
 
-/** Focus the surface without scrolling the page (check WebKit; see README). */
+/** Focus the surface without scrolling the page (check WebKit). */
 export const focusComposer = (root: HTMLElement) => root.focus({ preventScroll: true })

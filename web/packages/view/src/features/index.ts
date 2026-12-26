@@ -1,6 +1,6 @@
 /**
  * Feature models: the app, the account session, the sidebar and chats.
- * Framework-free; see README.md in this directory for the API and the wiring.
+ * Framework-free.
  */
 export * from "./helpers"
 export * from "./connection-status"

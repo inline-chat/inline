@@ -1,6 +1,6 @@
 /**
  * Quick Search (Cmd/Ctrl+K): matcher, sources, usage ranking and the model.
- * See README.md. Fakes for tests are in `./testing`.
+ * Fakes for tests are in `./testing`.
  */
 
 export * from "./match"

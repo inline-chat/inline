@@ -1,9 +1,9 @@
 /**
  * The chat's title area: its picture, the title and one subtitle line. The
- * subtitle is `chatSubtitle` from the session (rule 15): typing, then "bot"
+ * subtitle is `chatSubtitle` from the session: typing, then "bot"
  * for a direct message with a bot. While the sidebar is hidden the connection
- * state comes first (the sidebar's status line has it otherwise). Typing and other compose activity (rule 15's second
- * place) draws as `TypingLine`: the accent color with the Mac's dots. With
+ * state comes first (the sidebar's status line has it otherwise). Typing and other compose activity
+ * draws as `TypingLine`: the accent color with the Mac's dots. With
  * none of them a thread says where it lives: "Space / Parent chat".
  */
 

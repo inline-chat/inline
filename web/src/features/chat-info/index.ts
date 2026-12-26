@@ -1,4 +1,4 @@
-/** Chat info: participants model and the chat info pane. See README.md. */
+/** Chat info: participants model and the chat info pane. */
 export {
   createParticipantsModel,
   type ParticipantAccess,

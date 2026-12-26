@@ -14,7 +14,7 @@ import { signal, type ReadSignal } from "@inline/reactive"
 import { isSkinTone, usageKey, type SkinTone } from "./tone"
 import type { UsageScores } from "./engine"
 
-/** Where usage lives. The app decides (see README); values are JSON or plain strings. */
+/** Where usage lives. The app decides; values are JSON or plain strings. */
 export type KeyValueStore = {
   get(key: string): string | null
   set(key: string, value: string): void

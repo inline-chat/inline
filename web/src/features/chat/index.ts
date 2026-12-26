@@ -1,4 +1,4 @@
-/** The chat pane: the chat header, the message list and the composer for one chat. See `web/src/app/README.md`. */
+/** The chat pane: the chat header, the message list and the composer for one chat. */
 
 export { ChatPane, type ChatPaneProps } from "./ChatPane"
 export { ChatHeader, subtitleText } from "./ChatHeader"

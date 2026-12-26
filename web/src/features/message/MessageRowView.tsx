@@ -4,7 +4,7 @@
  * may instead be given its row signal (`MessageRowSignalView`), so a change
  * to one message updates that one row.
  *
- * Rules a caller keeps (README.md): stable `context` (create it once above
+ * Rules a caller keeps: stable `context` (create it once above
  * the list), presentation objects from the cached helpers in
  * `presentation.ts`, and no vertical margins around rows.
  */

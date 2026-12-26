@@ -4,7 +4,7 @@
  * streaming rows. Every operation measures the anchored row's drift in the
  * browser; "Run all" runs them in sequence and writes the table here and to
  * `globalThis.__timelineLab`. `globalThis.__timelineLabControl` drives it
- * from a script. See web/src/features/timeline/README.md ("The lab").
+ * from a script.
  *
  * Query parameters: `seed`, `theme=light|dark`, `dir=rtl`, `run=all`, and
  * `trace=1` for per-repetition traces of the resize and late media runs on

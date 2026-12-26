@@ -122,7 +122,7 @@ const COMPOSE_ACTIONS = {
 export const composeActionFor = (action: DemoComposeAction | null) =>
   action == null ? UpdateComposeAction_ComposeAction.NONE : COMPOSE_ACTIONS[action]
 
-/** `ServerModel`'s private journal and broadcast (see "Needs from others" in the README). */
+/** `ServerModel`'s private journal and broadcast. */
 type ModelInternals = {
   journal<T extends Update | SyncSkippedSequence_Reason>(bucketId: BucketId, build: (seq: number, date: number) => T): T
   broadcast(push: ModelPush, exceptSession?: number): void

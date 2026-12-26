@@ -8,7 +8,7 @@ import { MessageSearch } from "../engine"
 import { indexText } from "../normalize"
 
 /**
- * The 300,000-message measurement (`search/README.md`, "Measurements").
+ * The 300,000-message measurement.
  * Opt in: `INLINE_SEARCH_TIMING=1 bunx vitest run src/search/__tests__/timing.test.ts`.
  * `INLINE_SEARCH_TIMING_MESSAGES` changes the size.
  */

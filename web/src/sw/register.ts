@@ -7,7 +7,7 @@
  * another tab already switched to it). Browser objects are injected through
  * `env`, so all of it runs in Node against the fakes in `testing/`.
  *
- * Update policy (README, "Updates"):
+ * Update policy:
  * - A new worker waits. This tab never swaps code on its own.
  * - `applyUpdate()` (the user chose to update) tells the waiting worker to
  *   take over and reloads this tab once it controls the page.

@@ -6,7 +6,7 @@ import { CoreHarness } from "./core-harness"
 import type { CrashRule } from "./crashable-disk"
 
 /**
- * Run one core scenario under each fault in the matrix of `docs/testing.md`.
+ * Run one core scenario under each fault below.
  *
  * A scenario says how to set up the model, how to perform its intent, and
  * what must be true afterwards. A fault case arms a failure around the
@@ -45,7 +45,7 @@ const setNetwork = async (harness: CoreHarness, online: boolean) => {
 
 export type FaultCase = {
   id: string
-  /** The row of the fault matrix in `docs/testing.md` this case covers. */
+  /** The fault this case covers. */
   row: string
   outcome: FaultOutcome
   /** Crash the first process at a storage checkpoint. */

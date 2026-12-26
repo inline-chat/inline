@@ -10,7 +10,7 @@
  * sidebar rows". It also remembers why the last account ended, so the
  * sign-in screen can say "You were signed out" when it happened elsewhere.
  *
- * With a boot snapshot (`boot-snapshot/README.md`) the first session starts
+ * With a boot snapshot the first session starts
  * from it before the auth store has answered: the app model sees the
  * snapshot's user through `hintedAuthStore`, the session gets a store client
  * over a `DeferredEndpoint` with the snapshot restored, and the real

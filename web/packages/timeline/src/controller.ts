@@ -1,7 +1,7 @@
 /**
  * The timeline controller: the one owner of the message list's scroll
  * position. Framework-free; it reads DOM facts and issues commands through a
- * `TimelineHost` and exposes its state as signals. See the README for the
+ * `TimelineHost` and exposes its state as signals.
  * model and `web/docs/timeline-and-composer.md` for the rules. The behavioral
  * reference is `apple/InlineMac/Views/MessageList/MessageListAppKit.swift`.
  */

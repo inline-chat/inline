@@ -2,7 +2,7 @@
  * Message content views: media, rich blocks, attachments, bot buttons,
  * service rows and the lines around a message. Views render the render
  * models from `@inline/chat-ui`; the framework-free controllers here own
- * loading, playback, forms and timers. See README.md.
+ * loading, playback, forms and timers.
  */
 
 export {

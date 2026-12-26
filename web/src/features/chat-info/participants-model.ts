@@ -9,7 +9,7 @@
  * - Any other chat lists its own participants: group grants first, then
  *   people (the core's `chatParticipants` order).
  *
- * The core leaves these fallbacks to the UI (`client/src/host/README.md`),
+ * The core leaves these fallbacks to the UI,
  * so this model subscribes to the chain's `chat` rows, then to the right
  * list. It never flashes empty: it starts from the list the open chat has
  * (`resident`), and while the source is being resolved, or while a new

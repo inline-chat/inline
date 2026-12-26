@@ -1,6 +1,5 @@
 /**
- * Find in chat for one open chat in a pane (`web/src/features/find/README.md`,
- * "Mounting in the chat pane"). Framework-free.
+ * Find in chat for one open chat in a pane. Framework-free.
  *
  * - One per chat shown in a pane: the pane creates it with the chat and
  *   disposes it when the pane switches chats or closes (the Mac closes find

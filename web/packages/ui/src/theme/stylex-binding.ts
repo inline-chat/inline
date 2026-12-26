@@ -66,7 +66,7 @@ export const stylexAppearanceBinding: AppearanceBinding = {
 /**
  * The app's controller: local storage, the window's `matchMedia`, the StyleX
  * binding. Call `attach(document.documentElement)` right after, in the same
- * task, before the first render (see README, "Before first paint").
+ * task, before the first render.
  */
 export function createDocumentAppearance(
   options: Partial<AppearanceControllerOptions> = {},

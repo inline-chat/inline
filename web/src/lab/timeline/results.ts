@@ -1,6 +1,6 @@
 /**
  * Result rows of the timeline lab, as plain data. Pure; tested in
- * `results.test.ts`. The budget is `web/docs/performance.md`'s: under 1 px
+ * `results.test.ts`. The budget: under 1 px
  * after any single operation, and nothing that accumulates over repeated
  * ones.
  */

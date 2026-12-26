@@ -1,8 +1,8 @@
 // Inline appearance boot. A classic, synchronous script loaded from <head>
 // before any stylesheet or module, so the first paint has the chosen
 // appearance and window color. It must stay tiny, dependency-free and
-// import-free: it is served as is (see src/theme/README.md, "Before first
-// paint"). It reads the record AppearanceController writes under
+// import-free: it is served as is, before the first
+// paint. It reads the record AppearanceController writes under
 // "inline.appearance.boot" and sets color-scheme and background-color on
 // <html> through the CSSOM, which the content policy allows. The controller
 // removes both when it applies its classes.

@@ -1,4 +1,4 @@
-/** The sidebar feature: mount `SidebarView` with the session's `SidebarModel`. See README.md. */
+/** The sidebar feature: mount `SidebarView` with the session's `SidebarModel`. */
 
 export { SidebarView, type SidebarViewProps } from "./SidebarView"
 export { SidebarRow, SidebarAvatar, type UnreadStyle } from "./SidebarRow"

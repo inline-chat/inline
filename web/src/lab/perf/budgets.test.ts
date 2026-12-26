@@ -11,7 +11,7 @@ const base: GradeInput = {
 }
 
 describe("budget table", () => {
-  it("has one row per budget of performance.md, with unique IDs", () => {
+  it("has one row per budget, with unique IDs", () => {
     const ids = BUDGETS.map((b) => b.id)
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids).toEqual([

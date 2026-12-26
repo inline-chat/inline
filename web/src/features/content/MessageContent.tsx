@@ -5,7 +5,7 @@
  * an environment shared by the list (`createContentEnv`).
  *
  * A row has a slot for each place content goes; `sections` picks what one of
- * them draws (README, "Plugging into a message row").
+ * them draws.
  */
 
 import * as stylex from "@stylexjs/stylex"

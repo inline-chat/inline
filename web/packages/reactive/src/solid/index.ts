@@ -1,7 +1,7 @@
 /**
  * Solid 2 bindings for @inline/reactive. This directory is the one place in
- * web/ where view-framework effects are written. See web/docs/reactivity.md
- * ("Bindings") and web/docs/views.md.
+ * web/ where view-framework effects are written.
+ * See web/docs/views.md.
  *
  * - Views read `signal.get()` anywhere a Solid computation runs (JSX, a
  *   memo, an effect's compute) and update when it changes. No hook needed.

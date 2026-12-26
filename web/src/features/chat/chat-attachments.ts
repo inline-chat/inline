@@ -1,6 +1,5 @@
 /**
- * Attachments for the chat panes of a session (`web/src/features/media/README.md`,
- * "What the chat pane does", and `composer/README.md`, "Attachments").
+ * Attachments for the chat panes of a session.
  * Framework-free.
  *
  * `SessionAttachments` (one per session) holds the session's

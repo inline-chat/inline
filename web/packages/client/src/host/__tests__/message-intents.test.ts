@@ -350,7 +350,7 @@ describe("without a connection", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Faults (the rows of docs/testing.md's matrix that apply to a request that
+// Faults (those of `fault-matrix.ts` that apply to a request that
 // is sent once): each intent under a lost acknowledgement, duplicated frames
 // and a request lost on a dying connection.
 

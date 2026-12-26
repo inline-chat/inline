@@ -8,7 +8,7 @@
  * Query parameters set the starting state for screenshots:
  *   lab-content.html?appearance=dark&theme=pink&dir=rtl&own=1 (own: every row is the viewer's own message)
  *
- * Controls for automation: `globalThis.__contentLabControl` (see README).
+ * Controls for automation: `globalThis.__contentLabControl`.
  */
 
 import "@inline/reactive/solid"

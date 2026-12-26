@@ -16,7 +16,7 @@ These are where messages get lost or doubled. Tests cover them.
 - One tab leads per account, chosen with Web Locks; the others talk to it (`packages/link`). The newest build leads. A tab that closes lets its worker close the database before the next one opens it.
 - A patch names the revision it builds on. After a gap the page asks for a new snapshot.
 
-Work that was never sent can wait for the connection. Work that was on the wire when it dropped is not repeated unless the server can recognise the repeat (sends can, by their random ID): a bot button must not fire twice.
+Work that was never sent can wait for the connection. Work that was on the wire when it dropped is not repeated unless the server can recognise the repeat (sends can, by their random ID): a bot button must not fire twice. Edits, deletes, reactions, pins and forwards made offline wait the same way (`packages/client/src/host`).
 
 ## Storage
 

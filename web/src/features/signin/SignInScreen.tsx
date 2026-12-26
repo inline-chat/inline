@@ -4,7 +4,7 @@
  * Every step shares one frame (mark, title, body, fields, one message region,
  * actions) and a back control above it. All flow logic, pending state, errors
  * and the resend countdown come from the model's signals, read where they are
- * shown; this file only renders them and forwards input. See README.md.
+ * shown; this file only renders them and forwards input.
  */
 
 import {

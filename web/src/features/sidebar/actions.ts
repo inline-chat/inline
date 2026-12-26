@@ -167,7 +167,7 @@ export type BasicActionHandlers = {
   /** Keep in Sidebar, for a temporary row. */
   readonly keep?: (item: SidebarItem) => void
   readonly copyLink?: (item: SidebarItem) => void
-  /** The row is shown only because it is selected (rule 7). TODO(contract): `SidebarItem.open`. */
+  /** The row is shown only because it is selected. TODO(contract): `SidebarItem.open`. */
   readonly isTemporary?: (item: SidebarItem) => boolean
   /** TODO(contract): `SidebarItem.archived`. */
   readonly isArchived?: (item: SidebarItem) => boolean

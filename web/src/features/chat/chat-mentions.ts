@@ -1,12 +1,12 @@
 /**
- * `@` mentions for one open chat's composer (`web/src/features/mentions/README.md`).
+ * `@` mentions for one open chat's composer.
  * Framework-free.
  *
  * - `suggest` is the composer model's `suggest` option. The participants
  *   model and the suggestions (`mention-models.ts`) are made at the first
  *   `@`: they ask the core for the chat's people. Other triggers (`:`, `/`)
  *   get nothing here.
- * - `afterSend(entities)` runs the rule-14 decision once a message with
+ * - `afterSend(entities)` runs the decision once a message with
  *   mentions is accepted (`mention-models.ts`): `autoAdd` posts
  *   `addChatParticipants` at once and says so with Undo; `prompt` asks in
  *   the confirmation alert and adds on confirm; refusals and uncertain
@@ -88,7 +88,7 @@ export class ChatMentions {
     return none
   }
 
-  /** A message was accepted with these entities: the rule-14 check. Returns the decision, for tests. */
+  /** A message was accepted with these entities: the check. Returns the decision, for tests. */
   afterSend(entities: readonly Entity[] | undefined): MentionAddDecision {
     if (!entities?.some((entity) => entity.type === "mention")) return { kind: "none" }
     return this.#make()?.afterSend(entities) ?? { kind: "none" }

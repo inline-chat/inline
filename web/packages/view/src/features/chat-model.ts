@@ -72,7 +72,7 @@ export type ChatWindowState = {
   readonly replacedBy?: ChatID
   /** The older or newer page last asked for never came: `ensure` that end to try again. */
   readonly failedEdge?: "older" | "newer"
-  /** The read marker captured when the window opened (rule 1). Fixed for the visit. */
+  /** The read marker captured when the window opened. Fixed for the visit. */
   readonly unreadBoundary?: MessageID
   /**
    * The newest message up to which the window's history is known to be
@@ -679,7 +679,7 @@ export class ChatModel {
   // Each returns an `ActionHandle`: its first result (`accepted`, or a
   // refusal before anything showed), and `outcome`, the final one, which
   // waits for the connection as the action does. What the user sees in between is the core's overlay of open
-  // edits, deletes and reactions (client host README), except where noted:
+  // edits, deletes and reactions, except where noted:
   //
   // - Reactions and edits are also predicted in the UI overlay, installed in
   //   the same task as the click or key (reactivity.md: react is a sync-lane
@@ -794,7 +794,7 @@ export class ChatModel {
     return row?.kind === "message" ? messageAbilities(row, this.#options.userId) : undefined
   }
 
-  /** The viewer's newest editable message in the window: Up in an empty composer edits it (rule 10). */
+  /** The viewer's newest editable message in the window: Up in an empty composer edits it. */
   lastEditableMessageId(): MessageID | undefined {
     return this.lastEditableMessage()?.messageId
   }

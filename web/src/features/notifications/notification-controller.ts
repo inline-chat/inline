@@ -1,5 +1,5 @@
 /**
- * Shows a notification for each new incoming message, by feature-map rule 12
+ * Shows a notification for each new incoming message
  * (Mac `MacNotifications`).
  *
  * - Source: the core's `newMessages` query, subscribed for the controller's
@@ -115,7 +115,7 @@ export type NotificationControllerOptions = {
 export type NotificationController = {
   /** Tags this controller showed that are still open as far as it knows. */
   openTags(): string[]
-  /** The rule 12 decision for one message, as the controller would make it now. For diagnostics. */
+  /** The decision for one message, as the controller would make it now. For diagnostics. */
   decide(message: MessageRow): NotificationDecision
   readonly viewing: ViewingTracker
   dispose: Dispose

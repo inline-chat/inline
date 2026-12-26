@@ -30,7 +30,7 @@ const N = (name: string) => `\u2068${name}\u2069`
  * answers chats, users, participants, compose activity and intents):
  * find in chat per chat (disposed with the
  * chat, its jump reaching the timeline and the row highlight), the
- * composer's real `@` suggestions and the rule-14 notice, the header's
+ * composer's real `@` suggestions and the notice, the header's
  * subtitle priority with typing, and this user's typing reported from the
  * composer.
  */
@@ -365,7 +365,7 @@ describe("mentions in the composer", () => {
     expect(mentions.models.peek()).toBeUndefined()
   })
 
-  it("says so when a send mentions someone outside the private thread (rule 14)", async () => {
+  it("says so when a send mentions someone outside the private thread", async () => {
     const s = await setup()
     s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
     const chat = await s.open(thread.id)
@@ -427,7 +427,7 @@ describe("mentions in the composer", () => {
   }
   const mentionOf = (userId: string): Entity => ({ type: "mention", offset: 0, length: 4, userId: toUserId(userId) }) as Entity
 
-  it("asks before adding someone a send mentioned outside the private thread, and adds them on confirm (rule 14, prompt)", async () => {
+  it("asks before adding someone a send mentioned outside the private thread, and adds them on confirm", async () => {
     const r = await ruleFourteen(thread)
     expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)] })
     expect(r.asked).toEqual([expect.objectContaining({ title: "Add Alan to this thread?", confirmLabel: "Add", destructive: false })])
@@ -441,7 +441,7 @@ describe("mentions in the composer", () => {
     r.mentions.dispose()
   })
 
-  it("adds at once with Undo when the sender may remove people, and asks nothing twice while the add is on its way (rule 14, auto-add)", async () => {
+  it("adds at once with Undo when the sender may remove people, and asks nothing twice while the add is on its way", async () => {
     const r = await ruleFourteen({ ...thread, createdBy: me })
     expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
     await flushAll(r.s.h)
@@ -455,7 +455,7 @@ describe("mentions in the composer", () => {
     r.mentions.dispose()
   })
 
-  it("auto-adds when the sender is an admin of the thread's space, not its creator (rule 14, with the viewer's membership)", async () => {
+  it("auto-adds when the sender is an admin of the thread's space, not its creator (with the viewer's membership)", async () => {
     const space = "40" as SpaceID
     const r = await ruleFourteen({ ...thread, spaceId: space, createdBy: uid(2) })
     // Before the space's list arrives the viewer's role is unknown: the decision asks.
@@ -470,7 +470,7 @@ describe("mentions in the composer", () => {
     expect(subOf(r.s.h, "spaceMembers")).toBeUndefined()
   })
 
-  it("asks when the sender is a plain member of the thread's space (rule 14)", async () => {
+  it("asks when the sender is a plain member of the thread's space", async () => {
     const space = "40" as SpaceID
     const r = await ruleFourteen({ ...thread, spaceId: space, createdBy: uid(2) })
     r.s.h.core.setSpaceMembers(space, [{ userId: me, role: "member" }, { userId: uid(2) }, { userId: uid(3) }])

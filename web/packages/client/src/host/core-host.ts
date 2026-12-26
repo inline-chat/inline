@@ -4,7 +4,7 @@
  * the same interface across a worker or between tabs; nothing here knows
  * about either.
  *
- * Guarantees (see host/README.md for the full list and what is not done):
+ * Guarantees:
  * - Each context gets patches with contiguous revisions; `resync` answers
  *   with a snapshot one revision on.
  * - Query results are read from the committed view (queries/view.ts), so a

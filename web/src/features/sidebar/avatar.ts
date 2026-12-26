@@ -1,7 +1,6 @@
 /**
  * A person's letter and colors, prepared once per name, so rendering a row
- * does no color math or grapheme segmentation (rows are pure;
- * `docs/performance.md`). Cached here in a bounded map.
+ * does no color math or grapheme segmentation (rows are pure). Cached here in a bounded map.
  */
 
 import { avatarLetter, avatarStyle, type AvatarStyle } from "@inline/ui"

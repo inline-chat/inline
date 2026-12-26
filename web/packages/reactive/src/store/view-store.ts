@@ -1,8 +1,6 @@
 /**
  * The view store: the UI thread's read-only projection of what the core
- * published, plus the overlay of the UI's own predictions. See
- * web/docs/reactivity.md ("View store") and web/docs/architecture.md
- * ("Local echo"). README.md in this package states the invariants.
+ * published, plus the overlay of the UI's own predictions.
  */
 
 import {

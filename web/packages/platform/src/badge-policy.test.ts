@@ -13,7 +13,7 @@ const setup = (initial?: number) => {
   return { clock, applied, controller }
 }
 
-describe("badge policy (rule 9, Mac DockBadgeController)", () => {
+describe("badge policy (Mac DockBadgeController)", () => {
   it("delays an increase by 500 ms", () => {
     const { clock, applied, controller } = setup()
     controller.set(3)

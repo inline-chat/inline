@@ -85,7 +85,7 @@ export interface BadgeSetOptions {
 
 export interface Badge {
   /**
-   * The count of prominent unread chats (feature-map rule 9). Decreases show
+   * The count of prominent unread chats. Decreases show
    * at once, increases after 500 ms (`createBadgeController`).
    */
   set(count: number, options?: BadgeSetOptions): void

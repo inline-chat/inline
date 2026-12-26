@@ -9,7 +9,7 @@
  * composer that shows the chat next.
  *
  * Also, when given: `@` suggestions (`suggest`, from `ChatMentions`), the
- * rule-14 check after a send with mentions (`onAccepted`), this user's
+ * check after a send with mentions (`onAccepted`), this user's
  * typing (`reporter`: typing on edits, a stop on send and when the composer
  * empties; owned and disposed here; with attachments also "sending photo"
  * while a sent file uploads), and attachments (`attachments`: paste,
@@ -63,7 +63,7 @@ export type ChatComposerDeps = {
   readonly peekRow?: (key: ReturnType<typeof rowKey>) => unknown
   /** Rows for the active `@` trigger (`ChatMentions.suggest`). */
   readonly suggest?: SuggestFn
-  /** A send (not an edit) was accepted: the rule-14 mention check (`ChatMentions.afterSend`). */
+  /** A send (not an edit) was accepted: the mention check (`ChatMentions.afterSend`). */
   readonly onAccepted?: (request: { readonly entities?: ComposerSendRequest["entities"] }) => void
   /**
    * This user's typing in the chat, and the uploads of media sent from it
@@ -121,7 +121,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
         return { ...(sender ? { senderName: userShortName(sender) } : {}), text: previewLine(row) }
       }
     : undefined
-  // Up in an empty composer edits the viewer's newest editable message (rule 10).
+  // Up in an empty composer edits the viewer's newest editable message.
   const onEditLast = (): boolean => {
     const row = chat.model.lastEditableMessage()
     const messageId = row?.messageId

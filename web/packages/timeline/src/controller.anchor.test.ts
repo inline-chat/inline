@@ -4,7 +4,7 @@ import { createFakeHost } from "./testing/fake-host"
 import { history, msg } from "./testing/fixtures"
 import { createHarness, LIVE } from "./testing/harness"
 
-/** Budget from performance.md: under 1 px after any operation, nothing accumulating. */
+/** Under 1 px after any operation, nothing accumulating. */
 const BUDGET = 1
 const key = (id: number) => messageItemKey(msg(id))
 

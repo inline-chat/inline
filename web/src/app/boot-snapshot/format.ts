@@ -2,7 +2,6 @@
  * The boot snapshot's format: plain JSON, checked field by field when read.
  * Anything unreadable, written with other row types, or not shaped like a
  * snapshot is reported as invalid, never thrown.
- * See README.md in this directory.
  */
 
 import type { QueryDescriptor, RowKind } from "@inline/core-protocol"
@@ -25,8 +24,7 @@ export const BOOT_SNAPSHOT_SHAPE: string = typeof __INLINE_SNAPSHOT_SHAPE__ === 
 /**
  * The most the serialized snapshot may be, in UTF-16 code units (what
  * `localStorage` counts against its quota of about 5 million per origin).
- * A typical snapshot is 30 to 90 thousand; see the README for the reasoning
- * and the measured costs.
+ * A typical snapshot is 30 to 90 thousand.
  */
 export const BOOT_SNAPSHOT_BUDGET = 192 * 1024
 

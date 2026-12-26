@@ -2,10 +2,7 @@
  * The contract between a UI context and the account core.
  *
  * Everything here is plain, structured-cloneable data plus a few pure helpers.
- * Both sides import this package; neither imports the other. See
- * web/docs/architecture.md ("Core protocol", "Local echo").
- *
- * v0: the starting shape. The core host work owns this file and may extend it.
+ * Both sides import this package; neither imports the other.
  */
 
 import type { ChatID, DialogID, InlineID, MessageID, SpaceID, UserID } from "@inline/ids"
@@ -286,7 +283,7 @@ export type MessageRow = {
   /** The sender chose a silent send: it should not alert. */
   silent?: boolean
 
-  // Content beyond text (all optional; see `content.ts` and the README).
+  // Content beyond text (all optional; see `content.ts`).
 
   /** Photo, video, document, voice or nudge. */
   media?: MediaContent

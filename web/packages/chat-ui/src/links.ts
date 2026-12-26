@@ -1,6 +1,5 @@
 /**
- * The one link-scheme allowlist for the whole app (web/docs/security.md,
- * "Rendering user content"). Every link the UI renders or opens passes
+ * The one link-scheme allowlist for the whole app. Every link the UI renders or opens passes
  * through `safeLink`. Anything it does not return a link for renders as text.
  *
  * Allowed: `http:` and `https:` (no credentials, a host, `//` after the

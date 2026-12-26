@@ -8,7 +8,7 @@
  *   reports `signingOut` while it erases: nothing in the shell may act).
  * - `banner`: a line above the sidebar's buttons: storage not kept, storage full.
  * - `header`: connecting, updating, waiting for network. The same line, or the
- *   chat header's subtitle while the sidebar is hidden (rule 15).
+ *   chat header's subtitle while the sidebar is hidden.
  * - `starting`: the shell renders as usual; the sidebar says it is starting.
  * - `none`: ready.
  */
@@ -64,7 +64,7 @@ const storageText: Record<StatusBannerKind, SidebarNotice> = {
 /** The composer's note while storage is full (the composer keeps any rejected text). */
 export const storageFullComposerNote = "Storage is full: messages can't be sent until space is freed."
 
-/** Words for the connection states (rule 15). */
+/** Words for the connection states. */
 export const connectionText = {
   connecting: "Connecting…",
   updating: "Updating…",

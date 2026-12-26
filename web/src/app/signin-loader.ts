@@ -17,7 +17,7 @@
  * at `setup`, it stays alive and `held` is true until it leaves `setup`
  * (Continue moves it to `done`; its back signs out), and the gate keeps the
  * sign-in screen up over the started session. `done` is never held: the shell
- * replaces the screen at once, as the sign-in README says.
+ * replaces the screen at once.
  */
 
 import type { AuthStore } from "@inline/auth/core"

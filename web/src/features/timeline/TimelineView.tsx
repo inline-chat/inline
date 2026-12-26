@@ -2,7 +2,7 @@
  * The message list: one scroll container holding a bounded window of real
  * rows in normal document flow. All scroll logic is the timeline
  * controller's (`@inline/timeline`); `TimelineSurface` binds it to the
- * elements rendered here. This file only renders. See README.md.
+ * elements rendered here. This file only renders.
  *
  * - The list reads keys; each row reads its own item, so a change to one
  *   row's content updates that row in place (no component runs), and

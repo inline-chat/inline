@@ -310,7 +310,7 @@ export const planLanding = (to: number, viewportHeight: number, travel: "up" | "
 })
 
 // ---------------------------------------------------------------------------
-// Read marking (feature map rule 4)
+// Read marking
 
 export type ReadInput = {
   /** The app is active (window focused). */
@@ -366,7 +366,7 @@ export const decideRead = (input: ReadInput): ReadDecision => {
 export const isIncoming = (row: MessageRow, viewerId: UserID): boolean => !row.out && row.fromId !== viewerId
 
 /**
- * The number on "jump to latest" (feature map rule 5): the server's unread
+ * The number on "jump to latest": the server's unread
  * count minus the incoming messages this list already asked to read that the
  * server has not caught up with. Mac: `ChatUnreadBadgeCount.resolve`.
  */

@@ -34,7 +34,7 @@ export type NavigationCommandDeps = {
   readonly workspace: Workspace
   /**
    * When the window owns the address bar, the binding's Back and Forward keep
-   * browser history in step (policy rule 6 in `history-binding.ts`).
+   * browser history in step (`history-binding.ts`).
    * Without it, Back and Forward act on the workspace directly.
    */
   readonly history?: HistoryBinding

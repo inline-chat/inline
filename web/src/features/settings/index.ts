@@ -1,6 +1,6 @@
 /**
  * Settings: the `settings` destination's view and the local preferences
- * store other features read. See README.md.
+ * store other features read.
  */
 
 export { SettingsView } from "./SettingsView"

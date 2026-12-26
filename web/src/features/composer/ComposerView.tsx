@@ -7,7 +7,7 @@
  * into it. Everything that changes while typing is read by the small
  * expressions and child components that show it, so typing updates nothing
  * here; the placeholder and the send button change only when emptiness or
- * sendability flips. See README.md.
+ * sendability flips.
  */
 
 import type { ComposerClassNames } from "@inline/composer"
