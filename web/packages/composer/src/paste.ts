@@ -20,6 +20,8 @@ import { markKey, normalizeEntities, normalizeText, type ComposerEntity, type Ma
  *   strikethrough (`s`, `strike`, `del`, `text-decoration`), inline code
  *   (`code`, `kbd`, `samp`, `tt`), code blocks (`pre`), and links (`a[href]`
  *   whose URL the injected policy accepts);
+ * - line breaks and indentation of the source stay where its `white-space`
+ *   says the page shows them (VS Code, a message copied from this app);
  * - blocks and `br` become line breaks; list items get a bullet or number;
  *   table cells are separated by tabs;
  * - everything else (scripts, styles, images, frames, forms, comments,
@@ -164,9 +166,28 @@ const ELEMENT = 1
 const TEXT = 3
 const CDATA = 4
 
+/** What the page keeps of its own white space: all of it (`pre`), its line breaks (`lines`), or neither. */
+type Space = "pre" | "lines" | "none"
+
+/** `white-space`, and `white-space-collapse`, which some apps write instead. Anything else leaves the parent's. */
+const spaces: Readonly<Record<string, Space>> = {
+  pre: "pre",
+  "pre-wrap": "pre",
+  "break-spaces": "pre",
+  preserve: "pre",
+  "pre-line": "lines",
+  "preserve-breaks": "lines",
+  normal: "none",
+  nowrap: "none",
+  collapse: "none",
+  initial: "none",
+}
+
 type Frame = {
   marks: Map<string, Mark>
+  /** Inside a `<pre>`: a code block, whatever its style says. */
   pre: boolean
+  space: Space
   inLink: boolean
 }
 
@@ -223,9 +244,22 @@ class Walker {
     this.entities.push(entity)
   }
 
+  private lineBreak() {
+    this.flushBreak()
+    this.pendingSpace = false
+    this.emit("\n", new Map())
+  }
+
   private text(raw: string, frame: Frame) {
-    if (frame.pre) {
+    if (frame.pre || frame.space === "pre") {
       this.emit(raw.replace(/\r\n?/g, "\n"), frame.marks)
+      return
+    }
+    if (frame.space === "lines" && /[\r\n]/.test(raw)) {
+      raw.split(/\r\n?|\n/).forEach((line, index) => {
+        if (index > 0) this.lineBreak()
+        this.text(line, frame)
+      })
       return
     }
     const collapsed = raw.replace(/[ \t\n\r\f]+/g, " ")
@@ -269,15 +303,14 @@ class Walker {
     }
 
     if (tag === "br") {
-      this.flushBreak()
-      this.pendingSpace = false
-      this.emit("\n", new Map())
+      this.lineBreak()
       return
     }
 
     const marks = new Map(frame.marks)
     let pre = frame.pre
     let inLink = frame.inLink
+    const space = spaces[style.get("white-space") ?? style.get("white-space-collapse") ?? ""] ?? frame.space
     const add = (mark: Mark) => marks.set(markKey(mark), mark)
     const removeType = (type: MarkType) => {
       for (const [key, mark] of marks) if (mark.type === type) marks.delete(key)
@@ -333,7 +366,7 @@ class Walker {
       this.emit("\t", new Map())
     }
 
-    const childFrame: Frame = { marks, pre, inLink }
+    const childFrame: Frame = { marks, pre, space, inLink }
     this.children(el, childFrame)
 
     if (tag === "ul" || tag === "ol") this.lists.pop()
@@ -358,7 +391,7 @@ const languageOf = (pre: Element): string | undefined => {
 export const htmlDocumentToContent = (doc: Document, safeUrl: UrlPolicy): PastedContent => {
   const walker = new Walker(safeUrl)
   const root = doc.body ?? doc.documentElement
-  if (root) walker.walk(root, { marks: new Map(), pre: false, inLink: false })
+  if (root) walker.walk(root, { marks: new Map(), pre: false, space: "none", inLink: false })
   // Drop leading and trailing line breaks left by block boundaries.
   let text = walker.out
   let entities = walker.entities

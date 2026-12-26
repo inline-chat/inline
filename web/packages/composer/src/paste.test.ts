@@ -117,6 +117,23 @@ describe("sanitizePaste: HTML", () => {
     }
   }
 
+  it("keeps the line breaks and indentation the page shows", () => {
+    // VS Code: one div per line, spans for the colors.
+    const code =
+      '<div style="color: #ccc;font-family: Menlo, monospace;font-size: 12px;line-height: 18px;white-space: pre;"><div><span>def</span><span> f(x):</span></div><div><span>    if</span><span> x:</span></div><br><div><span>        </span><span>return</span></div></div>'
+    expect(shape(html(code))).toEqual({ text: "def f(x):\n    if x:\n\n        return", entities: [] })
+    // Chrome's copy of a message in this app.
+    expect(html('<meta charset="utf-8"><span style="font-size: 13px; white-space: pre-wrap; display: inline !important;">line one\nline  two</span>').text).toBe(
+      "line one\nline  two",
+    )
+    expect(html('<p style="white-space-collapse: preserve">a\n  b</p>').text).toBe("a\n  b")
+    // pre-line keeps the breaks only.
+    expect(html('<p style="white-space: pre-line">a   b\n   c <b>d</b>\n</p><p>e</p>').text).toBe("a b\nc d\ne")
+    // Turned off again inside, and off by default.
+    expect(html('<div style="white-space: pre">a\nb<span style="white-space: normal"> c\n d</span></div>').text).toBe("a\nb c d")
+    expect(html("<p>a\n   b</p>").text).toBe("a b")
+  })
+
   it("never ran script from the pasted markup", () => {
     for (const c of adversarial) html(c.markup)
     expect((globalThis as { __pwned?: unknown }).__pwned).toBeUndefined()
