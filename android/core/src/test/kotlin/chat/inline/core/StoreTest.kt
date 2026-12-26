@@ -53,6 +53,12 @@ class StoreTest {
         assertEquals(3, positions().buckets[Bucket.Chat(TEAM)]); assertEquals(listOf(3L, 2, 1), shown().map { it.message.id }); assertEquals(3, unread())
     }
 
+    @Test fun `a chat that was only named beside another isn't ours yet`() = store {
+        // The server names the chat a thread is in, also when it comes with the thread's own changes. That says nothing about what we have of it.
+        store(listOf(step(new(1, 1), beside = UpdateSidecars(chats = listOf(chat(1, 1).copy(parent_chat_id = 5), Chat(id = 5, title = "Above", seq = 3)), dialogs = listOf(dialog(1))))))
+        assertEquals(5L, store(listOf(account(Update(chat_permissions = UpdateChatPermissions(5))))).missing); assertNull(store(listOf(account(Update(chat_permissions = UpdateChatPermissions(TEAM))))).missing)
+    }
+
     @Test fun `a sent message keeps its key when it comes back later than its number`() = store {
         enqueue(TEAM, 1, 77, SendMessageInput(message = "x", random_id = 77))
         store(listOf(name(1, 77))); assertEquals(listOf(77L), shown().map { it.key })

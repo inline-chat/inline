@@ -347,7 +347,7 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         update.user_removed_from_chat?.let { removeWithThreads(it.chat_id) }
         update.user_added_to_chat?.let { expect(it.chat_id) }
         // All that is said when we are added again to a thread in a chat of others.
-        update.chat_permissions?.let { if (tables.chat(it.chat_id) == null) expect(it.chat_id) }
+        update.chat_permissions?.let { if (position(it.chat_id) == null) expect(it.chat_id) }
         update.space_member_add?.user?.let { put(it) }
 
         // The chat and the dialog in it are as they were when it was opened, also when that is read much later.
