@@ -6,8 +6,7 @@
  *
  * Unlike `requestFile`, a dismissed dialog settles too: browsers fire
  * `cancel` on the input (Chromium 113, Safari 16.4, Firefox 91), so the
- * promise resolves with no files instead of hanging. Works in Electron's
- * renderer unchanged.
+ * promise resolves with no files instead of hanging.
  */
 
 /** The part of `HTMLInputElement` the picker uses (a test passes a stand-in). */

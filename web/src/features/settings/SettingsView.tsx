@@ -169,7 +169,6 @@ function PageBody(props: { model: SettingsModel; page: SettingsPage | undefined;
         <NotificationsPage
           model={props.model}
           preferences={props.view.preferences}
-          platform={props.view.platform}
           prompt={props.prompt}
           accountMode={props.view.account?.notificationMode}
           reactions={props.view.account?.reactionNotifications}

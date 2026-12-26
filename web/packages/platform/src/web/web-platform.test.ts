@@ -1,8 +1,7 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { FreezeEvent, PageHideEvent, PersistentStorage } from "../platform"
+import { beforeEach, describe, expect, it } from "vitest"
+import type { PageHideEvent, PersistentStorage } from "../platform"
 import type { WebEnv } from "./env"
-import { createWebFiles, DOWNLOAD_URL_LIFETIME_MS } from "./files"
 import { createWebPlatform } from "./index"
 import { detectOperatingSystem, webPlatformInfo } from "./info"
 import { createWebLifecycle } from "./lifecycle"
@@ -40,13 +39,8 @@ describe("info", () => {
     expect(detectOperatingSystem(navigator)).toBe(os)
   })
 
-  it("is a web tab, with Cmd on Apple systems and Ctrl elsewhere", () => {
-    expect(webPlatformInfo({ userAgent: CHROME_UA, onLine: true })).toEqual({
-      kind: "web",
-      os: "mac",
-      shortcutModifier: "meta",
-      surface: "tab",
-    })
+  it("has Cmd on Apple systems and Ctrl elsewhere", () => {
+    expect(webPlatformInfo({ userAgent: CHROME_UA, onLine: true })).toEqual({ os: "mac", shortcutModifier: "meta" })
     expect(webPlatformInfo({ userAgent: FIREFOX_UA, onLine: true }).shortcutModifier).toBe("ctrl")
   })
 })
@@ -58,93 +52,6 @@ describe("links", () => {
     expect(links.openExternal("javascript:alert(1)")).toBe(false)
     expect(links.openExternal("https://example.com/a")).toBe(true)
     expect(t.opened).toEqual([{ url: "https://example.com/a", target: "_blank", features: "noopener,noreferrer" }])
-  })
-
-  it("reports the page URL as the initial deep link and never fires later ones", () => {
-    const t = makeTestEnv()
-    const links = createWebLinks(t.env, () => true)
-    expect(links.initialDeepLink).toBe("http://localhost:3000/")
-    expect(typeof links.onDeepLink(() => {})).toBe("function")
-  })
-})
-
-describe("files", () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-    delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker
-  })
-
-  it("downloads through a link without a save dialog, and revokes the URL later", async () => {
-    const t = makeTestEnv()
-    const clicked: { href: string; download: string }[] = []
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-      clicked.push({ href: this.href, download: this.download })
-    })
-    const files = createWebFiles(t.env)
-    expect(await files.save(new Blob(["x"]), "notes.txt")).toBe("downloaded")
-    expect(clicked).toEqual([{ href: "blob:test/1", download: "notes.txt" }])
-    expect(document.body.querySelector("a")).toBeNull()
-    t.clock.advance(DOWNLOAD_URL_LIFETIME_MS - 1)
-    expect(t.revoked).toEqual([])
-    t.clock.advance(1)
-    expect(t.revoked).toEqual(["blob:test/1"])
-  })
-
-  it("writes through the save dialog where it exists", async () => {
-    const t = makeTestEnv()
-    const written: Blob[] = []
-    let closed = false
-    const picker = vi.fn(async () => ({
-      createWritable: async () => ({
-        write: async (blob: Blob) => void written.push(blob),
-        close: async () => {
-          closed = true
-        },
-      }),
-    }))
-    Object.assign(window, { showSaveFilePicker: picker })
-    const blob = new Blob(["x"])
-    expect(await createWebFiles(t.env).save(blob, "a.png")).toBe("saved")
-    expect(picker).toHaveBeenCalledWith({ suggestedName: "a.png" })
-    expect(written).toEqual([blob])
-    expect(closed).toBe(true)
-  })
-
-  it("reports a dismissed dialog as cancelled", async () => {
-    const t = makeTestEnv()
-    Object.assign(window, {
-      showSaveFilePicker: async () => {
-        throw Object.assign(new Error("aborted"), { name: "AbortError" })
-      },
-    })
-    expect(await createWebFiles(t.env).save(new Blob(["x"]), "a")).toBe("cancelled")
-  })
-
-  it("falls back to a download when the dialog is refused", async () => {
-    const t = makeTestEnv()
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
-    Object.assign(window, {
-      showSaveFilePicker: async () => {
-        throw Object.assign(new Error("no activation"), { name: "SecurityError" })
-      },
-    })
-    expect(await createWebFiles(t.env).save(new Blob(["x"]), "a")).toBe("downloaded")
-  })
-
-  it("fails when writing fails", async () => {
-    const t = makeTestEnv()
-    Object.assign(window, {
-      showSaveFilePicker: async () => ({
-        createWritable: async () => {
-          throw new Error("disk full")
-        },
-      }),
-    })
-    expect(await createWebFiles(t.env).save(new Blob(["x"]), "a")).toBe("failed")
-  })
-
-  it("reveal is desktop only", () => {
-    expect(createWebFiles(makeTestEnv().env).reveal).toEqual({ available: false, reason: "desktop-only" })
   })
 })
 
@@ -213,13 +120,9 @@ describe("lifecycle", () => {
   const setup = () => {
     const t = makeTestEnv()
     const { lifecycle, dispose } = createWebLifecycle(t.env)
-    const freezes: FreezeEvent[] = []
     const hides: PageHideEvent[] = []
-    const wakes: number[] = []
-    lifecycle.freezes.subscribe((e) => freezes.push(e))
     lifecycle.onPageHide((e) => hides.push(e))
-    lifecycle.onWake((e) => wakes.push(e.gapMs))
-    return { t, lifecycle, dispose, freezes, hides, wakes }
+    return { t, lifecycle, dispose, hides }
   }
 
   it("follows visibility, focus and online state", () => {
@@ -241,70 +144,27 @@ describe("lifecycle", () => {
     expect(lifecycle.online.get()).toBe(true)
   })
 
-  it("reports freeze and resume once each, including the back-forward cache", () => {
-    const { freezes, hides } = setup()
-    document.dispatchEvent(new Event("freeze"))
+  it("reports the page hiding, and whether it may come back", () => {
+    const { hides } = setup()
     window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }))
-    window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }))
-    document.dispatchEvent(new Event("resume"))
-    expect(freezes).toEqual(["freeze", "resume"])
-    expect(hides).toEqual([{ persisted: true }])
-  })
-
-  it("a plain page hide is not a freeze", () => {
-    const { freezes, hides } = setup()
     window.dispatchEvent(new Event("pagehide"))
-    expect(hides).toEqual([{ persisted: false }])
-    expect(freezes).toEqual([])
+    expect(hides).toEqual([{ persisted: true }, { persisted: false }])
   })
 
-  it("detects a sleep from the timer gap", () => {
-    const { t, wakes } = setup()
-    t.clock.advance(60_000)
-    expect(wakes).toEqual([])
-    t.clock.sleep(20 * 60_000)
-    expect(wakes).toHaveLength(1)
-  })
-
-  it("checks for a wake as soon as the page becomes visible", () => {
-    const { t, wakes } = setup()
-    // Freeze the timer by moving time without running it, then show the page.
-    const now = t.clock.now()
-    vi.spyOn(t.clock, "now").mockReturnValue(now + 30 * 60_000)
-    t.setVisibility("visible")
-    expect(wakes).toEqual([30 * 60_000])
-  })
-
-  it("dispose removes listeners and timers", () => {
-    const { t, lifecycle, dispose, freezes } = setup()
+  it("dispose removes listeners", () => {
+    const { lifecycle, dispose } = setup()
     dispose()
     window.dispatchEvent(new Event("offline"))
-    document.dispatchEvent(new Event("freeze"))
     expect(lifecycle.online.get()).toBe(true)
-    expect(freezes).toEqual([])
-    expect(t.clock.pendingTimers()).toBe(0)
   })
 })
 
 describe("createWebPlatform", () => {
-  it("wires every capability and marks desktop-only ones unavailable", () => {
+  it("wires every capability", () => {
     const t = makeTestEnv()
     const platform = createWebPlatform({ env: t.env, isSafeExternalUrl: () => true })
-    expect(platform.info.kind).toBe("web")
     expect(platform.notifications.available).toBe(true)
     expect(platform.storage.available).toBe(true)
-    for (const capability of [
-      platform.spellcheck,
-      platform.tray,
-      platform.launchAtLogin,
-      platform.globalShortcut,
-      platform.window.newWindow,
-      platform.window.alwaysOnTop,
-      platform.window.titleBarOverlay,
-      platform.files.reveal,
-    ]) {
-      expect(capability).toEqual({ available: false, reason: "desktop-only" })
-    }
     platform.dispose()
   })
 

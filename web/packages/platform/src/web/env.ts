@@ -23,13 +23,6 @@ export interface ElementLike {
   remove(): void
 }
 
-export interface AnchorLike extends ElementLike {
-  href: string
-  download: string
-  rel: string
-  click(): void
-}
-
 export interface LinkElementLike extends ElementLike {
   href: string
   rel: string
@@ -40,7 +33,6 @@ export interface WebDocumentLike extends EventTargetLike {
   readonly visibilityState: string
   hasFocus(): boolean
   readonly head: { appendChild(node: unknown): unknown } | null
-  readonly body: { appendChild(node: unknown): unknown } | null
   querySelector(selectors: string): unknown
   createElement(tagName: string): unknown
 }
@@ -48,10 +40,6 @@ export interface WebDocumentLike extends EventTargetLike {
 export interface WebWindowLike extends EventTargetLike {
   open(url: string, target: string, features: string): unknown
   focus(): void
-  readonly location: { readonly href: string }
-  showSaveFilePicker?: (options: {
-    suggestedName?: string
-  }) => Promise<{ createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }> }>
 }
 
 export interface PermissionStatusLike extends EventTargetLike {
@@ -94,18 +82,12 @@ export interface NotificationApiLike {
   new (title: string, options?: PageNotificationOptions): PageNotificationLike
 }
 
-export interface UrlApiLike {
-  createObjectURL(blob: Blob): string
-  revokeObjectURL(url: string): void
-}
-
 export interface WebEnv {
   readonly window: WebWindowLike
   readonly document: WebDocumentLike
   readonly navigator: WebNavigatorLike
   /** `window.Notification`; absent where page notifications do not exist. */
   readonly Notification?: NotificationApiLike
-  readonly URL?: UrlApiLike
   /** Wall-clock time and timers. */
   readonly clock: Clock
   /** Draws the favicon badge; null skips the favicon (no canvas). */
@@ -143,7 +125,6 @@ export const webEnvFromGlobals = (): WebEnv => {
     document?: WebDocumentLike
     navigator?: WebNavigatorLike
     Notification?: NotificationApiLike
-    URL?: UrlApiLike
   }
   if (!g.window || !g.document || !g.navigator) {
     throw new Error("createWebPlatform needs a window; pass an environment outside one")
@@ -153,7 +134,6 @@ export const webEnvFromGlobals = (): WebEnv => {
     document: g.document,
     navigator: g.navigator,
     ...(g.Notification ? { Notification: g.Notification } : {}),
-    ...(g.URL ? { URL: g.URL } : {}),
     clock: systemClock(),
     favicon: lateFaviconRenderer(g.document),
   }

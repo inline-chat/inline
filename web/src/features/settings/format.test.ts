@@ -98,10 +98,9 @@ describe("copy", () => {
   })
 
   it("describes every permission state, and offers to ask only before a decision", () => {
-    expect(permissionCopy("default", "web").canAsk).toBe(true)
-    for (const state of ["granted", "denied", "unavailable"] as const) expect(permissionCopy(state, "web").canAsk).toBe(false)
-    expect(permissionCopy("denied", "web").detail).toMatch(/site settings/)
-    expect(permissionCopy("denied", "electron").detail).toMatch(/system settings/)
+    expect(permissionCopy("default").canAsk).toBe(true)
+    for (const state of ["granted", "denied", "unavailable"] as const) expect(permissionCopy(state).canAsk).toBe(false)
+    expect(permissionCopy("denied").detail).toMatch(/site settings/)
   })
 
   it("describes persistence and updates", () => {

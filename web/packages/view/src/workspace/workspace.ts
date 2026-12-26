@@ -2,8 +2,8 @@
  * The workspace model: panes, each with its own back and forward history, the
  * focused pane, and open intents. Framework-free; views read its signals and
  * call its methods. The browser address bar is bound to it separately
- * (`browser-sync.ts`), so the same model drives a browser tab, an Electron
- * window or a test.
+ * (`browser-sync.ts`), so the same model drives a browser tab or a
+ * test.
  *
  * One pane is the normal case. A second pane (a reply thread beside its
  * chat, a chat opened "in the other pane") is more data in `panes`, not a

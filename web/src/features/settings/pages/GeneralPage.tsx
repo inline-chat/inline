@@ -21,7 +21,7 @@ export function GeneralPage(props: { model: SettingsModel; preferences: Preferen
               label="Send Messages"
               options={sendKeyOptions(props.platform.info.os)}
               value={sendKey()}
-              onChange={(value) => props.preferences.setSendKey(value)}
+              onChange={(value) => props.preferences.set("sendKey", value)}
             />
           )}
         />
@@ -30,7 +30,7 @@ export function GeneralPage(props: { model: SettingsModel; preferences: Preferen
           item="checkSpelling"
           description="Underline misspelled words while composing messages."
           control={(ids) => (
-            <SettingSwitch value={props.preferences.spellCheck} onChange={(on) => props.preferences.setSpellCheck(on)} ids={ids} />
+            <SettingSwitch value={props.preferences.spellCheck} onChange={(on) => props.preferences.set("spellCheck", on)} ids={ids} />
           )}
         />
       </Section>
@@ -43,7 +43,7 @@ export function GeneralPage(props: { model: SettingsModel; preferences: Preferen
           control={(ids) => (
             <SettingSwitch
               value={props.preferences.replyThreadsInSidePane}
-              onChange={(on) => props.preferences.setReplyThreadsInSidePane(on)}
+              onChange={(on) => props.preferences.set("replyThreadsInSidePane", on)}
               ids={ids}
             />
           )}

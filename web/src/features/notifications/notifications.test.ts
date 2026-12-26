@@ -4,7 +4,6 @@
  */
 
 import { rowKeyOf } from "@inline/core-protocol"
-import { userGesture, type UserGesture } from "@inline/platform"
 import { signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import { PROMPT_DISMISSED_KEY } from "./permission"
@@ -480,7 +479,7 @@ describe("message notifications", () => {
 })
 
 describe("permission", () => {
-  it("never asks without a gesture and asks once from a trusted click", async () => {
+  it("never asks by itself, and asks once", async () => {
     const c = setup()
     c.fake.notifications.setPermission("default")
     const { prompt } = c.attach()
@@ -490,13 +489,7 @@ describe("permission", () => {
     expect(c.fake.notifications.shown).toEqual([])
     expect(prompt.showPrompt.peek()).toBe(true)
 
-    expect(await prompt.requestPermission(null)).toBe("default")
-    expect(await prompt.requestPermission({ eventType: "click" } as unknown as UserGesture)).toBe("default")
-    expect(userGesture({ isTrusted: false, type: "click" })).toBeNull()
-    expect(c.fake.notifications.permissionRequests).toBe(0)
-    expect(prompt.showPrompt.peek()).toBe(true)
-
-    expect(await prompt.requestPermission(userGesture({ isTrusted: true, type: "click" }))).toBe("granted")
+    expect(await prompt.requestPermission()).toBe("granted")
     expect(c.fake.notifications.permissionRequests).toBe(1)
     expect(prompt.showPrompt.peek()).toBe(false)
     await c.arrive(5, message(5, 52))

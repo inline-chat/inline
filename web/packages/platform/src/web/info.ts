@@ -26,14 +26,7 @@ export const detectOperatingSystem = (navigator: WebNavigatorLike): OperatingSys
   return "unknown"
 }
 
-export const usesMetaModifier = (os: OperatingSystem): boolean => os === "mac" || os === "ios"
-
 export const webPlatformInfo = (navigator: WebNavigatorLike): PlatformInfo => {
   const os = detectOperatingSystem(navigator)
-  return {
-    kind: "web",
-    os,
-    shortcutModifier: usesMetaModifier(os) ? "meta" : "ctrl",
-    surface: "tab",
-  }
+  return { os, shortcutModifier: os === "mac" || os === "ios" ? "meta" : "ctrl" }
 }

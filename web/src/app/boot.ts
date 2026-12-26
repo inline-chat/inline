@@ -36,7 +36,7 @@ import type { AccountConnector } from "@inline/view/features"
 import { BUILD_ID } from "../core/build"
 import { connectAccount } from "../core/connect"
 import { createPermissionPrompt, type PermissionPrompt } from "../features/notifications/permission"
-import { broadcastPreferencesChannel, PreferencesStore, webPreferencesStorage } from "../features/settings/preferences"
+import { PreferencesStore } from "../features/settings/preferences"
 import { readBootSnapshot } from "./boot-snapshot"
 import { eraseKeptText } from "./kept-text"
 import { buildDiagnostics } from "./diagnostics"
@@ -141,7 +141,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   warmup.add(async () => {
     const { registerServiceWorker } = await chunkImporters.serviceWorker()
     registerServiceWorker({
-      enabled: import.meta.env.PROD && platform.info.kind === "web",
+      enabled: import.meta.env.PROD,
       buildId: BUILD_ID,
       feed: platform.updates,
       // A send in flight or a composer with text: never reload this tab on its own.
@@ -194,16 +194,8 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   })
 
   // Device-wide preferences (settings/README.md): created before any view reads them.
-  const preferences = new PreferencesStore({
-    storage: webPreferencesStorage(browserStorage ?? null),
-    ...(typeof BroadcastChannel === "function"
-      ? { channel: broadcastPreferencesChannel(new BroadcastChannel("inline-preferences")) }
-      : {}),
-  })
-
-  // Electron's system spellchecker follows the same setting as the composer's `spellcheck`.
-  const spellcheck = platform.spellcheck
-  if (spellcheck.available) effect(() => spellcheck.setEnabled(preferences.spellCheck.get()))
+  const preferences = new PreferencesStore(browserStorage)
+  window.addEventListener("storage", (event) => preferences.storageChanged(event))
 
   // The sign-in model, the API client and the sign-out flow load on first use.
   const authFlows = createAuthFlows({ authStore, storage: () => browserStorage ?? null, load: chunkImporters.authFlows })

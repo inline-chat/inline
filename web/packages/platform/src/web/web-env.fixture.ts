@@ -2,7 +2,7 @@
  * A `WebEnv` for tests under happy-dom: the real happy-dom `window` and
  * `document` (with visibility and focus made controllable), and small fakes
  * for what happy-dom lacks (notifications, storage, permissions, the badging
- * API, object URLs, canvas). Time is a manual clock.
+ * API, canvas). Time is a manual clock.
  */
 
 import { manualClock, type ManualClock } from "../testing/manual-clock"
@@ -96,7 +96,6 @@ export interface TestEnv {
   }
   readonly opened: { url: string; target: string; features: string }[]
   readonly focusCalls: { count: number }
-  readonly revoked: string[]
   readonly notifications: ReturnType<typeof fakeNotificationApi>
   readonly permissionStatus: FakePermissionStatus
   setVisibility(state: "visible" | "hidden"): void
@@ -148,17 +147,11 @@ export const makeTestEnv = (
   }
 
   const notifications = fakeNotificationApi(options.notificationPermission ?? "default")
-  const revoked: string[] = []
-  let urlCount = 0
   const env: WebEnv = {
     window: win,
     document: doc,
     navigator: nav,
     ...(options.notifications === false ? {} : { Notification: notifications.api }),
-    URL: {
-      createObjectURL: () => `blob:test/${++urlCount}`,
-      revokeObjectURL: (url) => void revoked.push(url),
-    },
     clock,
     favicon: options.favicon === undefined ? immediateFavicon : options.favicon,
   }
@@ -169,7 +162,6 @@ export const makeTestEnv = (
     navigator: nav,
     opened,
     focusCalls,
-    revoked,
     notifications,
     permissionStatus,
     setVisibility(state) {

@@ -1,6 +1,5 @@
 /** Notifications: the browser permission in plain words, a way to turn it on, sounds and the badge. */
 
-import { userGesture, type Platform } from "@inline/platform"
 import { Button } from "@inline/ui/solid"
 import type { JSX } from "@solidjs/web"
 import { Show } from "solid-js"
@@ -13,7 +12,6 @@ import type { SettingsModel } from "../settings-model"
 export function NotificationsPage(props: {
   model: SettingsModel
   preferences: PreferencesStore
-  platform: Platform
   prompt: PermissionPrompt
   /** Which messages notify, for the whole account (needs a session). */
   accountMode?: JSX.Element | undefined
@@ -21,7 +19,7 @@ export function NotificationsPage(props: {
   reactions?: ((ids: RowIds) => JSX.Element) | undefined
 }) {
   const permission = () => props.prompt.permission.get()
-  const copy = () => permissionCopy(permission(), props.platform.info.kind)
+  const copy = () => permissionCopy(permission())
   return (
     <>
       <Section title="Notifications">
@@ -39,7 +37,7 @@ export function NotificationsPage(props: {
                   variant="primary"
                   aria-describedby={ids.titleId}
                   // A real click or key press: browsers refuse prompts without one.
-                  onClick={(event) => void props.prompt.requestPermission(userGesture(event))}
+                  onClick={() => void props.prompt.requestPermission()}
                 >
                   Turn On Notifications
                 </Button>
@@ -78,7 +76,7 @@ export function NotificationsPage(props: {
           control={(ids) => (
             <SettingSwitch
               value={props.preferences.notificationSounds}
-              onChange={(on) => props.preferences.setNotificationSounds(on)}
+              onChange={(on) => props.preferences.set("notificationSounds", on)}
               ids={ids}
             />
           )}
@@ -91,7 +89,7 @@ export function NotificationsPage(props: {
           item="appBadge"
           description="Show the number of important unread chats in the tab title and icon, and on the app icon when Inline is installed."
           control={(ids) => (
-            <SettingSwitch value={props.preferences.appBadge} onChange={(on) => props.preferences.setAppBadge(on)} ids={ids} />
+            <SettingSwitch value={props.preferences.appBadge} onChange={(on) => props.preferences.set("appBadge", on)} ids={ids} />
           )}
         />
       </Section>

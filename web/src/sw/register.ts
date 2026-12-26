@@ -49,7 +49,7 @@ export interface ServiceWorkerPageEnv {
 }
 
 export interface RegisterServiceWorkerOptions {
-  /** `import.meta.env.PROD` (and not Electron). When false, an existing registration is removed. */
+  /** `import.meta.env.PROD`. When false, an existing registration is removed. */
   readonly enabled: boolean
   /** This page's build: `__INLINE_BUILD_ID__`. Must equal the plugin's `buildId`. */
   readonly buildId: string

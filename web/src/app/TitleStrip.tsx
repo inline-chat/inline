@@ -1,9 +1,6 @@
 /**
- * The top strip of a window column: the sidebar's and each pane's. One
- * component, so the desktop build can make every title area draggable in
- * one place (`data-window-drag`; Electron's `app-region: drag` goes here,
- * with `no-drag` on its controls) and reserve room for the native window
- * controls. Height is the Mac toolbar's (46 px).
+ * The top strip of a window column: the sidebar's and each pane's. Height is
+ * the Mac toolbar's (46 px).
  */
 
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -28,7 +25,7 @@ export function TitleStrip(props: {
   const leading = children(() => props.leading)
   const trailing = children(() => props.trailing)
   return (
-    <header data-window-drag="" {...stylex.attrs(styles.strip, props.tone === "sidebar" && styles.sidebar)}>
+    <header {...stylex.attrs(styles.strip, props.tone === "sidebar" && styles.sidebar)}>
       <Show when={leading()}>
         <div {...stylex.attrs(styles.controls)}>{leading()}</div>
       </Show>

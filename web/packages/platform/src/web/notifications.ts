@@ -1,7 +1,6 @@
 /**
- * Page notifications (`new Notification`). No action buttons or inline reply:
- * those need a service worker registration's `showNotification`, which only
- * some browsers honor; the flags say so and `onAction` never fires.
+ * Page notifications (`new Notification`), so no action buttons: those need a
+ * service worker registration's `showNotification`.
  *
  * Identity: one tag per message; a tag already shown in this context is
  * ignored, so a replayed update cannot notify twice. Page notifications have
@@ -11,12 +10,9 @@
  * caller's job (only the leader shows notifications, package 2H).
  */
 
-import type { Dispose } from "@inline/reactive"
 import { signal } from "@inline/reactive"
 import { available, unavailable, type Capability } from "../capability"
-import { isUserGesture } from "../gesture"
 import type {
-  NotificationActionEvent,
   NotificationClick,
   NotificationData,
   NotificationPermissionState,
@@ -142,9 +138,9 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
 
   const notifications: Notifications = {
     permission,
-    async requestPermission(gesture) {
+    async requestPermission() {
       const current = toPermissionState(api.permission)
-      if (!isUserGesture(gesture) || current !== "default") {
+      if (current !== "default") {
         permission.set(current)
         return current
       }
@@ -183,11 +179,6 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
       clickListeners.add(listener)
       return () => clickListeners.delete(listener)
     },
-    onAction(_listener: (event: NotificationActionEvent) => void): Dispose {
-      return () => {}
-    },
-    supportsActions: false,
-    supportsInlineReply: false,
   }
 
   return {

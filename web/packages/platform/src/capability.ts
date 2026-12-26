@@ -4,7 +4,7 @@
  * instead of calling something that fails.
  *
  * ```ts
- * if (platform.files.reveal.available) platform.files.reveal.reveal(path)
+ * if (platform.notifications.available) platform.notifications.show(request)
  * ```
  */
 
@@ -21,6 +21,3 @@ export type Capability<T> = Available<T> | Unavailable
 export const unavailable = (reason: string): Unavailable => ({ available: false, reason })
 
 export const available = <T extends object>(value: T): Available<T> => ({ ...value, available: true })
-
-/** Reason used for every desktop-only capability in a browser. */
-export const DESKTOP_ONLY = "desktop-only"

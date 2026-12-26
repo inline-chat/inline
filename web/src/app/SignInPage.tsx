@@ -15,9 +15,6 @@ import { Show } from "solid-js"
 import { SignInScreen } from "../features/signin"
 import type { AppServices } from "./services"
 
-/** Google and Apple through the API's web hand-off (`return_to`, server `supportedWebReturnUrl`). */
-const WEB_PROVIDERS = ["google", "apple"] as const
-
 /**
  * Said on the sign-in screen when the last sign-out could not confirm the
  * erase (`AccountSession.end` resolved `eraseFailed` or `timedOut`). The boot
@@ -61,11 +58,7 @@ export function SignInPage(props: { services: AppServices; model: SignInModel })
         </div>
       </Show>
       <div {...stylex.attrs(styles.signInScreen)}>
-        <SignInScreen
-          model={props.model}
-          codeLength={props.services.codeLength}
-          enabledProviders={WEB_PROVIDERS}
-        />
+        <SignInScreen model={props.model} codeLength={props.services.codeLength} />
       </div>
     </div>
   )

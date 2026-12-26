@@ -7,7 +7,7 @@ import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import type { SettingsPage } from "@inline/view"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { memoryPreferencesStorage, PreferencesStore, SettingsView, type SettingsAccount, type SettingsViewProps } from ".."
+import { PreferencesStore, SettingsView, type SettingsAccount, type SettingsViewProps } from ".."
 import { alertDialog, button, press, watchConsole } from "../../../app/test-view"
 
 let mounted: Mounted | undefined
@@ -16,7 +16,7 @@ let preferences: PreferencesStore
 
 beforeEach(() => {
   watched = watchConsole()
-  preferences = new PreferencesStore({ storage: memoryPreferencesStorage() })
+  preferences = new PreferencesStore()
 })
 afterEach(() => {
   mounted?.unmount()

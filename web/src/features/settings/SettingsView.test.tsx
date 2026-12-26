@@ -6,7 +6,7 @@ import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import type { SettingsPage } from "@inline/view"
 import { afterEach, expect, it } from "vitest"
-import { memoryPreferencesStorage, PreferencesStore, SETTINGS_ITEMS, SettingsView, type SettingsViewProps } from "."
+import { PreferencesStore, SETTINGS_ITEMS, SettingsView, type SettingsViewProps } from "."
 
 let mounted: Mounted | undefined
 afterEach(() => {
@@ -22,7 +22,7 @@ const show = (extra: Partial<SettingsViewProps> = {}) => {
     // Only the Appearance page reads it.
     appearance: {} as SettingsViewProps["appearance"],
     platform: createFakePlatform().platform,
-    preferences: new PreferencesStore({ storage: memoryPreferencesStorage() }),
+    preferences: new PreferencesStore(),
     shortcuts: { categories: [] } as unknown as SettingsViewProps["shortcuts"],
     buildId: "b",
     ...extra,

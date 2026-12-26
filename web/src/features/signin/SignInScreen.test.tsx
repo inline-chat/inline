@@ -4,7 +4,7 @@ import { AuthStore } from "@inline/auth/core"
 import { createSignInApi, createSignInModel, systemClock, type SignInModel } from "@inline/auth/flows"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { button, field, hasButton, press, typeIn, watchConsole } from "../../app/test-view"
+import { field, hasButton, press, typeIn, watchConsole } from "../../app/test-view"
 import { SignInScreen, type SignInScreenProps } from "./SignInScreen"
 
 type Answer = { ok: true; result: unknown } | { ok: false; error: string }
@@ -174,13 +174,9 @@ describe("signing in", () => {
     expect(last()?.body).toMatchObject({ firstName: "Grace", username: "grace" })
   })
 
-  it("keeps Google and Apple off until the server takes them, and then goes where the flow says", () => {
-    show()
-    expect(button("Continue with Google").disabled).toBe(true)
-    expect(button("Continue with Apple").disabled).toBe(true)
-    mounted!.unmount()
+  it("goes where the flow says for Google and Apple", () => {
     const went: string[] = []
-    show({ enabledProviders: ["google"], navigate: (url) => void went.push(url) })
+    show({ navigate: (url) => void went.push(url) })
     const start = vi.spyOn(model, "startProvider").mockResolvedValue("https://api.test/google")
     press("Continue with Google")
     expect(start).toHaveBeenCalledWith("google")

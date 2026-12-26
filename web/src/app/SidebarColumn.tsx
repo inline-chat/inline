@@ -12,7 +12,6 @@ import { IconButton, keepFocus, LazyMenuContent } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { userGesture } from "@inline/platform"
 import { SIDEBAR_ITEM_SIZES } from "@inline/ui/theme"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { Dynamic } from "@solidjs/web"
@@ -164,8 +163,8 @@ function NotificationsButton(props: { services: AppServices; shell: ShellModel }
         label={asks() ? "Turn On Notifications" : "Notifications"}
         icon={<BellIcon off={prompt()?.permission.get() === "denied"} />}
         style={styles.footerButton}
-        onClick={(event) => {
-          if (asks()) void prompt()?.requestPermission(userGesture(event))
+        onClick={() => {
+          if (asks()) void prompt()?.requestPermission()
           else void props.shell.session.workspace.open({ kind: "settings", page: "notifications" })
         }}
       />

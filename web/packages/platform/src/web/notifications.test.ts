@@ -1,11 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest"
-import { userGesture, type UserGesture } from "../gesture"
 import type { NotificationClick, Notifications } from "../platform"
 import { BURST_MS, createWebNotifications, SHOWN_TAG_MEMORY } from "./notifications"
 import { flush, makeTestEnv } from "./web-env.fixture"
-
-const click = () => userGesture({ isTrusted: true, type: "click" }) as UserGesture
 
 const setup = (permission = "granted") => {
   const t = makeTestEnv({ notificationPermission: permission })
@@ -27,25 +24,18 @@ describe("web notifications", () => {
     expect(createWebNotifications(t.env).capability).toEqual({ available: false, reason: "no-notification-api" })
   })
 
-  it("never prompts without a user gesture", async () => {
-    const { t, n } = setup("default")
-    const forged = { eventType: "click" } as unknown as UserGesture
-    expect(await n.requestPermission(forged)).toBe("default")
-    expect(t.notifications.state.requests).toBe(0)
-  })
-
-  it("prompts from a gesture and publishes the answer", async () => {
+  it("prompts and publishes the answer", async () => {
     const { t, n } = setup("default")
     expect(n.permission.get()).toBe("default")
     t.notifications.state.answer = "denied"
-    expect(await n.requestPermission(click())).toBe("denied")
+    expect(await n.requestPermission()).toBe("denied")
     expect(n.permission.get()).toBe("denied")
     expect(t.notifications.state.requests).toBe(1)
   })
 
   it("does not prompt again once decided", async () => {
     const { t, n } = setup("denied")
-    expect(await n.requestPermission(click())).toBe("denied")
+    expect(await n.requestPermission()).toBe("denied")
     expect(t.notifications.state.requests).toBe(0)
   })
 
@@ -196,13 +186,6 @@ describe("web notifications", () => {
     expect(n.show(message("a"))).toBe(false)
     t.notifications.state.throwOnCreate = false
     expect(n.show(message("a"))).toBe(true)
-  })
-
-  it("has no actions or inline reply on the web", () => {
-    const { n } = setup()
-    expect(n.supportsActions).toBe(false)
-    expect(n.supportsInlineReply).toBe(false)
-    expect(typeof n.onAction(() => {})).toBe("function")
   })
 
   it("shows nothing after dispose", () => {

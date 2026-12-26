@@ -2,19 +2,19 @@ import { createFakePlatform } from "@inline/platform/testing"
 import { signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import { BoundToggle, ClearMediaAction, clearMediaStatusText, refreshEstimateOnShow } from "./controls"
-import { memoryPreferencesStorage, PreferencesStore } from "./preferences"
+import { PreferencesStore } from "./preferences"
 
 describe("BoundToggle", () => {
   it("shows the setting, writes through, and follows changes from elsewhere", () => {
-    const store = new PreferencesStore({ storage: memoryPreferencesStorage() })
-    const bound = new BoundToggle(store.spellCheck, (on) => store.setSpellCheck(on))
+    const store = new PreferencesStore()
+    const bound = new BoundToggle(store.spellCheck, (on) => store.set("spellCheck", on))
     expect(bound.toggle.pressed.peek()).toBe(true)
     bound.toggle.toggle()
     expect(store.spellCheck.peek()).toBe(false)
-    store.setSpellCheck(true)
+    store.set("spellCheck", true)
     expect(bound.toggle.pressed.peek()).toBe(true)
     bound.dispose()
-    store.setSpellCheck(false)
+    store.set("spellCheck", false)
     expect(bound.toggle.pressed.peek()).toBe(true)
   })
 
