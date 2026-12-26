@@ -569,3 +569,88 @@ describe("direction", () => {
     expect(paragraphs(doc).map((p) => p.dir)).toEqual(["rtl", "rtl"])
   })
 })
+
+/**
+ * The builder sweeps ordered lists once, so a long message with a style on
+ * every word stays cheap. These are the same rules said slowly, each range
+ * against all the others, over text of single characters (moving edges to
+ * whole characters has its own tests above).
+ */
+describe("random messages against the rules said slowly", () => {
+  type Range = { start: number; end: number; entity: EntityInput }
+  const marks = ["bold", "italic", "underline", "strikethrough", "highlight", "code"]
+  const containers = ["mention", "textUrl", "groupMention", "botCommand"]
+  const types = [...marks, ...containers, "math", "math", "pre", "blockquote"] as EntityType[]
+  const overlap = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end && b.start < a.end
+
+  const slow = (text: string, entities: readonly EntityInput[]) => {
+    const all: Range[] = entities.map((entity) => ({ start: entity.offset, end: entity.offset + entity.length, entity }))
+    const of = (...wanted: string[]) => all.filter((range) => wanted.includes(range.entity.type))
+    const longestFirst = (a: Range, b: Range) => a.start - b.start || b.end - a.end
+    const apart = (ranges: readonly Range[], taken: Range[] = []) => {
+      for (const range of ranges) if (!taken.some((other) => overlap(other, range))) taken.push(range)
+      return taken
+    }
+    const lineStart = (at: number) => text.lastIndexOf("\n", at - 1) + 1
+    const lineEnd = (at: number) => (text.indexOf("\n", at) + 1 || text.length + 1) - 1
+    const pres = apart(of("pre").sort(longestFirst))
+    const quotes = apart(
+      of("blockquote")
+        .filter((q) => (q.start === 0 || lineStart(q.start) === q.start) && lineEnd(q.end) === q.end && text.slice(q.start, q.end).trim())
+        .filter((q) => !of("pre").some((pre) => overlap(pre, q)))
+        .sort((a, b) => a.start - b.start || a.end - b.end),
+    )
+    const math = of("math").filter((m) => !of("code", "pre").some((code) => overlap(code, m)))
+    const ownLine = (m: Range) => /^ {0,3}$/.test(text.slice(lineStart(m.start), m.start)) && !text.slice(m.end, lineEnd(m.end)).trim()
+    const display = apart(
+      math
+        .filter((m) => m.entity.display === true && ownLine(m))
+        .filter((m) => ![...quotes, ...pres].some((other) => overlap(other, m)))
+        .sort(longestFirst),
+    )
+    const inside = apart(math.filter((m) => !display.includes(m)))
+    apart(of(...containers).sort(longestFirst), inside)
+    return { pres, quotes, display, inside }
+  }
+
+  const nodesOf = (doc: TextDocument): InlineNode[] =>
+    doc.blocks.flatMap((block) => (block.kind === "paragraph" ? block.children : block.kind === "quote" ? block.children.flatMap((p) => p.children) : []))
+
+  it("gives every character the marks and the container the rules give it", () => {
+    let seed = 7
+    const random = (n: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff
+      return (seed >> 8) % n
+    }
+    for (let round = 0; round < 1500; round++) {
+      let text = ""
+      for (let i = random(40); i >= 0; i--) text += ["a", "b", " ", "c", "\n", "\n\n", "d e"][random(7)]
+      const entities: EntityInput[] = []
+      for (let i = random(14); i > 0; i--) {
+        const offset = random(text.length)
+        const length = 1 + random(random(4) ? Math.min(8, text.length - offset) : text.length - offset)
+        entities.push(e(types[random(types.length)]!, offset, length, { userId: "4", url: "https://a.example/", display: random(2) === 0 } as Partial<EntityInput>))
+      }
+      const doc = buildTextDocument(text, entities)
+      const expected = slow(text, entities)
+      const message = JSON.stringify([text, entities])
+      const blocks = (kind: BlockNode["kind"]) => doc.blocks.filter((b) => b.kind === kind).map((b) => [b.start, b.end])
+      const sorted = (ranges: readonly Range[]) => ranges.map((r) => [r.start, r.end]).sort((a, b) => a[0]! - b[0]!)
+      expect(blocks("codeBlock"), message).toEqual(sorted(expected.pres))
+      expect(blocks("quote"), message).toEqual(sorted(expected.quotes))
+      expect(blocks("mathBlock"), message).toEqual(sorted(expected.display))
+      for (const node of nodesOf(doc)) {
+        const container = expected.inside.find((range) => overlap(range, node))
+        const kind = container && (container.entity.type === "math" ? "math" : container.entity.type === "textUrl" ? "link" : container.entity.type === "botCommand" ? "botCommand" : "mention")
+        expect(node.kind, message).toBe(kind ?? "text")
+        if (container) expect(container.start <= node.start && node.end <= container.end, message).toBe(true)
+        for (const run of node.kind === "text" ? [node] : node.kind === "math" ? [] : node.children) {
+          for (let at = run.start; at < run.end; at++) {
+            const covering = entities.filter((x) => marks.includes(x.type) && x.offset <= at && at < x.offset + x.length).map((x) => x.type)
+            expect([...run.marks].sort(), message).toEqual([...new Set(covering)].sort())
+          }
+        }
+      }
+    }
+  })
+})
