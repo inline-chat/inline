@@ -302,6 +302,38 @@ describe("dom host: scrolling and time", () => {
     expect(done).toBe(1)
   })
 
+  it("is there at once for someone who asked for less motion, in both steps of a far jump", () => {
+    const { container, host } = setup()
+    const { matchMedia } = window
+    window.matchMedia = ((query: string) => ({ matches: query.includes("reduce") })) as typeof window.matchMedia
+    try {
+      host.animateScroll(300, { duration: 300, easing: "easeIn" }, () =>
+        host.animateScroll(400, { duration: 400, easing: "easeOut" }, () => {}),
+      )
+      expect(container.scrollTop).toBe(400)
+    } finally {
+      window.matchMedia = matchMedia
+    }
+  })
+
+  it("knows when text in its rows is selected", () => {
+    const { container, host } = setup(["a"])
+    container.firstElementChild!.textContent = "Hello"
+    const outside = document.body.appendChild(document.createElement("p"))
+    outside.textContent = "Elsewhere"
+    const select = (node: Node) => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      document.getSelection()!.removeAllRanges()
+      document.getSelection()!.addRange(range)
+    }
+    expect(host.holdsSelection?.()).toBe(false)
+    select(container.firstElementChild!)
+    expect(host.holdsSelection?.()).toBe(true)
+    select(outside)
+    expect(host.holdsSelection?.()).toBe(false)
+  })
+
   it("reports activity from visibility and focus", () => {
     const { host, events } = setup()
     document.dispatchEvent(new Event("visibilitychange"))

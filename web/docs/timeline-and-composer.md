@@ -18,7 +18,7 @@ Two terms used below. A chat is **resident** when its window of rows is held in 
 ### Window
 
 - Start values: an initial window of about one and a half screens of rows (the Mac client uses `screenHeight / 24 + 30` rows), of which the first frame has a screenful and the others follow, without moving anything; load by pages while scrolling and draw them a few rows a frame; trim to about 200 rows around the viewport once the window passes about 300.
-- Trim only rows far from the viewport, never while the user is scrolling, and compensate the offset in the same frame.
+- Trim only rows far from the viewport, never while the user is scrolling or has text in the list selected, and compensate the offset in the same frame.
 - Load older when the top of the window is within one viewport of the scroll position, and newer within one viewport of the end, and only in response to user movement.
 - While connected, a window shows only contiguous certified history (see `core.md`). Never stitch cached rows across a hole; an earlier version did and showed a gap in the middle of a conversation.
 - Keep a few recent chats resident so switching back paints in the next frame. Never release a chat that is on screen. One more chat may be warm, loading because it is likely next (the pointer rests on its row, or it is next in the direction of Alt+Up and Alt+Down); it never takes a resident chat's place.

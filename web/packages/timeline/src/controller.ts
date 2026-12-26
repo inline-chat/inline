@@ -799,6 +799,8 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
 
   const maybeTrim = () => {
     if (userScrolling || animation || jump || placement || hidden.peek()) return
+    // The rows that go would take the selected text with them: at the next rest after it is let go.
+    if (host.holdsSelection?.()) return
     const current = range.peek()
     const visible = host.visibleKeys()
     const first = visible.length ? indexByKey.get(visible[0]!) : undefined
@@ -1290,12 +1292,11 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       return
     }
     wroteSinceScroll = false
-    if (userScrolling) {
-      acceptMove(offset, true)
-      return
-    }
-    // Moved by something else: find in page, focus, or the browser clamping a shorter list.
-    acceptMove(offset, false)
+    // Without an input first it is the reader's too (middle-button autoscroll, a browser's own keys, an assistive
+    // tool, find in page), unless the browser only clamped a list that got shorter.
+    const clamped = !userScrolling && offset < lastOffset && atExactBottom(geometry().distance)
+    if (!clamped) userScrolling = true
+    acceptMove(offset, !clamped)
   }
 
   function endUserScroll() {
