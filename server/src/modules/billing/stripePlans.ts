@@ -7,7 +7,6 @@ import { Log } from "@in/server/utils/log"
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm"
 import { checkoutConfig, checkoutService, CheckoutServiceError, type CheckoutConfig } from "./checkoutClient"
 import { stoppableStatuses, STRIPE_RENEWAL_GRACE_MS } from "./entitlements"
-import { hasUnrefundedPayment } from "./invoices"
 import { rereadSubscription, stopEmptyRenewal } from "./service"
 import { countSeats, RENEWAL_SEATS_MS } from "./teamSeats"
 
@@ -75,7 +74,7 @@ export async function recheckStripePlans(now = new Date()) {
   ), now)
   for (const { order } of claimed) {
     try {
-      await rereadSubscription(config, { id: order.id, plan: order.planCode }, order.stripeSubscriptionId!)
+      await rereadSubscription(config, order)
       const sub = await planOf(order)
       if (!sub) {
         if (await orderStatus(order) === "paid") log.error("billing payment has no plan", { order: order.id })
@@ -155,7 +154,7 @@ export async function stopEndedPlans(now = new Date()) {
     try {
       if (sub?.endedAt) {
         // Stripe may have collected a renewal whose message hasn't arrived. That payment revives the plan.
-        await rereadSubscription(config, { id: order.id, plan: order.planCode }, order.stripeSubscriptionId!)
+        await rereadSubscription(config, order)
         sub = await planOf(order)
         if (!sub?.endedAt || !stoppableStatuses.includes(sub.status)) continue
       }
@@ -164,10 +163,11 @@ export async function stopEndedPlans(now = new Date()) {
         if (remote.id !== order.stripeSubscriptionId || !["canceled", "incomplete_expired"].includes(remote.status)) {
           throw new CheckoutServiceError(502, "not_canceled")
         }
+        // Record a renewal collected just before that, so it can be sent back.
+        await rereadSubscription(config, order)
       }
       if (order.status === "reconcile") await closeHeldOrder(order, now)
       else if (sub?.endedAt) await closeEndedPlan(order, sub, now)
-      else await rereadSubscription(config, { id: order.id, plan: order.planCode }, order.stripeSubscriptionId!)
       log.info("billing plan stopped at stripe", { order: order.id, reason: sub?.endedAt ? sub.status : order.status === "reconcile" ? "held" : "space_deleted" })
     } catch (error) {
       log.error("billing plan still running at stripe", { order: order.id, code: errorCode(error) })
@@ -177,23 +177,21 @@ export async function stopEndedPlans(now = new Date()) {
 
 /** Stripe's final state replaces ours; the note keeps why it ended. */
 async function closeEndedPlan(order: DbBillingOrder, sub: DbBillingSubscription, now: Date) {
-  const closed = await db.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     // A Stripe read that started before the cancel must not be applied after it.
     await tx.update(billingOrders).set({ revision: sql`${billingOrders.revision} + 1` }).where(eq(billingOrders.id, order.id))
-    return tx.update(billingSubscriptions).set({ status: "canceled", note: sub.status, updatedAt: now }).where(and(
-      eq(billingSubscriptions.id, sub.id), eq(billingSubscriptions.status, sub.status), isNotNull(billingSubscriptions.endedAt),
-    )).returning({ id: billingSubscriptions.id })
+    const [current] = await tx.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, sub.id)).for("update")
+    // Paid again just as it was cancelled, it may have come back here. The note marks that payment as owed.
+    const stillEnded = current?.endedAt && current.status === sub.status
+    await tx.update(billingSubscriptions).set({ note: sub.status, updatedAt: now, ...(stillEnded ? { status: "canceled" } : {}) })
+      .where(eq(billingSubscriptions.id, sub.id))
   })
-  if (!closed.length) log.error("billing plan changed while it was being stopped", { order: order.id })
 }
 
-/** Stopped, so the space can buy again. The payment itself stays on the list until it is refunded. */
-async function closeHeldOrder(order: DbBillingOrder, now: Date) {
-  await db.transaction(async (tx) => {
-    const [refund] = await hasUnrefundedPayment(tx, order.id) ? [] : await tx.select({ id: billingInvoices.id }).from(billingInvoices)
-      .where(eq(billingInvoices.orderId, order.id)).limit(1)
-    await tx.update(billingOrders).set({ status: refund ? "refunded" : "refund_due", revision: sql`${billingOrders.revision} + 1`, updatedAt: now })
-      .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "reconcile")))
-    if (!refund) log.error("billing payment needs a refund", { order: order.id })
-  })
-}
+/** Stopped, so the space can buy again. */
+const closeHeldOrder = (order: DbBillingOrder, now: Date) => db.transaction(async (tx) => {
+  const payments = await tx.select({ refundedAt: billingInvoices.refundedAt }).from(billingInvoices).where(eq(billingInvoices.orderId, order.id))
+  const refunded = payments.length > 0 && payments.every((payment) => payment.refundedAt)
+  await tx.update(billingOrders).set({ status: refunded ? "refunded" : "refund_due", revision: sql`${billingOrders.revision} + 1`, updatedAt: now })
+    .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "reconcile")))
+})

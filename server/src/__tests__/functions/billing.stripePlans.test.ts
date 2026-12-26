@@ -3,10 +3,12 @@ import { eq } from "drizzle-orm"
 import { db } from "../../db"
 import { billingEvents, billingOrders, billingSubscriptions, billingTeamSeats, billingWalletEntries, members, spaces, users } from "../../db/schema"
 import { adminEndPlan, adminSetPlan } from "../../modules/billing/admin"
+import * as teamChat from "../../modules/bot-events"
 import { checkoutService, CheckoutServiceError, type CheckoutConfig, type CheckoutSubscriptionInfo } from "../../modules/billing/checkoutClient"
 import { recoverPendingCheckouts } from "../../modules/billing/recovery"
+import { reportOwedRefunds } from "../../modules/billing/refunds"
 import {
-  applyNotification, createCheckout, createPortal, salesOpen, setBillingOpenForTests, setCheckoutConfigForTests, reviewTeamSeats, sweepBilling, syncSeats,
+  applyNotification, createCheckout, createPortal, salesOpen, setBillingOpenForTests, setCheckoutConfigForTests, reviewTeamSeats, sweepBilling, sweepTeamSeats, syncSeats,
 } from "../../modules/billing/service"
 import { recheckStripePlans, stopEndedPlans } from "../../modules/billing/stripePlans"
 import { handler as deleteSpace } from "../../methods/deleteSpace"
@@ -28,6 +30,9 @@ describe("plans Stripe owns", () => {
   let reads: string[] = []
   let writes: string[] = []
   let cancelFails = false
+  /** Orders the team was told to refund, and the ones a test expects. Compared after every test. */
+  let refunds: string[] = []
+  let owed: string[] = []
   const remotes = new Map<string, CheckoutSubscriptionInfo>()
   const spies: { mockRestore: () => void }[] = []
 
@@ -42,10 +47,16 @@ describe("plans Stripe owns", () => {
     reads = []
     writes = []
     cancelFails = false
+    refunds = []
+    owed = []
     setCheckoutConfigForTests(config)
     setBillingOpenForTests(true)
     userId = (await testUtils.createUser(`buyer${++serial}@customer.example`)).id
     spies.push(
+      spyOn(teamChat, "sendInlineOnlyBotEvent").mockImplementation((text) => {
+        const order = /^Refund needed: \S+ order (\S+) /.exec(text)?.[1]
+        if (order) refunds.push(order)
+      }),
       spyOn(checkoutService, "createSession").mockImplementation(async (_, input) => ({
         id: `cs_live_${input.orderId.replace(/[^A-Za-z0-9]/g, "")}`, url: `https://checkout.stripe.com/${input.orderId}`,
         status: "open", paymentStatus: "unpaid", subscriptionId: null, paymentIntentId: null, orderId: input.orderId, plan: input.plan,
@@ -78,6 +89,7 @@ describe("plans Stripe owns", () => {
     for (const spy of spies.splice(0)) spy.mockRestore()
     setCheckoutConfigForTests(undefined)
     setBillingOpenForTests(undefined)
+    expect(refunds).toEqual(owed)
   })
 
   const invoice = (id: string, start: number, end: number, quantity = 1, reason = "subscription_cycle") => ({
@@ -107,6 +119,8 @@ describe("plans Stripe owns", () => {
     await recheckStripePlans()
     await wait()
     await stopEndedPlans()
+    // Two servers sweep at once, and still say it once.
+    await Promise.all([reportOwedRefunds(), reportOwedRefunds()])
     await sweepBilling()
   }
   const plan = async (sub: string) => (await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.stripeSubscriptionId, sub)))[0]!
@@ -239,6 +253,8 @@ describe("plans Stripe owns", () => {
     await send("invoice.paid", orderId, "pro-monthly", "sub_Fast", { objectId: next.id, invoice: next, paymentIntentId: next.paymentIntentId })
     expect(await isPro()).toBe(false)
     expect(await orderOf(orderId)).toMatchObject({ status: "refund_due" })
+    await sweep()
+    owed = [orderId]
     await refund(orderId, "pro-monthly", "sub_Fast")
     expect(await orderOf(orderId)).toMatchObject({ status: "refunded" })
   })
@@ -277,6 +293,7 @@ describe("plans Stripe owns", () => {
     change("sub_Before", { currentPeriodEnd: next.periodEnd, latestInvoice: next })
     await send("invoice.paid", first, "pro-monthly", "sub_Before", { objectId: next.id, invoice: next, paymentIntentId: next.paymentIntentId })
     await sweep()
+    owed = [first]
     expect(writes).toEqual(["cancel:sub_Before"])
     expect(await plan("sub_After")).toMatchObject({ status: "active", endedAt: null })
     expect(await plan("sub_Before")).toMatchObject({ status: "canceled", note: "replaced" })
@@ -293,6 +310,7 @@ describe("plans Stripe owns", () => {
     })
     change("sub_Team", { currentPeriodEnd: end + 30 * DAY, latestInvoice: invoice("in_Team2", end, end + 30 * DAY) })
     await sweep()
+    owed = [orderId]
     expect(writes).toEqual(["cancel:sub_Team"])
     expect(await plan("sub_Team")).toMatchObject({ status: "canceled", note: "replaced" })
     expect((await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.funding, "wallet")))[0]).toMatchObject({ status: "active", endedAt: null })
@@ -382,7 +400,7 @@ describe("plans Stripe owns", () => {
   })
 
   test("if two plans are ever paid, the older one is stopped at Stripe", async () => {
-    await buy("pro-monthly", "sub_Old", nowS() + 20 * DAY)
+    owed = [await buy("pro-monthly", "sub_Old", nowS() + 20 * DAY)]
     await db.insert(billingOrders).values({ id: "ord_Second", buyerUserId: userId, userId, planCode: "pro-yearly", status: "pending", livemode: true })
     await pay("ord_Second", "pro-yearly", "sub_New", nowS() + 365 * DAY)
     await sweep()
@@ -428,6 +446,7 @@ describe("plans Stripe owns", () => {
 
     await sweep()
     expect(writes).toEqual(["cancel:sub_Held"])
+    owed = [orderId]
     expect(await orderOf(orderId)).toMatchObject({ status: "refund_due", subscriptionId: null })
     expect((await createCheckout({ userId, planCode: "team-monthly", spaceId: space.id })).url).toContain("checkout.stripe.com")
 
@@ -561,5 +580,93 @@ describe("plans Stripe owns", () => {
     })
     await expect(getBillingHandler({}, context(people[0]!))).rejects.toThrow()
     await expect(createCheckout({ userId, planCode: "team-monthly", spaceId })).rejects.toThrow("billing_unavailable")
+  })
+
+  test.each([true, false])("a renewal collected while an ended plan is being cancelled is owed back (message arrives: %p)", async (arrives) => {
+    const end = nowS() + DAY
+    const orderId = await buy("pro-monthly", "sub_Late", end)
+    await refund(orderId, "pro-monthly", "sub_Late")
+    const next = invoice("in_Late2", end, end + 30 * DAY)
+    spies.push(spyOn(checkoutService, "cancelSubscription").mockImplementationOnce(async () => {
+      change("sub_Late", { currentPeriodEnd: next.periodEnd, latestInvoice: next })
+      if (arrives) await send("invoice.paid", orderId, "pro-monthly", "sub_Late", { objectId: next.id, invoice: next, paymentIntentId: next.paymentIntentId })
+      return change("sub_Late", { status: "canceled" })
+    }))
+    await sweep()
+    if (arrives) await send("customer.subscription.deleted", orderId, "pro-monthly", "sub_Late")
+    await sweep()
+    await sweep()
+    owed = [orderId]
+    expect(await isPro()).toBe(false)
+    expect(await plan("sub_Late")).toMatchObject({ status: "canceled", note: "refunded" })
+  })
+
+  test("a refunded plan that renewed and was then cancelled by hand in Stripe is owed back", async () => {
+    const end = nowS() + DAY
+    const orderId = await buy("pro-monthly", "sub_Hand", end)
+    await refund(orderId, "pro-monthly", "sub_Hand")
+    const next = { ...invoice("in_Hand2", end, end + 30 * DAY), paidAt: nowS() + 60 }
+    change("sub_Hand", { status: "canceled", currentPeriodEnd: next.periodEnd, latestInvoice: next })
+    await sweep()
+    await sweep()
+    owed = [orderId]
+    expect(await isPro()).toBe(false)
+  })
+
+  test("a first payment for a subscription that is already over is owed back", async () => {
+    const { orderId } = await createCheckout({ userId, planCode: "pro-monthly" })
+    const end = nowS() + 30 * DAY
+    const first = invoice("in_Over1", end - 30 * DAY, end, 1, "subscription_create")
+    remotes.set("sub_Over", { id: "sub_Over", orderId, plan: "pro-monthly", status: "canceled", cancelAtPeriodEnd: false, currentPeriodEnd: end, quantity: 1, latestInvoice: first })
+    await send("invoice.paid", orderId, "pro-monthly", "sub_Over", { objectId: first.id, invoice: first, paymentIntentId: first.paymentIntentId })
+    expect(await orderOf(orderId)).toMatchObject({ status: "refund_due" })
+    await sweep()
+    owed = [orderId]
+    expect((await createCheckout({ userId, planCode: "pro-monthly" })).url).toContain("checkout.stripe.com")
+  })
+
+  test("a deleted yearly team with an open seat review is stopped on the next sweep, and a late renewal is owed back", async () => {
+    const space = await newSpace(2)
+    const end = nowS() + DAY
+    const orderId = await buy("team-yearly", "sub_Gone", end, space.id, 3)
+    await join(space.id)
+    await sweepTeamSeats()
+    const review = (await getBillingHandler({}, context(userId))).spaces[0]!.seatReview!
+    spies.push(spyOn(checkoutService, "seatReview").mockImplementation(async () => ({ url: "https://billing.stripe.com/seats", target: 4 })))
+    await reviewTeamSeats(userId, space.id, review.reviewKey!)
+    await deleteSpace({ spaceId: String(space.id) } as never, { currentUserId: userId, currentSessionId: 1 } as never)
+    // Deleted an hour ago, renewed half an hour ago, stopped now.
+    await db.update(spaces).set({ deleted: new Date(Date.now() - 3_600_000) }).where(eq(spaces.id, space.id))
+    const next = { ...invoice("in_Gone2", end, end + 365 * DAY, 3), paidAt: nowS() - 1_800 }
+    change("sub_Gone", { currentPeriodEnd: next.periodEnd, latestInvoice: next })
+
+    await db.update(billingTeamSeats).set({ openedAt: new Date(Date.now() - 3_600_000), checkedAt: null })
+    await wait()
+    reads = []
+    await sweepTeamSeats()
+    expect(reads).toEqual([])
+    await stopEndedPlans()
+    expect(writes).toEqual(["cancel:sub_Gone"])
+    await sweep()
+    owed = [orderId]
+  })
+
+  test("ordinary endings owe nothing back", async () => {
+    // Cancelled for the end of the period, and cancelled right away in the portal.
+    const first = await buy("pro-monthly", "sub_Done", nowS() - 60)
+    change("sub_Done", { status: "canceled" })
+    await send("customer.subscription.deleted", first, "pro-monthly", "sub_Done")
+    const second = await buy("pro-monthly", "sub_Now", nowS() + 20 * DAY)
+    change("sub_Now", { status: "canceled" })
+    await send("customer.subscription.deleted", second, "pro-monthly", "sub_Now")
+    // The closing bill for seats added during the last month, paid after the end.
+    const space = await newSpace(1)
+    const team = await buy("team-monthly", "sub_Closing", nowS() - 60, space.id, 2)
+    const closing = { ...invoice("in_Closing2", nowS() - 10 * DAY, nowS() - 60, 3, "subscription_update"), paidAt: nowS() + 60 }
+    change("sub_Closing", { status: "canceled", latestInvoice: closing })
+    await send("customer.subscription.deleted", team, "team-monthly", "sub_Closing")
+    await db.update(spaces).set({ deleted: new Date(Date.now() - 1_000) }).where(eq(spaces.id, space.id))
+    await sweep()
+    expect(writes).toEqual([])
   })
 })
