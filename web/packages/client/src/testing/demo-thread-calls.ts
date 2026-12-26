@@ -1,7 +1,8 @@
-import { MessageEntity_Type, RpcError_Code, type RpcCall, type Update } from "@inline-chat/protocol/core"
+import { GetChatHistoryMode, GetChatTranscriptResult_StopReason, MessageEntity_Type, Method, RpcError_Code, type InputPeer, type Message, type RpcCall, type Update } from "@inline-chat/protocol/core"
 import type { DemoChatPlan } from "./demo-account"
 import { badRequest, fail, unsequenced } from "./demo-answers"
 import { extrasOf, type DemoExtras } from "./demo-content"
+import { demoUserName } from "./demo-people"
 import type { DemoServerModel } from "./demo-server-model"
 import { demoTranslation } from "./demo-translations"
 import { chatPeer, type ModelChat, type ModelMessage, type RpcOutcome } from "./server-model"
@@ -19,6 +20,7 @@ type Unread = { mentions: Set<bigint>; reactions: Set<bigint> }
 
 const DAY = 24 * 60 * 60
 const MAX_TRANSLATED = 100
+const TRANSCRIPT_LIMIT = 500
 
 const ascending = (left: bigint, right: bigint) => (left < right ? -1 : left > right ? 1 : 0)
 const noPeer = () => fail(RpcError_Code.PEER_ID_INVALID, "Peer ID is invalid")
@@ -84,6 +86,8 @@ export class DemoThreadCalls {
         })
         return { result: { oneofKind: "translateMessages", translateMessages: { translations } } }
       }
+      case "getChatTranscript":
+        return this.transcript(sessionId, input.getChatTranscript.peerId)
       case "updateDialogTranslation": {
         const { peerId, enabled } = input.updateDialogTranslation
         const chat = model.chatOf(peerId)
@@ -192,6 +196,50 @@ export class DemoThreadCalls {
     model.dropChat(chatId)
     this.unread.delete(chatId)
     if (parent) model.tellMessage(parent.chatId, parent.messageId)
+  }
+
+  /** The latest messages as Markdown, in the server's shape (`renderHumanReadableChatTranscript`), without media links. */
+  private transcript(sessionId: number, peerId: InputPeer | undefined): RpcOutcome {
+    const { model } = this
+    const chat = model.chatOf(peerId)
+    if (!chat) return noPeer()
+    const plan = model.reachablePlan(chat.id)
+    if (plan?.peerUserId != null) return badRequest("thread")
+    const newestFirst: Message[] = []
+    while (newestFirst.length <= TRANSCRIPT_LIMIT) {
+      const beforeId = newestFirst.at(-1)?.id
+      const page = model.handleRpc(sessionId, Method.GET_CHAT_HISTORY, {
+        oneofKind: "getChatHistory",
+        getChatHistory: {
+          peerId,
+          limit: 200,
+          ...(beforeId === undefined
+            ? { mode: GetChatHistoryMode.HISTORY_MODE_LATEST }
+            : { mode: GetChatHistoryMode.HISTORY_MODE_OLDER, beforeId }),
+        },
+      })
+      if (!("result" in page) || page.result.oneofKind !== "getChatHistory") return page
+      if (page.result.getChatHistory.messages.length === 0) break
+      newestFirst.push(...page.result.getChatHistory.messages)
+    }
+    const latest = newestFirst.slice(0, TRANSCRIPT_LIMIT).reverse()
+    const hasMore = newestFirst.length > TRANSCRIPT_LIMIT
+    const lines = latest.map((message) => {
+      const from = model.encodeDemoUser(message.fromId)
+      return `**${from ? demoUserName({ firstName: from.firstName ?? "", ...(from.lastName ? { lastName: from.lastName } : {}) }) : "Unknown"}**\n\n${message.message?.trim() || "_Media_"}`
+    })
+    const title = model.encodeDemoChat(chat).title
+    return {
+      result: {
+        oneofKind: "getChatTranscript",
+        getChatTranscript: {
+          markdown: `# ${title}\n\n[Open in Inline](<https://inline.chat/c/${chat.id}>)\n\n## Conversation\n\n${lines.join("\n\n") || "_No messages._"}`,
+          messageCount: latest.length,
+          hasMore,
+          stopReason: hasMore ? GetChatTranscriptResult_StopReason.MESSAGE_LIMIT : GetChatTranscriptResult_StopReason.COMPLETE,
+        },
+      },
+    }
   }
 
   private clear(sessionId: number, input: Extract<RpcCall["input"], { oneofKind: "clearChatHistory" }>["clearChatHistory"]): RpcOutcome {

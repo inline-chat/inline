@@ -26,7 +26,7 @@ import {
   type RpcResult,
 } from "@inline-chat/protocol/core"
 import { ACTION_ANSWER_TIMEOUT_MS } from "@inline/core-protocol"
-import type { ActionAnswer, BotCommandInfo, BotSummary, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
+import type { ActionAnswer, BotCommandInfo, BotSummary, ChatTranscript, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
 import {
   chatId as toChatId,
   inlineId,
@@ -89,6 +89,7 @@ export type AccountActionIntent = Extract<
       | "removeLinkPreview"
       | "unreadActivity"
       | "translateMessages"
+      | "chatTranscript"
       | "readActivity"
       | "setMemberRole"
       | "removeMember"
@@ -1086,6 +1087,23 @@ const perform = async (
         ),
       )
       return confirmed({ translations })
+    }
+
+    case "chatTranscript": {
+      let transcript: ChatTranscript | undefined
+      await realtime.execute(
+        new RpcQueryTransaction(
+          Method.GET_CHAT_TRANSCRIPT,
+          { oneofKind: "getChatTranscript", getChatTranscript: { peerId: inputPeerForChat(db, intent.chatId) } },
+          (result) => {
+            if (result?.oneofKind !== "getChatTranscript") throw new Error("invalid")
+            const { markdown, messageCount, hasMore } = result.getChatTranscript
+            transcript = { markdown, messageCount, hasMore }
+          },
+          { chatId: intent.chatId },
+        ),
+      )
+      return confirmed(transcript ? { transcript } : {})
     }
 
     case "unreadActivity": {

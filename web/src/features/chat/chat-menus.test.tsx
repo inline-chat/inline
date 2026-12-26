@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /** The title strip's and the pinned bar's menus: what they offer for which chat, and what choosing does. */
-import type { ChatRow, DialogRow, QueryDescriptor } from "@inline/core-protocol"
+import type { ChatRow, DialogRow, IntentResult, QueryDescriptor, TxId } from "@inline/core-protocol"
 import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type DialogID, type MessageID } from "@inline/ids"
 import { computed, signal, type ReadSignal } from "@inline/reactive"
 import type { MenuEntry } from "@inline/ui"
@@ -135,6 +135,40 @@ describe("the chat's menu", () => {
     t.client.subscribe({ kind: "user", userId: other })
     await t.flush()
     expect(menus.nudges()).toEqual([])
+  })
+
+  it("copies a thread as Markdown, saying when older messages were left out, and says why it could not", async () => {
+    const toasts: string[] = []
+    const texts: (string | undefined)[] = []
+    const copy = { copy: () => {}, toast: (toast: { title: string }) => void toasts.push(toast.title) }
+    const copyLater = async (text: Promise<string>) => {
+      texts.push(await text.catch(() => undefined))
+      return texts.at(-1) !== undefined
+    }
+    expect(labels((await setup({ peerUserId: other }, { ...copy, copyLater })).menus.more())).not.toContain("Copy Markdown")
+    h!.dispose()
+
+    const { t, session, menus } = await setup({}, { ...copy, copyLater })
+    const notices: string[] = []
+    session.attachActions({ notify: (notice) => notices.push(notice.title) })
+    const result = vi.spyOn(session.client, "intent")
+    const answer = (outcome: Partial<IntentResult>) =>
+      result.mockImplementationOnce(() => Object.assign(Promise.resolve({ tx: "t", status: "confirmed", ...outcome } as IntentResult), { tx: "t" as TxId }))
+    const choose = async () => {
+      const item = menus.more().find((entry) => entry.type === "item" && entry.id === "markdown")
+      if (item?.type === "item") item.onSelect?.()
+      await t.flush()
+      await t.flush()
+    }
+    answer({ transcript: { markdown: "# Launch", messageCount: 3, hasMore: false } })
+    await choose()
+    answer({ transcript: { markdown: "# Launch, late", messageCount: 500, hasMore: true } })
+    await choose()
+    answer({ status: "rejected", reason: "offline" })
+    await choose()
+    expect(texts).toEqual(["# Launch", "# Launch, late", undefined])
+    expect(toasts).toEqual(["Copied as Markdown", "Copied the latest 500 messages as Markdown"])
+    expect(notices).toEqual(["You're offline"])
   })
 
   it("asks once for the viewer's role in the space, with the first menu, and lets it go with the strip", async () => {

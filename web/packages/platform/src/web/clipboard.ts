@@ -60,9 +60,26 @@ const copyWithTextarea = (document: ClipboardDocument, text: string): boolean =>
 
 /**
  * Copy `text`, and `html` for apps that take formatting; resolves true when the text reached the clipboard. Call from
- * a user gesture.
+ * a user gesture. A text that has yet to come is promised to the clipboard inside the gesture, as Safari needs; false
+ * when it never comes.
  */
-export const writeClipboardText = async (env: ClipboardEnv, text: string, html?: string): Promise<boolean> => {
+export const writeClipboardText = async (env: ClipboardEnv, content: string | Promise<string>, html?: string): Promise<boolean> => {
+  if (typeof content !== "string" && env.clipboard?.write && env.ClipboardItem) {
+    const blob = content.then((text) => new Blob([text], { type: "text/plain" }))
+    blob.catch(() => {})
+    try {
+      await env.clipboard.write([new env.ClipboardItem({ "text/plain": blob })])
+      return true
+    } catch {
+      // Refused, or it did not come: seen below.
+    }
+  }
+  let text: string
+  try {
+    text = await content
+  } catch {
+    return false
+  }
   if (html && env.clipboard?.write && env.ClipboardItem) {
     const blob = (type: string, content: string) => new Blob([content], { type })
     try {
