@@ -30,10 +30,11 @@ const setup = (pinned: readonly number[], open: readonly number[], options: { li
     } else if (intent.kind === "setDialogArchived") {
       rows.set(intent.chatId, { ...rows.get(intent.chatId)!, archived: intent.archived })
     } else if (intent.kind === "moveDialog") {
-      change(intent.chatId, { open: true, pinned: intent.pinned, archived: false })
       const lane = intent.pinned ? lanes.pinned : lanes.open
       const at = intent.after === undefined ? 0 : lane.indexOf(intent.after) + 1
-      if (intent.before !== undefined) expect(lane.indexOf(intent.before)).toBeGreaterThanOrEqual(at)
+      // Only between two that are beside each other.
+      if (lane[at] !== intent.before) return "rejected"
+      change(intent.chatId, { open: true, pinned: intent.pinned, archived: false })
       lane.splice(at, 0, intent.chatId)
     }
     return "accepted"
@@ -43,11 +44,14 @@ const setup = (pinned: readonly number[], open: readonly number[], options: { li
   const chats = new ClosedChats({
     send: handle,
     try: handle,
-    dialog: (chatId) => rows.get(chatId),
+    dialog: (chatId) => {
+      const orderIn = (lane: readonly ChatID[]) => (lane.includes(chatId) ? { [lane === lanes.pinned ? "pinnedOrder" : "order"]: String.fromCharCode(65 + lane.indexOf(chatId)) } : {})
+      return rows.has(chatId) ? { ...rows.get(chatId)!, ...orderIn(lanes.pinned), ...orderIn(lanes.open) } : undefined
+    },
     lane: (wanted) => (options.listed === false ? undefined : wanted ? lanes.pinned : lanes.open),
   })
   const order = () => [...lanes.pinned.map((id) => `${id}!`), ...lanes.open.map(String)].join(" ")
-  return { chats, order, sent, rows }
+  return { chats, order, sent, rows, lanes }
 }
 
 const settled = () => new Promise((resolve) => setTimeout(resolve))
@@ -105,6 +109,24 @@ it("puts it back in its place also while another list shows, and before the clos
   arrive()
   await Promise.all(undone)
   expect(t.order()).toBe("1! 2! 11 12 13")
+})
+
+it.each([true, false])("goes below what it was below, also when others were moved around it (in the list: %s)", async (listed) => {
+  const options = { listed: true }
+  const t = setup([], [11, 12, 13, 14, 15], options)
+  // The one below it goes above the one above it.
+  t.chats.close([cid(13)])
+  t.lanes.open.splice(0, 4, ...[14, 11, 12, 15].map(cid))
+  options.listed = listed
+  await t.chats.undo()
+  expect(t.order()).toBe("14 11 12 13 15")
+  // Another one is put where it was.
+  options.listed = true
+  t.chats.close([cid(13)])
+  t.lanes.open.splice(0, 4, ...[14, 12, 11, 15].map(cid))
+  options.listed = listed
+  await t.chats.undo()
+  expect(t.order()).toBe("14 12 13 11 15")
 })
 
 it("opens it at the top when its place is not known or refused", async () => {
