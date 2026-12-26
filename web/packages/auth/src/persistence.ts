@@ -57,6 +57,10 @@ type LegacyAuthState = {
 const DATABASE_NAME = "inline-auth-session"
 const DATABASE_VERSION = 1
 const STORE_NAME = "sessions"
+/** A browser that never answers would leave the app at its first frame. */
+const OPEN_TIMEOUT_MS = 10_000
+
+const isClosed = (error: unknown) => error instanceof Error && error.name === "InvalidStateError"
 
 const parseSession = (value: unknown): AuthSession | undefined => {
   if (!value || typeof value !== "object") return undefined
@@ -194,12 +198,8 @@ export class BrowserAuthSessionPersistence
   }
 
   private async readRecord(): Promise<unknown> {
-    const database = await this.open()
+    const transaction = await this.transaction("readonly")
     return await new Promise((resolve, reject) => {
-      const transaction = database.transaction(
-        STORE_NAME,
-        "readonly",
-      )
       const request = transaction
         .objectStore(STORE_NAME)
         .get(this.key)
@@ -210,12 +210,8 @@ export class BrowserAuthSessionPersistence
   }
 
   private async writeRecord(session: AuthSession) {
-    const database = await this.open()
+    const transaction = await this.transaction("readwrite")
     await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction(
-        STORE_NAME,
-        "readwrite",
-      )
       const record: StoredAuthSession = {
         key: this.key,
         version: 1,
@@ -230,12 +226,8 @@ export class BrowserAuthSessionPersistence
   }
 
   private async deleteRecord() {
-    const database = await this.open()
+    const transaction = await this.transaction("readwrite")
     await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction(
-        STORE_NAME,
-        "readwrite",
-      )
       transaction.objectStore(STORE_NAME).delete(this.key)
       transaction.oncomplete = () => resolve()
       transaction.onerror = () => reject(transaction.error)
@@ -243,8 +235,21 @@ export class BrowserAuthSessionPersistence
     })
   }
 
+  /** The browser may close the connection by itself (its storage was cleared, a tablet slept): one more is opened then. */
+  private async transaction(mode: IDBTransactionMode) {
+    const opening = this.open()
+    try {
+      return (await opening).transaction(STORE_NAME, mode)
+    } catch (error) {
+      if (!isClosed(error)) throw error
+      if (this.database === opening) this.database = null
+      return (await this.open()).transaction(STORE_NAME, mode)
+    }
+  }
+
   private open() {
     if (this.database) return this.database
+    let late: ReturnType<typeof setTimeout> | undefined
     const opening = new Promise<IDBDatabase>((resolve, reject) => {
       if (typeof indexedDB === "undefined") {
         reject(new Error("IndexedDB is unavailable"))
@@ -254,6 +259,11 @@ export class BrowserAuthSessionPersistence
         DATABASE_NAME,
         DATABASE_VERSION,
       )
+      let givenUp = false
+      late = setTimeout(() => {
+        givenUp = true
+        reject(new Error("Inline auth database did not open"))
+      }, OPEN_TIMEOUT_MS)
       request.onupgradeneeded = () => {
         const database = request.result
         if (!database.objectStoreNames.contains(STORE_NAME)) {
@@ -263,20 +273,28 @@ export class BrowserAuthSessionPersistence
         }
       }
       request.onsuccess = () => {
-        request.result.onversionchange = () => {
-          request.result.close()
+        const database = request.result
+        if (givenUp) return database.close()
+        const forget = () => {
           if (this.database === opening) this.database = null
         }
-        resolve(request.result)
+        database.onclose = forget
+        database.onversionchange = () => {
+          database.close()
+          forget()
+        }
+        resolve(database)
       }
       request.onerror = () => reject(request.error)
       request.onblocked = () =>
         reject(new Error("Inline auth database upgrade blocked"))
     })
     this.database = opening
-    void opening.catch(() => {
-      if (this.database === opening) this.database = null
-    })
+    void opening
+      .catch(() => {
+        if (this.database === opening) this.database = null
+      })
+      .finally(() => clearTimeout(late))
     return opening
   }
 
