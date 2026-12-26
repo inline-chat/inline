@@ -3,6 +3,7 @@ import type { DialogID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { markHere, noteDialogState, settleMark, type DialogState, type DialogStateField } from "../updates/dialog-state"
+import { readHere, refuseRead, settleRead } from "../updates/own-reads"
 import { dialogForPeer } from "./dialog-for-peer"
 import { applyReadAnswer } from "./read-messages"
 import { lanes } from "./lanes"
@@ -54,16 +55,19 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
     }
     this.marked = dialog.id
     markHere(db, read, false, this)
+    readHere(db, dialog, read, this)
   }
 
   apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "readMessages") throw new Error("invalid")
     const markedAgain = settleMark(db, this.marked, this)
+    settleRead(db, this.marked, this)
     this.stale = !applyReadAnswer(db, this.context.peerId, result.readMessages.updates, { asked, markedAgain })
   }
 
   failed(_error: unknown, db: Db) {
     settleMark(db, this.marked, this)
+    refuseRead(db, this.marked, this)
   }
 }
 
