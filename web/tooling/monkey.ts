@@ -39,8 +39,8 @@ const accepted: { what: RegExp; reason: string }[] = [
     reason: "Playwright's own stand-in for the service worker it blocks.",
   },
   {
-    what: /^focus lost to the page after left click button "(Save|Send Message|Show Invite Link|Join|Create[^"]*)"/,
-    reason: "A form's button is disabled while it works, and Chrome takes the focus from it. Take this out when the forms keep it.",
+    what: /language detection model was required but not available/,
+    reason: "Chrome's own note where it has not downloaded the model; the app then translates without knowing the language.",
   },
 ]
 
