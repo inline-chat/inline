@@ -295,6 +295,19 @@ describe("message row actions", () => {
     expect(s.lastIntent().intent).toMatchObject({ kind: "deleteMessages", clientKeys: ["80"] })
   })
 
+  it("pins a message that is not pinned and unpins one that is", async () => {
+    const s = await setup()
+    const pin = () => s.session.actions.actionsFor(own.id).find((a) => a.id === "pin")!
+    expect(pin().label).toBe("Pin")
+    pin().run({ rowId: own.id, via: "menu" })
+    expect(s.lastIntent().intent).toEqual({ kind: "pinMessage", chatId: cid(5), messageId: own.messageId, unpin: false })
+    s.endpoint.patch({ rows: upserts(chatRow(5, { title: "Ops", pinnedMessageIds: [own.messageId!] })) })
+    await s.flush()
+    expect(pin().label).toBe("Unpin")
+    pin().run({ rowId: own.id, via: "menu" })
+    expect(s.lastIntent().intent).toMatchObject({ kind: "pinMessage", unpin: true })
+  })
+
   it("leaves out what has no hook, and passes the quick action's anchor and button to the picker", async () => {
     const s = await setup()
     // Pin needs no view hook: it is an intent.
@@ -316,6 +329,7 @@ describe("message row actions", () => {
     const actions = messageRowActions(s.session.actions, own.id)
     expect(actions.find((a) => a.id === "delete")?.enabled).toBe(false)
     expect(actions.find((a) => a.id === "reply")?.enabled).toBe(true)
+    expect(s.session.actions.actionsFor(failed.id).find((a) => a.id === "resend")?.enabled).toBe(false)
   })
 })
 
@@ -430,6 +444,9 @@ describe("sidebar row actions", () => {
     const keep = actions.find((a) => a.id === "keep")!
     if (keep.kind === undefined || keep.kind === "action") keep.run()
     expect(s.lastIntent().intent).toEqual({ kind: "setDialogOpen", chatId: cid(5), open: true })
+
+    // Listed in All Chats and not in the sidebar's own list: there is nothing to close.
+    expect(ids(s.session.actions.sidebarActionsFor({ ...temporary.peek()!, temporary: false }))).not.toContain("close")
   })
 
   it("closing the chat on screen leaves it, or it would stay in the list as a temporary row", async () => {
