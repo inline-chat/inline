@@ -7,7 +7,7 @@ import { collapsed, docLines, type ComposerEntity } from "../model"
 import { loadPasteModule, type PasteModule } from "../clipboard"
 import { INTERNAL_MIME } from "../internal"
 import { attachComposer } from "./binding"
-import { domPointToOffset, offsetToDomPoint, readDomText } from "./selection"
+import { domPointToOffset, offsetToDomPoint, readDomText, writeSelection } from "./selection"
 
 const safeUrl = (url: string) => (/^https?:\/\//.test(url) ? url : null)
 const user = "42" as UserID
@@ -524,6 +524,20 @@ describe("clipboard", () => {
     // A selection from a document, with a picture of it: the text.
     drop({ "text/html": "<b>c</b>", "text/plain": "c" })
     expect(files).toHaveLength(3)
+  })
+
+  it("copies rich text for other apps, and pastes its own payload back first", async () => {
+    await loadPasteModule()
+    const { root, controller } = mount(rich())
+    controller.selectAll()
+    writeSelection(root, controller.doc.peek().selection)
+    const copy = clipboard("copy", {})
+    expect(fire(root, copy)).toBe(true)
+    const data = copy.clipboardData!
+    expect(data.getData("text/html")).toBe("hello <b>bold</b> @Mo<br><br>end")
+    controller.deleteSelection()
+    fire(root, clipboard("paste", Object.fromEntries([...data.types].map((type) => [type, data.getData(type)]))))
+    expect(controller.doc.peek().entities.map((entity) => entity.type)).toEqual(["bold", "mention"])
   })
 
   it("pastes sanitized HTML at the caret", async () => {

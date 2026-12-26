@@ -15,6 +15,7 @@ import {
   type Line,
   type Range,
 } from "../model"
+import { pasteModuleIfLoaded } from "../clipboard"
 import { INTERNAL_MIME, type ClipboardContent } from "../internal"
 import { transferFiles } from "./files"
 import { fillLine, isLineElement, lineMatchesDom, renderLine, type ComposerClassNames } from "./render"
@@ -452,14 +453,22 @@ export const attachComposer = (
     controller.paste(content, { plain })
   }
 
+  /** The selection for a clipboard or a drag: text, rich text for other apps, and our own payload, which wins when it comes back. */
+  const writeSelected = (data: DataTransfer) => {
+    const content = controller.selectedContent()
+    data.setData("text/plain", content.text)
+    // The app has the module soon after its first paint; a copy cannot wait for it.
+    const html = pasteModuleIfLoaded()?.contentToHtml(content)
+    if (html) data.setData("text/html", html)
+    data.setData(INTERNAL_MIME, controller.clipboardPayload(content))
+  }
+
   const writeClipboard = (event: ClipboardEvent): boolean => {
     syncSelection()
     const state = controller.doc.peek()
     if (state.selection.anchor === state.selection.focus || !event.clipboardData) return false
-    const content = controller.selectedContent()
     event.preventDefault()
-    event.clipboardData.setData("text/plain", content.text)
-    event.clipboardData.setData(INTERNAL_MIME, controller.clipboardPayload(content))
+    writeSelected(event.clipboardData)
     return true
   }
 
@@ -475,11 +484,7 @@ export const attachComposer = (
     syncSelection()
     const state = controller.doc.peek()
     dragSource = state.selection.anchor === state.selection.focus ? null : selectionRange(state.selection)
-    if (dragSource && event.dataTransfer) {
-      const content = controller.selectedContent()
-      event.dataTransfer.setData("text/plain", content.text)
-      event.dataTransfer.setData(INTERNAL_MIME, controller.clipboardPayload(content))
-    }
+    if (dragSource && event.dataTransfer) writeSelected(event.dataTransfer)
   }
 
   const onDragEnd = () => {

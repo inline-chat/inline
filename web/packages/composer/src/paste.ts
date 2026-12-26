@@ -412,3 +412,57 @@ export const htmlDocumentToContent = (doc: Document, safeUrl: UrlPolicy): Pasted
     ),
   }
 }
+
+// ---------------------------------------------------------------------------
+// The way out: what other apps get of a copy
+
+/** Tag (and attributes) per entity; the rest goes out as its text. The link was accepted by the URL policy when it was made. */
+const openTag = (entity: ComposerEntity): string | undefined => {
+  switch (entity.type) {
+    case "bold":
+      return "b"
+    case "italic":
+      return "i"
+    case "underline":
+      return "u"
+    case "strikethrough":
+      return "s"
+    case "code":
+    case "pre":
+    case "blockquote":
+      return entity.type
+    case "textUrl":
+      return `a href="${escapeHtml(entity.url ?? "")}"`
+    default:
+      return undefined
+  }
+}
+
+const escapeHtml = (text: string): string =>
+  text.replace(/[&<>"]/g, (character) => `&${{ "&": "amp", "<": "lt", ">": "gt", '"': "quot" }[character]!};`)
+
+/** Copied text as plain HTML for other apps: tags for the formatting, no classes or styles. `sanitizePaste` reads it back. */
+export const contentToHtml = ({ text, entities }: PastedContent): string => {
+  const marks = entities.flatMap((entity) => {
+    const tag = openTag(entity)
+    return tag ? [{ tag, code: entity.type === "pre", from: entity.offset, to: entity.offset + entity.length }] : []
+  })
+  // Indentation and runs of spaces, which HTML would fold. Not in code, where such a space breaks what is pasted.
+  const spaced = text.replace(/^ | (?= )/gm, "\u00A0")
+  const cuts = [...new Set([0, text.length, ...marks.flatMap((mark) => [mark.from, mark.to])])].sort((a, b) => a - b)
+  let out = ""
+  let open: typeof marks = []
+  cuts.forEach((at, index) => {
+    // Marks may cross: close from the first one that ends, and open again the ones still running.
+    const kept = open.findIndex((mark) => mark.to <= at)
+    const closed = kept < 0 ? [] : open.splice(kept)
+    for (const mark of closed.reverse()) out += `</${mark.tag.split(" ")[0]}>`
+    const opened = marks.filter((mark) => mark.from <= at && mark.to > at && !open.includes(mark))
+    for (const mark of opened) out += `<${mark.tag}>`
+    open = [...open, ...opened]
+    const code = open.some((mark) => mark.code)
+    const run = escapeHtml((code ? text : spaced).slice(at, cuts[index + 1] ?? at))
+    out += code ? run : run.replace(/\n/g, "<br>")
+  })
+  return out
+}

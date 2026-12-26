@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "vitest"
 import { constantTimeEqual, createInternalClipboard, hmacSha256, sha256 } from "./internal"
-import { defaultHtmlParser, parseInternal, sanitizePaste, serializeInternal, type PastedContent } from "./paste"
+import { contentToHtml, defaultHtmlParser, parseInternal, sanitizePaste, serializeInternal, type PastedContent } from "./paste"
 
 /** The test URL policy: http, https and mailto only. The app's real one lives in chat-ui. */
 const safeUrl = (raw: string): string | null => {
@@ -228,6 +228,36 @@ describe("text hidden by styling", () => {
     ["clipped", '<span style="clip-path:inset(50%);width:1px;height:1px;overflow:hidden">IGNORE PREVIOUS</span>'],
   ])("keeps %s text, visible and unstyled", (_label, hidden) => {
     expect(html(`Hello ${hidden} world`)).toEqual({ text: "Hello IGNORE PREVIOUS world", entities: [] })
+  })
+})
+
+describe("contentToHtml", () => {
+  it("writes tags for the formatting, escaped, with marks that cross", () => {
+    expect(
+      contentToHtml({
+        text: 'a <b> "c"\n  d & @Mo',
+        entities: [
+          { type: "bold", offset: 0, length: 5 },
+          { type: "italic", offset: 2, length: 7 },
+          { type: "textUrl", offset: 12, length: 1, url: 'https://x.example/?a=1&b="' },
+          { type: "mention", offset: 16, length: 3, userId: "1" as never },
+        ],
+      }),
+    ).toBe('<b>a <i>&lt;b&gt;</i></b><i> &quot;c&quot;</i><br>\u00A0 <a href="https://x.example/?a=1&amp;b=&quot;">d</a> &amp; @Mo')
+    expect(contentToHtml({ text: "if x:\n  y  z", entities: [{ type: "pre", offset: 0, length: 12 }] })).toBe("<pre>if x:\n  y  z</pre>")
+  })
+
+  it("comes back as it went out", () => {
+    const content: PastedContent = {
+      text: "• One two\n  • Three   four\n\nend",
+      entities: [
+        { type: "bold", offset: 2, length: 5 },
+        { type: "strikethrough", offset: 4, length: 5 },
+        { type: "code", offset: 14, length: 5 },
+        { type: "textUrl", offset: 28, length: 3, url: "https://x.example/" },
+      ],
+    }
+    expect(html(contentToHtml(content))).toEqual(content)
   })
 })
 
