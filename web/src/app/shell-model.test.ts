@@ -1,7 +1,7 @@
 import { chatId as toChatId, messageId as toMessageId, type UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
-import { navigationCommandIds } from "@inline/view"
+import { navigationCommandIds, opensInWindow } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
 import { layoutStorageKey, type ShellHooks } from "./runtime"
@@ -187,6 +187,7 @@ describe("ShellModel", () => {
     s.shell.registerComposer(pane, composer(calls, "six"))
     await microtasks()
     expect(calls).toEqual(["five", "six"])
+    expect((["here", "otherPane", "newPane", "newTab", "newWindow"] as const).filter(opensInWindow)).toEqual(["here", "otherPane", "newPane"])
   })
 
   const quickSearchShell = (load: () => Promise<(session: AccountSession) => QuickSearchWiring>, document?: Document) => {

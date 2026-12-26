@@ -27,6 +27,7 @@ import {
   type HistoryEntry,
   type FocusRegion,
   type PaneId,
+  opensInWindow,
 } from "@inline/view"
 import { destinationChatId, messageRowActions, type AccountSession, type MessageTarget } from "@inline/view/features"
 import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
@@ -619,7 +620,7 @@ export class ShellModel {
 
   /** The sidebar opened a chat: after a click its composer takes typing, in this pane or one beside it. */
   openedFromSidebar(event: Pick<SidebarOpenEvent, "intent" | "via">): void {
-    if (event.via !== "pointer" || event.intent === "newTab" || event.intent === "newWindow") return
+    if (event.via !== "pointer" || !opensInWindow(event.intent)) return
     this.focusComposerWhenReady()
   }
 
