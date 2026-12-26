@@ -70,10 +70,13 @@ class Account(
 
     /** Who they are. Those that aren't here are asked for, since messages come without the people who wrote them. Someone that nobody knows has no name. */
     suspend fun users(ids: Set<Long>): Map<Long, User> {
-        val gone = nobody.value; val here = store.users(ids)
-        strangers.update { it + (ids - here.keys - gone) }
+        val gone = nobody.value; val here = store.users(ids).filterValues { it.named() }
+        strangers.update { it + (ids - here.keys - gone).filter { id -> id > 0 } }
         return here + (ids - here.keys).intersect(gone).associateWith { User(id = it) }
     }
+
+    /** Of some we only have the number, such as people who were invited and didn't come yet. */
+    private fun User.named() = !(first_name.isNullOrEmpty() && last_name.isNullOrEmpty() && username.isNullOrEmpty())
 
     private suspend fun meet(): Unit = strangers.collect {
         while (true) {
@@ -81,7 +84,7 @@ class Account(
             stubbornly {
                 engine.link.first { it == Link.Online }
                 val found = engine.call(RpcCall(Method.GET_USERS, getUsers = GetUsersInput(some))).getUsers!!.users
-                store.put(found); val gone = some - found.map { it.id }.toSet()
+                store.put(found); val gone = some - found.filter { it.named() }.map { it.id }.toSet()
                 if (gone.isNotEmpty()) { nobody.update { it + gone }; store.people.update { it + 1 } }
             }
             strangers.update { it - some.toSet() }

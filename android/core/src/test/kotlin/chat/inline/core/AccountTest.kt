@@ -6,6 +6,7 @@ import chat.inline.core.engine.Link
 import chat.inline.fixtures.person
 import chat.inline.protocol.Method
 import chat.inline.protocol.RpcError
+import chat.inline.protocol.User
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -66,6 +67,18 @@ class AccountTest {
         assertEquals("", now.getValue(99).first_name.orEmpty()); wait(); assertEquals(2, server.calls.count { it == Method.GET_USERS })
         val then = account.people.value; assertEquals(emptySet(), account.users(setOf(98)).keys); wait(); assertTrue(account.people.value > then); assertEquals(setOf(98L), account.users(setOf(98)).keys)
         away(); server.person(person(61, "New")); assertEquals(emptySet(), account.users(setOf(61)).keys); wait(60); back(); assertEquals("New", account.users(setOf(61))[61]?.first_name)
+    }
+
+    @Test fun `someone who had no name yet gets one`() = world {
+        // Invited, and not signed up at that time. Nobody tells us when they take a name.
+        server.person(User(id = 70)); server.post(TEAM, 70, "x"); start(); wait(); assertEquals(emptySet(), account.users(setOf(70)).keys); wait(); assertEquals(setOf(70L), account.users(setOf(70)).keys)
+        kill(); server.person(person(70, "Late")); start(); wait(); account.users(setOf(70)); wait(); assertEquals("Late", account.users(setOf(70))[70]?.first_name)
+    }
+
+    @Test fun `what isn't sent yet doesn't keep the others from getting a name`() = world {
+        // Before the first connection the phone doesn't know who it belongs to, and the line has no writer.
+        server.person(person(5, "Eve")); start(); wait(); account.users(setOf(0, 5)); wait(); assertEquals("Eve", account.users(setOf(0, 5))[5]?.first_name)
+        val asked = server.calls.size; account.users(setOf(0, 5)); wait(); assertEquals(asked, server.calls.size)
     }
 
     @Test fun `a sent message keeps its place on screen until it is stored`() = world {

@@ -399,6 +399,30 @@ class TroubleTest {
         }
     }
 
+    @Test fun `a thread in one that we are taken out of stays, whatever else is being looked for`() = world {
+        // We were added to another chat at the same time. The phone still looks for that one when the server says that the first one isn't ours.
+        server.chat(12, "Thread", parent = 900); server.chat(13, "In it", parent = 12); server.post(13, BOB, "ours"); start(); wait()
+        var late = 0L; server.refuse = { late = if (it.getUpdates?.bucket?.chat != null) 1_000 else if (it.method == Method.GET_CHATS) 3_000 else 0; null }
+        server.later = { answer -> val wait = late; if (wait > 0) test.backgroundScope.launch { delay(wait); answer() } else answer() }; away(); server.takeOut(12); server.chat(30, "New", open = false); server.add(30); back(20); assertEquals(setOf(TEAM, 13), ids().toSet()); kill(); start(); wait(); assertEquals(setOf(TEAM, 13), ids().toSet())
+    }
+
+    @Test fun `an old refusal doesn't take away a thread that was given back since`() = world {
+        server.chat(12, "Thread", parent = 900); server.post(12, BOB, "one"); start(); wait()
+        var held = false; server.refuse = { held = it.getUpdates?.bucket?.chat != null; null }; server.later = { answer -> if (held) test.backgroundScope.launch { delay(2_000); answer() } else answer() }
+        server.takeOut(12); wait(1); server.putBack(12); wait(20); assertEquals(setOf(TEAM, 12), ids().toSet())
+    }
+
+    @Test fun `a direct chat that was cleared while everything is read first keeps what was written since`() = world {
+        server.chat(30, "", with = person(30, "Dee")); server.post(30, 30, "old"); slow(Method.GET_ME, 2_000); start(); wait(1)
+        server.clear(30); server.post(30, 30, "new"); wait(20)
+        val chat = account.chat(30).first()!!; assertEquals("new", chat.newest?.message); assertEquals(1, chat.dialog.unread_count); assertEquals(listOf("new"), texts(30))
+    }
+
+    @Test fun `what was deleted from a direct chat while everything is read first is gone here too`() = world {
+        server.chat(30, "", with = person(30, "Dee")); server.post(30, 30, "kept"); val last = server.post(30, 30, "gone"); slow(Method.GET_CHATS, 2_000); start(); wait(1)
+        server.delete(30, last.id); wait(20); val chat = account.chat(30).first()!!; assertEquals("kept", chat.newest?.message); assertEquals(1, chat.dialog.unread_count)
+    }
+
     @Test fun `what has no number isn't lost while everything is read anew`() = world {
         repeat(3) { server.post(TEAM, BOB, "$it") }; server.chat(20, "Two", space = 5); start(); val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait()
         slow(Method.GET_CHATS, 2_000); server.deleteSpace(5); wait(1); server.react(TEAM, 1, BOB, "+"); wait(); assertEquals(1, lines(TEAM).lines.last().message.reactions?.reactions?.size); watching.cancel()
@@ -415,6 +439,13 @@ class TroubleTest {
         // Written in the last half of a second, the server says it was the next one, and deletes it with those before that.
         start(); wait(); server.post(TEAM, BOB, "kept?"); delay(700); val late = server.post(TEAM, BOB, "late"); delay(20_000); server.clear(TEAM, before = late.date); wait()
         assertEquals(server.messages(TEAM).map { it.second }, texts(TEAM)); assertEquals(server.newest(TEAM), account.chat(TEAM).first()?.newest?.id); assertEquals(server.unread(TEAM), unread())
+    }
+
+    @Test fun `what is newer than those before a day stays when one of them is in doubt`() = world {
+        repeat(5) { server.post(TEAM, BOB, "$it") }; start(); wait(); delay(700); val late = server.post(TEAM, BOB, "late"); delay(20_000); repeat(70) { server.post(TEAM, BOB, "n$it") }; server.readElsewhere(TEAM, null)
+        val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait(); while (!lines(TEAM, 500).complete) account.older(TEAM, lines(TEAM, 500)); watching.cancel(); kill(); start(); wait()
+        server.calls.clear(); server.clear(TEAM, before = late.date); wait(); assertEquals(List(70) { "n$it" }, texts(TEAM, 500)); assertEquals(0, server.calls.count { it == Method.GET_CHAT })
+        while (!lines(TEAM, 500).complete) account.older(TEAM, lines(TEAM, 500)); assertEquals(server.messages(TEAM).map { it.second }, texts(TEAM, 500))
     }
 
     @Test fun `the list shows what was written before a long call`() = world {

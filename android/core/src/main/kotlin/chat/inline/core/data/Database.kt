@@ -164,7 +164,7 @@ interface Tables {
     @Query("SELECT COUNT(*) FROM message WHERE chat = :chat AND id > :read AND counts") suspend fun unread(chat: Long, read: Long): Int
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(row: MessageRow)
     @Query("DELETE FROM message WHERE chat = :chat AND id = :id") suspend fun removeMessage(chat: Long, id: Long): Int
-    @Query("SELECT EXISTS(SELECT 1 FROM message WHERE chat = :chat AND date = :date)") suspend fun anyAt(chat: Long, date: Long): Boolean
+    @Query("SELECT MAX(id) FROM message WHERE chat = :chat AND date = :date") suspend fun lastAt(chat: Long, date: Long): Long?
     @Query("DELETE FROM message WHERE chat = :chat AND date < :before") suspend fun removeMessages(chat: Long, before: Long)
 
     @Query("SELECT * FROM outgoing WHERE chat = :chat ORDER BY place DESC") suspend fun outgoing(chat: Long): List<OutgoingRow>

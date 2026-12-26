@@ -169,12 +169,18 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
 
     /** Someone took us out of a thread that is in a chat of others, and we see it no more. What the account hears doesn't say that. The threads in it can still be ours. */
     fun takeOut(thread: Long) = synchronized(this) {
-        val room = rooms.remove(thread)!!; left[thread] = listOf(room); push(changeAccount(Update(chat_permissions = UpdateChatPermissions(thread))))
+        val room = rooms.remove(thread)!!; left[thread] = listOf(room); tellRights(thread)
         push(room.change(Update(participant_delete = UpdateChatParticipantDelete(thread, me.id))))
+    }
+    /** What we may do in a thread and in all that are in it. The account keeps that. It is only said at once when all of them are ours. */
+    private fun tellRights(thread: Long) {
+        fun under(chat: Long): List<Long> = rooms.values.filter { it.chat.parent_chat_id == chat }.map { it.chat.id }.flatMap { listOf(it) + under(it) }
+        val of = listOf(thread) + under(thread); val updates = of.map { changeAccount(Update(chat_permissions = UpdateChatPermissions(it))) }
+        if (of.all { it in rooms }) push(*updates.toTypedArray())
     }
     fun putBack(thread: Long) = synchronized(this) {
         val room = left.remove(thread)!!.single(); rooms[thread] = room; room.change(Update(participant_add = UpdateChatParticipantAdd(thread, ChatParticipant(user_id = me.id))))
-        push(Update(chat_has_new_updates = UpdateChatHasNewUpdates(thread, peer_id = room.chat.peer_id, update_seq = room.changes.size))); push(changeAccount(Update(chat_permissions = UpdateChatPermissions(thread))))
+        push(Update(chat_has_new_updates = UpdateChatHasNewUpdates(thread, peer_id = room.chat.peer_id, update_seq = room.changes.size))); tellRights(thread)
     }
 
     /** Nobody who isn't connected hears of that. */
@@ -234,7 +240,7 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
             message.ping?.let { give(ServerProtocolMessage(pong = Pong(it.nonce))) }
             message.rpc_call?.let { call ->
                 calls += call.method
-                val no = refuse(call)
+                val no = refuse(call) ?: RpcError.Code.BAD_REQUEST.takeIf { call.getUsers?.user_ids?.let { ids -> ids.size !in 1..50 || ids.any { it <= 0 } } == true }
                 // Through bytes and back, so that nothing works here that doesn't on a real connection.
                 val answer = if (no != null) null else answer(this, RpcCall.ADAPTER.decode(call.encode()))
                 if (loseAnswerTo == call.method) { loseAnswerTo = null; close(); return@let }
@@ -280,7 +286,7 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
                     else GetUpdatesResult(updates = page, seq = input.start_seq + page.size, final_ = page.size == missing.size, result_type = if (page.isEmpty()) GetUpdatesResult.ResultType.RESULT_TYPE_EMPTY else GetUpdatesResult.ResultType.RESULT_TYPE_SLICE, sidecars = beside))
             }
         }
-        Method.GET_USERS -> { val ids = call.getUsers!!.user_ids; check(ids.size in 1..50); RpcResult(getUsers = GetUsersResult(named(ids))) }
+        Method.GET_USERS -> RpcResult(getUsers = GetUsersResult(named(call.getUsers!!.user_ids).map { it.copy(min = true) }))
         Method.SEND_MESSAGE -> {
             val input = call.sendMessage!!; val room = room(input.peer_id); var made: Update? = null
             room?.let {
