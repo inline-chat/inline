@@ -237,7 +237,7 @@ export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean
           )}
         </For>
       </div>
-      <Show when={picker().emptyText.get()}>{(text) => <p {...stylex.attrs(styles.listStatus)}>{text()}</p>}</Show>
+      <Show when={picker().statusText.get()}>{(text) => <p {...stylex.attrs(styles.listStatus)}>{text()}</p>}</Show>
       <Show when={!props.embedded}>
         <div {...stylex.attrs(styles.addActions)}>
           <Button size="small" onClick={() => picker().close()}>

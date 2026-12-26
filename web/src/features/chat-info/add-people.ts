@@ -197,9 +197,9 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     return value === undefined || (value.kind === "roster" && value.loading && everyone.get().length === 0)
   })
 
-  /** Why there is nobody to show; undefined when there is. */
-  const emptyText = computed(() => {
-    if (matches.get().length > 0) return undefined
+  /** Under the list: why there is nobody, or that there may be more. */
+  const statusText = computed(() => {
+    if (matches.get().length > 0) return searchFailed.get() ? "Couldn't look for more people." : undefined
     if (loading.get()) return "Loading people…"
     if (membersList.get()) return query.get() ? "No one matches." : "Everyone here is already in this chat."
     if (searchFailed.get()) return "Couldn't look for people."
@@ -221,11 +221,13 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     onAction: (id) => toggle(id as UserID),
   })
 
-  // A new query puts the cursor on the first match.
+  // A new query puts the cursor on the first match; people who come or move meanwhile leave it where it is.
+  let cursorQuery: string | undefined
   const stopCursor: Dispose = effect(() => {
-    query.get()
+    const text = open.get() ? query.get() : undefined
     matches.get()
-    untracked(() => listbox.syncActive("first"))
+    untracked(() => listbox.syncActive(text === cursorQuery ? "keep" : "first"))
+    cursorQuery = text
   })
 
   const pickedSignals = new Map<UserID, ReadSignal<boolean>>()
@@ -306,7 +308,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     pickedPeople,
     isPicked,
     open: () => open.set(true),
-    emptyText,
+    statusText,
     /** The picked people's IDs, in the order picked. */
     pickedIds: picked as ReadSignal<readonly UserID[]>,
     close,
