@@ -106,6 +106,8 @@ export type SidebarCallbacks = {
 export type SidebarControllerOptions = {
   readonly model: SidebarSource
   readonly density?: SidebarDensity
+  /** Rows for a finger. Default false. */
+  readonly touch?: boolean
   /** Whether the list has a "New thread" row (the view draws it, in `gap`). Default false. */
   readonly newThread?: boolean
   /**
@@ -157,7 +159,6 @@ const sameNumbers = (a: readonly number[], b: readonly number[]) =>
 export class SidebarController {
   readonly model: SidebarSource
   readonly metrics: RowMetrics
-  readonly density: SidebarDensity
   readonly os: OS
   readonly label: string
   /** The listbox's ID; option IDs derive from it. */
@@ -229,8 +230,7 @@ export class SidebarController {
 
   constructor(options: SidebarControllerOptions) {
     this.model = options.model
-    this.density = options.density ?? "standard"
-    this.metrics = rowMetrics(this.density)
+    this.metrics = rowMetrics(options.density ?? "standard", options.touch)
     this.os = options.os ?? detectOS(typeof navigator === "undefined" ? undefined : navigator)
     this.label = options.label ?? LIST_LABEL
     this.listId = `sidebar-list-${nextListId++}`
@@ -532,7 +532,12 @@ export class SidebarController {
 
   /** What stands in the gap: the line, and "New thread" below it. Placed here, as the rows are. */
   readonly line: Part = { attach: (element) => this.#attachInGap(element, () => 0) }
-  readonly newThread: Part = { attach: (element) => this.#attachInGap(element, (gap) => gap.line) }
+  readonly newThread: Part = {
+    attach: (element) => {
+      this.#sizeRow(element)
+      return this.#attachInGap(element, (gap) => gap.line)
+    },
+  }
 
   // MARK: Commands
 
@@ -821,10 +826,16 @@ export class SidebarController {
     element.tabIndex = key === current ? 0 : -1
   }
 
+  /** A row's painted box: its place less the 1 px between two. */
+  #sizeRow(element: HTMLElement): void {
+    element.style.height = `${this.metrics.rowHeight - 1}px`
+  }
+
   #attachSlot(slot: number, element: HTMLElement): Dispose {
     this.#slotElements[slot] = element
     this.#slotOfElement.set(element, slot)
     element.setAttribute("role", "option")
+    this.#sizeRow(element)
     const key = this.slotKeys.peek()[slot]
     this.#place(element, key, this.#index.peek(), this.displayKeys.peek().length, this.currentKey.peek())
     if (key !== undefined && this.#pendingFocus === key) {

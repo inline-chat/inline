@@ -211,6 +211,8 @@ const styles = stylex.create({
     transitionDuration: motion.durationFast,
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: "1px",
+    // A finger may land anywhere in the row's height.
+    "::before": { content: { default: null, "@media (pointer: coarse)": "''" }, position: "absolute", inset: "-13px" },
   },
   trackOn: { backgroundColor: color.accent, borderColor: color.accent },
   disabled: { opacity: 0.5 },

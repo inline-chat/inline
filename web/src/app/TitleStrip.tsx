@@ -27,11 +27,11 @@ export function TitleStrip(props: {
   return (
     <header {...stylex.attrs(styles.strip, props.tone === "sidebar" && styles.sidebar)}>
       <Show when={leading()}>
-        <div {...stylex.attrs(styles.controls)}>{leading()}</div>
+        <div {...stylex.attrs(styles.controls, styles.leading)}>{leading()}</div>
       </Show>
       <div {...stylex.attrs(styles.title)}>{props.children}</div>
       <Show when={trailing()}>
-        <div {...stylex.attrs(styles.controls)}>{trailing()}</div>
+        <div {...stylex.attrs(styles.controls, styles.trailing)}>{trailing()}</div>
       </Show>
     </header>
   )
@@ -45,6 +45,8 @@ export function StripTitle(props: { children: JSX.Element }) {
     </h1>
   )
 }
+
+const TOUCH = "@media (pointer: coarse)"
 
 const styles = stylex.create({
   strip: {
@@ -68,6 +70,9 @@ const styles = stylex.create({
     gap: space.xs,
     flexShrink: 0,
   },
+  // Buttons for a finger have room around their icon: it hangs out, so the icons keep their place and the title its width.
+  leading: { marginInline: { default: null, [TOUCH]: "-8px" } },
+  trailing: { marginInlineEnd: { default: null, [TOUCH]: "-8px" } },
   title: {
     display: "flex",
     flexDirection: "column",

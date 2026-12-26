@@ -71,7 +71,6 @@ export function SidebarRow(props: SidebarRowProps) {
       aria-selected={selected()}
       {...sx(
         styles.row,
-        compact() ? styles.rowCompact : styles.rowStandard,
         key() === undefined && styles.empty,
         !!item()?.selected && styles.selected,
         closable() && styles.closable,
@@ -145,7 +144,7 @@ export function NewThreadRow(props: { controller: SidebarController; onPress: ()
       type="button"
       onMouseDown={keepFocus}
       onClick={() => props.onPress()}
-      {...sx(styles.row, compact() ? styles.rowCompact : styles.rowStandard, styles.newThread)}
+      {...stylex.attrs(styles.row, styles.newThread)}
     >
       <span aria-hidden="true" {...sx(styles.avatar, compact() ? styles.avatarCompact : styles.avatarStandard)}>
         <NewThreadIcon />
@@ -387,8 +386,6 @@ const styles = stylex.create({
     willChange: "transform",
     contain: "layout paint style",
   },
-  rowStandard: { height: "39px" },
-  rowCompact: { height: "29px" },
   newThread: {
     // Over the list, which covers its place; under a dragged row.
     zIndex: 1,

@@ -20,7 +20,7 @@ import * as stylex from "@stylexjs/stylex"
 import { children, createMemo, For, Repeat, Show, untrack } from "solid-js"
 import type { SidebarActions } from "./actions"
 import type { SidebarTypingSource } from "./activity"
-import type { SidebarDensity } from "./geometry"
+import { touchFirst, type SidebarDensity } from "./geometry"
 import type { SidebarHandle } from "./handle"
 import { ArrowDownIcon } from "./icons"
 import type { OpenIntentMap } from "./keyboard"
@@ -93,11 +93,12 @@ export function SidebarView(props: SidebarViewProps) {
   // A memo: the app reads it from one of our signals, which the factory below does not track.
   const density = createMemo(() => props.density ?? "standard")
   const newThread = createMemo(() => props.onNewThread !== undefined)
-  // Rebuilt when the model, density, ready, handle, os or label change (read here, tracked).
+  // Rebuilt when the model, density, pointer, ready, handle, os or label change (read here, tracked).
   const controller = createDerivedModel(() => {
     const built = new SidebarController({
       model: props.model,
       density: density(),
+      touch: touchFirst.get(),
       newThread: newThread(),
       ...(props.ready ? { ready: props.ready } : {}),
       ...(props.failed ? { failed: props.failed } : {}),
@@ -202,7 +203,7 @@ function FirstLoad(props: { controller: SidebarController }) {
       </span>
       <For each={GHOST_ROWS}>
         {(index) => (
-          <div aria-hidden="true" {...sx(styles.ghostRow, compact() ? styles.ghostCompact : styles.ghostStandard)}>
+          <div aria-hidden="true" {...sx(styles.ghostRow, dynamic.height(`${props.controller.metrics.rowHeight}px`))}>
             <span {...sx(styles.ghostAvatar, compact() ? styles.ghostAvatarCompact : styles.ghostAvatarStandard)} />
             <span {...stylex.attrs(styles.ghostLines)}>
               <span {...sx(styles.ghostBar, dynamic.width(`${55 + ((index * 37) % 35)}%`))} />
@@ -326,8 +327,6 @@ const styles = stylex.create({
     paddingInlineStart: "19px",
     paddingInlineEnd: "14px",
   },
-  ghostStandard: { height: "40px" },
-  ghostCompact: { height: "30px" },
   ghostAvatar: { flexShrink: 0, borderRadius: radius.pill, backgroundColor: color.quaternaryLabel },
   ghostAvatarStandard: { width: "30px", height: "30px" },
   ghostAvatarCompact: { width: "22px", height: "22px" },
@@ -423,5 +422,6 @@ const styles = stylex.create({
 
 const dynamic = stylex.create({
   below: (value: string) => ({ insetBlockStart: value }),
+  height: (value: string) => ({ height: value }),
   width: (value: string) => ({ width: value }),
 })

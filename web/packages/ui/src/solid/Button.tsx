@@ -168,7 +168,7 @@ const styles = stylex.create({
 })
 
 const sizes = stylex.create({
-  small: { height: size.controlSmall, paddingInline: space.md, fontSize: font.sizeCallout },
+  small: { minWidth: size.controlSmall, height: size.controlSmall, paddingInline: space.md, fontSize: font.sizeCallout },
   regular: { height: size.control, paddingInline: space.lg, fontSize: font.sizeBody },
   large: { height: size.controlLarge, paddingInline: space.xl, fontSize: font.sizeTitle3 },
 })

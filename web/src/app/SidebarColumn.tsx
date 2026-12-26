@@ -10,6 +10,7 @@ import { ContextMenuController } from "@inline/ui"
 import { IconButton, keepFocus, MenuContent } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
+import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { SIDEBAR_ITEM_SIZES } from "@inline/ui/theme"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -217,6 +218,8 @@ function NewButton(props: { shell: ShellModel }) {
   )
 }
 
+const TOUCH = "@media (pointer: coarse)"
+
 const styles = stylex.create({
   column: {
     display: "flex",
@@ -236,7 +239,7 @@ const styles = stylex.create({
     alignItems: "center",
     alignSelf: "flex-start",
     gap: space.sm,
-    blockSize: "28px",
+    blockSize: size.control,
     marginInlineStart: `calc(-1 * ${space.sm})`,
     paddingInline: space.sm,
     borderWidth: 0,
@@ -260,16 +263,16 @@ const styles = stylex.create({
     paddingInline: "12px",
   },
   footerButton: {
-    inlineSize: "26px",
-    blockSize: "26px",
+    inlineSize: { default: "26px", [TOUCH]: "40px" },
+    blockSize: { default: "26px", [TOUCH]: "40px" },
     borderRadius: "8px",
     color: { default: color.iconGray, ":hover": color.secondaryLabel },
   },
   slot: { position: "relative", display: "inline-flex" },
   dot: {
     position: "absolute",
-    insetBlockStart: "3px",
-    insetInlineEnd: "3px",
+    insetBlockStart: { default: "3px", [TOUCH]: "10px" },
+    insetInlineEnd: { default: "3px", [TOUCH]: "10px" },
     inlineSize: "6px",
     blockSize: "6px",
     borderRadius: radius.pill,

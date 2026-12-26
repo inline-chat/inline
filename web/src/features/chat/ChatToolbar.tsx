@@ -192,6 +192,7 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     gap: space.xs,
+    minBlockSize: size.control,
     paddingBlock: "2px",
     paddingInline: space.xs,
     borderWidth: 0,
