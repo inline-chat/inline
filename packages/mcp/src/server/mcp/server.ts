@@ -36,7 +36,8 @@ const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 const MAX_UPLOAD_REDIRECTS = 3
 const UPLOAD_DNS_TIMEOUT_MS = 5_000
 const UPLOAD_FETCH_TIMEOUT_MS = 15_000
-const SUPPORTED_PHOTO_MIME = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"])
+// The server refuses other image types as photos, so they go as documents.
+const SUPPORTED_PHOTO_MIME = new Set(["image/jpeg", "image/png"])
 const SUPPORTED_VIDEO_MIME = new Set(["video/mp4"])
 const DEFAULT_RESOURCE_METADATA_URL = "https://mcp.inline.chat/.well-known/oauth-protected-resource"
 // Retained view implementations are intentionally unused until the app UI is enabled in source.
@@ -504,7 +505,9 @@ function ensureUploadFileName(input: string | undefined, type: InlineUploadedMed
 
 function isSupportedPhoto(params: { mime?: string; ext?: string }): boolean {
   if (params.mime && SUPPORTED_PHOTO_MIME.has(params.mime)) return true
-  return params.ext === "jpg" || params.ext === "jpeg" || params.ext === "png" || params.ext === "gif" || params.ext === "webp"
+  // A URL ending in .jpg can still serve WebP.
+  if (params.mime === "image/webp" || params.mime === "image/gif") return false
+  return params.ext === "jpg" || params.ext === "jpeg" || params.ext === "png"
 }
 
 function isSupportedVideo(params: { mime?: string; ext?: string }): boolean {

@@ -916,6 +916,53 @@ describe("createInlineApi", () => {
     } finally { await api.close() }
   })
 
+  /** A chat whose history pages like the server's: newest ID first, below `offsetId`. */
+  function historyFixture(history: Message[], dialog: { unreadCount: number; readMaxId: bigint }) {
+    const { api, state } = canonicalReadFixture()
+    Object.assign(state.dialog, dialog)
+    const invokeFixture = realtimeSdk.client.invoke.getMockImplementation()!
+    realtimeSdk.client.invoke.mockImplementation(async (method, input) => {
+      if (method !== Method.GET_CHAT_HISTORY) return invokeFixture(method, input)
+      const { offsetId, limit } = input.getChatHistory
+      const below = [...history].sort((a, b) => Number(b.id - a.id)).filter((row) => offsetId == null || row.id < offsetId)
+      return { getChatHistory: { messages: below.slice(0, limit) } }
+    })
+    return api
+  }
+  const range = (count: number, make: (index: number) => Message) => Array.from({ length: count }, (_, index) => make(index))
+
+  it("finds messages from a start time behind older ones that were added later", async () => {
+    const api = historyFixture([
+      ...range(300, (index) => ({ ...message(BigInt(index + 1), 7n, 2n, "before"), date: 1_000n })),
+      { ...message(301n, 7n, 2n, "the prompt"), date: 5_000n },
+      // Turns copied in from a coding agent: new IDs, original times.
+      ...range(60, (index) => ({ ...message(BigInt(302 + index), 7n, 2n, "copied"), date: 2_000n })),
+      { ...message(362n, 7n, 2n, "the reply"), date: 5_001n },
+    ], { unreadCount: 0, readMaxId: 362n })
+    try {
+      const result = await api.recentMessages({ chatId: 7n, since: 4_000n, limit: 50 })
+      expect(result.messages.map((row) => row.id)).toEqual([362n, 301n])
+      expect(result.nextOffsetId).toBeNull()
+      // It still ends early instead of reading the whole chat.
+      expect(result.scannedCount).toBeLessThan(362)
+    } finally { await api.close() }
+  })
+
+  it("returns only what Inline counts as unread, past 50 in one chat", async () => {
+    const api = historyFixture([
+      ...range(100, (index) => message(BigInt(index + 1), 7n, 2n, "unread")),
+      { ...message(101n, 7n, 3n, "silent progress"), countsAsUnread: false },
+      { ...message(102n, 7n, 1n, "my own"), out: true },
+    ], { unreadCount: 100, readMaxId: 0n })
+    try {
+      const first = await api.unreadMessages({ limit: 1 })
+      expect(first.items.map(({ message: row }) => row.id)).toEqual([100n])
+      const all = await api.unreadMessages({ limit: 200 })
+      expect(all.items).toHaveLength(100)
+      expect(all.items.every(({ message: row }) => row.message === "unread")).toBe(true)
+    } finally { await api.close() }
+  })
+
   it("omits unavailable optional public author labels while returning the authorized page", async () => {
     const { api, state } = canonicalReadFixture()
     state.usersFailure = true
