@@ -17,7 +17,7 @@ import type { RowKey } from "@inline/core-protocol"
 import { isComposingEvent } from "@inline/view"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { For, Show } from "solid-js"
+import { For, Show, untrack } from "solid-js"
 import type { UserID } from "@inline/ids"
 import type { AddPeopleModel } from "./add-people"
 import { NOTIFICATION_CHOICES, type ChatInfoModel, type ControlId, type NotificationChoice } from "./chat-info-model"
@@ -239,7 +239,7 @@ function AddPeopleRow(props: {
   const picked = () => props.model.isPicked(props.userId).get()
   return (
     <div
-      ref={attach(props.model.listbox.option(props.userId))}
+      ref={attach(untrack(() => props.model.listbox.option(props.userId)))}
       aria-selected={picked() ? "true" : "false"}
       {...sx(styles.row, props.model.listbox.isActive(props.userId).get() && styles.rowActive)}
     >

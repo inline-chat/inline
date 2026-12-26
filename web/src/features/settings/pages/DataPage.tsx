@@ -3,7 +3,7 @@
 import type { Platform } from "@inline/platform"
 import { attach, createDerivedModel } from "@inline/reactive/solid"
 import { Button } from "@inline/ui/solid"
-import { createMemo, Show } from "solid-js"
+import { createMemo, Show, untrack } from "solid-js"
 import { ClearMediaAction, clearMediaStatusText, refreshEstimateOnShow } from "../controls"
 import { formatUsage, persistenceCopy } from "../format"
 import { Note, Row, Section } from "../Rows"
@@ -44,7 +44,7 @@ export function DataPage(props: {
 
   return (
     // The platform is fixed for the page's life, so this part is made once.
-    <div ref={attach(refreshEstimateOnShow(props.platform.storage))}>
+    <div ref={attach(untrack(() => refreshEstimateOnShow(props.platform.storage)))}>
       <Section title="Storage">
         <Row model={props.model} item="storageUsage" control={() => <Note live>{usage()}</Note>} />
         <Row

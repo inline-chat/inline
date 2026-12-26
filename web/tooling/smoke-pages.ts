@@ -8,8 +8,9 @@
  *   bun tooling/smoke-pages.ts --base http://localhost:8011
  *   bun tooling/smoke-pages.ts --base ... lab-sidebar.html "?demo=small"
  *
- * The demo account also opens two chats and Settings: a pane's views are
- * created on the first open, so their warnings show only then.
+ * The demo account also opens two chats, Settings, its Data & Storage page and
+ * a search for people in New Thread: a pane's views are created on the first
+ * open, so their warnings show only then.
  *
  * Every page also gets the dynamic-style check: each StyleX variable an
  * element sets inline (`--x-...`) must be one some stylesheet reads. StyleX's
@@ -94,6 +95,13 @@ try {
         await page.waitForTimeout(1_000)
       }
       await page.getByRole("button", { name: "Settings", exact: true }).click({ timeout: 10_000 })
+      await page.waitForTimeout(500)
+      await page.getByRole("option", { name: "Data & Storage" }).click({ timeout: 10_000 })
+      await page.getByText("Persistent Storage").waitFor({ timeout: 10_000 })
+      // The team demo, whose people have names to search for.
+      await page.goto(`${base}/new?demo=team`)
+      await page.getByLabel("Search people").fill("noah", { timeout: 20_000 })
+      await page.getByRole("listbox", { name: "People" }).getByRole("option").first().waitFor({ timeout: 20_000 })
       await page.waitForTimeout(500)
     }
     const unread = await page.evaluate(() => {
