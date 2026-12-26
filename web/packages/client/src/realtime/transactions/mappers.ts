@@ -29,6 +29,7 @@ import {
   settleUpdatedMessage,
 } from "../updates/deferred-message-updates"
 import { unansweredDialogState } from "./dialog-intent"
+import { settledAddress } from "./signed-address"
 import { dialogSnapshotState, dialogStateSince, markIsNewer, type DialogState } from "../updates/dialog-state"
 import { changedSince, noteChange } from "../updates/account-context"
 import { applyEarlyRead, chatCursor, countFromCopy, countOfNewChat, startCount } from "../updates/unread-count"
@@ -117,6 +118,13 @@ export const upsertUser = (db: Db, user: User) => {
       : undefined,
   }
   const existing = db.get(db.ref(DbObjectKind.User, id))
+  const photo = model.profilePhoto
+  const shown = existing?.profilePhoto
+  if (photo && shown) {
+    // A copy may name the photo and leave the address out: the same photo is still at the one that is known.
+    const same = photo.photoId !== undefined && photo.photoId === shown.photoId
+    photo.cdnUrl = settledAddress(shown.cdnUrl, photo.cdnUrl) ?? (same ? shown.cdnUrl : undefined)
+  }
   if (existing && !user.min) clearOmitted(db, existing, model, CLEARABLE_USER_FIELDS)
   upsert(db, model)
 }
