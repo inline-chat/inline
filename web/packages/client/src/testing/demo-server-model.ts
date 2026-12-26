@@ -210,7 +210,7 @@ export class DemoServerModel extends ServerModel {
     this.spaceCalls = new DemoSpaceCalls(this, account)
     this.threadCalls = new DemoThreadCalls(this)
     this.userSettings = UserSettings.create({
-      notificationSettings: { mode: NotificationSettings_Mode.ALL, silent: false, disableDmNotifications: false },
+      notificationSettings: { mode: NotificationSettings_Mode.ALL, silent: false, disableDmNotifications: false, reactions: true },
       composeSettings: { replacePastedLinksWithTitles: true },
     })
     // A fresh replica starts below the user bucket's head, so its first sync

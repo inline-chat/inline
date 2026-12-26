@@ -126,8 +126,8 @@ export function ReactionsSwitch(props: { session: AccountSession; ids: RowIds })
           </Note>
         )}
       </Show>
-      {/* Not before the settings are here: a change is saved together with the others of its group. */}
-      <Show when={settings.row.get()}>
+      {/* Not before the server has said it (it is not stored here): On would be a guess. */}
+      <Show when={settings.row.get()?.notifications?.reactions !== undefined}>
         <SettingSwitch
           value={shown.on}
           onChange={(on) => {
