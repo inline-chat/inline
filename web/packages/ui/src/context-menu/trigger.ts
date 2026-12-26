@@ -8,7 +8,9 @@
  * menu's code first. No menu code is imported here.
  *
  * Long press on touch devices arrives as the platform's `contextmenu` event,
- * like a secondary click. Shift+F10 is also taken from `keydown`, because
+ * like a secondary click. Not on iPhone and iPad, where every browser is
+ * WebKit and sends none: there a finger held still sends one itself
+ * (`holdToOpen`), and all else goes on as with the platform's. Shift+F10 is also taken from `keydown`, because
  * some browsers (Chromium and Safari on macOS) fire no `contextmenu` for it;
  * where the platform fires one after our keydown, it is swallowed.
  *
@@ -69,6 +71,68 @@ const sameRange = (a: Range | undefined, b: Range | undefined): boolean =>
     a.endContainer === b.endContainer &&
     a.endOffset === b.endOffset)
 
+/** iPadOS calls itself a Mac; no Mac has a touch screen. */
+const isAppleTouch = ({ navigator }: Window): boolean =>
+  /iP(hone|ad|od)/.test(navigator.platform) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+
+/** A little before iOS selects the word under the finger. */
+const HOLD_MS = 450
+/** How far a finger held still may drift (px). */
+const HOLD_SLOP = 10
+
+/** The press a nested region is already timing. */
+let timed: TouchEvent | undefined
+
+/**
+ * The start of a touch that may be a long press: a finger that stays for
+ * `HOLD_MS` sends `contextmenu` to what it is on. Moving, a scroll, a second
+ * finger or letting go calls it off. When a menu took it, the end of the touch
+ * is kept from becoming a click, which would press what is under the menu or
+ * close it.
+ */
+const holdToOpen = (event: TouchEvent): void => {
+  const { target } = event
+  const touch = event.touches[0]
+  if (!(target instanceof Element) || !touch || event.touches.length > 1 || event === timed) return
+  const doc = target.ownerDocument
+  const view = doc.defaultView
+  if (!view || !isAppleTouch(view)) return
+  timed = event
+  // Selecting text and the callout are what iOS does with a long press. Links and text fields keep them:
+  // regions leave those to the browser.
+  const style = target.closest("a[href], input, textarea, [contenteditable]") ? undefined : (target as HTMLElement).style
+  const suppress = (value: string) => {
+    style?.setProperty("-webkit-touch-callout", value)
+    style?.setProperty("-webkit-user-select", value)
+  }
+  suppress("none")
+  let opened = false
+  const timer = view.setTimeout(() => {
+    const request = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, composed: true, button: 2, clientX: touch.clientX, clientY: touch.clientY })
+    opened = !target.dispatchEvent(request)
+  }, HOLD_MS)
+  const cancel = () => view.clearTimeout(timer)
+  const finish = (end: Event) => {
+    cancel()
+    if (opened && end.type === "touchend" && end.cancelable) end.preventDefault()
+    suppress("")
+    disposeAll(disposers)
+  }
+  const disposers = [
+    listen(target, "touchmove", (move: TouchEvent) => {
+      const now = move.touches[0]
+      if (!now || Math.hypot(now.clientX - touch.clientX, now.clientY - touch.clientY) > HOLD_SLOP) cancel()
+    }, { passive: true }),
+    listen(doc, "touchstart", cancel, { capture: true, passive: true }),
+    listen(doc, "scroll", cancel, { capture: true, passive: true }),
+    // Should the platform ever send its own, that one is the request.
+    listen(doc, "contextmenu", (own: MouseEvent) => own.isTrusted && cancel(), true),
+    // Touch events go to where the touch began, also once that has left the page.
+    listen(target, "touchend", finish, { passive: false }),
+    listen(target, "touchcancel", finish),
+  ]
+}
+
 export class ContextMenuTrigger {
   readonly #options: ContextMenuTriggerOptions
   /** Set by a pointer press, cleared by a key press: tells pointer and keyboard requests apart. */
@@ -94,6 +158,7 @@ export class ContextMenuTrigger {
         })
       }
       const disposers: Dispose[] = [
+        listen(element, "touchstart", holdToOpen, { passive: true }),
         listen(
           element,
           "pointerdown",
