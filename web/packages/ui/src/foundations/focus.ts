@@ -153,7 +153,10 @@ export const activateFocusScope = (container: HTMLElement, options: FocusScopeOp
           focusElement(container)
           return
         }
-        if (event.shiftKey && (current === first || current === container)) {
+        // Also from something before the first stop that is not one itself, as a surface that took the focus.
+        const atStart = current === first || (current !== null && !list.includes(current as HTMLElement) &&
+          (first.compareDocumentPosition(current) & Node.DOCUMENT_POSITION_PRECEDING) !== 0)
+        if (event.shiftKey && atStart) {
           event.preventDefault()
           focusElement(last)
         } else if (!event.shiftKey && current === last) {

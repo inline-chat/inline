@@ -198,15 +198,26 @@ describe("MediaViewer", () => {
       Object.defineProperty(element()!, "paused", { get: () => paused })
       element()!.pause = () => void calls.push("pause")
       element()!.play = async () => void calls.push("play")
-      const space = (from: Element) => from.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }))
+      const space = (from: Element, repeat = false) => from.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true, repeat }))
       expect(root.querySelector("dialog")!.contains(document.activeElement)).toBe(true)
       expect(document.activeElement?.localName).toBe("div")
       expect(space(document.activeElement!)).toBe(false)
       paused = true
       space(document.activeElement!)
+      expect(space(document.activeElement!, true)).toBe(false)
       expect(calls).toEqual(["pause", "play"])
       for (const own of [element()!, root.querySelector("button[aria-label=Close]")!]) expect(space(own)).toBe(true)
       expect(calls).toHaveLength(2)
+    })
+
+    it("stays open on Space while the video is not there, or cannot be played", () => {
+      const { element, root } = openVideo()
+      Object.defineProperty(element()!, "videoWidth", { value: 0, configurable: true })
+      update(() => element()!.dispatchEvent(new Event("loadedmetadata")))
+      expect(root.querySelector("video")).toBeNull()
+      const dialog = root.querySelector("dialog")!
+      update(() => dialog.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true })))
+      expect(dialog.open).toBe(true)
     })
 
     it("pauses the voice message that plays when it starts", () => {

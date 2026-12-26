@@ -160,6 +160,18 @@ describe("focus scope", () => {
     expect(document.activeElement).toBe(opener)
   })
 
+  test("traps Shift+Tab also from what is before the first stop and is none itself", () => {
+    document.body.innerHTML = '<div id="dialog"><div id="surface" tabindex="-1"><button id="a"></button><span id="note" tabindex="-1"></span><button id="b"></button></div></div>'
+    const dialog = document.getElementById("dialog")!
+    const scope = activateFocusScope(dialog, { trap: true, initialFocus: () => document.getElementById("surface") })
+    expect(document.activeElement!.id).toBe("surface")
+    keydown(document.activeElement!, "Tab", { shiftKey: true })
+    expect(document.activeElement!.id).toBe("b")
+    document.getElementById("note")!.focus()
+    expect(keydown(document.activeElement!, "Tab", { shiftKey: true }).defaultPrevented).toBe(false)
+    scope.deactivate()
+  })
+
   test("pulls focus back when it escapes a trap", () => {
     const outside = mount(h("button", {}, "outside"))
     const dialog = mount(h("div", {}, h("button", { id: "inside" }, "in")))
