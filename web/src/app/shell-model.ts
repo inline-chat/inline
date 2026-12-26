@@ -294,10 +294,10 @@ export class ShellModel {
             },
             selectedTextIn: (rowId: Parameters<typeof messageRowRect>[1]) => {
               const row = doc.querySelector<HTMLElement>(`[data-message-row="${CSS.escape(rowId)}"]`)
-              const text = chatSelectionText(doc, row)?.trim()
+              const text = chatSelectionText(doc, row)
               if (!row || !text) return undefined
               const content = selectedContent(row)
-              return { text, clip: content ? toClip(content) : { text, html: "" } }
+              return { text: text.trim(), clip: content ? toClip(content) : { text, html: "" } }
             },
           }
         : {}),

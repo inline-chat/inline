@@ -309,12 +309,12 @@ function ReviewCard(props: { block: ReviewBlock; ctx: RowContent }) {
                   {(finding().path || finding().category || finding().confidence) && (
                     <div {...stylex.attrs(styles.findingMeta, contentText.footer, contentText.secondary)}>
                       {finding().path && (
-                        <span dir="ltr" {...stylex.attrs(styles.findingPlace)}>
+                        <div dir="ltr" {...stylex.attrs(styles.findingPlace)}>
                           {finding().lines ? `${finding().path}:${finding().lines}` : finding().path}
-                        </span>
+                        </div>
                       )}
-                      {finding().category && <span>{finding().category}</span>}
-                      {finding().confidence && <span>{finding().confidence === "confirmed" ? "Confirmed" : "Plausible"}</span>}
+                      {finding().category && <div>{finding().category}</div>}
+                      {finding().confidence && <div>{finding().confidence === "confirmed" ? "Confirmed" : "Plausible"}</div>}
                     </div>
                   )}
                   <Show when={finding().body}>

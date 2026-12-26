@@ -97,6 +97,25 @@ describe("a selection on the page", () => {
     expect(selectedContent(area)?.text).toBe("ne\n2. two")
   })
 
+  it("keeps the markers of items that are selected whole, and nothing of one that is only touched", () => {
+    const area = page()
+    select(words(area, "li p"), 0, words(area, "li p", 1), 3)
+    expect(selectedContent(area)?.text).toBe("1. one\n2. two")
+    // A triple click selects up to the start of the next item.
+    select(words(area, "li p"), 0, area.querySelectorAll("li")[1]!, 0)
+    expect(selectedContent(area)?.text).toBe("one")
+    select(words(area, "li p"), 3, words(area, "li p", 1), 3)
+    expect(selectedContent(area)?.text).toBe("2. two")
+  })
+
+  it("keeps the empty lines between paragraphs, but not above the first one", () => {
+    const area = page()
+    area.querySelector("[data-kind=messageText]")!.innerHTML = '<p data-blank-lines="1">one</p><p data-blank-lines="2">two</p><p>three</p><blockquote data-blank-lines="1"><p>four</p></blockquote>'
+    const text = area.querySelector("[data-kind=messageText]")!
+    select(text, 0, text, 4)
+    expect(selectedContent(area)?.text).toBe("one\n\n\ntwo\nthree\n\nfour")
+  })
+
   it("leaves a part of one code block, and no selection, to the browser", () => {
     const area = page()
     expect(selectedContent(area)).toBeUndefined()

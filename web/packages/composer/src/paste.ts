@@ -362,6 +362,8 @@ class Walker {
 
     const childFrame: Frame = { marks, pre, space, inLink }
     this.children(el, childFrame)
+    // An empty item or cell still ends its line.
+    if (tag === "li" || tag === "td" || tag === "th") this.leadEnd = -1
 
     if (tag === "ul" || tag === "ol") this.lists.pop()
     if (isBlock) this.breakLine()
