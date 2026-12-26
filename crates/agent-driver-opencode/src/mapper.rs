@@ -49,8 +49,8 @@ use inline_agent_bridge::harness::{
     CommandAction, Decision, DecisionId, DecisionKind, DeltaStream, EffectiveSettings, Event,
     FieldId, FieldInput, FieldOption, FileChangeKind, FileDiff, FormField, InputFact, InputId,
     Interaction, InteractionId, InteractionKind, Item, ItemBody, ItemDelta, ItemId, ItemKind,
-    ItemStatus, ItemUpdate, MessageRole, Notice, NoticeLevel, QuestionForm, QueueEntryId,
-    QueuedInput, RunState, TokenUsage, UsageUpdate, UserId, WaitingOn,
+    ItemStatus, ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice, NoticeLevel, QuestionForm,
+    QueueEntryId, QueuedInput, TokenUsage, UsageUpdate, UserId,
 };
 use inline_agent_bridge::{DriverSettingOption, PlanStep, PlanStepStatus, TurnId, TurnOutcome};
 use serde_json::{Value, json};
@@ -279,8 +279,6 @@ pub struct Mapper {
     context_window: Option<u64>,
     /// Inline asked the running turn to stop.
     stopping: bool,
-    /// A retry is waiting on a rate limit.
-    limited: bool,
     /// Inline input -> native inbox id.
     inputs: HashMap<InputId, String>,
     /// Commands sent, in order, waiting for the prompt OpenCode makes of them.
@@ -344,7 +342,6 @@ impl Mapper {
             settings: EffectiveSettings::default(),
             context_window: None,
             stopping: false,
-            limited: false,
             inputs: HashMap::new(),
             commands: VecDeque::new(),
             child_seq: HashMap::new(),
@@ -816,8 +813,14 @@ impl Mapper {
                 })]
             }
             "session.usage.updated" => self.usage_total(&data),
-            "session.retry.scheduled" => self.retry(&data, event),
-            "session.status" => self.status(&data),
+            // OpenCode tries again by itself, within a quarter of an hour for a
+            // rate limit. A used-up plan is not retried: it fails the turn.
+            "session.retry.scheduled" => vec![Event::Notice(Notice {
+                level: NoticeLevel::Info,
+                code: LIVE_STATUS_NOTICE.to_owned(),
+                message: Some(retry_text(&data, event)),
+                native: event.clone(),
+            })],
             "session.compaction.started" => {
                 let id = format!("compaction:{}", event_id(event));
                 let turn = self.turn().cloned();
@@ -958,9 +961,11 @@ impl Mapper {
             "form.replied" | "form.cancelled" => self.interaction_settled(data.get("id")),
             // Bookkeeping with no user-visible meaning: this session's own
             // creation, Inline's guide being attached, compaction streaming
-            // (its summary arrives whole), the deprecated idle signal, and
-            // the first streamed token of a step (2.3.0, throughput timing).
+            // (its summary arrives whole), the deprecated idle signal, the
+            // first streamed token of a step (2.3.0, throughput timing), and a
+            // status that 2.2.5 defines but does not send.
             "session.idle"
+            | "session.status"
             | "session.step.streamed"
             | "session.step.first-token"
             | "session.created"
@@ -1682,11 +1687,6 @@ impl Mapper {
             self.see(message);
         }
         let mut events = Vec::new();
-        if std::mem::take(&mut self.limited) && self.turn.is_some() {
-            events.push(Event::State {
-                state: RunState::Working,
-            });
-        }
         let mut changed = false;
         if let Some(model) = data.get("model") {
             let value = crate::catalog::model_value(model);
@@ -1748,42 +1748,6 @@ impl Mapper {
                 limits: Vec::new(),
             },
         }]
-    }
-
-    fn retry(&mut self, data: &Value, event: &Value) -> Vec<Event> {
-        let attempt = data.get("attempt").and_then(Value::as_u64).unwrap_or(1);
-        let message = data.get("error").map(error_text).unwrap_or_default();
-        let at = data.get("at").and_then(Value::as_i64);
-        let mut events = vec![Event::Notice(Notice {
-            level: NoticeLevel::Warning,
-            code: "session.retry.scheduled".to_owned(),
-            message: Some(format!("Retrying (attempt {attempt}): {message}")),
-            native: event.clone(),
-        })];
-        if is_rate_limit(data.get("error")) {
-            self.limited = true;
-            events.push(Event::State {
-                state: RunState::Waiting {
-                    on: WaitingOn::Limit {
-                        resets_at: at.map(crate::catalog::milliseconds_to_seconds),
-                    },
-                },
-            });
-        }
-        events
-    }
-
-    /// `session.status` is defined but not published by 2.2.5; a future
-    /// `busy` after a rate-limit wait means work resumed.
-    fn status(&mut self, data: &Value) -> Vec<Event> {
-        match data.pointer("/status/type").and_then(Value::as_str) {
-            Some("busy") if self.turn.is_some() && std::mem::take(&mut self.limited) => {
-                vec![Event::State {
-                    state: RunState::Working,
-                }]
-            }
-            _ => Vec::new(),
-        }
     }
 
     fn shell(&mut self, data: &Value, event: &Value) -> Vec<Event> {
@@ -2626,13 +2590,27 @@ pub fn error_text(error: &Value) -> String {
     bounded(message.trim(), 500)
 }
 
-fn is_rate_limit(error: Option<&Value>) -> bool {
-    let Some(error) = error else { return false };
-    error.get("status").and_then(Value::as_u64) == Some(429)
-        || error
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|kind| kind.to_ascii_lowercase().contains("rate"))
+/// "Retrying in 3 s (attempt 2) · Too many requests".
+fn retry_text(data: &Value, event: &Value) -> String {
+    let mut text = "Retrying".to_owned();
+    let at = data.get("at").and_then(Value::as_i64);
+    let created = event.get("created").and_then(Value::as_i64);
+    if let (Some(at), Some(created)) = (at, created)
+        && at > created
+    {
+        let seconds = (at - created + 999) / 1000;
+        text.push_str(&match seconds {
+            ..60 => format!(" in {seconds} s"),
+            _ => format!(" in {} min", (seconds + 59) / 60),
+        });
+    }
+    if let Some(attempt) = data.get("attempt").and_then(Value::as_u64) {
+        text.push_str(&format!(" (attempt {attempt})"));
+    }
+    if let Some(error) = data.get("error") {
+        text.push_str(&format!(" · {}", error_text(error)));
+    }
+    text
 }
 
 fn is_rejection(data: &Value) -> bool {

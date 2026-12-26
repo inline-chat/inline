@@ -536,33 +536,51 @@ fn interrupted_turns_close_their_open_work() {
 fn failures_and_retries_are_reported() {
     let mut mapper = mapper();
     mapper.apply(&durable(1, "session.execution.started", json!({})));
-    let retry = mapper.apply(&durable(
-        2,
-        "session.retry.scheduled",
-        json!({
-            "assistantMessageID": "m", "attempt": 2, "at": 1_800_000_000_000i64,
-            "error": {"type": "RateLimitError", "message": "Too many requests", "status": 429}
-        }),
-    ));
-    assert!(matches!(
-        &retry[1],
-        Event::State {
-            state: RunState::Waiting {
-                on: WaitingOn::Limit {
-                    resets_at: Some(1_800_000_000)
-                }
-            }
-        }
-    ));
-    let resumed = mapper.apply(&durable(3, "session.step.started", json!({"assistantMessageID": "m2", "agent": "build", "model": {"providerID": "p", "id": "m"}})));
-    assert_eq!(
-        resumed[0],
-        Event::State {
-            state: RunState::Working
-        }
+    // OpenCode tries again by itself, for a rate limit as for a lost network:
+    // the progress says so, and nothing waits on a usage limit.
+    for (seq, wait, error, shown) in [
+        (
+            2,
+            2_304,
+            json!({"type": "provider.rate-limit", "message": "Too many requests", "status": 429}),
+            "Retrying in 3 s (attempt 2) · Too many requests",
+        ),
+        (
+            3,
+            900_000,
+            json!({"type": "provider.rate-limit", "message": "Too many requests", "status": 429}),
+            "Retrying in 15 min (attempt 3) · Too many requests",
+        ),
+        (
+            4,
+            1_730,
+            json!({"type": "provider.transport", "message": "ECONNREFUSED: Unable to connect."}),
+            "Retrying in 2 s (attempt 4) · ECONNREFUSED: Unable to connect.",
+        ),
+    ] {
+        let retry = mapper.apply(&durable(
+            seq,
+            "session.retry.scheduled",
+            json!({
+                "assistantMessageID": "m", "attempt": seq, "error": error,
+                "at": 1_700_000_000_000u64 + seq * 1000 + wait,
+            }),
+        ));
+        let [Event::Notice(notice)] = retry.as_slice() else {
+            panic!("a retry is only a live status: {retry:?}");
+        };
+        assert_eq!(notice.code, LIVE_STATUS_NOTICE);
+        assert_eq!(notice.message.as_deref(), Some(shown));
+    }
+    // Each attempt starts a step, so that alone says nothing has worked yet.
+    let next = mapper.apply(&durable(5, "session.step.started", json!({"assistantMessageID": "m2", "agent": "build", "model": {"providerID": "p", "id": "m"}})));
+    assert!(
+        !next
+            .iter()
+            .any(|event| matches!(event, Event::Notice(_) | Event::State { .. }))
     );
     let failed = mapper.apply(&durable(
-        4,
+        6,
         "session.execution.failed",
         json!({"error": {"type": "ProviderError", "message": "context too long"}}),
     ));
