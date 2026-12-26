@@ -169,12 +169,14 @@ const later = [
  * the signed-out size (`bun run size`) nearly doubles. Take it off the list then.
  */
 const shellOnly = [
-  ...["solid/Controls.tsx", "solid/LazyMenu.tsx", "solid/icons.tsx"].map((path) => `ui/src/${path}`),
+  ...["solid/Controls.tsx", "solid/LazyMenu.tsx", "solid/ThreadAvatar.tsx", "solid/icons.tsx"].map((path) => `ui/src/${path}`),
   ...["context-menu/kit.ts", "context-menu/trigger.ts", "foundations/lazy.ts", "foundations/normalize-text.ts"].map((path) => `ui/src/${path}`),
-  ...["direction", "local-time", "format/time", "service/replies"].map((path) => `chat-ui/src/${path}.ts`),
+  ...["direction", "local-time", "format/time", "service/replies", "service/via"].map((path) => `chat-ui/src/${path}.ts`),
   ...["build", "detect-links", "reuse", "types"].map((name) => `chat-ui/src/text/${name}.ts`),
   ...["files", "frame", "layout", "mosaic", "stripped", "variants"].map((name) => `chat-ui/src/media/${name}.ts`),
   "view/src/features/pinned-bar.ts",
+  // The window's title names destinations too, in the notifications chunk, which only a session loads.
+  "../src/app/pane-registry.ts",
 ].map((path) => new URL(`./packages/${path}`, import.meta.url).pathname)
 
 type FullModuleGraph = {
@@ -213,6 +215,16 @@ const shellGraph = (() => {
     return cache.ids
   }
 })()
+
+/**
+ * The chunks a first screen waits for, by file name: the shell and the message
+ * content, the sign-in screen and its flows. Only these have their shared files
+ * requested along with them. The table that does it names every file of every
+ * later chunk by its hash, which hardly compresses, and it is in the first
+ * download (2 kB). The others are loaded on the idle lane after the first
+ * paint, where finding a shared file one step later costs nothing.
+ */
+const awaitedChunk = /^assets\/(?:Shell|content-chunk|signin|flows)-/
 
 const shellGroup = (id: string, graph: FullModuleGraph): string | null => (shellGraph(graph)?.has(id) ? "Shell" : null)
 
@@ -283,7 +295,10 @@ export default defineConfig({
   },
   build: {
     // Every supported browser (`browserslist`) preloads modules itself; the polyfill would only check that and stop.
-    modulePreload: { polyfill: false },
+    modulePreload: {
+      polyfill: false,
+      resolveDependencies: (file, deps, { hostType }) => (hostType === "html" || awaitedChunk.test(file) ? deps : []),
+    },
     rolldownOptions: {
       ...(process.env.SHELLENTRY ? { input: { index: new URL("./index.html", import.meta.url).pathname, Shell: shellEntry } } : {}),
       output: {
