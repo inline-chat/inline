@@ -30,7 +30,7 @@ const PEOPLE = {
   layla: { id: 8n, firstName: "Layla", lastName: "Haddad", username: "layla", avatar: false },
   kenta: { id: 9n, firstName: "Kenta", lastName: "Sato", username: "kenta", avatar: true },
   sam: { id: 10n, firstName: "Sam", username: "sam.okafor", avatar: false },
-  agent: { id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: false, bot: true },
+  agent: { id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: false, bot: true, mine: true },
 } as const satisfies Record<string, DemoUser>
 
 type Who = keyof typeof PEOPLE | "me"
@@ -55,6 +55,7 @@ type Chat = {
   space?: number
   /** Everyone in the space can see it. */
   isPublic?: boolean
+  /** Whoever made the thread comes first. */
   people: readonly Who[]
   /** Minutes since the last line. */
   ago: number
@@ -69,7 +70,14 @@ type Chat = {
   lines: readonly Line[]
 }
 
-const SPACES = ["Northwind", "Harbour House"]
+/** The account owns the first and is a member of the second. The last it has not joined: anybody may, by its handle. */
+const SPACES = ["Northwind", "Harbour House", "Supper Club"]
+const SUPPER_CLUB = 2
+
+const GROUPS = [
+  { name: "Design", description: "Everything people look at", people: ["mia", "theo"], threads: ["Brand refresh"] },
+  { name: "Support", description: "Answers customers, in turns", people: ["priya", "layla", "jonas"], threads: [] },
+] as const satisfies readonly { name: string; description: string; people: readonly Who[]; threads: readonly string[] }[]
 
 const HOUR = 60
 const DAY = 24 * HOUR
@@ -381,6 +389,20 @@ const CHATS: readonly Chat[] = [
       ["agent", 1, "The last two can land after the launch. Only **the changelog** has to be there on the day.", { react: ["👍", ["me"]] }],
     ],
   },
+  {
+    title: "Supper Club",
+    emoji: "🍝",
+    space: 2,
+    isPublic: true,
+    people: ["sam", "ava", "kenta", "priya"],
+    ago: DAY + 20 * HOUR,
+    lines: [
+      ["sam", 0, "Welcome! One of us cooks on the last Friday of the month, everybody else brings something to drink"],
+      ["kenta", 25, "I take January. Does everybody eat fish?"],
+      ["ava", 4, "Yes!"],
+      ["priya", 11, "I don't, but I eat everything around it"],
+    ],
+  },
 ]
 
 const OLDER_LINES = [
@@ -468,6 +490,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
       ...(chat.title == null ? { peerUserId: others[0]! } : {}),
       ...(parent ? { parent } : {}),
       ...(chat.people.includes("agent") ? { agent: true } : {}),
+      ...(chat.title != null ? { createdBy: others[0]! } : {}),
       participants: [selfUserId, ...others],
       others,
       count,
@@ -489,7 +512,19 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
     spaces: SPACES.map((name, index) => ({ id: FIRST_SPACE + BigInt(index), name })),
     chats,
     users: [],
-  })
+  }).map((space, index) =>
+    index === SUPPER_CLUB
+      ? { ...space, handle: "supperclub", invite: "supper-club", members: space.members.filter((member) => member.userId !== selfUserId) }
+      : space,
+  )
+  const groups = GROUPS.map((group, index) => ({
+    id: BigInt(index + 1),
+    spaceId: FIRST_SPACE,
+    name: group.name,
+    description: group.description,
+    userIds: group.people.map(idOf),
+    threads: group.threads.map(chatIdOf),
+  }))
 
   const streamFor = (chat: DemoChatPlan, id: number) => new SeededRandom(mixSeed(seed, 0x7ea4, Number(chat.id), id))
 
@@ -560,6 +595,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
     agentUserId: AGENT_USER_ID,
     users,
     spaces,
+    groups,
     chats,
     totalMessages: chats.reduce((sum, chat) => sum + chat.count, 0),
     voices: [OLDER_LINES],

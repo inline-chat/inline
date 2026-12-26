@@ -31,7 +31,8 @@ import {
 } from "./demo-bytes"
 import { extrasOf, mediaKindOf, photoSpec } from "./demo-content"
 import { isDemoCommand } from "./demo-protocol"
-import { DemoServerModel, isDemoPersistedState } from "./demo-server-model"
+import { isDemoPersistedState } from "./demo-persisted-state"
+import { DemoServerModel } from "./demo-server-model"
 import { generateFile } from "./demo-transfers"
 import { chatInputPeer, type ModelPush } from "./server-model"
 

@@ -1,5 +1,5 @@
 import { seededContent, seededHole, type DemoModelMessage } from "./demo-content"
-import { AGENT_USER_ID, demoSpaces, demoUserName, demoUsers, type DemoSpace, type DemoUser } from "./demo-people"
+import { AGENT_USER_ID, demoSpaces, demoUserName, demoUsers, type DemoGroup, type DemoSpace, type DemoUser } from "./demo-people"
 import { createTeamAccount } from "./demo-team"
 import { SeededRandom } from "./rng"
 import { generateSeedAccount, SEED_ACCOUNT_SCALES } from "./seed-account"
@@ -75,6 +75,10 @@ export type DemoChatPlan = {
   isPublic?: boolean
   /** The agent is a member and posts rich content here. */
   agent?: boolean
+  /** Who made the thread, who may delete, clear and move it like the admins of its space. */
+  createdBy?: bigint
+  /** The message it answered is gone. */
+  orphan?: boolean
 }
 
 export type DemoAccountOptions = {
@@ -94,6 +98,7 @@ export type DemoAccount = {
   readonly agentUserId: bigint
   readonly users: ReadonlyArray<DemoUser>
   readonly spaces: ReadonlyArray<DemoSpace>
+  readonly groups?: ReadonlyArray<DemoGroup>
   /** Ordered by ID. */
   readonly chats: readonly DemoChatPlan[]
   readonly totalMessages: number
@@ -211,7 +216,7 @@ export const createDemoAccount = (options: DemoAccountOptions): DemoAccount => {
     }
   }
   const users: DemoUser[] = demoUsers(seed, userIds)
-  users.push({ id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: true, bot: true })
+  users.push({ id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: true, bot: true, mine: true })
   const usersById = new Map(users.map((user) => [user.id, user]))
 
   const random = new SeededRandom(seed).fork("demo-plan")
@@ -269,6 +274,8 @@ export const createDemoAccount = (options: DemoAccountOptions): DemoAccount => {
       }
     }
   }
+  // One thread in three is the account's own.
+  for (const chat of chats) if (chat.peerUserId == null) chat.createdBy = chat.id % 3n === 0n ? selfUserId : chat.others[0]!
   const spaces = demoSpaces({ seed, selfUserId, anchor, spaces: spaceShells, chats, users })
 
   // Sidebar flags, by recency: a few pinned, some archived, the recent ones open.

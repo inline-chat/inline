@@ -23,12 +23,8 @@ import {
   type DemoStatus,
   type DemoStorageKind,
 } from "./demo-protocol"
-import {
-  DemoServerModel,
-  isDemoPersistedState,
-  type DemoDialogOverrides,
-  type DemoPersistedState,
-} from "./demo-server-model"
+import { isDemoPersistedState, type DemoDialogOverrides, type DemoPersistedState } from "./demo-persisted-state"
+import { DemoServerModel } from "./demo-server-model"
 import { realTurn } from "./event-loop"
 import { SeededRandom } from "./rng"
 import { ScriptedTransport } from "./scripted-transport"
@@ -172,6 +168,7 @@ export class DemoWorld {
   private saveDirty = false
   /** The call being answered changed something: it is saved before its answer leaves. */
   private changedByCall = false
+  private answering = false
   private saving: Promise<void> = Promise.resolve()
   private statusTimer: ReturnType<typeof setTimeout> | undefined
   private housekeeping: ReturnType<typeof setInterval> | undefined
@@ -249,7 +246,7 @@ export class DemoWorld {
     this.account = account
     this.model = model
     this.recent = account.chats
-      .filter((chat) => !chat.archived && (chat.open || chat.pinned))
+      .filter((chat) => !chat.archived && (chat.open || chat.pinned) && model.hasAccess(chat.id))
       .sort(
         (left, right) =>
           Number(right.pinned) - Number(left.pinned) ||
@@ -259,7 +256,8 @@ export class DemoWorld {
       .map((chat) => chat.id)
     model.onChange = (change) => {
       this.changedByCall = true
-      this.scheduleSave(change.kind === "user")
+      // Until the call is answered its changes are not all there: it is saved then, once.
+      this.scheduleSave(change.kind === "user" && !this.answering)
     }
     model.schedule = (delayMs, run) => this.later(delayMs, run)
     const { turn } = this.options
@@ -267,9 +265,13 @@ export class DemoWorld {
       ...(turn ? { turn } : {}),
       beforeRpc: () => {
         this.changedByCall = false
+        this.answering = true
       },
       // A read, or what others did meanwhile (a stream), waits for nothing.
-      beforeResult: () => (this.changedByCall ? this.flushSave() : undefined),
+      beforeResult: () => {
+        this.answering = false
+        return this.changedByCall ? this.flushSave() : undefined
+      },
     })
     endpoint.interceptor = (frame) => this.intercept(frame)
     this.endpoint = endpoint
@@ -511,9 +513,9 @@ export class DemoWorld {
   }
 
   private pickRecent(): bigint {
-    const candidates = this.recent.slice(0, 8)
+    const candidates = this.recent.filter((id) => this.model?.hasAccess(id)).slice(0, 8)
     if (candidates.length === 0) {
-      const first = this.account?.chats[0]
+      const first = this.account?.chats.find((chat) => this.model?.hasAccess(chat.id))
       if (!first) throw new Error("The demo account has no chats")
       return first.id
     }
@@ -940,7 +942,7 @@ export class DemoWorld {
     const recent = new Set(this.recent)
     const chats = [
       ...this.recent.flatMap((id) => (model.plan(id) ? [model.plan(id)!] : [])),
-      ...account.chats.filter((chat) => !recent.has(chat.id) && !chat.archived && chat.open).slice(0, 30),
+      ...account.chats.filter((chat) => !recent.has(chat.id) && !chat.archived && chat.open && model.hasAccess(chat.id)).slice(0, 30),
     ]
     const note = (key: keyof DemoSamples, chat: DemoChatPlan, id: bigint) => {
       if (samples[key] == null) (samples as Record<string, unknown>)[key] = { chatId: chat.id.toString(), messageId: id.toString() }
