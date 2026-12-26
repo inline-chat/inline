@@ -121,6 +121,16 @@ describe("message notifications", () => {
     expect(c.attachment?.controller.openTags()).toEqual([tag(5, 51)])
   })
 
+  it("shows a notification without a sound while sounds are off", async () => {
+    const c = setup()
+    const sounds: unknown[] = []
+    c.attach({ onSound: (event) => sounds.push(event), settings: { soundEnabled: () => false } })
+    await dmWithAnn(c)
+    await c.arrive(5, message(5, 51))
+    expect(c.fake.notifications.shown).toMatchObject([{ tag: tag(5, 51), silent: true }])
+    expect(sounds).toEqual([])
+  })
+
   it("titles a thread message with the thread and its space, and puts the sender in the body", async () => {
     const c = setup()
     c.attach()
@@ -241,6 +251,18 @@ describe("message notifications", () => {
     c.fake.notifications.click(tag(5, 51))
     expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId: cid(5), messageId: mid(51) })
     expect(c.attachment?.controller.openTags()).toEqual([])
+  })
+
+  it("a click on another account's notification opens nothing here", async () => {
+    const c = setup()
+    c.attach()
+    await dmWithAnn(c)
+    const before = c.session.workspace.focusedDestination.peek()
+    const { notifications } = c.fake.platform
+    if (!notifications.available) throw new Error("no notifications")
+    notifications.show({ tag: "theirs", title: "Ann", data: { kind: "message", chatId: "5", messageId: "51", userId: uid(77) } })
+    c.fake.notifications.click("theirs")
+    expect(c.session.workspace.focusedDestination.peek()).toEqual(before)
   })
 
   it("closes notifications the user has read, up to the read frontier", async () => {
