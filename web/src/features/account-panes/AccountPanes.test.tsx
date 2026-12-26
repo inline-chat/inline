@@ -240,6 +240,61 @@ describe("a space's page", () => {
     await answer({ status: "rejected", reason: "server", message: "Not now." })
     expect(alert()?.querySelector('[role="alert"]')?.textContent).toBe("Not now.")
   })
+
+  it("leaves only after the alert, however fast its button is pressed", async () => {
+    await open("member")
+    update(() => {
+      button("Leave Space…").click()
+      button("Leave Space…").click()
+    })
+    await settle()
+    expect(sent("leaveSpace")).toEqual([])
+    expect(alert()?.textContent).toContain("Leave Space?You will lose access to Team and its chats.")
+    expect(document.activeElement?.textContent?.trim()).toBe("Cancel")
+    await press(button("Leave", alert()!))
+    expect(sent("leaveSpace")).toEqual([{ kind: "leaveSpace", spaceId: team }])
+    await answer({ status: "rejected", reason: "server", message: "Not now." })
+    expect(alert()?.querySelector('[role="alert"]')?.textContent).toBe("Not now.")
+  })
+
+  it("deletes a space only once the word is typed, and forgets the word", async () => {
+    await open()
+    await press(button("Delete Space…"))
+    const field = () => alert()!.querySelector("input")!
+    const type = (text: string) =>
+      update(() => {
+        field().value = text
+        field().dispatchEvent(new InputEvent("input", { bubbles: true }))
+      })
+    expect(alert()?.textContent).toContain("Delete Team?")
+    expect(document.activeElement).toBe(field())
+    expect(button("Delete Space", alert()!).disabled).toBe(true)
+    type("delete")
+    expect(button("Delete Space", alert()!).disabled).toBe(true)
+    type("DELETE")
+    await press(button("Cancel", alert()!))
+    await press(button("Delete Space…"))
+    expect(field().value).toBe("")
+    type("DELETE")
+    await press(button("Delete Space", alert()!))
+    expect(sent("deleteSpace")).toEqual([{ kind: "deleteSpace", spaceId: team }])
+    await answer({ status: "confirmed" })
+    expect(alert()).toBeNull()
+  })
+
+  it("deletes a group only after the alert, then closes its form", async () => {
+    h.core.setGroups([{ kind: "userGroup", id: "4", spaceId: team, name: "design", userIds: [ada], memberCount: 1, currentUserIsMember: false }])
+    await open()
+    await press(button("Edit"))
+    await press(button("Delete Group…"))
+    expect(sent("deleteUserGroup")).toEqual([])
+    expect(alert()?.textContent).toContain("Delete User Group?")
+    await press(button("Delete", alert()!))
+    expect(sent("deleteUserGroup")).toEqual([{ kind: "deleteUserGroup", groupId: "4" }])
+    await answer({ status: "confirmed" })
+    expect(alert()).toBeNull()
+    expect(has("Delete Group…")).toBe(false)
+  })
 })
 
 describe("a public space", () => {
@@ -436,6 +491,26 @@ describe("lists only the server has", () => {
       expect(has("Try Again")).toBe(false)
     })
   }
+  it("replaces a bot's token and deletes a bot only after the alert", async () => {
+    await show(() => <BotsSection session={session} />)
+    await connect()
+    await answer({ status: "confirmed", bots: [{ userId: ada, name: "Helper", username: "helper_bot" }] })
+    await press(button("Replace Token…"))
+    expect(sent("rotateBotToken")).toEqual([])
+    expect(alert()?.textContent).toContain("This will revoke the existing token.")
+    await press(button("Replace Token", alert()!))
+    await answer({ status: "confirmed", token: "new-token" })
+    expect(alert()).toBeNull()
+    expect(document.querySelector("code")?.textContent).toBe("new-token")
+    await press(button("Delete…"))
+    expect(sent("deleteBot")).toEqual([])
+    expect(alert()?.textContent).toContain("This will delete Helper")
+    await press(button("Delete Bot", alert()!))
+    expect(sent("deleteBot")).toEqual([{ kind: "deleteBot", botUserId: ada }])
+    await answer({ status: "confirmed" })
+    expect(document.querySelectorAll("li")).toHaveLength(0)
+  })
+
   it("signs another device out only after the alert", async () => {
     await show(() => <DeviceSessions session={session} />)
     await connect()
@@ -477,10 +552,10 @@ describe("lists only the server has", () => {
     await answer({ status: "confirmed", bots: [bot("21", "ay"), bot("22", "be")] })
     await press(button("Edit…"))
     await press(button("Delete…"))
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5000)
-    await press(button("Delete for Good"))
+    await press(button("Delete Bot", alert()!))
     await answer({ status: "confirmed" })
     expect(document.querySelectorAll("li")).toHaveLength(1)
+    expect(has("New Bot…")).toBe(true)
     await press(button("Show Token"))
     await answer({ status: "rejected", reason: "server", message: "Not now." })
     expect(document.body.textContent).toContain("Not now.")

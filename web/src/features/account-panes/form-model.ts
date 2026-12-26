@@ -98,19 +98,30 @@ const caughtUp = (session: AccountSession, sub: SubId): ReadSignal<boolean> => {
 export class Confirmation {
   readonly form: ActionForm
   /** Stays while the action runs: its answer is said there, and the next question would find the form busy. */
-  readonly dialog = new DialogController({ role: "alertdialog", held: () => this.form.busy.peek() })
+  readonly dialog: DialogController
+  /** What is typed in the alert, when it asks for a word first. */
+  readonly typed = signal("")
+  /** The field for the word, which then has the focus instead of Cancel. */
+  readonly field = signal<HTMLInputElement | undefined>(undefined)
 
-  constructor(session: AccountSession) {
+  /** `word`: to be typed before the action can be pressed. */
+  constructor(
+    session: AccountSession,
+    readonly word?: string,
+  ) {
     this.form = new ActionForm(session)
+    this.dialog = new DialogController({ role: "alertdialog", held: () => this.form.busy.peek(), ...(word ? { initialFocus: () => this.field.peek() } : {}) })
   }
 
   ask(): void {
     this.form.clearError()
+    this.typed.set("")
     this.dialog.open()
   }
 
   /** Run what was asked about. The alert closes once it is done, and stays to say why it was not. */
   async confirm<T>(run: (form: ActionForm) => Promise<T | undefined>): Promise<T | undefined> {
+    if (this.word !== undefined && this.typed.peek() !== this.word) return undefined
     const outcome = await run(this.form)
     if (outcome !== undefined) this.dialog.close("action")
     return outcome
@@ -337,10 +348,6 @@ export class SpaceGroups {
     return outcome !== undefined
   }
 
-  async remove(groupId: string): Promise<boolean> {
-    return (await this.form.run({ kind: "deleteUserGroup", groupId }, "delete the group")) !== undefined
-  }
-
   dispose(): void {
     this.#unsubscribe()
     this.form.dispose()
@@ -427,12 +434,18 @@ export class BotList {
     return true
   }
 
-  async reveal(botUserId: UserID, rotate = false): Promise<void> {
-    const outcome = await this.form.run(
-      rotate ? { kind: "rotateBotToken", botUserId } : { kind: "revealBotToken", botUserId },
-      rotate ? "replace the token" : "show the token",
-    )
+  async reveal(botUserId: UserID): Promise<void> {
+    this.#show(botUserId, await this.form.run({ kind: "revealBotToken", botUserId }, "show the token"))
+  }
+
+  /** A new token, shown at once. `form`: the question's. */
+  async rotate(form: ActionForm, botUserId: UserID): Promise<ConfirmedOutcome | undefined> {
+    return this.#show(botUserId, await form.run({ kind: "rotateBotToken", botUserId }, "replace the token"))
+  }
+
+  #show(botUserId: UserID, outcome: ConfirmedOutcome | undefined): ConfirmedOutcome | undefined {
     if (outcome?.token) this.token.set({ botUserId, token: outcome.token })
+    return outcome
   }
 
   hideToken(): void {
@@ -472,11 +485,13 @@ export class BotList {
     return true
   }
 
-  async remove(botUserId: UserID): Promise<void> {
-    const outcome = await this.form.run({ kind: "deleteBot", botUserId }, "delete the bot")
-    if (!outcome) return
+  /** Delete the bot. `form`: the question's. */
+  async remove(form: ActionForm, botUserId: UserID): Promise<ConfirmedOutcome | undefined> {
+    const outcome = await form.run({ kind: "deleteBot", botUserId }, "delete the bot")
+    if (!outcome) return undefined
     this.bots.set((this.bots.peek() ?? []).filter((bot) => bot.userId !== botUserId))
     if (this.token.peek()?.botUserId === botUserId) this.token.set(undefined)
+    return outcome
   }
 
   dispose(): void {
@@ -518,7 +533,6 @@ export class SpaceInvites {
   readonly form: ActionForm
   /** The email invitation's request, apart so one does not block the other. */
   readonly emailForm: ActionForm
-  readonly leaveForm: ActionForm
   readonly invited = signal<readonly string[]>([])
   /** The space's members with their user rows: the owner, the admins, then the others, each as the core lists them. */
   readonly members: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>
@@ -532,7 +546,6 @@ export class SpaceInvites {
   ) {
     this.form = new ActionForm(session)
     this.emailForm = new ActionForm(session)
-    this.leaveForm = new ActionForm(session)
     this.memberForm = new ActionForm(session)
     const handle = session.client.subscribe({ kind: "spaces" })
     const roster = session.client.subscribe({ kind: "spaceMembers", spaceId })
@@ -552,14 +565,6 @@ export class SpaceInvites {
         .map((member) => ({ member, user: store.rowByKey(rowKey("user", member.userId)).get() as UserRow | undefined }))
         .sort((left, right) => roleRank(left.member) - roleRank(right.member)),
     )
-  }
-
-  /** Leave the space, or delete it for everyone when `owner` (Mac: its creator deletes, others leave). Either way it leaves this device. */
-  async leave(owner = false): Promise<boolean> {
-    const outcome = owner
-      ? await this.leaveForm.run({ kind: "deleteSpace", spaceId: this.spaceId }, "delete the space")
-      : await this.leaveForm.run({ kind: "leaveSpace", spaceId: this.spaceId }, "leave the space")
-    return outcome !== undefined
   }
 
   /** True after the server said the space has no invite link (an admin may create one). */
@@ -591,7 +596,6 @@ export class SpaceInvites {
   dispose(): void {
     this.form.dispose()
     this.emailForm.dispose()
-    this.leaveForm.dispose()
     this.memberForm.dispose()
     this.#unsubscribe()
   }

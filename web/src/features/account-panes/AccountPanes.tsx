@@ -447,12 +447,11 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const model = createModel(() => new SpaceInvites(props.session, props.spaceId))
   const busy = () => model.form.busy.get()
   const sending = () => model.emailForm.busy.get()
-  const leaving = () => model.leaveForm.busy.get()
   const managing = () => model.memberForm.busy.get()
   const members = () => model.members.get()
-  // View-local: Leave asks once, and not within a double click.
-  const [confirmLeave, setConfirmLeave] = createSignal(false)
-  const [armedAt, setArmedAt] = createSignal(0)
+  const leaving = createModel(() => new Confirmation(props.session))
+  // The Mac asks for the word before a space is deleted for everyone.
+  const deleting = createModel(() => new Confirmation(props.session, "DELETE"))
   const isOwner = () => members().some(({ member }) => member.userId === props.session.userId && member.role === "owner")
   const canManage = () =>
     members().some(({ member }) => member.userId === props.session.userId && (member.role === "owner" || member.role === "admin"))
@@ -467,14 +466,8 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
       form.run({ kind: "removeMember", spaceId, userId: target.userId, ...(target.block ? { block: true } : {}) }, "remove them"),
     )
   }
-  const leave = async () => {
-    if (!confirmLeave()) {
-      setConfirmLeave(true)
-      setArmedAt(Date.now())
-      return
-    }
-    // The second click of a double click is not a confirmation.
-    if (Date.now() - armedAt() < CONFIRM_DELAY_MS) return
+  const leave = async (kind: "leaveSpace" | "deleteSpace") => {
+    const { spaceId } = props
     // The panes on this space's chats, found before its chats leave the device.
     const workspace = props.session.workspace
     const store = props.session.client.store
@@ -486,8 +479,10 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
       const chat = store.peekRow(rowKey("chat", destination.chatId)) as ChatRow | undefined
       return chat?.spaceId === props.spaceId
     })
-    if (await model.leave(isOwner())) for (const pane of affected) workspace.replace({ kind: "empty" }, pane.id)
-    setConfirmLeave(false)
+    const left = await (kind === "deleteSpace" ? deleting : leaving).confirm((form) =>
+      form.run({ kind, spaceId }, kind === "deleteSpace" ? "delete the space" : "leave the space"),
+    )
+    if (left) for (const pane of affected) workspace.replace({ kind: "empty" }, pane.id)
   }
   const submit = async (event: FormSubmitEvent) => {
     event.preventDefault()
@@ -624,32 +619,27 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
             </section>
             <GroupsSection session={props.session} spaceId={props.spaceId} members={members()} canManage={canManage()} />
             <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
-              <ErrorText form={model.leaveForm} />
               <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Button variant="destructive" onClick={() => void leave()} busy={leaving()}>
-                  {isOwner()
-                    ? leaving()
-                      ? "Deleting…"
-                      : confirmLeave()
-                        ? "Delete for Everyone"
-                        : "Delete Space…"
-                    : leaving()
-                      ? "Leaving…"
-                      : confirmLeave()
-                        ? "Leave for Good"
-                        : "Leave Space…"}
+                <Button variant="destructive" onClick={() => (isOwner() ? deleting : leaving).ask()}>
+                  {isOwner() ? "Delete Space…" : "Leave Space…"}
                 </Button>
-                <Show when={confirmLeave() && !leaving()}>
-                  <Button onClick={() => setConfirmLeave(false)}>Cancel</Button>
-                </Show>
               </div>
-              <Show when={confirmLeave()}>
-                <p {...stylex.attrs(styles.description)}>
-                  {isOwner()
-                    ? "The space and all its threads are deleted for everyone in it. This can't be undone."
-                    : "You lose its threads until someone invites you again."}
-                </p>
-              </Show>
+              <ConfirmDialog
+                confirmation={leaving}
+                title="Leave Space?"
+                description={`You will lose access to ${space().name} and its chats.`}
+                action="Leave"
+                busyAction="Leaving…"
+                onConfirm={() => void leave("leaveSpace")}
+              />
+              <ConfirmDialog
+                confirmation={deleting}
+                title={`Delete ${space().name}?`}
+                description="This permanently deletes the space for every member. This action cannot be undone."
+                action="Delete Space"
+                busyAction="Deleting…"
+                onConfirm={() => void leave("deleteSpace")}
+              />
             </div>
           </Show>
         </Page>
@@ -1052,9 +1042,6 @@ function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
   )
 }
 
-/** A destructive button's second click counts only after this long (not the same double click). */
-const CONFIRM_DELAY_MS = 400
-
 /** The space's user groups: everyone sees them; admins and the owner create, edit and delete them. */
 function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly SpaceMemberEntry[]; canManage: boolean }) {
   // Made inside its space's pane, so the space is fixed.
@@ -1063,140 +1050,130 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
   const busy = () => model.form.busy.get()
   // The group being edited, or "new".
   const forms = createModel(() => new InlineForms(model.form))
-  // View-local: which group's delete waits for its second click (and since when: a double click must not count as both).
-  const [armed, setArmed] = createSignal<{ groupId: string; at: number } | undefined>(undefined)
+  const deletion = createModel(() => new Confirmation(props.session))
+  const remove = async () => {
+    const groupId = forms.current.peek()
+    if (!groupId || groupId === "new") return
+    if (await deletion.confirm((form) => form.run({ kind: "deleteUserGroup", groupId }, "delete the group"))) forms.close()
+  }
   return (
-    <Switch>
-      <Match when={groups().length === 0 && !props.canManage}>{null}</Match>
-      {/* A new group to edit is a new form. */}
-      <Match when={props.canManage ? forms.current.get() : undefined} keyed>
-        {(editingId) => {
-          const group = () => (editingId !== "new" ? groups().find((row) => row.id === editingId) : undefined)
-          return (
-            <InlineForm
-              forms={forms}
-              onSubmit={(form) => {
-                const data = new FormData(form)
-                const name = String(data.get("name") ?? "")
-                const editingGroup = group()
-                // People in the group the list does not show (not loaded) stay in it.
-                const shown = new Set(props.members.map(({ member }) => member.userId))
-                const hidden = (editingGroup?.userIds ?? []).filter((userId) => !shown.has(userId))
-                return model.save(editingGroup?.id, name, [...hidden, ...(data.getAll("member").map(String) as UserID[])])
-              }}
-              separated
-            >
-              <h2 {...stylex.attrs(styles.subtitle)}>{group() ? "Edit Group" : "New Group"}</h2>
-              <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={100} autocomplete="off" busy={busy()} />
-              <ul {...stylex.attrs(styles.memberList)}>
-                <For each={props.members} keyed={memberKey}>
-                  {(entry) => {
-                    const name = () => {
-                      const user = entry().user
-                      return user ? userDisplayName(user) : "Member"
-                    }
-                    return (
-                      <li>
-                        <label {...stylex.attrs(styles.memberRow)}>
-                          <input
-                            type="checkbox"
-                            name="member"
-                            value={entry().member.userId}
-                            defaultChecked={group()?.userIds.includes(entry().member.userId) ?? false}
-                          />
-                          <Avatar
-                            name={name()}
-                            seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
-                            src={entry().user?.photoUrl}
-                            transparent={entry().user?.photoTransparent}
-                            size="small"
-                          />
-                          <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                            {name()}
-                          </span>
-                        </label>
-                      </li>
-                    )
-                  }}
-                </For>
-              </ul>
-              <ErrorText form={model.form} />
-              <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Button type="submit" variant="primary" busy={busy()}>
-                  {busy() ? "Saving…" : group() ? "Save" : "Create Group"}
-                </Button>
-                <Button
-                  onClick={() => {
-                    setArmed(undefined)
-                    forms.close()
-                  }}
-                  busy={busy()}
-                >
-                  Cancel
-                </Button>
-                <Show when={group()}>
-                  {(group) => (
-                    <Button
-                      variant="destructive"
-                      busy={busy()}
-                      onClick={() => {
-                        const id = group().id
-                        const pending = armed()
-                        if (pending?.groupId !== id) {
-                          setArmed({ groupId: id, at: Date.now() })
-                          return
-                        }
-                        if (Date.now() - pending.at < CONFIRM_DELAY_MS) return
-                        setArmed(undefined)
-                        void model.remove(id).then((removed) => {
-                          if (removed) forms.close()
-                        })
-                      }}
-                    >
-                      {armed()?.groupId === group().id ? "Delete for Everyone" : "Delete Group…"}
-                    </Button>
-                  )}
-                </Show>
-              </div>
-            </InlineForm>
-          )
-        }}
-      </Match>
-      <Match when={true}>
-        <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
-          <h2 {...stylex.attrs(styles.subtitle)}>Groups ({groups().length})</h2>
-          <p {...stylex.attrs(styles.description)}>Mention a group to reach everyone in it, or add it to a thread.</p>
-          <ul {...stylex.attrs(styles.memberList)}>
-            <For each={groups()} keyed={(row) => row.id}>
-              {(row) => (
-                <li {...stylex.attrs(styles.memberItem)}>
-                  <span {...stylex.attrs(styles.memberRow)}>
-                    <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                      @{row().name}
-                    </span>
-                    <span {...stylex.attrs(styles.description)}>
-                      {row().memberCount === 1 ? "1 person" : `${row().memberCount} people`}
-                    </span>
-                  </span>
-                  <Show when={props.canManage}>
-                    <Button size="small" ref={attach(forms.opener(row().id))} onClick={() => forms.open(row().id)}>
-                      Edit
+    <>
+      <Switch>
+        <Match when={groups().length === 0 && !props.canManage}>{null}</Match>
+        {/* A new group to edit is a new form. */}
+        <Match when={props.canManage ? forms.current.get() : undefined} keyed>
+          {(editingId) => {
+            const group = () => (editingId !== "new" ? groups().find((row) => row.id === editingId) : undefined)
+            return (
+              <InlineForm
+                forms={forms}
+                onSubmit={(form) => {
+                  const data = new FormData(form)
+                  const name = String(data.get("name") ?? "")
+                  const editingGroup = group()
+                  // People in the group the list does not show (not loaded) stay in it.
+                  const shown = new Set(props.members.map(({ member }) => member.userId))
+                  const hidden = (editingGroup?.userIds ?? []).filter((userId) => !shown.has(userId))
+                  return model.save(editingGroup?.id, name, [...hidden, ...(data.getAll("member").map(String) as UserID[])])
+                }}
+                separated
+              >
+                <h2 {...stylex.attrs(styles.subtitle)}>{group() ? "Edit Group" : "New Group"}</h2>
+                <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={100} autocomplete="off" busy={busy()} />
+                <ul {...stylex.attrs(styles.memberList)}>
+                  <For each={props.members} keyed={memberKey}>
+                    {(entry) => {
+                      const name = () => {
+                        const user = entry().user
+                        return user ? userDisplayName(user) : "Member"
+                      }
+                      return (
+                        <li>
+                          <label {...stylex.attrs(styles.memberRow)}>
+                            <input
+                              type="checkbox"
+                              name="member"
+                              value={entry().member.userId}
+                              defaultChecked={group()?.userIds.includes(entry().member.userId) ?? false}
+                            />
+                            <Avatar
+                              name={name()}
+                              seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
+                              src={entry().user?.photoUrl}
+                              transparent={entry().user?.photoTransparent}
+                              size="small"
+                            />
+                            <span dir="auto" {...stylex.attrs(styles.memberName)}>
+                              {name()}
+                            </span>
+                          </label>
+                        </li>
+                      )
+                    }}
+                  </For>
+                </ul>
+                <ErrorText form={model.form} />
+                <div {...stylex.attrs(styles.actions, styles.start)}>
+                  <Button type="submit" variant="primary" busy={busy()}>
+                    {busy() ? "Saving…" : group() ? "Save" : "Create Group"}
+                  </Button>
+                  <Button onClick={() => forms.close()} busy={busy()}>
+                    Cancel
+                  </Button>
+                  <Show when={group()}>
+                    <Button variant="destructive" busy={busy()} onClick={() => deletion.ask()}>
+                      Delete Group…
                     </Button>
                   </Show>
-                </li>
-              )}
-            </For>
-          </ul>
-          <Show when={props.canManage}>
-            <div {...stylex.attrs(styles.actions, styles.start)}>
-              <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>
-                New Group…
-              </Button>
-            </div>
-          </Show>
-        </section>
-      </Match>
-    </Switch>
+                </div>
+              </InlineForm>
+            )
+          }}
+        </Match>
+        <Match when={true}>
+          <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
+            <h2 {...stylex.attrs(styles.subtitle)}>Groups ({groups().length})</h2>
+            <p {...stylex.attrs(styles.description)}>Mention a group to reach everyone in it, or add it to a thread.</p>
+            <ul {...stylex.attrs(styles.memberList)}>
+              <For each={groups()} keyed={(row) => row.id}>
+                {(row) => (
+                  <li {...stylex.attrs(styles.memberItem)}>
+                    <span {...stylex.attrs(styles.memberRow)}>
+                      <span dir="auto" {...stylex.attrs(styles.memberName)}>
+                        @{row().name}
+                      </span>
+                      <span {...stylex.attrs(styles.description)}>
+                        {row().memberCount === 1 ? "1 person" : `${row().memberCount} people`}
+                      </span>
+                    </span>
+                    <Show when={props.canManage}>
+                      <Button size="small" ref={attach(forms.opener(row().id))} onClick={() => forms.open(row().id)}>
+                        Edit
+                      </Button>
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={props.canManage}>
+              <div {...stylex.attrs(styles.actions, styles.start)}>
+                <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>
+                  New Group…
+                </Button>
+              </div>
+            </Show>
+          </section>
+        </Match>
+      </Switch>
+      <ConfirmDialog
+        confirmation={deletion}
+        title="Delete User Group?"
+        description="Deletion is only allowed when no private thread grants access through this group. If a thread uses it, nothing changes and Inline will show an error."
+        action="Delete"
+        busyAction="Deleting…"
+        onConfirm={() => void remove()}
+      />
+    </>
   )
 }
 
@@ -1274,17 +1251,13 @@ export function BotsSection(props: Common) {
   // The bot whose name and username are being edited, or "new".
   const forms = createModel(() => new InlineForms(model.form))
   const editing = () => forms.current.get()
-  // View-local: a destructive action waiting for its second click.
-  const [armed, setArmed] = createSignal<{ id: string; at: number } | undefined>(undefined)
-  const confirm = (id: string, run: () => void) => {
-    const pending = armed()
-    if (pending?.id !== id) {
-      setArmed({ id, at: Date.now() })
-      return
-    }
-    if (Date.now() - pending.at < CONFIRM_DELAY_MS) return
-    setArmed(undefined)
-    run()
+  // View-local: the bot an alert asks about.
+  const [asked, setAsked] = createSignal<{ userId: UserID; name: string } | undefined>(undefined)
+  const replacement = createModel(() => new Confirmation(props.session))
+  const deletion = createModel(() => new Confirmation(props.session))
+  const ask = (confirmation: Confirmation, bot: { userId: UserID; name: string }) => {
+    setAsked({ userId: bot.userId, name: bot.name })
+    confirmation.ask()
   }
   return (
     <div {...stylex.attrs(styles.form)}>
@@ -1365,38 +1338,13 @@ export function BotsSection(props: Common) {
                 <Button size="small" busy={busy()} onClick={() => void model.reveal(bot().userId)}>
                   Show Token
                 </Button>
-                <Button
-                  size="small"
-                  busy={busy()}
-                  onClick={() => {
-                    const userId = bot().userId
-                    confirm(`rotate:${userId}`, () => void model.reveal(userId, true))
-                  }}
-                >
-                  {armed()?.id === `rotate:${bot().userId}` ? "Replace for Good" : "Replace Token…"}
+                <Button size="small" busy={busy()} onClick={() => ask(replacement, bot())}>
+                  Replace Token…
                 </Button>
-                <Button
-                  size="small"
-                  variant="destructive"
-                  busy={busy()}
-                  onClick={() => {
-                    const userId = bot().userId
-                    confirm(`delete:${userId}`, () => {
-                      // Its form goes with it, or refusals would be said in a form that is not there.
-                      if (editing() === userId) forms.close()
-                      void model.remove(userId)
-                    })
-                  }}
-                >
-                  {armed()?.id === `delete:${bot().userId}` ? "Delete for Good" : "Delete…"}
+                <Button size="small" variant="destructive" busy={busy()} onClick={() => ask(deletion, bot())}>
+                  Delete…
                 </Button>
               </div>
-              <Show when={armed()?.id === `rotate:${bot().userId}`}>
-                <p {...stylex.attrs(styles.description)}>The old token stops working; anything using it needs the new one.</p>
-              </Show>
-              <Show when={armed()?.id === `delete:${bot().userId}`}>
-                <p {...stylex.attrs(styles.description)}>Its token is revoked; its messages stay in their chats.</p>
-              </Show>
             </li>
           )}
         </For>
@@ -1429,6 +1377,32 @@ export function BotsSection(props: Common) {
       <Show when={editing() === undefined}>
         <ErrorText form={model.form} />
       </Show>
+      <ConfirmDialog
+        confirmation={replacement}
+        title="Replace Token?"
+        description="This will revoke the existing token. Any integrations using the old token will stop working until updated."
+        action="Replace Token"
+        busyAction="Replacing…"
+        onConfirm={() => {
+          const bot = asked()
+          if (bot) void replacement.confirm((form) => model.rotate(form, bot.userId))
+        }}
+      />
+      <ConfirmDialog
+        confirmation={deletion}
+        title="Delete Bot?"
+        description={`This will delete ${asked()?.name ?? ""}, revoke its token, and hide it from your bot list. Existing messages stay in history.`}
+        action="Delete Bot"
+        busyAction="Deleting…"
+        onConfirm={() => {
+          const bot = asked()
+          if (!bot) return
+          void deletion.confirm((form) => model.remove(form, bot.userId)).then((done) => {
+            // Its open form goes with it, or New Bot would stay hidden.
+            if (done !== undefined && editing() === bot.userId) forms.close()
+          })
+        }}
+      />
     </div>
   )
 }

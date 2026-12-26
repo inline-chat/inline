@@ -1,10 +1,12 @@
 /**
  * One question before an action, in the kit's alert dialog: Cancel has the
- * focus, and a refusal is said where the question was asked. Its state is a
+ * focus (or the field, when a word is to be typed first), and a refusal is
+ * said where the question was asked. Its state is a
  * `Confirmation` (`form-model.ts`).
  */
 
-import { Button, Dialog } from "@inline/ui/solid"
+import { attach } from "@inline/reactive/solid"
+import { Button, Dialog, TextField } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import * as stylex from "@stylexjs/stylex"
@@ -24,6 +26,7 @@ export function ConfirmDialog(props: {
 }) {
   const busy = () => props.confirmation.form.busy.get()
   const error = () => props.confirmation.form.error.get()
+  const word = () => props.confirmation.word
   return (
     <Dialog
       controller={props.confirmation.dialog}
@@ -41,6 +44,7 @@ export function ConfirmDialog(props: {
               // The second press of the double click that asked is not the answer.
               if (event.detail < 2) props.onConfirm()
             }}
+            disabled={word() !== undefined && props.confirmation.typed.get() !== word()}
             busy={busy()}
           >
             {busy() ? props.busyAction : props.action}
@@ -48,6 +52,21 @@ export function ConfirmDialog(props: {
         </>
       }
     >
+      <Show when={word()}>
+        {(word) => (
+          <TextField
+            ref={attach((element: HTMLInputElement) => props.confirmation.field.set(element))}
+            label={`Type ${word()} to confirm.`}
+            placeholder={word()}
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck={false}
+            value={props.confirmation.typed.get()}
+            onInput={(event) => props.confirmation.typed.set(event.currentTarget.value)}
+            busy={busy()}
+          />
+        )}
+      </Show>
       <Show when={error()}>
         <p role="alert" {...stylex.attrs(styles.error)}>
           {error()}

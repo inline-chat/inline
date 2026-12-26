@@ -6,7 +6,7 @@ import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { button, field, hasButton, press, typeIn, watchConsole } from "../../app/test-view"
+import { alertDialog, button, field, hasButton, press, typeIn, watchConsole } from "../../app/test-view"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import { CreateSpacePane, InvitePane, JoinPublicSpacePane, SpacePane } from "./AccountPanes"
 import { CreateSpaceForm } from "./page-forms"
@@ -122,21 +122,16 @@ describe("leaving a space", () => {
     session.workspace.open({ kind: "space", spaceId: team, page: "members" })
     await show(() => <SpacePane session={session} spaceId={team} />)
   }
-  /** Past the time in which a second press is a double click. */
-  const aMomentLater = () => vi.advanceTimersByTime(1_000)
-
-  it("Delete Space asks, takes no double click for the answer, and Cancel takes it back", async () => {
+  it("Delete Space asks for the word, and Cancel takes it back", async () => {
     await open("owner")
     await click("Delete Space…")
-    expect(document.body.textContent).toContain("deleted for everyone in it")
-    await click("Delete for Everyone")
-    expect(sent("deleteSpace")).toEqual([])
+    expect(document.body.textContent).toContain("permanently deletes the space for every member")
+    expect(button("Delete Space").disabled).toBe(true)
     await click("Cancel")
-    expect(hasButton("Delete for Everyone")).toBe(false)
-    aMomentLater()
+    expect(hasButton("Delete Space")).toBe(false)
     await click("Delete Space…")
-    aMomentLater()
-    await click("Delete for Everyone")
+    typeIn(alertDialog()!.querySelector("input")!, "DELETE")
+    await click("Delete Space")
     expect(sent("deleteSpace")).toEqual([{ kind: "deleteSpace", spaceId: team }])
     await answer({ status: "confirmed" })
     expect(at()).toEqual({ kind: "empty" })
@@ -145,8 +140,8 @@ describe("leaving a space", () => {
   it("a refused Delete Space stays on the page and says why", async () => {
     await open("owner")
     await click("Delete Space…")
-    aMomentLater()
-    await click("Delete for Everyone")
+    typeIn(alertDialog()!.querySelector("input")!, "DELETE")
+    await click("Delete Space")
     await refuse("Not now.")
     expect(document.body.textContent).toContain("Not now.")
     expect(at().kind).toBe("space")
@@ -156,8 +151,7 @@ describe("leaving a space", () => {
     await open("member")
     expect(hasButton("Delete Space…")).toBe(false)
     await click("Leave Space…")
-    aMomentLater()
-    await click("Leave for Good")
+    await click("Leave")
     expect(sent("leaveSpace")).toEqual([{ kind: "leaveSpace", spaceId: team }])
     expect(sent("deleteSpace")).toEqual([])
   })
