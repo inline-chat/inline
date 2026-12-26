@@ -313,6 +313,98 @@ export class ThreadDraft {
   }
 }
 
+export type ProfileField = "firstName" | "lastName" | "username" | "bio"
+
+/**
+ * The account's name, username and bio while somebody edits them. The session
+ * keeps it (`PageForms`), so leaving Settings loses nothing. As with
+ * `ThreadDraft`, what was not touched follows the account.
+ */
+export class ProfileDraft {
+  readonly form: ActionForm
+  /** The photo's own request: it is saved when it is picked. */
+  readonly photo: ActionForm
+  /** Whether Save has something to save. */
+  readonly changed: ReadSignal<boolean>
+  readonly #typed = signal<Partial<Record<ProfileField, string>>>({})
+
+  constructor(private readonly session: AccountSession) {
+    this.form = new ActionForm(session)
+    this.photo = new ActionForm(session)
+    this.changed = computed(() => {
+      const typed = this.#typed.get()
+      return (Object.keys(typed) as ProfileField[]).some((field) => typed[field] !== this.#saved(field))
+    })
+  }
+
+  value(field: ProfileField): string {
+    return this.#typed.get()[field] ?? this.#saved(field)
+  }
+
+  set(field: ProfileField, text: string): void {
+    this.form.clearError()
+    this.#typed.set({ ...this.#typed.peek(), [field]: text })
+    this.#letGo()
+  }
+
+  /** The page opens: what an earlier visit ended with is not news. */
+  shown(): void {
+    for (const form of [this.form, this.photo]) if (!form.busy.peek()) form.clearError()
+    this.#letGo()
+  }
+
+  /** A field that says what the account has follows it again. */
+  #letGo(): void {
+    const typed = this.#typed.peek()
+    const kept = Object.entries(typed).filter(([field, text]) => text !== untracked(() => this.#saved(field as ProfileField)))
+    if (kept.length < Object.keys(typed).length) this.#typed.set(Object.fromEntries(kept))
+  }
+
+  get unsaved(): boolean {
+    return this.changed.peek()
+  }
+
+  /** Resolves to true once the server has it. Only what changed is sent: a bio this device has not seen yet stays. */
+  async save(): Promise<boolean> {
+    const typed = this.#typed.peek()
+    const changes: Partial<Record<ProfileField, string>> = {}
+    for (const field of Object.keys(typed) as ProfileField[]) {
+      const text = typed[field]!.trim().replace(field === "username" ? /^@/ : "", "")
+      if (text !== untracked(() => this.#saved(field))) changes[field] = text
+    }
+    if (changes.firstName === "") return this.#refuse("Enter a first name.")
+    // A username can be changed, not taken away.
+    if (changes.username === "") return this.#refuse("Enter a username.")
+    if (Object.keys(changes).length > 0 && !(await this.form.run({ kind: "updateProfile", ...changes }, "save your profile"))) return false
+    // What was typed since stays typed.
+    const now = this.#typed.peek()
+    this.#typed.set(Object.fromEntries(Object.entries(now).filter(([field, text]) => text !== typed[field as ProfileField])))
+    return true
+  }
+
+  setPhoto(file: File) {
+    return this.photo.run({ kind: "setProfilePhoto", file, fileName: file.name, mimeType: file.type || "image/jpeg" }, "change your photo")
+  }
+
+  removePhoto() {
+    return this.photo.run({ kind: "removeProfilePhoto" }, "remove your photo")
+  }
+
+  dispose(): void {
+    this.form.dispose()
+    this.photo.dispose()
+  }
+
+  #saved(field: ProfileField): string {
+    return this.session.me.get()?.[field] ?? ""
+  }
+
+  #refuse(text: string): false {
+    this.form.fail(text)
+    return false
+  }
+}
+
 /** A space's user groups (Mac User Groups settings): listed, created, edited and deleted by admins. */
 export class SpaceGroups {
   readonly form: ActionForm
@@ -378,8 +470,15 @@ export class ServerList<T> {
 
   async refresh(): Promise<void> {
     if (this.load.busy.peek()) return
+    const before = this.rows.peek()
     const rows = await this.#fetch(this.load)
-    if (rows) this.rows.set(rows)
+    // Not over what was changed here meanwhile.
+    if (rows && this.rows.peek() === before) this.rows.set(rows)
+  }
+
+  /** A page shows it again: what is here, and then what the server says now. */
+  shown(): void {
+    if (this.rows.peek()) void this.refresh()
   }
 
   dispose(): void {
@@ -448,6 +547,12 @@ export class BotList {
   #show(botUserId: UserID, outcome: ConfirmedOutcome | undefined): ConfirmedOutcome | undefined {
     if (outcome?.token) this.token.set({ botUserId, token: outcome.token })
     return outcome
+  }
+
+  /** Its page opens: an earlier refusal is not news. */
+  shown(): void {
+    if (!this.form.busy.peek()) this.form.clearError()
+    this.list.shown()
   }
 
   hideToken(): void {
@@ -617,21 +722,23 @@ export class DeviceList {
   readonly list: ServerList<DeviceSession>
   /** Every device but this one. */
   readonly others: ReadSignal<readonly DeviceSession[] | undefined> = computed(() => this.list.rows.get()?.filter((device) => !device.current))
-  /** Signing one out, which asks first. */
-  readonly signingOut: Confirmation
 
   constructor(session: AccountSession) {
-    this.signingOut = new Confirmation(session)
     this.list = new ServerList(session, async (form) => (await form.run({ kind: "listSessions" }, "list your devices"))?.sessions)
   }
 
-  async signOut(sessionId: string): Promise<void> {
-    const outcome = await this.signingOut.confirm((form) => form.run({ kind: "revokeSession", sessionId }, "sign the device out"))
+  /** `form`: the question's. */
+  async signOut(form: ActionForm, sessionId: string): Promise<ConfirmedOutcome | undefined> {
+    const outcome = await form.run({ kind: "revokeSession", sessionId }, "sign the device out")
     if (outcome) this.list.rows.set((this.list.rows.peek() ?? []).filter((device) => device.id !== sessionId))
+    return outcome
+  }
+
+  shown(): void {
+    this.list.shown()
   }
 
   dispose(): void {
     this.list.dispose()
-    this.signingOut.dispose()
   }
 }

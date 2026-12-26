@@ -302,8 +302,6 @@ describe("ShellModel", () => {
     s.shell.narrow.set(true)
     const message = { kind: "message", chatId: toChatId("5"), messageId: toMessageId("9") } as const
     const entryPoints: [string, () => void][] = [
-      ["the Settings button", () => void workspace.open({ kind: "settings" })],
-      ["the Settings command", () => void registry.run(navigationCommandIds.settings)],
       ["the New Thread command", () => void registry.run(navigationCommandIds.newThread)],
       ["the Create a Space command", () => void registry.run(navigationCommandIds.createSpace)],
       ["a search result or a notification", () => void workspace.open(message)],

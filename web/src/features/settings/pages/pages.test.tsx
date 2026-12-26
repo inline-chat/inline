@@ -1,14 +1,12 @@
 // @vitest-environment happy-dom
-/** What the controls on the settings pages change: Sign Out and its question, and the choices on General. */
-import type { UserRow } from "@inline/core-protocol"
-import { userId } from "@inline/ids"
-import { createFakePlatform } from "@inline/platform/testing"
+/** What the controls on the settings pages change: Sign Out and its question, downloads, diagnostics, and the choices on General. */
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import type { SettingsPage } from "@inline/view"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { PreferencesStore, SettingsView, type SettingsAccount, type SettingsViewProps } from ".."
 import { alertDialog, button, press, watchConsole } from "../../../app/test-view"
+import { fakeAccount, fakeCachedMedia, settingsProps } from "../test-props"
 
 let mounted: Mounted | undefined
 let watched: ReturnType<typeof watchConsole>
@@ -26,26 +24,14 @@ afterEach(() => {
 })
 
 const show = (page: SettingsPage, extra: Partial<SettingsViewProps> = {}) => {
-  mounted = mount(() => (
-    <SettingsView
-      page={page}
-      onNavigate={() => {}}
-      appearance={{} as SettingsViewProps["appearance"]}
-      platform={createFakePlatform().platform}
-      preferences={preferences}
-      shortcuts={{ categories: [] } as unknown as SettingsViewProps["shortcuts"]}
-      buildId="b"
-      {...extra}
-    />
-  ))
+  const props = settingsProps(page, { preferences, ...extra })
+  mounted = mount(() => <SettingsView {...props} />)
 }
+const item = (id: string) => document.querySelector<HTMLElement>(`[data-settings-item="${id}"]`)!
 
 describe("Sign Out", () => {
   const open = (signOut: SettingsAccount["signOut"], pendingCount = 0) =>
-    show("account", {
-      account: { me: signal<UserRow | undefined>({ kind: "user", id: userId("1"), firstName: "Ada" }), deviceName: "Chrome", signOut },
-      pendingCount,
-    })
+    show("account", { account: fakeAccount({ signOut }), pendingCount: signal(pendingCount) })
 
   it("asks first, and Cancel stays signed in", () => {
     const signOut = vi.fn()
@@ -84,8 +70,6 @@ describe("Sign Out", () => {
 })
 
 describe("General", () => {
-  const item = (id: string) => document.querySelector<HTMLElement>(`[data-settings-item="${id}"]`)!
-
   it("the send key is the one chosen", () => {
     show("general")
     const options = () => [...item("sendMessages").querySelectorAll<HTMLInputElement>('input[type="radio"]')]
@@ -112,5 +96,50 @@ describe("General", () => {
       update(() => toggle.click())
       expect(value.peek(), id).toBe(before)
     }
+  })
+})
+
+describe("Data & Storage", () => {
+  it("clears what was downloaded, and has nothing to clear then", async () => {
+    show("data", { cachedMedia: fakeCachedMedia(2_500_000) })
+    expect(item("downloadedMedia").textContent).toContain("2.5 MB")
+    press("Clear")
+    await vi.waitFor(() => {
+      update(() => {})
+      expect(item("downloadedMedia").textContent).toContain("None")
+    })
+    expect(button("Clear").getAttribute("aria-disabled")).toBe("true")
+  })
+
+  it("keeps the size that is chosen", () => {
+    const cachedMedia = fakeCachedMedia()
+    show("data", { cachedMedia })
+    const options = [...item("maximumSize").querySelectorAll<HTMLInputElement>('input[type="radio"]')]
+    expect(options.findIndex((option) => option.checked)).toBe(2)
+    update(() => options[0]!.click())
+    expect(cachedMedia.usage.peek()?.limitBytes).toBe(250_000_000)
+  })
+
+  it("says so where this browser keeps none", () => {
+    const cachedMedia = fakeCachedMedia()
+    cachedMedia.usage.set(undefined)
+    cachedMedia.unavailable.set(true)
+    show("data", { cachedMedia })
+    expect(item("downloadedMedia").textContent).toContain("Not available in this browser")
+    expect(item("downloadedMedia").querySelector("button")).toBeNull()
+  })
+})
+
+describe("About", () => {
+  it.each([
+    [true, "Copied"],
+    [false, "Couldn't copy"],
+  ])("says whether the diagnostics were copied (%s)", async (worked, words) => {
+    show("updates", { copyDiagnostics: async () => worked })
+    press("Copy Diagnostics")
+    await vi.waitFor(() => {
+      update(() => {})
+      expect(item("version").textContent).toContain(words)
+    })
   })
 })

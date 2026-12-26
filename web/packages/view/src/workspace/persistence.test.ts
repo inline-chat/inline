@@ -15,7 +15,7 @@ const chat = (id: string): Destination => ({ kind: "chat", chatId: chatId(id) })
 const twoPaneWorkspace = () => {
   const workspace = new Workspace({ createId: () => "ws-1", initial: chat("1") })
   workspace.open(chat("2"))
-  workspace.open({ kind: "settings", page: "appearance" })
+  workspace.open({ kind: "newThread" })
   workspace.back()
   workspace.open({ kind: "thread", parentChatId: chatId("2"), threadId: chatId("9") }, { intent: "otherPane" })
   workspace.open({ kind: "search", query: "budget" })
@@ -37,11 +37,12 @@ describe("round trip", () => {
     expect(result.kind === "pane" && !before.has(result.entryId)).toBe(true)
   })
 
-  test("leaves out sign-in and join flows, keeping the pane where it was", () => {
+  test("leaves out sign-in and join flows and settings, keeping the pane where it was", () => {
     const workspace = new Workspace({ createId: () => "ws", initial: chat("1") })
     workspace.open({ kind: "invite", token: `iv1_${"a".repeat(43)}` })
     workspace.open(chat("2"))
     workspace.open({ kind: "signIn" })
+    workspace.open({ kind: "settings", page: "data" })
     const restored = restoreWorkspace(serializeWorkspace(workspace))
     const pane = restored.focusedPane.peek()
     expect(pane.entries.map((e) => e.destination)).toEqual([chat("1"), chat("2")])
@@ -66,7 +67,7 @@ describe("round trip", () => {
 
 describe("older and damaged snapshots", () => {
   test("a version 0 snapshot (one history, no panes) restores into one pane", () => {
-    const v0 = JSON.stringify({ history: ["/chats", "/c/12", "/nope", "/c/12/m/3", "/settings"], historyIndex: 3 })
+    const v0 = JSON.stringify({ history: ["/chats", "/c/12", "/nope", "/c/12/m/3", "/new"], historyIndex: 3 })
     const restored = restoreWorkspace(v0, { createId: () => "fresh" })
     const state = restored.state.peek()
     expect(state.id).toBe("fresh")
@@ -75,7 +76,7 @@ describe("older and damaged snapshots", () => {
       { kind: "allChats" },
       chat("12"),
       { kind: "message", chatId: "12", messageId: "3" },
-      { kind: "settings" },
+      { kind: "newThread" },
     ])
     // Index 3 pointed at /c/12/m/3; the dropped /nope entry before it shifts it to 2.
     expect(restored.focusedDestination.peek()).toEqual({ kind: "message", chatId: "12", messageId: "3" })

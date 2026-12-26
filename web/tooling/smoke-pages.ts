@@ -94,7 +94,7 @@ const check = async (path: string): Promise<void> => {
     }
     await page.getByRole("button", { name: "Settings", exact: true }).click({ timeout: 10_000 })
     await page.waitForTimeout(500)
-    await page.getByRole("option", { name: "Data & Storage" }).click({ timeout: 10_000 })
+    await page.getByRole("link", { name: "Data & Storage" }).click({ timeout: 10_000 })
     await page.getByText("Storage Usage").waitFor({ timeout: 10_000 })
     // The team demo, whose people have names to search for.
     await page.goto(`${base}/new?demo=team`)

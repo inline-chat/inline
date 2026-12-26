@@ -13,13 +13,13 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import { rowKey, type ChatRow, type MemberRow, type UserRow } from "@inline/core-protocol"
+import { rowKey, type ChatRow, type DeviceSession, type MemberRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDocument } from "@inline/platform"
 import { computed, effect, untracked, type ReadSignal, type Signal } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { ContextMenuController, type MenuEntry } from "@inline/ui"
-import { Avatar, Button, ChevronDownIcon, holdWhileBusy, IconButton, MenuContent, sx, TextField, ThreadAvatar } from "@inline/ui/solid"
+import { Avatar, Button, ChevronDownIcon, holdWhileBusy, IconButton, MenuContent, sx, TextArea, TextField, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -36,7 +36,8 @@ import { ComposerEmojiPopover } from "../emoji/ComposerEmojiButton"
 import { ComposerEmojiPicker } from "../emoji/composer-picker"
 import { ChatExitLauncher } from "../chat/ChatExitDialog"
 import { ConfirmDialog } from "./ConfirmDialog"
-import { ActionForm, BotList, Confirmation, DeviceList, type ServerList, SpaceGroups, SpaceInvites, type ThreadDraft, ThreadPlacement, UserProfile } from "./form-model"
+import { KEPT_FORM_ATTRIBUTE } from "../../app/focus"
+import { ActionForm, type BotList, Confirmation, type DeviceList, type ProfileDraft, type ProfileField, type ServerList, SpaceGroups, SpaceInvites, type ThreadDraft, ThreadPlacement, UserProfile } from "./form-model"
 import { type FormSubmitEvent, InlineForm, InlineForms, submitKeepingFocus } from "./InlineForm"
 import type { CreateSpaceForm } from "./page-forms"
 
@@ -615,6 +616,11 @@ export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => 
               @{user()?.username}
             </p>
           </Show>
+          <Show when={user()?.bio}>
+            <p dir="auto" {...stylex.attrs(styles.bio)}>
+              {user()?.bio}
+            </p>
+          </Show>
           <ErrorText form={form} />
           <Show when={user() && props.userId !== props.session.userId}>
             <Button variant="primary" onClick={() => void message()} busy={busy()}>
@@ -628,7 +634,7 @@ export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => 
 }
 
 // ---------------------------------------------------------------------------
-// Signed-in devices (Settings > Account)
+// Signed-in devices (Settings > Active Sessions)
 
 const clientLabel = (clientType: string): string => {
   switch (clientType) {
@@ -649,54 +655,106 @@ const clientLabel = (clientType: string): string => {
   }
 }
 
+const SYSTEMS: Record<string, string> = { macos: "macOS", ios: "iOS", android: "Android", windows: "Windows", linux: "Linux" }
+
+const systemLabel = ({ clientType, osVersion }: DeviceSession): string => {
+  const system = SYSTEMS[clientType]
+  return system && osVersion ? `${system} ${osVersion}` : clientLabel(clientType)
+}
+
+const opened = (list: { shown(): void }) => {
+  list.shown()
+  return { dispose: () => {} }
+}
+
+/** What runs there, then where and when it was last used. */
+const deviceDetails = (device: DeviceSession): string[] =>
+  [
+    [systemLabel(device), device.clientVersion && `Inline ${device.clientVersion}`],
+    [
+      [device.city, device.country].filter(Boolean).join(", "),
+      `Last active ${new Date(device.lastActiveAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`,
+    ],
+  ].map((parts) => parts.filter(Boolean).join(" · "))
+
+function DeviceIcon(props: { clientType: string }) {
+  return (
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+      <Switch
+        fallback={
+          <>
+            <rect x="3.5" y="4" width="13" height="8.5" rx="1.5" />
+            <path d="M1.5 15.5h17" />
+          </>
+        }
+      >
+        <Match when={props.clientType === "ios" || props.clientType === "android"}>
+          <rect x="6" y="2" width="8" height="16" rx="2" />
+          <path d="M9 15.5h2" />
+        </Match>
+        <Match when={props.clientType === "web"}>
+          <circle cx="10" cy="10" r="7" />
+          <path d="M3 10h14M10 3c2 2 2.8 4.4 2.8 7S12 15 10 17c-2-2-2.8-4.4-2.8-7S8 5 10 3z" />
+        </Match>
+      </Switch>
+    </svg>
+  )
+}
+
 /** The account's devices but this one, which Settings has above them. */
-export function OtherDevices(props: Common) {
-  const list = createModel(() => new DeviceList(props.session))
+export function OtherDevices(props: Common & { list: DeviceList }) {
+  // Settings has the list for as long as it is open: the page shows at once.
+  const { list } = props
+  createModel(() => opened(list))
+  const signingOut = createModel(() => new Confirmation(props.session))
   // View-local: the device the alert asks about.
   const [asked, setAsked] = createSignal<{ id: string; name: string } | undefined>(undefined)
   return (
     <>
       <Show when={list.others.get()} fallback={<ServerListStatus list={list.list} loading="Loading your other devices…" />}>
         {(devices) => (
-          <ul {...stylex.attrs(styles.memberList)}>
-            <For each={devices()} keyed={(device) => device.id}>
-              {(device) => {
-                const name = () => device().deviceName ?? clientLabel(device().clientType)
-                const place = () => [device().city, device().country].filter(Boolean).join(", ")
-                const when = () =>
-                  new Date(device().lastActiveAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-                return (
-                  <li {...stylex.attrs(styles.listRow, styles.listItem)}>
-                    <span {...stylex.attrs(styles.listText)}>
-                      <span dir="auto">{name()}</span>
-                      <span {...stylex.attrs(styles.description)}>
-                        {[clientLabel(device().clientType), place(), when()].filter(Boolean).join(" · ")}
+          <Show
+            when={devices().length > 0}
+            fallback={<p {...stylex.attrs(styles.listRow, styles.description)}>You're signed in only here.</p>}
+          >
+            <ul {...stylex.attrs(styles.memberList, styles.firstRow)}>
+              <For each={devices()} keyed={(device) => device.id}>
+                {(device) => {
+                  const name = () => device().deviceName ?? clientLabel(device().clientType)
+                  return (
+                    <li {...stylex.attrs(styles.listRow, styles.listItem)}>
+                      <span {...stylex.attrs(styles.deviceIcon)}>
+                        <DeviceIcon clientType={device().clientType} />
                       </span>
-                    </span>
-                    <Button
-                      onClick={() => {
-                        setAsked({ id: device().id, name: name() })
-                        list.signingOut.ask()
-                      }}
-                    >
-                      Sign Out…
-                    </Button>
-                  </li>
-                )
-              }}
-            </For>
-          </ul>
+                      <span {...stylex.attrs(styles.listText)}>
+                        <span dir="auto">{name()}</span>
+                        <For each={deviceDetails(device())}>{(line) => <span {...stylex.attrs(styles.description)}>{line}</span>}</For>
+                      </span>
+                      <Button
+                        onClick={() => {
+                          setAsked({ id: device().id, name: name() })
+                          signingOut.ask()
+                        }}
+                      >
+                        Sign Out…
+                      </Button>
+                    </li>
+                  )
+                }}
+              </For>
+            </ul>
+          </Show>
         )}
       </Show>
       <ConfirmDialog
-        confirmation={list.signingOut}
+        confirmation={signingOut}
         title={`Sign Out ${asked()?.name ?? ""}?`}
         description="This signs that device or client out of your account."
         action="Sign Out"
         busyAction="Signing Out…"
         onConfirm={() => {
           const device = asked()
-          if (device) void list.signOut(device.id)
+          if (device) void signingOut.confirm((form) => list.signOut(form, device.id))
         }}
       />
     </>
@@ -1152,11 +1210,12 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
 }
 
 // ---------------------------------------------------------------------------
-// Bots (Settings > Account)
+// Bots (Settings > Bots)
 
 /** Your bots (Mac Settings > Bots): New Bot, and per bot Show Token, Replace Token and Delete. */
-export function BotsSection(props: Common) {
-  const model = createModel(() => new BotList(props.session))
+export function BotsSection(props: Common & { list: BotList }) {
+  const model = props.list
+  createModel(() => opened(model))
   const bots = () => model.bots.get()
   const token = () => model.token.get()
   const busy = () => model.form.busy.get()
@@ -1346,89 +1405,89 @@ class SubscribedUser {
 // ---------------------------------------------------------------------------
 // Profile editor (Settings > Account)
 
-export function ProfileEditor(props: Common) {
-  const form = createModel(() => new ActionForm(props.session))
-  const photo = createModel(() => new ActionForm(props.session))
+/** `draft`: the session's, so it is here again after Settings was left. */
+export function ProfileEditor(props: Common & { draft: ProfileDraft }) {
+  createModel(() => opened(props.draft))
+  const draft = () => props.draft
   const me = () => props.session.me.get()
-  const busy = () => form.busy.get()
-  const uploading = () => photo.busy.get()
-  const changePhoto = async () => {
-    const [file] = await pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png" })
-    if (!file) return
-    await photo.run({ kind: "setProfilePhoto", file, fileName: file.name, mimeType: file.type || "image/jpeg" }, "change your photo")
-  }
-  const save = async (element: HTMLFormElement) => {
-    const firstName = value(element, "firstName").trim()
-    if (!firstName) return form.fail("Enter a first name.")
-    const lastName = value(element, "lastName").trim()
-    const username = value(element, "username").trim().replace(/^@/, "")
-    const current = props.session.me.peek()
-    // A username can be changed, not taken away.
-    if (!username && current?.username) return form.fail("Enter a username.")
-    return form.run(
-      {
-        kind: "updateProfile",
-        firstName,
-        lastName,
-        ...(username && username !== (current?.username ?? "") ? { username } : {}),
-      },
-      "save your profile",
-    )
-  }
+  const busy = () => draft().form.busy.get()
+  const typed = (event: InputEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) =>
+    draft().set(event.currentTarget.name as ProfileField, event.currentTarget.value)
   return (
-    // One form per account; an edit saved elsewhere moves fields the user has not touched.
-    <Show when={me() ? String(me()!.id) : undefined} keyed>
-      <form
-        onSubmit={(event: FormSubmitEvent) => {
-          event.preventDefault()
-          const element = event.currentTarget
-          void submitKeepingFocus(element, () => save(element))
-        }}
-        {...stylex.attrs(styles.form)}
-      >
-        <div {...stylex.attrs(styles.actions, styles.start)}>
-          <Button onClick={() => void changePhoto()} busy={uploading()}>
-            {uploading() ? "Uploading Photo…" : "Change Photo…"}
-          </Button>
+    <form
+      {...{ [KEPT_FORM_ATTRIBUTE]: "" }}
+      onSubmit={(event: FormSubmitEvent) => {
+        event.preventDefault()
+        void submitKeepingFocus(event.currentTarget, () => draft().save())
+      }}
+      {...stylex.attrs(styles.profileForm)}
+    >
+      <ProfilePhoto me={me()} draft={draft()} />
+      <div {...stylex.attrs(styles.profileFields)}>
+        <div {...stylex.attrs(styles.names)}>
+          <TextField label="First Name" maxlength={64} autocomplete="given-name" name="firstName" value={draft().value("firstName")} busy={busy()} onInput={typed} />
+          <TextField label="Last Name" maxlength={64} autocomplete="family-name" name="lastName" value={draft().value("lastName")} busy={busy()} onInput={typed} />
         </div>
-        <Show when={photo.error.get()}>
-          <ErrorText form={photo} />
-        </Show>
-        <TextField
-          label="First Name"
-          name="firstName"
-          defaultValue={me()?.firstName ?? ""}
-          maxlength={64}
-          autocomplete="given-name"
-          busy={busy()}
-          onInput={() => form.clearError()}
-        />
-        <TextField label="Last Name" name="lastName" defaultValue={me()?.lastName ?? ""} maxlength={64} autocomplete="family-name" busy={busy()} onInput={() => form.clearError()} />
-        <TextField
-          label="Username"
-          name="username"
-          defaultValue={me()?.username ?? ""}
-          maxlength={64}
-          autocomplete="username"
-          autocapitalize="off"
-          spellcheck="false"
-          dir="ltr"
-          busy={busy()}
-          onInput={() => form.clearError()}
-        />
-        <ErrorText form={form} />
-        <div {...stylex.attrs(styles.actions)}>
-          <Show when={form.done.get()}>
+        <TextField label="Username" maxlength={64} autocomplete="username" autocapitalize="off" spellcheck="false" name="username" value={draft().value("username")} busy={busy()} onInput={typed} dir="ltr" />
+        <TextArea label="Bio" rows={3} name="bio" value={draft().value("bio")} busy={busy()} onInput={typed} />
+        <div {...stylex.attrs(styles.saveRow)}>
+          <ErrorText form={draft().form} />
+          <Show when={draft().form.done.get() && !draft().changed.get()}>
             <span role="status" {...stylex.attrs(styles.description)}>
               Saved
             </span>
           </Show>
-          <Button type="submit" variant="primary" busy={busy()}>
+          <Button type="submit" variant="primary" busy={busy() || !draft().changed.get()}>
             {busy() ? "Saving…" : "Save"}
           </Button>
         </div>
-      </form>
-    </Show>
+      </div>
+    </form>
+  )
+}
+
+/** The photo is the button that changes it. */
+function ProfilePhoto(props: { me: UserRow | undefined; draft: ProfileDraft }) {
+  const busy = () => props.draft.photo.busy.get()
+  const name = () => userDisplayName(props.me)
+  const pick = async () => {
+    const [file] = await pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png" })
+    if (file) await props.draft.setPhoto(file)
+  }
+  const menu = createModel(
+    () =>
+      new ContextMenuController({
+        label: "Photo",
+        items: () => [
+          { type: "item", id: "change", label: "Change Photo…", onSelect: () => void pick() },
+          { type: "item", id: "remove", label: "Remove Photo", destructive: true, onSelect: () => void props.draft.removePhoto() },
+        ],
+      }),
+  )
+  return (
+    <div {...stylex.attrs(styles.photo)}>
+      <button
+        type="button"
+        aria-label={props.me?.photoUrl ? "Change or Remove Photo" : "Add Photo"}
+        aria-haspopup={props.me?.photoUrl ? "menu" : undefined}
+        aria-disabled={busy() ? "true" : undefined}
+        onClick={(event) => {
+          if (busy()) return
+          if (props.me?.photoUrl) menu.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })
+          else void pick()
+        }}
+        {...sx(styles.photoButton, busy() && styles.busy)}
+      >
+        <Avatar name={name()} seed={props.me && userAvatarSeed(props.me)} src={props.me?.photoUrl} transparent={props.me?.photoTransparent} size="hero" />
+        <span aria-hidden="true" {...stylex.attrs(styles.photoCaption)}>
+          {busy() ? "Saving…" : props.me?.photoUrl ? "Edit" : "Add Photo"}
+        </span>
+      </button>
+      <MenuContent menu={menu.menu} />
+      <Show when={props.draft.photo.error.get()}>
+        <ErrorText form={props.draft.photo} />
+      </Show>
+    </div>
   )
 }
 
@@ -1543,6 +1602,8 @@ const styles = stylex.create({
   },
   // The first row's line lies under the card's edge.
   bots: { marginBlockStart: -1 },
+  firstRow: { marginBlockStart: -1 },
+  deviceIcon: { display: "inline-flex", flexShrink: 0, color: color.secondaryLabel },
   listItem: { display: "flex", alignItems: "center", gap: space.md },
   listText: { display: "flex", flexDirection: "column", flexGrow: 1, minInlineSize: 0, gap: space.xxs, fontSize: font.sizeBody, overflowWrap: "anywhere" },
   memberList: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" },
@@ -1584,4 +1645,28 @@ const styles = stylex.create({
     textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
   },
   profile: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.md, textAlign: "center" },
+  bio: { margin: 0, fontSize: font.sizeBody, whiteSpace: "pre-line", overflowWrap: "anywhere" },
+  profileForm: { display: "flex", flexWrap: "wrap", gap: space.xxl, padding: space.xl },
+  profileFields: { display: "flex", flexDirection: "column", gap: space.lg, flexGrow: 1, flexBasis: "280px", minInlineSize: 0 },
+  names: { display: "flex", flexWrap: "wrap", gap: space.lg },
+  saveRow: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: space.md },
+  // Centered on its own line where the fields go under it.
+  photo: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.sm, maxInlineSize: "120px", marginInline: "auto", textAlign: "center" },
+  photoButton: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.sm,
+    margin: 0,
+    padding: space.xs,
+    borderWidth: 0,
+    borderStyle: "none",
+    borderRadius: radius.content,
+    backgroundColor: { default: "transparent", ":hover": color.controlHover },
+    color: color.link,
+    fontFamily: "inherit",
+    cursor: "default",
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+  },
+  photoCaption: { fontSize: font.sizeCallout },
 })

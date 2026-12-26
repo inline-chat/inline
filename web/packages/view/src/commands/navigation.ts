@@ -5,7 +5,7 @@
  * (Cmd+N, Cmd+T, Cmd+W) or it is the browser's own Back and Forward.
  */
 
-import type { ReadSignal } from "@inline/reactive"
+import { computed, type ReadSignal } from "@inline/reactive"
 import type { HistoryBinding } from "../workspace/history-binding"
 import type { Workspace } from "../workspace/workspace"
 import type { CommandRegistry, CommandSpec } from "./registry"
@@ -177,7 +177,8 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       title: "Close Pane",
       category: "window",
       // No key: a browser never gives Cmd+W or Ctrl+W to the page.
-      enabled: workspace.canClosePane,
+      // Settings covers the panes: nobody would see which one goes.
+      enabled: computed(() => workspace.canClosePane.get() && workspace.focusedDestination.get().kind !== "settings"),
       run: () => {
         workspace.closePane()
       },

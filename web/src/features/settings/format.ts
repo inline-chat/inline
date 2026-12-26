@@ -8,6 +8,7 @@
 import type { OperatingSystem, UpdateState } from "@inline/platform"
 import type { OS, ShortcutReference, ShortcutReferenceCategory } from "@inline/view"
 import type { PermissionState } from "../notifications"
+import type { CachedMediaState } from "./cached-media"
 import type { SendKey } from "./preferences"
 import { foldText, searchWords } from "./search"
 
@@ -34,6 +35,13 @@ export const formatBytes = (bytes: number, locale?: string): string => {
     unitDisplay: unit === 0 ? "long" : "short",
     maximumFractionDigits: unit === 0 || scaled >= 100 ? 0 : 1,
   }).format(scaled)
+}
+
+/** What the downloads take, or what is happening to them. */
+export const cachedMediaText = (state: CachedMediaState, bytes: number): string => {
+  if (state === "clearing") return "Clearing…"
+  if (state === "failed") return "Couldn't clear them. Try again."
+  return bytes === 0 ? "None" : formatBytes(bytes)
 }
 
 // ---------------------------------------------------------------------------

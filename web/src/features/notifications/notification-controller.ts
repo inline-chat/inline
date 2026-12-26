@@ -52,8 +52,8 @@ import {
   type NotificationDecision,
   type Notifications,
 } from "@inline/platform"
-import { effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
-import type { PaneState, Workspace } from "@inline/view"
+import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+import type { Destination, PaneState, Workspace } from "@inline/view"
 import { chatTitle, compareMessageIds, messageNotificationFacts, type AccountSession } from "@inline/view/features"
 import { isCallTranscript, isNudge, isUrgentNudge, notificationContent } from "./content"
 import { createViewingTracker, type ViewingChannel, type ViewingTracker } from "./viewing"
@@ -67,14 +67,16 @@ export type CoreRole = "connecting" | "leader" | "follower" | "handoff" | "super
  * the same as `dialogRowOf` below.
  */
 export type NotificationSession = Pick<AccountSession, "userId" | "client" | "chats" | "dialogFor"> & {
-  readonly workspace: Pick<Workspace, "open"> & { readonly panes: ReadSignal<readonly PaneState[]> }
+  readonly workspace: Pick<Workspace, "open"> & {
+    readonly panes: ReadSignal<readonly PaneState[]>
+    readonly focusedDestination: ReadSignal<Destination>
+  }
 }
 
 /**
  * Overrides for the notification settings. The chat's mode comes from its
- * dialog row (`notificationMode`, absent: follow the account). TODO(contract):
- * the account mode and the sound setting are not on the protocol; until they
- * are, the Mac defaults apply (mode `all`, sound on).
+ * dialog row (`notificationMode`, absent: follow the account). Without the
+ * others the Mac defaults apply (mode `all`, sound on).
  */
 export type NotificationSettings = {
   readonly globalMode?: () => GlobalNotificationMode
@@ -162,7 +164,8 @@ export const createNotificationController = (options: NotificationControllerOpti
   disposers.push(() => feed.unsubscribe())
 
   const viewing = createViewingTracker({
-    panes: session.workspace.panes,
+    // Settings covers them all.
+    panes: computed(() => (session.workspace.focusedDestination.get().kind === "settings" ? [] : session.workspace.panes.get())),
     visible: options.lifecycle.visible,
     focused: options.lifecycle.focused,
     contextId: options.contextId ?? randomContextId(),

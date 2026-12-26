@@ -1,28 +1,25 @@
 /** Notifications: the browser permission in plain words, a way to turn it on, sounds and the badge. */
 
 import { Button } from "@inline/ui/solid"
-import type { JSX } from "@solidjs/web"
 import { Show } from "solid-js"
 import type { PermissionPrompt } from "../../notifications"
 import { permissionCopy } from "../format"
 import type { PreferencesStore } from "../preferences"
-import { Note, Row, RowAnchor, Section, SettingSwitch, type RowIds } from "../Rows"
+import { Note, Row, RowAnchor, Section, SettingSwitch } from "../Rows"
 import type { SettingsModel } from "../settings-model"
+import type { SettingsAccount } from "../types"
 
 export function NotificationsPage(props: {
   model: SettingsModel
   preferences: PreferencesStore
   prompt: PermissionPrompt
-  /** Which messages notify, for the whole account (needs a session). */
-  accountMode?: JSX.Element | undefined
-  /** The switch for reactions, for the whole account too. */
-  reactions?: ((ids: RowIds) => JSX.Element) | undefined
+  sections: SettingsAccount["sections"]
 }) {
   const permission = () => props.prompt.permission.get()
   const copy = () => permissionCopy(permission())
   return (
     <>
-      <Section>
+      <Section title="This Browser">
         <Row
           model={props.model}
           item="notificationPermission"
@@ -45,30 +42,6 @@ export function NotificationsPage(props: {
             </>
           )}
         />
-      </Section>
-
-      <Show when={props.accountMode}>
-        <Section title="Messages">
-          <RowAnchor model={props.model} item="notificationMode">
-            {props.accountMode}
-          </RowAnchor>
-        </Section>
-      </Show>
-
-      <Show when={props.reactions} keyed>
-        {(control) => (
-          <Section title="Notify Me For">
-            <Row
-              model={props.model}
-              item="reactionNotifications"
-              description="Notify when someone reacts to your message."
-              control={control}
-            />
-          </Section>
-        )}
-      </Show>
-
-      <Section>
         <Row
           model={props.model}
           item="notificationSounds"
@@ -88,6 +61,18 @@ export function NotificationsPage(props: {
           control={(ids) => (
             <SettingSwitch value={props.preferences.appBadge} onChange={(on) => props.preferences.set("appBadge", on)} ids={ids} />
           )}
+        />
+      </Section>
+
+      <Section title="Notify Me About" note="For your account, on every device.">
+        <RowAnchor model={props.model} item="notificationMode">
+          {props.sections.notificationMode()}
+        </RowAnchor>
+        <Row
+          model={props.model}
+          item="reactionNotifications"
+          description="Notify your phone and Mac when someone reacts to your message."
+          control={props.sections.reactionNotifications}
         />
       </Section>
     </>

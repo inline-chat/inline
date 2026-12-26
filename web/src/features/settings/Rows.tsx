@@ -22,8 +22,8 @@ import { itemSpec, type SettingsItemId } from "./catalog"
 import { BoundToggle } from "./controls"
 import type { SettingsModel } from "./settings-model"
 
-/** `title`: only where it says more than the page's own title and the rows. */
-export function Section(props: { title?: string; children: JSX.Element }) {
+/** `title`: only where it says more than the page's own title and the rows. `note`: a line under the group. */
+export function Section(props: { title?: string; note?: string; children: JSX.Element }) {
   const id = createUniqueId()
   return (
     <section aria-labelledby={props.title ? id : undefined} {...stylex.attrs(styles.section)}>
@@ -33,6 +33,9 @@ export function Section(props: { title?: string; children: JSX.Element }) {
         </h2>
       </Show>
       <div {...stylex.attrs(styles.group)}>{props.children}</div>
+      <Show when={props.note}>
+        <p {...stylex.attrs(styles.sectionNote)}>{props.note}</p>
+      </Show>
     </section>
   )
 }
@@ -92,7 +95,7 @@ export function Row(props: {
   )
 }
 
-/** What search reveals when the account's own controls take a row's place (Bots, Devices, the profile's fields). */
+/** What search reveals when the account's own controls take a row's place (Bots, Other Devices). */
 export function RowAnchor(props: { model: SettingsModel; item: SettingsItemId; children: JSX.Element }) {
   return (
     <div
@@ -148,6 +151,7 @@ const styles = stylex.create({
     fontWeight: font.weightSemibold,
     color: color.secondaryLabel,
   },
+  sectionNote: { margin: 0, paddingInline: space.md, fontSize: font.sizeCallout, color: color.secondaryLabel },
   group: {
     display: "flex",
     flexDirection: "column",

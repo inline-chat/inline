@@ -25,6 +25,9 @@ import type { KeyEventLike } from "@inline/view"
 
 export const FOCUS_REGION_ATTRIBUTE = "data-focus-region"
 
+/** On a form the session keeps, on a page that has others too (the profile in Settings): Escape leaves the page from its fields. */
+export const KEPT_FORM_ATTRIBUTE = "data-kept-form"
+
 export type FocusRegionName = "sidebar" | "timeline" | "composer"
 
 type ClosestLike = { closest?(selector: string): { getAttribute(name: string): string | null } | null }

@@ -335,8 +335,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   const loadSignIn = () => Promise.all([views.signIn.load(), authFlows().catch(() => undefined)])
   effect(() => {
     const { kind } = runtime.app.phase.get()
-    if (kind === "signedIn") void views.shell.load()
-    else if (kind === "signedOut") void loadSignIn()
+    if (kind === "signedIn") {
+      void views.shell.load()
+      // Opened at Settings: its page comes with the shell, not after it.
+      if (location.pathname.startsWith("/settings")) void views.settings.load()
+    } else if (kind === "signedOut") void loadSignIn()
   })
 
   const services: AppServices = {

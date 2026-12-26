@@ -1,19 +1,26 @@
+import { signal } from "@inline/reactive"
 import { createManualClock } from "@inline/ui"
 import type { SettingsPage } from "@inline/view"
 import { describe, expect, it } from "vitest"
 import { REVEAL_HIGHLIGHT_MS, SettingsModel } from "./settings-model"
 
-const setup = (page?: SettingsPage, hasAccount = true) => {
+/** The shell's part: choosing a page goes to its address, which comes back as the destination's page. */
+const setup = (initial?: SettingsPage, narrow = false) => {
   const clock = createManualClock()
   const navigations: SettingsPage[] = []
+  const page = signal(initial)
   const model = new SettingsModel({
     page,
-    hasAccount,
+    narrow: signal(narrow),
     clock,
     platform: "mac",
-    onNavigate: (next) => navigations.push(next),
+    onShowList: () => page.set(undefined),
+    onNavigate: (next) => {
+      navigations.push(next)
+      page.set(next)
+    },
   })
-  return { model, clock, navigations }
+  return { model, clock, navigations, page }
 }
 
 /** A row element as the model sees it: scrolls, and holds one focusable control. */
@@ -27,83 +34,27 @@ const fakeRow = () => {
   return { element: element as unknown as HTMLElement, log }
 }
 
-const selected = (model: SettingsModel) => [...model.pageList.selection.selected.peek()]
-
-describe("SettingsModel: pages and the destination", () => {
-  it("opens General for /settings, showing the list at a narrow width", () => {
-    const { model } = setup(undefined)
-    expect(model.resolved.peek()).toEqual({ kind: "page", id: "general" })
-    expect(selected(model)).toEqual(["general"])
-    expect(model.narrowView.peek()).toBe("list")
+describe("SettingsModel: the page on screen", () => {
+  it("is General for /settings, or the list in one column", () => {
+    expect(setup(undefined).model.current.peek()).toBe("general")
+    expect(setup(undefined, true).model.current.peek()).toBeUndefined()
+    expect(setup("appearance", true).model.current.peek()).toBe("appearance")
   })
 
-  it("shows the page column for a link to a page", () => {
-    const { model } = setup("appearance")
-    expect(selected(model)).toEqual(["appearance"])
-    expect(model.narrowView.peek()).toBe("page")
+  it("is the default one for a page only the Mac has", () => {
+    expect(setup("connectors").model.current.peek()).toBe("general")
+    expect(setup("connectors", true).model.current.peek()).toBeUndefined()
   })
 
-  it("arrows through the list navigate without leaving the list at a narrow width", () => {
-    const { model, navigations } = setup(undefined)
-    model.pageList.setActive("general")
-    model.pageList.handleKeyDown({ key: "ArrowDown" })
-    expect(navigations).toEqual(["appearance"])
-    // The shell navigates; the destination comes back as an echo.
-    model.syncDestination("appearance")
-    expect(selected(model)).toEqual(["appearance"])
-    expect(model.narrowView.peek()).toBe("list")
-    expect(navigations).toEqual(["appearance"])
-  })
-
-  it("Enter on a page shows it", () => {
-    const { model, navigations } = setup(undefined)
-    model.pageList.setActive("notifications")
-    model.pageList.handleKeyDown({ key: "Enter" })
-    expect(navigations).toEqual(["notifications"])
-    expect(model.narrowView.peek()).toBe("page")
-  })
-
-  it("follows Back and Forward without navigating again", () => {
-    const { model, navigations } = setup("appearance")
-    model.syncDestination("data")
-    expect(selected(model)).toEqual(["data"])
-    // No keyboard cursor until the list has been used.
-    expect(model.pageList.activeId.peek()).toBe(null)
-    model.pageList.setActive("data")
-    model.syncDestination("notifications")
-    expect(model.pageList.activeId.peek()).toBe("notifications")
-    model.syncDestination("data")
-    expect(model.narrowView.peek()).toBe("page")
-    model.syncDestination(undefined)
-    expect(selected(model)).toEqual(["general"])
-    expect(model.narrowView.peek()).toBe("list")
+  it("follows the address, and goes nowhere for the page already there", () => {
+    const { model, navigations, page } = setup("appearance")
+    page.set("data")
+    expect(model.current.peek()).toBe("data")
+    model.openPage("data")
     expect(navigations).toEqual([])
-  })
-
-  it("selects nothing for a Mac page the web does not have", () => {
-    const { model } = setup("connectors")
-    expect(model.resolved.peek()).toEqual({ kind: "unavailable", page: "connectors", title: "Connectors" })
-    expect(selected(model)).toEqual([])
-  })
-
-  it("leaves Account out without an account", () => {
-    const { model } = setup(undefined, false)
-    expect(model.pages.map((page) => page.id)).not.toContain("account")
-    expect(model.resolved.peek()).toEqual({ kind: "page", id: "general" })
-  })
-
-  it("the destination part syncs when attached and is cached per page", () => {
-    const { model } = setup("general")
-    const part = model.destination("updates")
-    expect(model.destination("updates")).toBe(part)
-    part.attach({} as HTMLElement)
-    expect(selected(model)).toEqual(["updates"])
-  })
-
-  it("the back control shows the list", () => {
-    const { model } = setup("appearance")
-    model.showList()
-    expect(model.narrowView.peek()).toBe("list")
+    model.openPage("bots")
+    expect(navigations).toEqual(["bots"])
+    expect(model.current.peek()).toBe("bots")
   })
 })
 
@@ -124,7 +75,6 @@ describe("SettingsModel: search and reveal", () => {
     model.setQuery("send")
     expect(model.handleSearchKey({ key: "Enter", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false })).toBe(true)
     expect(navigations).toEqual(["general"])
-    model.syncDestination("general")
     const row = fakeRow()
     model.row("sendMessages").attach(row.element)
     expect(row.log).toEqual([])
@@ -143,7 +93,6 @@ describe("SettingsModel: search and reveal", () => {
     clock.advance(0)
     expect(navigations).toEqual([])
     expect(row.log).toEqual(["scroll"])
-    expect(model.narrowView.peek()).toBe("page")
   })
 
   it("arrows move through the results and Escape clears the query", () => {
@@ -167,9 +116,8 @@ describe("SettingsModel: search and reveal", () => {
     expect(navigations).toEqual(["appearance"])
   })
 
-  it("ignores rows on pages that are not listed, and unknown rows", () => {
-    const { model, navigations } = setup("general", false)
-    model.reveal("thisDevice")
+  it("ignores unknown rows", () => {
+    const { model, navigations } = setup("general")
     model.reveal("nope")
     expect(navigations).toEqual([])
   })

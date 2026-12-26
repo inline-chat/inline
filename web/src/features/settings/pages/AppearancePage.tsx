@@ -1,7 +1,8 @@
 /**
  * Appearance: the kit's controls in the Mac page's order and wording
- * (Appearance, Sidebar, Message Text, Badges, Chat Layout). Message style and
- * the compact toolbar are left out until the web views honor them.
+ * (Appearance, Sidebar, Message Text, Chat Layout), with a sample of what they
+ * change: no chat is beside them here. Message style and the compact toolbar
+ * are left out until the web views honor them.
  */
 
 import type { AppearanceController, UnreadBadgeStyle } from "@inline/ui/theme"
@@ -16,6 +17,7 @@ import {
   ThemeSwatchGrid,
 } from "@inline/ui/solid"
 import { Row, Section, SettingSwitch } from "../Rows"
+import { MessageSample, SidebarSample } from "../samples"
 import type { SettingsModel } from "../settings-model"
 
 const BADGE_OPTIONS: readonly SegmentOption<UnreadBadgeStyle>[] = [
@@ -32,20 +34,12 @@ export function AppearancePage(props: { model: SettingsModel; appearance: Appear
       </Section>
 
       <Section title="Sidebar">
+        <SidebarSample appearance={props.appearance} />
         <Row model={props.model} item="sidebarItemSize" control={() => <SidebarItemSizeControl controller={props.appearance} />} />
-      </Section>
-
-      <Section title="Message Text">
-        <Row model={props.model} item="fonts" control={() => <MessageFontControl controller={props.appearance} />} />
-        <Row model={props.model} item="fontSize" control={() => <TextSizeStepper controller={props.appearance} />} />
-        <Row model={props.model} item="lineSpacing" stacked control={() => <LineSpacingControl controller={props.appearance} />} />
-      </Section>
-
-      <Section title="Badges">
         <Row
           model={props.model}
           item="unreadBadgeStyle"
-          description="How the sidebar marks chats with unread messages."
+          description="How chats with unread messages are marked."
           control={() => (
             <SegmentedControl
               label="Unread Badge Style"
@@ -55,6 +49,13 @@ export function AppearancePage(props: { model: SettingsModel; appearance: Appear
             />
           )}
         />
+      </Section>
+
+      <Section title="Message Text">
+        <MessageSample />
+        <Row model={props.model} item="fonts" control={() => <MessageFontControl controller={props.appearance} />} />
+        <Row model={props.model} item="fontSize" control={() => <TextSizeStepper controller={props.appearance} />} />
+        <Row model={props.model} item="lineSpacing" stacked control={() => <LineSpacingControl controller={props.appearance} />} />
       </Section>
 
       <Section title="Chat Layout">

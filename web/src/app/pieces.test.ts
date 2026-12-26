@@ -1,5 +1,6 @@
 import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
-import { CommandRegistry, type Destination } from "@inline/view"
+import { signal } from "@inline/reactive"
+import { CommandRegistry, navigationCommandIds, Workspace, type Destination } from "@inline/view"
 import { describe, expect, it } from "vitest"
 import { buildDiagnostics } from "./diagnostics"
 import { regionOf } from "./focus"
@@ -280,31 +281,46 @@ describe("warmup", () => {
 })
 
 describe("settings pane model", () => {
-  const options = (deviceName: () => Promise<string>, opened: unknown[]) => ({
-    workspace: { openInPane: (paneId: string, destination: Destination) => void opened.push([paneId, destination]) } as never,
-    paneId: "p1" as never,
-    me: { get: () => undefined, peek: () => undefined },
-    signOut: async () => {},
-    deviceName,
-    registry: new CommandRegistry(),
-    platform: "mac" as const,
-  })
+  const setup = (narrow = false, deviceName = async () => "Chrome on macOS") => {
+    const registry = new CommandRegistry()
+    const workspace = new Workspace({ createId: () => "ws", initial: { kind: "chat", chatId: chat } })
+    registry.register({ id: navigationCommandIds.back, title: "Back", category: "navigation", run: () => void workspace.back() } as never)
+    workspace.open({ kind: "settings" })
+    const model = new SettingsPaneModel({ workspace, narrow: signal(narrow), deviceName, registry, platform: "mac" })
+    const history = () => workspace.panes.peek()[0]!.entries.map(({ destination }) => (destination.kind === "settings" ? (destination.page ?? "list") : destination.kind))
+    return { model, workspace, history }
+  }
 
-  it("opens pages in its pane and builds the account once the device name is known", async () => {
-    const opened: unknown[] = []
-    const model = new SettingsPaneModel(options(async () => "Chrome on macOS", opened))
-    expect(model.account.peek()).toBeUndefined()
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(model.account.peek()?.deviceName).toBe("Chrome on macOS")
+  it("beside the list a page takes the last one's place, so Back leaves Settings", () => {
+    const { model, workspace, history } = setup()
     model.openPage("appearance")
-    expect(opened).toEqual([["p1", { kind: "settings", page: "appearance" }]])
+    model.openPage("data")
+    expect(model.page.peek()).toBe("data")
+    expect(history()).toEqual(["chat", "data"])
+    workspace.back()
+    expect(workspace.focusedDestination.peek().kind).toBe("chat")
   })
 
-  it("falls back to a plain device name when the sign-in flows cannot load", async () => {
-    const model = new SettingsPaneModel(options(() => Promise.reject(new Error("offline")), []))
+  it("in one column Back goes to the list first, also from a page opened by its address", () => {
+    const { model, workspace, history } = setup(true)
+    model.openPage("data")
+    expect(history()).toEqual(["chat", "list", "data"])
+    model.showList()
+    expect(model.page.peek()).toBeUndefined()
+    workspace.back()
+    workspace.open({ kind: "settings", page: "privacy" })
+    model.showList()
+    expect(history()).toEqual(["chat", "list"])
+  })
+
+  it("has the device's name once it is known, or a plain one when it cannot load", async () => {
+    const { model } = setup()
+    expect(model.deviceName.peek()).toBeUndefined()
+    await Promise.resolve()
+    expect(model.deviceName.peek()).toBe("Chrome on macOS")
+    const offline = setup(false, () => Promise.reject(new Error("offline"))).model
     await Promise.resolve()
     await Promise.resolve()
-    expect(model.account.peek()?.deviceName).toBe(FALLBACK_DEVICE_NAME)
+    expect(offline.deviceName.peek()).toBe(FALLBACK_DEVICE_NAME)
   })
 })

@@ -24,6 +24,7 @@ import {
   navigationCommandIds,
   type Destination,
   type DestinationKind,
+  type HistoryEntry,
   type FocusRegion,
   type PaneId,
 } from "@inline/view"
@@ -48,7 +49,7 @@ import type { EmojiEngine } from "../features/emoji"
 import { createCoreMediaSources, type CoreMediaSources } from "../features/media/sources"
 import { createComposeActivityIndex, type ComposeActivityIndex } from "../features/typing/typing-model"
 import { createSessionEmoji, type SessionEmoji } from "./emoji-session"
-import { focusWithoutScroll, regionOf } from "./focus"
+import { focusWithoutScroll, KEPT_FORM_ATTRIBUTE, regionOf } from "./focus"
 import { paneViewKind } from "./pane-registry"
 import { layoutStorageKey, type AppRuntime } from "./runtime"
 import { statusSurface, type StatusSurface } from "./status"
@@ -159,6 +160,8 @@ export class ShellModel {
   readonly sidebarCollapsed: ReadSignal<boolean>
   /** The window-level surface for the session's status. */
   readonly surface: ReadSignal<StatusSurface>
+  /** Settings has the window to itself: the focused pane is at a settings page. The panes wait in the workspace. */
+  readonly settingsOpen: ReadSignal<boolean>
   /** Quick Search, wired to this session once its code has loaded; the shell mounts its palette. */
   readonly quickSearch: ReadSignal<QuickSearchWiring | undefined>
   /** For "focus sidebar": the sidebar view binds it. */
@@ -202,6 +205,8 @@ export class ShellModel {
   /** What is typed while Quick Search loads for a Mod+K. */
   #quickSearchTyping: HeldTyping | undefined
   #sidebar: HTMLElement | null = null
+  /** On a phone: Settings was opened from the list, which is where leaving it goes. */
+  #settingsFromList = true
   /** Focus was last in a composer: the user was typing a message. */
   #wasInComposer = false
   #disposed = false
@@ -236,6 +241,7 @@ export class ShellModel {
     this.toasts = options.toasts ?? new ToastQueue({ label: "Notifications", offset: TOAST_OFFSET })
     this.quickSearch = { get: () => this.#quickSearch.get(), peek: () => this.#quickSearch.peek() }
     this.surface = computed(() => statusSurface(this.session.status.get(), this.session.coreResource.get()))
+    this.settingsOpen = computed(() => this.session.workspace.focusedDestination.get().kind === "settings")
     const { sidebar, coreResource } = this.session
     this.sidebarReady = computed(() => sidebar.ready.get() && (!coreResource.get()?.firstLoad || sidebar.items.get().length > 0))
     this.sidebarFailed = computed(() => coreResource.get()?.firstLoad === "failed")
@@ -314,6 +320,7 @@ export class ShellModel {
         })
       : undefined
 
+    let wasSettings = this.settingsOpen.peek()
     this.#detach.push(
       this.messageActions.attach(),
       registerFindCommands(options.session.registry, {
@@ -328,14 +335,24 @@ export class ShellModel {
         focusRegion: (region) => this.focusRegion(region),
         openQuickSearch: () => this.openQuickSearch(),
         toggleSidebar: () => this.toggleSidebar(),
+        // Already open: it stays at its page, as the Mac's window does.
+        openSettings: () => {
+          if (!this.settingsOpen.peek()) this.session.workspace.open({ kind: "settings" })
+        },
       }),
       ...(options.document
         ? [listenTypeAnywhere(options.document, () => (this.activeComposer() as ComposerModel | undefined) ?? null)]
         : []),
       // The narrow layout follows the focused destination: a chat shows the chat, nothing shows the list.
-      options.session.workspace.subscribe(() => {
+      options.session.workspace.subscribe((change) => {
         const destination = options.session.workspace.focusedDestination.peek()
-        this.narrowShowsList.set(destination.kind === "empty")
+        const settings = destination.kind === "settings"
+        const left = wasSettings && !settings
+        if (settings && !wasSettings) this.#settingsFromList = this.narrowShowsList.peek()
+        wasSettings = settings
+        // Something opened from Settings shows; leaving it goes back to where it was opened.
+        this.narrowShowsList.set(destination.kind === "empty" || (left && change.kind !== "push" && this.#settingsFromList))
+        this.#clearSettingsBehind()
         this.#leaveListAddress(destination)
         // Gone before the title field came: opening that chat info later is not a rename.
         if (destination.kind !== "chatInfo" || destination.chatId !== this.renaming.peek()) this.renaming.set(undefined)
@@ -364,6 +381,7 @@ export class ShellModel {
         unsaved: () => (this.#pageForms?.unsaved ?? false) || this.attachments.unsaved || [...this.#heldPages.values()].some((held) => held()),
       }),
     )
+    this.#clearSettingsBehind()
     // The address the app was opened at.
     this.#leaveListAddress(this.session.workspace.focusedDestination.peek())
   }
@@ -416,7 +434,7 @@ export class ShellModel {
     const empty = isEmptyField(field)
     const { type, value, defaultValue, form } = (field ?? {}) as Partial<HTMLInputElement>
     if (type === "search" && !empty) return false
-    if (keptFormKinds.has(this.session.workspace.focusedDestination.peek().kind)) return true
+    if (keptFormKinds.has(this.session.workspace.focusedDestination.peek().kind) || form?.hasAttribute(KEPT_FORM_ATTRIBUTE)) return true
     // Empty, or the text it came with, such as a thread's title: nothing would be lost.
     return (empty || (typeof value === "string" && value === defaultValue)) && !typedIn(form)
   }
@@ -425,10 +443,36 @@ export class ShellModel {
   leavePage(paneId: PaneId = this.session.workspace.focusedPaneId.peek()): void {
     const { workspace, registry } = this.session
     workspace.focus(paneId)
+    if (this.settingsOpen.peek()) this.#leaveSettings(paneId)
     // The Back command keeps the browser's history in step.
-    if (!registry.run(navigationCommandIds.back)) workspace.replace({ kind: "empty" }, paneId)
+    else if (!registry.run(navigationCommandIds.back)) workspace.replace({ kind: "empty" }, paneId)
     // A chat takes typing at once, as when it is opened.
     if (paneViewKind(workspace.focusedDestination.peek()) === "chat") this.focusComposerWhenReady()
+  }
+
+  /** As a whole, however many of its pages were opened. */
+  #leaveSettings(paneId: PaneId): void {
+    const { workspace } = this.session
+    const before = this.#beforeSettings(paneId)
+    if (before) this.session.backTo(before.id)
+    else if (!workspace.closePane(paneId)) workspace.replace({ kind: "empty" }, paneId)
+  }
+
+  /** What the pane showed before Settings. */
+  #beforeSettings(paneId: PaneId): HistoryEntry | undefined {
+    const pane = this.session.workspace.pane(paneId)
+    return pane?.entries.slice(0, pane.index).findLast((entry) => entry.destination.kind !== "settings")
+  }
+
+  /** Settings is never beside a chat: a pane the focus left there goes back to what it showed before. */
+  #clearSettingsBehind(): void {
+    const { workspace } = this.session
+    for (const { id } of workspace.panes.peek()) {
+      if (id === workspace.focusedPaneId.peek() || workspace.destination(id)?.kind !== "settings") continue
+      const before = this.#beforeSettings(id)
+      if (before) workspace.goToEntry(id, before.id)
+      else workspace.closePane(id)
+    }
   }
 
   #watchWidth(view: Window): () => void {
@@ -581,6 +625,8 @@ export class ShellModel {
 
   /** Focus the sidebar's selected row (or the list), showing it first if it is collapsed or, on a phone, behind the chat. */
   focusSidebar(): boolean {
+    // Settings has its own list of pages there.
+    if (this.settingsOpen.peek()) return this.#paneFrames.get(this.session.workspace.focusedPaneId.peek())?.() ?? false
     if (this.sidebarCollapsed.peek()) {
       // The narrow layout has its own switch: the wide layout's saved collapse stays as it is.
       if (this.narrow.peek()) this.narrowShowsList.set(true)
@@ -600,6 +646,8 @@ export class ShellModel {
   readonly renaming = signal<ChatID | undefined>(undefined)
 
   toggleSidebar(): void {
+    // Nothing would be seen to change.
+    if (this.settingsOpen.peek()) return
     if (this.narrow.peek()) {
       // With nothing open there is no chat to show instead of the list.
       this.narrowShowsList.set(!this.narrowShowsList.peek() || this.session.workspace.focusedDestination.peek().kind === "empty")

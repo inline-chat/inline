@@ -12,7 +12,7 @@
  * Framework-free.
  */
 
-import type { AccountNotificationMode, RowKey, SettingsRow, UserSettingsValue } from "@inline/core-protocol"
+import type { AccountNotificationMode, RowKey, SettingsRow, UserSettingsPatch, UserSettingsValue } from "@inline/core-protocol"
 import { computed, type ReadSignal, type StoreClient } from "@inline/reactive"
 import { actionHandle, type ActionHandle, type IntentTracker } from "./intent-outcome"
 
@@ -82,6 +82,18 @@ export class AccountSettings {
 
   #transcribes: ReadSignal<boolean> | undefined
 
+  /** Whether everyone sees the account's local time, or nobody (Mac Privacy > Time Zone). Default on. */
+  get shareTimeZone(): ReadSignal<boolean> {
+    return (this.#sharesTime ??= computed(() => this.row.get()?.privacy?.shareTimeZone ?? true))
+  }
+
+  #sharesTime: ReadSignal<boolean> | undefined
+
+  /** The people the rule makes an exception for stay as they are. */
+  setShareTimeZone(on: boolean): ActionHandle {
+    return this.#privacy({ shareTimeZone: on })
+  }
+
   setAppearInGlobalSearch(on: boolean): ActionHandle {
     return this.#privacy({ appearInGlobalSearch: on })
   }
@@ -90,7 +102,7 @@ export class AccountSettings {
     return this.#privacy({ transcribeVoiceMessages: on })
   }
 
-  #privacy(patch: { appearInGlobalSearch?: boolean; transcribeVoiceMessages?: boolean }): ActionHandle {
+  #privacy(patch: NonNullable<UserSettingsPatch["privacy"]>): ActionHandle {
     const { client, intents } = this.#session
     return actionHandle(client.intent({ kind: "updateUserSettings", patch: { privacy: patch } }), "change your privacy", {
       store: client.store,

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /** The account panes in a real document, over a scripted core: what a press sends, what is asked first, and where the focus goes. */
-import type { ChatRow, Intent } from "@inline/core-protocol"
+import type { ChatRow, Intent, UserRow } from "@inline/core-protocol"
 import { chatId, spaceId, userId, type ChatID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
@@ -9,7 +9,7 @@ import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import { createEmojiServices } from "../emoji"
-import { ThreadDraft } from "./form-model"
+import { BotList, DeviceList, ProfileDraft, ThreadDraft } from "./form-model"
 import { BotsSection, OtherDevices, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
 
 const me = userId("1")
@@ -51,6 +51,18 @@ afterEach(() => {
   expect(reports).toEqual([])
 })
 
+/** Settings' lists, which are there before their page. */
+let lists: { dispose(): void }[] = []
+const kept = <T extends { dispose(): void }>(list: T) => {
+  lists.push(list)
+  return list
+}
+const bots = () => kept(new BotList(session))
+const devices = () => kept(new DeviceList(session))
+afterEach(() => {
+  for (const list of lists.splice(0)) list.dispose()
+})
+
 const settle = async () => {
   await h.flush()
   update(() => {})
@@ -90,6 +102,17 @@ const sent = <K extends Intent["kind"]>(kind: K) => h.core.intentsOf(kind)
 const answer = async (result: { status: "confirmed"; [key: string]: unknown } | { status: "rejected"; reason: "server"; message?: string }) => {
   h.core.publish([{ tx: h.core.intents.at(-1)!.tx, ...result } as never])
   await settle()
+}
+
+const input = (name: string) => document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
+const type = (name: string, text: string) =>
+  update(() => {
+    input(name).value = text
+    input(name).dispatchEvent(new InputEvent("input", { bubbles: true }))
+  })
+const click = async (text: string) => {
+  button(text).focus()
+  await press(button(text))
 }
 
 describe("a thread's settings", () => {
@@ -342,12 +365,6 @@ describe("a page whose subject is not there", () => {
 })
 
 describe("the focus around a form inside a page", () => {
-  const input = (name: string) => document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
-  const type = (name: string, text: string) =>
-    update(() => {
-      input(name).value = text
-      input(name).dispatchEvent(new InputEvent("input", { bubbles: true }))
-    })
   /** Where the focus goes once a form's result is on the page. */
   const focused = (expected: () => Element) =>
     vi.waitFor(() => {
@@ -355,11 +372,6 @@ describe("the focus around a form inside a page", () => {
       expect(document.activeElement).toBe(expected())
     })
   /** What a press by mouse does: the focus, then the click. */
-  const click = async (text: string) => {
-    button(text).focus()
-    await press(button(text))
-  }
-
   it("is the first field of a new group, keeps no old error, and goes back to the button", async () => {
     h.core.setSpaceMembers(team, [{ userId: me, role: "owner" }, { userId: ada }])
     await show(() => <SpacePane session={session} spaceId={team} />)
@@ -387,7 +399,7 @@ describe("the focus around a form inside a page", () => {
   })
 
   it("stays in the field while Return saves", async () => {
-    await show(() => <BotsSection session={session} />)
+    await show(() => <BotsSection session={session} list={bots()} />)
     await click("New Bot…")
     type("name", "Helper")
     type("username", "abot")
@@ -400,7 +412,7 @@ describe("the focus around a form inside a page", () => {
   })
 
   it("is the first field of a new bot, whose refusal goes with the form", async () => {
-    await show(() => <BotsSection session={session} />)
+    await show(() => <BotsSection session={session} list={bots()} />)
     await click("New Bot…")
     expect(document.activeElement).toBe(input("name"))
     type("name", "Helper")
@@ -437,17 +449,21 @@ describe("the focus around a form inside a page", () => {
     expect(document.activeElement).toBe(elsewhere)
   })
 
+  let draft: ProfileDraft
+  beforeEach(() => (draft = new ProfileDraft(session)))
+  afterEach(() => draft.dispose())
+
   it("does not say Saved for an emptied username, and clears what it said on the next change", async () => {
     vi.spyOn(session.me, "get").mockReturnValue({ kind: "user", id: me, firstName: "Mo", username: "mo" })
     vi.spyOn(session.me, "peek").mockReturnValue({ kind: "user", id: me, firstName: "Mo", username: "mo" })
-    await show(() => <ProfileEditor session={session} />)
+    await show(() => <ProfileEditor session={session} draft={draft} />)
     type("username", "")
     await click("Save")
     expect(document.body.textContent).toContain("Enter a username.")
     expect(sent("updateProfile")).toEqual([])
     type("username", "mo2")
     await click("Save")
-    expect(sent("updateProfile")).toEqual([{ kind: "updateProfile", firstName: "Mo", lastName: "", username: "mo2" }])
+    expect(sent("updateProfile")).toEqual([{ kind: "updateProfile", username: "mo2" }])
     await answer({ status: "confirmed" })
     expect(document.body.textContent).toContain("Saved")
     type("lastName", "R")
@@ -456,7 +472,8 @@ describe("the focus around a form inside a page", () => {
 
   it("is back on Save, or in a field after a refusal, once a profile was sent", async () => {
     vi.spyOn(session.me, "get").mockReturnValue({ kind: "user", id: me, firstName: "Mo", username: "mo" })
-    await show(() => <ProfileEditor session={session} />)
+    await show(() => <ProfileEditor session={session} draft={draft} />)
+    type("lastName", "R")
     await click("Save")
     await answer({ status: "rejected", reason: "server", message: "Not now." })
     await focused(() => input("firstName"))
@@ -466,14 +483,99 @@ describe("the focus around a form inside a page", () => {
   })
 })
 
+describe("the profile", () => {
+  const person = signal<UserRow>({ kind: "user", id: me, firstName: "Mo", username: "mo" })
+  let draft: ProfileDraft
+  beforeEach(() => {
+    person.set({ kind: "user", id: me, firstName: "Mo", username: "mo" })
+    vi.spyOn(session.me, "get").mockImplementation(() => person.get())
+    vi.spyOn(session.me, "peek").mockImplementation(() => person.peek())
+    draft = new ProfileDraft(session)
+  })
+  afterEach(() => draft.dispose())
+  const bio = () => document.querySelector<HTMLTextAreaElement>('textarea[name="bio"]')!
+  const save = () => button("Save").getAttribute("aria-disabled") !== "true"
+
+  it("has something to save only while it differs from the account's", async () => {
+    await show(() => <ProfileEditor session={session} draft={draft} />)
+    expect(save()).toBe(false)
+    type("lastName", "R")
+    expect(save()).toBe(true)
+    type("lastName", "")
+    expect(save()).toBe(false)
+  })
+
+  it("sends a bio that was changed or emptied, and never one it only shows", async () => {
+    await show(() => <ProfileEditor session={session} draft={draft} />)
+    // The server says it after the page is open.
+    update(() => person.set({ ...person.peek(), bio: "Here since the start" }))
+    expect(bio().value).toBe("Here since the start")
+    type("lastName", "R")
+    await click("Save")
+    expect(sent("updateProfile")).toEqual([{ kind: "updateProfile", lastName: "R" }])
+    await answer({ status: "confirmed" })
+    update(() => {
+      bio().value = " "
+      bio().dispatchEvent(new InputEvent("input", { bubbles: true }))
+    })
+    await click("Save")
+    expect(sent("updateProfile").at(-1)).toEqual({ kind: "updateProfile", bio: "" })
+  })
+
+  it("keeps what was typed when the page is left, and counts it as unsaved", async () => {
+    await show(() => <ProfileEditor session={session} draft={draft} />)
+    type("lastName", "Rajabi")
+    expect(draft.unsaved).toBe(true)
+    mounted!.unmount()
+    await show(() => <ProfileEditor session={session} draft={draft} />)
+    expect(input("lastName").value).toBe("Rajabi")
+  })
+
+  it("follows the account again for a field that was put back, and never sends it", async () => {
+    await show(() => <ProfileEditor session={session} draft={draft} />)
+    type("firstName", "Moe")
+    type("firstName", "Mo")
+    // Changed on another device.
+    update(() => person.set({ ...person.peek(), firstName: "Mohammad" }))
+    expect(input("firstName").value).toBe("Mohammad")
+    type("lastName", "R")
+    await click("Save")
+    expect(sent("updateProfile")).toEqual([{ kind: "updateProfile", lastName: "R" }])
+  })
+
+  it("does not say an earlier visit's Saved or photo error", async () => {
+    await show(() => <ProfileEditor session={session} draft={draft} />)
+    type("lastName", "R")
+    await click("Save")
+    await answer({ status: "confirmed" })
+    expect(document.body.textContent).toContain("Saved")
+    void draft.setPhoto(new File(["x"], "me.png", { type: "image/png" }))
+    await answer({ status: "rejected", reason: "server", message: "Not now." })
+    expect(document.body.textContent).toContain("Not now.")
+    mounted!.unmount()
+    await show(() => <ProfileEditor session={session} draft={draft} />)
+    expect(document.body.textContent).not.toContain("Saved")
+    expect(document.body.textContent).not.toContain("Not now.")
+  })
+
+  it("removes the photo from the photo's own menu, once there is one", async () => {
+    await show(() => <ProfileEditor session={session} draft={draft} />)
+    expect(document.querySelector('button[aria-label="Add Photo"]')).not.toBeNull()
+    update(() => person.set({ ...person.peek(), photoUrl: "https://example.com/me.jpg" }))
+    await press(document.querySelector<HTMLElement>('button[aria-label="Change or Remove Photo"]')!)
+    await press([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.trim() === "Remove Photo")!)
+    expect(sent("removeProfilePhoto")).toEqual([{ kind: "removeProfilePhoto" }])
+  })
+})
+
 describe("lists only the server has", () => {
   const connect = async () => {
     h.core.setConnection("connected")
     await settle()
   }
   for (const [name, view, kind, loading, answered] of [
-    ["bots", () => <BotsSection session={session} />, "listBots", "Loading your bots…", { bots: [] }],
-    ["devices", () => <OtherDevices session={session} />, "listSessions", "Loading your other devices…", { sessions: [] }],
+    ["bots", () => <BotsSection session={session} list={bots()} />, "listBots", "Loading your bots…", { bots: [] }],
+    ["devices", () => <OtherDevices session={session} list={devices()} />, "listSessions", "Loading your other devices…", { sessions: [] }],
   ] as const) {
     it(`say why the ${name} are not here, and load them again on request`, async () => {
       await show(view)
@@ -496,7 +598,7 @@ describe("lists only the server has", () => {
     })
   }
   it("replaces a bot's token and deletes a bot only after the alert", async () => {
-    await show(() => <BotsSection session={session} />)
+    await show(() => <BotsSection session={session} list={bots()} />)
     await connect()
     await answer({ status: "confirmed", bots: [{ userId: ada, name: "Helper", username: "helper_bot" }] })
     await pick("Helper", "Replace Token…")
@@ -516,7 +618,7 @@ describe("lists only the server has", () => {
   })
 
   it("signs another device out only after the alert", async () => {
-    await show(() => <OtherDevices session={session} />)
+    await show(() => <OtherDevices session={session} list={devices()} />)
     await connect()
     const device = (id: string, current: boolean) => ({ id, clientType: "web", current, lastActiveAt: 1_760_000_000 })
     await answer({ status: "confirmed", sessions: [device("1", true), device("2", false)] })
@@ -531,7 +633,7 @@ describe("lists only the server has", () => {
   })
 
   it("keeps the alert while its action runs, so a refusal is read and no other device's question is answered by it", async () => {
-    await show(() => <OtherDevices session={session} />)
+    await show(() => <OtherDevices session={session} list={devices()} />)
     await connect()
     const device = (id: string, current: boolean) => ({ id, clientType: "web", current, lastActiveAt: 1_760_000_000 })
     await answer({ status: "confirmed", sessions: [device("1", true), device("2", false)] })
@@ -550,7 +652,7 @@ describe("lists only the server has", () => {
   })
 
   it("has a bot's actions behind its ⋯, which its open form takes the place of and gives the focus back to", async () => {
-    await show(() => <BotsSection session={session} />)
+    await show(() => <BotsSection session={session} list={bots()} />)
     await connect()
     await answer({ status: "confirmed", bots: [{ userId: ada, name: "Helper", username: "helper_bot" }] })
     await pick("Helper", "Edit…")
@@ -563,4 +665,23 @@ describe("lists only the server has", () => {
     await answer({ status: "rejected", reason: "server", message: "Not now." })
     expect(document.body.textContent).toContain("Not now.")
   })
+})
+
+it("Settings' lists stay for the next look at their page, which asks again and has no question left open", async () => {
+  const list = devices()
+  h.core.setConnection("connected")
+  await settle()
+  const session2 = { id: "2", clientType: "ios", deviceName: "Phone", lastActiveAt: 1, current: false }
+  await answer({ status: "confirmed", sessions: [session2] })
+  const view = () => <OtherDevices session={session} list={list} />
+  await show(view)
+  await answer({ status: "confirmed", sessions: [session2] })
+  await press(button("Sign Out…"))
+  expect(alert()).not.toBeNull()
+  mounted!.unmount()
+  await show(view)
+  expect(document.body.textContent).toContain("Phone")
+  expect(document.querySelector("dialog[open]")).toBeNull()
+  await answer({ status: "confirmed", sessions: [] })
+  expect(document.body.textContent).toContain("You're signed in only here.")
 })

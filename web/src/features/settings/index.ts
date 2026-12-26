@@ -16,5 +16,6 @@ export {
   type SettingsPageId,
 } from "./catalog"
 export { buildSearchIndex, searchSettings, type SettingsSearchEntry } from "./search"
+export { CachedMedia } from "./cached-media"
 export { SettingsModel, type SettingsModelOptions } from "./settings-model"
 export type { RowIds } from "./Rows"

@@ -91,7 +91,12 @@ export const registerChatCommands = (session: AccountSession): Dispose => {
       title: "Sign Out…",
       category: "navigation",
       keywords: ["sign out", "log out", "logout", "account"],
-      run: () => void workspace.open({ kind: "settings", page: "account" }),
+      run: () => {
+        const account = { kind: "settings", page: "account" } as const
+        // Within Settings a page takes the last one's place (`SettingsPaneModel`).
+        if (workspace.focusedDestination.peek().kind === "settings") workspace.replace(account)
+        else workspace.open(account)
+      },
     }),
   ]
   return () => {

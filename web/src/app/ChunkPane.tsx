@@ -32,6 +32,8 @@ export function ChunkPane<C>(props: {
   readonly failedText: string
   /** The body scrolls as a whole (chat info); otherwise the body manages its own scrolling (settings). */
   readonly scrolls?: boolean
+  /** The body draws its own title strip (settings): this one is only there until it comes. */
+  readonly ownStrip?: boolean
   readonly children: (chunk: C) => JSX.Element
 }) {
   // Start loading when the pane opens.
@@ -51,9 +53,11 @@ export function ChunkPane<C>(props: {
   }
   return (
     <div {...stylex.attrs(styles.pane)}>
-      <TitleStrip leading={props.leading} trailing={props.trailing}>
-        <StripTitle>{props.title}</StripTitle>
-      </TitleStrip>
+      <Show when={!props.ownStrip || !props.chunk.value.get()}>
+        <TitleStrip leading={props.leading} trailing={props.trailing}>
+          <StripTitle>{props.title}</StripTitle>
+        </TitleStrip>
+      </Show>
       <div {...stylex.attrs(styles.body, !!props.scrolls && styles.scrolls)}>
         <Show
           when={props.chunk.value.get()}

@@ -1,5 +1,5 @@
 /**
- * What is typed and picked on New Thread (`features/new-thread`) and Create a Space. The panes come
+ * What is typed and picked on New Thread (`features/new-thread`), Create a Space and Settings > Account. The panes come
  * and go with navigation; these forms are the session's (one per page, shared
  * by every pane on it), so leaving a page loses nothing. A form empties once
  * its thread or space is made, and ends with the session. Memory only.
@@ -12,7 +12,7 @@ import type { SpaceID } from "@inline/ids"
 import { signal, untracked } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
 import { NewThread } from "../new-thread/new-thread"
-import { ActionForm, inviteTokenFrom } from "./form-model"
+import { ActionForm, inviteTokenFrom, ProfileDraft } from "./form-model"
 
 export class CreateSpaceForm {
   readonly name = signal("")
@@ -69,6 +69,7 @@ export class CreateSpaceForm {
 export class PageForms {
   #newThread: NewThread | undefined
   #createSpace: CreateSpaceForm | undefined
+  #profile: ProfileDraft | undefined
 
   constructor(private readonly session: AccountSession) {}
 
@@ -80,12 +81,17 @@ export class PageForms {
     return (this.#createSpace ??= untracked(() => new CreateSpaceForm(this.session)))
   }
 
+  get profile(): ProfileDraft {
+    return (this.#profile ??= untracked(() => new ProfileDraft(this.session)))
+  }
+
   get unsaved(): boolean {
-    return (this.#newThread?.unsaved ?? false) || (this.#createSpace?.unsaved ?? false)
+    return (this.#newThread?.unsaved ?? false) || (this.#createSpace?.unsaved ?? false) || (this.#profile?.unsaved ?? false)
   }
 
   dispose(): void {
     this.#newThread?.dispose()
     this.#createSpace?.dispose()
+    this.#profile?.dispose()
   }
 }

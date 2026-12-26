@@ -4,7 +4,7 @@
  * sizes and collapse are kept per account. The status the session reports
  * picks a surface: a full-pane screen when the data cannot be used, a quiet
  * banner for storage, nothing for ready (connection states live in the chat
- * header). Everything a chat needs comes with it; the screens opened over or
+ * header). Settings takes the place of both columns. Everything a chat needs comes with it; the screens opened over or
  * beside a chat load on their own, and are fetched when idle.
  *
  * Toasts: the kit's region sits in the inline-end, block-end corner of the
@@ -23,6 +23,7 @@ import { Match, Show, Switch } from "solid-js"
 import { MessageActionLayers } from "../features/chat/MessageActionLayers"
 import { PaneArea } from "./PaneArea"
 import type { AppServices } from "./services"
+import { SettingsPage } from "./SettingsPage"
 import { StatusScreen } from "./StatusScreen"
 import { MAIN_PANE, ShellModel, SIDEBAR_PANE } from "./shell-model"
 import { SidebarColumn } from "./SidebarColumn"
@@ -93,6 +94,10 @@ export function Shell(props: { services: AppServices; session: AccountSession })
     <div ref={attach(marker)} {...stylex.attrs(styles.window)}>
       <Show when={!signingOut()} fallback={<StatusScreen services={props.services} screen="signingOut" />}>
         <Switch fallback={<WideLayout services={props.services} shell={shell} />}>
+          {/* The whole window, without the chats' sidebar. A status screen comes first, as over a chat. */}
+          <Match when={shell.settingsOpen.get() && surface().kind !== "screen"}>
+            <SettingsPage services={props.services} shell={shell} />
+          </Match>
           <Match when={narrow() && shell.narrowShowsList.get()}>
             <SidebarColumn services={props.services} shell={shell} />
           </Match>

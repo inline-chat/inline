@@ -79,10 +79,11 @@ export const emptyDestination: DestinationOf<"empty"> = Object.freeze({ kind: "e
 /**
  * Destinations that are flows rather than places. They are not written into a
  * persisted workspace (a reload does not resume an invite), matching the Mac
- * app, which drops invite flows from its saved route state.
+ * app, which drops invite flows from its saved route state. Nor is Settings:
+ * Inline opens at the chats again, and a reload at `/settings` by its address.
  */
 export const isTransientDestination = (destination: Destination): boolean =>
-  destination.kind === "joinSpace" || destination.kind === "invite" || destination.kind === "signIn"
+  destination.kind === "joinSpace" || destination.kind === "invite" || destination.kind === "signIn" || destination.kind === "settings"
 
 /** The chat a destination shows, if any. A thread shows the thread chat. */
 export const destinationChatId = (destination: Destination): ChatID | undefined => {

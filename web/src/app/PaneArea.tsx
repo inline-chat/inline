@@ -94,17 +94,6 @@ function ChatInfoPaneView(props: PaneViewProps) {
   )
 }
 
-/** Settings (`/settings/<page>`): its body, model included, is the settings chunk. */
-function SettingsPaneView(props: PaneViewProps) {
-  return (
-    <ChunkPane title="Settings" leading={props.leading} trailing={props.trailing} services={props.services} chunk={props.services.views.settings} failedText="Settings couldn't load.">
-      {(chunk) => (
-        <chunk.SettingsBody services={props.services} shell={props.shell} paneId={props.paneId} destination={props.destination} />
-      )}
-    </ChunkPane>
-  )
-}
-
 /**
  * Which account pane shows, and for what: a new key is a new pane (the panes read their ID props
  * once, into their models). Create a Space has one instance whatever the destination says.
@@ -154,7 +143,8 @@ function AccountPaneView(props: PaneViewProps) {
 export const paneViews: Record<PaneViewKind, Component<PaneViewProps>> = {
   chat: ChatPaneView,
   chatInfo: ChatInfoPaneView,
-  settings: SettingsPaneView,
+  // Settings has the window to itself (`SettingsPage.tsx`).
+  settings: () => null,
   account: AccountPaneView,
   empty: EmptyPane,
 }

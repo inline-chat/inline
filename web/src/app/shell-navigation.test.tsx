@@ -5,16 +5,18 @@ import { chatId, spaceId, userId as toUserId } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { createManualClock, ToastQueue } from "@inline/ui"
-import { KeyboardDispatcher, type Destination, type OpenIntent } from "@inline/view"
+import { KeyboardDispatcher, navigationCommandIds, type Destination, type OpenIntent } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
+import { Show } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../features/chat-info/testing"
 import * as accountPanes from "./account-panes-chunk"
 import { ChatInfoBody } from "./ChatInfoBody"
-import { bindWindowKeyboard } from "./focus"
+import { bindWindowKeyboard, KEPT_FORM_ATTRIBUTE } from "./focus"
 import { PaneArea } from "./PaneArea"
 import type { ShellHooks } from "./runtime"
 import type { AppServices } from "./services"
+import { SettingsPage } from "./SettingsPage"
 import { ShellModel } from "./shell-model"
 import { memoryStorage } from "./test-fixtures"
 
@@ -71,7 +73,7 @@ afterEach(() => {
 
 const services = {
   views: {
-    settings: loaded({ SettingsBody: () => <input type="search" aria-label="Search settings" /> }),
+    settings: loaded({ SettingsBody: () => <main><input type="search" aria-label="Search settings" /></main> }),
     chatInfo: loaded({ ChatInfoBody: () => <p>info</p> }),
     accountPanes: loaded(accountPanes),
   },
@@ -81,7 +83,12 @@ const services = {
 } as unknown as AppServices
 
 const show = () => {
-  mounted = mount(() => <PaneArea services={services} shell={shell} />)
+  // What `Shell` puts in the window.
+  mounted = mount(() => (
+    <Show when={shell.settingsOpen.get()} fallback={<PaneArea services={services} shell={shell} />}>
+      <SettingsPage services={services} shell={shell} />
+    </Show>
+  ))
 }
 const open = (destination: Destination) => update(() => void session.workspace.open(destination))
 const shown = () => session.workspace.focusedDestination.peek()
@@ -126,7 +133,7 @@ describe("several panes", () => {
 
   it("each has a button that closes it; a single pane has none", () => {
     show()
-    open({ kind: "settings" })
+    open({ kind: "createSpace" })
     expect(closeButtons()).toHaveLength(0)
     update(() => void session.workspace.open({ kind: "newThread" }, { intent: "otherPane" }))
     expect(closeButtons()).toHaveLength(2)
@@ -137,7 +144,7 @@ describe("several panes", () => {
 
   it("on a phone only the focused one shows, and the others are back in a wider window", () => {
     show()
-    open({ kind: "settings" })
+    open({ kind: "createSpace" })
     update(() => void session.workspace.open({ kind: "newThread" }, { intent: "otherPane" }))
     expect(document.querySelectorAll("section")).toHaveLength(2)
     update(() => shell.narrow.set(true))
@@ -218,7 +225,7 @@ describe("Escape on a page", () => {
     open({ kind: "settings" })
     const name = document.createElement("input")
     name.defaultValue = "Sam"
-    find("section").append(name)
+    find("main").append(name)
     name.value = "Sammy"
     expect(escape(name).defaultPrevented).toBe(false)
     expect(shown()).toEqual({ kind: "settings" })
@@ -278,7 +285,7 @@ describe("the strip's Back", () => {
     show()
     open(chat("5"))
     expect(back()).toBeNull()
-    open({ kind: "settings" })
+    open({ kind: "createSpace" })
     update(() => back()!.click())
     expect(shown()).toEqual(chat("5"))
     expect(back()).toBeNull()
@@ -286,7 +293,7 @@ describe("the strip's Back", () => {
 
   it("follows the sidebar toggle while the sidebar is hidden, and is the only one on a phone", () => {
     show()
-    open({ kind: "settings" })
+    open({ kind: "createSpace" })
     update(() => shell.toggleSidebar())
     const labels = () => [...document.querySelectorAll("header button")].map((button) => button.getAttribute("aria-label"))
     expect(labels()).toEqual(["Show Sidebar", "Back"])
@@ -535,7 +542,7 @@ describe("focus after leaving a page", () => {
     const calls: string[] = []
     show()
     open(chat("5"))
-    open({ kind: "settings" })
+    open({ kind: "createSpace" })
     update(() => {
       shell.narrow.set(narrow)
       shell.narrowShowsList.set(false)
@@ -621,5 +628,95 @@ describe("Rename Thread", () => {
     open({ kind: "chatInfo", chatId: chatId("5") })
     expect(tab()).toBe("Members")
     expect(shell.renaming.peek()).toBeUndefined()
+  })
+})
+
+describe("Settings", () => {
+  const settings = (page?: "data" | "privacy"): Destination => (page ? { kind: "settings", page } : { kind: "settings" })
+  const kinds = () => session.workspace.panes.peek().map((pane) => pane.entries[pane.index]!.destination.kind)
+
+  it("takes the place of every pane, and leaving it shows them again", () => {
+    show()
+    open(chat("5"))
+    update(() => void session.workspace.open({ kind: "newThread" }, { intent: "otherPane" }))
+    open(settings())
+    expect(find('input[aria-label="Search settings"]')).toBeTruthy()
+    expect(document.querySelectorAll("section")).toHaveLength(0)
+    escape()
+    expect(kinds()).toEqual(["chat", "newThread"])
+    expect(document.querySelectorAll("section")).toHaveLength(2)
+  })
+
+  it("is left as a whole, however many of its pages were opened", () => {
+    show()
+    open(chat("5"))
+    open(settings())
+    open(settings("data"))
+    open(settings("privacy"))
+    escape()
+    expect(shown()).toEqual(chat("5"))
+  })
+
+  it("stays at its page for a second Settings command, and has no sidebar to toggle", () => {
+    show()
+    open(chat("5"))
+    open(settings("data"))
+    update(() => void session.registry.run(navigationCommandIds.settings))
+    expect(shown()).toEqual(settings("data"))
+    const before = shell.sidebarCollapsed.peek()
+    update(() => shell.toggleSidebar())
+    expect(shell.sidebarCollapsed.peek()).toBe(before)
+  })
+
+  it("Escape leaves it from a field of the profile, which keeps what was typed, but not from another form", () => {
+    show()
+    open(chat("5"))
+    open(settings("data"))
+    const form = document.createElement("form")
+    form.innerHTML = '<input name="firstName">'
+    find("main").append(form)
+    const name = form.querySelector("input")!
+    name.value = "Sam"
+    escape(name)
+    expect(shown()).toEqual(settings("data"))
+    form.setAttribute(KEPT_FORM_ATTRIBUTE, "")
+    escape(name)
+    expect(shown()).toEqual(chat("5"))
+  })
+
+  it("offers no pane to close while it covers them", () => {
+    show()
+    open(chat("5"))
+    update(() => void session.workspace.open(chat("6"), { intent: "otherPane" }))
+    open(settings())
+    update(() => void session.registry.run(navigationCommandIds.closePane))
+    expect(session.workspace.panes.peek()).toHaveLength(2)
+    escape()
+    update(() => void session.registry.run(navigationCommandIds.closePane))
+    expect(session.workspace.panes.peek()).toHaveLength(1)
+  })
+
+  it("is never left beside a chat", () => {
+    show()
+    open(chat("5"))
+    open(settings())
+    update(() => void session.workspace.open(chat("6"), { intent: "otherPane" }))
+    expect(kinds()).not.toContain("settings")
+    expect(shown()).toEqual(chat("6"))
+  })
+
+  it("goes back on a phone to the list or the chat it was opened from", () => {
+    update(() => shell.narrow.set(true))
+    show()
+    open(chat("5"))
+    open(settings())
+    escape()
+    expect(shown()).toEqual(chat("5"))
+    expect(shell.narrowShowsList.peek()).toBe(false)
+    update(() => shell.toggleSidebar())
+    open(settings())
+    expect(shell.narrowShowsList.peek()).toBe(false)
+    escape()
+    expect(shell.narrowShowsList.peek()).toBe(true)
   })
 })

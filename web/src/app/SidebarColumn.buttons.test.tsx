@@ -133,7 +133,7 @@ it("a page's Back leaves the page it is on, also from the pane beside it", () =>
   mounted!.unmount()
   const { workspace } = session
   workspace.open({ kind: "chat", chatId: chatId("5") })
-  workspace.open({ kind: "settings" })
+  workspace.open({ kind: "newThread" })
   const page = workspace.focusedPaneId.peek()
   workspace.open({ kind: "chat", chatId: chatId("6") }, { intent: "newPane" })
   workspace.open({ kind: "createSpace" })

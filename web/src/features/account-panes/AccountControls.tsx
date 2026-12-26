@@ -1,20 +1,26 @@
 /**
- * Settings > Notifications: which messages notify you on every device (the
- * Mac's notification popover). A native radio group, so arrow keys move the
+ * The account's own settings, as Settings shows them: each is saved at once
+ * through the core and comes back from the server to every device.
+ *
+ * `NotificationModePicker` is which messages notify you on every device (the
+ * Mac's notification popover): a native radio group, so arrow keys move the
  * choice and assistive technology reads it as one; the change is saved at
  * once through the core and comes back from the server to every device.
  */
 
-import { effect, signal } from "@inline/reactive"
+import type { SettingsRow } from "@inline/core-protocol"
+import { effect, signal, type ReadSignal } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
+import { SegmentedControl } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { ACCOUNT_NOTIFICATION_CHOICES, AccountSettings, type AccountSession } from "@inline/view/features"
+import { ACCOUNT_NOTIFICATION_CHOICES, AccountSettings, type AccountSession, type ActionHandle } from "@inline/view/features"
+import type { JSX } from "@solidjs/web"
 import { Note, SettingSwitch, type RowIds } from "../settings/Rows"
 import * as stylex from "@stylexjs/stylex"
-import { createSignal, createUniqueId, For, Show } from "solid-js"
+import { createSignal, createUniqueId, For, Show, untrack } from "solid-js"
 
 export function NotificationModePicker(props: { session: AccountSession }) {
   // The session is fixed for the signed-in shell's life.
@@ -107,16 +113,40 @@ const styles = stylex.create({
   error: { margin: 0, fontSize: font.sizeCallout, color: color.destructive },
 })
 
-/** Settings > Notifications: whether a reaction to one of your messages notifies you, on every device. */
-export function ReactionsSwitch(props: { session: AccountSession; ids: RowIds }) {
+/**
+ * A setting of the account in its row: it moves with the press; the row says
+ * the same a moment later, or not when it is refused.
+ */
+function AccountSetting(props: {
+  session: AccountSession
+  on: (settings: AccountSettings) => ReadSignal<boolean>
+  set: (settings: AccountSettings, on: boolean) => ActionHandle
+  /** Whether the server has said it. Before, any answer would be a guess. */
+  known?: (row: SettingsRow) => boolean
+  children: (shown: ReadSignal<boolean>, choose: (on: boolean) => void, settings: AccountSettings) => JSX.Element
+}) {
   // The session is fixed for the signed-in shell's life.
   const settings = createModel(() => new AccountSettings(props.session))
-  // The switch moves with the press; the row says the same a moment later, or not when it is refused.
+  const saved = untrack(() => props.on(settings))
   const shown = createModel(() => {
-    const on = signal(settings.reactionNotifications.peek())
-    return { on, dispose: effect(() => on.set(settings.reactionNotifications.get())) }
+    const on = signal(saved.peek())
+    return { on, dispose: effect(() => on.set(saved.get())) }
   })
+  // View-local: a refusal's words until the next choice.
   const [error, setError] = createSignal<string | undefined>(undefined)
+  const known = () => {
+    const row = settings.row.get()
+    return !!row && (props.known?.(row) ?? true)
+  }
+  const choose = (on: boolean) => {
+    setError(undefined)
+    shown.on.set(on)
+    void props.set(settings, on).outcome.then((outcome) => {
+      if (outcome.status !== "rejected") return
+      shown.on.set(saved.peek())
+      setError(outcome.notice.text)
+    })
+  }
   return (
     <>
       <Show when={error()}>
@@ -126,90 +156,67 @@ export function ReactionsSwitch(props: { session: AccountSession; ids: RowIds })
           </Note>
         )}
       </Show>
-      {/* Not before the server has said it (it is not stored here): On would be a guess. */}
-      <Show when={settings.row.get()?.notifications?.reactions !== undefined}>
-        <SettingSwitch
-          value={shown.on}
-          onChange={(on) => {
-            setError(undefined)
-            shown.on.set(on)
-            void settings.setReactionNotifications(on).outcome.then((outcome) => {
-              if (outcome.status !== "rejected") return
-              shown.on.set(settings.reactionNotifications.peek())
-              setError(outcome.notice.text)
-            })
-          }}
-          ids={props.ids}
-        />
-      </Show>
+      <Show when={known()}>{props.children(shown.on, choose, settings)}</Show>
     </>
   )
 }
 
-/** Settings > Account > Privacy: whether others find you in global search (the Mac's Discovery toggle), and voice transcription. */
-const PRIVACY = {
+const SWITCHES = {
+  /** Settings > Notifications: a reaction to one of your messages notifies you. */
+  reactionNotifications: {
+    on: (settings: AccountSettings) => settings.reactionNotifications,
+    set: (settings: AccountSettings, on: boolean) => settings.setReactionNotifications(on),
+    // Not stored here.
+    known: (row: SettingsRow) => row.notifications?.reactions !== undefined,
+  },
+  /** Settings > Privacy (the Mac's Discovery): others find you in global search. */
   appearInGlobalSearch: {
-    title: "Appear in Global Search",
-    description: "Allow other people to find you by username in global search.",
-    isOn: (settings: AccountSettings) => settings.appearInGlobalSearch.get(),
+    on: (settings: AccountSettings) => settings.appearInGlobalSearch,
     set: (settings: AccountSettings, on: boolean) => settings.setAppearInGlobalSearch(on),
   },
+  /** Settings > Privacy: the voice messages you send are transcribed. */
   transcribeVoiceMessages: {
-    title: "Transcribe Voice Messages",
-    description:
-      "Voice messages you send are transcribed by an AI service so people can read them. Turn this off to keep your recordings from being sent for transcription.",
-    isOn: (settings: AccountSettings) => settings.transcribeVoiceMessages.get(),
+    on: (settings: AccountSettings) => settings.transcribeVoiceMessages,
     set: (settings: AccountSettings, on: boolean) => settings.setTranscribeVoiceMessages(on),
   },
 }
 
-/** One of them, so that Settings can show each as its own row in search. */
-export function PrivacyControl(props: { session: AccountSession; setting: keyof typeof PRIVACY }) {
-  // The session is fixed for the signed-in shell's life.
-  const settings = createModel(() => new AccountSettings(props.session))
-  const [error, setError] = createSignal<string | undefined>(undefined)
-  const spec = () => PRIVACY[props.setting]
+export function AccountSwitch(props: { session: AccountSession; setting: keyof typeof SWITCHES; ids: RowIds }) {
+  const spec = untrack(() => SWITCHES[props.setting])
   return (
-    <>
-      <PrivacyToggle
-        title={spec().title}
-        description={spec().description}
-        checked={spec().isOn(settings)}
-        onChange={(on) => {
-          setError(undefined)
-          void spec()
-            .set(settings, on)
-            .outcome.then((outcome) => {
-              if (outcome.status === "rejected") setError(outcome.notice.text)
-            })
-        }}
-      />
-      <Show when={error()}>
-        <p role="alert" {...stylex.attrs(styles.error)}>
-          {error()}
-        </p>
-      </Show>
-    </>
+    <AccountSetting session={props.session} {...spec}>
+      {(shown, choose) => <SettingSwitch value={shown} onChange={choose} ids={props.ids} />}
+    </AccountSetting>
   )
 }
 
-function PrivacyToggle(props: { title: string; description: string; checked: boolean; onChange: (on: boolean) => void }) {
-  const id = createUniqueId()
+const AUDIENCES = [
+  { value: 1, label: "Everyone" },
+  { value: 0, label: "Nobody" },
+]
+
+/** Settings > Privacy: who sees your local time. The people it is not so for are chosen in the Mac and iPhone apps, and stay. */
+export function LocalTimeAudience(props: { session: AccountSession }) {
   return (
-    <label {...stylex.attrs(styles.option)}>
-      <input
-        type="checkbox"
-        checked={props.checked}
-        aria-describedby={`${id}-description`}
-        onChange={(event) => props.onChange(event.currentTarget.checked)}
-        {...stylex.attrs(styles.radio)}
-      />
-      <span {...stylex.attrs(styles.text)}>
-        <span {...stylex.attrs(styles.title)}>{props.title}</span>
-        <span id={`${id}-description`} {...stylex.attrs(styles.description)}>
-          {props.description}
-        </span>
-      </span>
-    </label>
+    <AccountSetting
+      session={props.session}
+      on={(settings) => settings.shareTimeZone}
+      set={(settings, on) => settings.setShareTimeZone(on)}
+    >
+      {(shown, choose, settings) => {
+        const exceptions = () => {
+          const rule = settings.row.get()?.privacy?.timeZone
+          return (shown.get() ? rule?.neverShare : rule?.alwaysShare)?.length ?? 0
+        }
+        return (
+          <>
+            <Show when={exceptions()}>
+              {(count) => <Note>{count() === 1 ? "Except 1 person" : `Except ${count()} people`}</Note>}
+            </Show>
+            <SegmentedControl label="Who Can See My Local Time" options={AUDIENCES} value={shown.get() ? 1 : 0} onChange={(value) => choose(value === 1)} />
+          </>
+        )
+      }}
+    </AccountSetting>
   )
 }

@@ -77,5 +77,10 @@ describe("AccountSettings", () => {
       kind: "updateUserSettings",
       patch: { privacy: { appearInGlobalSearch: true } },
     })
+    expect(s.settings.shareTimeZone.peek()).toBe(true)
+    await s.show({ kind: "settings", id: "account", privacy: { appearInGlobalSearch: true, transcribeVoiceMessages: true, shareTimeZone: false } })
+    expect(s.settings.shareTimeZone.peek()).toBe(false)
+    s.settings.setShareTimeZone(true)
+    expect(s.endpoint.commands("intent").at(-1)!.intent).toEqual({ kind: "updateUserSettings", patch: { privacy: { shareTimeZone: true } } })
   })
 })
