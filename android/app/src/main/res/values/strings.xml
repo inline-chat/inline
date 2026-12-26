@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Inline</string>
+    <string name="back">Back</string>
+    <string name="connecting">Connecting…</string>
+    <string name="offline">Waiting for a network</string>
+    <string name="sign_out">Sign out</string>
+    <string name="untitled">Untitled</string>
+    <string name="message">Message</string>
+    <string name="send">Send</string>
+    <string name="sending">Sending…</string>
+    <string name="not_sent">Not sent. Tap to try again.</string>
+    <string name="email">Email</string>
+    <string name="code">Code</string>
+    <string name="invite">Invite code</string>
+    <string name="your_name">What should people call you?</string>
+    <string name="first_name">First name</string>
+    <string name="last_name">Last name (optional)</string>
+    <string name="next">Continue</string>
+    <string name="code_sent">We sent a code to %1$s.</string>
+    <string name="other_email">Use another email</string>
+    <string name="wrong_code">That code isn’t right.</string>
+    <string name="wrong_email">That doesn’t look like an email address.</string>
+    <string name="wrong_invite">That invite code doesn’t work.</string>
+    <string name="too_often">Too many tries. Wait a little.</string>
+    <string name="unreachable">Can’t reach Inline. Check your connection.</string>
+    <string name="did_not_work">That didn’t work (%1$s).</string>
+    <string name="photo">Photo</string>
+    <string name="video">Video</string>
+    <string name="voice">Voice message</string>
+    <string name="file">File</string>
+    <string name="unknown_content">Update Inline to see this message.</string>
+</resources>

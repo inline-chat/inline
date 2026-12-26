@@ -1,0 +1,287 @@
+package chat.inline.core.data
+
+import chat.inline.core.engine.Bucket
+import chat.inline.protocol.Chat
+import chat.inline.protocol.Dialog
+import chat.inline.protocol.Message
+import chat.inline.protocol.MessageReactions
+import chat.inline.protocol.Peer
+import chat.inline.protocol.Space
+import chat.inline.protocol.Update
+import chat.inline.protocol.UpdateClearChatHistory
+import chat.inline.protocol.UpdateSidecars
+import chat.inline.protocol.User
+
+/** What one commit changed. Screens get these after it, and read again only what they can't take from here. */
+class Commit {
+    /** Something the chat list shows. */
+    var list = false
+    val chats = HashMap<Long, ChatChange>()
+    fun chat(id: Long) = chats.getOrPut(id, ::ChatChange)
+}
+
+class ChatChange {
+    /** New and changed messages, and null for removed ones. */
+    val messages = HashMap<Long, Line?>()
+    /** More changed than [messages] says. */
+    var all = false
+    var outgoing = false
+}
+
+/**
+ * One transaction.
+ *
+ * Unread messages: a copy of a dialog comes with their number, and says how far its chat was then ([DialogRow.asOf]).
+ * Changes of the chat after that are added here, one by one. Reading only goes forward.
+ */
+internal class Writing(private val tables: Tables, private val me: Long) {
+    val commit = Commit()
+    /** Buckets that are gone with this transaction. */
+    val gone = HashSet<Bucket>()
+    /** Chats that aren't known well enough to be kept level. They have to be read whole. */
+    val unclear = HashSet<Bucket>()
+    /** What became ours, or may have. */
+    val coming = HashSet<Bucket>()
+
+    suspend fun put(user: User) {
+        val before = tables.user(user.id); val full = before?.let(User.ADAPTER::decode)?.takeIf { user.min == true && it.min != true }
+        // Some are only an ID. Others say who someone is, and leave out the rest.
+        if (before != null && user.min == true && user.first_name == null && user.last_name == null && user.username == null) return
+        val content = (full?.copy(first_name = user.first_name, last_name = user.last_name, username = user.username, badge = user.badge, bot = user.bot, bot_info = user.bot_info, profile_photo = user.profile_photo) ?: user).encode()
+        if (before?.contentEquals(content) != true) { tables.put(UserRow(user.id, content)); commit.list = true }
+    }
+
+    suspend fun put(space: Space) { tables.put(SpaceRow(space.id, space.encode())); commit.list = true }
+
+    // ---- chats ----
+
+    /** A copy of a chat, made at [at]. One from before what is stored changes nothing. */
+    suspend fun put(chat: Chat, at: Int = chat.seq ?: 0) {
+        val stored = tables.chat(chat.id)
+        if (stored != null && at < maxOf(position(chat.id) ?: 0, (Chat.ADAPTER.decode(stored.content).seq ?: 0).toLong())) return
+        write(chat, stored)
+    }
+
+    /** Keeps what we know about the chat's messages: that the server has newer ones doesn't mean that we do. */
+    private suspend fun write(chat: Chat, stored: ChatRow?) {
+        tables.put(ChatRow(chat.id, chat.peer_id?.user?.user_id, chat.parent_chat_id, chat.space_id, chat.date ?: 0, stored?.newest, stored?.heldFrom, chat.encode()))
+        commit.list = true
+    }
+
+    private suspend fun change(id: Long, how: (Chat) -> Chat) { tables.chat(id)?.let { write(how(Chat.ADAPTER.decode(it.content)), it) } }
+
+    /** Which messages of the chat are stored. */
+    suspend fun hold(chat: Long, how: suspend (ChatRow) -> ChatRow) { tables.chat(chat)?.let { tables.put(how(it)); commit.list = true } }
+
+    /** With the threads in it, which nobody but the chat leads to. What was written and not sent yet stays: the chat can come back. */
+    suspend fun removeChat(id: Long) {
+        for (thread in tables.children(id)) if (thread != id) removeChat(thread)
+        tables.removeMessages(id, Long.MAX_VALUE); tables.removeDialog(id); tables.removeChat(id); forget(Bucket.Chat(id))
+        commit.list = true; commit.chat(id).all = true
+    }
+
+    private suspend fun removeSpace(id: Long) { tables.removeSpace(id); forget(Bucket.Space(id)); commit.list = true }
+    suspend fun forget(bucket: Bucket) { tables.forget(bucket.kind, bucket.number); if (bucket is Bucket.Chat) tables.came(bucket.id); gone += bucket; unclear -= bucket; coming -= bucket }
+
+    /** The chat became ours, or may have, and has to be read. A later start knows that too. */
+    suspend fun expect(chat: Long) { if (position(chat) == null) { tables.put(ComingRow(chat)); coming += Bucket.Chat(chat) } }
+
+    /** The threads in a chat, and in those, that are in our list. */
+    private suspend fun listedIn(chat: Long): List<Long> = tables.children(chat).filter { it != chat }.flatMap { thread -> listedIn(thread) + listOfNotNull(thread.takeIf { tables.dialog(it)?.listed == true }) }
+
+    suspend fun removeAllBut(chats: Set<Long>, spaces: Set<Long>) {
+        for (id in tables.listed()) if (id !in chats) removeChat(id)
+        for (id in tables.spaces()) if (id !in spaces) removeSpace(id)
+    }
+
+    private suspend fun position(chat: Long): Long? = tables.position(2, chat)
+    private suspend fun chatOf(peer: Peer?): Long? = peer?.chat?.chat_id ?: peer?.user?.user_id?.let { tables.direct(it) }
+
+    // ---- dialogs ----
+
+    /** A copy of a dialog, made when its chat was at [at]. Its number of unread messages is of that moment, so it is taken only if nothing was read or came here since. */
+    suspend fun put(dialog: Dialog, at: Long) {
+        val chat = dialog.chat_id?.takeIf { it != 0L } ?: chatOf(dialog.peer) ?: return
+        val row = tables.dialog(chat); val old = row?.let { Dialog.ADAPTER.decode(it.content) }
+        val read = dialog.read_max_id ?: 0; val readHere = old?.read_max_id ?: 0
+        val here = maxOf(row?.asOf ?: 0, position(chat) ?: 0)
+        when {
+            at >= here && (old == null || read >= readHere) -> write(chat, dialog, at)
+            old == null || read > readHere -> read(chat, dialog, at)
+            else -> write(chat, dialog.copy(read_max_id = old.read_max_id, unread_count = old.unread_count), row.asOf)
+        }
+    }
+
+    private suspend fun write(chat: Long, dialog: Dialog, asOf: Long) {
+        // The chat's ID stays with it: not every dialog the server sends names its chat.
+        val whole = dialog.copy(chat_id = chat); val listed = dialog.archived != true && dialog.chat_list_hidden != true
+        tables.put(DialogRow(chat, listed, dialog.pinned == true, asOf, whole.encode())); commit.list = true
+        if (listed && position(chat) == null) unclear += Bucket.Chat(chat)
+    }
+
+    /**
+     * Stores a dialog whose unread messages changed. If all of them are stored they are counted here, as of the change
+     * [seq] or what is stored. False if not: then it has the number it came with, which the server counted at some other moment.
+     */
+    private suspend fun read(chat: Long, dialog: Dialog, at: Long, seq: Long = 0): Boolean {
+        val held = tables.chat(chat)?.heldFrom; val position = position(chat); val here = maxOf(seq, position ?: 0); val read = dialog.read_max_id ?: 0
+        val counted = position != null && held != null && held <= read + 1
+        if (counted) write(chat, dialog.copy(unread_count = tables.unread(chat, read)), here) else write(chat, dialog, maxOf(at, here))
+        return counted
+    }
+
+    private suspend fun changeDialog(peer: Peer?, how: (Dialog) -> Dialog) {
+        val row = tables.dialog(chatOf(peer) ?: return) ?: return
+        write(row.chat, how(Dialog.ADAPTER.decode(row.content)), row.asOf)
+    }
+
+    /** One unread message more or less with the change [seq] of the chat, unless the stored number has that in it already. */
+    private suspend fun count(chat: Long, message: Long, by: Int, seq: Long) {
+        val row = tables.dialog(chat) ?: return; val dialog = Dialog.ADAPTER.decode(row.content)
+        if (seq > row.asOf && message > (dialog.read_max_id ?: 0)) write(chat, dialog.copy(unread_count = maxOf(0, (dialog.unread_count ?: 0) + by)), row.asOf)
+    }
+
+    // ---- messages ----
+
+    /** [whole]: nothing is left out. Edits that the server pushes, and the messages in the chat list, say nothing about reactions and attachments. */
+    suspend fun put(message: Message, whole: Boolean) {
+        val row = tables.message(message.chat_id, message.id); val stored = row?.let { Message.ADAPTER.decode(it.content) }
+        // Two answers can cross on their way. The later version stays.
+        if (stored != null && (stored.rev ?: 0) > (message.rev ?: 0)) return
+        val sentAs = tables.sentAs(message.chat_id, message.id)
+        if (sentAs != null) { tables.removeOutgoing(sentAs); commit.chat(message.chat_id).outgoing = true }
+        write(if (whole || stored == null) message else message.copy(reactions = stored.reactions, attachments = stored.attachments), row?.random ?: sentAs, row)
+    }
+
+    private suspend fun write(message: Message, random: Long?, stored: MessageRow?) {
+        val content = message.encode(); val chat = message.chat_id
+        if (stored != null && stored.random == random && stored.content.contentEquals(content)) return
+        tables.put(MessageRow(chat, message.id, message.date, random, message.counts, content))
+        commit.chat(chat).messages[message.id] = Line(random ?: message.id, message)
+        if (tables.chat(chat)?.newest == message.id) commit.list = true
+    }
+
+    private suspend fun change(chat: Long, id: Long, how: (Message) -> Message) {
+        val row = tables.message(chat, id) ?: return
+        write(how(Message.ADAPTER.decode(row.content)), row.random, row)
+    }
+
+    private suspend fun remove(chat: Long, ids: Collection<Long>) {
+        for (id in ids) {
+            if (tables.removeMessage(chat, id) > 0) commit.chat(chat).messages[id] = null
+            // One of ours that was deleted before we got it back.
+            tables.sentAs(chat, id)?.let { tables.removeOutgoing(it); commit.chat(chat).outgoing = true }
+        }
+        if (tables.chat(chat)?.newest in ids) findNewest(chat)
+    }
+
+    /** The one the chat list shows, after the old one went. */
+    private suspend fun findNewest(chat: Long) = hold(chat) { row ->
+        var last = row.heldFrom?.let { tables.last(chat, it, Long.MAX_VALUE) }
+        while (last != null && Message.ADAPTER.decode(last.content).quiet) last = tables.last(chat, row.heldFrom!!, last.id)
+        // Nothing we hold, but the server has older ones.
+        if (last == null && row.heldFrom != 0L) unclear += Bucket.Chat(chat)
+        row.with(newest = last?.id)
+    }
+
+    /** Messages from [from] to [to] are exactly these. */
+    suspend fun replaceMessages(chat: Long, from: Long, to: Long, messages: List<Message>, whole: Boolean) {
+        val there = messages.mapTo(HashSet()) { it.id }
+        for (id in tables.ids(chat, from, to)) if (id !in there) { tables.removeMessage(chat, id); commit.chat(chat).messages[id] = null }
+        messages.forEach { put(it, whole) }
+    }
+
+    private suspend fun clear(clear: UpdateClearChatHistory, date: Long?, seq: Long) {
+        clear.deleted_chat_ids.forEach { removeChat(it) }
+        val space = clear.space_id
+        if (space == null) clear(chatOf(clear.peer_id) ?: return, clear.before_date ?: Long.MAX_VALUE, seq)
+        // Not in the order of the chats' own changes, so messages written since can be here already.
+        else for (chat in tables.inSpace(space)) clear(chat, clear.before_date ?: date ?: return, 0)
+    }
+
+    private suspend fun clear(chat: Long, before: Long, seq: Long) {
+        tables.removeMessages(chat, before); commit.chat(chat).all = true
+        if (before == Long.MAX_VALUE) hold(chat) { it.with(newest = null, heldFrom = 0) } else findNewest(chat)
+        val dialog = tables.dialog(chat)?.let { Dialog.ADAPTER.decode(it.content) } ?: return
+        if ((dialog.unread_count ?: 0) > 0 && !read(chat, dialog, seq, seq)) unclear += Bucket.Chat(chat)
+    }
+
+    // ---- updates ----
+
+    /** What updates are about, as it is now. It comes with them, and goes in before them. */
+    suspend fun put(beside: UpdateSidecars) {
+        beside.users.forEach { put(it) }; beside.spaces.forEach { put(it) }; beside.chats.forEach { put(it) }
+        val at = beside.chats.associate { it.id to (it.seq ?: 0).toLong() }
+        beside.dialogs.forEach { put(it, at[it.chat_id] ?: 0) }
+    }
+
+    /** [whole]: the server was asked for it, and didn't push it. */
+    suspend fun apply(update: Update, whole: Boolean) {
+        val seq = (update.seq ?: 0).toLong()
+        update.new_message?.message?.let { message ->
+            put(message, whole)
+            if (!message.quiet) hold(message.chat_id) { if (message.id > (it.newest ?: 0)) it.with(newest = message.id) else it }
+            if (message.counts) count(message.chat_id, message.id, +1, seq)
+        }
+        update.edit_message?.message?.let { if (tables.message(it.chat_id, it.id) != null) put(it, whole) }
+        update.delete_messages?.let { deleted ->
+            val chat = chatOf(deleted.peer_id) ?: return; val held = tables.chat(chat)?.heldFrom ?: Long.MAX_VALUE
+            // Of one that was never stored nothing says whether it counted. Most do.
+            for (id in deleted.message_ids) if (tables.message(chat, id)?.counts ?: (id < held)) count(chat, id, -1, seq)
+            remove(chat, deleted.message_ids)
+        }
+        update.update_message_id?.let { named ->
+            val row = tables.sending(named.random_id) ?: return
+            val message = tables.message(row.chat, named.message_id)
+            commit.chat(row.chat).outgoing = true
+            if (message == null) tables.put(OutgoingRow(row.random, row.place, row.chat, row.date, named.message_id, false, row.content))
+            else { tables.removeOutgoing(row.random); write(Message.ADAPTER.decode(message.content), row.random, message) }
+        }
+        update.update_reaction?.reaction?.let { new ->
+            change(new.chat_id, new.message_id) { it.copy(reactions = MessageReactions((it.reactions?.reactions.orEmpty().filterNot { old -> old.user_id == new.user_id && old.emoji == new.emoji }) + new)) }
+        }
+        update.delete_reaction?.let { old ->
+            change(old.chat_id, old.message_id) { it.copy(reactions = MessageReactions(it.reactions?.reactions.orEmpty().filterNot { r -> r.user_id == old.user_id && r.emoji == old.emoji })) }
+        }
+        update.clear_chat_history?.let { clear(it, update.date, seq) }
+
+        update.new_chat?.let { new -> new.user?.let { put(it) }; new.chat?.let { put(it, maxOf(it.seq ?: 0, update.seq ?: 0)) } }
+        update.chat_moved?.chat?.let { put(it, maxOf(it.seq ?: 0, update.seq ?: 0)) }
+        update.chat_info?.let { new -> change(new.chat_id) { it.copy(title = new.title ?: it.title, emoji = new.emoji ?: it.emoji, untitled = new.untitled ?: it.untitled) } }
+        update.chat_visibility?.let { new -> change(new.chat_id) { it.copy(is_public = new.is_public) } }
+        update.delete_chat?.let { removeChat(chatOf(it.peer_id) ?: return) }
+        // A thread in the chat can still be ours, when we were added to the thread itself. Only the server can tell.
+        update.user_removed_from_chat?.let { left -> val threads = listedIn(left.chat_id); removeChat(left.chat_id); threads.forEach { expect(it) } }
+        update.user_added_to_chat?.let { expect(it.chat_id) }
+
+        // The chat and the dialog in it are as they were when it was opened, also when that is read much later.
+        update.chat_open?.let { open -> open.user?.let { put(it) }; open.chat?.let { put(it) }; open.dialog?.let { put(it.copy(chat_id = it.chat_id ?: open.chat?.id), (open.chat?.seq ?: 0).toLong()) }; open.chat?.let { if (position(it.id) == null) unclear += Bucket.Chat(it.id) } }
+        update.dialog_archived?.let { new -> changeDialog(new.peer_id) { it.copy(archived = new.archived) } }
+        update.update_read_max_id?.let { new ->
+            val row = tables.dialog(chatOf(new.peer_id) ?: return) ?: return; val dialog = Dialog.ADAPTER.decode(row.content).copy(unread_mark = false); val readHere = dialog.read_max_id ?: 0
+            if (new.read_max_id > readHere) read(row.chat, dialog.copy(read_max_id = new.read_max_id, unread_count = new.unread_count), row.asOf)
+            else if (new.read_max_id == readHere) write(row.chat, dialog, row.asOf)
+        }
+        update.mark_as_unread?.let { new -> changeDialog(new.peer_id) { it.copy(unread_mark = new.unread_mark) } }
+        // Moving a chat between folders brings it back into the list.
+        update.dialog_folder?.dialogs?.forEach { put(it, 0) }
+        update.unread_activity?.let { new -> changeDialog(new.peer_id) { it.copy(unread_mentions_count = new.unread_mentions_count, unread_reactions_count = new.unread_reactions_count) } }
+
+        update.updated_user?.user?.let { put(it) }
+        update.join_space?.space?.let { put(it); if (tables.position(1, it.id) == null) coming += Bucket.Space(it.id) }
+        // Leaving a space takes its chats along. The server doesn't name them.
+        update.space_member_delete?.let { left -> if (left.user_id == me) { tables.inSpace(left.space_id).forEach { removeChat(it) }; removeSpace(left.space_id) } }
+    }
+}
+
+/** One of the unread messages until it is read. */
+internal val Message.counts get() = !out_ && if (service_message != null) counts_as_unread == true else counts_as_unread != false
+
+/** Stays out of the chat list, such as "the title was changed". */
+internal val Message.quiet get() = service_message != null && counts_as_unread != true
+
+internal fun ChatRow.with(newest: Long? = this.newest, heldFrom: Long? = this.heldFrom) = ChatRow(id, person, parent, space, date, newest, heldFrom, content)
+
+internal val Bucket.kind get() = when (this) { Bucket.Account -> 0; is Bucket.Space -> 1; is Bucket.Chat -> 2 }
+internal val Bucket.number get() = when (this) { Bucket.Account -> 0L; is Bucket.Space -> id; is Bucket.Chat -> id }
+internal fun PositionRow.bucket() = when (kind) { 0 -> Bucket.Account; 1 -> Bucket.Space(id); else -> Bucket.Chat(id) }

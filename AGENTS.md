@@ -8,6 +8,7 @@
 ## Repository
 
 - `apple/`: native iOS and macOS clients.
+- `android/`: native Android client (early).
 - `server/`: Bun and TypeScript backend.
 - `landing/`: website and product documentation.
 - `web/`: web app (`app.inline.chat`) and its client packages.
