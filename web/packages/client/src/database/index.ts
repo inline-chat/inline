@@ -77,7 +77,7 @@ export type LocalMessageWindowAroundOptions = {
   messageId: MessageID
   beforeLimit: number
   afterLimit: number
-}
+} & Pick<MessageWindowOptions, "minMessageId" | "maxMessageId">
 
 export const MAX_RESIDENT_MESSAGE_WINDOW_LOAD = 200
 
@@ -219,6 +219,7 @@ export class Db {
   private closePersistenceTask: Promise<void> | null = null
   private acceptedCommitRecipeActive = false
   private residentRevision = 0
+  private readonly messageWindowMoves = new Map<ChatID, Promise<unknown>>()
   private readonly messageWindowIntentVersions = new Map<
     ChatID,
     number
@@ -861,7 +862,33 @@ export class Db {
     )
   }
 
-  private async hydrateMessageWindowDetailsForIntent(
+  /**
+   * The read that is about to replace a chat's window, if one is on. A page
+   * next to the window has to wait for it: asked for beside the rows that are
+   * leaving, it would join the ones that come, with a hole between them.
+   */
+  messageWindowMove(chatId: ChatID): Promise<unknown> | undefined {
+    return this.messageWindowMoves.get(chatId)
+  }
+
+  private moveMessageWindow<T>(chatId: ChatID, read: Promise<T>): Promise<T> {
+    const move = read.catch(ignoreRejection).finally(() => {
+      if (this.messageWindowMoves.get(chatId) === move) this.messageWindowMoves.delete(chatId)
+    })
+    this.messageWindowMoves.set(chatId, move)
+    return read
+  }
+
+  private hydrateMessageWindowDetailsForIntent(
+    chatId: ChatID,
+    options: MessageWindowOptions,
+    intentVersion: number | undefined,
+  ): Promise<{ count: number; messageKeys: MessageKey[] }> {
+    const read = this.readMessageWindowForIntent(chatId, options, intentVersion)
+    return options.before == null && options.after == null ? this.moveMessageWindow(chatId, read) : read
+  }
+
+  private async readMessageWindowForIntent(
     chatId: ChatID,
     options: MessageWindowOptions,
     intentVersion: number | undefined,
@@ -904,7 +931,7 @@ export class Db {
             chatId,
             this.messageKeysRetainingLocalSends(chatId, [
               ...messageKeys,
-              ...this.windowKeysWrittenDuringRead(chatId, admission),
+              ...this.windowKeysWrittenDuringRead(chatId, admission, messageKeys),
               ...this.windowKeysContiguousWith(chatId, messageKeys),
             ]),
             true,
@@ -1005,12 +1032,24 @@ export class Db {
     ).found
   }
 
-  async loadLocalWindowAroundMessageDetails(
+  loadLocalWindowAroundMessageDetails(
     chatId: ChatID,
     options: LocalMessageWindowAroundOptions,
     replaceResidentWindow = true,
     expectedIntentVersion =
       this.beginResidentMessageWindowIntent(chatId),
+  ): Promise<{ found: boolean; messageKeys: MessageKey[] }> {
+    return this.moveMessageWindow(
+      chatId,
+      this.readLocalWindowAroundMessage(chatId, options, replaceResidentWindow, expectedIntentVersion),
+    )
+  }
+
+  private async readLocalWindowAroundMessage(
+    chatId: ChatID,
+    options: LocalMessageWindowAroundOptions,
+    replaceResidentWindow: boolean,
+    expectedIntentVersion: number | undefined,
   ): Promise<{ found: boolean; messageKeys: MessageKey[] }> {
     this.validateLocalMessageWindowAroundOptions(options)
     const collection = this.collection<
@@ -1020,11 +1059,14 @@ export class Db {
     const admission = this.beginRead()
     let objects: DbModels[DbObjectKind.Message][]
     try {
-      const stored = await collection.loadLocalWindowAroundMessage(
-        chatId,
-        options.messageId,
-        options.beforeLimit,
-        options.afterLimit,
+      const stored = withinMessageIdBounds(
+        await collection.loadLocalWindowAroundMessage(
+          chatId,
+          options.messageId,
+          options.beforeLimit,
+          options.afterLimit,
+        ),
+        options,
       )
       if (stored.length === 0) {
         return { found: false, messageKeys: [] }
@@ -1515,27 +1557,16 @@ export class Db {
    * with a latest page: those in the certified range holding the page's
    * oldest server row (or, for no rows, the chat's last message). Replacing
    * a window with its latest page keeps them, so a reader who paged back
-   * keeps their place; members across a hole are dropped.
+   * keeps their place; members across a hole are dropped. So is a window that
+   * ends before the page begins: the history between is on the device, but
+   * not in the list, which would show the two as if they were adjacent.
    */
   private windowKeysContiguousWith(
     chatId: ChatID,
     pageKeys: readonly MessageKey[],
   ): MessageKey[] {
-    const messages = this.collection<
-      DbObjectKind.Message,
-      DbModels[DbObjectKind.Message]
-    >(DbObjectKind.Message)
-    const serverId = (key: MessageKey) => {
-      const id = messages.get(key)?.messageId
-      return id != null && parseInlineId<"message">(id, { positive: true }) != null
-        ? BigInt(id)
-        : undefined
-    }
-    let anchor: bigint | undefined
-    for (const key of pageKeys) {
-      const id = serverId(key)
-      if (id != null && (anchor == null || id < anchor)) anchor = id
-    }
+    const oldest = this.oldestServerMessage(pageKeys)
+    let anchor = oldest
     if (anchor == null) {
       const lastMsgId = this.get(this.ref(DbObjectKind.Chat, chatId))?.lastMsgId
       if (lastMsgId != null && parseInlineId<"message">(lastMsgId, { positive: true }) != null) {
@@ -1545,10 +1576,37 @@ export class Db {
     if (anchor == null) return []
     const run = certifiedRangeAt(this.historyCoverage(chatId), anchor)
     if (!run) return []
-    return this.fullChatWindows.keys(chatId).filter((key) => {
-      const id = serverId(key)
+    const members = this.fullChatWindows.keys(chatId).filter((key) => {
+      const id = this.residentServerMessage(key)
       return id != null && id >= run[0] && id <= run[1]
     })
+    const reaches = oldest == null || members.some((key) => (this.residentServerMessage(key) ?? 0n) >= oldest - 1n)
+    return reaches ? members : []
+  }
+
+  /** A resident message's number on the server; undefined for a local send, or one not in memory. */
+  private residentServerMessage(key: MessageKey): bigint | undefined {
+    const id = this.get(this.ref(DbObjectKind.Message, key))?.messageId
+    return id == null ? undefined : serverMessageNumber(id)
+  }
+
+  /** The first or last server message in a chat's window. */
+  messageWindowEdge(chatId: ChatID, edge: "oldest" | "newest"): MessageKey | undefined {
+    let found: { key: MessageKey; id: bigint } | undefined
+    for (const key of this.fullChatWindows.keys(chatId)) {
+      const id = this.residentServerMessage(key)
+      if (id != null && (!found || (edge === "oldest" ? id < found.id : id > found.id))) found = { key, id }
+    }
+    return found?.key
+  }
+
+  private oldestServerMessage(keys: readonly MessageKey[]): bigint | undefined {
+    let oldest: bigint | undefined
+    for (const key of keys) {
+      const id = this.residentServerMessage(key)
+      if (id != null && (oldest == null || id < oldest)) oldest = id
+    }
+    return oldest
   }
 
   private messageKeysRetainingLocalSends(
@@ -1917,18 +1975,22 @@ export class Db {
    * Window members of this chat that a write touched while a read was in
    * flight and that are still resident (for example a sent message that got
    * its server ID). A latest-window read that started earlier cannot know
-   * them, so replacing the window from it must keep them.
+   * them, so replacing the window from it must keep them. Not the ones above
+   * the page it read: those are from the place the window leaves.
    */
   private windowKeysWrittenDuringRead(
     chatId: ChatID,
     admission: DbReadAdmission,
+    pageKeys: readonly MessageKey[],
   ): MessageKey[] {
+    const oldest = this.oldestServerMessage(pageKeys) ?? 0n
     return this.fullChatWindows
       .keys(chatId)
       .filter(
         (key) =>
           admission.touched(DbObjectKind.Message, key) &&
-          this.get(this.ref(DbObjectKind.Message, key)) != null,
+          this.get(this.ref(DbObjectKind.Message, key)) != null &&
+          (this.residentServerMessage(key) ?? oldest) >= oldest,
       )
   }
 

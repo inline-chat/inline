@@ -297,8 +297,18 @@ export class ChatWindows {
     this.options.onChange(chatId)
   }
 
+  /** The window's rows are the ones a page would join, not ones about to be replaced. */
+  private async settled(chatId: ChatID) {
+    let move = this.options.db.messageWindowMove(chatId)
+    while (move) {
+      await move
+      move = this.options.db.messageWindowMove(chatId)
+    }
+  }
+
   private async loadOlder(chatId: ChatID) {
     const { db, pageSize } = this.options
+    await this.settled(chatId)
     const messages = this.windowMessages(chatId)
     const oldest = messages.at(0)
     if (!oldest) return
@@ -393,6 +403,7 @@ export class ChatWindows {
 
   private async loadNewer(chatId: ChatID) {
     const { db, pageSize } = this.options
+    await this.settled(chatId)
     const messages = this.windowMessages(chatId)
     // At latest, the messages missed while away are sync's to bring. Asked for while some are still missing, they come from the server.
     if (db.fullChatWindows.isAtLatest(chatId) && (!this.connected() || !this.endsAtHole(chatId, messages))) return
@@ -463,20 +474,26 @@ export class ChatWindows {
     }
   }
 
-  private async loadLatest(chatId: ChatID, promote: boolean) {
-    const { db, pageSize } = this.options
-    // While connected, show only the certified run that holds the chat's
-    // newest message; the server page that follows extends it.
+  /**
+   * While connected, show only the certified run that holds the chat's
+   * newest message; the server page that follows extends it.
+   */
+  private latestBounds(chatId: ChatID): { minMessageId?: MessageID } {
+    const { db } = this.options
     const lastMsgId = db.get(db.ref(DbObjectKind.Chat, chatId))?.lastMsgId
     const run =
       this.connected() && lastMsgId && isServerMessageId(lastMsgId)
         ? certifiedRangeAt(db.historyCoverage(chatId), BigInt(lastMsgId))
         : undefined
-    const bound = run ? { minMessageId: makeMessageId(run[0]) } : {}
+    return run ? { minMessageId: makeMessageId(run[0]) } : {}
+  }
+
+  private async loadLatest(chatId: ChatID, promote: boolean) {
+    const { db, pageSize } = this.options
     await this.local(chatId, "initial", () =>
       promote
         ? db.promoteResidentMessageWindowToLatest(chatId, pageSize)
-        : db.hydrateMessageWindow(chatId, { limit: pageSize, ...bound }).then(() => undefined),
+        : db.hydrateMessageWindow(chatId, { limit: pageSize, ...this.latestBounds(chatId) }).then(() => undefined),
     )
     // A thread the server is still making has nothing the device does not.
     if (db.get(db.ref(DbObjectKind.Chat, chatId))?.createState !== "pending") this.askLatest(chatId)
@@ -486,17 +503,27 @@ export class ChatWindows {
   private async loadAround(chatId: ChatID, messageId: MessageID, opening = false) {
     const { db, pageSize } = this.options
     const half = Math.floor(pageSize / 2)
-    const found = await this.local(chatId, "initial", () =>
-      db.loadLocalWindowAroundMessage(chatId, {
-        messageId,
-        beforeLimit: half,
-        afterLimit: half,
-      }),
-    )
+    // While connected, only the certified run that holds the message. A
+    // stored message in none (a pin, a quoted one) has unknown neighbors:
+    // the rows stored next to it can be from days before or after, so it
+    // counts as one only the server has.
+    const connected = this.connected()
+    const run = connected ? certifiedRangeAt(db.historyCoverage(chatId), BigInt(messageId)) : undefined
+    if (connected && !run) db.beginResidentMessageWindowIntent(chatId)
+    const found =
+      (!connected || run !== undefined) &&
+      (await this.local(chatId, "initial", () =>
+        db.loadLocalWindowAroundMessage(chatId, {
+          messageId,
+          beforeLimit: half,
+          afterLimit: half,
+          ...(run ? { minMessageId: makeMessageId(run[0]), maxMessageId: makeMessageId(run[1]) } : {}),
+        }),
+      ))
     if (!found && (opening || this.windowMessages(chatId).length === 0)) {
       // Nothing local around the anchor: show the latest local window until
       // the server answers rather than an empty one.
-      await this.local(chatId, "initial", () => db.hydrateMessageWindow(chatId, { limit: pageSize }))
+      await this.local(chatId, "initial", () => db.hydrateMessageWindow(chatId, { limit: pageSize, ...this.latestBounds(chatId) }))
     }
     const page = {
       mode: GetChatHistoryMode.HISTORY_MODE_AROUND,
