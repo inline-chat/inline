@@ -47,6 +47,7 @@ import {
 import type { ChatInfoTab } from "@inline/view"
 import { actionHandle, chatAvatar, chatTitle, type ActionNotice, type AvatarInput, type IntentTracker } from "@inline/view/features"
 import type { MediaSources, OpenMediaInput, RowDownloads } from "../content"
+import { PeerLocalTime } from "../chat/peer-local-time"
 import type { MediaVisibility } from "../media/visibility"
 import { createAddPeople, type AddPeopleModel } from "./add-people"
 import { createChatMediaModel, type ChatMediaModel, type ChatMediaTabId } from "./chat-media-model"
@@ -85,11 +86,22 @@ export type ChatInfoHeader = {
   readonly kindLabel: string
   /** "8 members", "3 members, 1 group"; absent until the list is complete. */
   readonly countText?: string
-  /** A direct chat's person or bot, as "@ava". */
-  readonly username?: string
+  /** "3:42 PM (+2 hr)": the time where a direct chat's person is, when that is not the viewer's. */
+  readonly localTime?: string
+  /** What is known about a direct chat's person or bot, for the card under the header. Each part only when it is shared. */
+  readonly person?: { readonly bio?: string; readonly username?: string; readonly email?: string }
   /** This device has not answered yet whether it has the list. The view waits for it, so the line appears whole. */
   readonly countPending?: boolean
   readonly avatar: AvatarInput
+}
+
+const personParts = ({ bio, username, email }: UserRow): Pick<ChatInfoHeader, "person"> => {
+  const person = {
+    ...(bio?.trim() ? { bio: bio.trim() } : {}),
+    ...(username ? { username: `@${username}` } : {}),
+    ...(email ? { email } : {}),
+  }
+  return Object.keys(person).length > 0 ? { person } : {}
 }
 
 export type ChatSettings = {
@@ -138,6 +150,10 @@ export type ChatInfoModelOptions = {
   readonly onTabChange?: (tab: ChatInfoTab) => void
   /** Open a person's profile (`{ kind: "user", userId }` destination). */
   readonly onOpenProfile: (userId: UserID) => void
+  /** Copy a person's username, with a toast. */
+  readonly copyUsername?: (username: string) => void
+  /** The viewer's time zone. Default: the device's. */
+  readonly timeZone?: string
   readonly clock?: Clock
   /** Share a participants model (with the chat's mention suggestions). Default: the model creates and owns one. */
   readonly participants?: ParticipantsModel
@@ -195,6 +211,8 @@ export type ChatInfoModel = {
   dismiss(id: ControlId): void
   /** Open the participant's profile; groups have none. */
   openParticipant(key: string): void
+  /** Copy the person's username, with a toast. */
+  readonly copyUsername: ((username: string) => void) | undefined
   dispose(): void
 }
 
@@ -227,6 +245,8 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   // Keep the peer's user row in the store while the pane is open.
   let peerSub: { id: UserID; unsubscribe(): void } | undefined
 
+  const localTime = new PeerLocalTime(peer, options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
+
   const header = computed<ChatInfoHeader>(
     () => {
       const row = chat.get()
@@ -242,7 +262,8 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
         title: chatTitle(row, user, row?.peerUserId),
         kindLabel: kindLabel(row, user),
         ...(countText ? { countText } : {}),
-        ...(row?.peerUserId !== undefined && user?.username ? { username: `@${user.username}` } : {}),
+        ...(user ? personParts(user) : {}),
+        ...(user && user.id !== options.viewerId && localTime.text.get() ? { localTime: localTime.text.get()! } : {}),
         ...(isThread.get() && participants.status.get() === "pending" ? { countPending: true } : {}),
         avatar: chatAvatar(chatId, row, user, row?.peerUserId),
       }
@@ -577,8 +598,10 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
       stateOf(id).set(idle)
     },
     openParticipant,
+    copyUsername: options.copyUsername,
     dispose: () => {
       disposed = true
+      localTime.dispose()
       stopScope()
       stopPicker()
       peerSub?.unsubscribe()

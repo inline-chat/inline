@@ -43,6 +43,8 @@ export function ChatInfoBody(props: {
         chatId: props.chatId,
         ...(props.tab ? { tab: props.tab } : {}),
         toast,
+        copyText: (text) => services.copyText(text),
+        timeZone: services.timeZone,
         model: () => made,
         media: {
           sources: () => shell.mediaSources,
