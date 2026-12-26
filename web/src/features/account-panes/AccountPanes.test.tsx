@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import type { ComposerEmojiSource } from "../chat/composer-emoji"
 import { ThreadDraft } from "./form-model"
-import { BotsSection, DeviceSessions, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
+import { BotsSection, OtherDevices, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
 
 const me = userId("1")
 const ada = userId("2")
@@ -69,6 +69,20 @@ const alert = () => document.querySelector<HTMLDialogElement>('dialog[role="aler
 const press = async (element: HTMLElement) => {
   update(() => element.click())
   await settle()
+}
+/** A row's ⋯. */
+const more = (name: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="Actions for ${name}"]`)
+/** Picks an item of a row's ⋯ menu. */
+const pick = async (name: string, label: string) => {
+  more(name)!.focus()
+  await press(more(name)!)
+  const item = await vi.waitFor(() => {
+    update(() => {})
+    const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) => row.textContent?.trim() === label)
+    if (!found) throw new Error(`No item "${label}"`)
+    return found
+  })
+  await press(item)
 }
 const sent = <K extends Intent["kind"]>(kind: K) => h.core.intentsOf(kind)
 /** The core's answer to the last thing asked of it. */
@@ -216,25 +230,13 @@ describe("a space's page", () => {
 
   it("asks before it removes somebody, in an alert that gives the focus back and says what went wrong", async () => {
     await open()
-    const more = document.querySelector<HTMLButtonElement>('button[aria-label="Actions for Ada"]')!
-    const pick = async (label: string) => {
-      more.focus()
-      await press(more)
-      const item = await vi.waitFor(() => {
-        update(() => {})
-        const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) => row.textContent?.trim() === label)
-        if (!found) throw new Error(`No item "${label}"`)
-        return found
-      })
-      await press(item)
-    }
-    await pick("Remove from Space…")
+    await pick("Ada", "Remove from Space…")
     expect(alert()?.textContent).toContain("Remove Ada?")
     expect(document.activeElement?.textContent?.trim()).toBe("Cancel")
     await press(button("Cancel", alert()!))
     expect(alert()).toBeNull()
-    expect(document.activeElement).toBe(more)
-    await pick("Block and Remove…")
+    expect(document.activeElement).toBe(more("Ada"))
+    await pick("Ada", "Block and Remove…")
     await press(button("Block and Remove", alert()!))
     expect(sent("removeMember")).toEqual([{ kind: "removeMember", spaceId: team, userId: ada, block: true }])
     await answer({ status: "rejected", reason: "server", message: "Not now." })
@@ -470,7 +472,7 @@ describe("lists only the server has", () => {
   }
   for (const [name, view, kind, loading, answered] of [
     ["bots", () => <BotsSection session={session} />, "listBots", "Loading your bots…", { bots: [] }],
-    ["devices", () => <DeviceSessions session={session} />, "listSessions", "Loading devices…", { sessions: [] }],
+    ["devices", () => <OtherDevices session={session} />, "listSessions", "Loading your other devices…", { sessions: [] }],
   ] as const) {
     it(`say why the ${name} are not here, and load them again on request`, async () => {
       await show(view)
@@ -496,14 +498,14 @@ describe("lists only the server has", () => {
     await show(() => <BotsSection session={session} />)
     await connect()
     await answer({ status: "confirmed", bots: [{ userId: ada, name: "Helper", username: "helper_bot" }] })
-    await press(button("Replace Token…"))
+    await pick("Helper", "Replace Token…")
     expect(sent("rotateBotToken")).toEqual([])
     expect(alert()?.textContent).toContain("This will revoke the existing token.")
     await press(button("Replace Token", alert()!))
     await answer({ status: "confirmed", token: "new-token" })
     expect(alert()).toBeNull()
     expect(document.querySelector("code")?.textContent).toBe("new-token")
-    await press(button("Delete…"))
+    await pick("Helper", "Delete…")
     expect(sent("deleteBot")).toEqual([])
     expect(alert()?.textContent).toContain("This will delete Helper")
     await press(button("Delete Bot", alert()!))
@@ -513,7 +515,7 @@ describe("lists only the server has", () => {
   })
 
   it("signs another device out only after the alert", async () => {
-    await show(() => <DeviceSessions session={session} />)
+    await show(() => <OtherDevices session={session} />)
     await connect()
     const device = (id: string, current: boolean) => ({ id, clientType: "web", current, lastActiveAt: 1_760_000_000 })
     await answer({ status: "confirmed", sessions: [device("1", true), device("2", false)] })
@@ -524,11 +526,11 @@ describe("lists only the server has", () => {
     expect(sent("revokeSession")).toEqual([{ kind: "revokeSession", sessionId: "2" }])
     await answer({ status: "confirmed" })
     expect(alert()).toBeNull()
-    expect(document.querySelectorAll("li")).toHaveLength(1)
+    expect(document.querySelectorAll("li")).toHaveLength(0)
   })
 
   it("keeps the alert while its action runs, so a refusal is read and no other device's question is answered by it", async () => {
-    await show(() => <DeviceSessions session={session} />)
+    await show(() => <OtherDevices session={session} />)
     await connect()
     const device = (id: string, current: boolean) => ({ id, clientType: "web", current, lastActiveAt: 1_760_000_000 })
     await answer({ status: "confirmed", sessions: [device("1", true), device("2", false)] })
@@ -546,18 +548,17 @@ describe("lists only the server has", () => {
     expect(alert()).toBeNull()
   })
 
-  it("says why another bot was refused after one was deleted with its form open", async () => {
+  it("has a bot's actions behind its ⋯, which its open form takes the place of and gives the focus back to", async () => {
     await show(() => <BotsSection session={session} />)
     await connect()
-    const bot = (id: string, name: string) => ({ userId: userId(id), name, username: `${name}_bot` })
-    await answer({ status: "confirmed", bots: [bot("21", "ay"), bot("22", "be")] })
-    await press(button("Edit…"))
-    await press(button("Delete…"))
-    await press(button("Delete Bot", alert()!))
-    await answer({ status: "confirmed" })
-    expect(document.querySelectorAll("li")).toHaveLength(1)
-    expect(has("New Bot…")).toBe(true)
-    await press(button("Show Token"))
+    await answer({ status: "confirmed", bots: [{ userId: ada, name: "Helper", username: "helper_bot" }] })
+    await pick("Helper", "Edit…")
+    expect(more("Helper")).toBeNull()
+    expect((document.activeElement as HTMLInputElement).value).toBe("Helper")
+    await press(button("Cancel"))
+    expect(document.activeElement).toBe(more("Helper"))
+    await pick("Helper", "Show Token")
+    expect(sent("revealBotToken")).toEqual([{ kind: "revealBotToken", botUserId: ada }])
     await answer({ status: "rejected", reason: "server", message: "Not now." })
     expect(document.body.textContent).toContain("Not now.")
   })

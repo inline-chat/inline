@@ -85,7 +85,7 @@ describe("search", () => {
     // Both are matched only through the "Storage" context.
     const storage = ids("storage")
     expect(storage[0]).toBe("storageUsage")
-    expect(storage.slice(1)).toEqual(["persistentStorage", "clearCachedMedia"])
+    expect(storage.slice(1)).toEqual(["clearCachedMedia"])
   })
 
   it("never matches rows of pages that are not listed", () => {

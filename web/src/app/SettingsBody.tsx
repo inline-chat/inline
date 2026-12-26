@@ -10,7 +10,7 @@ import { createModel } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
 import { detectOS } from "@inline/view"
 import { createMemo, Show } from "solid-js"
-import { BotsSection, DeviceSessions, NotificationModePicker, PrivacyControl, ProfileEditor, ReactionsSwitch } from "../features/account-panes"
+import { BotsSection, OtherDevices, NotificationModePicker, PrivacyControl, ProfileEditor, ReactionsSwitch } from "../features/account-panes"
 import { SettingsView, UnsentMessages, type RowIds } from "../features/settings"
 import type { PaneViewProps } from "./PaneArea"
 import { SettingsPaneModel } from "./settings-pane"
@@ -40,7 +40,7 @@ export function SettingsBody(props: Omit<PaneViewProps, "leading" | "trailing">)
         // The account pages' sections, created once with the view (not per read of the prop); the account's data stays live.
         const sections = {
           profileEditor: <ProfileEditor session={session()} />,
-          devices: <DeviceSessions session={session()} />,
+          devices: <OtherDevices session={session()} />,
           notificationMode: <NotificationModePicker session={session()} />,
           reactionNotifications: (ids: RowIds) => <ReactionsSwitch session={session()} ids={ids} />,
           privacy: {

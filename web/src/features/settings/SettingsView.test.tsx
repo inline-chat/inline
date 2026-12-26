@@ -69,7 +69,7 @@ it("finds every section of the Account and Notifications pages", async () => {
   for (const page of ["account", "notifications"] as const) {
     show({ page, account })
     const titles = [...document.querySelectorAll("section h2")].map((title) => title.textContent!)
-    expect(titles.length).toBeGreaterThan(3)
+    expect(titles.length).toBeGreaterThan(1)
     // Every row that search knows on the page is on the page.
     for (const item of SETTINGS_ITEMS.filter((item) => item.page === page)) {
       expect(document.querySelectorAll(`[data-settings-item="${item.id}"]`), item.id).toHaveLength(1)

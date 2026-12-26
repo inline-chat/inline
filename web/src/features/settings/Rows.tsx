@@ -22,15 +22,15 @@ import { itemSpec, type SettingsItemId } from "./catalog"
 import { BoundToggle } from "./controls"
 import type { SettingsModel } from "./settings-model"
 
-export function Section(props: { title: string; description?: string; children: JSX.Element }) {
+/** `title`: only where it says more than the page's own title and the rows. */
+export function Section(props: { title?: string; children: JSX.Element }) {
   const id = createUniqueId()
   return (
-    <section aria-labelledby={id} {...stylex.attrs(styles.section)}>
-      <h2 id={id} {...stylex.attrs(styles.sectionTitle)}>
-        {props.title}
-      </h2>
-      <Show when={props.description}>
-        <p {...stylex.attrs(styles.sectionDescription)}>{props.description}</p>
+    <section aria-labelledby={props.title ? id : undefined} {...stylex.attrs(styles.section)}>
+      <Show when={props.title}>
+        <h2 id={id} {...stylex.attrs(styles.sectionTitle)}>
+          {props.title}
+        </h2>
       </Show>
       <div {...stylex.attrs(styles.group)}>{props.children}</div>
     </section>
@@ -146,12 +146,6 @@ const styles = stylex.create({
     paddingInline: space.md,
     fontSize: font.sizeCallout,
     fontWeight: font.weightSemibold,
-    color: color.secondaryLabel,
-  },
-  sectionDescription: {
-    margin: 0,
-    paddingInline: space.md,
-    fontSize: font.sizeCallout,
     color: color.secondaryLabel,
   },
   group: {

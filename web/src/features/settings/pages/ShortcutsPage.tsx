@@ -9,7 +9,7 @@ import type { ShortcutReference } from "@inline/view"
 import * as stylex from "@stylexjs/stylex"
 import { createSignal, For, Show } from "solid-js"
 import { filterShortcuts, keyCaps, spokenCombo } from "../format"
-import { Note, Row, Section } from "../Rows"
+import { Note, RowAnchor } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 
 export function ShortcutsPage(props: { model: SettingsModel; shortcuts: ShortcutReference }) {
@@ -19,26 +19,17 @@ export function ShortcutsPage(props: { model: SettingsModel; shortcuts: Shortcut
   const categories = () => filterShortcuts(props.shortcuts, filter())
   return (
     <>
-      <Section title="Shortcuts">
-        <Row
-          model={props.model}
-          item="shortcuts"
-          stacked
-          control={(ids) => (
-            <TextField
-              label="Filter shortcuts"
-              hideLabel
-              type="search"
-              placeholder="Filter by name or key"
-              aria-describedby={ids.titleId}
-              autocomplete="off"
-              spellcheck="false"
-              onInput={(event) => setFilter(event.currentTarget.value)}
-              style={styles.filter}
-            />
-          )}
+      <RowAnchor model={props.model} item="shortcuts">
+        <TextField
+          label="Filter shortcuts"
+          hideLabel
+          type="search"
+          placeholder="Filter by name or key"
+          autocomplete="off"
+          spellcheck="false"
+          onInput={(event) => setFilter(event.currentTarget.value)}
         />
-      </Section>
+      </RowAnchor>
 
       <Show when={categories().length === 0}>
         <Note live>No shortcuts match.</Note>
@@ -78,7 +69,6 @@ export function ShortcutsPage(props: { model: SettingsModel; shortcuts: Shortcut
 }
 
 const styles = stylex.create({
-  filter: { inlineSize: "100%" },
   category: { display: "flex", flexDirection: "column", gap: space.sm },
   categoryTitle: {
     margin: 0,

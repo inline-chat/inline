@@ -19,7 +19,7 @@ export type SettingsAccount = {
   readonly signOut: () => void | Promise<unknown>
   /** Edits the name and username, under the profile (the account panes' `ProfileEditor`). */
   readonly profileEditor?: import("@solidjs/web").JSX.Element
-  /** The account's other signed-in devices, with Sign Out (the account panes' `DeviceSessions`). */
+  /** The account's other signed-in devices, with Sign Out, under this one (the account panes' `OtherDevices`). */
   readonly devices?: import("@solidjs/web").JSX.Element
   /** Which messages notify on every device (Settings > Notifications; the account panes' `NotificationModePicker`). */
   readonly notificationMode?: import("@solidjs/web").JSX.Element

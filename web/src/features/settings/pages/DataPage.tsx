@@ -1,11 +1,11 @@
-/** Data & Storage: whether the browser keeps Inline's data, how much it uses, and clearing cached media. */
+/** Data & Storage: how much Inline keeps on this device, and clearing cached media. */
 
 import type { Platform } from "@inline/platform"
 import { attach, createDerivedModel } from "@inline/reactive/solid"
 import { Button } from "@inline/ui/solid"
 import { createMemo, Show, untrack } from "solid-js"
 import { ClearMediaAction, clearMediaStatusText, refreshEstimateOnShow } from "../controls"
-import { formatUsage, persistenceCopy } from "../format"
+import { formatBytes } from "../format"
 import { Note, Row, Section } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 
@@ -15,10 +15,6 @@ export function DataPage(props: {
   onClearCachedMedia?: (() => Promise<void> | void) | undefined
 }) {
   const storage = () => props.platform.storage
-  const persisted = () => {
-    const available = storage()
-    return available.available ? available.persisted.get() : null
-  }
   const estimate = () => {
     const available = storage()
     return available.available ? available.estimate.get() : null
@@ -35,24 +31,17 @@ export function DataPage(props: {
   })
   const status = () => action().status.get()
   const statusText = () => clearMediaStatusText(status())
-  const persistence = () => persistenceCopy(storage().available ? persisted() : null)
   const usage = () => {
     if (!storage().available) return "Not available in this browser"
     const value = estimate()
-    return value ? formatUsage(value) : "Measuring…"
+    return value ? formatBytes(value.usage) : "Measuring…"
   }
 
   return (
     // The platform is fixed for the page's life, so this part is made once.
     <div ref={attach(untrack(() => refreshEstimateOnShow(props.platform.storage)))}>
-      <Section title="Storage">
+      <Section>
         <Row model={props.model} item="storageUsage" control={() => <Note live>{usage()}</Note>} />
-        <Row
-          model={props.model}
-          item="persistentStorage"
-          description={persistence().detail}
-          control={() => <Note tone={persisted() === false ? "warning" : "strong"}>{persistence().status}</Note>}
-        />
         {/* Not shown until the core can clear its cache: a row that never works says nothing useful. */}
         <Show when={action().available}>
           <Row

@@ -89,10 +89,10 @@ export const SETTINGS_ITEMS = [
   item("account", "Profile", "profile", "Profile", ["name", "photo", "avatar", "picture"]),
   item("account", "Profile", "username", "Username", ["handle", "public name"]),
   item("account", "Account", "email", "Email", ["mail", "address"]),
-  item("account", "Session", "thisDevice", "This Device", ["sign out", "log out", "logout", "browser", "device name"]),
   item("account", "Bots", "bots", "Bots", ["new bot", "create", "token", "manage"]),
   item("account", "Privacy", "appearInGlobalSearch", "Appear in Global Search", ["username", "find", "discoverable", "visibility"]),
   item("account", "Privacy", "transcribeVoiceMessages", "Transcribe Voice Messages", ["transcription", "transcript", "audio", "ai", "speech to text"]),
+  item("account", "Devices", "thisDevice", "This Device", ["sign out", "log out", "logout", "browser", "device name"]),
   item("account", "Devices", "devices", "Devices", ["signed in", "sessions", "revoke", "sign out", "log out", "security"]),
 
   item("general", "Writing", "sendMessages", "Send Messages", ["return", "enter", "command", "cmd", "ctrl", "keyboard"]),
@@ -121,7 +121,6 @@ export const SETTINGS_ITEMS = [
   item("notifications", "Badge", "appBadge", "Unread Badge", ["dock", "unread", "count", "icon", "tab title", "favicon"]),
 
   item("data", "Storage", "storageUsage", "Storage Usage", ["disk", "space", "size", "cache", "usage", "quota"]),
-  item("data", "Storage", "persistentStorage", "Persistent Storage", ["eviction", "persist", "keep", "offline"]),
   item("data", "Storage", "clearCachedMedia", "Clear Cached Media", ["clear cache", "delete", "free up space", "remove", "clean", "downloads"]),
 
   item("hotkeys", "Shortcuts", "shortcuts", "Keyboard Shortcuts", ["hotkeys", "keys", "keyboard", "commands"]),

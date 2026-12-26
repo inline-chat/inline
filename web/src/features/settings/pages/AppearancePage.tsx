@@ -26,7 +26,7 @@ const BADGE_OPTIONS: readonly SegmentOption<UnreadBadgeStyle>[] = [
 export function AppearancePage(props: { model: SettingsModel; appearance: AppearanceController }) {
   return (
     <>
-      <Section title="Appearance">
+      <Section>
         <Row model={props.model} item="appearance" control={() => <AppearanceSwitch controller={props.appearance} />} />
         <Row model={props.model} item="theme" stacked control={() => <ThemeSwatchGrid controller={props.appearance} />} />
       </Section>

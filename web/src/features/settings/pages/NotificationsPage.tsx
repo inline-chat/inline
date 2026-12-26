@@ -22,7 +22,7 @@ export function NotificationsPage(props: {
   const copy = () => permissionCopy(permission())
   return (
     <>
-      <Section title="Notifications">
+      <Section>
         <Row
           model={props.model}
           item="notificationPermission"
@@ -68,7 +68,7 @@ export function NotificationsPage(props: {
         )}
       </Show>
 
-      <Section title="Sound">
+      <Section>
         <Row
           model={props.model}
           item="notificationSounds"
@@ -81,9 +81,6 @@ export function NotificationsPage(props: {
             />
           )}
         />
-      </Section>
-
-      <Section title="Badge">
         <Row
           model={props.model}
           item="appBadge"

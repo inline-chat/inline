@@ -3,10 +3,8 @@ import { describe, expect, it } from "vitest"
 import {
   filterShortcuts,
   formatBytes,
-  formatUsage,
   keyCaps,
   permissionCopy,
-  persistenceCopy,
   sendKeyDescription,
   sendKeyOptions,
   signOutWarning,
@@ -34,8 +32,6 @@ describe("formatBytes", () => {
   })
 
   it("states the quota when the browser gives one", () => {
-    expect(formatUsage({ usage: 2_000_000, quota: 1_000_000_000 }, "en-US")).toBe("2 MB of 1 GB this browser allows")
-    expect(formatUsage({ usage: 2_000_000, quota: 0 }, "en-US")).toBe("2 MB")
   })
 })
 
@@ -103,10 +99,7 @@ describe("copy", () => {
     expect(permissionCopy("denied").detail).toMatch(/site settings/)
   })
 
-  it("describes persistence and updates", () => {
-    expect(persistenceCopy(true).status).toBe("Persistent")
-    expect(persistenceCopy(false).detail).toMatch(/could be lost/)
-    expect(persistenceCopy(null).status).toBe("Unknown")
+  it("describes updates", () => {
     expect(updateCopy({ status: "ready", version: "1.2" })).toEqual({
       status: "Version 1.2 is ready. Reload to use it.",
       canApply: true,

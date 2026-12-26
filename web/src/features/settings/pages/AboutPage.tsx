@@ -23,8 +23,7 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
     props.platform.links.openExternal(event.currentTarget.href)
   }
   return (
-    <>
-      <Section title="Inline">
+      <Section>
         <Row
           model={props.model}
           item="version"
@@ -34,9 +33,6 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
             </span>
           )}
         />
-      </Section>
-
-      <Section title="Updates">
         <Row
           model={props.model}
           item="softwareUpdate"
@@ -51,9 +47,6 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
             </>
           )}
         />
-      </Section>
-
-      <Section title="Legal">
         <Row
           model={props.model}
           item="legal"
@@ -69,7 +62,6 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
           )}
         />
       </Section>
-    </>
   )
 }
 

@@ -18,7 +18,7 @@ import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDocument } from "@inline/platform"
 import { computed, effect, untracked, type ReadSignal, type Signal } from "@inline/reactive"
 import { attach, attachCurrent, createDerivedModel, createModel } from "@inline/reactive/solid"
-import { LazyContextMenu } from "@inline/ui"
+import { LazyContextMenu, type MenuEntry } from "@inline/ui"
 import { Avatar, Button, ChevronDownIcon, holdWhileBusy, IconButton, LazyMenuContent, sx, TextField, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -106,19 +106,19 @@ function ErrorText(props: { form: ActionForm }) {
 function ServerListStatus<T>(props: { list: ServerList<T>; loading: string }) {
   const failed = () => props.list.load.error.get() !== undefined
   return (
-    <>
-      <ErrorText form={props.list.load} />
+    <div {...stylex.attrs(styles.listRow, styles.form)}>
       <Show
         when={failed()}
         fallback={<p {...stylex.attrs(styles.description)}>{props.list.offline.get() ? "You're offline." : props.loading}</p>}
       >
+        <ErrorText form={props.list.load} />
         <div {...stylex.attrs(styles.actions, styles.start)}>
           <Button size="small" onClick={() => void props.list.refresh()}>
             Try Again
           </Button>
         </div>
       </Show>
-    </>
+    </div>
   )
 }
 
@@ -279,6 +279,41 @@ const roleLabel = (member: MemberRow): string =>
 const roleOf = (member: MemberRow): "admin" | "member" | "guest" =>
   member.role === "admin" ? "admin" : member.canAccessPublicChats === false ? "guest" : "member"
 
+/** A row's ⋯ button and its menu. `items` gets the button, for an item that opens an alert: the alert gives the focus back to it. */
+function ActionsMenu(props: {
+  name: string
+  busy: boolean
+  /** No button for now: what it opened has its place. */
+  hidden?: boolean
+  /** Gets the button each time it is drawn (`InlineForms.opener`). */
+  onDrawn?: (element: HTMLElement) => void
+  items: (button: HTMLElement) => readonly MenuEntry[]
+}) {
+  let button: HTMLElement | undefined
+  // Rebuilt when the name (its label) changes, not on every change to the row (a memo); the items are read when the menu opens.
+  const name = createMemo(() => props.name)
+  const menu = createDerivedModel(() => new LazyContextMenu({ label: `${name()} actions`, items: () => (button ? props.items(button) : []) }))
+  return (
+    <>
+      <Show when={!props.hidden}>
+        <IconButton
+          ref={attach(props.onDrawn)}
+          label={`Actions for ${props.name}`}
+          icon={<MoreIcon />}
+          size="small"
+          busy={props.busy}
+          aria-haspopup="menu"
+          onClick={(event) => {
+            button = event.currentTarget
+            menu().toggleFrom(button, { keyboard: event.detail === 0 })
+          }}
+        />
+      </Show>
+      <LazyMenuContent menu={menu()} />
+    </>
+  )
+}
+
 /** A member's actions for admins and the owner (Mac Member Management): role, Remove, Block and Remove. */
 function MemberMenu(props: {
   member: MemberRow
@@ -289,59 +324,34 @@ function MemberMenu(props: {
   setRole: (role: "admin" | "member" | "guest") => void
   remove: (block: boolean) => void
 }) {
-  let button: HTMLElement | undefined
-  const remove = (block: boolean) => {
-    // A mouse press on ⋯ leaves the focus alone, and the closing menu may still have it: the alert gives it back to ⋯.
-    button?.focus()
-    props.remove(block)
-  }
-  // Rebuilt when the name (its label) changes, not on every change to the member's row (a memo);
-  // the items read the member when the menu opens.
-  const name = createMemo(() => props.name)
-  const menu = createDerivedModel(() => {
-    const label = `${name()} actions`
-    return new LazyContextMenu({
+  const items = (button: HTMLElement): readonly MenuEntry[] => {
+    const current = roleOf(props.member)
+    const role = (value: "admin" | "member" | "guest", label: string) => ({
+      type: "radio" as const,
+      id: value,
       label,
-      items: () => {
-        const current = roleOf(props.member)
-        const role = (value: "admin" | "member" | "guest", label: string) => ({
-          type: "radio" as const,
-          id: value,
-          label,
-          checked: current === value,
-          onSelect: () => {
-            if (current !== value) props.setRole(value)
-          },
-        })
-        return [
-          role("admin", "Admin"),
-          role("member", "Member"),
-          role("guest", "Guest"),
-          { type: "separator" as const, id: "danger" },
-          { type: "item" as const, id: "remove", label: "Remove from Space…", destructive: true, onSelect: () => remove(false) },
-          ...(props.publicSpace
-            ? []
-            : [{ type: "item" as const, id: "block", label: "Block and Remove…", destructive: true, onSelect: () => remove(true) }]),
-        ]
+      checked: current === value,
+      onSelect: () => {
+        if (current !== value) props.setRole(value)
       },
     })
-  })
-  return (
-    <>
-      <IconButton
-        label={`Actions for ${props.name}`}
-        icon={<MoreIcon />}
-        size="small"
-        busy={props.busy}
-        aria-haspopup="menu"
-        onClick={(event) => {
-          button = event.currentTarget
-          menu().toggleFrom(button, { keyboard: event.detail === 0 })
-        }}
-      />
-      <LazyMenuContent menu={menu()} />
-    </>
-  )
+    const remove = (block: boolean) => {
+      // A mouse press on ⋯ leaves the focus alone, and the closing menu may still have it: the alert gives it back to ⋯.
+      button.focus()
+      props.remove(block)
+    }
+    return [
+      role("admin", "Admin"),
+      role("member", "Member"),
+      role("guest", "Guest"),
+      { type: "separator", id: "danger" },
+      { type: "item", id: "remove", label: "Remove from Space…", destructive: true, onSelect: () => remove(false) },
+      ...(props.publicSpace
+        ? []
+        : [{ type: "item" as const, id: "block", label: "Block and Remove…", destructive: true, onSelect: () => remove(true) }]),
+    ]
+  }
+  return <ActionsMenu name={props.name} busy={props.busy} items={items} />
 }
 
 function MoreIcon() {
@@ -636,45 +646,38 @@ const clientLabel = (clientType: string): string => {
   }
 }
 
-export function DeviceSessions(props: Common) {
+/** The account's devices but this one, which Settings has above them. */
+export function OtherDevices(props: Common) {
   const list = createModel(() => new DeviceList(props.session))
   // View-local: the device the alert asks about.
   const [asked, setAsked] = createSignal<{ id: string; name: string } | undefined>(undefined)
   return (
-    <div {...stylex.attrs(styles.form)}>
-      <Show
-        when={list.sessions.get()}
-        fallback={<ServerListStatus list={list.list} loading="Loading devices…" />}
-      >
-        {(sessions) => (
+    <>
+      <Show when={list.others.get()} fallback={<ServerListStatus list={list.list} loading="Loading your other devices…" />}>
+        {(devices) => (
           <ul {...stylex.attrs(styles.memberList)}>
-            <For each={sessions()} keyed={(device) => device.id}>
+            <For each={devices()} keyed={(device) => device.id}>
               {(device) => {
                 const name = () => device().deviceName ?? clientLabel(device().clientType)
                 const place = () => [device().city, device().country].filter(Boolean).join(", ")
                 const when = () =>
                   new Date(device().lastActiveAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
                 return (
-                  <li {...stylex.attrs(styles.deviceRow)}>
-                    <span {...stylex.attrs(styles.memberName)}>
+                  <li {...stylex.attrs(styles.listRow, styles.listItem)}>
+                    <span {...stylex.attrs(styles.listText)}>
                       <span dir="auto">{name()}</span>
                       <span {...stylex.attrs(styles.description)}>
-                        {" · "}
-                        {device().current ? "This device" : `${clientLabel(device().clientType)}${place() ? `, ${place()}` : ""} · ${when()}`}
+                        {[clientLabel(device().clientType), place(), when()].filter(Boolean).join(" · ")}
                       </span>
                     </span>
-                    <Show when={!device().current}>
-                      <Button
-                        size="small"
-                        variant="destructive"
-                        onClick={() => {
-                          setAsked({ id: device().id, name: name() })
-                          list.signingOut.ask()
-                        }}
-                      >
-                        Sign Out…
-                      </Button>
-                    </Show>
+                    <Button
+                      onClick={() => {
+                        setAsked({ id: device().id, name: name() })
+                        list.signingOut.ask()
+                      }}
+                    >
+                      Sign Out…
+                    </Button>
                   </li>
                 )
               }}
@@ -693,7 +696,7 @@ export function DeviceSessions(props: Common) {
           if (device) void list.signOut(device.id)
         }}
       />
-    </div>
+    </>
   )
 }
 
@@ -1172,32 +1175,44 @@ export function BotsSection(props: Common) {
   const [asked, setAsked] = createSignal<{ userId: UserID; name: string } | undefined>(undefined)
   const replacement = createModel(() => new Confirmation(props.session))
   const deletion = createModel(() => new Confirmation(props.session))
-  const ask = (confirmation: Confirmation, bot: { userId: UserID; name: string }) => {
-    setAsked({ userId: bot.userId, name: bot.name })
-    confirmation.ask()
-  }
   return (
-    <div {...stylex.attrs(styles.form)}>
+    <div {...stylex.attrs(styles.bots)}>
       <Show when={bots() === undefined}>
         <ServerListStatus list={model.list} loading="Loading your bots…" />
-      </Show>
-      <Show when={bots()?.length === 0}>
-        <p {...stylex.attrs(styles.description)}>You have no bots yet.</p>
       </Show>
       <ul {...stylex.attrs(styles.memberList)}>
         <For each={bots() ?? []} keyed={(bot) => bot.userId}>
           {(bot) => (
-            <li {...stylex.attrs(styles.botItem)}>
-              <div {...stylex.attrs(styles.memberItem)}>
-                <span {...stylex.attrs(styles.memberRow)}>
-                  <BotAvatar session={props.session} userId={bot().userId} name={bot().name} />
-                  <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                    {bot().name}
-                  </span>
+            <li {...stylex.attrs(styles.listRow, styles.form)}>
+              <div {...stylex.attrs(styles.listItem)}>
+                <BotAvatar session={props.session} userId={bot().userId} name={bot().name} />
+                <span {...stylex.attrs(styles.listText)}>
+                  <span dir="auto">{bot().name}</span>
                   <Show when={bot().username}>
                     <span {...stylex.attrs(styles.description)}>@{bot().username}</span>
                   </Show>
                 </span>
+                <ActionsMenu
+                  name={bot().name}
+                  busy={busy()}
+                  hidden={editing() === bot().userId}
+                  onDrawn={(element) => forms.opener(bot().userId)(element)}
+                  items={(button) => {
+                    const ask = (confirmation: Confirmation) => {
+                      // As for a member: the alert gives the focus back to ⋯.
+                      button.focus()
+                      setAsked({ userId: bot().userId, name: bot().name })
+                      confirmation.ask()
+                    }
+                    return [
+                      { type: "item", id: "edit", label: "Edit…", onSelect: () => forms.open(bot().userId) },
+                      { type: "item", id: "token", label: "Show Token", onSelect: () => void model.reveal(bot().userId) },
+                      { type: "item", id: "replace", label: "Replace Token…", onSelect: () => ask(replacement) },
+                      { type: "separator", id: "danger" },
+                      { type: "item", id: "delete", label: "Delete…", destructive: true, onSelect: () => ask(deletion) },
+                    ]
+                  }}
+                />
               </div>
               <Show when={token()?.botUserId === bot().userId ? token() : undefined}>
                 {(token) => (
@@ -1246,54 +1261,43 @@ export function BotsSection(props: Common) {
                   </div>
                 </InlineForm>
               </Show>
-              <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Show when={editing() !== bot().userId}>
-                  <Button size="small" busy={busy()} ref={attach(forms.opener(bot().userId))} onClick={() => forms.open(bot().userId)}>
-                    Edit…
-                  </Button>
-                </Show>
-                <Button size="small" busy={busy()} onClick={() => void model.reveal(bot().userId)}>
-                  Show Token
-                </Button>
-                <Button size="small" busy={busy()} onClick={() => ask(replacement, bot())}>
-                  Replace Token…
-                </Button>
-                <Button size="small" variant="destructive" busy={busy()} onClick={() => ask(deletion, bot())}>
-                  Delete…
-                </Button>
-              </div>
             </li>
           )}
         </For>
       </ul>
-      <Show
-        when={editing() === "new"}
-        fallback={
-          <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>
-              New Bot…
-            </Button>
-          </div>
-        }
-      >
-        <InlineForm forms={forms} onSubmit={(form) => model.create(value(form, "name"), value(form, "username"))}>
-          <TextField label="Bot Name" name="name" maxlength={64} autocomplete="off" busy={busy()} />
-          <TextField label="Username" name="username" placeholder="username_bot" maxlength={64} autocomplete="off" busy={busy()} />
-          <p {...stylex.attrs(styles.description)}>Usernames end with “bot” and are not case-sensitive.</p>
+      <div {...stylex.attrs(styles.listRow, styles.form)}>
+        <Show when={bots()?.length === 0}>
+          <p {...stylex.attrs(styles.description)}>You have no bots yet.</p>
+        </Show>
+        <Show
+          when={editing() === "new"}
+          fallback={
+            <div {...stylex.attrs(styles.actions, styles.start)}>
+              <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>
+                New Bot…
+              </Button>
+            </div>
+          }
+        >
+          <InlineForm forms={forms} onSubmit={(form) => model.create(value(form, "name"), value(form, "username"))}>
+            <TextField label="Bot Name" name="name" maxlength={64} autocomplete="off" busy={busy()} />
+            <TextField label="Username" name="username" placeholder="username_bot" maxlength={64} autocomplete="off" busy={busy()} />
+            <p {...stylex.attrs(styles.description)}>Usernames end with “bot” and are not case-sensitive.</p>
+            <ErrorText form={model.form} />
+            <div {...stylex.attrs(styles.actions, styles.start)}>
+              <Button type="submit" variant="primary" busy={busy()}>
+                {busy() ? "Creating…" : "Create Bot"}
+              </Button>
+              <Button onClick={() => forms.close()} busy={busy()}>
+                Cancel
+              </Button>
+            </div>
+          </InlineForm>
+        </Show>
+        <Show when={editing() === undefined && model.form.error.get()}>
           <ErrorText form={model.form} />
-          <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button type="submit" variant="primary" busy={busy()}>
-              {busy() ? "Creating…" : "Create Bot"}
-            </Button>
-            <Button onClick={() => forms.close()} busy={busy()}>
-              Cancel
-            </Button>
-          </div>
-        </InlineForm>
-      </Show>
-      <Show when={editing() === undefined}>
-        <ErrorText form={model.form} />
-      </Show>
+        </Show>
+      </div>
       <ConfirmDialog
         confirmation={replacement}
         title="Replace Token?"
@@ -1313,11 +1317,7 @@ export function BotsSection(props: Common) {
         busyAction="Deleting…"
         onConfirm={() => {
           const bot = asked()
-          if (!bot) return
-          void deletion.confirm((form) => model.remove(form, bot.userId)).then((done) => {
-            // Its open form goes with it, or New Bot would stay hidden.
-            if (done !== undefined && editing() === bot.userId) forms.close()
-          })
+          if (bot) void deletion.confirm((form) => model.remove(form, bot.userId))
         }}
       />
     </div>
@@ -1399,7 +1399,9 @@ export function ProfileEditor(props: Common) {
             {uploading() ? "Uploading Photo…" : "Change Photo…"}
           </Button>
         </div>
-        <ErrorText form={photo} />
+        <Show when={photo.error.get()}>
+          <ErrorText form={photo} />
+        </Show>
         <TextField
           label="First Name"
           name="firstName"
@@ -1539,10 +1541,20 @@ const styles = stylex.create({
     backgroundColor: color.control,
     fontSize: font.sizeCallout,
   },
-  deviceRow: { display: "flex", alignItems: "center", gap: space.sm, paddingBlock: space.xs },
+  // As the rows of the settings pages, which these are among.
+  listRow: {
+    paddingBlock: space.md,
+    paddingInline: space.lg,
+    borderBlockStartWidth: 1,
+    borderBlockStartStyle: "solid",
+    borderBlockStartColor: color.separator,
+  },
+  // The first row's line lies under the card's edge.
+  bots: { marginBlockStart: -1 },
+  listItem: { display: "flex", alignItems: "center", gap: space.md },
+  listText: { display: "flex", flexDirection: "column", flexGrow: 1, minInlineSize: 0, gap: space.xxs, fontSize: font.sizeBody, overflowWrap: "anywhere" },
   memberList: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" },
   memberItem: { display: "flex", alignItems: "center", gap: space.xs },
-  botItem: { display: "flex", flexDirection: "column", gap: space.xs, paddingBlock: space.xs },
   token: {
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     fontSize: font.sizeCallout,

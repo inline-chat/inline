@@ -1,4 +1,4 @@
-/** Account: who is signed in, this device, and Sign Out with a plain warning about what it erases. */
+/** Account: who is signed in, their bots, privacy and devices, and Sign Out with a plain warning about what it erases. */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import { createModel } from "@inline/reactive/solid"
@@ -34,8 +34,8 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
 
   return (
     <>
-      <Section title="Profile">
-        <Row model={props.model} item="profile">
+      <Section>
+        <RowAnchor model={props.model} item="profile">
           <Show when={me()} fallback={<Note>Loading your account…</Note>}>
             {(me) => (
               <div {...stylex.attrs(styles.profile)}>
@@ -53,18 +53,15 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
               </div>
             )}
           </Show>
-        </Row>
+        </RowAnchor>
         <Show when={props.account.profileEditor}>
           {/* The name and the username are edited here. */}
           <RowAnchor model={props.model} item="username">
             <div {...stylex.attrs(styles.editor)}>{props.account.profileEditor}</div>
           </RowAnchor>
         </Show>
-      </Section>
-
-      <Show when={me()?.email}>
-        {(email) => (
-          <Section title="Account">
+        <Show when={me()?.email}>
+          {(email) => (
             <Row
               model={props.model}
               item="email"
@@ -74,27 +71,14 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
                 </Note>
               )}
             />
-          </Section>
-        )}
-      </Show>
-
-      <Section title="Session">
-        <Row
-          model={props.model}
-          item="thisDevice"
-          description={props.account.deviceName}
-          control={(ids) => (
-            <Button variant="destructive" aria-describedby={ids.titleId} onClick={() => dialog.open()}>
-              Sign Out…
-            </Button>
           )}
-        />
+        </Show>
       </Section>
 
       <Show when={props.account.bots}>
         <Section title="Bots">
           <RowAnchor model={props.model} item="bots">
-            <div {...stylex.attrs(styles.editor)}>{props.account.bots}</div>
+            {props.account.bots}
           </RowAnchor>
         </Section>
       </Show>
@@ -102,7 +86,7 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
       <Show when={props.account.privacy}>
         {(privacy) => (
           <Section title="Privacy">
-            <div {...stylex.attrs(styles.editor)}>
+            <div {...stylex.attrs(styles.choices)}>
               <RowAnchor model={props.model} item="appearInGlobalSearch">
                 {privacy().appearInGlobalSearch}
               </RowAnchor>
@@ -114,13 +98,23 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
         )}
       </Show>
 
-      <Show when={props.account.devices}>
-        <Section title="Devices">
+      <Section title="Devices">
+        <Row
+          model={props.model}
+          item="thisDevice"
+          description={props.account.deviceName}
+          control={(ids) => (
+            <Button aria-describedby={ids.titleId} onClick={() => dialog.open()}>
+              Sign Out…
+            </Button>
+          )}
+        />
+        <Show when={props.account.devices}>
           <RowAnchor model={props.model} item="devices">
-            <div {...stylex.attrs(styles.editor)}>{props.account.devices}</div>
+            {props.account.devices}
           </RowAnchor>
-        </Section>
-      </Show>
+        </Show>
+      </Section>
 
       <Dialog
         controller={dialog}
@@ -143,7 +137,9 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
 }
 
 const styles = stylex.create({
-  profile: { display: "flex", alignItems: "center", gap: space.lg, paddingBlock: space.xs },
+  profile: { display: "flex", alignItems: "center", gap: space.lg, paddingBlock: space.md, paddingInline: space.lg },
+  // The choices have their own padding.
+  choices: { padding: space.xs },
   editor: { paddingBlock: space.md, paddingInline: space.lg, maxInlineSize: 420 },
   names: { display: "flex", flexDirection: "column", gap: space.xxs, minInlineSize: 0 },
   name: { fontSize: font.sizeTitle3, fontWeight: font.weightSemibold, color: color.label },
