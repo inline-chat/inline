@@ -74,7 +74,7 @@ export type MessageActionsOptions = {
   /** Write text to the clipboard. */
   readonly copyText: (text: string) => Promise<boolean> | void
   /** Show a toast. */
-  readonly toast: (input: { id?: string; title: string; description?: string; tone?: ToastTone }) => void
+  readonly toast: (input: { id?: string; title: string; description?: string; tone?: ToastTone; duration?: number }) => void
   /** The page's origin for message links. Default the app's. */
   readonly origin?: string
   /** True while the page has a non-empty text selection (Copy Text then leaves Cmd/Ctrl+C to the browser). */
@@ -445,8 +445,8 @@ export class MessageActions {
         void Promise.resolve(options.copyText(toAppUrl(destination, options.origin ?? "https://app.inline.chat"))).then((copied) =>
           options.toast(
             copied === false
-              ? { id: "copied-link", title: "Failed to copy message link", tone: "error" }
-              : { id: "copied-link", title: "Copied message link", tone: "success" },
+              ? { id: "copied-link", title: "Failed to copy message link", tone: "error", duration: 3000 }
+              : { id: "copied-link", title: "Copied message link", tone: "success", duration: 3000 },
           ),
         ),
       openReactionPicker: (target, anchor, button) =>
