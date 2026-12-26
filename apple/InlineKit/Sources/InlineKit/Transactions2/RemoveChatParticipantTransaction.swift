@@ -81,8 +81,12 @@ public struct RemoveChatParticipantTransaction: Transaction2 {
   }
 
   public func failed(error: TransactionError2) async {
-    log.error("RemoveChatParticipant transaction failed, need to restore participant", error: error)
-    // In a real implementation, we might want to restore the participant here
+    log.error("RemoveChatParticipant transaction failed", error: error)
+    await GetChatParticipantsTransaction.recheck(chatID: context.chatID)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetChatParticipantsTransaction.recheck(chatID: context.chatID)
   }
 
   public func cancelled() async {

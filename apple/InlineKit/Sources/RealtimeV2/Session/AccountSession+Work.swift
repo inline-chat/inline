@@ -648,7 +648,7 @@ private extension Transaction {
   }
 
   /// Repairs what this device shows, so it is not given up like other reads.
-  var isSavedRead: Bool { isSaved && historyReadBucket != nil }
+  var isSavedRead: Bool { isSaved && method.isReadOnly }
 }
 
 private extension TransactionWrapper {

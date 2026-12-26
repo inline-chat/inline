@@ -12,10 +12,13 @@ public struct GetChatTransaction: Transaction2 {
   public var method: InlineProtocol.Method = .getChat
   public var context: Context
   public var type: TransactionKindType = .query()
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replaySafe }
 
   public struct Context: Sendable, Codable {
     public var peer: Peer
     public var admissionToken: HistoryPageAdmissionToken?
+    /// What a recheck found here when it was sent.
+    var dialog: Dialog?
   }
 
   public init(peer: Peer) {
@@ -41,10 +44,13 @@ public struct GetChatTransaction: Transaction2 {
       var prepared = self
       let admission = try await AppDatabase.shared.dbWriter.write { db in
         let peer = try HistoryPageAdmissionToken.canonicalPeer(db, peer: context.peer)
-        return try (peer, Self.captureAdmission(db, peer: peer))
+        return try (
+          peer, Self.captureAdmission(db, peer: peer), isRecheck ? Self.dialogToRecheck(db, peer: peer) : nil
+        )
       }
       prepared.context.peer = admission.0
       prepared.context.admissionToken = admission.1
+      prepared.context.dialog = admission.2
       return prepared
     } catch { throw .invalid }
   }
@@ -80,7 +86,7 @@ public struct GetChatTransaction: Transaction2 {
 
     do {
       try await AppDatabase.shared.dbWriter.write { db in
-        try Self.apply(response, context: context, db: db)
+        try Self.apply(response, context: context, isRecheck: isRecheck, db: db)
       }
       log.trace("getChat saved")
     } catch HistoryPageAdmissionError.stale {
@@ -91,7 +97,9 @@ public struct GetChatTransaction: Transaction2 {
     }
   }
 
-  static func apply(_ response: InlineProtocol.GetChatResult, context: Context, db: Database) throws {
+  static func apply(
+    _ response: InlineProtocol.GetChatResult, context: Context, isRecheck: Bool = false, db: Database
+  ) throws {
     var context = context
     guard response.hasChat, response.hasDialog, response.chat.id > 0 else {
       throw HistoryPageAdmissionError.malformedPage
@@ -143,7 +151,14 @@ public struct GetChatTransaction: Transaction2 {
     // New text messages do not bump the deletion/admission revision. Their
     // newer committed cursor must still prevent metadata, pins and read-state
     // regression from this older response.
-    guard committed == sequence else { return }
+    guard committed == sequence else {
+      if isRecheck { throw HistoryPageAdmissionError.stale }
+      return
+    }
+    // Mute, follow and the like have no place in the chat's order of updates.
+    if isRecheck, try dialogToRecheck(db, peer: context.peer) != context.dialog {
+      throw HistoryPageAdmissionError.stale
+    }
 
     if response.hasUser {
       do { try Self.repairPeerProfilePhoto(response.user, in: db) }
@@ -152,9 +167,21 @@ public struct GetChatTransaction: Transaction2 {
 
     var chat = Chat(from: response.chat)
     try Self.clearMissingOptionalReferences(in: &chat, db: db)
-    try chat.saveWithValidLastMsg(db)
+    try chat.saveWithValidLastMsg(db, keepingLocalLastMessage: isRecheck)
     try Acknowledgement.save(db, cursors: response.chat.acknowledgements.cursors, chatId: chat.id, publishChanges: true)
-    _ = try response.dialog.saveFull(db, unreadCountIsOrdered: true)
+    var dialog = try response.dialog.saveFull(db, unreadCountIsOrdered: true)
+    if isRecheck {
+      // Other reads keep what is set here when the server has nothing for it.
+      let (serverChat, serverDialog) = (Chat(from: response.chat), Dialog(from: response.dialog))
+      try Chat.filter(Chat.Columns.id == chat.id).updateAll(
+        db,
+        Chat.Columns.title.set(to: serverChat.title),
+        Chat.Columns.isUntitled.set(to: serverChat.isUntitled)
+      )
+      dialog.followMode = serverDialog.followMode
+      dialog.notificationSettings = serverDialog.notificationSettings
+      try dialog.save(db)
+    }
     try PinnedMessage.replaceAll(db, chatId: chat.id, messageIds: response.pinnedMessageIds)
 
     // Metadata reads confer no message-range authority. In particular, a
@@ -232,6 +259,32 @@ public struct GetChatTransaction: Transaction2 {
       Log.shared.warning("Dropping missing parent chat reference while saving getChat result for chat \(chat.id)")
       chat.parentChatId = nil
     }
+  }
+}
+
+// MARK: - Recheck
+
+extension GetChatTransaction {
+  private var isRecheck: Bool {
+    if case .mutation = type { true } else { false }
+  }
+
+  var asRecheck: Self {
+    var transaction = self
+    transaction.type = .mutation()
+    return transaction
+  }
+
+  static func dialogToRecheck(_ db: Database, peer: Peer) throws -> Dialog? {
+    var dialog = try Dialog.get(peerId: peer).fetchOne(db)
+    dialog?.draftMessage = nil
+    return dialog
+  }
+
+  /// Shows a chat as the server has it, after a change to it failed or may not have run: this
+  /// device shows that change already. Not lost when the app is killed.
+  static func recheck(_ peer: Peer) async {
+    await Api.realtime.sendQueued(GetChatTransaction(peer: peer).asRecheck)
   }
 }
 
