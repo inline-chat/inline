@@ -14,14 +14,14 @@ import { Avatar, Button, Dialog, PopoverContent, sx, TextField, ThreadAvatar } f
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
-import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import type { MessageTarget } from "@inline/view/features"
 import type { ChatCandidate } from "@inline/view/quick-search"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createMemo, createUniqueId, For, Show } from "solid-js"
 import type { SessionEmoji } from "../../app/emoji-session"
 import type { EmojiChunk, EmojiServices } from "../emoji"
+import { ForwardList, forwardTitle } from "./forward-list"
 import { deleteConfirmText, QUICK_REACTIONS, reactionTarget, type MessageActions, type MessageLayers } from "./message-actions"
 
 export function MessageActionLayers(props: {
@@ -44,36 +44,29 @@ export function MessageActionLayers(props: {
 
 const noChats = { get: () => undefined, peek: () => undefined }
 
-/** Forward: a filter and the chats in sidebar order; Return or a click forwards to the first or chosen chat. */
+/** Forward: a filter and the chats in sidebar order. Return forwards to the chat drawn as chosen, a click to the one clicked. */
 function ForwardPicker(props: {
   actions: MessageActions
   controller: NonNullable<MessageLayers["forward"]>
   chats?: ReadSignal<readonly ChatCandidate[] | undefined> | undefined
 }) {
-  const chats = () => (props.chats ?? noChats).get() ?? []
-  // View-local: the filter text.
-  const [query, setQuery] = createSignal("")
-  const shown = createMemo(() => {
-    const needle = query().trim().toLowerCase()
-    const all = chats()
-    return (needle ? all.filter((chat) => chat.title.toLowerCase().includes(needle)) : all).filter((chat) => !chat.archived).slice(0, 50)
-  })
-  const pick = (chat: ChatCandidate) => {
-    setQuery("")
-    props.actions.forwardTo(chat.chatId, chat.title)
-  }
+  // `chats` and `actions` are the session's, fixed for the shell.
+  const list = createModel(() => new ForwardList(props.chats ?? noChats, props.actions.forwardTargets))
+  const listId = createUniqueId()
+  const pick = (chat: ChatCandidate) => props.actions.forwardTo(chat.chatId, chat.title)
   const description = () => {
     const targets = props.actions.forwardTargets.get()
     if (!targets) return undefined
     return targets.length > 1 ? `Choose a chat to forward ${targets.length} messages to.` : "Choose a chat to forward the message to."
   }
+  const chosenId = () => list.chosen.get()?.chatId
   return (
     <Dialog controller={props.controller} title="Forward" description={description()}>
       <form
         onSubmit={(event) => {
           event.preventDefault()
-          const first = shown()[0]
-          if (first) pick(first)
+          const chosen = list.chosen.peek()
+          if (chosen) pick(chosen)
         }}
       >
         <TextField
@@ -81,30 +74,48 @@ function ForwardPicker(props: {
           label="Search chats"
           hideLabel
           placeholder="Search chats"
-          value={query()}
+          value={list.query.get()}
           autocomplete="off"
-          onInput={(event) => setQuery(event.currentTarget.value)}
+          role="combobox"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={chosenId() === undefined ? undefined : `${listId}-${chosenId()}`}
+          onInput={(event) => list.setQuery(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+            event.preventDefault()
+            list.move(event.key === "ArrowDown" ? 1 : -1)
+            event.currentTarget.ownerDocument.getElementById(`${listId}-${list.chosen.peek()?.chatId}`)?.scrollIntoView({ block: "nearest" })
+          }}
         />
       </form>
-      <ul role="list" {...stylex.attrs(styles.chatList)}>
-        <For each={shown()}>
+      <div role="listbox" id={listId} aria-label="Chats" {...stylex.attrs(styles.chatList)}>
+        <For each={list.shown.get()}>
           {(chat) => (
-            <li>
-              <button type="button" onClick={() => pick(chat)} {...stylex.attrs(styles.chatRow)}>
-                <Show when={chat.avatar} fallback={<ThreadAvatar size={20} emoji={chat.emoji} reply={chat.reply} bare />}>
-                  {(person) => <Avatar name={chat.title} seed={person().seed} src={person().photoUrl} transparent={person().photoTransparent} size="small" />}
-                </Show>
-                <span dir="auto" {...stylex.attrs(styles.chatTitle)}>
-                  {chat.title}
-                </span>
-              </button>
-            </li>
+            <div
+              role="option"
+              id={`${listId}-${chat.chatId}`}
+              aria-selected={chosenId() === chat.chatId ? "true" : "false"}
+              // Focus stays in the field, so Return and the arrows go on working.
+              onMouseDown={(event) => event.preventDefault()}
+              onPointerMove={() => list.choose(chat.chatId)}
+              onClick={() => pick(chat)}
+              {...sx(styles.chatRow, chosenId() === chat.chatId && styles.chatChosen)}
+            >
+              <Show when={chat.avatar} fallback={<ThreadAvatar size={20} emoji={chat.emoji} reply={chat.reply} bare />}>
+                {(person) => <Avatar name={chat.title} seed={person().seed} src={person().photoUrl} transparent={person().photoTransparent} size="small" />}
+              </Show>
+              <span dir="auto" {...stylex.attrs(styles.chatTitle)}>
+                {forwardTitle(chat)}
+              </span>
+            </div>
           )}
         </For>
-        <Show when={shown().length === 0}>
-          <li {...stylex.attrs(styles.detail)}>{chats().length === 0 ? "Loading chats…" : "No chats match."}</li>
+        <Show when={list.shown.get().length === 0}>
+          <p {...stylex.attrs(styles.detail)}>{(props.chats ?? noChats).get()?.length ? "No chats match." : "Loading chats…"}</p>
         </Show>
-      </ul>
+      </div>
     </Dialog>
   )
 }
@@ -206,11 +217,9 @@ function Confirmation(props: { actions: MessageActions; layers: MessageLayers })
 
 const styles = stylex.create({
   chatList: {
-    listStyle: "none",
-    margin: 0,
     marginBlockStart: space.sm,
-    padding: 0,
-    maxBlockSize: 320,
+    // One height however many chats match: the dialog stays where it is while you type.
+    blockSize: 320,
     overflowY: "auto",
     minInlineSize: 320,
   },
@@ -218,25 +227,18 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     gap: space.sm,
-    inlineSize: "100%",
     paddingBlock: space.xs,
     paddingInline: space.sm,
-    borderWidth: 0,
     borderRadius: radius.control,
-    backgroundColor: {
-      default: "transparent",
-      ":hover": color.controlHover,
-      ":focus-visible": color.controlHover,
-    },
-    color: color.label,
-    // Buttons do not take the page's font by themselves.
-    fontFamily: "inherit",
     fontSize: font.sizeBody,
-    textAlign: "start",
     cursor: "pointer",
-    // Inside the row: the list scrolls and would cut a ring around it.
-    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
-    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
+  },
+  chatChosen: {
+    backgroundColor: color.controlPressed,
+    outlineWidth: { default: 0, "@media (forced-colors: active)": "2px" },
+    outlineStyle: "solid",
+    outlineColor: { default: "transparent", "@media (forced-colors: active)": "Highlight" },
+    outlineOffset: "-2px",
   },
   chatTitle: {
     minInlineSize: 0,
