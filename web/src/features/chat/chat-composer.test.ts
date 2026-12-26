@@ -17,6 +17,20 @@ vi.mock("@inline/composer/outgoing", async (original) => {
   return original()
 })
 
+/** The recorder's own code is tested beside it (`voice-message.ts`): here, only what the composer hands it. */
+const voiceMessages = vi.hoisted(() => [] as { takeReply?: () => string | undefined }[])
+vi.mock("./voice-message", () => ({
+  VoiceMessage: class {
+    readonly recorder = { state: signal("idle"), elapsed: signal(0), level: signal(0) }
+    readonly error = signal(null)
+    constructor(options: (typeof voiceMessages)[number]) {
+      voiceMessages.push(options)
+    }
+    start() {}
+    dispose() {}
+  },
+}))
+
 type Outcome = Awaited<ReturnType<OpenChat["send"]>>
 
 /** One chat as its pane opens it, with a send the test settles; `open` shows it again. */
@@ -39,15 +53,15 @@ const setup = () => {
       return edit
     },
   }
-  const open = () => {
+  const open = (extra: Partial<Parameters<typeof createChatComposer>[0]> = {}) => {
     const chat = {
       chatId: "5" as ChatID,
       model,
       drafts,
       initialDraft: () => undefined,
       saveDraft: (text: string, _entities: unknown, revision: number) => log.push(`draft ${revision} ${text}`),
-      send: (request: { text: string }) => {
-        log.push(`send ${request.text}`)
+      send: (request: { text: string; silent?: boolean }) => {
+        log.push(`send ${request.text}${request.silent ? " (silent)" : ""}`)
         return new Promise<Outcome>((resolve) => settle.push(resolve))
       },
     } as unknown as OpenChat
@@ -58,6 +72,7 @@ const setup = () => {
       shell: { registerComposer: () => () => {} },
       unsaved,
       focusTimeline: () => {},
+      ...extra,
     })
   }
   const answer = async (outcome: Outcome) => {
@@ -161,6 +176,44 @@ describe("a chat's composer", () => {
       expect(s.open().model.composer.reply.peek()).toEqual(nine)
     })
 
+    it("goes with a message sent with files, which takes it when it is refused and not when it is accepted", async () => {
+      chunk.arrive()
+      // What the composer asks of the chat's attachments, with a file always there.
+      const attachments = {
+        model: { hasAttachments: signal(true), wrapSend: (send: unknown) => send, add: () => {} },
+        session: { errorText: () => undefined, registerWindow: () => () => {} },
+      } as unknown as NonNullable<Parameters<typeof createChatComposer>[0]["attachments"]>
+      for (const [outcome, reply] of [
+        [{ status: "accepted" }, null],
+        [{ status: "rejected", reason: "storageFull" }, nine],
+      ] as const) {
+        const s = setup()
+        const first = s.open({ attachments })
+        first.model.composer.setReply(nine)
+        first.model.composer.insertText("look")
+        void first.model.composer.send()
+        first.dispose()
+        await s.answer(outcome as Outcome)
+        expect(s.open().model.composer.reply.peek()).toEqual(reply)
+      }
+    })
+
+    it("goes with a voice message, and is not there for the next message", async () => {
+      vi.stubGlobal("MediaRecorder", { isTypeSupported: () => true })
+      vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => {} } })
+      try {
+        const s = setup()
+        const { model } = s.open({ voice: {} as never })
+        model.composer.setReply(nine)
+        await model.voice!.start()
+        expect(voiceMessages.at(-1)!.takeReply!()).toBe("9")
+        expect(model.composer.reply.peek()).toBeNull()
+        expect(voiceMessages.at(-1)!.takeReply!()).toBeUndefined()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
     it("waits behind an unfinished edit", () => {
       const s = setup()
       const first = s.open()
@@ -189,6 +242,37 @@ describe("a chat's composer", () => {
       await s.answer({ status: "accepted" })
       expect(s.open().model.composer.reply.peek()).toBeNull()
     })
+  })
+
+  it("sends silently while Send as Silent is on, and edits as ever", async () => {
+    chunk.arrive()
+    const s = setup()
+    const { model } = s.open()
+    const send = async (text: string) => {
+      model.composer.insertText(text)
+      void model.composer.send()
+      await s.answer({ status: "accepted" })
+    }
+    model.silent!.set(true)
+    await send("one")
+    model.composer.startEdit({ messageId: "9" as MessageID }, { text: "" })
+    await send("two")
+    model.silent!.set(false)
+    await send("three")
+    expect(s.log.filter((line) => line.startsWith("send"))).toEqual(["send one (silent)", "send two", "send three"])
+  })
+
+  it("counts text in the field as unsaved work, until it is gone or the chat was left", () => {
+    const s = setup()
+    const { model, dispose } = s.open()
+    expect(s.unsaved.has()).toBe(false)
+    model.composer.insertText("half a thought")
+    expect(s.unsaved.has()).toBe(true)
+    model.composer.undo()
+    expect(s.unsaved.has()).toBe(false)
+    model.composer.insertText("another")
+    dispose()
+    expect(s.unsaved.has()).toBe(false)
   })
 
   it("keeps Send as Silent for the chat, in every composer that shows it", () => {
