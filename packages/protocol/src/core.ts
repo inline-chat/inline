@@ -12249,7 +12249,7 @@ export interface BillingSubscription {
      */
     plan: string;
     /**
-     * month | year | three_years | none
+     * How often it renews: month | year | three_years | none
      *
      * @generated from protobuf field: string interval = 2;
      */
@@ -12286,6 +12286,12 @@ export interface BillingSubscription {
      * @generated from protobuf field: bool can_manage = 8;
      */
     canManage: boolean;
+    /**
+     * What one renewal costs for all seats, before tax. Absent when it doesn't renew or the price isn't known.
+     *
+     * @generated from protobuf field: optional int64 renewal_usd_cents = 9;
+     */
+    renewalUsdCents?: bigint;
 }
 /**
  * @generated from protobuf message BillingWallet
@@ -12299,6 +12305,12 @@ export interface BillingWallet {
      * @generated from protobuf field: optional int64 btc_sats = 2;
      */
     btcSats?: bigint;
+    /**
+     * Unix seconds. When the plan paid from this credit is no longer covered, estimated at today's BTC price.
+     *
+     * @generated from protobuf field: optional int64 covers_until = 3;
+     */
+    coversUntil?: bigint;
 }
 /**
  * @generated from protobuf message BillingPlanOffer
@@ -50480,7 +50492,8 @@ class BillingSubscription$Type extends MessageType<BillingSubscription> {
             { no: 5, name: "seats", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
             { no: 6, name: "paid_through", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 7, name: "cancel_at_period_end", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
-            { no: 8, name: "can_manage", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 8, name: "can_manage", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 9, name: "renewal_usd_cents", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
         ]);
     }
     create(value?: PartialMessage<BillingSubscription>): BillingSubscription {
@@ -50525,6 +50538,9 @@ class BillingSubscription$Type extends MessageType<BillingSubscription> {
                 case /* bool can_manage */ 8:
                     message.canManage = reader.bool();
                     break;
+                case /* optional int64 renewal_usd_cents */ 9:
+                    message.renewalUsdCents = reader.int64().toBigInt();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -50561,6 +50577,9 @@ class BillingSubscription$Type extends MessageType<BillingSubscription> {
         /* bool can_manage = 8; */
         if (message.canManage !== false)
             writer.tag(8, WireType.Varint).bool(message.canManage);
+        /* optional int64 renewal_usd_cents = 9; */
+        if (message.renewalUsdCents !== undefined)
+            writer.tag(9, WireType.Varint).int64(message.renewalUsdCents);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -50576,7 +50595,8 @@ class BillingWallet$Type extends MessageType<BillingWallet> {
     constructor() {
         super("BillingWallet", [
             { no: 1, name: "usd_cents", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
-            { no: 2, name: "btc_sats", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 2, name: "btc_sats", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 3, name: "covers_until", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
         ]);
     }
     create(value?: PartialMessage<BillingWallet>): BillingWallet {
@@ -50596,6 +50616,9 @@ class BillingWallet$Type extends MessageType<BillingWallet> {
                 case /* optional int64 btc_sats */ 2:
                     message.btcSats = reader.int64().toBigInt();
                     break;
+                case /* optional int64 covers_until */ 3:
+                    message.coversUntil = reader.int64().toBigInt();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -50614,6 +50637,9 @@ class BillingWallet$Type extends MessageType<BillingWallet> {
         /* optional int64 btc_sats = 2; */
         if (message.btcSats !== undefined)
             writer.tag(2, WireType.Varint).int64(message.btcSats);
+        /* optional int64 covers_until = 3; */
+        if (message.coversUntil !== undefined)
+            writer.tag(3, WireType.Varint).int64(message.coversUntil);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

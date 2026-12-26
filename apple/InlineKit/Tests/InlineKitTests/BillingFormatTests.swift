@@ -124,6 +124,51 @@ struct BillingFormatTests {
     #expect(BillingFormat.summary(credit).hasSuffix(" · 11 seats"))
   }
 
+  @Test func aCreditPlanShowsItsPriceNextPaymentAndHowLongTheCreditLasts() {
+    let now = Date(timeIntervalSince1970: 1_798_300_000)
+    var account = BillingAccount.with {
+      $0.isPro = true
+      $0.subscription = .with {
+        $0.plan = "business"
+        $0.interval = "month"
+        $0.funding = "wallet"
+        $0.status = "active"
+        $0.seats = 11
+        $0.paidThrough = 1_798_804_800
+        $0.renewalUsdCents = 33_000
+      }
+      $0.wallet = .with {
+        $0.btcSats = 1_000_000
+        $0.coversUntil = 1_803_470_400
+      }
+    }
+    #expect(BillingFormat.summary(account.subscription) == "Business · $330 a month · 11 seats")
+    #expect(BillingFormat.creditPayment(account, now: now)?.hasPrefix("Next payment from credit on ") == true)
+    #expect(BillingFormat.credit(account).hasPrefix("0.01 BTC · Lasts until about "))
+
+    // Used up: no payment is coming, so say when the plan ends instead.
+    account.wallet = .with {
+      $0.btcSats = 0
+      $0.coversUntil = 1_798_804_800
+    }
+    #expect(BillingFormat.creditPayment(account, now: now)?.hasPrefix("Ends ") == true)
+    #expect(BillingFormat.credit(account) == "0 BTC")
+
+    // No bitcoin price right now, so no estimate.
+    account.wallet = .with { $0.btcSats = 1_000_000 }
+    #expect(BillingFormat.creditPayment(account, now: now)?.hasPrefix("Next payment ") == true)
+    #expect(BillingFormat.credit(account) == "0.01 BTC")
+
+    // A date that has passed, or a plan that is over, promises nothing.
+    #expect(BillingFormat.creditPayment(account, now: now.addingTimeInterval(7 * 86_400)) == nil)
+    account.isPro = false
+    #expect(BillingFormat.creditPayment(account, now: now) == nil)
+    account.isPro = true
+
+    account.subscription.funding = "stripe"
+    #expect(BillingFormat.creditPayment(account, now: now) == nil)
+  }
+
   @Test func aFailedCardKeepsThePlanInView() {
     var account = BillingAccount.with {
       $0.subscription = .with {

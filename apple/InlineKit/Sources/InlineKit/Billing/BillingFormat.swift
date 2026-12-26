@@ -153,14 +153,16 @@ public enum BillingFormat {
 
   /// "$100 a year", "$200 every 3 years", "$200 a year per member".
   public static func price(_ offer: BillingPlanOffer) -> String {
-    let amount = dollars(offer.usdCents)
-    let period = switch offer.interval {
+    "\(dollars(offer.usdCents))\(period(offer.interval))\(offer.perSeat ? " per member" : "")"
+  }
+
+  private static func period(_ interval: String) -> String {
+    switch interval {
     case "month": " a month"
     case "year": " a year"
     case "three_years": " every 3 years"
     default: ""
     }
-    return "\(amount)\(period)\(offer.perSeat ? " per member" : "")"
   }
 
   /// What Pro adds for a person. Only what the server enforces today.
@@ -260,7 +262,11 @@ public enum BillingFormat {
     case "comp":
       end.map { String(localized: "Provided by Inline until \($0)") } ?? String(localized: "Provided by Inline")
     case "wallet":
-      end.map { String(localized: "Paid from credit through \($0)") } ?? String(localized: "Paid from credit")
+      if sub.hasRenewalUsdCents {
+        "\(dollars(sub.renewalUsdCents))\(period(sub.interval))"
+      } else {
+        end.map { String(localized: "Paid from credit through \($0)") } ?? String(localized: "Paid from credit")
+      }
     default:
       end.map { String(localized: "Prepaid through \($0)") } ?? String(localized: "Active")
     }
@@ -278,6 +284,24 @@ public enum BillingFormat {
 
   public static func isPastDue(_ sub: BillingSubscription) -> Bool {
     sub.funding == "stripe" && sub.status == "past_due"
+  }
+
+  /// The line under a plan paid from credit: its next payment, or its end once the credit is used up.
+  public static func creditPayment(_ account: BillingAccount, now: Date = .now) -> String? {
+    let sub = account.subscription
+    guard showsPlan(account), sub.funding == "wallet", sub.hasRenewalUsdCents, sub.hasPaidThrough,
+          sub.paidThrough > Int64(now.timeIntervalSince1970) else { return nil }
+    if account.wallet.hasCoversUntil, account.wallet.coversUntil <= sub.paidThrough {
+      return String(localized: "Ends \(date(sub.paidThrough)) unless credit is added")
+    }
+    return String(localized: "Next payment from credit on \(date(sub.paidThrough))")
+  }
+
+  /// "0.01 BTC · Lasts until about Feb 24, 2027". A date only while the credit still covers a payment.
+  public static func credit(_ account: BillingAccount) -> String {
+    let left = wallet(account.wallet)
+    guard account.wallet.hasCoversUntil, account.wallet.coversUntil > account.subscription.paidThrough else { return left }
+    return "\(left) · \(String(localized: "Lasts until about \(date(account.wallet.coversUntil))"))"
   }
 
   /// Remaining credit, BTC trimmed to what a person reads (0.0084 BTC, not 0.00841200).
@@ -304,8 +328,10 @@ public enum BillingFormat {
     return formatter.string(from: NSNumber(value: Double(cents) / 100)) ?? "$\(cents / 100)"
   }
 
+  /// Its spaces don't break, so a narrow screen never splits a date over two lines.
   private static func date(_ seconds: Int64) -> String {
     Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .omitted)
+      .replacingOccurrences(of: " ", with: "\u{a0}")
   }
 }
 

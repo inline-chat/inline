@@ -62,7 +62,7 @@ export const liveSubscription = async (tx: Executor, subject: Subject, lock = fa
   return row ?? null
 }
 
-const walletWhere = (subject: Subject) =>
+export const walletWhere = (subject: Subject) =>
   subject.userId !== undefined ? eq(billingWalletEntries.userId, subject.userId) : eq(billingWalletEntries.spaceId, subject.spaceId!)
 
 /** The subject's credit in one currency (sum of its wallet entries). */
