@@ -208,16 +208,125 @@ describe("plans Stripe owns", () => {
     down.mockRestore()
   })
 
-  test("a subscription Stripe has never heard of keeps its paid time, then stops blocking a purchase", async () => {
-    await buy("pro-monthly", "sub_Missing", nowS() + DAY)
-    remotes.clear()
-    await sweep()
-    expect(await plan("sub_Missing")).toMatchObject({ endedAt: null })
-    expect(await isPro()).toBe(true)
-    await db.update(billingSubscriptions).set({ paidThrough: new Date(Date.now() - 4 * DAY * 1000) })
-    await sweep()
-    expect(await plan("sub_Missing")).toMatchObject({ status: "expired" })
+  test("a 404 is a setup or network mistake, never the end of a plan", async () => {
+    await buy("pro-monthly", "sub_Missing", nowS() - 4 * DAY)
+    // The proxy in front of a restarting service, then the service itself on a wrong key.
+    for (const code of ["invalid_response", "not_found"]) {
+      const lost = spyOn(checkoutService, "getSubscription").mockRejectedValue(new CheckoutServiceError(404, code))
+      await sweep()
+      expect(await plan("sub_Missing")).toMatchObject({ endedAt: null, status: "active" })
+      await expect(createCheckout({ userId, planCode: "pro-monthly" })).rejects.toThrow("already_subscribed")
+      lost.mockRestore()
+    }
+  })
+
+  test("a refund that arrives before its payment message still stops the subscription", async () => {
+    const { orderId } = await createCheckout({ userId, planCode: "pro-monthly" })
+    const end = nowS() + 30 * DAY
+    const first = invoice("in_Fast1", end - 30 * DAY, end, 1, "subscription_create")
+    remotes.set("sub_Fast", { id: "sub_Fast", orderId, plan: "pro-monthly", status: "active", cancelAtPeriodEnd: false, currentPeriodEnd: end, quantity: 1, latestInvoice: first })
+    await refund(orderId, "pro-monthly", "sub_Fast")
+    await send("invoice.paid", orderId, "pro-monthly", "sub_Fast", { objectId: first.id, invoice: first, paymentIntentId: first.paymentIntentId })
     expect(await isPro()).toBe(false)
+    await sweep()
+    expect(writes).toEqual(["cancel:sub_Fast"])
+    expect(await orderOf(orderId)).toMatchObject({ status: "refunded" })
+    expect((await createCheckout({ userId, planCode: "pro-monthly" })).url).toContain("checkout.stripe.com")
+
+    // A renewal that slipped in before the stop grants nothing and goes back on the refund list.
+    const next = invoice("in_Fast2", end, end + 30 * DAY)
+    change("sub_Fast", { latestInvoice: next, currentPeriodEnd: next.periodEnd })
+    await send("invoice.paid", orderId, "pro-monthly", "sub_Fast", { objectId: next.id, invoice: next, paymentIntentId: next.paymentIntentId })
+    expect(await isPro()).toBe(false)
+    expect(await orderOf(orderId)).toMatchObject({ status: "refund_due" })
+    await refund(orderId, "pro-monthly", "sub_Fast")
+    expect(await orderOf(orderId)).toMatchObject({ status: "refunded" })
+  })
+
+  test("refunding the last paid month while the renewal is failing ends the plan", async () => {
+    const renewal = nowS() - DAY
+    const orderId = await buy("pro-monthly", "sub_Failing", renewal)
+    const paid = remotes.get("sub_Failing")!.latestInvoice!
+    const next = invoice("in_Failing2", renewal, renewal + 30 * DAY)
+    change("sub_Failing", { status: "past_due", currentPeriodEnd: next.periodEnd, latestInvoice: { ...next, status: "open", paidAt: null } })
+    await send("invoice.payment_failed", orderId, "pro-monthly", "sub_Failing")
+    expect(await plan("sub_Failing")).toMatchObject({ status: "past_due", endedAt: null })
+    await send("charge.refunded", orderId, "pro-monthly", "sub_Failing", { objectId: "ch_1", invoice: paid, paymentIntentId: paid.paymentIntentId, fullyRefunded: true })
+    expect(await plan("sub_Failing")).toMatchObject({ status: "refunded" })
+    expect(await isPro()).toBe(false)
+    await sweep()
+    expect(writes).toEqual(["cancel:sub_Failing"])
+  })
+
+  test("a renewal Stripe collected but hasn't reported revives the plan instead of being cancelled", async () => {
+    const end = nowS() + DAY
+    const orderId = await buy("pro-monthly", "sub_Quiet", end)
+    await refund(orderId, "pro-monthly", "sub_Quiet")
+    change("sub_Quiet", { currentPeriodEnd: end + 30 * DAY, latestInvoice: invoice("in_Quiet2", end, end + 30 * DAY) })
+    await sweep()
+    expect(writes).toEqual([])
+    expect(await isPro()).toBe(true)
+  })
+
+  test("an ended plan never comes back beside a newer one", async () => {
+    const end = nowS() + DAY
+    const first = await buy("pro-monthly", "sub_Before", end)
+    await refund(first, "pro-monthly", "sub_Before")
+    await buy("pro-yearly", "sub_After", nowS() + 365 * DAY)
+    const next = invoice("in_Before2", end, end + 30 * DAY)
+    change("sub_Before", { currentPeriodEnd: next.periodEnd, latestInvoice: next })
+    await send("invoice.paid", first, "pro-monthly", "sub_Before", { objectId: next.id, invoice: next, paymentIntentId: next.paymentIntentId })
+    await sweep()
+    expect(writes).toEqual(["cancel:sub_Before"])
+    expect(await plan("sub_After")).toMatchObject({ status: "active", endedAt: null })
+    expect(await plan("sub_Before")).toMatchObject({ status: "canceled", note: "replaced" })
+  })
+
+  test("a refunded Team plan that renews never pushes out a plan paid from credit", async () => {
+    const space = await newSpace()
+    const end = nowS() + DAY
+    const orderId = await buy("team-monthly", "sub_Team", end, space.id)
+    await refund(orderId, "team-monthly", "sub_Team")
+    await db.insert(billingSubscriptions).values({
+      spaceId: space.id, plan: "business", interval: "none", funding: "wallet", status: "active", seats: 1,
+      paidThrough: new Date(Date.now() + 20 * DAY * 1000), chargeCurrency: "usd", chargeInterval: "month", chargeUsdCents: 3_000,
+    })
+    change("sub_Team", { currentPeriodEnd: end + 30 * DAY, latestInvoice: invoice("in_Team2", end, end + 30 * DAY) })
+    await sweep()
+    expect(writes).toEqual(["cancel:sub_Team"])
+    expect(await plan("sub_Team")).toMatchObject({ status: "canceled", note: "replaced" })
+    expect((await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.funding, "wallet")))[0]).toMatchObject({ status: "active", endedAt: null })
+  })
+
+  test("a plan Stripe gave up on is still stopped if Stripe calls it active again without a payment", async () => {
+    const renewal = nowS() - 15 * DAY
+    await buy("pro-monthly", "sub_Void", renewal)
+    change("sub_Void", { status: "unpaid", currentPeriodEnd: renewal + 30 * DAY, latestInvoice: null })
+    await wait()
+    await recheckStripePlans()
+    change("sub_Void", { status: "active" })
+    await sweep()
+    expect(writes).toEqual(["cancel:sub_Void"])
+    expect(await plan("sub_Void")).toMatchObject({ status: "canceled", note: "unpaid" })
+  })
+
+  test("a first payment whose messages were all lost settles later instead of blocking the buyer", async () => {
+    const start = async (sub: string, status: string, latestInvoice: CheckoutSubscriptionInfo["latestInvoice"]) => {
+      const { orderId } = await createCheckout({ userId, planCode: "pro-monthly" })
+      remotes.set(sub, { id: sub, orderId, plan: "pro-monthly", status, cancelAtPeriodEnd: false, currentPeriodEnd: nowS() + 30 * DAY, quantity: 1, latestInvoice })
+      await db.update(billingOrders).set({ stripeSubscriptionId: sub, createdAt: new Date(Date.now() - 3 * DAY * 1000) }).where(eq(billingOrders.id, orderId))
+      return orderId
+    }
+    const failed = await start("sub_Nope", "incomplete_expired", null)
+    await expect(createCheckout({ userId, planCode: "pro-monthly" })).rejects.toThrow("checkout_in_progress")
+    await sweep()
+    expect(await orderOf(failed)).toMatchObject({ status: "failed" })
+
+    const paid = await start("sub_Yes", "active", invoice("in_Yes1", nowS() - DAY, nowS() + 30 * DAY, 1, "subscription_create"))
+    change("sub_Yes", { currentPeriodEnd: remotes.get("sub_Yes")!.latestInvoice!.periodEnd })
+    await sweep()
+    expect(await orderOf(paid)).toMatchObject({ status: "paid" })
+    expect(await isPro()).toBe(true)
   })
 
   test("a full refund stops the plan at Stripe, retrying until it does, and only once", async () => {

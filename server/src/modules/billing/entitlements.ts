@@ -20,6 +20,8 @@ export const STRIPE_RENEWAL_GRACE_MS = 3 * 24 * 60 * 60 * 1000
 export const CREDIT_RENEWAL_GRACE_MS = 3 * 24 * 60 * 60 * 1000
 /** Stripe statuses that end the plan here. `unpaid` still exists at Stripe, so the sweep also cancels it there. */
 export const endedStripeStatuses = new Set(["canceled", "incomplete_expired", "unpaid"])
+/** How a plan can end here while Stripe still has it. The sweep cancels these at Stripe. */
+export const stoppableStatuses = ["refunded", "replaced", "unpaid"]
 
 /**
  * Whether a subscription row grants Pro. `creditBalance` is the subject's credit in the plan's

@@ -6,8 +6,8 @@ import {
 import { Log } from "@in/server/utils/log"
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm"
 import { checkoutConfig, checkoutService, CheckoutServiceError, type CheckoutConfig } from "./checkoutClient"
-import { refreshProFlag, STRIPE_RENEWAL_GRACE_MS, subjectOf } from "./entitlements"
-import { runProPushes, type ProPush } from "./notify"
+import { stoppableStatuses, STRIPE_RENEWAL_GRACE_MS } from "./entitlements"
+import { hasUnrefundedPayment } from "./invoices"
 import { rereadSubscription, stopEmptyRenewal } from "./service"
 import { countSeats, RENEWAL_SEATS_MS } from "./teamSeats"
 
@@ -23,6 +23,8 @@ const LAPSED_RECHECK_MS = 60 * minute
 const STOP_RETRY_MS = 20 * minute
 /** A payment that never became a plan is worth re-reading this long. */
 const UNLINKED_MS = 7 * day
+/** After this, `recoverPendingCheckouts` no longer settles an order from its payment page. */
+const PENDING_MS = 2 * day
 const BATCH = 30
 
 const errorCode = (error: unknown) => error instanceof CheckoutServiceError ? error.code : "unknown"
@@ -51,11 +53,14 @@ export async function recheckStripePlans(now = new Date()) {
   const config = checkoutConfig()
   if (!config) return
   const claimed = await claim(config, and(
-    eq(billingOrders.status, "paid"),
     isNotNull(billingOrders.stripeSubscriptionId),
     or(
-      and(isNull(billingOrders.subscriptionId), gt(billingOrders.createdAt, before(now, UNLINKED_MS))),
-      and(isNotNull(billingSubscriptions.id), isNull(billingSubscriptions.endedAt)),
+      // A first payment whose messages were all lost. Left pending, it would block every new purchase.
+      and(eq(billingOrders.status, "pending"), lt(billingOrders.createdAt, before(now, PENDING_MS))),
+      and(eq(billingOrders.status, "paid"), or(
+        and(isNull(billingOrders.subscriptionId), gt(billingOrders.createdAt, before(now, UNLINKED_MS))),
+        and(isNotNull(billingSubscriptions.id), isNull(billingSubscriptions.endedAt)),
+      )),
     ),
     or(
       lt(billingOrders.updatedAt, before(now, RECHECK_MS)),
@@ -73,7 +78,7 @@ export async function recheckStripePlans(now = new Date()) {
       await rereadSubscription(config, { id: order.id, plan: order.planCode }, order.stripeSubscriptionId!)
       const sub = await planOf(order)
       if (!sub) {
-        log.error("billing payment has no plan", { order: order.id })
+        if (await orderStatus(order) === "paid") log.error("billing payment has no plan", { order: order.id })
       } else if (!sub.endedAt) {
         if (sub.status === "active" && sub.paidThrough && sub.paidThrough < before(now, STRIPE_RENEWAL_GRACE_MS)) {
           log.error("billing plan is active at stripe without a paid invoice", { order: order.id })
@@ -81,7 +86,9 @@ export async function recheckStripePlans(now = new Date()) {
         await matchRenewalSeats(config, sub, order, now)
       }
     } catch (error) {
-      if (error instanceof CheckoutServiceError && error.status === 404) await endMissingPlan(order, now)
+      // Even "not found" changes nothing here. Stripe never deletes a live subscription, so that answer
+      // means a wrong key or a broken route, and ending the plan would allow a second purchase beside it.
+      if (error instanceof CheckoutServiceError && error.status === 404) log.error("billing plan not found at stripe", { order: order.id, code: error.code })
       else log.warn("billing plan recheck failed", { order: order.id, code: errorCode(error) })
     }
   }
@@ -93,20 +100,8 @@ const planOf = async (order: DbBillingOrder) => {
   return sub ?? null
 }
 
-/** Stripe has no such subscription, so it can't charge. Once the paid time is over, stop blocking a new purchase. */
-async function endMissingPlan(order: DbBillingOrder, now: Date) {
-  log.error("billing plan not found at stripe", { order: order.id })
-  const pushes: ProPush[] = []
-  await db.transaction(async (tx) => {
-    const ended = await tx.update(billingSubscriptions).set({ endedAt: now, status: "expired", updatedAt: now }).where(and(
-      eq(billingSubscriptions.stripeSubscriptionId, order.stripeSubscriptionId!), isNull(billingSubscriptions.endedAt),
-      lt(billingSubscriptions.paidThrough, before(now, STRIPE_RENEWAL_GRACE_MS)),
-    )).returning({ id: billingSubscriptions.id })
-    const push = ended.length ? await refreshProFlag(tx, subjectOf(order), now.getTime()) : null
-    if (push) pushes.push(push)
-  })
-  await runProPushes(pushes)
-}
+const orderStatus = async (order: DbBillingOrder) =>
+  (await db.select({ status: billingOrders.status }).from(billingOrders).where(eq(billingOrders.id, order.id)))[0]?.status
 
 /**
  * An annual plan renews at whatever quantity Stripe holds. In its last week, set that to the current
@@ -144,7 +139,7 @@ export async function stopEndedPlans(now = new Date()) {
         isNotNull(billingOrders.stripeSubscriptionId),
         eq(billingSubscriptions.funding, "stripe"),
         or(
-          and(isNotNull(billingSubscriptions.endedAt), inArray(billingSubscriptions.status, ["refunded", "replaced", "unpaid"])),
+          and(isNotNull(billingSubscriptions.endedAt), inArray(billingSubscriptions.status, stoppableStatuses)),
           and(isNull(billingSubscriptions.endedAt), sql`exists (select 1 from ${spaces}
             where ${spaces.id} = ${billingSubscriptions.spaceId} and ${spaces.deleted} is not null)`),
         ),
@@ -155,8 +150,15 @@ export async function stopEndedPlans(now = new Date()) {
     // One at a time: a plan paid again while others are being stopped must not be cancelled.
     const [next] = await claim(config, due, now, 1)
     if (!next) return
-    const { order, sub } = next
+    const { order } = next
+    let { sub } = next
     try {
+      if (sub?.endedAt) {
+        // Stripe may have collected a renewal whose message hasn't arrived. That payment revives the plan.
+        await rereadSubscription(config, { id: order.id, plan: order.planCode }, order.stripeSubscriptionId!)
+        sub = await planOf(order)
+        if (!sub?.endedAt || !stoppableStatuses.includes(sub.status)) continue
+      }
       if (order.stripeSubscriptionId) {
         const remote = await checkoutService.cancelSubscription(config, order.stripeSubscriptionId, { orderId: order.id, plan: order.planCode })
         if (remote.id !== order.stripeSubscriptionId || !["canceled", "incomplete_expired"].includes(remote.status)) {
@@ -188,8 +190,8 @@ async function closeEndedPlan(order: DbBillingOrder, sub: DbBillingSubscription,
 /** Stopped, so the space can buy again. The payment itself stays on the list until it is refunded. */
 async function closeHeldOrder(order: DbBillingOrder, now: Date) {
   await db.transaction(async (tx) => {
-    const [refund] = await tx.select({ id: billingInvoices.id }).from(billingInvoices)
-      .where(and(eq(billingInvoices.orderId, order.id), isNotNull(billingInvoices.refundedAt))).limit(1)
+    const [refund] = await hasUnrefundedPayment(tx, order.id) ? [] : await tx.select({ id: billingInvoices.id }).from(billingInvoices)
+      .where(eq(billingInvoices.orderId, order.id)).limit(1)
     await tx.update(billingOrders).set({ status: refund ? "refunded" : "refund_due", revision: sql`${billingOrders.revision} + 1`, updatedAt: now })
       .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "reconcile")))
     if (!refund) log.error("billing payment needs a refund", { order: order.id })

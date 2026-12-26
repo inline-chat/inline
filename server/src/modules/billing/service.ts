@@ -36,6 +36,7 @@ import {
   liveSubscription,
   privateBillingSpace,
   refreshProFlag,
+  stoppableStatuses,
   subjectKey,
   subjectOf,
   type Subject,
@@ -43,7 +44,7 @@ import {
 import { dueCreditPlanIds, prefetchRates, renewCreditPlan } from "./credit"
 import { runProPushes, type ProPush } from "./notify"
 import { countSeats, hasSpaceAuthority, isAnnualTeam, refreshTeamSeats, RENEWAL_SEATS_MS, reviewsEnabled, seatReviewFor, unusedPortalLifetime } from "./teamSeats"
-import { isCheckoutInvoice, paidCapacity, recordInvoice, refundPayment } from "./invoices"
+import { baseReasons, hasUnrefundedPayment, isCheckoutInvoice, paidCapacity, recordInvoice, refundPayment } from "./invoices"
 
 export { countSeats } from "./teamSeats"
 
@@ -151,8 +152,9 @@ export const paidStatuses = new Set(["paid", "no_payment_required"])
 const RECONCILE = "subscription.reconcile"
 
 /**
- * A payment that arrived when its space could not take the plan. `reconcile`: Stripe may still
- * renew it. `refund_due`: Stripe stopped it, and a person still has to send the money back.
+ * A payment that never became a plan: its space could not take it, or it was already refunded.
+ * `reconcile`: Stripe may still renew it. `refund_due`: Stripe stopped it, and a person still has
+ * to send the money back.
  */
 const heldOrder = (status: string) => status === "reconcile" || status === "refund_due"
 
@@ -227,10 +229,19 @@ async function applyCurrentNotification(config: CheckoutConfig, event: CheckoutN
     const paid = (event.type === "invoice.paid" && !!remote && (!event.invoice
       ? plan.code !== "team-yearly" || !reviewsEnabled(config) || (!remote.latestInvoice && order.status === "pending")
       : event.invoice.status === "paid" && !!event.invoice.paidAt
-        && ["subscription_create", "subscription_cycle", "subscription"].includes(event.invoice.reason)))
+        && baseReasons.has(event.invoice.reason)))
       || (["checkout.session.completed", "checkout.session.async_payment_succeeded"].includes(event.type)
         && paidStatuses.has(event.paymentStatus ?? "") && (plan.mode === "payment" || !!remote))
-    if (order.status === "refunded" && (plan.mode === "payment" || order.subscriptionId === null)) return "ignored" as const
+      // Every payment message was lost, but Stripe's own invoice shows the money arrived.
+      || (event.type === RECONCILE && remote?.latestInvoice?.status === "paid" && !!remote.latestInvoice.paidAt
+        && baseReasons.has(remote.latestInvoice.reason))
+    if (order.status === "refunded" && (plan.mode === "payment" || order.subscriptionId === null)) {
+      if (!paid || !await hasUnrefundedPayment(tx, order.id)) return "ignored" as const
+      // Collected just before the stop. There is no plan, so a person sends this one back too.
+      await tx.update(billingOrders).set({ status: "refund_due", updatedAt: now }).where(eq(billingOrders.id, order.id))
+      log.error("billing payment arrived for a stopped plan and needs a refund", { order: order.id })
+      return "applied" as const
+    }
     // A previously issued Checkout URL can settle after a visibility change or a
     // negotiated plan grant. Preserve the payment for manual review, never grant
     // or overwrite a plan, even if a later webhook arrives after the space reopens.
@@ -238,7 +249,7 @@ async function applyCurrentNotification(config: CheckoutConfig, event: CheckoutN
       if (!isFullRefund) return "ignored" as const
       // `reconcile` stays until the sweep has also stopped it at Stripe.
       if (!event.invoice && event.paymentIntentId) await refundPayment(tx, order.id, event.paymentIntentId, now)
-      if (order.status === "refund_due") {
+      if (order.status === "refund_due" && !await hasUnrefundedPayment(tx, order.id)) {
         await tx.update(billingOrders).set({ status: "refunded", updatedAt: now }).where(eq(billingOrders.id, order.id))
       }
       return "applied" as const
@@ -257,6 +268,7 @@ async function applyCurrentNotification(config: CheckoutConfig, event: CheckoutN
       }
     }
     switch (event.type) {
+      case RECONCILE:
       case "invoice.paid":
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded": {
@@ -403,7 +415,12 @@ const reconcileStripeSubscription = async (
 
   if (existing) {
     // A slow earlier fetch must never revive a canceled or replaced subscription.
-    if (existing.status === "replaced" || existing.status === "canceled" || existing.status === "incomplete_expired") return
+    if (existing.status === "replaced" || existing.status === "canceled" || existing.status === "incomplete_expired") {
+      if (existing.paidThrough && capacity.paidThrough > existing.paidThrough && !capacity.refunded) {
+        log.error("billing payment arrived for a stopped plan and needs a refund", { order: order.id })
+      }
+      return
+    }
     // A refunded period stays refunded; only a newly paid period past it restores the plan.
     if (existing.status === "refunded"
       && (!values.paidThrough || !existing.paidThrough || values.paidThrough <= existing.paidThrough)) {
@@ -412,9 +429,22 @@ const reconcileStripeSubscription = async (
     }
     const revive = !ended && existing.endedAt !== null
       && grantsAccess({ ...existing, ...values, endedAt: null })
-    if (revive) await endOtherLive(tx, subject, existing.id, now)
+    if (revive) {
+      const other = await liveSubscription(tx, subject, true)
+      if (other && other.id !== existing.id
+        && (protectedSpacePlan(other) || (other.funding === "stripe" && other.status !== "incomplete"))) {
+        // The newer plan stays, bought or paid from credit. The sweep stops this one at Stripe, and its payment is refunded by a person.
+        await tx.update(billingSubscriptions).set({ status: "replaced", updatedAt: now }).where(eq(billingSubscriptions.id, existing.id))
+        await linkOrder(tx, order, existing.id, remote.id)
+        log.error("billing payment arrived for an ended plan beside a newer one and needs a refund", { order: order.id })
+        return
+      }
+      await endOtherLive(tx, subject, existing.id, now)
+    }
     const [updated] = await tx.update(billingSubscriptions).set({
       ...values,
+      // Still ended here, so the sweep must keep finding it until Stripe has ended it too.
+      ...(existing.endedAt && !revive && !ended && stoppableStatuses.includes(existing.status) ? { status: existing.status } : {}),
       endedAt: ended ? (existing.endedAt ?? now) : revive ? null : existing.endedAt,
     }).where(eq(billingSubscriptions.id, existing.id)).returning()
     if (allowReviews && updated && isAnnualTeam(updated)) {
@@ -426,7 +456,16 @@ const reconcileStripeSubscription = async (
     return
   }
 
-  if (ended) return
+  if (ended) {
+    // Refunded before it ever became a plan. Unless Stripe has ended it too, it would renew next
+    // month, so it waits like a held payment until the sweep has stopped it.
+    if (capacity.refunded) {
+      await tx.update(billingOrders).set({
+        status: endedStripeStatuses.has(remote.status) ? "refunded" : "reconcile", stripeSubscriptionId: remote.id, checkoutUrl: null, updatedAt: now,
+      }).where(eq(billingOrders.id, order.id))
+    }
+    return
+  }
   // Until Stripe reports a paid subscription (for example still incomplete during 3D Secure),
   // keep any live comp or prepaid plan and park this row as ended; it revives once paid.
   const access = grantsAccess({ funding: "stripe", ...values, endedAt: null })
