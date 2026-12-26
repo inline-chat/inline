@@ -415,6 +415,11 @@ export class ChatModel {
     return (this.#roster ??= untracked(() => this.#openRoster())).sub
   }
 
+  /** `roster` if somebody shows it (what the boot snapshot exports): not asked for by reading this. */
+  get shownRoster(): SubscriptionHandle | undefined {
+    return this.#roster?.sub.peek()
+  }
+
   #openRoster() {
     const sub = signal<SubscriptionHandle | undefined>(undefined)
     const store = this.#client.store

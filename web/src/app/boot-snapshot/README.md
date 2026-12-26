@@ -33,11 +33,12 @@ One `localStorage` key, `inline:boot-snapshot`, holding JSON:
 }
 ```
 
-`client` holds three subscriptions and the rows they need (`relatedRowKeys`: a dialog brings its chat, peer and draft; a chat its peer and last message; a message its sender, chat and draft):
+`client` holds up to four subscriptions and the rows they need (`relatedRowKeys`: a dialog brings its chat, peer and draft; a chat its peer and last message; a message its sender, chat and draft; a member its user):
 
 - `me`: the signed-in user.
 - `sidebar` for the visible mode: the first `SNAPSHOT_SIDEBAR_ITEMS` (60) dialogs, more than a 1600 px window shows.
 - `chatWindow` of the focused pane's chat (a `chat` or `thread` destination; a message link reopens at its message instead): `SNAPSHOT_WINDOW_ROWS` (60) rows, from `SNAPSHOT_ROWS_ABOVE_PLACE` (10) above the saved reading place's message, or the newest 60 when the reader was at the end. Its window resource is rewritten to what the cut window can say: `hasOlder`/`hasNewer` set where rows were cut, `atLatest` false if the newest were cut, `loading: "none"`, and no `unreadBoundary` (it was fixed for the visit that ended; the core's window brings the current one).
+- The chat's people, when its header shows them (`ChatModel.roster`): every key, for the count, and the rows of the first `SNAPSHOT_FACES` (3), the faces in the header.
 
 Not in it: the core resource (the phase must come from the core), other chats, settings, the workspace and layout (already kept per account under `inline:workspace:<id>` and `inline:layout:<id>` and read synchronously by the session and the shell), tokens or keys. The test "keeps what is on screen" checks the token never appears in the text.
 
@@ -47,7 +48,7 @@ Not in it: the core resource (the phase must come from the core), other chats, s
 
 ## Budget and measured cost
 
-`BOOT_SNAPSHOT_BUDGET` is 196,608 UTF-16 code units (192 Ki) of JSON, what `localStorage` counts against its quota of about 5 million per origin (about 4% of it). A typical snapshot is 40 to 70 thousand: 60 sidebar items at about 0.6 to 1 K each (dialog, chat, user, last message) and 60 messages at about 0.3 to 0.6 K. The cap is there for pathological text (a pasted log as the last message of several chats); it also bounds the synchronous parse on the start path and the write in `pagehide`. Over budget, the chat window is dropped first (the sidebar is what every start shows), then the sidebar list is halved until it fits; if even the user alone does not fit, nothing is stored.
+`BOOT_SNAPSHOT_BUDGET` is 196,608 UTF-16 code units (192 Ki) of JSON, what `localStorage` counts against its quota of about 5 million per origin (about 4% of it). A typical snapshot is 40 to 70 thousand: 60 sidebar items at about 0.6 to 1 K each (dialog, chat, user, last message) and 60 messages at about 0.3 to 0.6 K. The cap is there for pathological text (a pasted log as the last message of several chats); it also bounds the synchronous parse on the start path and the write in `pagehide`. Over budget, the chat's people go first, then the chat window (the sidebar is what every start shows), then the sidebar list is halved until it fits; if even the user alone does not fit, nothing is stored.
 
 Measured in Node 24 on an M-series Mac (V8, as Chromium), with the account fixtures in `test-support.ts` (sidebar last messages of 160 characters):
 
@@ -86,7 +87,7 @@ So the worker starts only after the auth store answers (a few ms of IndexedDB). 
 
 - **Provisional rows.** `importSnapshot` puts rows in the view store's provisional layer, under the core's rows, and marks the restored subscriptions provisional (`store.provisionalSubs`). The core's first message to a new context is a snapshot sent before anything is computed; it names no list and does not remove provisional rows. A provisional list is replaced when the core sends that subscription's list. A core row equal to the provisional one takes its object (`installRow` keeps identity), and an equal list keeps its array, so confirmation re-renders nothing; a changed row re-renders its own row only (tested: one sidebar item of two re-renders). When no provisional list is left, provisional rows the core did not send go.
 - **The chat window.** The restored window is asked for again around the saved place's message (`{ around }`), so the core's window contains the message the timeline holds (`restoring` mode); without a saved place (the reader was at the end) with the session's default `unread` anchor, whose window reaches back from the unread boundary to rows the snapshot had. If the reader was at the end and messages arrived meanwhile, they arrive below like live messages, and the list follows them only when it is pinned to the bottom. The unread line comes from the core's window, not the snapshot.
-- **Unclaimed restored subscriptions** (a chat window whose pane shows another chat) are released when the core is ready.
+- **Unclaimed restored subscriptions** (a chat window and people whose pane shows another chat) are released when the core is ready.
 - **Drafts.** The snapshot has the drafts as last typed: the composers are flushed first, and a save the core has not answered for yet counts (`exportProvisional`). The composer starts from that copy. It can still be older than the core's (a crash after an idle save), so `ChatModel.draftKnown` says when the core has answered; the composer then takes the core's draft, or joins what was typed meanwhile to it (`followDraft`).
 - **Intents in the gap.** Typing is kept: the composer works on provisional state and its `saveDraft` intents queue in the deferred endpoint. Sending: the message row appears in the same frame (overlay, `sending`), the intent queues and reaches the core after `session start`, and the composer clears on `accepted` as always; until then the text stays in the composer and the row shows as sending, so nothing looks frozen and nothing is lost if the core is slow. Read marks and paging requests queue the same way. If the page goes away before the core took them, messages and drafts are kept apart from the snapshot and sent again at the next start (`../kept-text.ts`). If the auth store rules the session out, the queue is dropped with the session (nobody is signed in to send as).
 
@@ -105,7 +106,7 @@ The snapshot holds message text, names and drafts of what was on screen in plain
 `bunx vitest run src/app/boot-snapshot` from `web/` (Node, scripted cores, in-memory storage, a manual clock):
 
 - `storage.test.ts`: reading this build's snapshot; damaged JSON, a foreign value, another version, another build, a malformed user, row or list are ignored and removed without throwing; the logout tombstone; blocked and full storage.
-- `capture.test.ts`: what is captured and that the token is not; the cut around the saved place and the matching `{ around }` request; the newest rows at the end; the sidebar's first screens; the budget dropping the chat window first, then halving the sidebar, then giving up; a chat window not loaded yet.
+- `capture.test.ts`: what is captured and that the token is not; the cut around the saved place and the matching `{ around }` request; the newest rows at the end; the sidebar's first screens; the header's faces and the count of a big space; the budget dropping the people first, then the chat window, then halving the sidebar, then giving up; a chat window not loaded yet.
 - `deferred-endpoint.test.ts`: order, the session substitution, no stand-in forwarded, close.
 - `gate.test.ts` (the whole runtime): a tab saves, the next start paints an identical view in the same task with no connector call, and the connector is called only once the auth store confirms, with the provisional state already there; the core's empty first snapshot changes nothing; equal rows keep identity and changed ones re-render alone; the window around the saved place; signed out at hydration tears down at once and erases; another user; a snapshot ruled out up front; one write per hide, within budget; idle saves throttled; no save before ready; erase on sign-out, revocation, another tab's sign-out, outdated, erased and unkept replicas.
 

@@ -1,12 +1,13 @@
-import { rowKeyOf, type WindowResource } from "@inline/core-protocol"
+import { memberRowId, rowKeyOf, type MemberRow, type WindowResource } from "@inline/core-protocol"
+import type { SpaceID, UserID } from "@inline/ids"
 import { manualTime } from "@inline/reactive"
 import { AccountSession } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
 import { coreHarness, microtasks } from "../test-fixtures"
 import { captureBootSnapshot } from "./capture"
-import { BOOT_SNAPSHOT_BUDGET, SNAPSHOT_SIDEBAR_ITEMS, SNAPSHOT_WINDOW_ROWS } from "./format"
+import { BOOT_SNAPSHOT_BUDGET, SNAPSHOT_SIDEBAR_ITEMS, SNAPSHOT_WINDOW_ROWS, parseBootSnapshot } from "./format"
 import { provisionalData } from "./restore"
-import { account, answer, BUILD, cid, mid, uid, type Account } from "./test-support"
+import { account, answer, BUILD, chat, cid, mid, uid, user, type Account } from "./test-support"
 
 const running = async (data: Account, place?: number) => {
   const time = manualTime()
@@ -18,7 +19,7 @@ const running = async (data: Account, place?: number) => {
   answer(core, data)
   time.frame()
   await microtasks()
-  return { session, lease, core }
+  return { session, lease, core, time }
 }
 
 const options = { buildId: BUILD, now: () => 5 }
@@ -109,6 +110,48 @@ describe("capturing the boot snapshot", () => {
     expect(half.text.length).toBeLessThan(noChat.text.length)
 
     expect(captureBootSnapshot(session, { ...options, budget: 10 })).toBeUndefined()
+  })
+
+  const withPeople = async (count: number) => {
+    const data = account()
+    const thread = chat(1, { spaceId: "9" as SpaceID, isPublic: true })
+    delete (thread as { peerUserId?: UserID }).peerUserId
+    data.chats[0] = thread
+    const { session, lease, core, time } = await running(data)
+    expect(lease.model.roster.peek()).toBeDefined()
+    const members = Array.from({ length: count }, (_, i): MemberRow => ({
+      kind: "member",
+      id: memberRowId({ spaceId: "9" as SpaceID }, uid(200 + i)),
+      spaceId: "9" as SpaceID,
+      userId: uid(200 + i),
+      role: "member",
+    }))
+    core.endpoint.patch({
+      rows: [...members, ...members.map((row) => user(Number(row.userId), `Member ${row.userId}`))].map((row) => ({ op: "upsert" as const, row })),
+      lists: [{ sub: core.sub((query) => query.kind === "spaceMembers"), op: "replace", keys: members.map(rowKeyOf) }],
+      resources: [
+        { sub: core.sub((query) => query.kind === "spaceMembers"), value: { kind: "roster", complete: true, loading: false } },
+      ],
+    })
+    time.frame()
+    return { session, members }
+  }
+
+  it("keeps the header's faces and how many people there are, not everybody's rows", async () => {
+    const { session, members } = await withPeople(400)
+    const capture = captureBootSnapshot(session, options)!
+    const { client } = capture.snapshot
+    const sub = client.queries.find((entry) => entry.query.kind === "spaceMembers")?.sub
+    expect(client.store.lists.find((list) => list.sub === sub)?.keys).toHaveLength(400)
+    expect(client.store.rows.filter((row) => row.kind === "member")).toEqual(members.slice(0, 3))
+    expect(client.store.rows.filter((row) => row.kind === "user" && Number(row.id) >= 200)).toHaveLength(3)
+    // What is stored is read back.
+    expect(parseBootSnapshot(capture.text, BUILD)).toHaveProperty("snapshot")
+
+    const tight = captureBootSnapshot(session, { ...options, budget: capture.text.length - 1 })!
+    expect(tight.dropped).toEqual(["people"])
+    expect(tight.snapshot.chat).toBeDefined()
+    expect(tight.snapshot.client.store.rows.some((row) => row.kind === "member")).toBe(false)
   })
 
   it("leaves the chat out while its window has not loaded", async () => {

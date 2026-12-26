@@ -40,6 +40,9 @@ export const SNAPSHOT_WINDOW_ROWS = 60
 /** Of those, rows kept above the reading place's message (the place is the first message on screen). */
 export const SNAPSHOT_ROWS_ABOVE_PLACE = 10
 
+/** Of the open chat's people, how many come with their rows: the faces its header shows. The rest are counted. */
+export const SNAPSHOT_FACES = 3
+
 export type BootSnapshot = {
   readonly format: typeof BOOT_SNAPSHOT_FORMAT
   readonly version: number
@@ -51,7 +54,7 @@ export type BootSnapshot = {
   readonly savedAt: number
   /** The chat whose window is in `client`, and the message the window was cut around. */
   readonly chat?: { readonly chatId: ChatID; readonly around?: MessageID }
-  /** The signed-in user, the visible sidebar list and the chat window, as `AccountSession.exportProvisional` gives them. */
+  /** The signed-in user, the visible sidebar list, the chat window and the chat's people, as `AccountSession.exportProvisional` gives them. */
   readonly client: ClientSnapshotData
 }
 
@@ -63,7 +66,7 @@ export type SnapshotProblem =
   /** Written by another build. */
   | "build"
 
-const ROW_KINDS: ReadonlySet<RowKind> = new Set(["user", "chat", "dialog", "space", "message", "draft"])
+const ROW_KINDS: ReadonlySet<RowKind> = new Set(["user", "chat", "dialog", "space", "message", "draft", "member", "userGroup"])
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { receivedMessageRowId, rowKeyOf, type MessageRow, type Row } from "@inline/core-protocol"
+import { memberRowId, receivedMessageRowId, rowKeyOf, type MemberRow, type MessageRow, type Row } from "@inline/core-protocol"
 import { spaceId } from "@inline/ids"
 import { effect, type ClientSnapshotData } from "@inline/reactive"
 import { AccountSession, relatedRowKeys } from "./account-session"
@@ -184,6 +184,39 @@ describe("AccountSession from a boot snapshot", () => {
     h.endpoint.patch({ resources: [{ sub: h.sub((query) => query.kind === "core"), value: coreResource() }] })
     await h.flush()
     expect(h.openSubs().some((query) => query.kind === "chatWindow")).toBe(false)
+    next.dispose()
+  })
+
+  it("brings the open thread's people back with it, in the subscription the thread takes over", async () => {
+    const h = harness()
+    const first = session(h)
+    const lease = first.openChat(cid(12))
+    const thread = chatRow(12, { title: "Plans" })
+    const member: MemberRow = { kind: "member", id: memberRowId({ chatId: cid(12) }, uid(2)), chatId: cid(12), userId: uid(2), role: "member" }
+    h.endpoint.patch({ rows: upserts(thread, member, userRow(2, "Ada")), lists: [{ sub: h.sub((query) => query.kind === "chat" && query.chatId === cid(12)), op: "replace", keys: keys(thread) }] })
+    await h.flush()
+    // Nobody shows them yet: not asked for, not exported.
+    expect(first.exportProvisional({ chatId: cid(12) })!.queries.some((entry) => entry.query.kind === "chatParticipants")).toBe(false)
+    const people = first.chats.peek(cid(12))!.roster.peek()!
+    h.endpoint.patch({
+      lists: [
+        { sub: people.sub, op: "replace", keys: keys(member) },
+        { sub: h.sub((query) => query.kind === "chatWindow"), op: "replace", keys: [rowKeyOf(thread)] },
+      ],
+      resources: [{ sub: people.sub, value: { kind: "roster", complete: true, loading: false } }],
+    })
+    await h.flush()
+    const data = first.exportProvisional({ chatId: cid(12) })!
+    lease.release()
+    first.dispose()
+
+    const later = harness()
+    const next = session(later, data)
+    const again = next.openChat(cid(12))
+    expect(again.model.roster.peek()?.list.peek()).toEqual(keys(member))
+    expect(next.client.store.peekRow(rowKeyOf(userRow(2, "Ada")))).toMatchObject({ firstName: "Ada" })
+    expect(later.openSubs().filter((query) => query.kind === "chatParticipants")).toHaveLength(1)
+    again.release()
     next.dispose()
   })
 

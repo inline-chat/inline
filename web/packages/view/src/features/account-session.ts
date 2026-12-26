@@ -154,7 +154,7 @@ export type ProvisionalExportOptions = {
  * The rows a row needs to be drawn that are not in a list, for the boot
  * snapshot: a dialog its chat, peer and draft; a chat its peer, space, parent
  * chat and last message; a message its sender, and its chat and draft (the
- * header and composer of the chat the window belongs to).
+ * header and composer of the chat the window belongs to); a member its user.
  */
 export const relatedRowKeys = (row: Row): RowKey[] => {
   switch (row.kind) {
@@ -174,6 +174,8 @@ export const relatedRowKeys = (row: Row): RowKey[] => {
       ]
     case "message":
       return [rowKey("user", row.fromId), rowKey("chat", row.chatId), rowKey("draft", row.chatId)]
+    case "member":
+      return [rowKey("user", row.userId)]
     default:
       return []
   }
@@ -202,6 +204,9 @@ const withLastDrafts = (data: ClientSnapshotData, items: readonly KeptText[]): C
   }
   return { ...data, store: { ...data.store, rows: [...rows.values()] } }
 }
+
+/** What the boot snapshot restores for the open chat, taken when its pane mounts. */
+const OF_OPEN_CHAT: ReadonlySet<QueryDescriptor["kind"]> = new Set(["chatWindow", "chatParticipants", "spaceMembers"])
 
 /** Whether a subscription restored from the boot snapshot can stand in for one a model asks for. */
 const adopts = (restored: QueryDescriptor, wanted: QueryDescriptor): boolean => {
@@ -400,10 +405,10 @@ export class AccountSession {
       }),
     )
 
-    // A restored chat window waits for its chat's pane (the shell mounts after
+    // A restored chat window, with the chat's people, waits for its chat's pane (the shell mounts after
     // this); everything else restored is taken above or not needed. What is
     // still unclaimed when the core is ready is released.
-    this.#releaseRestored((handle) => handle.query.kind !== "chatWindow")
+    this.#releaseRestored((handle) => !OF_OPEN_CHAT.has(handle.query.kind))
     if (this.#restored.length > 0) {
       this.#disposers.push(
         effect(() => {
@@ -508,7 +513,7 @@ export class AccountSession {
   /**
    * The state to paint the next start from (the boot snapshot): the
    * signed-in user, the visible sidebar list and, with `chatId`, that chat's
-   * window, each with the rows it needs (`relatedRowKeys`). Rows only the
+   * window and people, each with the rows it needs (`relatedRowKeys`). Rows only the
    * overlay predicts are not exported; a draft on its way to the core is, as
    * it was typed. Undefined once disposed.
    */
@@ -516,7 +521,12 @@ export class AccountSession {
     if (this.#disposed) return undefined
     const handles = [this.#meSub, this.sidebar.subscription]
     const chat = options.chatId !== undefined ? this.chats.peek(options.chatId) : undefined
-    if (chat && !chat.disposed) handles.push(chat.windowSubscription)
+    if (chat && !chat.disposed) {
+      handles.push(chat.windowSubscription)
+      // Only once it is asked for and answered: a direct chat shows no faces.
+      const roster = chat.shownRoster
+      if (roster?.resource.peek()) handles.push(roster)
+    }
     const queries = new Map(handles.map((handle) => [handle.sub, handle.query]))
     const select = options.select
     const data = this.client.exportSubscriptions(handles, {

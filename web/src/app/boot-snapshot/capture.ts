@@ -20,6 +20,7 @@ import {
   BOOT_SNAPSHOT_BUDGET,
   BOOT_SNAPSHOT_FORMAT,
   BOOT_SNAPSHOT_VERSION,
+  SNAPSHOT_FACES,
   SNAPSHOT_ROWS_ABOVE_PLACE,
   SNAPSHOT_SIDEBAR_ITEMS,
   SNAPSHOT_WINDOW_ROWS,
@@ -36,12 +37,14 @@ export type CaptureOptions = {
   readonly rowsAbovePlace?: number
 }
 
+type Dropped = "people" | "chat" | "sidebarRows"
+
 export type Capture = {
   readonly snapshot: BootSnapshot
   /** The serialized snapshot, as stored. */
   readonly text: string
   /** What the budget made it leave out, in the order it was dropped. */
-  readonly dropped: readonly ("chat" | "sidebarRows")[]
+  readonly dropped: readonly Dropped[]
 }
 
 /** The session's part the capture reads. `AccountSession` fits. */
@@ -64,7 +67,14 @@ const savedPlace = (session: CaptureSession, chatId: ChatID): MessageID | undefi
   return typeof id === "string" ? (id as MessageID) : undefined
 }
 
-/** Drop rows that no list reaches any more. */
+const isPeople = (query: QueryDescriptor): boolean => query.kind === "chatParticipants" || query.kind === "spaceMembers"
+
+const isWindow = (query: QueryDescriptor): boolean => query.kind === "chatWindow"
+
+/**
+ * Drop rows that no list reaches any more. The people's list keeps every key,
+ * for the count, and only the rows of the faces the header shows.
+ */
 const prune = (data: ClientSnapshotData): ClientSnapshotData => {
   const byKey = new Map<RowKey, Row>(data.store.rows.map((row) => [rowKeyOf(row), row]))
   const keep = new Set<RowKey>()
@@ -74,7 +84,11 @@ const prune = (data: ClientSnapshotData): ClientSnapshotData => {
     keep.add(key)
     pending.push(key)
   }
-  for (const list of data.store.lists) for (const key of list.keys) visit(key)
+  const people = new Set(data.queries.filter((entry) => isPeople(entry.query)).map((entry) => entry.sub))
+  for (const list of data.store.lists) {
+    const shown = people.has(list.sub) ? list.keys.filter((key) => key.startsWith("member:")).slice(0, SNAPSHOT_FACES) : list.keys
+    for (const key of shown) visit(key)
+  }
   for (let key = pending.pop(); key !== undefined; key = pending.pop()) {
     const row = byKey.get(key)
     if (row) for (const related of relatedRowKeys(row)) visit(related)
@@ -82,8 +96,8 @@ const prune = (data: ClientSnapshotData): ClientSnapshotData => {
   return { ...data, store: { ...data.store, rows: data.store.rows.filter((row) => keep.has(rowKeyOf(row))) } }
 }
 
-const withoutQuery = (data: ClientSnapshotData, kind: QueryDescriptor["kind"]): ClientSnapshotData => {
-  const subs = new Set(data.queries.filter((entry) => entry.query.kind === kind).map((entry) => entry.sub))
+const withoutQuery = (data: ClientSnapshotData, which: (query: QueryDescriptor) => boolean): ClientSnapshotData => {
+  const subs = new Set(data.queries.filter((entry) => which(entry.query)).map((entry) => entry.sub))
   return prune({
     ...data,
     queries: data.queries.filter((entry) => !subs.has(entry.sub)),
@@ -163,8 +177,9 @@ export const captureBootSnapshot = (session: CaptureSession, options: CaptureOpt
     chat = { chatId, ...(trimmed.around ? { around: trimmed.around } : {}) }
   } else if (windowSub !== undefined) {
     // Nothing to paint the chat from (not loaded yet).
-    data = withoutQuery(data, "chatWindow")
+    data = withoutQuery(data, (query) => isWindow(query) || isPeople(query))
   }
+  if (data.queries.some((entry) => isPeople(entry.query))) data = prune(data)
 
   const make = (client: ClientSnapshotData, withChat: boolean): BootSnapshot => ({
     format: BOOT_SNAPSHOT_FORMAT,
@@ -176,13 +191,20 @@ export const captureBootSnapshot = (session: CaptureSession, options: CaptureOpt
     client,
   })
 
-  const dropped: ("chat" | "sidebarRows")[] = []
+  const dropped: Dropped[] = []
   let withChat = chat !== undefined
   let snapshot = make(data, withChat)
   let text = JSON.stringify(snapshot)
+  if (text.length > budget && data.queries.some((entry) => isPeople(entry.query))) {
+    // The faces go before the messages.
+    data = withoutQuery(data, isPeople)
+    dropped.push("people")
+    snapshot = make(data, withChat)
+    text = JSON.stringify(snapshot)
+  }
   if (text.length > budget && withChat) {
-    // The chat window goes first: the sidebar is what every start shows.
-    data = withoutQuery(data, "chatWindow")
+    // Then the chat window: the sidebar is what every start shows.
+    data = withoutQuery(data, isWindow)
     withChat = false
     dropped.push("chat")
     snapshot = make(data, withChat)
