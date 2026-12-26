@@ -166,8 +166,10 @@ describe("the chat's menu", () => {
     await choose()
     answer({ status: "rejected", reason: "offline" })
     await choose()
-    expect(texts).toEqual(["# Launch", "# Launch, late", undefined])
-    expect(toasts).toEqual(["Copied as Markdown", "Copied the latest 500 messages as Markdown"])
+    answer({ status: "uncertain" })
+    await choose()
+    expect(texts).toEqual(["# Launch", "# Launch, late", undefined, undefined])
+    expect(toasts).toEqual(["Copied as Markdown", "Copied the latest 500 messages as Markdown", "Failed to copy the thread"])
     expect(notices).toEqual(["You're offline"])
   })
 

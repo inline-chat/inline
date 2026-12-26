@@ -41,7 +41,7 @@ const steps: Record<string, { label: string; command: string[]; cwd?: string }> 
   photos: { label: "Photos", command: ["bun", "tooling/photo-check.ts", "--base", base] },
   storage: { label: "Storage lab", command: ["bun", "tooling/run-lab.ts", "storage", "--base", base] },
   journey: { label: "Journey", command: ["bun", "tooling/journey-check.ts", "--base", base] },
-  production: { label: "Journey in production", command: ["bun", "tooling/production-journey.ts"] },
+  production: { label: "Journey in production", command: ["bun", "tooling/production-journey.ts", "--port", String(port + 11)] },
 }
 const onlyIndex = args.indexOf("--only")
 const chosen = onlyIndex >= 0 ? (args[onlyIndex + 1] ?? "").split(",") : Object.keys(steps)

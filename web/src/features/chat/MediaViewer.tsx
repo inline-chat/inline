@@ -47,9 +47,12 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
     if (event.key === " ") {
       if (event.target instanceof Element && event.target.closest("button, a")) return
       event.preventDefault()
+      if (event.repeat) return
+      // A video without one yet, or that cannot be played, has nothing to pause.
+      if (props.model.current.peek()?.kind !== "video") return props.model.close()
       const video = event.currentTarget.querySelector("video")
-      if (!video) props.model.close()
-      else if (video.paused) void video.play().catch(() => undefined)
+      if (!video) return
+      if (video.paused) void video.play().catch(() => undefined)
       else video.pause()
       return
     }

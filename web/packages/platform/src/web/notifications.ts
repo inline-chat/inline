@@ -45,9 +45,9 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
   if (!api) {
     return { capability: unavailable("no-notification-api"), dispose: () => {} }
   }
-  // Android's browsers have the constructor and refuse every call: only a service worker shows one there. Until ours
-  // does, nothing should ask for a permission that brings no notification.
-  if (/\bAndroid\b/.test(env.navigator.userAgent)) {
+  // Chrome on Android, and what is built on it, has the constructor and refuses every call: only a service worker shows
+  // one there. Until ours does, nothing should ask for a permission that brings no notification. Firefox shows them.
+  if (/\bAndroid\b(?!.*\bFirefox\/)/.test(env.navigator.userAgent)) {
     return { capability: unavailable("page-notifications-refused"), dispose: () => {} }
   }
 

@@ -243,13 +243,11 @@ export class ChatMenus {
     })
     const copied = await actions.copyLater!(transcript.then(({ markdown }) => markdown))
     const result = await outcome
-    if (result.status !== "confirmed") return session.actions.notify(result.notice)
+    if (result.status === "rejected") return session.actions.notify(result.notice)
+    // Without an answer there will be none: asking again is all there is to do.
+    if (!copied || result.status === "uncertain") return actions.toast?.({ title: "Failed to copy the thread", tone: "error" })
     const { hasMore, messageCount } = await transcript
-    actions.toast?.(
-      !copied
-        ? { title: "Failed to copy the thread", tone: "error" }
-        : { title: hasMore ? `Copied the latest ${messageCount.toLocaleString()} messages as Markdown` : "Copied as Markdown", tone: "success" },
-    )
+    actions.toast?.({ title: hasMore ? `Copied the latest ${messageCount.toLocaleString()} messages as Markdown` : "Copied as Markdown", tone: "success" })
   }
 
   #run(intent: Intent, what: string): void {
