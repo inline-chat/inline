@@ -55,24 +55,16 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
           </Show>
         </Row>
         <Show when={props.account.profileEditor}>
-          <div {...stylex.attrs(styles.editor)}>{props.account.profileEditor}</div>
+          {/* The name and the username are edited here. */}
+          <RowAnchor model={props.model} item="username">
+            <div {...stylex.attrs(styles.editor)}>{props.account.profileEditor}</div>
+          </RowAnchor>
         </Show>
       </Section>
 
-      <Section title="Account">
-        <Row
-          model={props.model}
-          item="username"
-          control={() => (
-            <Note>
-              <Show when={me()?.username} fallback="Not set">
-                <span dir="auto">@{me()?.username}</span>
-              </Show>
-            </Note>
-          )}
-        />
-        <Show when={me()?.email}>
-          {(email) => (
+      <Show when={me()?.email}>
+        {(email) => (
+          <Section title="Account">
             <Row
               model={props.model}
               item="email"
@@ -82,9 +74,9 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
                 </Note>
               )}
             />
-          )}
-        </Show>
-      </Section>
+          </Section>
+        )}
+      </Show>
 
       <Section title="Session">
         <Row

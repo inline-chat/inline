@@ -1452,6 +1452,8 @@ export function ProfileEditor(props: Common) {
     const lastName = value(element, "lastName").trim()
     const username = value(element, "username").trim().replace(/^@/, "")
     const current = props.session.me.peek()
+    // A username can be changed, not taken away.
+    if (!username && current?.username) return form.fail("Enter a username.")
     return form.run(
       {
         kind: "updateProfile",
@@ -1488,7 +1490,7 @@ export function ProfileEditor(props: Common) {
           disabled={busy()}
           onInput={() => form.clearError()}
         />
-        <TextField label="Last name" name="lastName" defaultValue={me()?.lastName ?? ""} maxlength={64} autocomplete="family-name" disabled={busy()} />
+        <TextField label="Last name" name="lastName" defaultValue={me()?.lastName ?? ""} maxlength={64} autocomplete="family-name" disabled={busy()} onInput={() => form.clearError()} />
         <TextField
           label="Username"
           name="username"

@@ -87,7 +87,7 @@ const item = (
 /** Every searchable row, in page order, then row order. Titles and keywords follow `SettingsSearchItem.swift`. */
 export const SETTINGS_ITEMS = [
   item("account", "Profile", "profile", "Profile", ["name", "photo", "avatar", "picture"]),
-  item("account", "Account", "username", "Username", ["handle", "public name"]),
+  item("account", "Profile", "username", "Username", ["handle", "public name"]),
   item("account", "Account", "email", "Email", ["mail", "address"]),
   item("account", "Session", "thisDevice", "This Device", ["sign out", "log out", "logout", "browser", "device name"]),
   item("account", "Bots", "bots", "Bots", ["new bot", "create", "token", "manage"]),

@@ -356,7 +356,8 @@ export class SettingsModel {
 
   #revealRow(id: string, row: RevealTarget, focus: boolean): void {
     row.scrollIntoView?.({ block: "center" })
-    if (focus) row.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true })
+    // In a row of several fields, the one with the item's name.
+    if (focus) (row.querySelector<HTMLElement>(`[name="${id}"]`) ?? row.querySelector<HTMLElement>(FOCUSABLE))?.focus({ preventScroll: true })
     this.#clock.clearTimeout(this.#highlightTimer)
     this.#highlighted.set(id)
     this.#highlightTimer = this.#clock.setTimeout(() => {

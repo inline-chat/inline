@@ -311,6 +311,23 @@ describe("the focus around a form inside a page", () => {
     expect(document.activeElement).toBe(button("Make Private…"))
   })
 
+  it("does not say Saved for an emptied username, and clears what it said on the next change", async () => {
+    vi.spyOn(session.me, "get").mockReturnValue({ kind: "user", id: me, firstName: "Mo", username: "mo" })
+    vi.spyOn(session.me, "peek").mockReturnValue({ kind: "user", id: me, firstName: "Mo", username: "mo" })
+    await show(() => <ProfileEditor session={session} />)
+    type("username", "")
+    await click("Save")
+    expect(document.body.textContent).toContain("Enter a username.")
+    expect(sent("updateProfile")).toEqual([])
+    type("username", "mo2")
+    await click("Save")
+    expect(sent("updateProfile")).toEqual([{ kind: "updateProfile", firstName: "Mo", lastName: "", username: "mo2" }])
+    await answer({ status: "confirmed" })
+    expect(document.body.textContent).toContain("Saved")
+    type("lastName", "R")
+    expect(document.body.textContent).not.toContain("Saved")
+  })
+
   it("is back on Save, or in a field after a refusal, once a profile was sent", async () => {
     vi.spyOn(session.me, "get").mockReturnValue({ kind: "user", id: me, firstName: "Mo", username: "mo" })
     await show(() => <ProfileEditor session={session} />)
