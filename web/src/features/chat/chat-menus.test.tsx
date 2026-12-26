@@ -35,8 +35,14 @@ const setup = async (chat: Partial<ChatRow>, actions: Partial<ChatMenuActions> =
     clock: t.time,
   })
   await t.flush()
-  const menus = new ChatMenus({ session, chatId, dialog: session.dialogFor(chatId), actions: { onOpenPeople: () => {}, ...actions } })
-  return { t, menus }
+  const send = vi.fn(() => Promise.resolve({ status: "accepted" }))
+  const menus = new ChatMenus({
+    session,
+    chat: { chatId, send: send as never },
+    dialog: session.dialogFor(chatId),
+    actions: { onOpenPeople: () => {}, ask: () => {}, ...actions },
+  })
+  return { t, menus, send }
 }
 
 const labels = (entries: readonly MenuEntry[]) => entries.map((entry) => (entry.type === "separator" ? "-" : entry.label))
@@ -48,6 +54,9 @@ describe("the chat's menu", () => {
     const { menus } = await setup({ peerUserId: other }, { copy: () => {}, translation: { enabled: signal(true), setEnabled: vi.fn() } })
     expect(labels(menus.more())).toEqual([
       "Chat Info",
+      "-",
+      "Nudge",
+      "Urgent Nudge…",
       "-",
       "Copy Link",
       "Copy Chat ID",
@@ -72,6 +81,32 @@ describe("the chat's menu", () => {
     menus.followRole()
     menus.more()
     expect(asked(t, "spaceMembers")).toBe(1)
+  })
+
+  it("nudges a person at once, and urgently after asking; never a bot", async () => {
+    const ask = vi.fn<ChatMenuActions["ask"]>()
+    const { t, menus, send } = await setup({ peerUserId: other }, { ask })
+    const choose = (id: string) => {
+      const entry = menus.more().find((item) => item.id === id)
+      if (entry?.type !== "item") throw new Error(`no ${id}`)
+      entry.onSelect?.()
+    }
+    choose("nudge")
+    expect(send).toHaveBeenLastCalledWith("👋", undefined, undefined, { nudge: true })
+    // One at a time.
+    expect(menus.nudges().every((entry) => entry.type === "item" && entry.disabled)).toBe(true)
+    choose("nudge")
+    expect(send).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(menus.nudge.sending.peek()).toBe(false))
+    choose("urgentNudge")
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(ask.mock.calls[0]![0]).toMatchObject({ title: "Send an Urgent Nudge?", confirmLabel: "Send Urgent Nudge" })
+    ask.mock.calls[0]![0].run()
+    expect(send).toHaveBeenLastCalledWith("🚨", undefined, undefined, { nudge: true })
+    t.core.setUser({ kind: "user", id: other, firstName: "Codex", bot: true })
+    t.client.subscribe({ kind: "user", userId: other })
+    await t.flush()
+    expect(menus.nudges()).toEqual([])
   })
 
   it("asks once for the viewer's role in the space, with the first menu, and lets it go with the strip", async () => {

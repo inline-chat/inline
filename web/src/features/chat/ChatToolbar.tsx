@@ -13,6 +13,7 @@ import { LazyContextMenu } from "@inline/ui"
 import { Avatar, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
+import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { AccountSession, ChatModel } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
@@ -71,7 +72,7 @@ class ToolbarModel {
     const { chat, content, session } = this.#toolbar
     const chunk = content.value.get()
     return (this.#menus ??=
-      chunk && untracked(() => new chunk.ChatMenus({ session, chatId: chat.chatId, dialog: this.dialog, actions: this.#toolbar })))
+      chunk && untracked(() => new chunk.ChatMenus({ session, chat, dialog: this.dialog, actions: this.#toolbar })))
   }
 
   /** The pointer or focus is on "…". */
@@ -115,6 +116,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
   const model = props.model
   const mode = () => notificationMode(model.dialog.get())
   const people = () => model.people.get()
+  const peer = () => props.toolbar.session.client.store.row("user", props.toolbar.chat.chat.get()?.peerUserId ?? "").get() as UserRow | undefined
   return (
     <div {...stylex.attrs(styles.toolbar)}>
       {/* A thread keeps the faces' place, whatever their number and before they are here, so nothing beside them moves. */}
@@ -137,6 +139,17 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
                 </For>
               </span>
             </button>
+          </Show>
+        </span>
+      </Show>
+      {/* The nudge's place, from the first frame; its button comes with the content chunk. */}
+      <Show when={props.toolbar.isDirect && !peer()?.bot}>
+        <span {...stylex.attrs(styles.nudge)}>
+          <Show when={props.toolbar.content.value.get()} keyed>
+            {(chunk) => {
+              const menus = untracked(() => model.menus()!)
+              return <chunk.NudgeButton menus={menus} />
+            }}
           </Show>
         </span>
       </Show>
@@ -216,6 +229,7 @@ const styles = stylex.create({
   },
   faces: { display: "flex", alignItems: "center" },
   // Three faces.
+  nudge: { display: "flex", minInlineSize: size.controlSmall },
   peoplePlace: { display: "flex", justifyContent: "flex-end", minInlineSize: "68px" },
   face: { display: "flex", borderRadius: radius.pill, boxShadow: `0 0 0 1.5px ${color.windowBackground}` },
   faceOverlap: { marginInlineStart: "-6px" },

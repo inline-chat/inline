@@ -3,6 +3,7 @@ import {
   GetChatHistoryMode,
   Member_Role,
   MessageEntity_Type,
+  MessageMedia,
   NotificationSettings_Mode,
   RpcError_Code,
   SearchMessagesFilter,
@@ -1461,7 +1462,7 @@ export class DemoServerModel extends ServerModel {
                 ? media.voice.voiceId
                 : undefined
       const kind = media.oneofKind
-      const found = id != null && kind !== "nudge" ? this.transfers.media(kind, id) : undefined
+      const found = kind === "nudge" ? MessageMedia.create({ media }) : id != null ? this.transfers.media(kind, id) : undefined
       if (!found && !again) return fail(RpcError_Code.MEDIA_NOT_OWNED, "media")
       if (found) extras.media = { kind: "wire", media: found }
     }

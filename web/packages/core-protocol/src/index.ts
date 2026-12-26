@@ -623,6 +623,8 @@ export type Intent =
       draftRevision?: number
       /** Send without notifying the recipients (Mac "Send as Silent", `MessageSendMode.MODE_SILENT`). */
       silent?: boolean
+      /** A Nudge: `text` is its emoji (the siren is an Urgent Nudge). Carried as `MessageMedia`'s nudge. */
+      nudge?: boolean
     }
   | { kind: "editText"; chatId: ChatID; messageId: MessageID; text: string; entities?: Entity[] }
   | {
@@ -1127,6 +1129,7 @@ export const optimisticMessageRow = (
   text: intent.text,
   ...(intent.entities && intent.entities.length > 0 ? { entities: intent.entities } : {}),
   ...(intent.replyToMessageId ? { replyToMessageId: intent.replyToMessageId } : {}),
+  ...(intent.nudge ? { media: { kind: "nudge" } } : {}),
   state: "sending",
   ...(tx ? { tx } : {}),
 })

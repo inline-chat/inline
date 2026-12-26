@@ -433,7 +433,8 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
                   if (copied) void shell.toasts.show({ duration: 3000, title: what })
                 })
               }
-              toast={(title) => void shell.toasts.show({ duration: 3000, title })}
+              toast={(toast) => void shell.toasts.show({ duration: 3000, ...toast })}
+              ask={(request) => shell.messageActions.ask(request)}
               translation={translation}
             />
             {props.trailing}

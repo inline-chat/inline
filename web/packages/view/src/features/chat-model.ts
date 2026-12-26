@@ -149,6 +149,8 @@ export type SendHandle = Promise<SendResult> & {
 export type SendOptions = {
   /** Without notifying the recipients (`sendText.silent`). */
   silent?: boolean
+  /** A Nudge (`sendText.nudge`). */
+  nudge?: boolean
   /**
    * The composer's document revision being sent. It goes on the intent
    * (`sendText.draftRevision`): the core deletes the chat's draft in the
@@ -558,7 +560,10 @@ export class ChatModel {
   send(text: string, entities?: readonly Entity[], replyTo?: MessageID, options: SendOptions = {}): SendHandle {
     const uncertainKey = options.draftRevision !== undefined ? `${options.draftRevision}:${text}` : undefined
     const reused = uncertainKey !== undefined ? this.#uncertain.get(uncertainKey) : undefined
-    return this.#send(text, entities, replyTo, reused ?? this.#newClientKey(), uncertainKey, options.draftRevision, options.silent === true)
+    return this.#send(text, entities, replyTo, reused ?? this.#newClientKey(), uncertainKey, options.draftRevision, {
+      ...(options.silent ? { silent: true } : {}),
+      ...(options.nudge ? { nudge: true } : {}),
+    })
   }
 
   /**
@@ -587,7 +592,7 @@ export class ChatModel {
     clientKey: string,
     uncertainKey: string | undefined,
     draftRevision: number | undefined,
-    silent = false,
+    how: { silent?: true; nudge?: true },
   ): SendHandle {
     const intent: Extract<Intent, { kind: "sendText" }> = {
       kind: "sendText",
@@ -598,7 +603,7 @@ export class ChatModel {
       ...(replyTo ? { replyToMessageId: replyTo } : {}),
       date: Math.floor(this.#now() / 1000),
       ...(draftRevision !== undefined ? { draftRevision } : {}),
-      ...(silent ? { silent: true } : {}),
+      ...how,
     }
     const atLatest = this.window.peek().atLatest
     // A row appended to a window that does not end at latest would sit after
@@ -616,7 +621,7 @@ export class ChatModel {
     const key = rowKeyOf(row)
     this.#client.store.addOverlay(tx, [{ row, ...(atLatest ? { appendTo: [this.#window.sub] } : {}) }])
     const done = handle.then(
-      (result): SendResult => this.#sendResult(result, key, clientKey, uncertainKey, text, entities, replyTo, draftRevision, silent),
+      (result): SendResult => this.#sendResult(result, key, clientKey, uncertainKey, text, entities, replyTo, draftRevision, how),
       (error: unknown): SendResult => {
         if (error instanceof StoreDisposedError) return { status: "rejected", tx, reason: "disposed", retryable: true }
         return { status: "rejected", tx, reason: "unavailable", retryable: true }
@@ -635,7 +640,7 @@ export class ChatModel {
     entities: readonly Entity[] | undefined,
     replyTo: MessageID | undefined,
     draftRevision: number | undefined,
-    silent: boolean,
+    how: { silent?: true; nudge?: true },
   ): SendResult {
     const tx = result.tx
     if (uncertainKey !== undefined) this.#uncertain.delete(uncertainKey)
@@ -654,8 +659,8 @@ export class ChatModel {
           tx,
           rowKey: key,
           clientKey,
-          // The same send again: same client key, still silent if it was.
-          retry: () => this.#send(text, entities, replyTo, clientKey, uncertainKey, draftRevision, silent),
+          // The same send again: same client key, sent the same way.
+          retry: () => this.#send(text, entities, replyTo, clientKey, uncertainKey, draftRevision, how),
         }
     }
   }

@@ -466,6 +466,7 @@ const runSend = async (
     ...(entities ? { entities } : {}),
     ...(intent.replyToMessageId ? { replyToMsgId: intent.replyToMessageId } : {}),
     ...(intent.silent === true ? { silent: true } : {}),
+    ...(intent.nudge === true ? { nudge: true } : {}),
   })
   const chatId = intent.chatId
   const clientKey = intent.clientKey
