@@ -503,12 +503,13 @@ const runEdit = async (
   now: number,
   kept?: KeptWork,
 ) => {
-  if (isEmpty(intent)) {
+  const { chatId, messageId } = intent
+  const key = messageKey(chatId, messageId)
+  // A photo can lose its caption; text has to say something.
+  if (isEmpty(intent) && !account.db.get(account.db.ref(DbObjectKind.Message, key))?.media) {
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
-  const { chatId, messageId } = intent
-  const key = messageKey(chatId, messageId)
   const rows = [messageRowKey(account, chatId, messageId)]
   const entities = entitiesToProtocol(intent.entities)
   const { realtime } = account
