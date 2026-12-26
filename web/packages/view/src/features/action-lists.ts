@@ -13,7 +13,7 @@
 import type { ChatRow, Intent, MessageRow, MessageRowId } from "@inline/core-protocol"
 import { messageAbilities } from "./message-abilities"
 import { messageCommandIds, targetOf, type MessageRowAction, type SessionActions, type SidebarRowAction } from "./session-actions"
-import type { SidebarItem } from "./sidebar-model"
+import type { SidebarMenuItem } from "./sidebar-model"
 
 /** `text` as composer quote lines: "> " before each line, ">" for an empty one, a newline after (Mac `MessageMarkdown.quoteLines`). */
 export const quoteLines = (text: string): string =>
@@ -161,7 +161,7 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
  * Rename Thread. Each maps to the dialog intent of the same name; refusals
  * go to `notify`.
  */
-export const sidebarRowActions = (session: SessionActions, item: SidebarItem): readonly SidebarRowAction[] => {
+export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem): readonly SidebarRowAction[] => {
   const { hooks: live, intent: send } = session.lists
   const hooks = live.get()
   const chatId = item.chatId

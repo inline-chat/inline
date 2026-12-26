@@ -379,6 +379,37 @@ describe("wireQuickSearch", () => {
     expect(s.session.registry.get("chat.rename")).toBeUndefined()
   })
 
+  it("does for the chat on screen what its sidebar menu does, and finds Sign Out from anywhere", async () => {
+    const s = setup()
+    s.session.attachActions({ open: (destination) => void s.session.workspace.open(destination) })
+    await s.seed(standardData())
+    const find = (query: string) => {
+      s.quickSearch.open()
+      s.quickSearch.model.setQuery(query)
+      return titles(s).filter((title) => title.startsWith("commands:"))
+    }
+    const pick = (query: string, title: string) => {
+      find(query)
+      s.quickSearch.activate(s.quickSearch.model.items.peek().find((item) => item.title === title))
+      return s.endpoint.commands("intent").at(-1)?.intent
+    }
+    expect(find("archive")).not.toContain("commands:Archive")
+    expect(find("log out")).toEqual(["commands:Sign Out…"])
+
+    s.session.workspace.open({ kind: "chat", chatId: cid(10) })
+    expect(find("arch")[0]).toBe("commands:Archive")
+    expect(find("arch")).not.toContain("commands:Unarchive")
+    expect(pick("arch", "Archive")).toEqual({ kind: "setDialogArchived", chatId: cid(10), archived: true })
+    // The setting it has is not offered.
+    expect(find("notif").sort()).toEqual(["commands:Notifications: All", "commands:Notifications: Mentions", "commands:Notifications: None"])
+    expect(pick("mute", "Notifications: None")).toEqual({ kind: "setDialogNotifications", chatId: cid(10), mode: "none" })
+    expect(pick("close", "Close from Sidebar")).toEqual({ kind: "setDialogOpen", chatId: cid(10), open: false })
+    expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "empty" })
+
+    pick("sign out", "Sign Out…")
+    expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "settings", page: "account" })
+  })
+
   it("records a switch whenever the visible chat changes, not the chat restored at start", async () => {
     const s = setup()
     await s.seed(standardData())

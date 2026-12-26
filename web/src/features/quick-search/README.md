@@ -56,7 +56,7 @@ What it reads:
 
 - **Chats**: dialogs of `sidebar(all)`, the session's visible sidebar list, then `sidebar(archived)`, each chat once, through `createRowLocalSource` (a candidate is rebuilt only when one of its rows changes). The `all` and `archived` lists are subscribed for the session's life so the first open is complete from local data; `includeAllChats: false` searches the visible list only.
 - **Spaces**: all of the account's (`spaces`). **People without a chat**: none yet (see gaps).
-- **The thread on screen** (`chat-commands.ts`): Rename Thread, and Follow Thread or Unfollow Thread, as in the Mac's command bar. They are registered with the wiring and listed only while the focused pane shows a thread or its chat info. Rename opens chat info with the title selected (the `renameThread` hook).
+- **The thread on screen** (`chat-commands.ts`): Rename Thread, and Follow Thread or Unfollow Thread, as in the Mac's command bar. They are registered with the wiring and listed only while the focused pane shows a thread or its chat info. For any chat on screen: Archive or Unarchive, Close from Sidebar and Notifications, each the item of its sidebar menu. Sign Out… opens the account page, which asks. Rename opens chat info with the title selected (the `renameThread` hook).
 - **Context**: the space of the focused pane's destination (a chat's space, a space page, a new thread). It scopes message search and enables the Create row.
 - **Usage**: every change of the focused chat is recorded as a switch (a direct chat under its person's key), except the chat already visible when wired (a restored workspace).
 

@@ -100,6 +100,12 @@ export type SidebarItem = {
   readonly notificationMode?: DialogRow["notificationMode"]
 }
 
+/** What a row's menu depends on (`sidebarRowActions`). */
+export type SidebarMenuItem = Pick<
+  SidebarItem,
+  "chatId" | "peerUserId" | "hasUnread" | "pinned" | "selected" | "open" | "archived" | "temporary" | "followMode" | "notificationMode"
+>
+
 /** Where a chat dragged in the sidebar goes: among the pinned chats or the others, below `after` and above `before` (none at an end). */
 export type SidebarPlace = { readonly pinned: boolean; readonly after?: ChatID; readonly before?: ChatID }
 

@@ -446,7 +446,7 @@ describe("sidebar row actions", () => {
     expect(s.lastIntent().intent).toEqual({ kind: "setDialogOpen", chatId: cid(5), open: true })
 
     // Listed in All Chats and not in the sidebar's own list: there is nothing to close.
-    expect(ids(s.session.actions.sidebarActionsFor({ ...temporary.peek()!, temporary: false }))).not.toContain("close")
+    expect(ids(sidebarRowActions(s.session.actions, { ...temporary.peek()!, temporary: false }))).not.toContain("close")
   })
 
   it("closing the chat on screen leaves it, or it would stay in the list as a temporary row", async () => {

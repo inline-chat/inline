@@ -1,13 +1,15 @@
 /**
- * What Quick Search offers for the thread on screen, as the Mac's command
- * bar does (`ChatRouteView.commandBar`): Rename Thread, and Follow Thread or
- * Unfollow Thread. Registered while Quick Search is wired; listed only while
- * the focused pane shows a thread.
+ * What Quick Search offers for the chat on screen: for a thread, as the Mac's
+ * command bar does (`ChatRouteView.commandBar`), Rename Thread, and Follow
+ * Thread or Unfollow Thread; for any chat, Archive or Unarchive, Close from
+ * Sidebar and its notifications, which run its sidebar row's menu items. And
+ * Sign Out, from anywhere: the page that asks. Registered while Quick Search
+ * is wired; a chat's are listed only while the focused pane shows one.
  */
 
 import type { ChatID } from "@inline/ids"
 import { computed, type Dispose } from "@inline/reactive"
-import { destinationChatId, type AccountSession } from "@inline/view/features"
+import { destinationChatId, SIDEBAR_NOTIFICATION_MODES, sidebarRowActions, type AccountSession, type SidebarRowAction } from "@inline/view/features"
 
 export const chatCommandIds = { rename: "chat.rename", follow: "chat.follow", unfollow: "chat.unfollow" } as const
 
@@ -23,6 +25,31 @@ export const registerChatCommands = (session: AccountSession): Dispose => {
     const chatId = thread.get()
     return chatId !== undefined && session.dialogFor(chatId).get()?.followMode === "following"
   })
+  /** The items of the sidebar menu of the chat on screen, by ID. */
+  const menu = computed(() => {
+    const chatId = destinationChatId(workspace.focusedDestination.get())
+    const dialog = chatId === undefined ? undefined : session.dialogFor(chatId).get()
+    const items = new Map<string, { readonly run: () => void }>()
+    if (chatId === undefined || !dialog) return items
+    const add = (actions: readonly SidebarRowAction[]) => {
+      for (const action of actions) {
+        if (action.kind === "submenu") add(action.actions)
+        // The mode it has already is nothing to do.
+        else if (action.kind !== "separator" && !(action.kind === "radio" && action.checked)) items.set(action.id === "archive" && dialog.archived ? "unarchive" : action.id, action)
+      }
+    }
+    add(sidebarRowActions(actions, { ...dialog, chatId, hasUnread: false, pinned: dialog.pinned === true, selected: true }))
+    return items
+  })
+  const fromMenu = (id: string, title: string, keywords: readonly string[]) =>
+    registry.register({
+      id: `chat.${id}`,
+      title,
+      category: "chat",
+      keywords,
+      enabled: computed(() => menu.get().has(id)),
+      run: () => menu.peek().get(id)?.run(),
+    })
   const onThread = (run: (chatId: ChatID) => void) => () => {
     const chatId = thread.peek()
     if (chatId !== undefined) run(chatId)
@@ -52,6 +79,19 @@ export const registerChatCommands = (session: AccountSession): Dispose => {
       keywords: follow,
       enabled: following,
       run: onThread((chatId) => void actions.followThread(chatId, false)),
+    }),
+    fromMenu("archive", "Archive", ["archive", "chat", "hide"]),
+    fromMenu("unarchive", "Unarchive", ["unarchive", "archive", "chat"]),
+    fromMenu("close", "Close from Sidebar", ["close", "chat", "sidebar", "remove"]),
+    ...SIDEBAR_NOTIFICATION_MODES.map(({ mode, label }) =>
+      fromMenu(`notifications-${mode}`, `Notifications: ${label}`, ["notifications", "alerts", label, ...(mode === "none" ? ["mute", "silence"] : [])]),
+    ),
+    registry.register({
+      id: "account.signOut",
+      title: "Sign Out…",
+      category: "navigation",
+      keywords: ["sign out", "log out", "logout", "account"],
+      run: () => void workspace.open({ kind: "settings", page: "account" }),
     }),
   ]
   return () => {
