@@ -28,12 +28,14 @@ export class ReplyReturns {
     this.#entries = [...this.#entries.filter((entry) => entry.messageId !== from), { messageId: from, leftScreen: false }].slice(-LIMIT)
   }
 
-  /** The list moved. Replies the reader has scrolled back down to are done with. */
-  scrolled(newestVisible: MessageID): void {
+  /** The list moved. Replies the reader has scrolled back down to, or on from without having left them, are done with. */
+  scrolled(visible: readonly MessageID[]): void {
+    const newestVisible = visible.at(-1)
+    if (newestVisible === undefined) return
     this.#entries = this.#entries.filter((entry) => {
       const above = compareMessageIds(newestVisible, entry.messageId) < 0
       if (above) entry.leftScreen = true
-      return above || !entry.leftScreen
+      return above || (!entry.leftScreen && visible.includes(entry.messageId))
     })
   }
 

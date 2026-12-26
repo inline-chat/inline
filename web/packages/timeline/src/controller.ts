@@ -469,10 +469,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       ;(rect.top >= -MIN_CORRECTION_PX ? started : cut).push({ key, offset: rect.top })
     }
     anchors = started.concat(cut)
-    if (!returns.isEmpty) {
-      const newest = visibleMessageIds().at(-1)
-      if (newest !== undefined) returns.scrolled(newest)
-    }
+    if (!returns.isEmpty) returns.scrolled(visibleMessageIds())
   }
 
   const visibleMessageIds = (): MessageID[] =>

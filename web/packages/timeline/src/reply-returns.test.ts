@@ -28,10 +28,19 @@ describe("ReplyReturns", () => {
     const returns = new ReplyReturns()
     returns.jumped(id(100), id(20))
     // The jump starts with the reply still on screen.
-    returns.scrolled(id(104))
+    returns.scrolled([id(98), id(100), id(104)])
     expect(returns.isEmpty).toBe(false)
-    returns.scrolled(id(25))
-    returns.scrolled(id(101))
+    returns.scrolled([id(20), id(25)])
+    returns.scrolled([id(97), id(101)])
+    expect(returns.isEmpty).toBe(true)
+  })
+
+  it("forgets a reply that never left the screen upwards once the reader reads on", () => {
+    const returns = new ReplyReturns()
+    returns.jumped(id(100), id(98))
+    returns.scrolled([id(97), id(98), id(100), id(102)])
+    expect(returns.isEmpty).toBe(false)
+    returns.scrolled([id(101), id(106)])
     expect(returns.isEmpty).toBe(true)
   })
 
@@ -64,6 +73,19 @@ describe("the scroll button after jumping to a quoted message", () => {
     h.advance(1500)
     expect(h.fake.host.visibleKeys()).toContain(key(reply))
     expect(h.controller.mode.peek()).toBe("reading")
+    h.act(() => h.controller.jumpDown())
+    h.advance(1500)
+    expect(h.controller.mode.peek()).toBe("following")
+  })
+
+  it("goes to the newest messages when the quoted message was beside its reply", () => {
+    const h = createHarness({ paddingBottom: 10 })
+    h.open({ kind: "latest" }, history(1, 200))
+    h.scrollAndSettle(-1200)
+    const reply = Number(h.reading().split(":").at(-1))
+    h.act(() => h.controller.jumpToMessage(mid(reply - 1), { from: mid(reply) }))
+    h.advance(1500)
+    for (let n = 0; n < 60 && h.fake.host.visibleKeys().includes(key(reply)); n++) h.scrollAndSettle(100)
     h.act(() => h.controller.jumpDown())
     h.advance(1500)
     expect(h.controller.mode.peek()).toBe("following")
