@@ -137,6 +137,8 @@ export class UpdateDialogFollowModeTransaction
       this.context.peerId,
       this.context.intentId!,
       this.intentFields(),
+      this.context.previousState,
+      this.context.optimisticState,
     )
     const dialog = dialogForPeer(db, this.context.peerId)
     if (!dialog) return
@@ -201,14 +203,7 @@ export class UpdateDialogFollowModeTransaction
   }
 
   failed(_error: unknown, db: Db) {
-    failDialogIntent(
-      db,
-      this.context.peerId,
-      this.context.intentId!,
-      this.intentFields(),
-      this.context.previousState,
-      this.context.optimisticState,
-    )
+    failDialogIntent(db, this.context.peerId, this.context.intentId!, this.intentFields())
   }
 }
 

@@ -57,7 +57,8 @@ export abstract class DialogFieldTransaction<K extends DialogStateField, Context
 
   optimistic(db: Db) {
     this.prepare(db)
-    registerDialogIntent(db, this.context.peerId, this.change, [this.field])
+    const { peerId, previous } = this.context
+    registerDialogIntent(db, peerId, this.change, [this.field], previous && { [this.field]: previous.value }, { [this.field]: this.value })
     const dialog = dialogForPeer(db, this.context.peerId)
     if (dialog && dialog[this.field] !== this.value) db.replace({ ...dialog, [this.field]: this.value })
   }
@@ -71,16 +72,7 @@ export abstract class DialogFieldTransaction<K extends DialogStateField, Context
     else applyDialogIntentResult(db, peerId, this.change, [this.field], () => void applyAnswer(db, updates))
   }
 
-  /** The former value comes back while the dialog still shows this one: a later change or notice wins. */
   failed(_error: unknown, db: Db) {
-    const { peerId, previous } = this.context
-    failDialogIntent(
-      db,
-      peerId,
-      this.change,
-      [this.field],
-      previous && { [this.field]: previous.value },
-      { [this.field]: this.value },
-    )
+    failDialogIntent(db, this.context.peerId, this.change, [this.field])
   }
 }
