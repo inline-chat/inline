@@ -84,7 +84,7 @@ function Header(props: { model: ChatInfoModel }) {
         {header().title}
       </h2>
       <p {...stylex.attrs(styles.subtitle)}>
-        {header().countPending ? null : [header().kindLabel, header().countText].filter(Boolean).join(" · ")}
+        {header().countPending ? null : [header().kindLabel, header().username, header().countText].filter(Boolean).join(" · ")}
       </p>
     </header>
   )
@@ -484,7 +484,7 @@ const styles = stylex.create({
     maxInlineSize: "100%",
     overflowWrap: "anywhere",
   },
-  subtitle: { margin: 0, minBlockSize: "1lh", color: color.secondaryLabel, fontSize: font.sizeCallout },
+  subtitle: { margin: 0, userSelect: "text", minBlockSize: "1lh", color: color.secondaryLabel, fontSize: font.sizeCallout },
   panel: { display: "flex", flexDirection: "column", gap: space.sm, minInlineSize: 0 },
   addPanel: {
     display: "flex",

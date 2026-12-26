@@ -85,6 +85,8 @@ export type ChatInfoHeader = {
   readonly kindLabel: string
   /** "8 members", "3 members, 1 group"; absent until the list is complete. */
   readonly countText?: string
+  /** A direct chat's person or bot, as "@ava". */
+  readonly username?: string
   /** This device has not answered yet whether it has the list. The view waits for it, so the line appears whole. */
   readonly countPending?: boolean
   readonly avatar: AvatarInput
@@ -238,6 +240,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
         title: chatTitle(row, user, row?.peerUserId),
         kindLabel: kindLabel(row, user),
         ...(countText ? { countText } : {}),
+        ...(row?.peerUserId !== undefined && user?.username ? { username: `@${user.username}` } : {}),
         ...(isThread.get() && participants.status.get() === "pending" ? { countPending: true } : {}),
         avatar: chatAvatar(chatId, row, user, row?.peerUserId),
       }

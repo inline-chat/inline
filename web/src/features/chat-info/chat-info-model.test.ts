@@ -129,7 +129,7 @@ describe("chat info: header and tabs", () => {
 
   it("shows a direct message with the peer's name and no participants tab, and a bot as a bot", async () => {
     const { m, stop } = await setup(direct)
-    expect(m.header.peek()).toMatchObject({ title: "Ada Lovelace", kindLabel: "Direct message", avatar: { kind: "user", userId: uid(2) } })
+    expect(m.header.peek()).toMatchObject({ title: "Ada Lovelace", kindLabel: "Direct message", username: "@ada", avatar: { kind: "user", userId: uid(2) } })
     expect(m.header.peek().countText).toBeUndefined()
     // The Mac's tabs for a direct message: no Participants.
     expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["media", "files", "voice", "links", "settings"])
