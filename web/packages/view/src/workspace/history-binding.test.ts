@@ -268,12 +268,13 @@ const deferredHistory = (path = "/") => {
 }
 
 describe("in-app Back with an asynchronous browser traversal", () => {
-  const deferredSetup = () => {
+  const deferredSetup = (closeOnTop?: () => boolean) => {
     const { history, inner } = deferredHistory("/")
     const workspace = new Workspace({ createId: () => "ws" })
     let clock = 1000
     const timers: (() => void)[] = []
     const binding = bindWorkspaceToHistory(workspace, history, {
+      ...(closeOnTop ? { closeOnTop } : {}),
       now: () => clock++,
       setTimeout: (fn) => {
         timers.push(fn)
@@ -288,6 +289,31 @@ describe("in-app Back with an asynchronous browser traversal", () => {
     }
     return { workspace, history, inner, binding, fireTimers }
   }
+
+  test("the browser's Back with a question open closes the question and stays; the next one goes back", () => {
+    let open = 0
+    const { workspace, history, inner } = deferredSetup(() => open > 0 && open-- > 0)
+    for (const id of ["1", "2", "3"]) workspace.open(chat(id))
+    open = 2
+    // One entry back, then two at once from the button's own menu.
+    for (const steps of [-1, -2]) {
+      history.go(steps)
+      history.deliver()
+      expect(workspace.focusedDestination.peek()).toEqual(chat("3"))
+      expect(inner.current().path).toBe("/c/3")
+    }
+    expect(open).toBe(0)
+    history.go(-1)
+    history.deliver()
+    expect(workspace.focusedDestination.peek()).toEqual(chat("2"))
+    open = 1
+    history.go(1)
+    history.deliver()
+    expect([workspace.focusedDestination.peek(), inner.current().path]).toEqual([chat("2"), "/c/2"])
+    // A click right after is written where the app is.
+    workspace.open(chat("4"))
+    expect(paths(inner)).toEqual(["/", "/c/1", "/c/2", "/c/4"])
+  })
 
   test("a click before the traversal lands is not undone by it", () => {
     const { workspace, history, inner, binding } = deferredSetup()
