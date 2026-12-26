@@ -170,6 +170,8 @@ export class DemoWorld {
 
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private saveDirty = false
+  /** The call being answered changed something: it is saved before its answer leaves. */
+  private changedByCall = false
   private saving: Promise<void> = Promise.resolve()
   private statusTimer: ReturnType<typeof setTimeout> | undefined
   private housekeeping: ReturnType<typeof setInterval> | undefined
@@ -255,10 +257,20 @@ export class DemoWorld {
       )
       .slice(0, 12)
       .map((chat) => chat.id)
-    model.onChange = (change) => this.scheduleSave(change.kind === "user")
+    model.onChange = (change) => {
+      this.changedByCall = true
+      this.scheduleSave(change.kind === "user")
+    }
     model.schedule = (delayMs, run) => this.later(delayMs, run)
     const { turn } = this.options
-    const endpoint = new ModelServerEndpoint(model, this.transport, turn ? { turn } : {})
+    const endpoint = new ModelServerEndpoint(model, this.transport, {
+      ...(turn ? { turn } : {}),
+      beforeRpc: () => {
+        this.changedByCall = false
+      },
+      // A read, or what others did meanwhile (a stream), waits for nothing.
+      beforeResult: () => (this.changedByCall ? this.flushSave() : undefined),
+    })
     endpoint.interceptor = (frame) => this.intercept(frame)
     this.endpoint = endpoint
     this.isReady = true

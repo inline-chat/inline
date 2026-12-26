@@ -366,6 +366,30 @@ describe("demo core", () => {
     expect(second.ui.list(3)).toContain(beforeKey)
   })
 
+  it("saves what the account did before it answers, so a reload right after keeps it", async () => {
+    const store = memoryWorldStore()
+    const { ui, world } = await start({ store }).then(async (entry) => {
+      await synced(entry)
+      return entry
+    })
+    const chatId = world.demoAccount!.chats.find((candidate) => candidate.open && candidate.count > 0)!.id.toString() as ChatID
+    // The disk is slow: until it is done there is no answer.
+    let finish: (() => void) | undefined
+    const save = store.save
+    store.save = async (state) => {
+      await new Promise<void>((resolve) => (finish = resolve))
+      await save(state)
+    }
+    ui.post({ kind: "intent", tx: "send-1", intent: { kind: "sendText", chatId, clientKey: "777000222", text: "Kept" } })
+    await until(() => finish != null, "saving")
+    await clock().advance(3_000)
+    expect(ui.result("send-1", "confirmed")).toBeUndefined()
+    store.save = save
+    finish!()
+    await until(() => ui.result("send-1", "confirmed") != null, "confirmed")
+    expect(store.saved?.chats.find((entry) => entry.id === chatId)?.messages.map((message) => message.text)).toContain("Kept")
+  })
+
   it("survives a crash between saves: events after the last save are never reused", async () => {
     const store = memoryWorldStore()
     const disk = new FakeDisk()
