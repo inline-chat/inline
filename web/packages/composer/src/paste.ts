@@ -181,10 +181,18 @@ class Walker {
   private lastMarks: Map<string, Mark> = new Map()
   private lists: ListState[] = []
   private visited = 0
+  /** Where a list item's marker or a cell's tab ends: a paragraph right after it (`<li><p>`, as Google Docs writes) stays on its line. */
+  private leadEnd = -1
+  private rowStart = 0
 
-  constructor(private readonly safeUrl: UrlPolicy) {}
+  /** `ours`: this app's own markup, whose list items say their marker (`data-marker`). */
+  constructor(
+    private readonly safeUrl: UrlPolicy,
+    private readonly ours = false,
+  ) {}
 
   private breakLine() {
+    if (this.out.length === this.leadEnd) return
     if (this.out.length > 0 && !this.out.endsWith("\n")) this.pendingBreak = true
     this.pendingSpace = false
   }
@@ -337,13 +345,19 @@ class Walker {
     if (tag === "li") {
       const list = this.lists[this.lists.length - 1]
       this.flushBreak()
-      const bullet = list?.ordered ? `${list.next++}. ` : "• "
+      const own = this.ours ? (el.getAttribute("data-marker") ?? "") : null
+      const bullet = own !== null ? own && `${own} ` : list?.ordered ? `${list.next++}. ` : "• "
       // Two spaces a level: a list inside a list stays inside it.
       this.emit("  ".repeat(Math.max(0, this.lists.length - 1)) + bullet, new Map())
+      this.leadEnd = this.out.length
     }
+    if (tag === "tr") this.rowStart = this.out.length
     if ((tag === "td" || tag === "th") && el.previousElementSibling) {
+      // The end of a paragraph in the cell before is not the end of the row's line.
+      if (this.out.length > this.rowStart) this.pendingBreak = false
       this.flushBreak()
       this.emit("\t", new Map())
+      this.leadEnd = this.out.length
     }
 
     const childFrame: Frame = { marks, pre, space, inLink }
@@ -368,10 +382,14 @@ const languageOf = (pre: Element): string | undefined => {
 }
 
 /** Walk a parsed HTML document into text and entities. */
-export const htmlDocumentToContent = (doc: Document, safeUrl: UrlPolicy): PastedContent => {
-  const walker = new Walker(safeUrl)
-  const root = doc.body ?? doc.documentElement
-  if (root) walker.walk(root, { marks: new Map(), pre: false, space: "none", inLink: false })
+export const htmlDocumentToContent = (doc: Document, safeUrl: UrlPolicy): PastedContent =>
+  walked(doc.body ?? doc.documentElement, new Walker(safeUrl), "none")
+
+/** Part of a message drawn by this app (which keeps its line breaks and spaces), as text and entities. */
+export const nodeToContent = (node: Node, safeUrl: UrlPolicy): PastedContent => walked(node, new Walker(safeUrl, true), "pre")
+
+const walked = (root: Node | null, walker: Walker, space: Space): PastedContent => {
+  if (root) walker.walk(root, { marks: new Map(), pre: false, space, inLink: false })
   // Drop leading and trailing line breaks left by block boundaries.
   let text = walker.out
   let entities = walker.entities

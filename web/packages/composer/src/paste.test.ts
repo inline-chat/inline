@@ -99,6 +99,7 @@ const structure: Case[] = [
   { name: "empty line from an empty block", markup: "<div>a</div><div><br></div><div>b</div>", text: "a\n\nb" },
   { name: "br", markup: "a<br>b<br><br>c", text: "a\nb\n\nc" },
   { name: "whitespace collapsing", markup: "<p>  hello\n   world  </p>\n\n<p>\tnext</p>", text: "hello world\nnext" },
+  { name: "lists and cells whose words are paragraphs (Google Docs)", markup: "<ul><li><p>one</p></li><li><p>two</p><p>more</p></li></ul><table><tr><td><p>a</p></td><td><p>b</p></td></tr></table>", text: "• one\n• two\nmore\na\tb" },
   { name: "lists", markup: "<ul><li>one</li><li>two</li></ul><ol start=3><li>x</li><li>y</li></ol>", text: "• one\n• two\n3. x\n4. y" },
   { name: "tables", markup: "<table><tr><td>a</td><td>b</td></tr><tr><th>c</th><td>d</td></tr></table>", text: "a\tb\nc\td" },
   { name: "headings", markup: "<h1>Title</h1>text", text: "Title\ntext" },
