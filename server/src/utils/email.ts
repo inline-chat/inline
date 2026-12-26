@@ -58,6 +58,7 @@ type SendEmailContent =
   | InvitedToSpaceTemplateInput
   | InvitedToInlineTemplateInput
   | AdminActionTemplateInput
+  | LowCreditTemplateInput
 
 export const sendEmail = async (input: SendEmailInput) => {
   const template = await getTemplate(input.content)
@@ -122,6 +123,9 @@ const getTemplate = async (content: SendEmailContent): Promise<TextTemplate> => 
 
     case "adminAction":
       return AdminActionTemplate(content.variables)
+
+    case "lowCredit":
+      return LowCreditTemplate(content.variables)
   }
 }
 
@@ -161,6 +165,17 @@ interface AdminActionTemplateInput extends TemplateInput {
     ip?: string | null
     userAgent?: string | null
     timestamp: string
+  }
+}
+
+interface LowCreditTemplateInput extends TemplateInput {
+  template: "lowCredit"
+  variables: {
+    firstName: string | undefined
+    /** Absent for a personal plan. */
+    spaceName: string | undefined
+    plan: string
+    runsOut: Date
   }
 }
 
@@ -255,5 +270,21 @@ If this wasn't you, rotate credentials immediately.
 Inline Team
   `.trim()
 
+  return { subject, text }
+}
+
+export function LowCreditTemplate({ firstName, spaceName, plan, runsOut }: LowCreditTemplateInput["variables"]): TextTemplate {
+  const day = (year?: "numeric") => runsOut.toLocaleDateString("en-US", { month: "long", day: "numeric", year, timeZone: "UTC" })
+  const holder = spaceName ? `"${spaceName}"` : "Your account"
+  const subject = `${spaceName ? `Credit for "${spaceName}"` : "Your Inline credit"} runs out around ${day()}`
+  const text = `
+Hey ${firstName ? `${firstName},` : "-"}
+
+${holder} is on the Inline ${plan} plan, paid from credit. The credit lasts until about ${day("numeric")}. After that, ${spaceName ? "the space" : "your account"} moves to the Free plan.
+
+To add credit, just reply to this email.
+
+Inline Team
+  `.trim()
   return { subject, text }
 }

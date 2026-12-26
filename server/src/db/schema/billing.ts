@@ -139,7 +139,7 @@ export const billingTeamSeats = pgTable("billing_team_seats", {
 export type DbBillingTeamSeats = typeof billingTeamSeats.$inferSelect
 export type DbBillingInvoice = typeof billingInvoices.$inferSelect
 
-/** Processed checkout notifications, keyed by Stripe event id, so a replay is a no-op. */
+/** What has been handled once: checkout notifications by Stripe event id, and sent low-credit warnings. */
 export const billingEvents = pgTable("billing_events", {
   id: varchar({ length: 255 }).primaryKey(),
   orderId: varchar("order_id", { length: 64 }),
