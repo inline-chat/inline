@@ -5,12 +5,14 @@
  * once through the core and comes back from the server to every device.
  */
 
+import { effect, signal } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { ACCOUNT_NOTIFICATION_CHOICES, AccountSettings, type AccountSession } from "@inline/view/features"
+import { Note, SettingSwitch, type RowIds } from "../settings/Rows"
 import * as stylex from "@stylexjs/stylex"
 import { createSignal, createUniqueId, For, Show } from "solid-js"
 
@@ -104,6 +106,45 @@ const styles = stylex.create({
   description: { fontSize: font.sizeCallout, color: color.secondaryLabel },
   error: { margin: 0, fontSize: font.sizeCallout, color: color.destructive },
 })
+
+/** Settings > Notifications: whether a reaction to one of your messages notifies you, on every device. */
+export function ReactionsSwitch(props: { session: AccountSession; ids: RowIds }) {
+  // The session is fixed for the signed-in shell's life.
+  const settings = createModel(() => new AccountSettings(props.session))
+  // The switch moves with the press; the row says the same a moment later, or not when it is refused.
+  const shown = createModel(() => {
+    const on = signal(settings.reactionNotifications.peek())
+    return { on, dispose: effect(() => on.set(settings.reactionNotifications.get())) }
+  })
+  const [error, setError] = createSignal<string | undefined>(undefined)
+  return (
+    <>
+      <Show when={error()}>
+        {(text) => (
+          <Note tone="warning" live>
+            {text()}
+          </Note>
+        )}
+      </Show>
+      {/* Not before the settings are here: a change is saved together with the others of its group. */}
+      <Show when={settings.row.get()}>
+        <SettingSwitch
+          value={shown.on}
+          onChange={(on) => {
+            setError(undefined)
+            shown.on.set(on)
+            void settings.setReactionNotifications(on).outcome.then((outcome) => {
+              if (outcome.status !== "rejected") return
+              shown.on.set(settings.reactionNotifications.peek())
+              setError(outcome.notice.text)
+            })
+          }}
+          ids={props.ids}
+        />
+      </Show>
+    </>
+  )
+}
 
 /** Settings > Account > Privacy: whether others find you in global search (the Mac's Discovery toggle), and voice transcription. */
 const PRIVACY = {

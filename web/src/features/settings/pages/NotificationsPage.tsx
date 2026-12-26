@@ -7,7 +7,7 @@ import { Show } from "solid-js"
 import type { PermissionPrompt } from "../../notifications"
 import { permissionCopy } from "../format"
 import type { PreferencesStore } from "../preferences"
-import { Note, Row, RowAnchor, Section, SettingSwitch } from "../Rows"
+import { Note, Row, RowAnchor, Section, SettingSwitch, type RowIds } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 
 export function NotificationsPage(props: {
@@ -17,6 +17,8 @@ export function NotificationsPage(props: {
   prompt: PermissionPrompt
   /** Which messages notify, for the whole account (needs a session). */
   accountMode?: JSX.Element | undefined
+  /** The switch for reactions, for the whole account too. */
+  reactions?: ((ids: RowIds) => JSX.Element) | undefined
 }) {
   const permission = () => props.prompt.permission.get()
   const copy = () => permissionCopy(permission(), props.platform.info.kind)
@@ -53,6 +55,19 @@ export function NotificationsPage(props: {
             {props.accountMode}
           </RowAnchor>
         </Section>
+      </Show>
+
+      <Show when={props.reactions} keyed>
+        {(control) => (
+          <Section title="Notify Me For">
+            <Row
+              model={props.model}
+              item="reactionNotifications"
+              description="Notify when someone reacts to your message."
+              control={control}
+            />
+          </Section>
+        )}
       </Show>
 
       <Section title="Sound">

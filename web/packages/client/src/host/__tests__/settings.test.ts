@@ -1,6 +1,7 @@
 import {
   DialogNotificationSettings_Mode,
   NotificationSettings_Mode,
+  RpcError_Code,
   type Update,
 } from "@inline-chat/protocol/core"
 import {
@@ -33,7 +34,7 @@ type Server = {
   archived?: boolean
   translation?: boolean
   readAll: number
-  settings: { mode?: NotificationSettings_Mode; silent?: boolean }
+  settings: { mode?: NotificationSettings_Mode; silent?: boolean; reactions?: boolean }
 }
 
 const boot = async (options: { online?: boolean } = {}) => {
@@ -225,6 +226,47 @@ describe.each(cases)("$name", (scenario) => {
     await mh.until(() => scenario.shown(mh), "shown by the next core")
     await mh.synced()
     expect(await hostRecords(mh)).toBe(0)
+  })
+})
+
+describe("reaction notifications", () => {
+  const reactions = (mh: ModelHost) => settings(mh)?.notifications?.reactions
+  const asked = (mh: ModelHost) => mh.extraRpcs.filter(({ input }) => input.oneofKind === "getUserSettings").length
+
+  it("are asked for once per session, since the replica does not keep them", async () => {
+    const { mh, server } = await boot()
+    server.settings = { mode: NotificationSettings_Mode.ALL, reactions: false }
+    mh.intent("s", { kind: "updateUserSettings", patch: { notifications: { silent: true } } })
+    expect((await mh.final("s")).status).toBe("confirmed")
+    await mh.until(() => reactions(mh) === false, "from the answer")
+    await mh.stop()
+    const before = asked(mh)
+    await mh.start()
+    mh.ui.subscribeTo(3, { kind: "userSettings" })
+    await mh.until(() => reactions(mh) === false, "from the server")
+    expect(asked(mh)).toBe(before + 1)
+  })
+
+  it("change together with the settings beside them, at once, and go back when refused", async () => {
+    const { mh, server } = await boot()
+    mh.intent("m", { kind: "updateUserSettings", patch: { notifications: { mode: "mentions", silent: true } } })
+    expect((await mh.final("m")).status).toBe("confirmed")
+    mh.transport.hold()
+    mh.intent("r", { kind: "updateUserSettings", patch: { notifications: { reactions: false } } })
+    await mh.until(() => mh.ui.result("r")?.status === "accepted", "accepted")
+    expect(settings(mh)?.notifications).toMatchObject({ mode: "mentions", silent: true, reactions: false })
+    await mh.settleUntil(mh.transport.release())
+    expect((await mh.final("r")).status).toBe("confirmed")
+    const sent = mh.extraRpcs.flatMap(({ input }) => (input.oneofKind === "updateUserSettings" ? [input.updateUserSettings.userSettings] : [])).at(-1)
+    expect(sent?.notificationSettings).toMatchObject({ mode: NotificationSettings_Mode.MENTIONS, silent: true, reactions: false })
+    expect(server.settings.reactions).toBe(false)
+    const answer = mh.respond
+    mh.respond = (method, input) =>
+      input.oneofKind === "updateUserSettings" ? { error: { code: RpcError_Code.BAD_REQUEST, message: "no" } } : answer?.(method, input)
+    mh.intent("x", { kind: "updateUserSettings", patch: { notifications: { reactions: true } } })
+    expect((await mh.final("x")).status).toBe("rejected")
+    await mh.synced()
+    expect(reactions(mh)).toBe(false)
   })
 })
 

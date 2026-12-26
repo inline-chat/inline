@@ -12,7 +12,7 @@
  * Framework-free.
  */
 
-import type { AccountNotificationMode, RowKey, SettingsRow } from "@inline/core-protocol"
+import type { AccountNotificationMode, RowKey, SettingsRow, UserSettingsValue } from "@inline/core-protocol"
 import { computed, type ReadSignal, type StoreClient } from "@inline/reactive"
 import { actionHandle, type ActionHandle, type IntentTracker } from "./intent-outcome"
 
@@ -64,6 +64,17 @@ export class AccountSettings {
 
   #discoverable: ReadSignal<boolean> | undefined
 
+  /** Whether a reaction to one of the account's messages notifies (Mac Notify Me For > Reactions). Default on, as on the server. */
+  get reactionNotifications(): ReadSignal<boolean> {
+    return (this.#reactions ??= computed(() => this.row.get()?.notifications?.reactions ?? true))
+  }
+
+  #reactions: ReadSignal<boolean> | undefined
+
+  setReactionNotifications(on: boolean): ActionHandle {
+    return this.#notifications({ reactions: on })
+  }
+
   /** Whether voice messages the account sends are transcribed (Mac Privacy > Voice Messages). Default on. */
   get transcribeVoiceMessages(): ReadSignal<boolean> {
     return (this.#transcribes ??= computed(() => this.row.get()?.privacy?.transcribeVoiceMessages ?? true))
@@ -89,12 +100,15 @@ export class AccountSettings {
 
   /** Change the account-wide mode. The core keeps it through restarts and retries until the server has it. */
   setNotificationMode(mode: AccountNotificationMode): ActionHandle {
+    return this.#notifications({ mode, disableDmNotifications: mode === "onlyMentions" })
+  }
+
+  #notifications(patch: NonNullable<UserSettingsValue["notifications"]>): ActionHandle {
     const { client, intents } = this.#session
-    return actionHandle(
-      client.intent({ kind: "updateUserSettings", patch: { notifications: { mode, disableDmNotifications: mode === "onlyMentions" } } }),
-      "change your notifications",
-      { store: client.store, ...(intents ? { tracker: intents } : {}) },
-    )
+    return actionHandle(client.intent({ kind: "updateUserSettings", patch: { notifications: patch } }), "change your notifications", {
+      store: client.store,
+      ...(intents ? { tracker: intents } : {}),
+    })
   }
 
   dispose(): void {

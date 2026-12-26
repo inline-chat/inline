@@ -41,6 +41,7 @@ import {
 } from "../realtime/transactions"
 import { readFresh } from "../realtime/transactions/asked"
 import { getDialogId } from "../realtime/transactions/mappers"
+import { readReactionNotifications } from "../realtime/updates/settings"
 import {
   deleteHostRecord,
   hostRecordPayload,
@@ -625,6 +626,10 @@ export class AccountCore implements QueryAccount {
     return this.media?.resource(handle) ?? this.search?.resource(handle) ?? this.remoteSearch.resource(handle)
   }
 
+  reactionNotifications(): boolean | undefined {
+    return readReactionNotifications(this.db)
+  }
+
   agentWorkIn(chatId: ChatID): readonly AgentWork[] {
     this.agentWork.want(chatId)
     return this.agentWork.work(chatId)
@@ -806,11 +811,20 @@ export class AccountCore implements QueryAccount {
 
   private catalogRefreshQueued = false
 
-  /** Fetch the account's settings once per session when the replica has none. */
+  /**
+   * Fetch the account's settings once per session: the replica has none, or
+   * lacks what it does not store (`readReactionNotifications`). A change on
+   * its way answers with all of them, so nothing is asked then.
+   */
   ensureSettings() {
     if (this.settingsRequested || this.stopping) return
     this.settingsRequested = true
-    if (this.committed.get(DbObjectKind.UserSettings, "0")) return
+    if (
+      this.committed.get(DbObjectKind.UserSettings, "0") &&
+      (this.reactionNotifications() !== undefined || hostRecords(this.db).some((record) => hostRecordPayload(record)?.kind === "userSettings"))
+    ) {
+      return
+    }
     void this.options.track(
       this.realtime.execute(getUserSettings()).catch((error: unknown) => {
         this.settingsRequested = false

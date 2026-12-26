@@ -88,6 +88,8 @@ export type UserSettingsValue = {
     zenModeUsesDefaultRules?: boolean
     zenModeCustomRules?: string
     disableDmNotifications?: boolean
+    /** Notify when someone reacts to a message of the account. Absent: not known yet; the server's default is on. */
+    reactions?: boolean
   }
   privacy?: {
     shareTimeZone?: boolean

@@ -116,6 +116,7 @@ export const SETTINGS_ITEMS = [
     "blocked",
   ]),
   item("notifications", "Messages", "notificationMode", "Notify Me About", ["all", "only mentions", "none", "mute", "important"]),
+  item("notifications", "Notify Me For", "reactionNotifications", "Reactions", ["reaction", "emoji", "react", "notify"]),
   item("notifications", "Sound", "notificationSounds", "Notification Sounds", ["alert", "mute", "silent"]),
   item("notifications", "Badge", "appBadge", "Unread Badge", ["dock", "unread", "count", "icon", "tab title", "favicon"]),
 

@@ -107,6 +107,8 @@ export type QueryAccount = {
   roster?(scope: "chat" | "space", id: string): { loading: boolean; failed: boolean }
   /** The resource of a subscription the host answers itself (media, search), by its handle. */
   handleResource?(handle: number): ResourceValue | undefined
+  /** Whether reactions notify; not in the stored settings row. */
+  reactionNotifications?(): boolean | undefined
   /** What agents do in a chat on screen; reading it asks the server once per connection. */
   agentWorkIn?(chatId: ChatID): readonly AgentWork[]
   suggestionIn?(chatId: ChatID): string | undefined
@@ -440,7 +442,7 @@ export const computeQuery = (
     case "userSettings": {
       collect.deps.kinds.add(DbObjectKind.UserSettings)
       const settings = view.get(DbObjectKind.UserSettings, "0")
-      return collect.result(settings ? [collect.add(keyed(settingsRow(settings)))] : [])
+      return collect.result(settings ? [collect.add(keyed(settingsRow(settings, account.reactionNotifications?.())))] : [])
     }
     case "dialogFolders": {
       collect.deps.kinds.add(DbObjectKind.DialogFolder)

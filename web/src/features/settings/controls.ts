@@ -23,6 +23,8 @@ export class BoundToggle {
       pressed: source.peek(),
       disabled: options.disabled ?? false,
       onChange: (on) => {
+        // The setting changed by itself, and the switch follows: nothing to write.
+        if (source.peek() === on) return
         set(on)
         const actual = source.peek()
         if (actual !== on) this.toggle.setPressed(actual)

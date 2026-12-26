@@ -40,3 +40,4 @@ export {
 } from "./catalog"
 export { buildSearchIndex, searchSettings, type SettingsSearchEntry } from "./search"
 export { SettingsModel, type SettingsModelOptions } from "./settings-model"
+export type { RowIds } from "./Rows"

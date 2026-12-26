@@ -18,6 +18,16 @@ describe("BoundToggle", () => {
     expect(bound.toggle.pressed.peek()).toBe(true)
   })
 
+  it("does not write a change from elsewhere back", () => {
+    const source = signal(false)
+    const written: boolean[] = []
+    const bound = new BoundToggle(source, (on) => void written.push(on))
+    source.set(true)
+    expect(bound.toggle.pressed.peek()).toBe(true)
+    expect(written).toEqual([])
+    bound.dispose()
+  })
+
   it("springs back when the write is refused", () => {
     const source = signal(false)
     const bound = new BoundToggle(source, () => {})

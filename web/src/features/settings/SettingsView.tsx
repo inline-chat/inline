@@ -47,7 +47,7 @@ export function SettingsView(props: SettingsViewProps) {
         onNavigate: onNavigate(),
         // Search finds what the pages show.
         items: SETTINGS_ITEMS.filter(
-          (item) => (item.id !== "clearCachedMedia" || canClearMedia()) && (item.id !== "notificationMode" || hasAccount()),
+          (item) => (item.id !== "clearCachedMedia" || canClearMedia()) && ((item.id !== "notificationMode" && item.id !== "reactionNotifications") || hasAccount()),
         ),
         platform: untrack(() => props.platform.info.shortcutModifier) === "meta" ? "mac" : "other",
         ...untrack(() => (props.clock ? { clock: props.clock } : {})),
@@ -172,6 +172,7 @@ function PageBody(props: { model: SettingsModel; page: SettingsPage | undefined;
           platform={props.view.platform}
           prompt={props.prompt}
           accountMode={props.view.account?.notificationMode}
+          reactions={props.view.account?.reactionNotifications}
         />
       </Match>
       <Match when={pageId() === "data"}>

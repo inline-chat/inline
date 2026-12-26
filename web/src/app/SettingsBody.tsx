@@ -10,8 +10,8 @@ import { createModel } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
 import { detectPlatform } from "@inline/view"
 import { createMemo, Show } from "solid-js"
-import { BotsSection, DeviceSessions, NotificationModePicker, PrivacyControl, ProfileEditor } from "../features/account-panes"
-import { SettingsView, UnsentMessages } from "../features/settings"
+import { BotsSection, DeviceSessions, NotificationModePicker, PrivacyControl, ProfileEditor, ReactionsSwitch } from "../features/account-panes"
+import { SettingsView, UnsentMessages, type RowIds } from "../features/settings"
 import type { PaneViewProps } from "./PaneArea"
 import { SettingsPaneModel } from "./settings-pane"
 
@@ -42,6 +42,7 @@ export function SettingsBody(props: Omit<PaneViewProps, "leading" | "trailing">)
           profileEditor: <ProfileEditor session={session()} />,
           devices: <DeviceSessions session={session()} />,
           notificationMode: <NotificationModePicker session={session()} />,
+          reactionNotifications: (ids: RowIds) => <ReactionsSwitch session={session()} ids={ids} />,
           privacy: {
             appearInGlobalSearch: <PrivacyControl session={session()} setting="appearInGlobalSearch" />,
             transcribeVoiceMessages: <PrivacyControl session={session()} setting="transcribeVoiceMessages" />,

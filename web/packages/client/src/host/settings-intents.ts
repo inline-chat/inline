@@ -47,7 +47,7 @@ import {
   UpdateUserSettingsTransaction,
   type UpdateUserSettingsContext,
 } from "../realtime/transactions/update-user-settings"
-import type { UserSettingsPatch } from "../realtime/updates/settings"
+import { readUserSettings, type UserSettingsPatch } from "../realtime/updates/settings"
 import { dialogPlace } from "./dialog-place"
 import { commitHostWork, sendHostWork, type HostRecordPayload } from "./durable"
 import { rejectionReason } from "./errors"
@@ -108,6 +108,7 @@ export const settingsPatch = (patch: ProtocolSettingsPatch | undefined): UserSet
       !isBool(notifications.zenModeRequiresMention) ||
       !isBool(notifications.zenModeUsesDefaultRules) ||
       !isBool(notifications.disableDmNotifications) ||
+      !isBool(notifications.reactions) ||
       !isText(notifications.zenModeCustomRules, 16_384)
     ) {
       return undefined
@@ -238,6 +239,8 @@ export const runSettingsIntent = async (
   if (intent.kind === "updateUserSettings") {
     const patch = settingsPatch(intent.patch)
     if (!patch) return invalid()
+    // The server takes what this group leaves out as its default, so a change to one of them goes with the others.
+    if (patch.notifications) patch.notifications = { ...readUserSettings(account.db)?.notifications, ...patch.notifications }
     return runHostDurable(account, tx, "userSettings", updateUserSettings(patch), report, now)
   }
   const peerId = inputPeerForChat(account.db, intent.chatId)

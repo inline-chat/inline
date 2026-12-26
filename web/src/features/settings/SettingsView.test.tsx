@@ -64,6 +64,7 @@ it("finds every section of the Account and Notifications pages", async () => {
     devices: "(controls)",
     privacy: { appearInGlobalSearch: "(controls)", transcribeVoiceMessages: "(controls)" },
     notificationMode: "(controls)",
+    reactionNotifications: () => "(switch)",
   }
   for (const page of ["account", "notifications"] as const) {
     show({ page, account })

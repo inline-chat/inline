@@ -51,6 +51,15 @@ describe("AccountSettings", () => {
     })
   })
 
+  it("reads and sets whether reactions notify, on until the server says otherwise", async () => {
+    const s = await setup()
+    expect(s.settings.reactionNotifications.peek()).toBe(true)
+    await s.show({ kind: "settings", id: "account", notifications: { mode: "all", reactions: false } })
+    expect(s.settings.reactionNotifications.peek()).toBe(false)
+    s.settings.setReactionNotifications(true)
+    expect(s.endpoint.commands("intent").at(-1)!.intent).toEqual({ kind: "updateUserSettings", patch: { notifications: { reactions: true } } })
+  })
+
   it("reads and sets the privacy switches, both on until the server says otherwise", async () => {
     const s = await setup()
     expect(s.settings.appearInGlobalSearch.peek()).toBe(true)
