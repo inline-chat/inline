@@ -373,7 +373,7 @@ export class ShellModel {
         typeToFocus: () => {
           this.focusComposer()
         },
-        restoreFocus: () => this.restoreFocus(),
+        restoreFocus: (byPointer) => this.restoreFocus(byPointer),
         unsaved: () => (this.#pageForms?.unsaved ?? false) || (this.attachments?.unsaved ?? false),
       }),
     )
@@ -726,17 +726,20 @@ export class ShellModel {
 
   /**
    * Focus fell to the page after its element went away: composer, else message
-   * list, else the pane (Settings, say), else, with nothing open, the sidebar.
+   * list, else the pane (Settings, say), else, with nothing open, the sidebar
+   * (the empty pane while that is hidden).
    * On a phone the composer only when the user was typing in it: focusing it
-   * opens the keyboard over the chat.
+   * opens the keyboard over the chat. After a press (`byPointer`) a row of the
+   * sidebar shows no focus ring; the others have none.
    */
-  restoreFocus(): void {
+  restoreFocus(byPointer?: boolean): void {
     if ((!this.narrow.peek() || this.#wasInComposer) && this.focusComposer()) return
     const { focusedPaneId, focusedDestination } = this.session.workspace
     const paneId = focusedPaneId.peek()
     if (this.#timelines.get(paneId)?.()) return
-    if (focusedDestination.peek().kind !== "empty" && this.#paneFrames.get(paneId)?.()) return
-    if (!this.sidebarCollapsed.peek()) this.#focusSidebarNow()
+    const listShows = !this.sidebarCollapsed.peek()
+    if ((focusedDestination.peek().kind !== "empty" || !listShows) && this.#paneFrames.get(paneId)?.()) return
+    if (listShows) this.#focusSidebarNow(byPointer)
   }
 
   dispose(): void {
@@ -763,8 +766,8 @@ export class ShellModel {
     this.#paneFrames.clear()
   }
 
-  #focusSidebarNow(): boolean {
-    if (this.sidebarHandle.focus()) return true
+  #focusSidebarNow(quiet?: boolean): boolean {
+    if (this.sidebarHandle.focus(quiet)) return true
     const sidebar = this.#sidebar
     if (!sidebar) return false
     const target =

@@ -17,7 +17,7 @@ import * as stylex from "@stylexjs/stylex"
 import { For, Show, type Component } from "solid-js"
 import { ChatPane } from "../features/chat"
 import { ChunkPane } from "./ChunkPane"
-import { focusWithoutScroll } from "./focus"
+import { focusOnce } from "./focus"
 import { InlineMark } from "./icons"
 import { destinationOf, destinationTitle, paneViewKind, type PaneViewKind } from "./pane-registry"
 import { Problem } from "./Problem"
@@ -188,13 +188,6 @@ const onCapture =
   (type: string, listener: () => void) =>
   (element: HTMLElement): void =>
     element.addEventListener(type, listener, true)
-
-/** Focus something a click must not focus: it can hold focus only this once. */
-const focusOnce = (element: HTMLElement): boolean => {
-  element.tabIndex = -1
-  element.addEventListener("blur", () => element.removeAttribute("tabindex"), { once: true })
-  return focusWithoutScroll(element)
-}
 
 function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: PaneState; separated: boolean; showToggle: boolean }) {
   const destination = () => props.pane.entries[props.pane.index]?.destination ?? emptyDestination

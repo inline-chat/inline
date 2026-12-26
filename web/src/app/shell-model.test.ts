@@ -104,15 +104,29 @@ describe("ShellModel", () => {
       calls.push("pane")
       return true
     })
-    // Nothing is open: the list of chats is where to go on.
+    // Nothing is open: the list of chats is where to go on, and the pane only while that is hidden.
     s.hooks()?.restoreFocus()
     expect(calls).toEqual([])
+    s.shell.toggleSidebar()
+    s.hooks()?.restoreFocus()
+    expect(calls.splice(0)).toEqual(["pane"])
+    s.shell.toggleSidebar()
     s.session.workspace.open({ kind: "settings" })
     s.hooks()?.restoreFocus()
     expect(calls).toEqual(["pane"])
     unregister()
     s.hooks()?.restoreFocus()
     expect(calls).toEqual(["pane"])
+  })
+
+  it("focuses the sidebar without a ring when a press is what lost the focus", () => {
+    const s = setup()
+    const calls: (boolean | undefined)[] = []
+    s.shell.sidebarHandle.bind({ focus: (quiet) => (calls.push(quiet), true), revealSelected: () => false, snapshot: () => undefined as never })
+    s.hooks()?.restoreFocus(true)
+    s.hooks()?.restoreFocus(false)
+    s.shell.focusSidebar()
+    expect(calls).toEqual([true, false, undefined])
   })
 
   it("shows a collapsed sidebar before focusing it", () => {

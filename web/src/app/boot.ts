@@ -353,7 +353,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   runtimeRef = runtime
 
   bindWindowKeyboard(window, runtime.app.keyboard)
-  bindFocusGuard(window, () => runtime.restoreFocus())
+  bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
   for (const spec of appearanceCommands(appearance)) runtime.app.registry.register(spec)
 
   // The chunks (view-chunks.ts, which the bundle measurement reads too).

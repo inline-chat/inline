@@ -121,8 +121,8 @@ export type ShellHooks = {
   readonly focusRegion: (region: FocusRegion) => void
   /** A character was typed outside any field: focus the composer of the focused pane. */
   readonly typeToFocus: () => void
-  /** Focus left a removed element (a closed layer, a swapped chat): put it somewhere useful. */
-  readonly restoreFocus: () => void
+  /** Focus left an element that went (a closed layer, a swapped chat): put it somewhere useful, without a ring after a press (`byPointer`). */
+  readonly restoreFocus: (byPointer?: boolean) => void
   /** Whether a form the shell holds has something only this window has. */
   readonly unsaved?: () => boolean
 }
@@ -358,9 +358,9 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     }
   }
 
-  /** Focus left a removed element; the shell decides where it goes. */
-  restoreFocus(): void {
-    this.#shell?.restoreFocus()
+  /** Focus left an element that went; the shell decides where it goes. */
+  restoreFocus(byPointer?: boolean): void {
+    this.#shell?.restoreFocus(byPointer)
   }
 
   dismissSignedOutReason(): void {

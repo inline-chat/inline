@@ -7,7 +7,7 @@
  */
 
 export type SidebarHandleTarget = {
-  focus(): boolean
+  focus(quiet?: boolean): boolean
   revealSelected(): boolean
   /** Plain data about the list (window, focus, unread below), for labs and tests. */
   snapshot(): SidebarSnapshot
@@ -34,9 +34,9 @@ export type SidebarSnapshot = {
 export class SidebarHandle {
   #target: SidebarHandleTarget | undefined
 
-  /** Move keyboard focus into the list: the selected chat, else the last focused or the first row. */
-  focus(): boolean {
-    return this.#target?.focus() ?? false
+  /** Move keyboard focus into the list: the selected chat, else the last focused or the first row. `quiet`: without its ring. */
+  focus(quiet?: boolean): boolean {
+    return this.#target?.focus(quiet) ?? false
   }
 
   /** Scroll the selected chat into view. */

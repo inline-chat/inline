@@ -483,7 +483,7 @@ export class SidebarController {
     if (options.handle) {
       this.#disposers.push(
         options.handle.bind({
-          focus: () => this.focus(),
+          focus: (quiet) => this.focus(quiet),
           revealSelected: () => this.revealSelected(),
           snapshot: () => this.snapshot(),
         }),
@@ -591,18 +591,18 @@ export class SidebarController {
 
   // MARK: Commands
 
-  /** Focus the current row (the "focus sidebar" command). */
-  focus(): boolean {
+  /** Focus the current row (the "focus sidebar" command). `quiet`: without its ring, after a press. */
+  focus(quiet?: boolean): boolean {
     const key = this.currentKey.peek()
     if (key === undefined) {
       this.#listbox?.focus({ preventScroll: true })
       return this.#listbox !== null
     }
-    return this.focusKey(key)
+    return this.focusKey(key, quiet)
   }
 
   /** Move keyboard focus to `key`'s row, scrolling it into view. */
-  focusKey(key: RowKey): boolean {
+  focusKey(key: RowKey, quiet?: boolean): boolean {
     const index = this.#index.peek().get(key)
     if (index === undefined || this.#disposed) return false
     this.#focusHint = index
@@ -614,7 +614,8 @@ export class SidebarController {
     const element = this.#elementOf(key)
     if (element) {
       this.#pendingFocus = undefined
-      element.focus({ preventScroll: true })
+      // `focusVisible` is newer than TypeScript's list; a browser without it decides for itself.
+      element.focus({ preventScroll: true, ...(quiet ? { focusVisible: false } : {}) } as FocusOptions)
     } else {
       // A new slot, whose row the view creates on the next update (the current row is always in the window).
       this.#pendingFocus = key

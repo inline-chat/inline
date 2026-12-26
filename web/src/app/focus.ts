@@ -11,11 +11,13 @@
  *   (`sidebar`, `timeline`, `composer`); a `focusin` listener tells the
  *   dispatcher which region has focus, so region-scoped commands (Escape in
  *   the message list) resolve.
- * - The focus guard: when the focused element is removed (a chat swapped
- *   out, a layer closed whose trigger is gone), focus would fall to `body`.
- *   The guard notices at the next frame and asks the shell to put it back.
+ * - The focus guard: when the focused element is removed, hidden, disabled or
+ *   made inert (a chat swapped out, a button that goes with what it did, a
+ *   layer closed whose trigger is gone), focus would fall to `body`.
+ *   The guard notices at the next frame and asks the shell to put it back,
+ *   or puts it in the modal dialog that is open.
  *   It never acts when focus moved to `body` because the user clicked
- *   somewhere unfocusable (the element is still connected), so a text
+ *   somewhere unfocusable (the element could still hold it), so a text
  *   selection in the timeline is never disturbed.
  */
 
@@ -42,9 +44,11 @@ export type KeyboardLike = {
   readonly hasModalLayer: { peek(): boolean }
 }
 
+/** The modal dialog that is open, if any: nothing behind it can be used. */
+const modalDialog = (doc: Document) => [...doc.querySelectorAll<HTMLElement>('dialog[open][aria-modal="true"]')].at(-1)
+
 /** A modal dialog without a keyboard layer of its own is open: no command runs behind it. */
-const dialogHasKeyboard = (doc: Document, keyboard: KeyboardLike): boolean =>
-  !keyboard.hasModalLayer.peek() && doc.querySelector('dialog[open][aria-modal="true"]') !== null
+const dialogHasKeyboard = (doc: Document, keyboard: KeyboardLike): boolean => !keyboard.hasModalLayer.peek() && !!modalDialog(doc)
 
 /** Bind the window's keyboard and focus regions. Returns the unbind function. */
 export const bindWindowKeyboard = (win: Window, keyboard: KeyboardLike): (() => void) => {
@@ -63,23 +67,45 @@ export const bindWindowKeyboard = (win: Window, keyboard: KeyboardLike): (() => 
   }
 }
 
-/** Watches for focus lost to a removed element. Returns the unbind function. */
-export const bindFocusGuard = (win: Window, restore: () => void): (() => void) => {
+/** Whether it could have the focus again: still in the page, shown and in use. */
+const canHoldFocus = (element: Element): boolean =>
+  element.isConnected &&
+  element.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true }) &&
+  !element.matches(":disabled") &&
+  !element.closest("[inert]")
+
+/**
+ * Watches for focus lost by an element that can no longer hold it. `restore` is told whether the
+ * last thing the user did was a press: no focus ring may show then. Returns the unbind function.
+ */
+export const bindFocusGuard = (win: Window, restore: (byPointer: boolean) => void): (() => void) => {
   const doc = win.document
   let scheduled = false
+  let byPointer = false
+  const onInput = (event: Event) => {
+    // A modifier alone, or a click with one held, is not the keyboard at work.
+    if (!/^(Shift|Control|Alt|Meta)$/.test((event as KeyboardEvent).key)) byPointer = event.type === "pointerdown"
+  }
   const onFocusOut = (event: FocusEvent) => {
-    const left = event.target as Node | null
+    const left = event.target as Element | null
     if (event.relatedTarget !== null || !left || scheduled) return
     scheduled = true
     win.requestAnimationFrame(() => {
       scheduled = false
       const active = doc.activeElement
       const lost = active === null || active === doc.body
-      if (lost && !left.isConnected && doc.hasFocus()) restore()
+      if (!lost || !doc.hasFocus() || canHoldFocus(left)) return
+      const dialog = modalDialog(doc)
+      if (dialog) focusOnce(dialog)
+      else restore(byPointer)
     })
   }
   doc.addEventListener("focusout", onFocusOut)
-  return () => doc.removeEventListener("focusout", onFocusOut)
+  for (const type of ["pointerdown", "keydown"]) doc.addEventListener(type, onInput, true)
+  return () => {
+    doc.removeEventListener("focusout", onFocusOut)
+    for (const type of ["pointerdown", "keydown"]) doc.removeEventListener(type, onInput, true)
+  }
 }
 
 /** Focus an element without scrolling the page (`timeline-and-composer.md`, "Feel"). */
@@ -87,4 +113,11 @@ export const focusWithoutScroll = (element: HTMLElement | null | undefined): boo
   if (!element) return false
   element.focus({ preventScroll: true })
   return element.ownerDocument.activeElement === element
+}
+
+/** Focus something a click must not focus: it can hold focus only this once. */
+export const focusOnce = (element: HTMLElement): boolean => {
+  element.tabIndex = -1
+  element.addEventListener("blur", () => element.removeAttribute("tabindex"), { once: true })
+  return focusWithoutScroll(element)
 }
