@@ -9,7 +9,7 @@ import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import { SIDEBAR_PANE, ShellModel } from "./shell-model"
 import { coreHarness, memoryStorage, microtasks } from "./test-fixtures"
 
-const setup = (stored?: string) => {
+const setup = (stored?: string, options: { threadsInSidePane?: () => boolean } = {}) => {
   const time = manualTime()
   const harness = coreHarness(time)
   const userId = "7" as UserID
@@ -30,6 +30,7 @@ const setup = (stored?: string) => {
     session,
     toasts: new ToastQueue({ clock: createManualClock() }),
     nextFrame: (fn) => void frames.push(fn),
+    ...options,
   })
   return { session, storage, shell, userId, hooks: () => shellHooks, frames }
 }
@@ -40,6 +41,19 @@ const composer = (calls: string[], name: string) => ({
     return true
   },
   focused: signal(false),
+})
+
+describe("Reply in Thread in a message's menu", () => {
+  it.each([false, true])("opens the thread where the setting says: beside the chat is %s", (beside) => {
+    const { session, shell } = setup(undefined, { threadsInSidePane: () => beside })
+    const parent = { kind: "chat", chatId: toChatId("5") } as const
+    session.workspace.open(parent)
+    void session.actions.replyInThread({ chatId: "5", messageId: "1", rowId: "5:1", row: { replies: { chatId: "6" } } } as never)
+    const shown = session.workspace.panes.peek().map(({ id }) => session.workspace.destination(id))
+    const thread = { kind: "thread", parentChatId: "5", threadId: "6" }
+    expect(shown).toEqual(beside ? [parent, thread] : [thread])
+    shell.dispose()
+  })
 })
 
 describe("ShellModel", () => {

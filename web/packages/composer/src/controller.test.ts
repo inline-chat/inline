@@ -269,6 +269,15 @@ describe("draft persistence", () => {
       expect(controller.doc.peek().text).toBe("stored")
     })
 
+    it("sends without the stored draft while nothing of it was shown", async () => {
+      const cases = [starting(), starting({ text: "half a", revision: 6 }), setup()]
+      for (const { controller } of cases) {
+        controller.insertText("hello")
+        void controller.send()
+      }
+      expect(cases.map(({ sent }) => sent[0]!.keepDraft)).toEqual([true, undefined, undefined])
+    })
+
     it("shows the stored draft after a message was sent", async () => {
       const { controller, settle } = starting()
       controller.insertText("sent early")

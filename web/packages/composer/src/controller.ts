@@ -78,6 +78,8 @@ export type SendRequest = {
   entities: ComposerEntity[]
   /** The document revision that was sent; the draft revision it consumes. */
   revision: number
+  /** The stored draft is not known yet and none of it was shown: the send leaves it where it is. */
+  keepDraft?: true
   replyTo?: ReplyTarget
   edit?: EditTarget
   /** Send without notifying the recipients. Set by the host, not the controller. */
@@ -433,6 +435,7 @@ export const createComposerController = (options: ComposerOptions) => {
       revision: current.revision,
     }
     if (replyTo && !target) request.replyTo = replyTo
+    if (!target && stored === undefined && from.length === 0 && savedUnseen.length === 0) request.keepDraft = true
     if (target) {
       request.edit = target
       return editAtOnce(target, content, request)

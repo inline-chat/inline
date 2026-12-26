@@ -135,6 +135,8 @@ export type ShellModelOptions = {
   readonly copyText?: (text: string) => Promise<boolean> | void
   /** This page's origin, for message links. Default the app's. */
   readonly origin?: string
+  /** Whether reply threads open beside the chat (`preferences.replyThreadsInSidePane`). */
+  readonly threadsInSidePane?: () => boolean
   /** The media viewer's chunk. Without it, photos do not open. */
   readonly mediaViewerChunk?: MediaViewerChunkSource
   /** The app's keyboard, for the viewer's modal layer. */
@@ -255,7 +257,10 @@ export class ShellModel {
       copyText: (text) => options.copyText?.(text),
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
       ...(options.origin !== undefined ? { origin: options.origin } : {}),
-      open: (destination, intent) => void this.session.workspace.open(destination, intent ? { intent } : {}),
+      open: (destination, intent) => {
+        const beside = destination.kind === "thread" && options.threadsInSidePane?.()
+        this.session.workspace.open(destination, { intent: intent ?? (beside ? "otherPane" : "here") })
+      },
       renameThread: (chatId) => {
         this.renaming.set(chatId)
         this.session.workspace.open({ kind: "chatInfo", chatId })

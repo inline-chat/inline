@@ -42,6 +42,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         document,
         copyText: services.copyText,
         origin: location.origin,
+        threadsInSidePane: () => services.preferences.replyThreadsInSidePane.peek(),
         mediaViewerChunk: services.views.mediaViewer,
         keyboard: services.runtime.app.keyboard,
         quickSearch: async () => {
