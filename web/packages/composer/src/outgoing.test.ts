@@ -33,6 +33,19 @@ describe("prepareOutgoingText", () => {
     ])
   })
 
+  it("keeps the brackets an address opened itself, typed plainly or in Markdown", () => {
+    const wiki = "https://en.wikipedia.org/wiki/Swift_(programming_language)"
+    expect(pick(wiki).entities).toEqual([{ type: "url", text: wiki }])
+    expect(pick(`(see ${wiki}).`).entities).toEqual([{ type: "url", text: wiki }])
+    expect(pick("(https://inline.chat/docs)").entities).toEqual([{ type: "url", text: "https://inline.chat/docs" }])
+    expect(pick("inline.chat/a_(b)!").entities).toEqual([{ type: "url", text: "inline.chat/a_(b)" }])
+    expect(pick(`a [language](${wiki}) b`)).toEqual({ text: "a language b", entities: [{ type: "textUrl", text: "language", url: wiki }] })
+    expect(pick("([docs](https://inline.chat/docs))")).toEqual({
+      text: "(docs)",
+      entities: [{ type: "textUrl", text: "docs", url: "https://inline.chat/docs" }],
+    })
+  })
+
   it("links markdown links, URLs and emails, without eating sentence punctuation", () => {
     expect(pick("Read [the docs](https://inline.chat/docs). Also https://github.com/inline, inline.chat or mo@inline.chat.")).toEqual({
       text: "Read the docs. Also https://github.com/inline, inline.chat or mo@inline.chat.",

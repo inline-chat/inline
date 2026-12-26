@@ -102,7 +102,8 @@ const RULES: readonly Rule[] = [
   },
   { pattern: /`([^`\n]+)`/g, open: () => 1, close: () => 1, entity: () => ({ type: "code" }) },
   {
-    pattern: /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g,
+    // The address may hold brackets of its own, one level deep (`.../Swift_(language)`).
+    pattern: /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)(?:\([^\s()]*\)|[^\s)])+)\)/g,
     open: () => 1,
     close: (match) => (match[2]?.length ?? 0) + 3,
     entity: (match) => ({ type: "textUrl", url: match[2] ?? "" }),
@@ -176,7 +177,18 @@ const URL_PATTERN = new RegExp(
 )
 const EMAIL_PATTERN = /(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])/g
 /** Punctuation that ends a sentence, not a link. */
-const TRAILING = /[.,;:!?)\]}'"*_~]+$/
+const TRAILING = /[.,;:!?)\]}'"*_~]/
+
+/** `value` without the punctuation after it. A closing bracket goes only when the link did not open it (Mac `trimTrailingPunctuation`). */
+const trimTrailing = (value: string): string => {
+  let unopened = value.split(")").length - value.split("(").length
+  let stop = value.length
+  while (stop > 0 && TRAILING.test(value[stop - 1]!)) {
+    if (value[stop - 1] === ")" && unopened-- <= 0) break
+    stop--
+  }
+  return value.slice(0, stop)
+}
 
 /** Entities a link, an address or a command may sit inside: styles and quotes. */
 const CONTAINERS = new Set<Entity["type"]>(["bold", "italic", "underline", "strikethrough", "highlight", "blockquote"])
@@ -185,7 +197,7 @@ const detect = (state: OutgoingText, pattern: RegExp, type: "url" | "email"): Ou
   const found: Entity[] = []
   pattern.lastIndex = 0
   for (let match = pattern.exec(state.text); match; match = pattern.exec(state.text)) {
-    const value = match[0].replace(TRAILING, "")
+    const value = trimTrailing(match[0])
     const start = match.index
     const stop = start + value.length
     if (value.length === 0) continue
