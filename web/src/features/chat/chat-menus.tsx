@@ -64,7 +64,7 @@ export class ChatMenus {
   /** "…": the everyday items of the Mac toolbar's menu. */
   more(): MenuEntry[] {
     const { actions, chatId, dialog, session } = this.options
-    untracked(() => this.#followRole())
+    untracked(() => this.followRole())
     const row = dialog.get()
     const archived = row?.archived === true
     const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true
@@ -159,8 +159,8 @@ export class ChatMenus {
     return row?.kind === "member" ? (row as MemberRow) : undefined
   }
 
-  /** The viewer's role in the thread's space, for Delete History: asked for with the first menu, kept while the strip is there. */
-  #followRole(): void {
+  /** The viewer's role in the thread's space, for Delete History: asked for as the pointer or focus nears "…", so the menu opens with all its items, and kept while the strip is there. */
+  followRole(): void {
     const chat = this.#chat()
     if (this.#stopSpace || !chat?.spaceId || chat.peerUserId !== undefined) return
     const handle = this.options.session.client.subscribe({ kind: "spaceMembers", spaceId: chat.spaceId })

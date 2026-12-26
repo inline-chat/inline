@@ -67,6 +67,13 @@ describe("the chat's menu", () => {
     expect(labels(menus.more())).toEqual(["Chat Info", "-", "Mark as Unread", "Archive", "-", "Leave Chat…"])
   })
 
+  it("has the viewer's role before the menu opens when the pointer came near first", async () => {
+    const { t, menus } = await setup({ createdBy: me, spaceId })
+    menus.followRole()
+    menus.more()
+    expect(asked(t, "spaceMembers")).toBe(1)
+  })
+
   it("asks once for the viewer's role in the space, with the first menu, and lets it go with the strip", async () => {
     const { t, menus } = await setup({ createdBy: me, spaceId })
     expect(asked(t, "spaceMembers")).toBe(0)

@@ -74,6 +74,11 @@ class ToolbarModel {
       chunk && untracked(() => new chunk.ChatMenus({ session, chatId: chat.chatId, dialog: this.dialog, actions: this.#toolbar })))
   }
 
+  /** The pointer or focus is on "…". */
+  nearMore(): void {
+    untracked(() => this.menus()?.followRole())
+  }
+
   dispose(): void {
     this.#stopChat()
     this.notifications.dispose()
@@ -148,6 +153,8 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         icon={<MoreIcon />}
         size="small"
         aria-haspopup="menu"
+        onPointerEnter={() => model.nearMore()}
+        onFocus={() => model.nearMore()}
         onClick={(event) => model.more.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
       />
       <LazyMenuContent menu={model.more} />
