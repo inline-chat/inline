@@ -389,17 +389,21 @@ pub(super) fn load_account_files(
             .into());
         }
     };
-    follow_moved_codex_executables(&mut account);
+    follow_moved_codex_executables(&mut account, crate::agents::harness_search_directories);
     Ok((account, secrets))
 }
 
-/// ChatGPT updates can move the bundled Codex out from under a saved path, and
-/// nothing reruns setup for the owner, so follow the move on every load.
-fn follow_moved_codex_executables(account: &mut AccountBridgeConfig) {
+/// ChatGPT and Codex updates can take the saved path away, and nothing reruns
+/// setup for the owner, so follow the same installation on every load.
+pub(super) fn follow_moved_codex_executables(
+    account: &mut AccountBridgeConfig,
+    directories: impl Fn() -> Vec<PathBuf>,
+) {
+    use inline_agent_driver_codex::{codex_command_for, moved_chatgpt_codex_executable};
     for provider in &mut account.providers {
         if provider.provider_id == "codex"
-            && let Some(executable) =
-                inline_agent_driver_codex::moved_chatgpt_codex_executable(&provider.executable)
+            && let Some(executable) = moved_chatgpt_codex_executable(&provider.executable)
+                .or_else(|| codex_command_for(&provider.executable, directories()))
         {
             provider.executable = executable;
         }

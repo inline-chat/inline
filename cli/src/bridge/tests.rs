@@ -599,6 +599,26 @@ fn loading_follows_chatgpt_moving_its_bundled_codex() {
     assert_eq!(loaded.providers[0].executable, moved);
 }
 
+#[cfg(unix)]
+#[test]
+fn loading_follows_a_codex_update_that_deleted_the_saved_release() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = fs::canonicalize(directory.path()).expect("root");
+    let bin = root.join("bin");
+    let updated = root.join("releases/0.177.0/bin/codex");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::create_dir_all(updated.parent().expect("release")).expect("release");
+    fs::write(&updated, "").expect("codex");
+    set_file_mode(&updated, 0o755).expect("make executable");
+    std::os::unix::fs::symlink(&updated, bin.join("codex")).expect("command");
+    let (mut account, _) = account_fixture();
+    account.providers[0].executable = root.join("releases/0.176.0/bin/codex");
+
+    follow_moved_codex_executables(&mut account, || vec![bin.clone()]);
+
+    assert_eq!(account.providers[0].executable, bin.join("codex"));
+}
+
 #[test]
 fn interrupted_first_setup_ignores_orphaned_secrets_and_retries_cleanly() {
     let directory = tempfile::tempdir().expect("tempdir");

@@ -181,7 +181,8 @@ async fn discover_candidates(
             });
             break;
         }
-        let Some(executable) = resolve_executable_candidate(&candidate.executable) else {
+        let Some((command, executable)) = resolve_executable_candidate(&candidate.executable)
+        else {
             attempts.push(CodexRuntimeAttempt {
                 source: candidate.source,
                 failure: CodexRuntimeFailure::Unavailable,
@@ -203,7 +204,7 @@ async fn discover_candidates(
             continue;
         }
 
-        let probe = match probe_candidate(&executable).await {
+        let probe = match probe_candidate(&command).await {
             Ok(probe) => probe,
             Err(error) => {
                 attempts.push(CodexRuntimeAttempt {
@@ -325,21 +326,89 @@ pub fn moved_chatgpt_codex_executable(configured: &Path) -> Option<PathBuf> {
     executable.is_file().then_some(executable)
 }
 
-fn resolve_executable_candidate(executable: &Path) -> Option<PathBuf> {
+/// The `codex` command in `directories` that runs the installation `saved`
+/// belongs to. Setup used to save the file behind the command, inside a
+/// release folder that a Codex update deletes, and nothing reruns setup for the
+/// owner. Only the version in the path may differ: another installation is
+/// never picked. `None` when `saved` needs no change.
+pub fn codex_command_for(
+    saved: &Path,
+    directories: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    if saved.is_symlink() || is_chatgpt_bundled_codex_path(saved) {
+        return None;
+    }
+    let mut updated = None;
+    let mut in_place = false;
+    for directory in directories {
+        if !directory.is_absolute() {
+            continue;
+        }
+        let Some((command, target)) = resolve_command(&directory.join("codex")) else {
+            continue;
+        };
+        if command == target {
+            in_place |= command == saved;
+        } else if target == saved {
+            return Some(command);
+        } else if updated.is_none() && differs_only_in_version(&target, saved) {
+            updated = Some(command);
+        }
+    }
+    updated.filter(|_| !in_place)
+}
+
+/// `releases/0.176.0/bin/codex` and `releases/0.177.0/bin/codex`.
+fn differs_only_in_version(left: &Path, right: &Path) -> bool {
+    let is_version = |part: std::path::Component<'_>| {
+        part.as_os_str().to_str().is_some_and(|part| {
+            part.strip_prefix('v')
+                .unwrap_or(part)
+                .starts_with(|first: char| first.is_ascii_digit())
+        })
+    };
+    if left.components().count() != right.components().count() {
+        return false;
+    }
+    let mut different = left
+        .components()
+        .zip(right.components())
+        .filter(|(left, right)| left != right);
+    matches!(
+        (different.next(), different.next()),
+        (Some((left, right)), None) if is_version(left) && is_version(right)
+    )
+}
+
+/// The command to run and save for an executable, and the file it runs now.
+fn resolve_executable_candidate(executable: &Path) -> Option<(PathBuf, PathBuf)> {
     if executable.components().count() == 1 {
         let search_path = std::env::var_os("PATH")?;
         return resolve_executable_in_paths(executable, std::env::split_paths(&search_path));
     }
-    canonical_executable(executable)
+    resolve_command(executable)
 }
 
 fn resolve_executable_in_paths(
     executable: &Path,
     paths: impl IntoIterator<Item = PathBuf>,
-) -> Option<PathBuf> {
+) -> Option<(PathBuf, PathBuf)> {
     paths
         .into_iter()
-        .find_map(|directory| canonical_executable(&directory.join(executable)))
+        .find_map(|directory| resolve_command(&directory.join(executable)))
+}
+
+/// The command keeps its own link, which an update points at the new version,
+/// in the real folder it is in: some version managers put a folder on the PATH
+/// that lasts only as long as one terminal. ChatGPT's Codex runs from its
+/// signed binary.
+fn resolve_command(executable: &Path) -> Option<(PathBuf, PathBuf)> {
+    let target = canonical_executable(executable)?;
+    if is_chatgpt_bundled_codex_path(&target) {
+        return Some((target.clone(), target));
+    }
+    let folder = std::fs::canonicalize(executable.parent()?).ok()?;
+    Some((folder.join(executable.file_name()?), target))
 }
 
 fn canonical_executable(executable: &Path) -> Option<PathBuf> {
@@ -703,7 +772,7 @@ mod tests {
         #[cfg(unix)]
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-        let resolved = resolve_executable_in_paths(
+        let (resolved, _) = resolve_executable_in_paths(
             Path::new("codex-test-runtime"),
             [directory.path().to_owned()],
         )
@@ -769,6 +838,156 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("0.71.0"));
         assert!(!error.to_string().contains(&old.display().to_string()));
+    }
+
+    /// Codex's own installer: `bin/codex` leads through `current` to the
+    /// release in use, and an update deletes older releases.
+    #[cfg(unix)]
+    struct StandaloneInstall(tempfile::TempDir);
+
+    #[cfg(unix)]
+    impl StandaloneInstall {
+        fn new(version: &str) -> Self {
+            let install = Self(tempfile::tempdir().unwrap());
+            std::fs::create_dir(install.root().join("bin")).unwrap();
+            std::os::unix::fs::symlink(install.root().join("current/bin/codex"), install.command())
+                .unwrap();
+            install.update(version);
+            install
+        }
+
+        fn root(&self) -> PathBuf {
+            std::fs::canonicalize(self.0.path()).unwrap()
+        }
+
+        fn command(&self) -> PathBuf {
+            self.root().join("bin/codex")
+        }
+
+        fn release(&self, version: &str) -> PathBuf {
+            self.root()
+                .join("releases")
+                .join(format!("{version}-aarch64-apple-darwin"))
+        }
+
+        fn update(&self, version: &str) {
+            write_codex(&self.release(version).join("bin/codex"), version);
+            let current = self.root().join("current");
+            let _ = std::fs::remove_file(&current);
+            std::os::unix::fs::symlink(self.release(version), current).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_codex(path: &Path, version: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\necho 'codex-cli {version}'\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(unix)]
+    async fn discover_in(directory: PathBuf) -> CodexRuntime {
+        discover_codex_turn_runtime_in_paths(
+            &CodexRuntimeDiscoveryConfig {
+                configured_executable: None,
+                search_path: true,
+                search_chatgpt_app: false,
+            },
+            [directory],
+        )
+        .await
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_discovered_command_survives_a_codex_update() {
+        let install = StandaloneInstall::new("0.176.0");
+        let found = discover_in(install.root().join("bin")).await;
+        assert_eq!(found.executable(), install.command());
+
+        install.update("0.177.0");
+        std::fs::remove_dir_all(install.release("0.176.0")).unwrap();
+        let version = probe_candidate(found.executable()).await.unwrap().version;
+        assert_eq!(version, Version::new(0, 177, 0));
+    }
+
+    /// fnm puts `codex` on the PATH through a folder link made for one
+    /// terminal, which must not be what setup saves.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_folder_is_not_part_of_the_discovered_command() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        write_codex(&root.join("node/v22.1.0/bin/codex"), "0.176.0");
+        let terminal = root.join("terminal-4711");
+        std::os::unix::fs::symlink(root.join("node/v22.1.0"), &terminal).unwrap();
+        let found = discover_in(terminal.join("bin")).await;
+        assert_eq!(found.executable(), root.join("node/v22.1.0/bin/codex"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_release_leads_back_to_its_own_command() {
+        let install = StandaloneInstall::new("0.176.0");
+        let saved = install.release("0.176.0").join("bin/codex");
+        let directories = || [install.root().join("bin")];
+        let command = Some(install.command());
+
+        assert_eq!(codex_command_for(&saved, directories()), command);
+        // Updated, with the old release still there, and then deleted.
+        install.update("0.177.0");
+        assert_eq!(codex_command_for(&saved, directories()), command);
+        std::fs::remove_dir_all(install.release("0.176.0")).unwrap();
+        assert_eq!(codex_command_for(&saved, directories()), command);
+        // A release folder that is itself on the PATH is no lasting command.
+        let release = install.release("0.177.0").join("bin");
+        let both = [release.clone(), install.root().join("bin")];
+        assert_eq!(codex_command_for(&release.join("codex"), both), command);
+        // What setup saves now is left as it is.
+        assert_eq!(codex_command_for(&install.command(), directories()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_path_never_leads_to_another_installation() {
+        let install = StandaloneInstall::new("0.177.0");
+        let directories = || [install.root().join("bin")];
+        for other in [
+            "homebrew/Caskroom/codex/0.176.0/codex-aarch64-apple-darwin",
+            "elsewhere/0.176.0-aarch64-apple-darwin/bin/codex",
+            "ChatGPT.app/Contents/Resources/codex",
+        ] {
+            let saved = install.root().join(other);
+            assert_eq!(codex_command_for(&saved, directories()), None, "{other}");
+        }
+    }
+
+    /// Two Node versions can each have a Codex: the saved one stays in use.
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_path_prefers_its_exact_command() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let mut directories = Vec::new();
+        for node in ["v24.0.0", "v22.1.0"] {
+            let package = root.join(node).join("lib/codex.js");
+            write_codex(&package, "0.176.0");
+            let bin = root.join(node).join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            std::os::unix::fs::symlink(package, bin.join("codex")).unwrap();
+            directories.push(bin);
+        }
+        let saved = root.join("v22.1.0/lib/codex.js");
+        assert_eq!(
+            codex_command_for(&saved, directories.clone()),
+            Some(root.join("v22.1.0/bin/codex"))
+        );
+        std::fs::remove_dir_all(root.join("v22.1.0")).unwrap();
+        assert_eq!(
+            codex_command_for(&saved, directories),
+            Some(root.join("v24.0.0/bin/codex"))
+        );
     }
 
     #[test]
