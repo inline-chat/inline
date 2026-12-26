@@ -39,7 +39,10 @@ export type ChatInfoPaneInput = {
   readonly paneId: PaneId
   readonly chatId: ChatID
   readonly tab?: ChatInfoTab
-  readonly copyText?: (text: string) => Promise<unknown> | void
+  /** Write to the clipboard; false when the browser refused. */
+  readonly copyText?: (text: string) => Promise<boolean>
+  /** The viewer's time zone. */
+  readonly timeZone?: string
   readonly media?: ChatInfoMediaInput
   /** The shell's toasts, for the outcomes of adding and removing participants. */
   readonly toast?: (toast: ChatInfoToast) => void
@@ -77,7 +80,15 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
     ...(input.tab ? { tab: input.tab } : {}),
     onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, tab: next }, paneId),
     onOpenProfile: (userId) => void session.workspace.openInPane(paneId, { kind: "user", userId }),
-    ...(input.copyText ? { copyText: (text: string) => void input.copyText?.(text) } : {}),
+    ...(input.copyText
+      ? {
+          copyUsername: (username: string) =>
+            void input.copyText!(username).then((copied) =>
+              toast?.(copied ? { id: "copied-username", title: "Copied username", tone: "success" } : { id: "copied-username", title: "Failed to copy username", tone: "error" }),
+            ),
+        }
+      : {}),
+    ...(input.timeZone ? { timeZone: input.timeZone } : {}),
     ...(media && sources
       ? {
           media: {

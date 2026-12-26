@@ -191,6 +191,7 @@ export class DemoAccountCalls {
       ...(user.username ? { username: user.username } : {}),
       ...(user.bio ? { bio: user.bio } : {}),
       ...(user.email ? { email: user.email } : {}),
+      ...(user.timeZone ? { timeZone: user.timeZone } : {}),
       ...(user.pending ? { pendingSetup: true } : {}),
       min: id !== this.model.selfUserId,
       ...(user.bot ? { bot: true } : {}),

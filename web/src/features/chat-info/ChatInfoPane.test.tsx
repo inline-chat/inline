@@ -100,6 +100,39 @@ describe("ChatInfoPane", () => {
     expect(container.textContent).toContain("You")
   })
 
+  it("shows what a direct chat's person shares: about, a username that copies, an email link, and their time", async () => {
+    h = testHarness({ me })
+    const t = h
+    const direct: ChatRow = { kind: "chat", id: toChatId("20"), title: "", peerUserId: uid(2), dialogId: "d20" as DialogID }
+    const ada: UserRow = { kind: "user", id: uid(2), firstName: "Ada" }
+    t.core.setUsers([ada])
+    t.core.setChat(direct)
+    t.client.subscribe({ kind: "sidebar", mode: "all" })
+    const copied: string[] = []
+    model = createChatInfoModel({
+      client: t.client, chatId: direct.id, viewerId: me, dialog: computed(() => undefined), onOpenProfile: () => {}, clock: t.time,
+      copyUsername: (name) => copied.push(name), timeZone: "UTC",
+    })
+    const m = model
+    mounted = mount(() => <ChatInfoPane model={m} />)
+    const { container } = mounted
+    const settle = async () => {
+      await t.flush()
+      update(() => {})
+    }
+    await settle()
+    // Nothing shared: no card.
+    expect(container.querySelector('[aria-label="About"]')).toBeNull()
+    t.core.setUsers([{ ...ada, bio: " Counts <b>things</b> ", username: "ada", email: "ada+x@example.com", timeZone: "Asia/Tokyo" }])
+    await settle()
+    const card = container.querySelector('[aria-label="About"]')!
+    expect([...card.querySelectorAll("[dir=auto]")].map((value) => value.textContent)).toEqual(["Counts <b>things</b>", "@ada", "ada+x@example.com"])
+    expect(card.querySelector("a")!.getAttribute("href")).toBe("mailto:ada%2Bx@example.com")
+    update(() => card.querySelector("button")!.click())
+    expect(copied).toEqual(["@ada"])
+    expect(container.querySelector("header p")!.textContent).toMatch(/^Direct message · \d.*\(\+9 hr\)$/)
+  })
+
   it("adds people from the list's first row, which gives way to the picker and takes the focus back", async () => {
     const { t, m, container } = await setup()
     const row = () => [...container.querySelectorAll("button")].find((button) => button.textContent === "Add People")
