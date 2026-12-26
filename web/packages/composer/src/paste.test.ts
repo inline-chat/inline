@@ -134,6 +134,14 @@ describe("sanitizePaste: HTML", () => {
     expect(html("<p>a\n   b</p>").text).toBe("a b")
   })
 
+  it("keeps the levels of a nested list", () => {
+    const list = "<ul><li>One</li><li>Two<ul><li>Nested <b>bold</b><ol><li>first</li></ol></li></ul></li><li>Three</li></ul>"
+    expect(shape(html(list))).toEqual({
+      text: "• One\n• Two\n  • Nested bold\n    1. first\n• Three",
+      entities: [["bold", 23, 4]],
+    })
+  })
+
   it("never ran script from the pasted markup", () => {
     for (const c of adversarial) html(c.markup)
     expect((globalThis as { __pwned?: unknown }).__pwned).toBeUndefined()

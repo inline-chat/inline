@@ -359,7 +359,8 @@ class Walker {
       const list = this.lists[this.lists.length - 1]
       this.flushBreak()
       const bullet = list?.ordered ? `${list.next++}. ` : "• "
-      this.emit(bullet, new Map())
+      // Two spaces a level: a list inside a list stays inside it.
+      this.emit("  ".repeat(Math.max(0, this.lists.length - 1)) + bullet, new Map())
     }
     if ((tag === "td" || tag === "th") && el.previousElementSibling) {
       this.flushBreak()
