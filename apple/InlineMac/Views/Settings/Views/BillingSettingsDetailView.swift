@@ -88,7 +88,7 @@ struct BillingSettingsDetailView: View {
     let offers = Self.allowsCheckout ? billing.plans.filter { !$0.forSpace } : []
     Section {
       if BillingFormat.showsPlan(me) {
-        planRow(me.subscription, spaceID: nil)
+        planRow(me, spaceID: nil)
           .settingsSearchAnchor(.plan)
       } else {
         Group {
@@ -104,7 +104,7 @@ struct BillingSettingsDetailView: View {
         }
       }
       if me.hasWallet {
-        SettingsRowLabel("Credit", dynamicDescription: BillingFormat.wallet(me.wallet))
+        SettingsRowLabel("Credit", dynamicDescription: BillingFormat.credit(me))
       }
     } header: {
       Text("Personal Plan")
@@ -128,6 +128,11 @@ struct BillingSettingsDetailView: View {
           Text(spaceStatus(account))
             .font(.callout)
             .foregroundStyle(account.hasSubscription && BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
+          if let payment = BillingFormat.creditPayment(account) {
+            Text(payment)
+              .font(.callout)
+              .foregroundStyle(.secondary)
+          }
           if account.hasBillableMembers, account.hasSubscription,
              account.subscription.plan == "team", account.subscription.funding == "stripe" {
             if account.subscription.interval == "year" {
@@ -155,7 +160,7 @@ struct BillingSettingsDetailView: View {
               .foregroundStyle(.secondary)
           }
           if account.hasWallet {
-            Text("Credit: \(BillingFormat.wallet(account.wallet))")
+            Text("Credit: \(BillingFormat.credit(account))")
               .font(.callout)
               .foregroundStyle(.secondary)
           }
@@ -236,8 +241,9 @@ struct BillingSettingsDetailView: View {
 
   // MARK: Rows
 
-  private func planRow(_ sub: BillingSubscription, spaceID: Int64?) -> some View {
-    HStack(alignment: .center) {
+  private func planRow(_ account: BillingAccount, spaceID: Int64?) -> some View {
+    let sub = account.subscription
+    return HStack(alignment: .center) {
       if let badge = UserBadgeKind(rawValue: sub.plan) {
         UserBadgeView(badge, size: 22)
       }
@@ -246,6 +252,11 @@ struct BillingSettingsDetailView: View {
         Text(BillingFormat.status(sub))
           .font(.callout)
           .foregroundStyle(BillingFormat.isPastDue(sub) ? Color.red : Color.secondary)
+        if let payment = BillingFormat.creditPayment(account) {
+          Text(payment)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
       }
       Spacer()
       if Self.allowsCheckout, sub.canManage {
