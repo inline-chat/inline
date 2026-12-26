@@ -42,6 +42,11 @@ export type AttachOptions = {
   label?: string
   /** Shown by the view's CSS through `attr(data-placeholder)` while `data-empty` is set. */
   placeholder?: string
+  /**
+   * The key a shortcut goes by. The app passes its own rule (`eventKey` in `@inline/view`), which takes a
+   * letter from its place on the keyboard where the layout types no Latin ones. Default: `event.key`.
+   */
+  eventKey?: (event: KeyboardEvent) => string | undefined
   /** Save the draft when the page hides (`visibilitychange`, `pagehide`). Default true. */
   flushOnHide?: boolean
 }
@@ -371,7 +376,7 @@ export const attachComposer = (
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229 || composing) return
     const input: KeyInput = {
-      key: event.key,
+      key: options.eventKey?.(event) ?? event.key,
       shiftKey: event.shiftKey,
       altKey: event.altKey,
       ctrlKey: event.ctrlKey,

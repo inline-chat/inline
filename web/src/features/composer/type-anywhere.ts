@@ -11,6 +11,7 @@ import { isPastePlainKey } from "@inline/composer"
 import type { Dispose } from "@inline/reactive"
 import { isEditableTarget } from "./dom"
 import type { ComposerModel } from "./model"
+import { eventKey } from "@inline/view"
 import { shouldFocusForKey } from "./text"
 
 export const listenTypeAnywhere = (
@@ -22,7 +23,10 @@ export const listenTypeAnywhere = (
   let plainPaste = false
   const onKeyDown = (event: KeyboardEvent) => {
     const model = activeComposer()
-    plainPaste = !!model && isPastePlainKey(event, model.platform)
+    plainPaste = !!model && isPastePlainKey(
+      { key: eventKey(event) ?? event.key, shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey },
+      model.platform,
+    )
     if (!model) return
     const take = shouldFocusForKey(event, {
       targetIsEditable: isEditableTarget(event.target),

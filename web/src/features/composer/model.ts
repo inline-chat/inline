@@ -25,6 +25,7 @@ import {
 import type { MessageID } from "@inline/ids"
 import { computed, effect, scoped, signal, type ReadSignal } from "@inline/reactive"
 import type { Part } from "@inline/ui"
+import { eventKey } from "@inline/view"
 import {
   createComposerAutocomplete,
   type ComposerAutocomplete,
@@ -233,6 +234,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
       const detach = attachComposer(element, composer, {
         ...(surfaceOptions.classNames ? { classNames: surfaceOptions.classNames } : {}),
         spellcheck: surfaceOptions.spellcheck ?? true,
+        eventKey,
       })
       element.setAttribute("aria-autocomplete", "list")
 

@@ -150,6 +150,34 @@ describe("Escape with files above the editor", () => {
   })
 })
 
+describe("shortcuts on a layout without Latin letters", () => {
+  it("go by the key's place, in the editor and for a plain paste into it", () => {
+    const t = setup()
+    cleanup.push(listenTypeAnywhere(document, () => t.model))
+    t.model.composer.insertText("word")
+    t.model.composer.selectAll()
+    const press = (target: Element, key: string, code: string, init: KeyboardEventInit = {}) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, code, metaKey: true, bubbles: true, cancelable: true, ...init }))
+    // Russian: the keys where C, X and Z are.
+    press(t.editor, "С", "KeyC", { shiftKey: true })
+    press(t.editor, "Ч", "KeyX", { shiftKey: true })
+    expect(t.model.composer.doc.peek().entities.map((entity) => entity.type)).toEqual(["code", "strikethrough"])
+    press(t.editor, "я", "KeyZ")
+    expect(t.model.composer.doc.peek().entities.map((entity) => entity.type)).toEqual(["code"])
+    // Dvorak types Latin letters: the letter counts, not its place.
+    press(t.editor, "b", "KeyN")
+    expect(t.model.composer.doc.peek().entities.map((entity) => entity.type)).toEqual(["bold", "code"])
+    // Russian V, with Shift: the paste after it is plain.
+    const internal = t.model.composer.clipboardPayload({ text: "x", entities: [{ type: "bold", offset: 0, length: 1 }] })
+    const data = clipboard({ "text/plain": "x", "application/x-inline-composer": internal })
+    t.list.focus()
+    press(t.list, "М", "KeyV", { shiftKey: true })
+    t.model.composer.setDraft({ text: "", revision: 99 })
+    pasteAt(t.list, data)
+    expect(t.model.composer.doc.peek()).toMatchObject({ text: "x", entities: [] })
+  })
+})
+
 describe("focus given back by code", () => {
   it("puts the composer's selection back when the page's selection went elsewhere", async () => {
     const t = setup()
