@@ -550,6 +550,33 @@ describe("a thread as a whole", () => {
     expect(chats(world.reload()).some((entry) => entry.title === "Brand refresh")).toBe(false)
   })
 
+  it("shows its replies on the message it answers, as they come and are read", () => {
+    const world = setup()
+    const { server, ask, chat, elsewhere } = world
+    const parentId = chat("Launch week")
+    const anchorId = server.storedMessage(parentId, 243n)!.id
+    const thread = ask({ oneofKind: "createSubthread", createSubthread: { parentChatId: parentId, parentMessageId: anchorId, participants: [] } })
+    const chatId = thread.chat!.id
+    expect(thread.anchorMessage?.replies).toEqual({ chatId, replyCount: 0, hasUnread: false, recentReplierUserIds: [] })
+    const shown = () => {
+      const last = elsewhere.filter((update) => update.update.oneofKind === "editMessage").at(-1)?.update
+      if (last?.oneofKind !== "editMessage") throw new Error("the message was not sent again")
+      expect(last.editMessage.message).toMatchObject({ id: anchorId, chatId: parentId })
+      expect(last.editMessage.message!.editDate).toBeUndefined()
+      return last.editMessage.message!.replies
+    }
+    ask({ oneofKind: "sendMessage", sendMessage: { peerId: chatInputPeer(chatId), message: "Which one?", randomId: 5n } })
+    expect(shown()).toMatchObject({ replyCount: 1, hasUnread: false, recentReplierUserIds: [SELF] })
+    const answer = server.postMessage({ chatId, fromId: NOAH, text: "The second" })
+    expect(shown()).toMatchObject({ replyCount: 2, hasUnread: true, recentReplierUserIds: [NOAH, SELF] })
+    ask({ oneofKind: "readMessages", readMessages: { peerId: chatInputPeer(chatId) } })
+    expect(shown()).toMatchObject({ replyCount: 2, hasUnread: false })
+    server.deleteMessages(chatId, [answer.id])
+    expect(shown()).toMatchObject({ replyCount: 1, recentReplierUserIds: [SELF] })
+    const later = world.reload().ask({ oneofKind: "getMessages", getMessages: { peerId: chatInputPeer(parentId), messageIds: [anchorId] } })
+    expect(later.messages[0]?.replies).toMatchObject({ chatId, replyCount: 1 })
+  })
+
   it("remembers that it is read translated", () => {
     const world = setup()
     const { ask, chat, elsewhere, kinds } = world

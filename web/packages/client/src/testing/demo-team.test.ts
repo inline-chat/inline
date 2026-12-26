@@ -36,10 +36,28 @@ describe("the team account", () => {
       getChats: GetChatsInput.create({}),
     })
     if (!("result" in outcome) || outcome.result.oneofKind !== "getChats") throw new Error("getChats failed")
-    const { chats, dialogs } = outcome.result.getChats
+    const { chats, dialogs, messages } = outcome.result.getChats
     const launch = chats.find((chat) => chat.title === "Launch week")!
     expect(launch.emoji).toBe("🚀")
     expect(dialogs.find((dialog) => dialog.chatId === launch.id)?.unreadCount).toBe(2)
-    expect(chats.find((chat) => chat.title === "Pricing page copy")?.parentChatId).toBe(launch.id)
+    const pricing = chats.find((chat) => chat.title === "Pricing page copy")!
+    expect(pricing.parentChatId).toBe(launch.id)
+    const anchor = server.storedMessage(launch.id, pricing.parentMessageId!)!
+    expect(anchor.text).toMatch(/pricing page is approved/)
+    expect(server.encodeDemoMessage(anchor).replies).toEqual({ chatId: pricing.id, replyCount: 3, hasUnread: false, recentReplierUserIds: [2n, 1n, 6n] })
+    const answers = messages.filter((message) => message.fromId === account.agentUserId).map((message) => message.message)
+    expect(answers.some((text) => text?.includes("pull request"))).toBe(true)
+  })
+
+  it("has the agent answer what it was asked", () => {
+    const answer = (title: string) => {
+      const chat = account.chats.find((plan) => plan.title === title)!
+      for (let id = BigInt(chat.count); ; id -= 1n) {
+        const message = account.messageAt(chat, id)
+        if (message.fromId === account.agentUserId) return message.text
+      }
+    }
+    expect(answer("Release notes 2.4")).toMatch(/^What changed since 2\.3/)
+    expect(answer("Checkout is slow in Safari")).toMatch(/^The pull request is open/)
   })
 })

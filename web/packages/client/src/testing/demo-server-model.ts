@@ -16,6 +16,7 @@ import {
   type InputPeer,
   type Message,
   type MessageEntity,
+  type MessageReplies,
   type Method,
   type RpcCall,
   type RpcResult,
@@ -163,6 +164,8 @@ export class DemoServerModel extends ServerModel {
   private readonly dropped = new Set<bigint>()
   /** Reply threads by the chat whose messages they answer. */
   private readonly replyThreads = new Map<bigint, Set<bigint>>()
+  /** What each reply thread's message was last told to show. */
+  private readonly shownReplies = new Map<bigint, string>()
   readonly accountCalls: DemoAccountCalls
   readonly spaceCalls: DemoSpaceCalls
   readonly threadCalls: DemoThreadCalls
@@ -334,6 +337,34 @@ export class DemoServerModel extends ServerModel {
     this.versions.set(chatId, (this.versions.get(chatId) ?? 0) + 1)
     this.onChange?.({ kind: "chat", chatId })
     if (user) this.onChange?.({ kind: "user" })
+    this.tellAnchor(chatId)
+  }
+
+  /** The message a reply thread answers shows how many replies there are, by whom and whether they are read. */
+  private tellAnchor(chatId: bigint) {
+    const plan = this.plans.get(chatId)
+    if (!plan?.parent || plan.orphan) return
+    const { replyCount, hasUnread, recentReplierUserIds } = this.repliesIn(chatId)
+    const shown = `${replyCount} ${hasUnread} ${recentReplierUserIds.join()}`
+    if (this.shownReplies.get(chatId) === shown) return
+    this.shownReplies.set(chatId, shown)
+    this.tellMessage(plan.parent.chatId, plan.parent.messageId)
+  }
+
+  private repliesIn(chatId: bigint): MessageReplies {
+    const messages = this.lazy(chatId)
+    const ids = messages?.idsBefore(undefined, Number.MAX_SAFE_INTEGER) ?? []
+    const repliers = new Set<bigint>()
+    for (const id of ids) {
+      if (repliers.size === 3) break
+      repliers.add(messages!.peek(id)!.fromId)
+    }
+    return {
+      chatId,
+      replyCount: ids.length,
+      hasUnread: this.unreadCount(chatId) > 0 || this.dialogState.get(chatId)?.unreadMark === true,
+      recentReplierUserIds: Array.from(repliers),
+    }
   }
 
   private markModified(chatId: bigint, messageId: bigint) {
@@ -648,8 +679,13 @@ export class DemoServerModel extends ServerModel {
   decorateMessage(message: Message): Message {
     const stored = this.storedMessage(message.chatId, message.id)
     const extras = extrasOf(stored) ?? this.pending.get(`${message.chatId}:${message.id}`)
-    if (!extras) return message
-    return { ...message, ...encodeExtras(extras, message.chatId, message.id, message.date) }
+    const thread = this.replyThreads.has(message.chatId) && this.repliesTo(message.chatId).find((plan) => plan.parent?.messageId === message.id)
+    if (!extras && !thread) return message
+    return {
+      ...message,
+      ...(extras ? encodeExtras(extras, message.chatId, message.id, message.date) : {}),
+      ...(thread ? { replies: this.repliesIn(thread.id) } : {}),
+    }
   }
 
   encodeDemoMessage(message: ModelMessage): Message {
@@ -891,7 +927,7 @@ export class DemoServerModel extends ServerModel {
     const peerUserId = this.userForChat.get(chatId)
     if (peerUserId != null) this.chatForUser.delete(peerUserId)
     this.replyThreads.get(this.plans.get(chatId)?.parent?.chatId ?? 0n)?.delete(chatId)
-    const kept = [this.chats, this.dialogs, this.plans, this.made, this.dialogState, this.infos, this.added, this.removed, this.replaced, this.modified, this.userForChat, this.replyThreads]
+    const kept = [this.chats, this.dialogs, this.plans, this.made, this.dialogState, this.infos, this.added, this.removed, this.replaced, this.modified, this.userForChat, this.replyThreads, this.shownReplies]
     for (const map of kept) map.delete(chatId)
     this.touched.delete(chatId)
     this.dropped.add(chatId)
@@ -1150,12 +1186,10 @@ export class DemoServerModel extends ServerModel {
               // Its message leads to it, not a list, and its maker follows it (`autoFollowCreatedReplyThread`).
               dialog: { hidden: true, followMode: DialogFollowMode.FOLLOWING },
             })
-        const anchorMessage = this.encodeDemoMessage(message)
-        anchorMessage.replies ??= { chatId: chat.id, replyCount: 0, hasUnread: false, recentReplierUserIds: [] }
         return {
           result: {
             oneofKind: "createSubthread",
-            createSubthread: { chat: this.encodeDemoChat(chat), dialog: this.encodeDemoDialog(chat), anchorMessage },
+            createSubthread: { chat: this.encodeDemoChat(chat), dialog: this.encodeDemoDialog(chat), anchorMessage: this.encodeDemoMessage(message) },
           },
         }
       }

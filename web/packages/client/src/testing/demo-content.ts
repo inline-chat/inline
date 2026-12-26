@@ -14,6 +14,7 @@ import {
   type BlockImage,
   type BlockText,
   type Message,
+  type MessageAction,
   type MessageEntity,
   type Photo,
   type PhotoSize,
@@ -369,7 +370,7 @@ export const emojiOnly = (random: SeededRandom) =>
 
 // ---- Bot content ----------------------------------------------------------------
 
-export type DemoBotTemplate = "summary" | "buttons" | "form" | "images"
+export type DemoBotTemplate = "summary" | "buttons" | "form" | "images" | "changes" | "pullRequest"
 
 class RangeText {
   text = ""
@@ -404,15 +405,7 @@ export const botMessage = (
       const blocks: Block[] = [
         { kind: { oneofKind: "heading", heading: { text: heading, level: 2 } } },
         { kind: { oneofKind: "paragraph", paragraph } },
-        {
-          kind: {
-            oneofKind: "list",
-            list: {
-              kind: BlockList_Kind.UNORDERED,
-              items: items.map((item) => ({ children: [{ kind: { oneofKind: "paragraph", paragraph: item } }] })),
-            },
-          },
-        },
+        bullets(items),
         { kind: { oneofKind: "code", code: { text: code, language: "sh" } } },
       ]
       return { text: text.text, extras: { blockContent: { blocks } } }
@@ -437,33 +430,37 @@ export const botMessage = (
         text: text.text,
         extras: {
           blockContent: { blocks: [{ kind: { oneofKind: "paragraph", paragraph } }] },
-          actions: {
-            rows: [
-              {
-                actions: [
-                  callback("approve", "Approve", MessageAction_Style.PRIMARY),
-                  callback("reject", "Reject", MessageAction_Style.DESTRUCTIVE),
-                ],
-              },
-              {
-                actions: [
-                  {
-                    actionId: "dashboard",
-                    text: "Open dashboard",
-                    action: { oneofKind: "openUrl", openUrl: { url: "https://inline.chat" } },
-                    style: MessageAction_Style.DEFAULT,
-                    requiredGrant: AgentGrantRequirement.NONE,
-                  },
-                  {
-                    actionId: "copy-build",
-                    text: "Copy build ID",
-                    action: { oneofKind: "copyText", copyText: { text: String(build) } },
-                    style: MessageAction_Style.DEFAULT,
-                    requiredGrant: AgentGrantRequirement.NONE,
-                  },
-                ],
-              },
-            ],
+          actions: approval([openUrl("dashboard", "Open dashboard"), copyText("copy-build", "Copy build ID", String(build))]),
+        },
+      }
+    }
+    // The next two are written for the team account.
+    case "pullRequest": {
+      const opened = text.line("The pull request is open: sort the price list once, when it loads. All 214 tests pass.")
+      const question = text.line("Shall I merge it and release the fix today?")
+      return {
+        text: text.text,
+        extras: {
+          blockContent: { blocks: [opened, question].map((paragraph) => ({ kind: { oneofKind: "paragraph", paragraph } })) },
+          actions: approval([openUrl("pull-request", "Open pull request"), copyText("copy-branch", "Copy branch name", "fix/checkout-sorting")]),
+        },
+      }
+    }
+    case "changes": {
+      const heading = text.line("What changed since 2.3")
+      const items = [
+        "Shared calendars can be printed, one page per week",
+        "Bookings show the guest's own time zone next to yours",
+        "Invoices say \"per person\" instead of \"per seat\"",
+        "Search finds guests by phone number",
+        "Fixed: a booking made without a connection was sometimes sent twice",
+      ].map((item) => text.line(item))
+      const paragraph = text.line("Two smaller fixes are only visible to admins, so I left them out.")
+      return {
+        text: text.text,
+        extras: {
+          blockContent: {
+            blocks: [{ kind: { oneofKind: "heading", heading: { text: heading, level: 2 } } }, bullets(items), { kind: { oneofKind: "paragraph", paragraph } }],
           },
         },
       }
@@ -546,6 +543,41 @@ const callback = (actionId: string, text: string, style: MessageAction_Style) =>
   action: { oneofKind: "callback" as const, callback: { data: new TextEncoder().encode(actionId) } },
   style,
   requiredGrant: AgentGrantRequirement.NONE,
+})
+
+const plainAction = (actionId: string, text: string, action: MessageAction["action"]): MessageAction => ({
+  actionId,
+  text,
+  action,
+  style: MessageAction_Style.DEFAULT,
+  requiredGrant: AgentGrantRequirement.NONE,
+})
+
+const openUrl = (actionId: string, text: string) => plainAction(actionId, text, { oneofKind: "openUrl", openUrl: { url: "https://inline.chat" } })
+
+const copyText = (actionId: string, text: string, value: string) => plainAction(actionId, text, { oneofKind: "copyText", copyText: { text: value } })
+
+/** Approve and Reject, and something to look at first. */
+const approval = (more: MessageAction[]): MessageActions => ({
+  rows: [
+    {
+      actions: [
+        callback("approve", "Approve", MessageAction_Style.PRIMARY),
+        callback("reject", "Reject", MessageAction_Style.DESTRUCTIVE),
+      ],
+    },
+    { actions: more },
+  ],
+})
+
+const bullets = (items: BlockText[]): Block => ({
+  kind: {
+    oneofKind: "list",
+    list: {
+      kind: BlockList_Kind.UNORDERED,
+      items: items.map((item) => ({ children: [{ kind: { oneofKind: "paragraph", paragraph: item } }] })),
+    },
+  },
 })
 
 /** The form of a bot message, closed (answered), or undefined when it has none. */

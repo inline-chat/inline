@@ -113,7 +113,7 @@ Every call the client sends, with the real handler's rules (who may), its update
 
 Dialog and settings changes are user-bucket records (`dialogArchived`, `chatOpen`, `markAsUnread`, `dialogNotificationSettings`, `dialogFollowMode`, `updateUserSettings`) answered without a sequence and pushed to the account's other sessions, as the server does; pins and membership are chat-bucket records (`pinnedMessages`, `participantAdd`, `participantDelete`). Joining, leaving and deleting spaces and threads reach every device through the user bucket (`joinSpace`, `userAddedToChat`, `userRemovedFromChat`), and roles through the space's.
 
-At the `team` scale the account owns Northwind, where it may do everything, and is a plain member of Harbour House, where it may not. It is not in Supper Club: join it with the handle `supperclub` or the invite link `https://inline.chat/invite/supper-club`. Reactions and compose actions are realtime only, as on the server.
+At the `team` scale the account owns Northwind, where it may do everything, and is a plain member of Harbour House, where it may not. It is not in Supper Club: join it with the handle `supperclub` or the invite link `https://inline.chat/invite/supper-club`. Reactions and compose actions are realtime only, as on the server. A reply thread's message carries its `replies`, and is sent again (an `editMessage` without an edit date) when they change or are read.
 
 ## What differs from a real server
 

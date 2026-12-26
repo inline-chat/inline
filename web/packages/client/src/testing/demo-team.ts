@@ -166,7 +166,7 @@ const CHATS: readonly Chat[] = [
         { react: ["🙏", ["priya", "me"]] },
       ],
       ["me", 4, "Nice. Please open a pull request"],
-      ["agent", 2, "", { bot: "buttons" }],
+      ["agent", 2, "", { bot: "pullRequest" }],
     ],
   },
   {
@@ -232,7 +232,7 @@ const CHATS: readonly Chat[] = [
     older: 24,
     lines: [
       ["kenta", 0, "@agent please write down what changed since 2.3"],
-      ["agent", 2, "", { bot: "summary" }],
+      ["agent", 2, "", { bot: "changes" }],
       ["kenta", 6, "Good start, I'll shorten it"],
     ],
   },
