@@ -117,7 +117,15 @@ const look = (page: Page) =>
         element.querySelector("img[alt]:not([alt=''])")
       if (!named) wrong.push(`no name: ${element.outerHTML.replace(/ class="[^"]*"/g, "").slice(0, 140)}`)
     }
-    return { wrong, noFocus: !document.activeElement || document.activeElement === document.body }
+    // Tab from the last control, or Shift+Tab from the first, leaves the page for the browser's own controls.
+    const active = document.activeElement
+    const stops = [...document.querySelectorAll<HTMLElement>("*")].filter((element) => element !== active && element.tabIndex >= 0 && !element.matches(":disabled") && shown(element))
+    const beside = (side: number) => stops.some((stop) => active !== null && active.compareDocumentPosition(stop) & side)
+    return {
+      wrong,
+      noFocus: !active || active === document.body,
+      leaves: { Tab: !beside(Node.DOCUMENT_POSITION_FOLLOWING), "Shift+Tab": !beside(Node.DOCUMENT_POSITION_PRECEDING) } as Record<string, boolean>,
+    }
   })
 
 /** What is still open after Escape, over and over. The toasts' place is always there. */
@@ -193,7 +201,8 @@ const run = async (seed: number) => {
       return page.mouse.wheel(0, (random() - 0.6) * 3_000)
     }
     log.push(dice < 0.98 ? "back" : "forward")
-    return page.evaluate((by) => history.go(by), dice < 0.98 ? -1 : 1)
+    // Not back past the first page: that is the browser's own empty one.
+    return page.evaluate((by) => ((globalThis as { navigation?: { currentEntry: { index: number } } }).navigation!.currentEntry.index + by < 0 ? undefined : history.go(by)), dice < 0.98 ? -1 : 1)
   }
 
   await page.goto(`${base}/c/1001?demo=team&storage=memory`, { timeout: 60_000 })
@@ -212,7 +221,7 @@ const run = async (seed: number) => {
       // A closing menu gives the focus back when its animation ends.
       await page.waitForTimeout(700)
       now = await look(page)
-      if (now.noFocus) await fail(`focus lost to the page after ${log.at(-1)}`)
+      if (now.noFocus && !before.leaves[log.at(-1)!.replace("key ", "")]) await fail(`focus lost to the page after ${log.at(-1)}`)
     }
     for (const what of [...now.wrong, ...said.splice(0)]) await fail(what)
     if (step % 25 === 24) {
