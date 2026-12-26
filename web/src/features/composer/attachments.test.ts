@@ -264,6 +264,27 @@ describe("composer attachments: sending", () => {
     expect(await again).toEqual({ status: "accepted" })
   })
 
+  it("a message sent while the files are on their way with another goes as text, once they are gone", async () => {
+    const { core, attachments, stage, request, ids } = setup()
+    attachments.add([file("a.jpg", "image/jpeg")])
+    await stage(ids()[0]!)
+    const texts: string[] = []
+    const send = attachments.wrapSend((sent) => {
+      texts.push(sent.text)
+      return { status: "accepted" }
+    })
+    // The chat was left and opened again: its new composer knows nothing of the first send.
+    const first = send(request("look"))
+    const second = send(request("more"))
+    const third = send(request("and more"))
+    await core.flush()
+    expect(texts).toEqual([])
+    core.settle(core.intents("sendMedia")[0]!.tx, "accepted")
+    expect(await Promise.all([first, second, third])).toEqual([{ status: "accepted" }, { status: "accepted" }, { status: "accepted" }])
+    expect(core.intents("sendMedia").map(({ intent }) => intent.text)).toEqual(["look"])
+    expect(texts).toEqual(["more", "and more"])
+  })
+
   it("when only later attachments are refused, the text is sent and they stay with a note", async () => {
     const { core, attachments, stage, request, ids } = setup()
     attachments.add([file("a.jpg", "image/jpeg"), file("b.jpg", "image/jpeg")])
