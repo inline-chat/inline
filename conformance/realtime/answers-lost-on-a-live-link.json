@@ -1,0 +1,18 @@
+{
+"name": "answers-lost-on-a-live-link",
+"config": {},
+"seed": 26,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1799999940},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQYQxKOn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Heard",1],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgAA=="]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Store","4acf80b0:3",["SaveCheckpoint",1799999985]],["Timeout",15000]]},
+{"at":0,"do":["Stored","4acf80b0:3",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]},
+{"at":0,"do":["Call","CAESAA==","Direct","Read",null],"id":3,"out":[["Send",3,"CAESAA=="],["Timeout",12000]]},
+{"at":0,"do":["Released",3,true],"out":[["Send",3,"CAESAA=="],["Timeout",12000]]},
+{"at":0,"do":["Released",3,true],"out":[["Finished",3,["Unknown"]],["Timeout",15000]]}
+]
+}

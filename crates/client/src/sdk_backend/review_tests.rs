@@ -1,7 +1,9 @@
 //! Socket-level regression checks for independently reviewed source contracts.
 
+use super::tests::answer_routine_message;
 use super::*;
 use futures_util::{SinkExt, StreamExt};
+use prost::Message as _;
 use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message as WsMessage};
 
@@ -32,6 +34,9 @@ async fn fixture(
         let mut server_id = 2;
         while let Some(Ok(WsMessage::Binary(bytes))) = socket.next().await {
             let message = proto::ClientMessage::decode(&*bytes).unwrap();
+            if answer_routine_message(&mut socket, &message).await {
+                continue;
+            }
             let Some(proto::client_message::Body::RpcCall(call)) = message.body else {
                 continue;
             };

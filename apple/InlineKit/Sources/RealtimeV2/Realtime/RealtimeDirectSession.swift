@@ -1,22 +1,19 @@
 import Auth
 import Foundation
 import InlineProtocol
+import RealtimeCore
 
-/// A single short-lived realtime connection for auxiliary processes that only issue direct RPCs.
+/// A short-lived connection for a process that only makes calls, such as the share extension.
 ///
-/// Unlike `RealtimeV2`, this owner deliberately has no sync engine, durable transaction queue,
-/// database projection, or application lifecycle observers. Unsolicited durable updates release
-/// their in-process receive receipt without being applied; the account owner's ordinary bucket
-/// catch-up remains responsible for them. `finish()` is terminal; create a new instance for a new
-/// extension request.
+/// It saves nothing and does not sync: updates that arrive are left for the app, which fetches them
+/// like any it missed. `finish()` is final; make a new one for the next request.
 public final actor RealtimeDirectSession {
+  private let transport: any Transport
   private let auth: AuthHandle
-  private let session: ProtocolSession
-  private let connectionManager: ConnectionManager
   private let connectionAdmissionTimeout: Duration
-
-  private var eventDrainTask: Task<Void, Never>?
-  private var started = false
+  private var session: AccountSession?
+  private var account: AuthAccountMutationToken?
+  private var events: Task<Void, Never>?
   private var finished = false
 
   public init(
@@ -24,43 +21,15 @@ public final actor RealtimeDirectSession {
     auth: AuthHandle,
     connectionAdmissionTimeout: Duration = .seconds(10)
   ) {
+    self.transport = transport
     self.auth = auth
     self.connectionAdmissionTimeout = connectionAdmissionTimeout
-    let session = ProtocolSession(transport: transport, auth: auth)
-    self.session = session
-    connectionManager = ConnectionManager(
-      session: session,
-      constraints: ConnectionConstraints(
-        authAvailable: auth.isLoggedIn(),
-        networkAvailable: true,
-        appActive: true,
-        userWantsConnection: true
-      )
-    )
   }
 
-  /// Starts or nudges this request's connection. Idempotent until `finish()`.
+  /// Connects ahead of the first call, or sooner than the next retry is due.
   public func connectIfNeeded() async {
     guard let account = try? auth.beginAccountMutation() else { return }
-    await connectIfNeeded(account: account)
-  }
-
-  private func connectIfNeeded(account: AuthAccountMutationToken) async {
-    guard isCurrent(account) else { return }
-    await startIfNeeded(account: account)
-    guard isCurrent(account) else { return }
-    await connectionManager.setAuthAvailable(true)
-    guard isCurrent(account) else {
-      await connectionManager.setAuthAvailable(false)
-      await connectionManager.stop()
-      return
-    }
-    await connectionManager.connectNow()
-    guard isCurrent(account) else {
-      await connectionManager.setAuthAvailable(false)
-      await connectionManager.stop()
-      return
-    }
+    await connect(account)?.connectNow()
   }
 
   public func callRpcDirect(
@@ -69,130 +38,73 @@ public final actor RealtimeDirectSession {
     timeout: Duration? = .seconds(15)
   ) async throws -> RpcResult.OneOf_Result? {
     guard !finished else { throw RealtimeDirectRpcError.notConnected }
-    let account: AuthAccountMutationToken
-    do {
-      account = try auth.beginAccountMutation()
-    } catch {
-      throw RealtimeDirectRpcError.notAuthorized
+    guard let account = try? auth.beginAccountMutation(), let session = await connect(account) else {
+      throw finished ? RealtimeDirectRpcError.notConnected : .notAuthorized
     }
-
-    await connectIfNeeded(account: account)
-    try validateDispatch(account, allowDuringLogout: method == .logOut)
-    // Admission is bounded before execution. Once admitted, the RPC's own timeout owns
-    // its complete execution window; this is not a whole-operation or upload deadline.
-    guard await waitUntilOpen(timeout: connectionAdmissionTimeout) else {
+    // The call's own time starts once it can be sent.
+    let opening = Task { try await session.waitUntilOnline() }
+    let deadline = Task { [connectionAdmissionTimeout] in
+      try await Task.sleep(for: connectionAdmissionTimeout)
+      opening.cancel()
+    }
+    defer { deadline.cancel() }
+    do {
+      try await withTaskCancellationHandler { try await opening.value } onCancel: { opening.cancel() }
+    } catch {
       try Task.checkCancellation()
       throw RealtimeDirectRpcError.notConnected
     }
-    try validateDispatch(account, allowDuringLogout: method == .logOut)
-
-    do {
-      return try await session.callRpc(
-        method: method,
-        input: input,
-        timeout: timeout,
-        beforeDispatch: { [self] in
-          try await validateDispatch(account, allowDuringLogout: method == .logOut)
-        }
-      )
-    } catch let error as ProtocolSessionError {
-      switch error {
-        case .notAuthorized:
-          throw RealtimeDirectRpcError.notAuthorized
-        case .notConnected, .stopped:
-          throw RealtimeDirectRpcError.notConnected
-        case .timeout:
-          throw RealtimeDirectRpcError.timeout
-        case .commitOutcomeUnknown:
-          throw RealtimeDirectRpcError.commitOutcomeUnknown
-        case .capacityExceeded:
-          throw RealtimeDirectRpcError.capacityExceeded
-        case let .rpcError(errorCode, message, code):
-          throw RealtimeDirectRpcError.rpcError(errorCode: errorCode, message: message, code: code)
-      }
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch {
-      throw RealtimeDirectRpcError.unknown(error)
-    }
+    guard (try? auth.validateAccountMutation(account)) != nil else { throw RealtimeDirectRpcError.notAuthorized }
+    return try await session.callDirect(method, input, timeout: timeout)
   }
 
-  /// Final teardown for this request-scoped owner. A retry must create a fresh instance.
+  /// Ends the connection. Returns once nothing of it runs any more.
   public func finish() async {
     guard !finished else { return }
     finished = true
-    await connectionManager.stop()
-    // A timed-out or cancelled caller may still own an in-flight transport write.
-    await session.waitForDirectDispatches()
-    await connectionManager.stop()
-    await connectionManager.finishSessionEventForwarding()
-    let task = eventDrainTask
-    eventDrainTask = nil
-    task?.cancel()
-    await task?.value
+    await session?.end(.terminating)
+    events?.cancel()
   }
 
-  private func startIfNeeded(account: AuthAccountMutationToken) async {
-    guard !started, isCurrent(account) else { return }
-    started = true
-
-    let manager = connectionManager
-    eventDrainTask = Task {
-      for await envelope in await manager.sessionEvents() {
-        guard !Task.isCancelled else {
-          await envelope.markProcessed()
-          return
-        }
-        // Direct requests own no application projection. Releasing the receipt keeps the
-        // protocol receive loop moving without claiming that an unsolicited update was applied.
-        await envelope.markProcessed()
-      }
+  /// The session of this account. One value serves one account.
+  private func connect(_ account: AuthAccountMutationToken) async -> AccountSession? {
+    guard !finished else { return nil }
+    if let session { return session.owner.accountID == account.userID ? session : nil }
+    var config = CoreConfig()
+    config.sync.isEnabled = false
+    let session = AccountSession(
+      owner: TransactionOwner(accountID: account.userID, generation: 1),
+      config: config,
+      facts: [.signedIn(true)],
+      dependencies: .init(
+        transport: transport,
+        auth: auth,
+        applyUpdates: NoStore(),
+        syncStorage: NoStore(),
+        persistence: nil,
+        blockerResolver: nil,
+        statusChanged: { _ in },
+        received: { _ in }
+      )
+    )
+    self.session = session
+    events = Task { [events = transport.events] in
+      for await event in events { await session.receive(event) }
     }
-
     await session.start()
-    guard isCurrent(account) else {
-      await connectionManager.stop()
-      return
-    }
-    await connectionManager.start()
-    guard isCurrent(account) else {
-      await connectionManager.stop()
-      return
-    }
+    return session
+  }
+}
+
+/// A session that does not sync asks for nothing to be stored.
+private struct NoStore: ApplyUpdates, SyncStorage {
+  func apply(updates _: [Update], source _: UpdateApplySource, sidecars _: UpdateSidecars?) async -> UpdateApplyResult {
+    UpdateApplyResult(appliedCount: 0, failedCount: 1)
   }
 
-  private func isCurrent(_ account: AuthAccountMutationToken) -> Bool {
-    !finished && (try? auth.validateAccountMutation(account)) != nil
-  }
-
-  private func validateDispatch(
-    _ account: AuthAccountMutationToken,
-    allowDuringLogout: Bool
-  ) throws {
-    guard !finished else { throw RealtimeDirectRpcError.notConnected }
-    do {
-      try auth.validateAccountMutation(account)
-      try auth.requireAccountMutationAllowed(allowDuringLogout: allowDuringLogout)
-    } catch {
-      throw RealtimeDirectRpcError.notAuthorized
-    }
-  }
-
-  private func waitUntilOpen(timeout: Duration) async -> Bool {
-    let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: timeout)
-
-    while !finished, !Task.isCancelled {
-      if await connectionManager.currentSnapshot().state == .open {
-        return true
-      }
-      guard clock.now < deadline else { return false }
-      do {
-        try await Task.sleep(for: .milliseconds(50))
-      } catch {
-        return false
-      }
-    }
-    return false
-  }
+  func getState() async throws -> SyncState { SyncState(lastSyncDate: 0) }
+  func setState(_: SyncState) async -> Bool { false }
+  func getBucketState(for _: BucketKey) async throws -> BucketState { BucketState(date: 0, seq: 0) }
+  func setBucketState(for _: BucketKey, state _: BucketState) async -> Bool { false }
+  func clearSyncState() async -> Bool { false }
 }

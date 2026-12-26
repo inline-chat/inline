@@ -12,7 +12,7 @@ export const validationJobs = {
 
 export const appleSwiftPackages = {
   "swift-main": ["InlineKit", "InlineUI", "InlineIOSUI", "InlineMacUI"],
-  "swift-utilities": ["InlineRealtimeCore", "InlineMacSidebarModel", "InlineThumbnailing", "InlineSyntaxHighlighting", "InlineMacScripting", "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout", "InlineTimeline", "InlineWebWidget", "InlineContextMenu", "InlineTranslation", "InlineSpeech"],
+  "swift-utilities": ["InlineMacSidebarModel", "InlineThumbnailing", "InlineSyntaxHighlighting", "InlineMacScripting", "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout", "InlineTimeline", "InlineWebWidget", "InlineContextMenu", "InlineTranslation", "InlineSpeech"],
 }
 
 // Every lane re-runs when the workflow, the gate or the Apple CI scripts change.
@@ -20,7 +20,7 @@ const appleCommonInputs = [".github/workflows/apple-validation.yml", "scripts/ci
 
 // Apple directories that neither app scheme compiles. Anything not listed here,
 // including new top-level apple/ directories, counts as an input to both apps.
-const appleNonAppDirs = ["InlineMessageTests", "InlineRealtimeCore", "InlineDevCompanion", "InlineOnboardingGallery", "TimelineLab", "TimelineMacLab", "TimelineScrollLab", "ContextMenuLab", "ci_scripts", "Icons"]
+const appleNonAppDirs = ["InlineMessageTests", "InlineDevCompanion", "InlineOnboardingGallery", "TimelineLab", "TimelineMacLab", "TimelineScrollLab", "ContextMenuLab", "ci_scripts", "Icons"]
 const appleIOSOnlyDirs = ["InlineIOS", "InlineIOSUI", "InlineShareExtension", "InlineNotificationExtension", "InlineWidgetExtension", "InlineFocusExtension", "Vendor"]
 const appleMacOnlyDirs = ["InlineMac", "InlineMacUI", "InlineMacSidebarModel", "InlineMacScripting", "MemojiKit", "InlineWebWidget", "InlineContextMenu", "InlineSpeech"]
 // Local packages each app target links (Xcode package products). Their closure is
@@ -57,9 +57,10 @@ export function appleLaneInputs(readManifest) {
   }
   return {
     contracts: { include: [...appleCommonInputs, "apple/", "proto/", "scripts/", "package.json", "bun.lock"], exclude: [], ignore: () => false },
-    // Swift secure-transport tests consume canonical trust roots from packages/protocol,
-    // and the CLI installer tests verify the CLI's signed channel fixture.
-    "swift-main": { include: [...appleCommonInputs, ...packageDirs("swift-main"), "packages/protocol/", "cli/tests/fixtures/signed-channel.json"], exclude: [], ignore: docs },
+    // Swift secure-transport tests consume canonical trust roots from packages/protocol, the
+    // realtime core replays the scripts in conformance, and the CLI installer tests verify the
+    // CLI's signed channel fixture.
+    "swift-main": { include: [...appleCommonInputs, ...packageDirs("swift-main"), "packages/protocol/", "conformance/", "cli/tests/fixtures/signed-channel.json"], exclude: [], ignore: docs },
     "swift-utilities": { include: [...appleCommonInputs, ...packageDirs("swift-utilities")], exclude: [], ignore: docs },
     // Its Release build links the Sparkle that this script pins and unpacks.
     "macos-app": { include: [...appleCommonInputs, "apple/", "packages/protocol/", "scripts/macos/fetch-sparkle.sh"], exclude: appExcludes("macos-app", [...appleNonAppDirs, ...appleIOSOnlyDirs]), ignore: docs },

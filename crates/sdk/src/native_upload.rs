@@ -2,8 +2,8 @@
 
 use crate::photo_metadata::without_metadata;
 use crate::{
-    InlineProtocolV3Connection, InlineProtocolV3Error, RealtimeClient, RealtimeError,
-    RealtimeSession,
+    InlineProtocolV3Connection, InlineProtocolV3Error, RealtimeClient, RealtimeError, RpcChannel,
+    RpcRequest,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use inline_protocol::proto;
@@ -215,7 +215,6 @@ pub enum NativeUploadError {
 
 enum Transport<'a> {
     V2(&'a mut RealtimeClient),
-    V2Session(&'a RealtimeSession),
     V3(&'a mut InlineProtocolV3Connection),
 }
 
@@ -247,20 +246,12 @@ trait NativeUploadTransport {
 }
 
 impl NativeUploadTransport for Transport<'_> {
-    fn fork(&self) -> Option<Self> {
-        match self {
-            Self::V2Session(session) => Some(Self::V2Session(session)),
-            Self::V2(_) | Self::V3(_) => None,
-        }
-    }
-
     async fn create(
         &mut self,
         input: proto::CreateUploadInput,
     ) -> Result<proto::CreateUploadResult, NativeUploadError> {
         Ok(match self {
             Self::V2(client) => client.call(input).await?,
-            Self::V2Session(client) => client.call(input).await?,
             Self::V3(client) => client.call(input).await?,
         })
     }
@@ -271,7 +262,6 @@ impl NativeUploadTransport for Transport<'_> {
     ) -> Result<proto::SaveUploadPartResult, NativeUploadError> {
         Ok(match self {
             Self::V2(client) => client.call(input).await?,
-            Self::V2Session(client) => client.call(input).await?,
             Self::V3(client) => client.call(input).await?,
         })
     }
@@ -283,7 +273,6 @@ impl NativeUploadTransport for Transport<'_> {
         let input = proto::GetUploadStateInput { upload_id };
         Ok(match self {
             Self::V2(client) => client.call(input).await?,
-            Self::V2Session(client) => client.call(input).await?,
             Self::V3(client) => client.call(input).await?,
         })
     }
@@ -292,52 +281,67 @@ impl NativeUploadTransport for Transport<'_> {
         &mut self,
         upload_id: Vec<u8>,
     ) -> Result<proto::FinishUploadResult, NativeUploadError> {
-        // The thumbnail is named at create; finish names none of its own.
-        let input = proto::FinishUploadInput {
-            upload_id,
-            thumbnail_file_unique_id: None,
-            // The create already carried the size.
-            byte_count: None,
-        };
+        let input = finish_input(upload_id);
         Ok(match self {
             Self::V2(client) => client.call(input).await?,
-            Self::V2Session(client) => client.call(input).await?,
             Self::V3(client) => client.call(input).await?,
         })
     }
 }
 
-impl NativeUploadTransport for RealtimeSession {
+/// A carrier that takes any number of calls at once.
+struct Shared<C>(C);
+
+impl<C: RpcChannel> Shared<C> {
+    async fn call<R: RpcRequest>(&self, request: R) -> Result<R::Response, NativeUploadError> {
+        let result = self
+            .0
+            .invoke_rpc(R::METHOD, request.into_rpc_input())
+            .await?;
+        Ok(R::response_from_rpc_result(result)?)
+    }
+}
+
+impl<C: RpcChannel> NativeUploadTransport for Shared<C> {
     fn fork(&self) -> Option<Self> {
-        Some(self.clone())
+        Some(Self(self.0.clone()))
     }
 
     async fn create(
         &mut self,
         input: proto::CreateUploadInput,
     ) -> Result<proto::CreateUploadResult, NativeUploadError> {
-        Transport::V2Session(self).create(input).await
+        self.call(input).await
     }
 
     async fn save(
         &mut self,
         input: proto::SaveUploadPartInput,
     ) -> Result<proto::SaveUploadPartResult, NativeUploadError> {
-        Transport::V2Session(self).save(input).await
+        self.call(input).await
     }
 
     async fn state(
         &mut self,
         upload_id: Vec<u8>,
     ) -> Result<proto::GetUploadStateResult, NativeUploadError> {
-        Transport::V2Session(self).state(upload_id).await
+        self.call(proto::GetUploadStateInput { upload_id }).await
     }
 
     async fn finish(
         &mut self,
         upload_id: Vec<u8>,
     ) -> Result<proto::FinishUploadResult, NativeUploadError> {
-        Transport::V2Session(self).finish(upload_id).await
+        self.call(finish_input(upload_id)).await
+    }
+}
+
+/// The thumbnail and the size were named at create.
+fn finish_input(upload_id: Vec<u8>) -> proto::FinishUploadInput {
+    proto::FinishUploadInput {
+        upload_id,
+        thumbnail_file_unique_id: None,
+        byte_count: None,
     }
 }
 
@@ -356,14 +360,15 @@ pub async fn upload_file_v2(
     .await
 }
 
-/// Uploads a file through a multiplexed typed Realtime V2 session.
+/// Uploads a file through a carrier that takes any number of calls at once,
+/// such as a [`RealtimeSession`](crate::RealtimeSession).
 pub async fn upload_file_session(
-    client: &RealtimeSession,
+    channel: &impl RpcChannel,
     input: NativeUploadInput,
     mut progress: impl FnMut(NativeUploadProgress),
 ) -> Result<proto::UploadComplete, NativeUploadError> {
-    upload(
-        Transport::V2Session(client),
+    upload_with_transport(
+        Shared(channel.clone()),
         input,
         &mut progress,
         &mut UploadChoice::default(),
@@ -463,7 +468,7 @@ pub async fn upload_file_v3_parallel(
         let completed = upload_over_transfer_sessions(
             move || async move {
                 match tokio::time::timeout(RECONNECT_TIMEOUT, main.open_transfer_session()).await {
-                Ok(Ok(session)) => Some(session),
+                Ok(Ok(session)) => Some(Shared(session)),
                 Ok(Err(error)) => {
                     log::debug!(target: "inline::upload", "transfer session open failed: {error}");
                     None

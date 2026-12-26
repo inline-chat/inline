@@ -18,11 +18,22 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = []
 # In-process bucket server, store, and deterministic driver for tests.
-testing = []
+testing = ["json"]
+# The core as JSON in and JSON out, for hosts in any language.
+json = ["dep:base64", "dep:prost", "dep:serde_json"]
 
 [dependencies]
 inline-protocol = { version = "0.7.26", path = "../protocol" }
 inline-session = { version = "0.7.26", path = "../session" }
 
+base64 = { version = "0.22.1", optional = true }
+prost = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
 [dev-dependencies]
 inline-core = { path = ".", features = ["testing"] }
+prost = { workspace = true }
+
+[[example]]
+name = "steps"
+required-features = ["json"]

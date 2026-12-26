@@ -16,24 +16,31 @@
 //!   waits a brief grace period for late arrivals, then fetches.
 //! - Fetch capacity is shared (user bucket first, then round robin); ordering
 //!   only comes from each bucket's own sequence.
-//! - A failure keeps the bucket's demand and retries with jittered backoff.
+//! - A failure keeps the bucket's demand and retries with jittered backoff. A
+//!   bucket that keeps failing retries ever more slowly and no longer counts as
+//!   catching up: one bad bucket never leaves the app "updating".
+//! - A DM has one bucket, named by the other user. Updates that name it by its
+//!   chat are matched through the pairs the host and the traffic supply.
 
 mod keys;
 mod page;
 
-pub use keys::{BucketKey, ChatPeer, bucket_of};
+pub use keys::{BucketKey, ChatPeer, bucket_of, sequence_of};
 pub use page::Malformed;
 
 use inline_protocol::proto;
 use inline_session::{Instant, Rng};
-use keys::{Routing, route};
-use page::{Page, max_date, same_effect, stored_without_secrets};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use keys::{Aliases, Routing, route};
+use page::{Page, contradicts, max_date, same_effect, stored_without_secrets};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 /// Tunables. The defaults match production.
 #[derive(Clone, Debug)]
 pub struct SyncConfig {
+    /// Whether to follow the account's updates at all. A short-lived process
+    /// that only makes calls does not.
+    pub enabled: bool,
     /// Updates per `getUpdates` page.
     pub page_limit: i32,
     /// Bucket fetches and repairs in flight at once.
@@ -54,13 +61,32 @@ pub struct SyncConfig {
     pub retry_base: Duration,
     /// Longest retry delay for ordinary failures.
     pub retry_max: Duration,
+    /// Failures in a row after which a bucket (or discovery) stops counting as
+    /// catching up and retries more slowly.
+    pub stalled_after: u32,
+    /// Longest retry delay once stalled. Somebody who waits for the bucket
+    /// shortens it.
+    pub stalled_retry_max: Duration,
     /// Retry delay when the server says to slow down without a hint.
     pub rate_limited_delay: Duration,
+    /// How an account without a checkpoint starts.
+    pub bootstrap: Bootstrap,
+}
+
+/// How an account without a checkpoint starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bootstrap {
+    /// Replay the user bucket from its cursor.
+    Replay,
+    /// Build the account from a snapshot (a [`StoreOp::Repair`] of the user
+    /// bucket), then continue from the position captured before it.
+    Snapshot,
 }
 
 impl Default for SyncConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             page_limit: 100,
             max_concurrent_fetches: 4,
             checkpoint_safety_gap_seconds: 15,
@@ -70,7 +96,10 @@ impl Default for SyncConfig {
             behind_target_delay: Duration::from_millis(250),
             retry_base: Duration::from_secs(1),
             retry_max: Duration::from_secs(5),
+            stalled_after: 5,
+            stalled_retry_max: Duration::from_secs(30),
             rate_limited_delay: Duration::from_secs(60),
+            bootstrap: Bootstrap::Replay,
         }
     }
 }
@@ -91,6 +120,8 @@ pub struct Restored {
     pub last_sync_date: i64,
     /// Every bucket's cursor. A bucket not listed starts at zero.
     pub cursors: Vec<(BucketKey, Cursor)>,
+    /// Known DMs, as (chat, other user).
+    pub direct_chats: Vec<(i64, i64)>,
 }
 
 /// Identity of one request or store operation. Answers carry it back, and
@@ -99,8 +130,8 @@ pub struct Restored {
 /// account switch, a restart) is ignored rather than taken for a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OpId {
-    instance: u32,
-    serial: u64,
+    pub(crate) instance: u32,
+    pub(crate) serial: u64,
 }
 
 /// Something that happened.
@@ -129,6 +160,21 @@ pub enum Input {
         bucket: BucketKey,
         /// The sequence to reach.
         through: i64,
+    },
+    /// Something other than sync moved this bucket's durable cursor: a loaded
+    /// snapshot advanced it, or the bucket was deleted and starts over.
+    Moved {
+        /// The bucket.
+        bucket: BucketKey,
+        /// What the store holds now.
+        cursor: Cursor,
+    },
+    /// This chat is a DM with this user.
+    DirectChat {
+        /// The chat.
+        chat_id: i64,
+        /// The other user.
+        user_id: i64,
     },
     /// The answer to a [`Request`].
     Response(OpId, Result<Response, RequestFailure>),
@@ -206,6 +252,8 @@ pub enum StoreOp {
         expected: Cursor,
         /// The position the snapshot must cover.
         target: Cursor,
+        /// Why.
+        reason: RepairReason,
     },
     /// Move a cursor without applying history (first-run seeding).
     Seed {
@@ -221,6 +269,22 @@ pub enum StoreOp {
         /// Unix seconds.
         date: i64,
     },
+}
+
+/// Why a bucket is rebuilt from a snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairReason {
+    /// Too far behind to replay.
+    TooLong,
+    /// The server skipped a change that only a snapshot shows.
+    Skipped,
+    /// The store said a change can never be applied.
+    Refused,
+    /// A new account ([`Bootstrap::Snapshot`]).
+    Bootstrap,
+    /// The server's date went back: its history before our checkpoint cannot
+    /// be trusted to list what we missed.
+    ServerRewound,
 }
 
 /// Where applied updates came from.
@@ -250,7 +314,8 @@ pub enum StoreResult {
         /// What the bucket actually holds.
         current: Cursor,
     },
-    /// Not written (rolled back).
+    /// Not written (rolled back). For [`StoreOp::ApplyDirect`], a failure that
+    /// is not permanent makes sync look for what the updates were about.
     Failed {
         /// The same write will never succeed (bad content, missing access).
         permanent: bool,
@@ -274,7 +339,7 @@ pub enum Output {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Sync started or stopped catching up. While `catching_up`, a bucket has
-    /// unmet demand or discovery has not settled.
+    /// unmet demand or discovery has not settled, and it is getting somewhere.
     Status {
         /// Whether there is work outstanding.
         catching_up: bool,
@@ -323,15 +388,28 @@ struct Bucket {
     /// An authoritative fetch in progress.
     pass: Option<Pass>,
     /// A repair the bucket needs before anything else.
-    repair: Option<Cursor>,
+    repair: Option<Repair>,
     work: Work,
     /// When a gap in the buffer was first seen.
     gap_since: Option<Instant>,
     /// Network work waits until then after a failure.
     retry_at: Option<Instant>,
+    /// The server asked for that wait: nothing shortens it.
+    limited: bool,
+    /// Somebody waits for this bucket: it goes before the others.
+    urgent: bool,
     /// Writes of live data wait until then after a store failure.
     write_retry_at: Option<Instant>,
+    /// Temporary store failures in a row. Kept apart from `failures`, which
+    /// counts fetches: a commit ends the one and says nothing about the other.
+    write_failures: u32,
     failures: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Repair {
+    target: Cursor,
+    reason: RepairReason,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -354,11 +432,28 @@ enum Work {
         through: Cursor,
         /// `Some(final_page)` when the write is a page of the current pass.
         page: Option<bool>,
+        /// The page after it, asked for while this one commits.
+        next: Option<Box<Next>>,
     },
     Repairing(OpId),
 }
 
+/// A page requested ahead of the commit it follows.
+#[derive(Debug)]
+struct Next {
+    op: OpId,
+    /// Its answer, once here.
+    answer: Option<Result<proto::GetUpdatesResult, RequestFailure>>,
+}
+
 impl Bucket {
+    /// Whether it may start something. Until the account's first snapshot is
+    /// here, that is only what somebody waits for, the snapshot included.
+    fn may_start(&self, key: BucketKey, bootstrapping: bool) -> bool {
+        let waited_for = self.repair.is_some() || self.urgent && key != BucketKey::User;
+        matches!(self.work, Work::Idle) && (!bootstrapping || waited_for)
+    }
+
     fn wants_fetch(&self) -> bool {
         self.target > self.cursor.seq || self.latest_wanted > self.latest_served
     }
@@ -382,7 +477,11 @@ impl Bucket {
     }
 
     fn uses_capacity(&self) -> bool {
-        matches!(self.work, Work::Fetching(_) | Work::Repairing(_))
+        match &self.work {
+            Work::Fetching(_) | Work::Repairing(_) => true,
+            Work::Applying { next, .. } => next.as_ref().is_some_and(|next| next.answer.is_none()),
+            Work::Idle => false,
+        }
     }
 }
 
@@ -424,7 +523,15 @@ struct Discovery {
     /// Another round was asked for while this one ran.
     again: bool,
     retry_at: Option<Instant>,
+    /// The server asked for that wait: nothing shortens it.
+    limited: bool,
     failures: u32,
+    /// How often, since the last round that got everything, the server promised
+    /// an update and did not show it.
+    broken_promises: u32,
+    /// The server's date is behind our checkpoint: this round may move it back,
+    /// once the account is rebuilt.
+    rewound: bool,
 }
 
 impl Discovery {
@@ -452,7 +559,14 @@ pub struct Sync {
     now: Instant,
     online: bool,
     last_sync_date: i64,
+    aliases: Aliases,
     buckets: BTreeMap<BucketKey, Bucket>,
+    /// The buckets with anything going on. Everything that runs per input
+    /// looks only at these: an account may have thousands of quiet ones.
+    active: BTreeSet<BucketKey>,
+    /// A new account's snapshot is not in yet; no bucket has a place to start
+    /// from.
+    bootstrapping: bool,
     discovery: Discovery,
     /// Seed on the next connection instead of discovering.
     seed_pending: bool,
@@ -491,12 +605,15 @@ impl Sync {
             })
             .collect();
         Self {
+            bootstrapping: restored.last_sync_date == 0 && config.bootstrap == Bootstrap::Snapshot,
             config,
             rng,
             now,
             online: false,
             last_sync_date: restored.last_sync_date,
+            aliases: Aliases::new(restored.direct_chats),
             buckets,
+            active: BTreeSet::new(),
             discovery: Discovery::default(),
             seed_pending: false,
             seeding: false,
@@ -513,19 +630,31 @@ impl Sync {
     /// Feeds one input at `now`. Drain [`Sync::poll_output`] afterwards.
     pub fn handle_input(&mut self, now: Instant, input: Input) {
         self.now = self.now.max(now);
+        if !self.config.enabled {
+            return;
+        }
         match input {
             Input::Connected => {
                 self.online = true;
                 // A new connection gets a fresh round: one still waiting on a
                 // bucket that keeps failing must not hold discovery back.
                 // The owner's reconnect already was its backoff.
-                self.discovery.retry_at = None;
+                if !self.discovery.limited {
+                    self.discovery.retry_at = None;
+                }
+                self.discovery.failures = 0;
+                self.discovery.broken_promises = 0;
+                for key in &self.active {
+                    if let Some(bucket) = self.buckets.get_mut(key)
+                        && !bucket.limited
+                    {
+                        bucket.retry_at = None;
+                        bucket.failures = 0;
+                        bucket.write_failures = 0;
+                    }
+                }
                 if self.discovery.open() {
-                    self.discovery.phase = DiscoveryPhase::Idle;
-                    self.discovery.targets.clear();
-                    // A late answer to the old round's request is ignored.
-                    self.owners
-                        .retain(|_, owner| !matches!(owner, Owner::Discovery));
+                    self.close_round();
                 }
                 if self.seed_pending {
                     self.seed();
@@ -543,7 +672,19 @@ impl Sync {
                 }
             }
             Input::Retire(bucket) => self.retire(bucket),
-            Input::CatchUp { bucket, through } => self.hint(bucket, Some(through)),
+            Input::CatchUp { bucket, through } => {
+                let bucket = self.aliases.canonical(bucket);
+                self.hint(bucket, Some(through));
+                let stalled_after = self.config.stalled_after;
+                let bucket = self.touch(bucket);
+                bucket.urgent = true;
+                // Somebody waits now, and trouble that lasted may be over.
+                if bucket.failures >= stalled_after && !bucket.limited {
+                    bucket.retry_at = None;
+                }
+            }
+            Input::Moved { bucket, cursor } => self.moved(bucket, cursor),
+            Input::DirectChat { chat_id, user_id } => self.pair(chat_id, user_id),
             Input::Response(op, result) => self.response(op, result),
             Input::Stored(op, result) => self.stored(op, result),
             Input::Timeout => {}
@@ -560,10 +701,15 @@ impl Sync {
             .unwrap_or_else(|| Output::Timeout(self.next_deadline()))
     }
 
+    /// The bucket's one name: a DM can also be named by its chat.
+    pub fn canonical(&self, bucket: BucketKey) -> BucketKey {
+        self.aliases.canonical(bucket)
+    }
+
     /// A bucket's committed cursor.
     pub fn cursor(&self, bucket: BucketKey) -> Cursor {
         self.buckets
-            .get(&bucket)
+            .get(&self.aliases.canonical(bucket))
             .map(|bucket| bucket.cursor)
             .unwrap_or_default()
     }
@@ -580,15 +726,80 @@ impl Sync {
 
     // ---- inputs -----------------------------------------------------------
 
+    /// The bucket, looked at from now on until it is quiet again.
+    fn touch(&mut self, key: BucketKey) -> &mut Bucket {
+        self.active.insert(key);
+        self.buckets.entry(key).or_default()
+    }
+
+    /// Learns that a DM's two names are one bucket. If the chat's own name had
+    /// one, whatever it was after is wanted from the real one.
+    fn pair(&mut self, chat_id: i64, user_id: i64) {
+        if !self.aliases.insert(chat_id, user_id) {
+            return;
+        }
+        let raw = BucketKey::Chat(ChatPeer::Chat(chat_id));
+        self.active.remove(&raw);
+        let Some(old) = self.buckets.remove(&raw) else {
+            return;
+        };
+        let held = self.discovery.targets.remove(&raw).is_some();
+        if old.busy() || held {
+            self.hint(BucketKey::Chat(ChatPeer::User(user_id)), None);
+        }
+    }
+
+    fn moved(&mut self, key: BucketKey, cursor: Cursor) {
+        let key = self.aliases.canonical(key);
+        let bucket = self.touch(key);
+        match bucket.work {
+            // The write in flight finds out by itself and reports a conflict.
+            Work::Applying { .. } | Work::Repairing(_) => return,
+            // A page for the old position is of no use.
+            Work::Fetching(op) => {
+                bucket.work = Work::Idle;
+                self.owners.remove(&op);
+            }
+            Work::Idle => {}
+        }
+        let bucket = self.touch(key);
+        bucket.cursor = cursor;
+        bucket.buffer.retain(|seq, _| *seq > cursor.seq);
+        bucket.gap_since = None;
+        if bucket
+            .pass
+            .is_some_and(|pass| pass.end.is_some_and(|end| cursor.seq >= end))
+        {
+            bucket.pass = None;
+        }
+        if bucket
+            .repair
+            .is_some_and(|repair| cursor.seq >= repair.target.seq)
+        {
+            bucket.repair = None;
+        }
+    }
+
     fn disconnected(&mut self) {
         self.online = false;
         // Requests are reads: whatever was in flight is asked again later.
         // Repairs and writes are store work and keep running.
         let mut released = Vec::new();
-        for bucket in self.buckets.values_mut() {
-            if let Work::Fetching(op) = bucket.work {
-                released.push(op);
-                bucket.work = Work::Idle;
+        for key in &self.active {
+            let Some(bucket) = self.buckets.get_mut(key) else {
+                continue;
+            };
+            match &mut bucket.work {
+                Work::Fetching(op) => {
+                    released.push(*op);
+                    bucket.work = Work::Idle;
+                }
+                Work::Applying { next, .. } => {
+                    if let Some(dropped) = next.take_if(|next| next.answer.is_none()) {
+                        released.push(dropped.op);
+                    }
+                }
+                Work::Repairing(_) | Work::Idle => {}
             }
         }
         self.owners.retain(|op, owner| {
@@ -606,7 +817,14 @@ impl Sync {
 
     fn live(&mut self, updates: Vec<proto::Update>) {
         for update in updates {
-            match route(&update) {
+            if let Some((chat_id, user_id)) = keys::direct_chat(&update) {
+                self.pair(chat_id, user_id);
+            }
+            let known = |chat_id| {
+                self.buckets
+                    .contains_key(&BucketKey::Chat(ChatPeer::Chat(chat_id)))
+            };
+            match route(&update, &self.aliases, known) {
                 Routing::Hint { bucket, target } => self.hint(bucket, target),
                 Routing::Sequenced { bucket, seq } => self.buffer(bucket, seq, update),
                 Routing::Direct => self.direct.push(update),
@@ -618,7 +836,7 @@ impl Sync {
     }
 
     fn hint(&mut self, key: BucketKey, target: Option<i64>) {
-        let bucket = self.buckets.entry(key).or_default();
+        let bucket = self.touch(key);
         let observed = match target {
             Some(seq) => {
                 bucket.target = bucket.target.max(seq);
@@ -645,7 +863,7 @@ impl Sync {
     fn buffer(&mut self, key: BucketKey, seq: i64, update: proto::Update) {
         let now = self.now;
         let limit = self.config.live_buffer_limit;
-        let bucket = self.buckets.entry(key).or_default();
+        let bucket = self.touch(key);
         if seq <= bucket.cursor.seq {
             return;
         }
@@ -677,20 +895,30 @@ impl Sync {
     }
 
     fn discover(&mut self) {
-        // The user bucket is always caught up as part of discovery.
-        let user = self.buckets.entry(BucketKey::User).or_default();
-        user.latest_wanted += 1;
-        let user_target = Target::Latest(user.latest_wanted);
+        // The user bucket is always caught up as part of discovery. A new
+        // account's is built from the position discovery returns.
+        if !self.bootstrapping {
+            self.touch(BucketKey::User).latest_wanted += 1;
+        }
         match self.discovery.phase {
             DiscoveryPhase::Idle => {
                 self.discovery.targets.clear();
-                self.discovery.targets.insert(BucketKey::User, user_target);
+                self.await_user();
                 self.discovery.hinted = false;
                 self.discovery.again = false;
+                self.discovery.rewound = false;
                 self.request_discovery();
             }
             _ => self.discovery.again = true,
         }
+    }
+
+    /// The open round waits for the user bucket's newest state.
+    fn await_user(&mut self) {
+        let wanted = self.touch(BucketKey::User).latest_wanted;
+        self.discovery
+            .targets
+            .insert(BucketKey::User, Target::Latest(wanted));
     }
 
     fn request_discovery(&mut self) {
@@ -698,6 +926,7 @@ impl Sync {
             self.discovery.again = true;
             return;
         }
+        self.discovery.retry_at = None;
         let date = (self.last_sync_date > 0).then_some(self.last_sync_date);
         let op = self.op(Owner::Discovery);
         self.discovery.phase = DiscoveryPhase::Requested;
@@ -725,8 +954,18 @@ impl Sync {
             return;
         };
         match (owner, result) {
-            (Owner::Bucket(key), Ok(Response::Updates(page))) => self.page(key, op, page),
+            (Owner::Bucket(key), Ok(Response::Updates(page))) => {
+                if let Some(answer) = self.next_answer(key, op) {
+                    *answer = Some(Ok(page));
+                } else {
+                    self.page(key, op, page);
+                }
+            }
             (Owner::Bucket(key), Err(failure)) => {
+                if let Some(answer) = self.next_answer(key, op) {
+                    *answer = Some(Err(failure));
+                    return;
+                }
                 if let Some(bucket) = self.buckets.get_mut(&key)
                     && matches!(bucket.work, Work::Fetching(current) if current == op)
                 {
@@ -740,10 +979,27 @@ impl Sync {
             }
             (Owner::Discovery, Ok(Response::UpdatesState(state))) => {
                 self.discovery.failures = 0;
+                self.discovery.limited = false;
+                let position = Cursor {
+                    seq: i64::from(state.seq.unwrap_or_default()),
+                    date: state.date,
+                };
+                if self.bootstrapping {
+                    self.repair_account(position, RepairReason::Bootstrap);
+                    self.discovery.phase = DiscoveryPhase::Waiting {
+                        candidate: state.date,
+                    };
+                } else if state.date < self.last_sync_date {
+                    // What the server lists as changed cannot be trusted.
+                    self.discovery.rewound = true;
+                    self.repair_account(position, RepairReason::ServerRewound);
+                    self.discovery.phase = DiscoveryPhase::Waiting {
+                        candidate: state.date,
+                    };
                 // The server pushes every hint before it answers, so the round
                 // has seen them all. Without one, nothing qualifies the
                 // checkpoint and the round closes.
-                if state.updates_found != Some(false) && !self.discovery.hinted {
+                } else if state.updates_found != Some(false) && !self.discovery.hinted {
                     self.discovery.phase = DiscoveryPhase::Idle;
                 } else {
                     self.discovery.phase = DiscoveryPhase::Waiting {
@@ -755,6 +1011,7 @@ impl Sync {
                 self.discovery.phase = DiscoveryPhase::Idle;
                 self.discovery.again = true;
                 self.discovery.failures += 1;
+                self.discovery.limited = matches!(failure, RequestFailure::RateLimited { .. });
                 let delay = self.retry_delay(self.discovery.failures, failure);
                 self.discovery.retry_at = Some(self.now.saturating_add(delay));
                 self.queue.push_back(Output::Event(Event::Problem {
@@ -766,7 +1023,7 @@ impl Sync {
                 self.seeding = false;
                 match state.seq.filter(|seq| *seq >= 0) {
                     Some(seq) => {
-                        let user = self.buckets.entry(BucketKey::User).or_default();
+                        let user = self.touch(BucketKey::User);
                         let seq = i64::from(seq);
                         if seq > user.cursor.seq
                             && matches!(user.work, Work::Idle)
@@ -783,6 +1040,7 @@ impl Sync {
                                     op,
                                     through: cursor,
                                     page: None,
+                                    next: None,
                                 };
                             }
                             self.queue.push_back(Output::Store(
@@ -831,6 +1089,33 @@ impl Sync {
         }
     }
 
+    /// Rebuilds the account from a snapshot taken at or after `target`.
+    fn repair_account(&mut self, target: Cursor, reason: RepairReason) {
+        let user = self.touch(BucketKey::User);
+        let target = Cursor {
+            seq: target.seq.max(user.cursor.seq),
+            date: target.date.max(user.cursor.date),
+        };
+        user.repair = Some(Repair { target, reason });
+        // Whatever happened while the snapshot was taken is fetched after it.
+        user.latest_wanted += 1;
+        self.await_user();
+    }
+
+    /// Where the answer of a page requested ahead goes, if `op` is one.
+    fn next_answer(
+        &mut self,
+        key: BucketKey,
+        op: OpId,
+    ) -> Option<&mut Option<Result<proto::GetUpdatesResult, RequestFailure>>> {
+        match &mut self.buckets.get_mut(&key)?.work {
+            Work::Applying {
+                next: Some(next), ..
+            } if next.op == op => Some(&mut next.answer),
+            _ => None,
+        }
+    }
+
     fn page(&mut self, key: BucketKey, op: OpId, response: proto::GetUpdatesResult) {
         let Some(bucket) = self.buckets.get_mut(&key) else {
             return;
@@ -851,14 +1136,17 @@ impl Sync {
             }
         };
         match page {
-            Page::TooLong { head, date }
-            | Page::Repair {
-                through: head,
+            Page::Repair {
+                through,
                 date,
+                reason,
             } => {
-                bucket.repair = Some(Cursor {
-                    seq: head,
-                    date: start.date.max(date),
+                bucket.repair = Some(Repair {
+                    target: Cursor {
+                        seq: through,
+                        date: start.date.max(date),
+                    },
+                    reason,
                 });
             }
             Page::Apply {
@@ -880,7 +1168,7 @@ impl Sync {
                 for (seq, live) in covered {
                     conflict |= skipped.contains(seq);
                     if let Some(fetched) = updates.get_mut(seq) {
-                        if !same_effect(fetched, live) {
+                        if contradicts(fetched, live) {
                             conflict = true;
                         } else if stored_without_secrets(live) {
                             fetched.clone_from(live);
@@ -908,6 +1196,7 @@ impl Sync {
                         op,
                         through,
                         page: Some(final_page),
+                        next: None,
                     };
                 }
                 self.queue.push_back(Output::Store(
@@ -921,14 +1210,55 @@ impl Sync {
                         sidecars,
                     },
                 ));
+                if !final_page {
+                    self.ask_ahead(key, through.seq);
+                }
             }
         }
+    }
+
+    /// Asks for the page after the one being committed, when the pass goes on
+    /// past it: on a long catch-up the network, not the disk, sets the pace.
+    fn ask_ahead(&mut self, key: BucketKey, start: i64) {
+        let end = self.buckets.get(&key).and_then(|bucket| bucket.pass);
+        let end = end.and_then(|pass| pass.end);
+        if !self.online
+            || end.is_some_and(|end| end <= start)
+            || self.in_flight() >= self.config.max_concurrent_fetches.max(1)
+        {
+            return;
+        }
+        let ahead = self.request_page(key, start, end);
+        if let Some(Work::Applying { next, .. }) =
+            self.buckets.get_mut(&key).map(|bucket| &mut bucket.work)
+        {
+            *next = Some(Box::new(Next {
+                op: ahead,
+                answer: None,
+            }));
+        }
+    }
+
+    fn request_page(&mut self, key: BucketKey, start: i64, end: Option<i64>) -> OpId {
+        let op = self.op(Owner::Bucket(key));
+        self.queue.push_back(Output::Request(
+            op,
+            Request::GetUpdates(proto::GetUpdatesInput {
+                bucket: Some(key.to_proto()),
+                start_seq: start,
+                total_limit: 10_000,
+                seq_end: end.unwrap_or_default(),
+                limit: self.config.page_limit,
+            }),
+        ));
+        op
     }
 
     /// After a page (or an empty response) of the current pass.
     fn page_done(&mut self, key: BucketKey, final_page: bool, progressed: bool) {
         let behind_delay = self.config.behind_target_delay;
         let behind_retries = self.config.behind_target_retries;
+        let bootstrapping = self.bootstrapping;
         let now = self.now;
         let Some(bucket) = self.buckets.get_mut(&key) else {
             return;
@@ -954,16 +1284,20 @@ impl Sync {
                     return;
                 }
                 bucket.pass = None;
-                // Give up on this hint and the live copies past it; a later
-                // hint or discovery brings them back.
-                if let Some(end) = pass.end
-                    && bucket.target <= end
-                {
-                    bucket.target = bucket.cursor.seq;
-                }
                 bucket.buffer.clear();
                 bucket.gap_since = None;
-                self.abandon_round_for(key);
+                // Before the first snapshot, the server lists nothing as
+                // changed, so whoever waits is served by asking on.
+                if !(bootstrapping && bucket.urgent) {
+                    // Give up on this hint and the live copies past it;
+                    // another look brings them back.
+                    if let Some(end) = pass.end
+                        && bucket.target <= end
+                    {
+                        bucket.target = bucket.cursor.seq;
+                    }
+                    self.look_again_for(key);
+                }
                 return self.bucket_failed(key, Problem::BehindTarget, RequestFailure::Transient);
             }
             return self.finish_pass(key);
@@ -986,6 +1320,9 @@ impl Sync {
             }
             bucket.failures = 0;
             bucket.retry_at = None;
+            bucket.limited = false;
+            // Someone may have asked for more than this pass was for.
+            bucket.urgent = bucket.urgent && bucket.wants_fetch();
         }
     }
 
@@ -1004,6 +1341,9 @@ impl Sync {
                         bucket: None,
                         problem: Problem::StoreFailed { permanent },
                     }));
+                    if !permanent {
+                        self.discover();
+                    }
                 }
             }
             Owner::Checkpoint { date } => match result {
@@ -1018,7 +1358,7 @@ impl Sync {
                     }
                 }
                 _ => {
-                    self.last_sync_date = self.last_sync_date.max(date);
+                    self.last_sync_date = date;
                     if matches!(self.discovery.phase, DiscoveryPhase::Saving { .. }) {
                         self.discovery.phase = DiscoveryPhase::Idle;
                         self.discovery.targets.clear();
@@ -1034,26 +1374,47 @@ impl Sync {
         let Some(bucket) = self.buckets.get_mut(&key) else {
             return;
         };
-        let (page, repairing, through) = match bucket.work {
+        let (page, repairing, through, next) = match &mut bucket.work {
             Work::Applying {
                 op: current,
                 page,
                 through,
-            } if current == op => (page, false, Some(through)),
-            Work::Repairing(current) if current == op => (None, true, None),
+                next,
+            } if *current == op => (*page, false, Some(*through), next.take()),
+            Work::Repairing(current) if *current == op => (None, true, None, None),
             _ => return,
         };
         bucket.work = Work::Idle;
+        // The page asked for ahead follows only the commit it was asked for.
+        let next = next.filter(|next| {
+            let follows = matches!(
+                (result, through),
+                (StoreResult::Committed { cursor, .. }, Some(through)) if cursor.seq == through.seq
+            );
+            if !follows {
+                self.owners.remove(&next.op);
+            }
+            follows
+        });
         match result {
             StoreResult::Committed { cursor, probe } => {
                 bucket.cursor = cursor;
                 bucket.buffer.retain(|seq, _| *seq > cursor.seq);
                 bucket.gap_since = bucket.has_gap().then_some(self.now);
-                bucket.failures = 0;
-                bucket.retry_at = None;
+                bucket.write_failures = 0;
                 bucket.write_retry_at = None;
+                // Live data that could be stored says nothing about fetches
+                // that fail: those keep their wait.
+                if repairing || page.is_some() {
+                    bucket.failures = 0;
+                    bucket.retry_at = None;
+                    bucket.limited = false;
+                }
                 if repairing {
                     bucket.repair = None;
+                    if key == BucketKey::User {
+                        self.bootstrapping = false;
+                    }
                     if probe {
                         // The snapshot was taken after its cursor: whatever
                         // happened in between is fetched once.
@@ -1075,45 +1436,91 @@ impl Sync {
                     // latest pass ends at the next final page.
                 } else if let Some(final_page) = page {
                     self.page_done(key, final_page, true);
+                    if let Some(next) = next {
+                        self.go_on(key, *next);
+                    }
                 }
             }
             // A cursor write that reports no cursor breaks the contract:
             // treat it as not written.
-            StoreResult::Done => {
-                self.bucket_failed(
-                    key,
-                    Problem::StoreFailed { permanent: false },
-                    RequestFailure::Transient,
-                );
-            }
+            StoreResult::Done => self.store_failed(key),
             StoreResult::Conflict { current } => {
                 // Someone else moved the cursor: start over from it.
                 bucket.cursor = current;
                 bucket.buffer.retain(|seq, _| *seq > current.seq);
+                if self.bootstrapping
+                    && key == BucketKey::User
+                    && let Some(repair) = &mut bucket.repair
+                {
+                    // Another writer's cursor does not mean that the whole
+                    // account is here: its snapshot is still needed.
+                    repair.target.seq = repair.target.seq.max(current.seq);
+                    repair.target.date = repair.target.date.max(current.date);
+                    return self.store_failed(key);
+                }
+                if repairing && key == BucketKey::User {
+                    self.discovery.rewound = false;
+                }
                 bucket.pass = None;
                 bucket.repair = None;
                 bucket.latest_wanted += 1;
             }
             StoreResult::Failed { permanent } => {
-                if permanent && repairing {
+                if permanent && repairing && !(self.bootstrapping && key == BucketKey::User) {
                     // No snapshot can be imported: stop until a hint returns.
+                    if key == BucketKey::User {
+                        self.discovery.rewound = false;
+                    }
                     return self.retire(key);
                 }
-                if permanent && let Some(through) = through {
-                    // This content can never apply: rebuild the bucket through
-                    // it from a snapshot instead.
-                    bucket.repair = Some(through);
-                    bucket.buffer.retain(|seq, _| *seq > through.seq);
+                if !permanent || repairing {
+                    return self.store_failed(key);
                 }
+                let Some(through) = through else {
+                    return;
+                };
+                if page.is_none() {
+                    // It may refer to something that is not here. A page
+                    // brings what its updates refer to.
+                    bucket.buffer.retain(|seq, _| *seq > through.seq);
+                    bucket.target = bucket.target.max(through.seq);
+                    return;
+                }
+                // This content can never apply: rebuild the bucket through it
+                // from a snapshot instead.
+                bucket.repair = Some(Repair {
+                    target: through,
+                    reason: RepairReason::Refused,
+                });
+                bucket.buffer.retain(|seq, _| *seq > through.seq);
                 self.bucket_failed(
                     key,
-                    Problem::StoreFailed { permanent },
+                    Problem::StoreFailed { permanent: true },
                     RequestFailure::Transient,
                 );
-                if !permanent && let Some(bucket) = self.buckets.get_mut(&key) {
-                    // Live data waits out the store's trouble too.
-                    bucket.write_retry_at = bucket.retry_at;
-                }
+            }
+        }
+    }
+
+    /// Takes up the page that was asked for ahead, now that it is its turn.
+    fn go_on(&mut self, key: BucketKey, next: Next) {
+        let Some(bucket) = self.buckets.get_mut(&key) else {
+            return;
+        };
+        if bucket.pass.is_none() {
+            self.owners.remove(&next.op);
+            return;
+        }
+        bucket.work = Work::Fetching(next.op);
+        match next.answer {
+            None => {}
+            Some(Ok(page)) => self.page(key, next.op, page),
+            // Asking again costs less than a backoff: it may have been lost
+            // to the commit it waited for.
+            Some(Err(RequestFailure::Transient)) => bucket.work = Work::Idle,
+            Some(Err(failure)) => {
+                self.owners.insert(next.op, Owner::Bucket(key));
+                self.response(next.op, Err(failure));
             }
         }
     }
@@ -1121,7 +1528,13 @@ impl Sync {
     /// Stops catching a bucket up: its demand, live copies and round target
     /// go. A later hint or discovery starts it again.
     fn retire(&mut self, key: BucketKey) {
+        let key = self.aliases.canonical(key);
         if let Some(bucket) = self.buckets.get_mut(&key) {
+            // An answer on its way was allowed by access that is gone.
+            if let Work::Fetching(op) = bucket.work {
+                bucket.work = Work::Idle;
+                self.owners.remove(&op);
+            }
             bucket.pass = None;
             bucket.repair = None;
             bucket.buffer.clear();
@@ -1129,7 +1542,10 @@ impl Sync {
             bucket.latest_served = bucket.latest_wanted;
             bucket.gap_since = None;
             bucket.retry_at = None;
+            bucket.limited = false;
+            bucket.urgent = false;
             bucket.write_retry_at = None;
+            bucket.write_failures = 0;
             bucket.failures = 0;
         }
         // Without access the bucket's changes are not ours to wait for.
@@ -1140,17 +1556,41 @@ impl Sync {
         }));
     }
 
-    /// A round whose target cannot be met must not wait forever: it closes
-    /// without a checkpoint and runs again later.
-    fn abandon_round_for(&mut self, key: BucketKey) {
+    /// The server promised an update of this bucket and does not show it. A round
+    /// that waits for it must not wait forever: it closes without a checkpoint.
+    /// Another look follows soon. After a few of those the next connection or
+    /// hint decides; the old checkpoint still finds it.
+    fn look_again_for(&mut self, key: BucketKey) {
         if self.discovery.open() && self.discovery.targets.contains_key(&key) {
-            self.discovery.phase = DiscoveryPhase::Idle;
-            self.discovery.targets.clear();
-            self.discovery.again = true;
-            self.discovery.failures += 1;
-            let delay = self.retry_delay(self.discovery.failures, RequestFailure::Transient);
+            self.close_round();
+        }
+        // One look serves every bucket, and counts once.
+        let is_first = !self.discovery.again;
+        if is_first {
+            self.discovery.broken_promises += 1;
+        }
+        let broken = self.discovery.broken_promises.max(1);
+        if broken >= self.config.stalled_after {
+            return;
+        }
+        self.discovery.again = true;
+        // A round that waits for other buckets ends first.
+        if matches!(self.discovery.phase, DiscoveryPhase::Idle)
+            && !self.discovery.limited
+            && (is_first || self.discovery.retry_at.is_none())
+        {
+            let delay = self.retry_delay(broken, RequestFailure::Transient);
             self.discovery.retry_at = Some(self.now.saturating_add(delay));
         }
+    }
+
+    /// Ends the open round without a checkpoint. A late answer to its request
+    /// is ignored.
+    fn close_round(&mut self) {
+        self.discovery.phase = DiscoveryPhase::Idle;
+        self.discovery.targets.clear();
+        self.owners
+            .retain(|_, owner| !matches!(owner, Owner::Discovery));
     }
 
     fn bucket_failed(&mut self, key: BucketKey, problem: Problem, failure: RequestFailure) {
@@ -1158,6 +1598,7 @@ impl Sync {
             return;
         };
         bucket.failures += 1;
+        bucket.limited = matches!(failure, RequestFailure::RateLimited { .. });
         let failures = bucket.failures;
         let delay = self.retry_delay(failures, failure);
         if let Some(bucket) = self.buckets.get_mut(&key) {
@@ -1166,6 +1607,26 @@ impl Sync {
         self.queue.push_back(Output::Event(Event::Problem {
             bucket: Some(key),
             problem,
+        }));
+    }
+
+    /// The store could not write for now. Everything of the bucket waits that
+    /// out, and what already waits for longer keeps its time.
+    fn store_failed(&mut self, key: BucketKey) {
+        let Some(bucket) = self.buckets.get_mut(&key) else {
+            return;
+        };
+        bucket.write_failures += 1;
+        let failures = bucket.write_failures;
+        let delay = self.retry_delay(failures, RequestFailure::Transient);
+        let at = self.now.saturating_add(delay);
+        if let Some(bucket) = self.buckets.get_mut(&key) {
+            bucket.write_retry_at = Some(at);
+            bucket.retry_at = Some(bucket.retry_at.map_or(at, |fetch| fetch.max(at)));
+        }
+        self.queue.push_back(Output::Event(Event::Problem {
+            bucket: Some(key),
+            problem: Problem::StoreFailed { permanent: false },
         }));
     }
 
@@ -1180,14 +1641,15 @@ impl Sync {
                     .config
                     .retry_base
                     .saturating_mul(1 << failures.saturating_sub(1).min(16));
-                doubled.min(self.config.retry_max)
+                doubled.min(if failures < self.config.stalled_after {
+                    self.config.retry_max
+                } else {
+                    self.config.stalled_retry_max
+                })
             }
         };
         // ±20% so many clients do not retry in step.
-        let mut bytes = [0; 4];
-        self.rng.fill(&mut bytes);
-        let unit = f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX);
-        base.mul_f64(0.8 + 0.4 * unit)
+        crate::jitter(base, 200, self.rng.as_mut())
     }
 
     fn save_checkpoint(&mut self, date: i64) {
@@ -1248,38 +1710,50 @@ impl Sync {
             self.discover();
         }
 
-        // The user bucket goes first; the rest share capacity in turn.
-        let mut order: Vec<BucketKey> = self.buckets.keys().copied().collect();
+        // The user bucket goes first, then those somebody waits for; the rest
+        // share capacity in turn.
+        let mut order: Vec<BucketKey> = self.active.iter().copied().collect();
         if let Some(start) = self.rotation
             && let Some(index) = order.iter().position(|key| *key > start)
         {
             order.rotate_left(index);
         }
-        if let Some(index) = order.iter().position(|key| *key == BucketKey::User) {
-            let user = order.remove(index);
-            order.insert(0, user);
-        }
+        order.sort_by_key(|key| match key {
+            BucketKey::User => 0,
+            key if self.buckets.get(key).is_some_and(|bucket| bucket.urgent) => 1,
+            _ => 2,
+        });
+        let mut free = self
+            .config
+            .max_concurrent_fetches
+            .max(1)
+            .saturating_sub(self.in_flight());
         for key in order {
-            if self.step(key) && key != BucketKey::User {
-                self.rotation = Some(key);
+            if self.step(key, free > 0) {
+                free = free.saturating_sub(1);
+                if key != BucketKey::User {
+                    self.rotation = Some(key);
+                }
             }
         }
 
         self.settle_discovery();
+        let buckets = &self.buckets;
+        self.active
+            .retain(|key| buckets.get(key).is_some_and(Bucket::busy));
     }
 
     /// Issues the bucket's next piece of work, if any. Returns whether it
     /// issued something that used capacity.
-    fn step(&mut self, key: BucketKey) -> bool {
+    fn step(&mut self, key: BucketKey, capacity_free: bool) -> bool {
         let now = self.now;
         let grace = self.config.gap_grace;
-        let page_limit = self.config.page_limit;
-        let capacity_free = self.in_flight() < self.config.max_concurrent_fetches.max(1);
         let online = self.online;
+        let bootstrapping = self.bootstrapping;
         let Some(bucket) = self.buckets.get_mut(&key) else {
             return false;
         };
-        if !matches!(bucket.work, Work::Idle) {
+        if !bucket.may_start(key, bootstrapping) {
             return false;
         }
 
@@ -1312,6 +1786,7 @@ impl Sync {
                     op,
                     through,
                     page: None,
+                    next: None,
                 };
             }
             self.queue.push_back(Output::Store(
@@ -1332,8 +1807,9 @@ impl Sync {
             return false;
         }
         bucket.retry_at = None;
+        bucket.limited = false;
 
-        if let Some(target) = bucket.repair {
+        if let Some(Repair { target, reason }) = bucket.repair {
             // The repair adapter fetches its snapshot over the network.
             if !online || !capacity_free {
                 return false;
@@ -1349,6 +1825,7 @@ impl Sync {
                     bucket: key,
                     expected,
                     target,
+                    reason,
                 },
             ));
             return true;
@@ -1390,26 +1867,19 @@ impl Sync {
             .and_then(|pass| pass.end)
             .filter(|end| *end > start);
         bucket.gap_since = None;
-        let op = self.op(Owner::Bucket(key));
+        let op = self.request_page(key, start, end);
         if let Some(bucket) = self.buckets.get_mut(&key) {
             bucket.work = Work::Fetching(op);
         }
-        self.queue.push_back(Output::Request(
-            op,
-            Request::GetUpdates(proto::GetUpdatesInput {
-                bucket: Some(key.to_proto()),
-                start_seq: start,
-                total_limit: 10_000,
-                seq_end: end.unwrap_or_default(),
-                limit: page_limit,
-            }),
-        ));
         true
     }
 
-    fn in_flight(&self) -> usize {
-        self.buckets
-            .values()
+    /// Fetches and repairs in flight, at most
+    /// [`SyncConfig::max_concurrent_fetches`].
+    pub fn in_flight(&self) -> usize {
+        self.active
+            .iter()
+            .filter_map(|key| self.buckets.get(key))
             .filter(|bucket| bucket.uses_capacity())
             .count()
     }
@@ -1435,8 +1905,9 @@ impl Sync {
             return;
         }
         self.discovery.retry_at = None;
+        self.discovery.broken_promises = 0;
         let date = candidate.saturating_sub(self.config.checkpoint_safety_gap_seconds);
-        if date <= self.last_sync_date {
+        if date <= self.last_sync_date && !self.discovery.rewound {
             self.discovery.phase = DiscoveryPhase::Idle;
             self.discovery.targets.clear();
             return;
@@ -1453,8 +1924,11 @@ impl Sync {
             deadline = Some(deadline.map_or(at, |current| current.min(at)));
         };
         // Each deadline matches a condition `step` acts on when it passes.
-        for bucket in self.buckets.values() {
-            if !matches!(bucket.work, Work::Idle) {
+        for key in &self.active {
+            let Some(bucket) = self.buckets.get(key) else {
+                continue;
+            };
+            if !bucket.may_start(*key, self.bootstrapping) {
                 continue;
             }
             if let Some(at) = bucket.write_retry_at
@@ -1497,9 +1971,21 @@ impl Sync {
     }
 
     fn report_status(&mut self) {
-        let catching_up = !matches!(self.discovery.phase, DiscoveryPhase::Idle)
-            || self.discovery.again
-            || self.buckets.values().any(Bucket::busy);
+        let stalled = self.config.stalled_after;
+        // A waiting round shows through the buckets it waits for.
+        let discovering = match self.discovery.phase {
+            DiscoveryPhase::Requested | DiscoveryPhase::Saving { .. } => true,
+            DiscoveryPhase::Waiting { .. } => self.discovery.retry_at.is_some(),
+            DiscoveryPhase::Idle => self.discovery.again,
+        };
+        let catching_up = (discovering && self.discovery.failures < stalled)
+            || self
+                .active
+                .iter()
+                .filter_map(|key| self.buckets.get(key))
+                .any(|bucket| {
+                    bucket.busy() && bucket.failures.max(bucket.write_failures) < stalled
+                });
         if catching_up != self.catching_up {
             self.catching_up = catching_up;
             self.queue

@@ -46,7 +46,7 @@ public struct GetSpaceMembersTransaction: Transaction2 {
         return try Self.apply(response, spaceID: context.spaceId, in: db)
       }
       if let catchUpTarget = importResult.catchUpTarget {
-        _ = try await Api.realtime.installSnapshotOutcome(
+        try await Api.realtime.installSnapshotOutcome(
           seededStates: [:],
           catchUpTargets: [.space(id: context.spaceId): catchUpTarget],
           expectedAccount: mutationToken

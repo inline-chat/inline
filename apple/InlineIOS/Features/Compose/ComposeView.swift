@@ -1458,13 +1458,18 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     if let editingMessageId {
       mentionedParticipantsAccess.handle(entities: entities, peer: peerId, chatId: chatId)
       Task(priority: .userInitiated) { @MainActor in
-        try await Api.realtime.send(.editMessage(
-          messageId: editingMessageId,
-          text: text ?? "",
-          chatId: chatId,
-          peerId: peerId,
-          entities: editEntities
-        ))
+        do {
+          try await Api.realtime.send(.editMessage(
+            messageId: editingMessageId,
+            text: text ?? "",
+            chatId: chatId,
+            peerId: peerId,
+            entities: editEntities
+          ))
+        } catch {
+          guard let message = EditMessageTransaction.failureMessage(for: error) else { return }
+          ToastManager.shared.showToast(message, type: .error)
+        }
       }
 
       endEditing()

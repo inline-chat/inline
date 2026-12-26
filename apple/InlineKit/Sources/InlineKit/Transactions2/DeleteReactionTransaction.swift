@@ -52,19 +52,15 @@ public struct DeleteReactionTransaction: Transaction2 {
     .chatMutation(chatID: context.chatId)
   }
 
+  /// Removing what is already gone changes nothing.
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replayIfLost }
+
   // Methods
   public func optimistic() async {
     log.debug("Optimistic delete reaction \(messageId) \(peerId) \(chatId)")
     do {
       let currentUserId = Auth.shared.getCurrentUserId()
-      try await AppDatabase.shared.dbWriter.write { db in
-        _ = try Reaction
-          .filter(Column("messageId") == messageId)
-          .filter(Column("chatId") == chatId)
-          .filter(Column("emoji") == emoji)
-          .filter(Column("userId") == currentUserId)
-          .deleteAll(db)
-      }
+      try await AppDatabase.shared.dbWriter.write { db in try applyOptimisticRemoval(in: db, userId: currentUserId) }
 
       publishMessageUpdate()
     } catch {
@@ -72,26 +68,25 @@ public struct DeleteReactionTransaction: Transaction2 {
     }
   }
 
-  /// Puts the removed reaction back. Its original date is gone, so it returns
-  /// dated now; the next update or sync restores the server's copy.
+  func applyOptimisticRemoval(in db: Database, userId: Int64?) throws {
+    _ = try Reaction
+      .filter(Column("messageId") == messageId)
+      .filter(Column("chatId") == chatId)
+      .filter(Column("emoji") == emoji)
+      .filter(Column("userId") == userId)
+      .deleteAll(db)
+    // A page read before this still has it.
+    try HistoryPageAdmissionToken.advanceRevision(db, chatId: chatId)
+  }
+
+  /// Reading the message puts the reaction back if the server still has it.
   public func failed(error: TransactionError2) async {
     log.error("Failed to delete reaction", error: error)
-    guard let userId = Auth.getCurrentUserId() else { return }
-    do {
-      try await AppDatabase.shared.dbWriter.write { db in
-        let reaction = Reaction(
-          messageId: messageId,
-          userId: userId,
-          emoji: emoji,
-          date: Date.now,
-          chatId: chatId
-        )
-        _ = try Reaction.save(db, reaction: reaction)
-      }
-      publishMessageUpdate()
-    } catch {
-      log.error("Failed to roll back reaction removal", error: error)
-    }
+    await GetMessagesTransaction.recheck([messageId], in: peerId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetMessagesTransaction.recheck([messageId], in: peerId)
   }
 
   private func publishMessageUpdate() {

@@ -18,7 +18,7 @@ use inline_protocol::secure::{
     AbridgedFrame, Direction, InlineApplicationObject, MESSAGE_CONTAINER_CONSTRUCTOR,
     ReceiveMessageWindow, RecordFields, aes_ige_decrypt, decode_abridged_frame,
     decode_inline_application_object, decrypt_record, derive_v2_aes, encode_abridged_packet,
-    encode_inline_result, encode_inline_update, encode_rpc_error, encrypt_record,
+    encode_inline_result, encode_inline_update, encode_msgs_ack, encode_rpc_error, encrypt_record,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
@@ -193,6 +193,23 @@ impl FakeServer {
         ]
         .concat();
         self.send(&body, true, unix_ms);
+    }
+
+    /// Answers a duplicate of a request that is still running, as the real
+    /// server does from its replay table (`msgs_state_info`, state 0x04).
+    pub fn still_running(&mut self, request_message_id: i64, unix_ms: i64) {
+        let body = [
+            0x04de_b57d_u32.to_le_bytes().as_slice(),
+            &request_message_id.to_le_bytes(),
+            &[1, 0x04, 0, 0],
+        ]
+        .concat();
+        self.send(&body, false, unix_ms);
+    }
+
+    /// Says it has these requests, before their results.
+    pub fn acknowledge(&mut self, message_ids: &[i64], unix_ms: i64) {
+        self.send(&encode_msgs_ack(message_ids), false, unix_ms);
     }
 
     /// Pushes an `inline.update` around `payload`.

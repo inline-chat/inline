@@ -48,6 +48,9 @@ public struct AddReactionTransaction: Transaction2 {
     .chatMutation(chatID: context.chatId)
   }
 
+  /// The server keeps one reaction per person and emoji; a second one changes nothing.
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replayIfLost }
+
   // Methods
 
   public func optimistic() async {
@@ -74,10 +77,16 @@ public struct AddReactionTransaction: Transaction2 {
     }
   }
 
-  /// Takes the optimistic reaction back off the message. If the server did
-  /// apply it before the failure, the next update or sync adds it again.
   public func failed(error: TransactionError2) async {
     log.error("Failed to add reaction", error: error)
+    await takeBack()
+  }
+
+  public func commitOutcomeUnknown() async { await takeBack() }
+
+  /// Takes the optimistic reaction back off the message. If the server did
+  /// apply it before the failure, reading the message adds it again.
+  private func takeBack() async {
     guard let userId = Auth.getCurrentUserId() else { return }
     do {
       try await AppDatabase.shared.dbWriter.write { db in
@@ -92,6 +101,7 @@ public struct AddReactionTransaction: Transaction2 {
     } catch {
       log.error("Failed to roll back reaction", error: error)
     }
+    await GetMessagesTransaction.recheck([messageId], in: peerId)
   }
 
   private func publishMessageUpdate() {

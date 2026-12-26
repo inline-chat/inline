@@ -47,6 +47,9 @@ public struct DeleteMessageTransaction: Transaction2 {
     .chatMutation(chatID: context.chatId)
   }
 
+  /// Message IDs are never used again, so a second delete finds nothing to do.
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replayIfLost }
+
   // Methods
   public func optimistic() async {
     guard context.deferLocalDeletion != true else { return }
@@ -62,6 +65,20 @@ public struct DeleteMessageTransaction: Transaction2 {
     } catch {
       log.error("Failed to delete message", error: error)
     }
+  }
+
+  public func failed(error: TransactionError2) async {
+    // Someone else deleted it, or this did, and its answer got lost.
+    if case let .rpcError(rpc) = error, rpc.errorCode == .messageIDInvalid {
+      log.debug("Message was already deleted \(messageIds) \(chatId)")
+      return
+    }
+    log.error("Failed to delete message", error: error)
+    await GetMessagesTransaction.recheck(messageIds, in: peerId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetMessagesTransaction.recheck(messageIds, in: peerId)
   }
 
   public func apply(_ result: RpcResult.OneOf_Result?) async throws(

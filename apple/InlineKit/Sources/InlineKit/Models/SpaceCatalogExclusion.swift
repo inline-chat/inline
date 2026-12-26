@@ -1,4 +1,5 @@
 import GRDB
+import RealtimeV2
 
 /// A cached Space remains available to retained chats and messages while this
 /// user-owned marker removes it from active catalog projections.
@@ -40,21 +41,11 @@ public enum SpaceCatalogStore {
       .map(\.id))
   }
 
-  /// Replaces only active-catalog inclusion. Space, Chat, Message, and File
-  /// cache rows are deliberately untouched.
+  /// Takes these Spaces out of the active catalog, and returns the ones that were
+  /// in it. Space, Chat, Message, and File cache rows are deliberately untouched.
   @discardableResult
-  public static func replaceActiveSpaceIDs(
-    _ activeIDs: Set<Int64>,
-    in db: Database
-  ) throws -> Set<Int64> {
-    let existingActiveIDs = try activeSpaceIDs(db)
-    let omittedIDs = existingActiveIDs.subtracting(activeIDs)
-
-    if !activeIDs.isEmpty {
-      try SpaceCatalogExclusion
-        .filter(activeIDs.contains(SpaceCatalogExclusion.Columns.spaceId))
-        .deleteAll(db)
-    }
+  public static func exclude(_ spaceIDs: Set<Int64>, in db: Database) throws -> Set<Int64> {
+    let omittedIDs = try activeSpaceIDs(db).intersection(spaceIDs)
     for spaceID in omittedIDs {
       try SpaceCatalogExclusion(spaceId: spaceID).save(db)
     }
@@ -78,6 +69,19 @@ public enum DialogCatalogStore {
     try DialogCatalogExclusion
       .filter(DialogCatalogExclusion.Columns.dialogId == dialogID)
       .deleteAll(db)
+  }
+}
+
+extension AccountCatalog {
+  init(in db: Database) throws {
+    let notCreatedYet = try Set(Chat.filter(Chat.Columns.createState != nil).fetchAll(db).map(\.id))
+    let dialogs = try Dialog.catalogActive().fetchAll(db).filter { dialog in
+      dialog.peerThreadId.map { !notCreatedYet.contains($0) } ?? true
+    }
+    self.init(
+      dialogIDs: Set(dialogs.map(\.id)),
+      spaceIDs: try SpaceCatalogStore.activeSpaceIDs(db)
+    )
   }
 }
 

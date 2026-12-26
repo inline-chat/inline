@@ -100,7 +100,7 @@ public struct GetChatsTransaction: Transaction2 {
       }
       // Only a truly absent chat may install its coherent last-message
       // snapshot. Warm chats preserve their replay cursor and canonical rows.
-      _ = try await Api.realtime.installSnapshotOutcome(
+      try await Api.realtime.installSnapshotOutcome(
         seededStates: importResult.catalogActorStates,
         catchUpTargets: [:],
         expectedAccount: mutationToken
@@ -155,10 +155,17 @@ public struct GetChatsTransaction: Transaction2 {
     return ids
   }
 
+  /// `dropsUnlisted` takes what is here and not in the snapshot out of the active
+  /// catalog. `replacesActiveCatalog` does so too, and starts what is in it over
+  /// from there. Without either, not being in the snapshot means nothing. Only what
+  /// was here before the server made the snapshot, `catalogBefore`, can be missing
+  /// from it; without that, what is here now.
   static func applySnapshot(
     _ result: InlineProtocol.GetChatsResult,
     userProjectionAdmission: UserProjectionAdmission = .missingOnly,
     replacesActiveCatalog: Bool = false,
+    dropsUnlisted: Bool = false,
+    catalogBefore: AccountCatalog? = nil,
     coldBootstrapChatIDs: Set<Int64> = [],
     in db: Database
   ) throws -> SnapshotImportResult {
@@ -455,14 +462,24 @@ public struct GetChatsTransaction: Transaction2 {
       for spaceID in admittedSpaceIDs {
         try SpaceCatalogStore.include(spaceID: spaceID, in: db)
       }
+      if replacesActiveCatalog || dropsUnlisted {
+        // A record that could not be stored is listed all the same.
+        retiredBucketKeys = try dropUnlisted(result, of: catalogBefore ?? AccountCatalog(in: db), in: db)
+      }
       if replacesActiveCatalog, failures.reports.isEmpty {
-        retiredBucketKeys = try rebuildActiveCatalog(
-          spaces: spaces,
-          chats: chats,
-          dialogs: result.dialogs,
-          folders: result.folders,
-          in: db
-        )
+        for chat in chats {
+          // A catalog last-message row is data, not an ordinary interval proof.
+          // Root repair loses continuity for every tag space, so none may inherit
+          // coverage from this partial collection of message coordinates.
+          try MessageHistoryCoverageStore.invalidateAll(db, chatId: chat.id)
+        }
+        // An open chat may now have a gap past the rows it shows. It keeps them, and fetches what is missing.
+        let peers = result.dialogs.filter(\.hasKnownPeer).map { $0.peer.toPeer() }
+        db.afterNextTransaction { _ in
+          Task(priority: .userInitiated) { @MainActor in
+            for peer in peers { MessagesPublisher.shared.historyCoverageChanged(peer: peer) }
+          }
+        }
       }
     }
 
@@ -560,61 +577,60 @@ public struct GetChatsTransaction: Transaction2 {
     }
   }
 
-  /// Telegram-style reset semantics: rebuild active catalog inclusion while
-  /// retaining cached Space, Dialog read state, Chat, Message, and File rows.
-  private static func rebuildActiveCatalog(
-    spaces: [InlineProtocol.Space],
-    chats: [InlineProtocol.Chat],
-    dialogs: [InlineProtocol.Dialog],
-    folders: [InlineProtocol.DialogFolder],
+  /// Takes what the account had before, and the server's list of everything it has
+  /// does not, out of the active catalog, retaining cached Space, Dialog read
+  /// state, Chat, Message, and File rows. Returns what sync need not follow
+  /// anymore.
+  private static func dropUnlisted(
+    _ list: InlineProtocol.GetChatsResult,
+    of before: AccountCatalog,
     in db: Database
   ) throws -> Set<BucketKey> {
     var retiredBucketKeys = Set<BucketKey>()
 
-    let activeSpaceIDs = Set(spaces.map(\.id))
-    for spaceID in try SpaceCatalogStore.replaceActiveSpaceIDs(activeSpaceIDs, in: db) {
+    for spaceID in try SpaceCatalogStore.exclude(before.spaceIDs.subtracting(list.spaces.map(\.id)), in: db) {
       retiredBucketKeys.insert(.space(id: spaceID))
     }
 
-    let activeDialogIDs = Set(dialogs.compactMap { dialog -> Int64? in
-      switch dialog.peer.type {
-        case let .user(user) where user.userID > 0:
-          Dialog.getDialogId(peerUserId: user.userID)
-        case let .chat(chat) where chat.chatID > 0:
-          Dialog.getDialogId(peerThreadId: chat.chatID)
-        default:
-          nil
-      }
-    })
-    let activeDialogs = try Dialog.catalogActive().fetchAll(db)
-    for dialog in activeDialogs where !activeDialogIDs.contains(dialog.id) {
+    let listedPeers = list.dialogs.map(\.peer) + list.chats.map(\.peerID)
+    let listedDialogIDs = Set(listedPeers.filter(validPeer).map { Dialog.getDialogId(peerId: $0.toPeer()) })
+    let unlistedDialogIDs = before.dialogIDs.subtracting(listedDialogIDs)
+    for dialog in try Dialog.catalogActive().fetchAll(db) where unlistedDialogIDs.contains(dialog.id) {
+      if try isLeftOut(dialog, of: listedDialogIDs, in: db) { continue }
       if let key = bucketKey(for: dialog) {
         retiredBucketKeys.insert(key)
       }
       try DialogCatalogStore.exclude(dialogID: dialog.id, in: db)
     }
 
-    let activeFolderIDs = Set(folders.map(\.id))
-    let cachedFolders = try DialogFolder.fetchAll(db)
-    for folder in cachedFolders where !activeFolderIDs.contains(folder.id) {
+    let listedFolderIDs = Set(list.folders.map(\.id))
+    for folder in try DialogFolder.fetchAll(db) where !listedFolderIDs.contains(folder.id) {
       try folder.delete(db)
     }
 
-    for chat in chats {
-      // A catalog last-message row is data, not an ordinary interval proof.
-      // Root repair loses continuity for every tag space, so none may inherit
-      // coverage from this partial collection of message coordinates.
-      try MessageHistoryCoverageStore.invalidateAll(db, chatId: chat.id)
-    }
-    // An open chat may now have a gap past the rows it shows. It keeps them, and fetches what is missing.
-    let peers = dialogs.filter(\.hasKnownPeer).map { $0.peer.toPeer() }
-    db.afterNextTransaction { _ in
-      Task(priority: .userInitiated) { @MainActor in
-        for peer in peers { MessagesPublisher.shared.historyCoverageChanged(peer: peer) }
-      }
-    }
-
     return retiredBucketKeys
+  }
+
+  /// Whether the server's list leaves this chat out although the account has it: it
+  /// is a reply thread hidden from the list. That goes when the chat it hangs from
+  /// does.
+  private static func isLeftOut(
+    _ dialog: Dialog,
+    of listedDialogIDs: Set<Int64>,
+    in db: Database
+  ) throws -> Bool {
+    guard let chatID = dialog.peerThreadId, var chat = try Chat.fetchOne(db, key: chatID) else { return false }
+    var dialog = dialog
+    var seen: Set<Int64> = []
+    while dialog.chatListHidden == true, let parentID = chat.parentChatId, seen.insert(parentID).inserted {
+      guard let parent = try Chat.fetchOne(db, key: parentID) else { return true }
+      let aboveID = Dialog.getDialogId(peerId: parent.peerUserId.map(Peer.user(id:)) ?? .thread(id: parentID))
+      if listedDialogIDs.contains(aboveID) { return true }
+      // A thread can be shared without the chat above it.
+      guard let above = try Dialog.fetchOne(db, key: aboveID) else { return true }
+      (chat, dialog) = (parent, above)
+    }
+    return false
   }
 
   private static func bucketKey(for dialog: Dialog) -> BucketKey? {

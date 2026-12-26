@@ -44,7 +44,7 @@ describe("public CI contracts", () => {
     const apple = workflow("apple-validation.yml")
     expect(Object.keys(apple.jobs).sort()).toEqual(["changes", "contracts", "ios-app", "macos-app", "required", "swift-main", "swift-utilities"])
     const source = read(".github/workflows/apple-validation.yml")
-    for (const pkg of ["InlineKit", "InlineUI", "InlineIOSUI", "InlineMacUI", "InlineRealtimeCore",
+    for (const pkg of ["InlineKit", "InlineUI", "InlineIOSUI", "InlineMacUI",
       "InlineMacSidebarModel", "InlineThumbnailing", "InlineSyntaxHighlighting", "InlineMacScripting",
       "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout", "InlineTimeline", "InlineWebWidget",
       "InlineContextMenu"]) {

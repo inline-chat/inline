@@ -1,0 +1,14 @@
+{
+"name": "calls-without-sync",
+"config": {"syncs":false},
+"seed": 26,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":0},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Status","Online",false],["Timeout",15000]]},
+{"at":0,"do":["Heard",1],"out":[["Timeout",15000]]},
+{"at":0,"do":["Updates",["CAEQASIOCgwIARABGgQSAggFIAU="]],"out":[["Timeout",15000]]},
+{"at":0,"do":["Call","CAESAA==","Direct","Read",null],"id":1,"out":[["Send",1,"CAESAA=="],["Timeout",12000]]}
+]
+}

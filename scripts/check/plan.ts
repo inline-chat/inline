@@ -53,7 +53,9 @@ export function planChecks(options: {
   // Locally, test only the packages whose dependency closure changed, not a whole CI lane.
   for (const lane of ["swift-main", "swift-utilities"] as const) {
     for (const name of appleSwiftPackages[lane]) {
-      const rules = { include: ["scripts/apple/run-ci-checks.sh", ...localPackageClosure([name], readManifest).map((dir) => `apple/${dir}/`)], exclude: [], ignore: (file: string) => file.endsWith(".md") }
+      // InlineKit's tests replay the realtime core's scripts.
+      const scripts = name === "InlineKit" ? ["conformance/"] : []
+      const rules = { include: ["scripts/apple/run-ci-checks.sh", ...scripts, ...localPackageClosure([name], readManifest).map((dir) => `apple/${dir}/`)], exclude: [], ignore: (file: string) => file.endsWith(".md") }
       add({ id: `package:${name}`, kind: "package", target: name, hash: digest(laneFiles(rules, files)), heavy: true }, rules)
     }
   }

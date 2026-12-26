@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import InlineProtocol
+import RealtimeTestSupport
 import Synchronization
 import Testing
 
@@ -367,46 +368,76 @@ struct CreateSubthreadReservationTests {
     return (creation, sends)
   }
 
-  private func readySend(
-    _ result: TransactionDequeueResult?
-  ) -> (wrapper: TransactionWrapper, send: SendMessageTransaction)? {
-    guard case let .ready(wrapper)? = result,
-          let send = wrapper.transaction as? SendMessageTransaction else { return nil }
-    return (wrapper, send)
+  /// A client that starts with this work saved by its last run.
+  private func restarted(
+    with transactions: [any Transaction2], _ server: TestServer,
+    _ body: (RealtimeV2, DefaultTransactionPersistenceHandler, TransactionOwner) async throws -> Void
+  ) async throws {
+    let auth = Auth.mocked(authenticated: true)
+    let account = try auth.handle.beginAccountMutation()
+    let owner = TransactionOwner(accountID: account.userID, generation: account.generation)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("inline-subthread-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let saved = DefaultTransactionPersistenceHandler(baseDirectory: folder)
+    for (index, transaction) in transactions.enumerated() {
+      let date = Date().addingTimeInterval(Double(index - transactions.count))
+      try await saved.saveTransaction(.init(id: .generate(), date: date, transaction: transaction), for: owner)
+    }
+    let store = TestStore(lastSyncDate: 1)
+    let realtime = RealtimeV2(
+      transport: server, auth: auth.handle, applyUpdates: store, syncStorage: store,
+      persistenceHandler: saved, blockerResolver: ChatTransactionBlockerResolver()
+    )
+    do {
+      try await body(realtime, saved, owner)
+    } catch {
+      await realtime.prepareForTermination()
+      throw error
+    }
+    await realtime.prepareForTermination()
   }
 
   @Test("messages sent before the switch go out in the existing thread, once, in order and ahead of newer ones")
   func earlySendsFollowToExistingThread() async throws {
     try #require(!AppDatabase.shared.isPersistent)
     let parentID: Int64 = 9_420_010, reservedID: Int64 = 9_420_070, existingID: Int64 = 9_420_080
-    let transactions = Transactions(blockerResolver: ChatTransactionBlockerResolver())
     let (creation, sends) = try await saveEarlySends(["one", "two"], parentID: parentID, reservedID: reservedID)
-    for send in sends { _ = await transactions.queue(transaction: send) }
-    #expect(await transactions.dequeue() == nil, "nothing is sent before the server answers")
-
-    try await creation.apply(.createSubthread(.with {
-      $0.chat = .with {
-        $0.id = existingID
-        $0.parentChatID = parentID
-        $0.parentMessageID = 3
-        $0.peerID = .with { $0.chat = .with { $0.chatID = existingID } }
+    let answer = Gate()
+    let server = TestServer { call in
+      switch call.method {
+      case .createSubthread:
+        await answer.pass()
+        return .result(.createSubthread(.with {
+          $0.chat = .with {
+            $0.id = existingID
+            $0.parentChatID = parentID
+            $0.parentMessageID = 3
+            $0.peerID = .with { $0.chat = .with { $0.chatID = existingID } }
+          }
+        }))
+      case .sendMessage:
+        return .result(.sendMessage(.init()))
+      default: return nil
       }
-    }))
-    for send in sends { #expect(await send.validateOptimisticState(), "still accepted if it joins the queue now") }
-    _ = await transactions.queue(transaction: SendMessageTransaction.sendMessage(
-      text: "three", peerId: .thread(id: existingID), chatId: existingID
-    ))
-
-    var sent: [SendMessageTransaction] = []
-    while let (wrapper, send) = readySend(await transactions.dequeue()) {
-      #expect(await transactions.dequeue() == nil, "one at a time")
-      sent.append(send)
-      await transactions.finishExecution(for: wrapper)
     }
-    #expect(sent.map(\.context.text) == ["one", "two", "three"])
-    #expect(sent.allSatisfy { $0.context.peerId == .thread(id: existingID) && $0.context.chatId == existingID })
-    #expect(sent.prefix(2).map(\.context.randomId) == sends.map(\.context.randomId))
-    #expect(sent.prefix(2).allSatisfy { $0.context.sendMode == .modeSilent })
+    try await restarted(with: [creation] + sends, server) { realtime, _, _ in
+      #expect(await eventually { await answer.arrivals == 1 })
+      try await Task.sleep(for: .milliseconds(50))
+      #expect(await server.count(of: .sendMessage) == 0, "nothing is sent before the server answers")
+      await answer.open()
+      #expect(await eventually {
+        await (try? AppDatabase.shared.reader.read { db in try Chat.fetchOne(db, key: reservedID) == nil }) == true
+      })
+      _ = await realtime.sendQueued(SendMessageTransaction.sendMessage(
+        text: "three", peerId: .thread(id: existingID), chatId: existingID
+      ))
+      #expect(await eventually { await server.count(of: .sendMessage) == 3 })
+    }
+    let sent = await server.calls.filter { $0.method == .sendMessage }.map(\.sendMessage)
+    #expect(sent.map(\.message) == ["one", "two", "three"])
+    #expect(sent.allSatisfy { $0.peerID.chat.chatID == existingID })
+    #expect(sent.prefix(2).map(\.randomID) == sends.map(\.context.randomId))
+    #expect(sent.prefix(2).allSatisfy { $0.sendMode == .modeSilent })
   }
 
   @Test("a send whose message was cancelled, failed or never moved isn't sent elsewhere", arguments: ["cancelled", "failed", "stayed"])
@@ -414,9 +445,7 @@ struct CreateSubthreadReservationTests {
     try #require(!AppDatabase.shared.isPersistent)
     let base: Int64 = outcome == "cancelled" ? 9_430_000 : outcome == "failed" ? 9_440_000 : 9_450_000
     let reservedID = base + 70, existingID = base + 80
-    let transactions = Transactions(blockerResolver: ChatTransactionBlockerResolver())
     let (creation, sends) = try await saveEarlySends(["one"], parentID: base + 10, reservedID: reservedID)
-    _ = await transactions.queue(transaction: sends[0])
     if outcome == "stayed" {
       await creation.commitOutcomeUnknown()
     } else {
@@ -432,12 +461,13 @@ struct CreateSubthreadReservationTests {
         }
       }
     }
-    guard case let .failed(wrapper)? = await transactions.dequeue() else {
-      Issue.record("Expected the send to fail with its thread")
-      return
+    let server = TestServer()
+    try await restarted(with: sends, server) { realtime, saved, owner in
+      #expect(await eventually { await (try? saved.loadTransactions(for: owner).isEmpty) == true })
+      #expect(await eventually { await realtime.session?.isOnline == true })
+      try await Task.sleep(for: .milliseconds(50))
+      #expect(await server.count(of: .sendMessage) == 0)
     }
-    #expect((wrapper.transaction as? SendMessageTransaction)?.context.chatId == reservedID)
-    #expect(await transactions.dequeue() == nil)
   }
 
   @Test("giving up on a message after it moved removes it from the thread it moved to", arguments: ["text", "media", "background"])
@@ -477,23 +507,29 @@ struct CreateSubthreadReservationTests {
   func earlySendFollowsNewAttempt() async throws {
     try #require(!AppDatabase.shared.isPersistent)
     let parentID: Int64 = 9_460_010, firstID: Int64 = 9_460_070, secondID: Int64 = 9_460_071
-    let transactions = Transactions(blockerResolver: ChatTransactionBlockerResolver())
     let (_, sends) = try await saveEarlySends(["one"], parentID: parentID, reservedID: firstID)
-    _ = await transactions.queue(transaction: sends[0])
     let messageID = sends[0].context.temporaryMessageId
     try await AppDatabase.shared.dbWriter.write { db in
       _ = try CreateSubthreadTransaction.createSubthread(
         parentChatId: parentID, parentMessageId: 3, reservedChatId: secondID
       ).saveOptimisticState(db, currentUserId: nil)
     }
-    #expect(await transactions.dequeue() == nil, "the new thread isn't created yet")
-    let media = Task { try await Chat.sendDestination(of: messageID, from: .thread(id: firstID), in: .shared) }
+    let server = TestServer { $0.method == .sendMessage ? .result(.sendMessage(.init())) : nil }
+    try await restarted(with: sends, server) { realtime, _, _ in
+      #expect(await eventually { await realtime.session?.isOnline == true })
+      let media = Task { try await Chat.sendDestination(of: messageID, from: .thread(id: firstID), in: .shared) }
+      try await Task.sleep(for: .milliseconds(50))
+      #expect(await server.count(of: .sendMessage) == 0, "the new thread isn't created yet")
 
-    try await AppDatabase.shared.dbWriter.write { db in
-      _ = try Chat.filter(key: secondID).updateAll(db, Chat.Columns.createState.set(to: nil))
+      try await AppDatabase.shared.dbWriter.write { db in
+        _ = try Chat.filter(key: secondID).updateAll(db, Chat.Columns.createState.set(to: nil))
+      }
+      await realtime.satisfyTransactionBlockers([.chatCreated(chatId: secondID)])
+      #expect(await eventually { await server.count(of: .sendMessage) == 1 })
+      #expect(await server.calls.last?.sendMessage.peerID.chat.chatID == secondID)
+      let destination = try await media.value
+      #expect(destination == .thread(id: secondID))
     }
-    #expect(readySend(await transactions.dequeue())?.send.context.peerId == .thread(id: secondID))
-    #expect(try await media.value == .thread(id: secondID))
   }
 
   @Test("trying again after a failed creation takes over the failed thread's messages and draft")

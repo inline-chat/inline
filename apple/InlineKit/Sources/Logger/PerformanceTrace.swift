@@ -229,7 +229,7 @@ public enum PerformanceTrace {
   private static let connectionReasonValues: Set<String> = [
     "none", "user_stop", "auth_lost", "auth_failed", "auth_timeout", "transport_error", "transport_disconnected",
     "ping_timeout", "network_unavailable", "network_route_changed", "application_resumed", "wake_probe_failed",
-    "background_suspended", "constraint_unavailable",
+    "background_suspended", "constraint_unavailable", "connect_timeout", "key_lost",
   ]
   private static let healthEventNames: Set<String> = [
     "realtime.connection.opened", "realtime.connection.recovered", "realtime.v3_fallback", "realtime.v3_upgrade",

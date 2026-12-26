@@ -2253,9 +2253,20 @@ dependencies = [
 name = "inline-core"
 version = "0.7.26"
 dependencies = [
+ "base64 0.22.1",
  "inline-core",
  "inline-protocol",
  "inline-session",
+ "prost",
+ "serde_json",
+]
+
+[[package]]
+name = "inline-core-abi"
+version = "0.7.26"
+dependencies = [
+ "inline-core",
+ "serde_json",
 ]
 
 [[package]]

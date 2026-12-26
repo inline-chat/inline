@@ -46,6 +46,24 @@ struct DurableUpdateApplyTests {
     }
   }
 
+  @Test("a setting of a chat this device does not have is passed over")
+  func settingWithoutDialog() async throws {
+    let queue = try DatabaseQueue(configuration: AppDatabase.makeConfiguration(passphrase: "123"))
+    let engine = UpdatesEngine(database: try AppDatabase(queue))
+    let state = BucketState(date: 10, seq: 1)
+    let update = InlineProtocol.Update.with {
+      $0.seq = 1
+      $0.date = 10
+      $0.dialogTranslation = .with { $0.peerID = chatPeer(7); $0.enabled = true }
+    }
+    let result = await engine.applyBatch(
+      updates: [update], source: .realtime, sidecars: nil,
+      bucketCommit: UpdateBucketCommit(key: .user, state: state)
+    )
+    #expect(result.succeeded)
+    #expect(result.committedBucketState == state)
+  }
+
   @Test("a stale starting cursor rejects sidecars and reducers before they mutate")
   func cursorCASRejectsRacingBucketApply() async throws {
     let queue = try DatabaseQueue(configuration: AppDatabase.makeConfiguration(passphrase: "123"))

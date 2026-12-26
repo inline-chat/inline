@@ -1,6 +1,7 @@
 //! `getUpdates` page validation: every advanced sequence is accounted for
 //! exactly once, as an update or a classified skip.
 
+use super::RepairReason;
 use super::keys::seq_of;
 use inline_protocol::proto;
 use proto::get_updates_result::ResultType;
@@ -14,11 +15,12 @@ pub struct Malformed(pub &'static str);
 /// What a validated page asks for.
 #[derive(Debug)]
 pub(crate) enum Page {
-    /// History past the replay limit: rebuild the bucket from a snapshot
-    /// through `head`.
-    TooLong { head: i64, date: i64 },
-    /// The page covers an effect only a snapshot can reproduce.
-    Repair { through: i64, date: i64 },
+    /// Only a snapshot covering `through` can bring the bucket there.
+    Repair {
+        through: i64,
+        date: i64,
+        reason: RepairReason,
+    },
     /// Apply these updates and move the cursor to `through` (which may equal
     /// the start for an empty page).
     Apply {
@@ -38,9 +40,10 @@ pub(crate) fn validate(start: i64, response: proto::GetUpdatesResult) -> Result<
         if response.seq <= start {
             return Err(Malformed("TOO_LONG did not advance"));
         }
-        return Ok(Page::TooLong {
-            head: response.seq,
+        return Ok(Page::Repair {
+            through: response.seq,
             date: response.date,
+            reason: RepairReason::TooLong,
         });
     }
     if !matches!(result_type, ResultType::Slice | ResultType::Empty) {
@@ -72,8 +75,8 @@ pub(crate) fn validate(start: i64, response: proto::GetUpdatesResult) -> Result<
         }
         match Reason::try_from(skip.reason) {
             Ok(Reason::IrrelevantToBucket) => {}
-            Ok(Reason::SnapshotRepairRequired) => requires_snapshot = true,
-            _ => return Err(Malformed("unknown skipped-sequence reason")),
+            // A reason this build does not know: a snapshot is always right.
+            _ => requires_snapshot = true,
         }
         if updates.contains_key(&skip.seq) || !skipped.insert(skip.seq) {
             return Err(Malformed("page accounted for a sequence twice"));
@@ -89,6 +92,7 @@ pub(crate) fn validate(start: i64, response: proto::GetUpdatesResult) -> Result<
         return Ok(Page::Repair {
             through,
             date: response.date,
+            reason: RepairReason::Skipped,
         });
     }
     // An update this build cannot read is accounted for and not applied: the
@@ -161,6 +165,14 @@ pub(crate) fn stored_without_secrets(update: &proto::Update) -> bool {
         update.update,
         Some(Update::MessageActionInvoked(_) | Update::MessageActionAnswered(_))
     )
+}
+
+/// Whether a fetched update says something else than the live copy of the same
+/// sequence. A skip does not: the server leaves out what a later update
+/// replaces.
+pub(crate) fn contradicts(fetched: &proto::Update, live: &proto::Update) -> bool {
+    !matches!(fetched.update, Some(proto::update::Update::ChatSkipPts(_)))
+        && !same_effect(fetched, live)
 }
 
 pub(crate) fn max_date<'a>(updates: impl IntoIterator<Item = &'a proto::Update>) -> i64 {

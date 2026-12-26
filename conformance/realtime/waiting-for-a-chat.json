@@ -1,0 +1,22 @@
+{
+"name": "waiting-for-a-chat",
+"config": {},
+"seed": 22,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1799999940},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQYQxKOn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Heard",1],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgAA=="]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Store","31ab45b8:3",["SaveCheckpoint",1799999985]],["Timeout",15000]]},
+{"at":0,"do":["Stored","31ab45b8:3",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]},
+{"at":0,"do":["Reach","chat:5",3,2000],"id":1,"out":[["Send",3,"CBraAREKCBoGCgQaAggFGJBOIAMoZA=="],["Status","Online",true],["Timeout",2000]]},
+{"at":0,"do":["Heard",1],"out":[["Timeout",2000]]},
+{"at":2000,"do":["Timeout"],"out":[["Reached",1,"Expired"],["Timeout",12000]]},
+{"at":2000,"do":["Reach","chat:5",3,null],"id":2,"out":[["Timeout",12000]]},
+{"at":2000,"do":["Answered",3,["Error","EAUgkAM="]],"out":[["Reached",2,"Lost"],["Problem","chat:5","Retired"],["Status","Online",false],["Timeout",15000]]},
+{"at":2000,"do":["Reach","chat:5",0,null],"id":3,"out":[["Reached",3,"Reached"],["Timeout",15000]]},
+{"at":2000,"do":["Retire","chat:5"],"out":[["Problem","chat:5","Retired"],["Timeout",15000]]}
+]
+}

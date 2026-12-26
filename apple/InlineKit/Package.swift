@@ -305,6 +305,14 @@ let package = Package(
       swiftSettings: swiftSettings
     ),
 
+    // The realtime client as one state machine, without sockets, clocks or a database. The Rust
+    // `crates/core` is the same machine; both replay `conformance/realtime`.
+    .target(
+      name: "RealtimeCore",
+      dependencies: ["InlineProtocol"],
+      swiftSettings: swiftSettings
+    ),
+
     .target(
       name: "RealtimeV2",
       dependencies: [
@@ -314,6 +322,7 @@ let package = Package(
         "InlineProtocol",
         "InlineConfig",
         "Auth",
+        "RealtimeCore",
       ],
       exclude: [
         "README.md",
@@ -376,8 +385,26 @@ let package = Package(
         "InlineKit",
         "InlineNotificationFence",
         .product(name: "InlineThumbnailing", package: "InlineThumbnailing"),
+        "RealtimeTestSupport",
         "WebMVideo",
       ],
+      swiftSettings: swiftSettings
+    ),
+
+    .testTarget(
+      name: "RealtimeCoreTests",
+      dependencies: ["RealtimeCore", "InlineProtocol", .product(name: "SwiftProtobuf", package: "swift-protobuf")],
+      swiftSettings: swiftSettings
+    ),
+
+    .target(
+      name: "RealtimeTestSupport",
+      dependencies: [
+        "RealtimeV2",
+        "InlineProtocol",
+        .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
+      ],
+      path: "Tests/RealtimeTestSupport",
       swiftSettings: swiftSettings
     ),
 
@@ -385,6 +412,8 @@ let package = Package(
       name: "RealtimeV2Tests",
       dependencies: [
         "RealtimeV2",
+        "RealtimeCore",
+        "RealtimeTestSupport",
         "InlineProtocol",
         .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
       ],
