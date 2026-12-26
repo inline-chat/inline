@@ -42,7 +42,7 @@ if (platform.notifications.available) platform.notifications.show(request)
 - `requestPermission(gesture)`: takes a `UserGesture`, which only `userGesture(event)` can mint, from a trusted click, key or pointer event. Without a valid token it never prompts and resolves to the current state. It does not prompt again once the user decided.
 - `show(request)`: returns whether it was shown. `tag` is one per message (`messageNotificationTag(chatId, messageId)`, the Mac identifier). A tag already shown in this context is ignored (remembered for the last 500), so a replayed update cannot notify twice. Page notifications have no groups, so on the web a `group` has one notification: it shows the newest message and a count, and changes without a sound while messages follow each other within 10 s. Cross-tab de-duplication is the caller's: only the leader shows notifications (package 2H). `urgent` maps to `requireInteraction`.
 - `onClick`: the window is focused, the notification closed, then the listener gets `{ tag, data }`. `data` is plain structured-cloneable data (`{ chatId, messageId }` as strings) so it can cross the preload bridge or a service worker.
-- `close(tag)`, `closeWhere(match)`: e.g. close a chat's notifications when it is read.
+- `close(tag)`, `closeWhere(match)`: e.g. close a chat's notifications when it is read. `withdraw(tag)`: one message was deleted; the others its notification stood for are shown again, silently.
 - `supportsActions`, `supportsInlineReply`, `onAction`: platform-dependent. On the web both flags are false and `onAction` never fires.
 
 ### badge

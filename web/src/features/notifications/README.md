@@ -51,7 +51,7 @@ One lookup, no index of its own: the chat row's `dialogId` gives the dialog row 
 - **Presentation.** Tag `messageNotificationTag(chatId, messageId)` and group `chatNotificationGroup(chatId)`, the Mac identifiers. Direct message: title is the sender's display name, body the preview. Thread: title is the thread's title with its space (`Design (Acme)`), body `Sender: preview` (the Mac puts the sender in a subtitle, which page notifications lack). The body is exactly what `previewText` returns (one line, at most 240 graphemes, control and bidi override characters removed); media, nudges and service messages use the Mac labels (`🖼️ Photo`, `🎤 Voice message (1:15)`, `👋 Nudge`, `Pinned a message`). `data` is `{ kind: "message", chatId, messageId, userId }`, strings only.
 - **Click.** The platform focuses the window; the controller opens `{ kind: "message", chatId, messageId }` in the workspace. A click carrying another account's user ID is ignored.
 - **Read.** When the chat's read frontier (the sidebar dialog's `readMaxId`, or the resident model's `readState`) reaches a shown message, its notification closes, as the Mac's `NotificationSyncOps` (`messageId <= readUpTo`). Reads on another device arrive the same way.
-- **Deleted.** When the chat's last message goes back behind a shown message, that message was deleted, and its notification closes.
+- **Deleted.** When the chat's last message goes back behind a shown message, that message was deleted, and its notification closes; earlier messages of the chat it also stood for are shown again, without a sound.
 - **Page gone.** A reload or a closed tab closes them all: the next page could neither close nor open them.
 - **Edit.** The Mac schedules only for new messages and does nothing to a shown notification when the message is edited; the same here (an edit changes a row, not the feed, so nothing is reconsidered).
 - **Sign-out.** Dispose closes every notification this controller showed and clears the badge.
@@ -75,7 +75,7 @@ Nothing asks on load. `prompt.requestPermission(userGesture(event))` from a clic
 - The feed lists only what arrived after the subscription started; a new leader's core starts a new feed, so a message that arrives during a leader handoff may be missed.
 - `countsAsUnread` and the account-wide notification mode and sound setting are not on the protocol; they default to counting, `all` and on (`settings` overrides them).
 - Closing on read needs the chat's chat and dialog rows. The feed ships them with each entry and the session's `all` sidebar keeps non-archived chats; for an archived chat whose entry has left the feed, the rows may be gone from the store and a read elsewhere does not close its notification.
-- A notified message that is later deleted is not closed: the UI has no deletion signal for a message outside a window.
+- A deletion is seen only when it moves the chat's last message back behind the notified one. A deleted message with a newer one after it keeps its notification, or its place in the count.
 - The sender's photo is shown only when the page has it (`pictureReady`); a notification never waits for a download.
 - If a tab crashes while focused on a chat, its viewing set stays with the leader until another context of the account gains focus.
 - In Electron the permanent leader is not a window; the shell must pass a `role` that is `leader` in exactly one window (or let main decide), or every window would show.

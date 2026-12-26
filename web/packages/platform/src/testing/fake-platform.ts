@@ -151,6 +151,7 @@ export const createFakePlatform = (options: FakePlatformOptions = {}): FakePlatf
       return true
     },
     close,
+    withdraw: close,
     closeWhere(match) {
       for (const [tag, request] of Array.from(open)) if (match(request.data)) close(tag)
     },

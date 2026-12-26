@@ -20,6 +20,7 @@ import type {
   NotificationClick,
   NotificationData,
   NotificationPermissionState,
+  NotificationRequest,
   Notifications,
 } from "../platform"
 import { toPermissionState, type PageNotificationLike, type PermissionStatusLike, type WebEnv } from "./env"
@@ -34,10 +35,8 @@ export const BURST_MS = 10_000
 type Shown = {
   readonly notification: PageNotificationLike
   readonly data: NotificationData
-  /** The message it shows. */
-  readonly tag: string
   /** The messages it stands for, the shown one last. */
-  readonly tags: string[]
+  readonly requests: readonly NotificationRequest[]
 }
 
 export interface WebNotifications {
@@ -97,13 +96,46 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
     }
   }
 
-  const close = (tag: string) => {
+  /** Put the newest of `requests` on screen under `key`, in place of what the browser shows with that tag. */
+  const put = (key: string, requests: readonly NotificationRequest[], silent: boolean): boolean => {
+    const request = requests.at(-1)!
+    let notification: PageNotificationLike
+    try {
+      notification = new api(requests.length > 1 ? `${request.title} · ${requests.length} new` : request.title, {
+        tag: key,
+        ...(request.body !== undefined ? { body: request.body } : {}),
+        ...(request.icon !== undefined ? { icon: request.icon } : {}),
+        ...(request.silent || silent ? { silent: true } : {}),
+        ...(request.urgent ? { requireInteraction: true } : {}),
+      })
+    } catch {
+      // Chrome on Android throws: page notifications need a service worker there.
+      return false
+    }
+    const data = request.data
+    open.set(key, { notification, data, requests })
+    notification.onclick = () => {
+      try {
+        env.window.focus()
+      } catch {
+        // Focus is best effort.
+      }
+      remove(key)
+      for (const listener of Array.from(clickListeners)) listener({ tag: request.tag, data })
+    }
+    notification.onclose = () => {
+      if (open.get(key)?.notification === notification) open.delete(key)
+    }
+    return true
+  }
+
+  const closeOne = (tag: string, othersStay: boolean) => {
     for (const [key, entry] of open) {
-      const index = entry.tags.indexOf(tag)
-      if (index < 0) continue
+      if (!entry.requests.some((request) => request.tag === tag)) continue
+      const rest = entry.requests.filter((request) => request.tag !== tag)
       // An earlier message of the group: a newer one is what is on screen.
-      if (entry.tag !== tag) entry.tags.splice(index, 1)
-      else remove(key)
+      if (entry.requests.at(-1)!.tag !== tag) open.set(key, { ...entry, requests: rest })
+      else if (!othersStay || rest.length === 0 || !put(key, rest, true)) remove(key)
       return
     }
   }
@@ -135,40 +167,15 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
       const last = lastShown.get(key)
       const burst = last !== undefined && now - last < BURST_MS && !request.urgent
       // Within a burst the browser changes the notification with the same tag in place. Later, a new one is announced.
-      const tags = [...(open.get(key)?.tags ?? []), request.tag]
+      const requests = [...(open.get(key)?.requests ?? []), request]
       if (!burst) remove(key)
-      let notification: PageNotificationLike
-      try {
-        notification = new api(tags.length > 1 ? `${request.title} · ${tags.length} new` : request.title, {
-          tag: key,
-          ...(request.body !== undefined ? { body: request.body } : {}),
-          ...(request.icon !== undefined ? { icon: request.icon } : {}),
-          ...(request.silent || burst ? { silent: true } : {}),
-          ...(request.urgent ? { requireInteraction: true } : {}),
-        })
-      } catch {
-        // Chrome on Android throws: page notifications need a service worker there.
-        return false
-      }
+      if (!put(key, requests, burst)) return false
       remember(request.tag)
-      const data = request.data
-      open.set(key, { notification, data, tag: request.tag, tags })
       if (request.group !== undefined) lastShown.set(key, now)
-      notification.onclick = () => {
-        try {
-          env.window.focus()
-        } catch {
-          // Focus is best effort.
-        }
-        remove(key)
-        for (const listener of Array.from(clickListeners)) listener({ tag: request.tag, data })
-      }
-      notification.onclose = () => {
-        if (open.get(key)?.notification === notification) open.delete(key)
-      }
       return true
     },
-    close,
+    close: (tag) => closeOne(tag, false),
+    withdraw: (tag) => closeOne(tag, true),
     closeWhere(match) {
       for (const [key, entry] of Array.from(open)) if (match(entry.data)) remove(key)
     },

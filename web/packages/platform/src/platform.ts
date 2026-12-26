@@ -94,7 +94,10 @@ export interface Notifications {
   requestPermission(gesture: UserGesture): Promise<NotificationPermissionState>
   /** Shows it if permission is granted. Returns whether it was shown. */
   show(request: NotificationRequest): boolean
+  /** It is read or answered: a group closes with its newest message. */
   close(tag: string): void
+  /** Its message is gone. Others of its group stay, shown again without a sound. */
+  withdraw(tag: string): void
   /** Close every open notification whose data matches, e.g. one chat's on read. */
   closeWhere(match: (data: NotificationData) => boolean): void
   /** A click on the notification body. The window is focused before this runs. */

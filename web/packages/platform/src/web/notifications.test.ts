@@ -162,6 +162,24 @@ describe("web notifications", () => {
       n.close("m2")
       expect(shown.closed).toBe(true)
     })
+
+    it("shows the others again, without a sound, when its newest message is deleted", () => {
+      const { t, n } = setup()
+      const { instances } = t.notifications
+      for (const id of [1, 2, 3]) n.show(lunch(id))
+      n.withdraw("m2")
+      expect(instances).toHaveLength(3)
+      n.withdraw("m3")
+      expect(instances.at(-1)).toMatchObject({ title: "Mo", closed: false, options: { body: "line 1", tag: "chat_1", silent: true } })
+      const clicks: NotificationClick[] = []
+      n.onClick((event) => clicks.push(event))
+      instances.at(-1)?.onclick?.({})
+      expect(clicks.map(({ tag }) => tag)).toEqual(["m1"])
+      n.show(lunch(4))
+      expect(instances.at(-1)?.title).toBe("Mo")
+      n.withdraw("m4")
+      expect(instances.at(-1)?.closed).toBe(true)
+    })
   })
 
   it("forgets a notification the user dismissed", () => {

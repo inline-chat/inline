@@ -338,7 +338,10 @@ export const createNotificationController = (options: NotificationControllerOpti
             // The chat ended with it or a later one, and no longer does.
             const deleted = chat !== undefined && !reached && entry.reached === true
             if (!read && !deleted) continue
-            if (options.notifications.available) options.notifications.close(tag)
+            if (options.notifications.available) {
+              if (read) options.notifications.close(tag)
+              else options.notifications.withdraw(tag)
+            }
             forget(tag)
           }
         })
