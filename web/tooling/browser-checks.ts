@@ -10,7 +10,9 @@
  *   photos    photos sent from the composer (`tooling/photo-check.ts`),
  *   storage   the storage lab: SQLite on real OPFS, two workers, an erase and a
  *             damaged file (`tooling/run-lab.ts storage`),
- *   journey   what a person does all day, in the demo (`tooling/journey-check.ts`).
+ *   journey   what a person does all day, in the demo (`tooling/journey-check.ts`),
+ *   production  the same on a production build, with its content policy and
+ *             service worker (`tooling/production-journey.ts`).
  *
  * Starts its own development server (Solid's diagnostics exist only in
  * development builds) on --port (default 8021) and stops it at the end, or
@@ -39,6 +41,7 @@ const steps: Record<string, { label: string; command: string[]; cwd?: string }> 
   photos: { label: "Photos", command: ["bun", "tooling/photo-check.ts", "--base", base] },
   storage: { label: "Storage lab", command: ["bun", "tooling/run-lab.ts", "storage", "--base", base] },
   journey: { label: "Journey", command: ["bun", "tooling/journey-check.ts", "--base", base] },
+  production: { label: "Journey in production", command: ["bun", "tooling/production-journey.ts"] },
 }
 const onlyIndex = args.indexOf("--only")
 const chosen = onlyIndex >= 0 ? (args[onlyIndex + 1] ?? "").split(",") : Object.keys(steps)
