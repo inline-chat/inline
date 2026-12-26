@@ -868,7 +868,9 @@ export class DemoServerModel extends ServerModel {
   /** The account sees a chat of a space while it is in the space, and a private thread while it is in the thread. */
   override hasAccess(chatId: bigint): boolean {
     const plan = this.plans.get(chatId)
-    if (!plan || !this.chats.has(chatId)) return false
+    if (!this.chats.has(chatId)) return false
+    // Added to the model itself, by a test: the base model's rules hold.
+    if (!plan) return true
     if (plan.spaceId != null && !this.spaces.has(plan.spaceId)) return false
     return plan.isPublic === true || !this.removed.get(chatId)?.has(this.selfUserId)
   }
