@@ -40,11 +40,18 @@ import { albumTargets } from "./albums"
 import { MessageLayers } from "./message-layers"
 import type { MessageSelection } from "./message-selection"
 
+/** An edit of a message as it is now, for `startEdit`. */
+export const editOf = ({ text, entities, media }: MessageRow, messageId: MessageID) =>
+  [
+    { messageId, ...(media ? { mayBeEmpty: true } : {}) },
+    { text, ...(entities ? { entities } : {}) },
+  ] as const
+
 /** What reply and edit need from a chat's composer (`ComposerModel` fits). */
 export type ActionComposer = {
   readonly composer: {
     setReply(target: { messageId: MessageID } | null): void
-    startEdit(target: { messageId: MessageID }, content: { text: string; entities?: MessageRow["entities"] }): void
+    startEdit(target: { messageId: MessageID; mayBeEmpty?: boolean }, content: { text: string; entities?: MessageRow["entities"] }): void
     /** Leave an edit in progress, restoring the draft it set aside. */
     cancelEdit?(): void
     /** Edit the document (Quote appends its lines). */
@@ -217,10 +224,7 @@ export class MessageActions {
         }),
       edit: (target) =>
         this.#withComposer(target, (composer, messageId) =>
-          composer.composer.startEdit(
-            { messageId },
-            { text: target.row.text, ...(target.row.entities ? { entities: target.row.entities } : {}) },
-          ),
+          composer.composer.startEdit(...editOf(target.row, messageId)),
         ),
       ...(options.selectedTextIn
         ? {
