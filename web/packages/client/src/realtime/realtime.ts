@@ -780,6 +780,23 @@ export class RealtimeClient {
     return chatId === undefined ? undefined : { chatId, made: this.creations.get(chatId) ?? Promise.resolve(chatId) }
   }
 
+  /**
+   * Ask again for the thread of a message that the server would not make,
+   * before what was written in it is sent again: it may have been too busy,
+   * no more. Nothing for any other chat.
+   */
+  async remakeReplyThread(chatId: ChatID): Promise<void> {
+    const chat = this.db.get(this.db.ref(DbObjectKind.Chat, chatId))
+    if (chat?.createState !== "failed" || chat.parentChatId === undefined || chat.parentMessageId === undefined) return
+    const { parentChatId, parentMessageId, description, emoji } = chat
+    const transaction = new CreateSubthreadTransaction(
+      { parentChatId, parentMessageId, ...(chat.untitled ? {} : { title: chat.title }), description, emoji, reservedChatId: chatId, reservationClaimed: true },
+      { restored: true },
+    )
+    const { answer } = await this.mutateAccepted(transaction)
+    this.making(chatId, answer.then((result) => transaction.createdChatId(result)))
+  }
+
   /** The thread this device knows a message to have, made here or not. One the server refused is none. */
   private replyThreadOf(parentChatId: ChatID, parentMessageId: MessageID): ChatID | undefined {
     const replies = this.db.get(this.db.ref(DbObjectKind.Message, messageKey(parentChatId, parentMessageId)))?.replies

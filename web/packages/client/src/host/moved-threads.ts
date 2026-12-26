@@ -156,6 +156,7 @@ export class MovedThreads implements ThreadOwner {
     const chat = db.get(db.ref(DbObjectKind.Chat, to))
     if (last && chat) db.update({ ...chat, lastMsgId: last.messageId, date: last.date })
     this.moved.set(from, { to, ...this.moveDraft(from, to) })
+    this.parents.delete(from)
     purgeChat(db, from)
   }
 

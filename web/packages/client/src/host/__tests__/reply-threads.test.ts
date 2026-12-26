@@ -172,15 +172,15 @@ describe("a reply thread the server is still making", () => {
   })
 })
 
+const THEIRS = "900" as ChatID
+
+/** Ada starts the thread while this device is away, and writes in it. */
+const theirs = (mh: ModelHost) => {
+  mh.model.startReplyThread(mh.model.chats.get(10n)!.messages.get(1n)!, { id: 900n })
+  mh.model.postMessage({ chatId: 900n, fromId: 2n, text: "I was first" })
+}
+
 describe("a message somebody else answered first", () => {
-  const THEIRS = "900" as ChatID
-
-  /** Ada starts the thread while this device is away, and writes in it. */
-  const theirs = (mh: ModelHost) => {
-    mh.model.startReplyThread(mh.model.chats.get(10n)!.messages.get(1n)!, { id: 900n })
-    mh.model.postMessage({ chatId: 900n, fromId: 2n, text: "I was first" })
-  }
-
   it("has one thread: everything written here goes there, in order and once", async () => {
     const mh = await boot(withMedia())
     await attachPhoto(mh)
@@ -432,6 +432,48 @@ describe("a reply thread the server will not make", () => {
     await mh.synced()
     expect(shown(mh)).toEqual([["A photo", "failed"]])
     expect(inSidebar(mh, chatId)).toBe(true)
+  })
+
+  it.each([
+    ["RATE_LIMIT", false],
+    ["INTERNAL_ERROR", false],
+    ["INTERNAL_ERROR", true],
+  ] as const)("is asked for again when its message is sent again (%s, somebody else was first meanwhile: %s)", async (code, other) => {
+    const mh = await boot(withMedia())
+    let left = 1
+    mh.fail = ({ oneofKind }) => (oneofKind === "createSubthread" && left-- > 0 ? RpcError_Code[code] : undefined)
+    await attachPhoto(mh)
+    const chatId = await reply(mh)
+    write(mh, chatId, "101", "Hello")
+    sendPhoto(mh, chatId, "102")
+    await mh.final(tx("reply"))
+    await mh.until(() => shown(mh).length === 2 && shown(mh).every(([, state]) => state === "failed"), "both not sent")
+    if (other) theirs(mh)
+
+    mh.intent(tx("again"), { kind: "retrySend", chatId, clientKey: "102" })
+    expect((await mh.final(tx("again"))).status).toBe("confirmed")
+    mh.intent(tx("text"), { kind: "retrySend", chatId: other ? THEIRS : chatId, clientKey: "101" })
+    expect((await mh.final(tx("text"))).status).toBe("confirmed")
+    await mh.synced()
+    const made = other ? THEIRS : chatId
+    expect(texts(mh, made).slice(-2)).toEqual(["A photo", "Hello"])
+    expect(calls(mh, Method.CREATE_SUBTHREAD)).toBe(2)
+    expect(anchor(mh).replies).toMatchObject({ chatId: made })
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
+    if (other) expect(mh.ui.window(6)?.replacedBy).toBe(THEIRS)
+  })
+
+  it("stays refused when it is refused again", async () => {
+    const mh = await boot()
+    mh.fail = ({ oneofKind }) => (oneofKind === "createSubthread" ? RpcError_Code.INTERNAL_ERROR : undefined)
+    const chatId = await reply(mh)
+    write(mh, chatId, "101", "Hello")
+    await mh.final(tx("101"))
+    mh.intent(tx("again"), { kind: "retrySend", chatId, clientKey: "101" })
+    expect((await mh.final(tx("again"))).status).toBe("rejected")
+    await mh.synced()
+    expect(shown(mh)).toEqual([["Hello", "failed"]])
+    expect(calls(mh, Method.CREATE_SUBTHREAD)).toBe(2)
   })
 
   it("is made under another ID when only the reserved one is refused", async () => {
