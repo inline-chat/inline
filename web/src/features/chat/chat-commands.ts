@@ -44,7 +44,7 @@ export class ChatCommands {
       .slice(0, LIMIT)
       .map((command) => {
         const shared = (counts.get(command.command) ?? 0) > 1 && command.botUsername
-        const text = `/${command.command}${shared ? `@${command.botUsername}` : ""} `
+        const text = `/${command.command}${shared ? `@${command.botUsername}` : ""}`
         const bot = this.#session.client.store.row("user", command.botUserId).get()
         return {
           id: `${command.botUserId}:${command.command}`,
