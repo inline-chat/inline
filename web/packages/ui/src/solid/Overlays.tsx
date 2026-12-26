@@ -51,8 +51,12 @@ export function Dialog(props: DialogProps) {
   const sheet = () => props.controller.presentation === "sheet"
   // Resolved once each, so testing for content does not create it twice; lazily, on the first read
   // (in the JSX below), because resolving in the body reads the children's own conditions untracked.
-  const body = createMemo(() => children(() => props.children)(), { lazy: true })
-  const footer = createMemo(() => children(() => props.footer)(), { lazy: true })
+  // The memo holds the resolved children without reading them: it must not run again, and make them
+  // all anew without their focus, when a part of them comes or goes.
+  const bodyParts = createMemo(() => children(() => props.children), { lazy: true })
+  const footerParts = createMemo(() => children(() => props.footer), { lazy: true })
+  const body = () => bodyParts()()
+  const footer = () => footerParts()()
   return (
     <dialog ref={attach(props.controller.content)} {...sx(shared.layerReset, styles.dialog, sheet() && styles.sheetPlacement)}>
       <div ref={attach(props.controller.surface)} {...sx(styles.surface, sheet() && styles.sheetSurface)}>
@@ -137,6 +141,8 @@ const styles = stylex.create({
     maxBlockSize: "calc(100dvh - 32px)",
     // Not the `background` shorthand: it loses to the browser's own `<dialog>` color in the build.
     backgroundColor: "transparent",
+    // It may hold the focus when nothing in it can.
+    outline: "none",
     "::backdrop": {
       backgroundColor: color.backdrop,
       animationName: fadeIn,

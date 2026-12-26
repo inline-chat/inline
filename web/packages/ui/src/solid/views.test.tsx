@@ -5,7 +5,7 @@
  */
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
-import { createSignal, flush } from "solid-js"
+import { createSignal, flush, Show } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { DialogController } from "../dialog/controller"
 import { createManualClock } from "../foundations/clock"
@@ -121,6 +121,34 @@ describe("a busy form", () => {
     send()
     expect([sent, pressed]).toEqual([2, 2])
     expect([input.readOnly, input.hasAttribute("aria-disabled")]).toEqual([false, false])
+  })
+})
+
+describe("Dialog", () => {
+  it("keeps what it shows, and the focus in it, when a part of its body or footer comes or goes", () => {
+    const [more, setMore] = createSignal(false)
+    const controller = new DialogController({ label: "Ask" })
+    mounted = mount(() => (
+      <Dialog controller={controller} title="Ask" footer={<>{more() ? <i /> : null}<button type="button">Go</button></>}>
+        <input name="first" />
+        <Show when={more()}>
+          <input name="second" />
+        </Show>
+      </Dialog>
+    ))
+    update(() => controller.open())
+    const first = document.querySelector("input")!
+    const go = [...document.querySelectorAll("button")].at(-1)!
+    first.focus()
+    for (const on of [true, false]) {
+      setMore(on)
+      flush()
+      expect(document.querySelectorAll("input")).toHaveLength(on ? 2 : 1)
+      expect(document.querySelector("input")).toBe(first)
+      expect([...document.querySelectorAll("button")].at(-1)).toBe(go)
+      expect(document.activeElement).toBe(first)
+    }
+    update(() => controller.dispose())
   })
 })
 
