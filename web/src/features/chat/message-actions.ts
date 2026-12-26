@@ -71,7 +71,7 @@ export type MessageActionsOptions = {
   /** Write text to the clipboard, and `html` for apps that take formatting. */
   readonly copyText: (text: string, html?: string) => Promise<boolean> | void
   /** Show a toast. */
-  readonly toast: (input: { id?: string; title: string; description?: string; tone?: ToastTone; duration?: number }) => void
+  readonly toast: (input: { id?: string; title: string; description?: string; tone?: ToastTone; duration?: number; action?: { label: string; onAction: () => void } }) => void
   /** The page's origin for message links. Default the app's. */
   readonly origin?: string
   /** True while the page has a non-empty text selection (Copy Text then leaves Cmd/Ctrl+C to the browser). */
@@ -273,6 +273,7 @@ export class MessageActions {
         this.layers.openPicker(target, isRect(anchor) ? anchor : undefined, isElement(button) ? button : undefined),
       notify: (notice: ActionNotice) =>
         options.toast({ id: `action:${notice.kind}`, title: notice.title, description: notice.text, tone: notice.tone }),
+      archived: (undo) => options.toast({ id: "archived", title: "Chat archived", tone: "success", duration: 6000, action: { label: "Undo", onAction: undo } }),
       answer: (answer: ActionAnswer) =>
         options.toast(
           answer.kind === "alert" && answer.title
