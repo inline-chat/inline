@@ -33,8 +33,8 @@
  *   it yields between accounts.
  *
  * The boot snapshot (one `localStorage` key, checked against the auth store
- * at every start) and the service worker caches (no account data; cleared on
- * every sign-out) need no sweep.
+ * at every start) and the service worker caches (no account data)
+ * need no sweep.
  */
 
 import type { UserID } from "@inline/ids"

@@ -1,12 +1,11 @@
 /**
  * Page side of the service worker: registration, update detection, applying
- * an update, and the hooks for sign-out and the kill switch.
+ * an update, and removing the worker.
  *
  * Framework-free. State goes to an `UpdateFeed` from `@inline/platform`
  * (`none`, `available` while a new build downloads, `ready` when it waits or
- * another tab already switched to it), and to `subscribe` listeners for the
- * lab. Browser objects are injected through `env`, so all of it runs in Node
- * against the fakes in `testing/`.
+ * another tab already switched to it). Browser objects are injected through
+ * `env`, so all of it runs in Node against the fakes in `testing/`.
  *
  * Update policy (README, "Updates"):
  * - A new worker waits. This tab never swaps code on its own.
@@ -94,32 +93,15 @@ export interface ServiceWorkerStatus {
 
 export interface ServiceWorkerController {
   status(): ServiceWorkerStatus
-  subscribe(listener: (status: ServiceWorkerStatus) => void): () => void
   /** Asks the browser to look for a new `/sw.js`. Network errors are ignored. */
   checkForUpdate(): Promise<void>
   /** The user chose to update. Does nothing unless `update` is `ready`. */
   applyUpdate(): void
-  /** Sign-out: deletes every cache the service worker owns. */
-  clearCaches(): Promise<void>
-  /** Unregisters and deletes the caches. Open tabs keep their code until reload. */
-  unregister(): Promise<void>
   dispose(): void
 }
 
 const NONE: UpdateState = { status: "none" }
 const MINUTE = 60_000
-
-/**
- * Deletes every cache the service worker owns (`inline-sw-*`), from the page,
- * whether or not a worker runs. The security guide's sign-out list includes
- * them. Nothing else in Cache Storage is touched.
- */
-export const clearServiceWorkerCaches = async (caches: PageCachesLike | undefined): Promise<string[]> => {
-  if (!caches) return []
-  const names = (await caches.keys()).filter((name) => name.startsWith(CACHE_PREFIX))
-  await Promise.all(names.map((name) => caches.delete(name)))
-  return names
-}
 
 export const registerServiceWorker = (options: RegisterServiceWorkerOptions): ServiceWorkerController => {
   const env = options.env ?? browserEnv()
@@ -131,7 +113,6 @@ export const registerServiceWorker = (options: RegisterServiceWorkerOptions): Se
   const hasUnsavedWork = options.hasUnsavedWork ?? (() => true)
   const container = env.container
 
-  const listeners = new Set<(status: ServiceWorkerStatus) => void>()
   const disposers: Array<() => void> = []
   let status: ServiceWorkerStatus = { phase: "registering", update: NONE, pending: "none", controlled: false }
   let disposed = false
@@ -139,7 +120,6 @@ export const registerServiceWorker = (options: RegisterServiceWorkerOptions): Se
   const set = (patch: Partial<ServiceWorkerStatus>): void => {
     status = { ...status, ...patch }
     options.feed?.report(status.update)
-    for (const listener of Array.from(listeners)) listener(status)
   }
 
   const fail = (error: unknown): void => {
@@ -164,27 +144,20 @@ export const registerServiceWorker = (options: RegisterServiceWorkerOptions): Se
         await registration.unregister()
       }
     }
-    await clearServiceWorkerCaches(env.caches)
+    if (!env.caches) return
+    const caches = env.caches
+    // The worker's own caches only (`inline-sw-*`).
+    const names = (await caches.keys()).filter((name) => name.startsWith(CACHE_PREFIX))
+    await Promise.all(names.map((name) => caches.delete(name)))
   }
 
   const controller: ServiceWorkerController = {
     status: () => status,
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
     checkForUpdate: async () => undefined,
     applyUpdate: () => undefined,
-    clearCaches: async () => {
-      await clearServiceWorkerCaches(env.caches)
-    },
-    unregister: async () => {
-      await removeExisting()
-    },
     dispose() {
       disposed = true
       for (const dispose of disposers.splice(0)) dispose()
-      listeners.clear()
     },
   }
 

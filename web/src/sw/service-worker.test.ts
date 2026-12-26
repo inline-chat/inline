@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import { META_CACHE, shellCacheName } from "./protocol"
-import { clearServiceWorkerCaches } from "./register"
 import { FakeBrowser, type FakeWindow } from "./testing/fake-browser"
 import { host, TEST_SHELL_POLICY, testBuild, type TestBuild } from "./testing/test-build"
 
@@ -192,6 +191,17 @@ describe("fetch", () => {
   })
 })
 
+describe("a cache the browser threw away", () => {
+  it("starts from the network and rebuilds in the background", async () => {
+    const { browser, b1 } = await installed()
+    await browser.caches.delete(shellCacheName(b1.buildId))
+    const tab = await browser.openWindow("/")
+    expect(tab.document).toBe(b1.files["/index.html"])
+    await browser.settle()
+    expect(browser.caches.paths(shellCacheName(b1.buildId))).toEqual(precachedPaths(b1))
+  })
+})
+
 describe("integrity of cached responses", () => {
   /** What a one-time script on the origin could do: write its own response into the build's cache. */
   const plant = async (browser: FakeBrowser, build: TestBuild, path: string, body: string) => {
@@ -370,24 +380,5 @@ describe("kill switch", () => {
     expect(browser.handled).toEqual([`network GET ${b1.paths.entry}`])
     browser.network.online = false
     await expect(tab.fetch(b1.paths.entry)).rejects.toThrow("Failed to fetch")
-  })
-})
-
-describe("sign-out", () => {
-  it("clearing the caches erases them; the worker refills its build in the background", async () => {
-    const { browser, b1 } = await installed()
-    expect(await clearServiceWorkerCaches(browser.caches)).toHaveLength(2)
-    expect(browser.caches.names()).toEqual([])
-
-    // Offline right after sign-out: nothing to start from.
-    browser.network.online = false
-    await expect(browser.openWindow("/")).rejects.toThrow("Failed to fetch")
-
-    // Online: the shell comes from the network and the cache is rebuilt.
-    browser.network.online = true
-    const tab = await browser.openWindow("/")
-    expect(tab.document).toBe(b1.files["/index.html"])
-    await browser.settle()
-    expect(browser.caches.paths(shellCacheName(b1.buildId))).toEqual(precachedPaths(b1))
   })
 })

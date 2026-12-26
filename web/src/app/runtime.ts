@@ -145,7 +145,7 @@ export type AppRuntimeOptions<S extends SignInModelLike> = {
    * account ends). Without it, nothing is bound.
    */
   readonly history?: () => HistoryAdapter & { endSession?(): void }
-  /** Erase what the app keeps for an account outside the replica (service worker caches, layout). */
+  /** Erase what the app keeps for an account outside the replica (layout, emoji recents). */
   readonly eraseAccountData?: (userId: UserID) => Promise<void>
   /** Sign out here: revoke on the server, then clear the auth store. Default `authStore.logout()`. */
   readonly signOut?: () => Promise<unknown>

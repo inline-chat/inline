@@ -37,7 +37,6 @@ import { BUILD_ID } from "../core/build"
 import { connectAccount } from "../core/connect"
 import { createPermissionPrompt, type PermissionPrompt } from "../features/notifications/permission"
 import { broadcastPreferencesChannel, PreferencesStore, webPreferencesStorage } from "../features/settings/preferences"
-import type { ServiceWorkerController } from "../sw/register"
 import { readBootSnapshot } from "./boot-snapshot"
 import { eraseKeptText } from "./kept-text"
 import { buildDiagnostics } from "./diagnostics"
@@ -65,9 +64,6 @@ export const AUTH_STORAGE_KEY = "inline-web-session"
 
 /** The server's sign-in codes are 6 digits; the screen submits as soon as they are typed. */
 const CODE_LENGTH = 6
-
-/** How long the end of an account waits for the sign-in screen's code before it clears the caches the code is in. */
-const SIGN_IN_WAIT_MS = 5_000
 
 /** Keys the notifications channel by server, as link keys its locks. */
 const notifyOrigin = (): string => {
@@ -142,10 +138,9 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   let runtimeRef: AppRuntime<LazySignIn> | undefined
   // The service worker registers after the first paint (it is not needed to
   // paint, and registering competes with it). Its module is loaded then too.
-  let serviceWorker: ServiceWorkerController | undefined
   warmup.add(async () => {
     const { registerServiceWorker } = await chunkImporters.serviceWorker()
-    serviceWorker = registerServiceWorker({
+    registerServiceWorker({
       enabled: import.meta.env.PROD && platform.info.kind === "web",
       buildId: BUILD_ID,
       feed: platform.updates,
@@ -159,11 +154,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   warmup.add(async () => {
     snapshotCapture = await chunkImporters.snapshotCapture()
   })
-  const clearServiceWorkerCaches = async () => {
-    if (serviceWorker) return serviceWorker.clearCaches()
-    const { clearServiceWorkerCaches: clear } = await chunkImporters.serviceWorker()
-    await clear(globalThis.caches)
-  }
 
   // Development only: a seeded demo account against a simulated server, no sign-in.
   let connect: AccountConnector = connectAccount
@@ -300,12 +290,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       eraseAccountEmoji(browserStorage, userId)
       // The replica is erased by the core (session signOut); the workspace by the app model;
       // the layout and the boot snapshot by the runtime, before this runs.
-      // The caches hold no account data, but maybe the last copy of this build's sign-in screen: it is loaded first.
-      await Promise.race([
-        Promise.all(firstPaint.signedOut.map((name) => firstPaintLoads[name]?.())),
-        new Promise((resolve) => setTimeout(resolve, SIGN_IN_WAIT_MS)),
-      ])
-      await clearServiceWorkerCaches()
     },
     signOut,
     bootSnapshot: {

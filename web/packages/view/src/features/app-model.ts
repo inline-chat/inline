@@ -56,7 +56,7 @@ export type AppModelOptions<S extends SignInModelLike> = {
   readonly session: Omit<AccountSessionOptions, "userId" | "token" | "registry">
   /**
    * Erases what the app keeps for an account outside the core's replica
-   * (boot snapshot, media cache, service worker caches). Runs after the
+   * (boot snapshot, media cache). Runs after the
    * session is closed, in every tab where the account ends, so it must be
    * idempotent. Errors are ignored: the user is already signed out.
    */

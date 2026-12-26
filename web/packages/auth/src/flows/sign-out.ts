@@ -10,8 +10,8 @@
  *    tabs, whose stores then emit `logout` (persistence.ts `clear`,
  *    `notifyChanged`; core.ts `refreshFromStorage`).
  * 3. `eraseAccountData(userId)`: the app's hook into the core, which closes
- *    the account and erases the replica, media cache, boot snapshot and
- *    service worker caches. It runs after the credentials are gone, so the
+ *    the account and erases the replica, media cache and boot
+ *    snapshot. It runs after the credentials are gone, so the
  *    user is signed out even if erasing fails; the core must also erase a
  *    leftover replica at boot when no session owns it.
  */
