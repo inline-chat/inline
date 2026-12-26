@@ -134,8 +134,8 @@ export type ChatInfoModelOptions = {
   readonly offline?: ReadSignal<boolean>
   /** The destination's tab; a tab the chat does not have opens the first one. */
   readonly tab?: ChatInfoTab
-  /** The pane's tab changed: the destination tab, or undefined for settings (no destination tab). */
-  readonly onTabChange?: (tab: ChatInfoTab | undefined) => void
+  /** The pane's tab changed. */
+  readonly onTabChange?: (tab: ChatInfoTab) => void
   /** Open a person's profile (`{ kind: "user", userId }` destination). */
   readonly onOpenProfile: (userId: UserID) => void
   readonly clock?: Clock
@@ -270,7 +270,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     tabs: () => tabs.get(),
     selected: initialTab,
     label: "Chat info",
-    onChange: (id) => options.onTabChange?.(id === "settings" ? undefined : (id as ChatInfoTab)),
+    onChange: (id) => options.onTabChange?.(id as ChatInfoTab),
   })
 
   const members = createMemberActions({

@@ -144,7 +144,7 @@ describe("chat info: header and tabs", () => {
   })
 
   it("reports tab changes as destination tabs", async () => {
-    const tabs: (string | undefined)[] = []
+    const tabs: string[] = []
     h = testHarness({ me })
     h.core.setUsers(users)
     h.core.setChat(thread)
@@ -164,7 +164,7 @@ describe("chat info: header and tabs", () => {
     model.tabsController.select("settings")
     model.tabsController.select("participants")
     model.tabsController.select("links")
-    expect(tabs).toEqual([undefined, "participants", "links"])
+    expect(tabs).toEqual(["settings", "participants", "links"])
   })
 })
 

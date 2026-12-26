@@ -44,8 +44,8 @@ describe("chat info pane", () => {
     options.onTabChange?.("participants")
     expect(entries(s)).toHaveLength(before)
     expect(s.session.workspace.destination(s.paneId)).toEqual({ kind: "chatInfo", chatId: chat, tab: "participants" })
-    options.onTabChange?.(undefined)
-    expect(s.session.workspace.destination(s.paneId)).toEqual({ kind: "chatInfo", chatId: chat })
+    options.onTabChange?.("settings")
+    expect(s.session.workspace.destination(s.paneId)).toEqual({ kind: "chatInfo", chatId: chat, tab: "settings" })
 
     options.onOpenProfile("3" as UserID)
     expect(s.session.workspace.destination(s.paneId)).toEqual({ kind: "user", userId: "3" })

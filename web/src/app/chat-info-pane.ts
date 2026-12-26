@@ -75,7 +75,7 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
     resident: session.chats.peek(chatId)?.roster.peek(),
     offline: computed(() => session.health.get().kind === "offline"),
     ...(input.tab ? { tab: input.tab } : {}),
-    onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, ...(next ? { tab: next } : {}) }, paneId),
+    onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, tab: next }, paneId),
     onOpenProfile: (userId) => void session.workspace.openInPane(paneId, { kind: "user", userId }),
     ...(input.copyText ? { copyText: (text: string) => void input.copyText?.(text) } : {}),
     ...(media && sources

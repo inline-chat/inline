@@ -82,10 +82,9 @@ export class ChatMenus {
     ]
   }
 
-  /** "…": the everyday items of the Mac toolbar's menu. */
+  /** "…": the everyday items of the Mac toolbar's menu, in its order. */
   more(): MenuEntry[] {
-    const { actions, chat, dialog, session } = this.options
-    const { chatId } = chat
+    const { actions, chat: { chatId }, dialog, session } = this.options
     untracked(() => this.followRole())
     const row = dialog.get()
     const archived = row?.archived === true
@@ -95,6 +94,30 @@ export class ChatMenus {
     const exit = chatExit(this.#chat(), session.userId)
     const nudges = this.nudges()
     const clearable = canClearHistory(this.#chat(), session.userId, this.#member())
+    const pinned = row?.pinned === true
+    const place: MenuEntry[] = []
+    const chat = this.#chat()
+    if (chat && chat.peerUserId === undefined) {
+      place.push({ type: "item", id: "rename", label: "Rename Chat…", onSelect: () => session.actions.renameThread(chatId) })
+      const role = this.#member()?.role
+      // Those who may move it, as the form this opens (Chat Info, Settings).
+      if (chat.createdBy === session.userId || role === "owner" || role === "admin") {
+        place.push({
+          type: "item",
+          id: "move",
+          label: chat.spaceId === undefined ? "Move to Space…" : "Move Out of Space…",
+          onSelect: () => session.workspace.open({ kind: "chatInfo", chatId, tab: "settings" }),
+        })
+      }
+    }
+    if (row && (archived || (row.open !== true && !pinned))) {
+      place.push({
+        type: "item",
+        id: "keep",
+        label: "Keep in Sidebar",
+        onSelect: () => this.#run({ kind: "setDialogOpen", chatId, open: true }, "keep the chat"),
+      })
+    }
     return [
       { type: "item", id: "info", label: "Chat Info", onSelect: () => actions.onOpenPeople() },
       ...(nudges.length > 0 ? [{ type: "separator" as const, id: "nudges" }, ...nudges] : []),
@@ -110,6 +133,24 @@ export class ChatMenus {
             { type: "item", id: "id", label: "Copy Chat ID", onSelect: () => copy(String(chatId), "Chat ID copied") },
           ] satisfies MenuEntry[])
         : []),
+      ...(place.length > 0 ? [{ type: "separator" as const, id: "place" }, ...place] : []),
+      { type: "separator", id: "state" },
+      {
+        type: "item",
+        id: "pin",
+        label: pinned ? "Unpin" : "Pin",
+        onSelect: () => this.#run({ kind: "setDialogPinned", chatId, pinned: !pinned }, pinned ? "unpin the chat" : "pin the chat"),
+      },
+      unread
+        ? { type: "item", id: "read", label: "Mark as Read", onSelect: () => this.#run({ kind: "readAll", chatId }, "mark the chat read") }
+        : { type: "item", id: "unread", label: "Mark as Unread", onSelect: () => this.#run({ kind: "markUnread", chatId }, "mark the chat unread") },
+      {
+        type: "item",
+        id: "archive",
+        label: archived ? "Unarchive" : "Archive",
+        onSelect: () =>
+          this.#run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
+      },
       ...(translation
         ? ([
             { type: "separator", id: "translation" },
@@ -122,17 +163,6 @@ export class ChatMenus {
             },
           ] satisfies MenuEntry[])
         : []),
-      { type: "separator", id: "state" },
-      unread
-        ? { type: "item", id: "read", label: "Mark as Read", onSelect: () => this.#run({ kind: "readAll", chatId }, "mark the chat read") }
-        : { type: "item", id: "unread", label: "Mark as Unread", onSelect: () => this.#run({ kind: "markUnread", chatId }, "mark the chat unread") },
-      {
-        type: "item",
-        id: "archive",
-        label: archived ? "Unarchive" : "Archive",
-        onSelect: () =>
-          this.#run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
-      },
       ...(clearable || exit ? [{ type: "separator" as const, id: "danger" }] : []),
       ...(clearable
         ? [

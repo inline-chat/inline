@@ -84,6 +84,7 @@ describe("app path aliases", () => {
     ["/c/1/message/2", { kind: "message", chatId: "1", messageId: "2" }],
     ["/s/@TownHall", { kind: "joinSpace", handle: "TownHall" }],
     ["/settings/nope", { kind: "settings" }],
+    ["/c/1/info/settings", { kind: "chatInfo", chatId: "1", tab: "settings" }],
     ["/c/1/info/nope", { kind: "chatInfo", chatId: "1" }],
     ["/search?q=", { kind: "search" }],
     ["/sign-in?next=/sign-in", { kind: "signIn" }],

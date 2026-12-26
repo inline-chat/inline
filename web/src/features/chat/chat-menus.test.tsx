@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 /** The title strip's and the pinned bar's menus: what they offer for which chat, and what choosing does. */
-import type { ChatRow, QueryDescriptor } from "@inline/core-protocol"
-import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type MessageID } from "@inline/ids"
-import { computed, signal } from "@inline/reactive"
+import type { ChatRow, DialogRow, QueryDescriptor } from "@inline/core-protocol"
+import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type DialogID, type MessageID } from "@inline/ids"
+import { computed, signal, type ReadSignal } from "@inline/reactive"
 import type { MenuEntry, MenuKitCore } from "@inline/ui"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -23,7 +23,7 @@ afterEach(() => {
   h = undefined
 })
 
-const setup = async (chat: Partial<ChatRow>, actions: Partial<ChatMenuActions> = {}) => {
+const setup = async (chat: Partial<ChatRow>, actions: Partial<ChatMenuActions> = {}, dialog?: ReadSignal<DialogRow | undefined>) => {
   h = testHarness({ me })
   const t = h
   t.core.setChat({ kind: "chat", id: chatId, title: "Launch", ...chat })
@@ -39,10 +39,10 @@ const setup = async (chat: Partial<ChatRow>, actions: Partial<ChatMenuActions> =
   const menus = new ChatMenus({
     session,
     chat: { chatId, send: send as never },
-    dialog: session.dialogFor(chatId),
+    dialog: dialog ?? session.dialogFor(chatId),
     actions: { onOpenPeople: () => {}, ask: () => {}, ...actions },
   })
-  return { t, menus, send }
+  return { t, session, menus, send }
 }
 
 const labels = (entries: readonly MenuEntry[]) => entries.map((entry) => (entry.type === "separator" ? "-" : entry.label))
@@ -61,10 +61,11 @@ describe("the chat's menu", () => {
       "Copy Link",
       "Copy Chat ID",
       "-",
-      "Translate Messages",
-      "-",
+      "Pin",
       "Mark as Unread",
       "Archive",
+      "-",
+      "Translate Messages",
       "-",
       "Delete History…",
     ])
@@ -73,7 +74,37 @@ describe("the chat's menu", () => {
 
   it("leaves out what the viewer may not do, and says how to get out of a thread", async () => {
     const { menus } = await setup({ createdBy: other, spaceId, isPublic: false })
-    expect(labels(menus.more())).toEqual(["Chat Info", "-", "Mark as Unread", "Archive", "-", "Leave Chat…"])
+    expect(labels(menus.more())).toEqual(["Chat Info", "-", "Rename Chat…", "-", "Pin", "Mark as Unread", "Archive", "-", "Leave Chat…"])
+  })
+
+  it("renames, moves, pins and keeps a chat", async () => {
+    const row: DialogRow = { kind: "dialog", id: "100" as DialogID, chatId, pinned: false, archived: false, open: true, unreadCount: 0, unreadMark: false }
+    const dialog = signal<DialogRow | undefined>(row)
+    const { t, session, menus } = await setup({ createdBy: me }, {}, dialog)
+    const renameThread = vi.fn()
+    session.attachActions({ renameThread })
+    const choose = (label: string) => {
+      menus.more().forEach((entry) => entry.type === "item" && entry.label === label && entry.onSelect?.())
+      return t.core.scripted.commands("intent").at(-1)?.intent
+    }
+    const place = () => labels(menus.more()).slice(2, labels(menus.more()).indexOf("-", 2))
+    expect(place()).toEqual(["Rename Chat…", "Move to Space…"])
+    choose("Rename Chat…")
+    expect(renameThread).toHaveBeenCalledWith(chatId)
+    choose("Move to Space…")
+    expect(session.workspace.focusedDestination.peek()).toEqual({ kind: "chatInfo", chatId, tab: "settings" })
+    expect(choose("Pin")).toEqual({ kind: "setDialogPinned", chatId, pinned: true })
+
+    dialog.set({ ...row, open: false })
+    expect(place()).toEqual(["Rename Chat…", "Move to Space…", "Keep in Sidebar"])
+    expect(choose("Keep in Sidebar")).toEqual({ kind: "setDialogOpen", chatId, open: true })
+    // Pinned chats are in the sidebar.
+    dialog.set({ ...row, open: false, pinned: true })
+    expect(place()).toEqual(["Rename Chat…", "Move to Space…"])
+    expect(choose("Unpin")).toEqual({ kind: "setDialogPinned", chatId, pinned: false })
+    t.core.setChat({ kind: "chat", id: chatId, title: "Launch", createdBy: me, spaceId })
+    await t.flush()
+    expect(place()).toEqual(["Rename Chat…", "Move Out of Space…"])
   })
 
   it("has the viewer's role before the menu opens when the pointer came near first", async () => {

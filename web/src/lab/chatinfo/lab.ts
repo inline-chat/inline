@@ -316,7 +316,7 @@ export class ChatInfoLab {
       dialog: computed(() => client.store.rowByKey(dialogKey).get() as DialogRow | undefined),
       intents: this.tracker,
       offline: this.offline,
-      onTabChange: (tab: ChatInfoTab | undefined) => this.#log(`tab → ${tab ?? "settings (no destination tab)"}`),
+      onTabChange: (tab: ChatInfoTab) => this.#log(`tab → ${tab}`),
       onOpenProfile: (userId) => {
         this.opened.set([...this.opened.peek(), userId])
         this.#log(`open profile ${userId}`)

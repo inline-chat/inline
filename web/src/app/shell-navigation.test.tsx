@@ -566,7 +566,7 @@ describe("Rename Thread", () => {
     mounted = mount(() => <PaneArea services={info} shell={shell} />)
     open(chat("5"))
     await rename()
-    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5") })
+    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5"), tab: "settings" })
     expect(tab()).toBe("Settings")
     expect(document.activeElement).toBe(title())
     expect([title().value, title().selectionStart, title().selectionEnd]).toEqual(["Ops", 0, 3])
