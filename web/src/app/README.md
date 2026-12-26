@@ -182,7 +182,7 @@ The pane's stages hand off within one task: the store client applies a patch bat
 
 ## `global.css`
 
-StyleX compiles into CSS layers and unlayered CSS beats layered CSS, so `global.css` must hold nothing a theme or a StyleX class may need to change: no `color-scheme`, colors, backgrounds or fonts. The appearance controller puts the canvas color, label color and `color-scheme` on `<html>`; type is set by the app's StyleX roots from the kit's tokens. The file keeps `height: 100%` on `html, body, #root` and `margin: 0; overflow: hidden` on `body`.
+StyleX compiles into CSS layers and unlayered CSS beats layered CSS, so `global.css` must hold nothing a theme or a StyleX class may need to change: no `color-scheme`, colors, backgrounds or fonts. The appearance controller puts the canvas color, label color and `color-scheme` on `<html>`; type is set by the app's StyleX roots from the kit's tokens. The file keeps `height: 100%` on `html, body, #root` and `margin: 0; overflow: hidden` on `body`, and turns transitions off while a new appearance or theme is painted (`data-recoloring`).
 
 ## Initial bundle
 

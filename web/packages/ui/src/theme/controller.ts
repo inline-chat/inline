@@ -85,6 +85,8 @@ export const ROOT_ATTRIBUTES = {
   resolvedAppearance: "data-resolved-appearance",
   theme: "data-theme",
   boot: "data-appearance-boot",
+  /** There while new colors are painted: `global.css` turns transitions off under it. */
+  recoloring: "data-recoloring",
 } as const
 
 /** `ChatTypography` emoji sizes at the system size, scaled with the text size. */
@@ -119,6 +121,12 @@ export type AppearanceControllerOptions = {
   readonly binding: AppearanceBinding
   /** `window.matchMedia` in the app. Without it, "system" resolves to light. */
   readonly matchMedia?: MatchMedia
+  /**
+   * Runs `fn` after the next paint. With it a new appearance or theme shows in
+   * one step: without, everything with a hover fade (buttons, switches) would
+   * fade to its new color while the page around it already has its own.
+   */
+  readonly afterPaint?: (fn: () => void) => void
   /** Storage key; defaults to `inline.appearance`. */
   readonly key?: string
   /** Whether to write the pre-paint boot record (only the document controller should). Default true. */
@@ -210,10 +218,21 @@ export class AppearanceController {
     const { binding } = this.options
     let applied: string[] = []
     const vars = Object.values(binding.vars)
+    let colors: string | undefined
+    let recoloring = 0
 
     const stop = effect(() => {
       const settings = this.state.get()
       const resolved = this.resolvedAppearance.get()
+      const wanted = `${settings.theme} ${resolved}`
+      if (colors !== undefined && colors !== wanted && this.options.afterPaint) {
+        const change = ++recoloring
+        element.setAttribute(ROOT_ATTRIBUTES.recoloring, "")
+        this.options.afterPaint(() => {
+          if (change === recoloring) element.removeAttribute(ROOT_ATTRIBUTES.recoloring)
+        })
+      }
+      colors = wanted
       const next = [
         binding.root,
         binding.appearance[settings.appearance],

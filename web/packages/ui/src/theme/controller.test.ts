@@ -72,6 +72,35 @@ describe("AppearanceController: applying to the root", () => {
     expect(controller.resolvedAppearance.get()).toBe("dark")
   })
 
+  it("turns transitions off while new colors are painted, and on again after", () => {
+    const paints: (() => void)[] = []
+    const matchMedia = fakeMatchMedia(false)
+    const controller = new AppearanceController({
+      storage: memoryAppearanceStorage(),
+      binding: fakeBinding,
+      matchMedia,
+      afterPaint: (fn) => void paints.push(fn),
+    })
+    const root = fakeRoot()
+    controller.attach(root)
+    const off = () => root.hasAttribute(ROOT_ATTRIBUTES.recoloring)
+    expect(off()).toBe(false)
+    matchMedia.setDark(true)
+    expect(off()).toBe(true)
+    // A second change before the paint of the first: the first's end is not its own.
+    controller.setTheme("pink")
+    paints.shift()!()
+    expect(off()).toBe(true)
+    paints.shift()!()
+    expect(off()).toBe(false)
+    // Nothing is recolored by the text size.
+    controller.setTextSize(15)
+    expect(off()).toBe(false)
+    controller.setTheme("ash")
+    controller.dispose()
+    expect(off()).toBe(false)
+  })
+
   it("resolves system to light without matchMedia", () => {
     const controller = new AppearanceController({ storage: memoryAppearanceStorage(), binding: fakeBinding })
     expect(controller.resolvedAppearance.get()).toBe("light")

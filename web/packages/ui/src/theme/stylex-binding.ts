@@ -85,6 +85,8 @@ export function createDocumentAppearance(
     storage: localAppearanceStorage(),
     binding: stylexAppearanceBinding,
     matchMedia,
+    // The system's change arrives inside a frame, before its paint: the frame, then a task.
+    afterPaint: (fn) => void requestAnimationFrame(() => setTimeout(fn)),
     ...options,
   })
 }

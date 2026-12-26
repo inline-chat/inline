@@ -16,3 +16,11 @@ body {
   margin: 0;
   overflow: hidden;
 }
+
+/* A new appearance or theme is one step, not every control's hover fade (`AppearanceController`). */
+[data-recoloring],
+[data-recoloring] *,
+[data-recoloring] *::before,
+[data-recoloring] *::after {
+  transition: none;
+}
