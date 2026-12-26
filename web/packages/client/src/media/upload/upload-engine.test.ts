@@ -436,8 +436,8 @@ describe("upload engine", () => {
     expect(second.get("job1")!.identityGeneration).toBe(0)
   })
 
-  it("expires a job older than the server keeps uploads, and drops its source", async () => {
-    const { clock, store, jobs, makeEngine } = setup()
+  it("gives up on a job older than the server keeps uploads, and a retry starts it over", async () => {
+    const { clock, server, jobs, makeEngine } = setup()
     const first = makeEngine()
     await first.open()
     first.setOnline(false)
@@ -448,7 +448,9 @@ describe("upload engine", () => {
     await second.open()
     expect((await jobs.get("job1"))?.state).toBe("failed")
     expect((await jobs.get("job1"))?.failure?.code).toBe("expired")
-    expect(await store.stat(`${ROOT}uploads/job1.body`)).toBeUndefined()
+    await second.retry("job1")
+    await clock.runUntil(() => second.get("job1")?.state === "complete", { maxMs: 60_000, stepMs: 100 })
+    expect(server.finalized).toHaveLength(1)
   })
 
   it("backs off on transient failures and fails after its attempt cap", async () => {
