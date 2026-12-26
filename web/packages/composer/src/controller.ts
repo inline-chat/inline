@@ -326,6 +326,24 @@ export const createComposerController = (options: ComposerOptions) => {
   // -------------------------------------------------------------------------
   // Commands
 
+  /**
+   * An edit leaves the composer at once too, so what is typed next is the next message and not
+   * part of the edit. A refused edit opens again, with that text waiting behind it as a draft.
+   */
+  const editAtOnce = async (target: EditTarget, content: { text: string; entities: readonly ComposerEntity[] }, request: SendRequest) => {
+    finishEdit()
+    const outcome = await settled(request)
+    if (outcome.status === "accepted") return true
+    if (disposed) return false
+    batch(() => {
+      // Another message is being edited by now: this one's text is kept with the draft.
+      if (editing.peek()) return takeBack(createDoc(content), undefined, outcome.reason)
+      startEdit(target, content)
+      error.set(outcome.reason ?? "rejected")
+    })
+    return false
+  }
+
   const send = async (): Promise<boolean> => {
     if (!canSend.peek()) return false
     const current = doc.peek()
@@ -339,27 +357,27 @@ export const createComposerController = (options: ComposerOptions) => {
       revision: current.revision,
     }
     if (replyTo && !target) request.replyTo = replyTo
-    if (target) request.edit = target
+    if (target) {
+      request.edit = target
+      return editAtOnce(target, content, request)
+    }
     // Text goes at once, as on the Mac: the composer is empty in the frame the message appears in.
-    if (!target && !(options.hasAttachments?.peek() ?? false)) return sendAtOnce(current, request)
-    // With files the core has to take each one first, and an edit has no row of its own to
-    // move to: those keep the composer until the answer.
+    if (!(options.hasAttachments?.peek() ?? false)) return sendAtOnce(current, request)
+    // With files the core has to take each one first: those keep the composer until the answer.
     //
     // The send commits this revision and the core consumes the draft with it: no
     // save of it may land after, including a flush while the send is in flight
     // (a chat switch, pagehide), which would write the sent text back as a draft.
     const savedBefore = lastSaved
-    if (!target) {
-      cancelSave()
-      lastSaved = current.revision
-      synced = current.revision
-    }
+    cancelSave()
+    lastSaved = current.revision
+    synced = current.revision
     sending.set(true)
     const outcome = await settled(request)
     if (disposed) {
       if (outcome.status === "accepted") return true
       // Kept until now, so leaving the chat did not save it. Text typed after it was saved then, with it in front.
-      if (!target && doc.peek().revision === current.revision) returnLate(current, replyTo ?? undefined, outcome.reason)
+      if (doc.peek().revision === current.revision) returnLate(current, replyTo ?? undefined, outcome.reason)
       return false
     }
     batch(() => {
@@ -367,7 +385,7 @@ export const createComposerController = (options: ComposerOptions) => {
       if (outcome.status !== "accepted") {
         error.set(outcome.reason ?? "rejected")
         // Nothing was consumed: the text is a draft again.
-        if (!target && lastSaved === current.revision) lastSaved = savedBefore
+        if (lastSaved === current.revision) lastSaved = savedBefore
         scheduleSave()
         return
       }
@@ -377,7 +395,7 @@ export const createComposerController = (options: ComposerOptions) => {
         // after the sent text stays and the sent text goes, so a second Return
         // does not send it again. A change inside the sent text keeps
         // everything: nothing typed is lost.
-        if (!target && now.text.length > current.text.length && now.text.startsWith(current.text)) {
+        if (now.text.length > current.text.length && now.text.startsWith(current.text)) {
           let cut = current.text.length
           while (cut < now.text.length && /\s/u.test(now.text[cut]!)) cut++
           history.set(emptyHistory())
@@ -388,10 +406,9 @@ export const createComposerController = (options: ComposerOptions) => {
         scheduleSave()
         return
       }
-      if (target) finishEdit()
-      else clearSent(current)
+      clearSent(current)
     })
-    if (!target && outcome.status === "accepted") consumed(current.revision)
+    if (outcome.status === "accepted") consumed(current.revision)
     return outcome.status === "accepted"
   }
 

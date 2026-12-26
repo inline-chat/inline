@@ -634,6 +634,47 @@ describe("edit", () => {
     expect(controller.doc.peek().text).toBe("message")
     expect(controller.editing.peek()).not.toBeNull()
   })
+
+  it("is over with Return: what is typed before the answer is the next message", async () => {
+    const { sent, controller, settle } = setup()
+    controller.startEdit({ messageId: msg("1") }, { text: "old" })
+    controller.insertText(" new")
+    void controller.send()
+    expect(controller.editing.peek()).toBeNull()
+    controller.insertText("next message")
+    await settle({ status: "accepted" })
+    expect(controller.doc.peek().text).toBe("next message")
+    void controller.send()
+    expect(sent.map((request) => [request.kind, request.text])).toEqual([["edit", "old new"], ["send", "next message"]])
+    await settle({ status: "accepted" })
+  })
+
+  it("opens again when it is refused, with what was typed since waiting behind it", async () => {
+    const { controller, settle } = setup()
+    controller.startEdit({ messageId: msg("1") }, { text: "old", entities: [{ type: "bold", offset: 0, length: 3 }] })
+    controller.insertText(" new")
+    void controller.send()
+    controller.insertText("next message")
+    await settle({ status: "rejected", reason: "offline" })
+    expect(controller.editing.peek()).toEqual({ messageId: msg("1") })
+    expect(controller.doc.peek()).toMatchObject({ text: "old new", entities: [{ type: "bold", offset: 0, length: 3 }] })
+    expect(controller.error.peek()).toBe("offline")
+    controller.cancelEdit()
+    expect(controller.doc.peek().text).toBe("next message")
+  })
+
+  it("keeps the text of a refused edit with the draft when another message is being edited by then", async () => {
+    const { controller, settle } = setup()
+    controller.startEdit({ messageId: msg("1") }, { text: "first" })
+    controller.insertText(" changed")
+    void controller.send()
+    controller.startEdit({ messageId: msg("2") }, { text: "second" })
+    await settle({ status: "rejected" })
+    expect(controller.editing.peek()).toEqual({ messageId: msg("2") })
+    expect(controller.doc.peek().text).toBe("second")
+    controller.cancelEdit()
+    expect(controller.doc.peek().text).toBe("first changed")
+  })
 })
 
 describe("keys", () => {
