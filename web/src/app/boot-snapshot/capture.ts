@@ -19,7 +19,7 @@ import { relatedRowKeys, type AccountSession } from "@inline/view/features"
 import {
   BOOT_SNAPSHOT_BUDGET,
   BOOT_SNAPSHOT_FORMAT,
-  BOOT_SNAPSHOT_VERSION,
+  BOOT_SNAPSHOT_SHAPE,
   BYTES_KEY,
   SNAPSHOT_FACES,
   SNAPSHOT_ROWS_ABOVE_PLACE,
@@ -29,7 +29,6 @@ import {
 } from "./format"
 
 export type CaptureOptions = {
-  readonly buildId: string
   /** Wall clock in milliseconds. */
   readonly now: () => number
   readonly budget?: number
@@ -189,8 +188,7 @@ export const captureBootSnapshot = (session: CaptureSession, options: CaptureOpt
 
   const make = (client: ClientSnapshotData, withChat: boolean): BootSnapshot => ({
     format: BOOT_SNAPSHOT_FORMAT,
-    version: BOOT_SNAPSHOT_VERSION,
-    build: options.buildId,
+    shape: BOOT_SNAPSHOT_SHAPE,
     user: session.userId,
     savedAt: options.now(),
     ...(withChat && chat ? { chat } : {}),

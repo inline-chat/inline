@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { readFileSync, readdirSync } from "node:fs"
 import stylex from "@stylexjs/unplugin"
 import solid from "@solidjs/vite-plugin"
 import { defineConfig, type HtmlTagDescriptor, type Plugin } from "vite"
@@ -72,6 +73,16 @@ const buildId = new Date().toISOString()
 // The release this build belongs to: package.json's version.
 const appVersion = (JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string }).version
 
+// The sources that shape the boot snapshot: its format, the lists it exports,
+// and the row types with the types they import.
+const snapshotSources = ["packages/core-protocol/src", "packages/ids/src", "packages/reactive/src/store"]
+  .flatMap((directory) => readdirSync(new URL(directory, import.meta.url)).sort().map((name) => `${directory}/${name}`))
+  .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+  .concat("src/app/boot-snapshot/capture.ts", "src/app/boot-snapshot/format.ts")
+const snapshotShape = snapshotSources
+  .reduce((hash, file) => hash.update(readFileSync(new URL(file, import.meta.url))), createHash("sha256"))
+  .digest("hex")
+
 // The demo (a fake signed-in account against a simulated server, plus the
 // `__inlineApp` automation hook) is compiled in only by the dev server
 // (`import.meta.env.DEV`) and the labs build, which defines `__INLINE_DEMO__`
@@ -88,6 +99,7 @@ export default defineConfig({
   define: {
     __INLINE_BUILD_ID__: JSON.stringify(buildId),
     __INLINE_VERSION__: JSON.stringify(appVersion),
+    __INLINE_SNAPSHOT_SHAPE__: JSON.stringify(snapshotShape),
     // Never true here: only the labs build overrides it.
     __INLINE_DEMO__: "false",
   },

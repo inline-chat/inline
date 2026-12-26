@@ -1,7 +1,7 @@
 /**
- * The boot snapshot's format: versioned plain JSON, checked field by field
- * when read. Anything unreadable, from another build or schema version, or
- * not shaped like a snapshot is reported as invalid, never thrown.
+ * The boot snapshot's format: plain JSON, checked field by field when read.
+ * Anything unreadable, written with other row types, or not shaped like a
+ * snapshot is reported as invalid, never thrown.
  * See README.md in this directory.
  */
 
@@ -16,12 +16,11 @@ export const BOOT_SNAPSHOT_KEY = "inline:boot-snapshot"
 export const BOOT_SNAPSHOT_FORMAT = "inline.boot-snapshot"
 
 /**
- * Schema version of this format and of the row types it carries. Bump it
- * when either changes shape in a way an older snapshot would not satisfy.
- * Builds are compared too (below), so this matters for a development
- * server, whose build ID is fixed while the code changes.
+ * A hash of the source that shapes a snapshot: its format and the row types it
+ * carries (vite.config.ts). Builds that agree on it read each other's, so the
+ * first start after a deploy paints from local data too.
  */
-export const BOOT_SNAPSHOT_VERSION = 2
+export const BOOT_SNAPSHOT_SHAPE: string = typeof __INLINE_SNAPSHOT_SHAPE__ === "string" ? __INLINE_SNAPSHOT_SHAPE__ : "test"
 
 /**
  * The most the serialized snapshot may be, in UTF-16 code units (what
@@ -45,9 +44,8 @@ export const SNAPSHOT_FACES = 3
 
 export type BootSnapshot = {
   readonly format: typeof BOOT_SNAPSHOT_FORMAT
-  readonly version: number
-  /** The build that wrote it. A snapshot from another build is discarded. */
-  readonly build: string
+  /** `BOOT_SNAPSHOT_SHAPE` of the build that wrote it. */
+  readonly shape: string
   /** The account. Also the synchronous hint of who is signed in, which the auth store confirms. */
   readonly user: UserID
   /** Wall-clock milliseconds when it was written. */
@@ -61,10 +59,8 @@ export type BootSnapshot = {
 export type SnapshotProblem =
   /** Not JSON, or not shaped like a snapshot. */
   | "damaged"
-  /** Another schema version. */
-  | "version"
-  /** Written by another build. */
-  | "build"
+  /** Written with another format or other row types. */
+  | "shape"
 
 const ROW_KINDS: ReadonlySet<RowKind> = new Set(["user", "chat", "dialog", "space", "message", "draft", "member", "userGroup"])
 
@@ -112,13 +108,10 @@ const reviveBytes = (value: unknown): void => {
 }
 
 /**
- * Parse and check a stored snapshot for this build. The rows' inner fields
- * are trusted: the same build wrote them with the same row types.
+ * Parse and check a stored snapshot. The rows' inner fields are trusted:
+ * they were written with the same row types.
  */
-export const parseBootSnapshot = (
-  text: string,
-  buildId: string,
-): { readonly snapshot: BootSnapshot } | { readonly problem: SnapshotProblem } => {
+export const parseBootSnapshot = (text: string): { readonly snapshot: BootSnapshot } | { readonly problem: SnapshotProblem } => {
   let value: unknown
   try {
     value = JSON.parse(text)
@@ -127,8 +120,7 @@ export const parseBootSnapshot = (
     return { problem: "damaged" }
   }
   if (!isRecord(value) || value.format !== BOOT_SNAPSHOT_FORMAT) return { problem: "damaged" }
-  if (value.version !== BOOT_SNAPSHOT_VERSION) return { problem: "version" }
-  if (value.build !== buildId) return { problem: "build" }
+  if (value.shape !== BOOT_SNAPSHOT_SHAPE) return { problem: "shape" }
   if (!isId(value.user) || typeof value.savedAt !== "number" || !isClientData(value.client)) return { problem: "damaged" }
   if (value.chat !== undefined) {
     if (!isRecord(value.chat) || !isId(value.chat.chatId)) return { problem: "damaged" }

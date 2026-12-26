@@ -42,7 +42,6 @@ export type SaverOptions = {
   readonly storage: SnapshotStorage | undefined
   /** Reads the screen, once its code is here; until then nothing is saved and what is stored stays. */
   readonly capture: () => typeof captureBootSnapshot | undefined
-  readonly buildId: string
   readonly clock: Clock
   readonly idle: (task: IdleTask) => () => void
   /** `pagehide`. */
@@ -85,7 +84,7 @@ export const attachBootSnapshotSaver = (options: SaverOptions): BootSnapshotSave
     const read = options.capture()
     if (!read) return undefined
     const started = elapsed()
-    const capture = read(session, { buildId: options.buildId, now })
+    const capture = read(session, { now })
     dirty = false
     if (!capture) {
       eraseBootSnapshot(storage)

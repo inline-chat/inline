@@ -118,7 +118,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   })()
   if (signedOut) eraseKeptText(browserStorage)
   const snapshotRead = readBootSnapshot(browserStorage, {
-    buildId: BUILD_ID,
     signedOut: () => signedOut,
     now: () => performance.now(),
   })

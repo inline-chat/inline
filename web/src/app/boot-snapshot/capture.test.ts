@@ -7,7 +7,7 @@ import { coreHarness, microtasks } from "../test-fixtures"
 import { captureBootSnapshot } from "./capture"
 import { BOOT_SNAPSHOT_BUDGET, SNAPSHOT_SIDEBAR_ITEMS, SNAPSHOT_WINDOW_ROWS, parseBootSnapshot } from "./format"
 import { provisionalData } from "./restore"
-import { account, answer, BUILD, chat, cid, mid, uid, user, type Account } from "./test-support"
+import { account, answer, chat, cid, mid, uid, user, type Account } from "./test-support"
 
 const running = async (data: Account, place?: number) => {
   const time = manualTime()
@@ -22,7 +22,7 @@ const running = async (data: Account, place?: number) => {
   return { session, lease, core, time }
 }
 
-const options = { buildId: BUILD, now: () => 5 }
+const options = { now: () => 5 }
 
 const windowOf = (capture: NonNullable<ReturnType<typeof captureBootSnapshot>>) => {
   const sub = capture.snapshot.client.queries.find((entry) => entry.query.kind === "chatWindow")?.sub
@@ -35,7 +35,7 @@ describe("capturing the boot snapshot", () => {
     const { session } = await running(data)
     const capture = captureBootSnapshot(session, options)!
     expect(capture.dropped).toEqual([])
-    expect(capture.snapshot).toMatchObject({ build: BUILD, user: uid(7), savedAt: 5, chat: { chatId: cid(1) } })
+    expect(capture.snapshot).toMatchObject({ user: uid(7), savedAt: 5, chat: { chatId: cid(1) } })
     expect(capture.snapshot.client.queries.map((entry) => entry.query.kind)).toEqual(["me", "sidebar", "chatWindow"])
     const keys = new Set(capture.snapshot.client.store.rows.map(rowKeyOf))
     for (const row of [data.me, ...data.dialogs, ...data.chats, ...data.peers, ...data.lasts, ...data.window, ...data.drafts]) {
@@ -146,7 +146,7 @@ describe("capturing the boot snapshot", () => {
     expect(client.store.rows.filter((row) => row.kind === "member")).toEqual(members.slice(0, 3))
     expect(client.store.rows.filter((row) => row.kind === "user" && Number(row.id) >= 200)).toHaveLength(3)
     // What is stored is read back.
-    expect(parseBootSnapshot(capture.text, BUILD)).toHaveProperty("snapshot")
+    expect(parseBootSnapshot(capture.text)).toHaveProperty("snapshot")
 
     const tight = captureBootSnapshot(session, { ...options, budget: capture.text.length - 1 })!
     expect(tight.dropped).toEqual(["people"])
@@ -164,7 +164,7 @@ describe("capturing the boot snapshot", () => {
     ]
     const window = data.window.map((row, index) => (media[index] ? { ...row, media: media[index] } : row)) as typeof data.window
     const { session } = await running({ ...data, window })
-    const read = parseBootSnapshot(captureBootSnapshot(session, options)!.text, BUILD)
+    const read = parseBootSnapshot(captureBootSnapshot(session, options)!.text)
     if (!("snapshot" in read)) throw new Error(read.problem)
     const rows = read.snapshot.client.store.rows.filter((row) => row.kind === "message" && row.media)
     expect(rows).toEqual(window.slice(0, 2))

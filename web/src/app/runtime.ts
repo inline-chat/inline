@@ -162,7 +162,7 @@ export type AppRuntimeOptions<S extends SignInModelLike> = {
   }
   /**
    * The boot snapshot: paint the first session from `initial`, save while
-   * signed in, erase on every end. Needs `storage` and `buildId`.
+   * signed in, erase on every end. Needs `storage`.
    */
   readonly bootSnapshot?: BootSnapshotOptions
   /**
@@ -244,7 +244,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     this.bootSnapshot = { get: () => this.#bootSnapshot.get(), peek: () => this.#bootSnapshot.peek() }
 
     // A snapshot for a user the auth store already ruled out is erased unused.
-    const initial = options.bootSnapshot && options.buildId !== undefined ? options.bootSnapshot.initial : undefined
+    const initial = options.bootSnapshot?.initial
     const known = options.authStore.getState()
     if (initial && known.hasHydrated && !(known.token && known.currentUserId === initial.user)) {
       eraseBootSnapshot(options.storage)
@@ -588,13 +588,11 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     }
 
     const boot = this.#options.bootSnapshot
-    const buildId = this.#options.buildId
-    if (boot && buildId !== undefined) {
+    if (boot) {
       const saver = attachBootSnapshotSaver({
         session,
         storage: this.#options.storage,
         capture: boot.capture,
-        buildId,
         clock: this.#options.clock,
         idle: (task) => boot.scheduler.idle(task),
         onPageHide: (listener) => platform.lifecycle.onPageHide(() => listener()),
