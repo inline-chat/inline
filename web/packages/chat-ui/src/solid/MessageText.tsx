@@ -352,9 +352,12 @@ function Inlines(props: { nodes: readonly InlineNode[]; ctx: Context }) {
   )
 }
 
+/** The empty lines above it that are not drawn: for a copy. */
+const blankLines = (node: BlockNode) => node.blankLinesBefore || undefined
+
 function Paragraph(props: { node: ParagraphNode; ctx: Context }) {
   return (
-    <p class={props.ctx.classNames.paragraph} data-kind="paragraph" dir={props.node.dir ?? "auto"}>
+    <p class={props.ctx.classNames.paragraph} data-kind="paragraph" data-blank-lines={blankLines(props.node)} dir={props.node.dir ?? "auto"}>
       <Inlines nodes={props.node.children} ctx={props.ctx} />
     </p>
   )
@@ -418,14 +421,14 @@ function Block(props: { node: BlockNode; ctx: Context }) {
       </Match>
       <Match when={props.node.kind === "codeBlock" ? props.node : undefined}>
         {(node) => (
-          <pre class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node().language} dir="ltr">
+          <pre class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-blank-lines={blankLines(node())} data-language={node().language} dir="ltr">
             <code class={props.ctx.classNames.codeBlockText}>{codeText(node().text, node().find, props.ctx.classNames.find, plainText)}</code>
           </pre>
         )}
       </Match>
       <Match when={props.node.kind === "quote" ? props.node : undefined}>
         {(node) => (
-          <blockquote class={props.ctx.classNames.quote} data-kind="quote" dir={node().dir ?? "auto"}>
+          <blockquote class={props.ctx.classNames.quote} data-kind="quote" data-blank-lines={blankLines(node())} dir={node().dir ?? "auto"}>
             <For each={node().children} keyed={(child) => child.key}>
               {(child) => <Paragraph node={child()} ctx={props.ctx} />}
             </For>
@@ -434,7 +437,7 @@ function Block(props: { node: BlockNode; ctx: Context }) {
       </Match>
       <Match when={props.node.kind === "mathBlock" ? props.node : undefined}>
         {(node) => (
-          <code class={props.ctx.classNames.mathBlock} data-kind="mathBlock" dir="ltr">
+          <code class={props.ctx.classNames.mathBlock} data-kind="mathBlock" data-blank-lines={blankLines(node())} dir="ltr">
             {node().source}
           </code>
         )}

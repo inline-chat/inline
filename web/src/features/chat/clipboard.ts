@@ -154,6 +154,36 @@ const FIELDS = "input, textarea, select, [contenteditable]:not([contenteditable=
 const FORMATS = "a, b, strong, i, em, u, s, del, code, ul, ol"
 
 /**
+ * The marker of each list item in `clone`, a copy of `part`, stays in its
+ * `data-marker` alone: not on an item selected from its middle, nor on the
+ * only one there is. An item whose words are not selected goes.
+ */
+const keepMarkers = (clone: Element | DocumentFragment, part: Range) => {
+  const markOf = (item: Element) => item.querySelector(":scope > [data-list-mark]")
+  const items = [...clone.querySelectorAll("li[data-marker]")]
+  const marked = new Set(items.filter(markOf))
+  for (const item of items) {
+    markOf(item)?.remove()
+    if (!item.textContent?.trim()) item.remove()
+  }
+  const alone = items.filter((item) => clone.contains(item)).length === 1
+  // The items the selection starts in: the first ones of the copy, from the outside in.
+  const { startContainer, commonAncestorContainer: common } = part
+  const sources: Element[] = []
+  for (let node = startContainer; node !== common && node.parentNode; node = node.parentNode) {
+    if (node instanceof Element && node.matches("li[data-marker]")) sources.unshift(node)
+  }
+  sources.forEach((source, index) => {
+    const item = items[index]
+    if (!item || marked.has(item)) return
+    const before = part.cloneRange()
+    before.setStart(source, 0)
+    before.setEnd(startContainer, part.startOffset)
+    if (alone || before.toString().trim() !== (markOf(source)?.textContent ?? "").trim()) item.removeAttribute("data-marker")
+  })
+}
+
+/**
  * The words of the page's text selection inside `area`, or undefined when the
  * browser's own copy is right: nothing selected there, a field, or one block
  * of code.
@@ -179,11 +209,9 @@ export const selectedContent = (area: HTMLElement): PastedContent | undefined =>
       outer.append(clone)
       clone = outer
     }
-    for (const item of clone.querySelectorAll("li[data-marker]")) {
-      const mark = item.querySelector(":scope > [data-list-mark]")
-      // Selected from inside the item: its marker is not.
-      if (mark) mark.remove()
-      else item.removeAttribute("data-marker")
+    keepMarkers(clone, part)
+    for (const block of clone.querySelectorAll<HTMLElement>("[data-blank-lines]")) {
+      if (block.previousElementSibling) block.before("\n".repeat(Number(block.dataset["blankLines"])))
     }
     // A diff's lines, a block each.
     for (const line of clone.querySelectorAll("pre > span")) line.append("\n")

@@ -102,6 +102,8 @@ const structure: Case[] = [
   { name: "lists and cells whose words are paragraphs (Google Docs)", markup: "<ul><li><p>one</p></li><li><p>two</p><p>more</p></li></ul><table><tr><td><p>a</p></td><td><p>b</p></td></tr></table>", text: "• one\n• two\nmore\na\tb" },
   { name: "lists", markup: "<ul><li>one</li><li>two</li></ul><ol start=3><li>x</li><li>y</li></ol>", text: "• one\n• two\n3. x\n4. y" },
   { name: "tables", markup: "<table><tr><td>a</td><td>b</td></tr><tr><th>c</th><td>d</td></tr></table>", text: "a\tb\nc\td" },
+  { name: "tables with empty cells", markup: "<table><tr><td></td><td>b</td><td></td></tr><tr><td>c</td><td></td><td><p></p></td></tr><tr><td>d</td></tr></table><p>after</p>", text: "\tb\t\nc\t\t\nd\nafter" },
+  { name: "lists with an empty item", markup: "<ul><li>one</li><li></li><li><p></p></li><li>two</li></ul>after", text: "• one\n• \n• \n• two\nafter" },
   { name: "headings", markup: "<h1>Title</h1>text", text: "Title\ntext" },
   { name: "non-breaking spaces", markup: "a&nbsp;&nbsp;b", text: "a  b" },
   { name: "Persian zero-width non-joiner", markup: "<p>می\u200Cخواهم بروم</p>", text: "می\u200Cخواهم بروم" },
