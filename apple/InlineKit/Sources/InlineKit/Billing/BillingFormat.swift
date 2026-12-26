@@ -143,9 +143,9 @@ public enum BillingFormat {
     }
   }
 
-  /// A failed card pauses Pro, not the plan: the payer still sees it and can fix it.
+  /// A failed card pauses Pro, not the plan: the payer can fix it, and other admins see why it stopped.
   public static func showsPlan(_ account: BillingAccount) -> Bool {
-    account.hasSubscription && (account.isPro || account.subscription.canManage)
+    account.hasSubscription && (account.isPro || account.subscription.canManage || isPastDue(account.subscription))
   }
 
   /// Added to the delete confirmation of a space with a plan.
