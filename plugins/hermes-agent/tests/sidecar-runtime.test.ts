@@ -318,6 +318,7 @@ describe("sidecar runtime", () => {
         path: voicePath,
         kind: "voice",
         mimeType: "audio/ogg",
+        sendMode: "silent",
       }, auth)
       expect(voiceAttachment.status).toBe(200)
       expect(resultOf(voiceAttachment.body)).toMatchObject({
@@ -510,6 +511,15 @@ describe("sidecar runtime", () => {
       }, auth)
       expect(removeReaction.status).toBe(200)
       expect(resultOf(removeReaction.body)).toMatchObject({ messageId: "9001", emoji: "ok", removed: true })
+
+      // Without the mode the server reads "latest" and rejects any anchor.
+      await expectOk(post(port, "/history", { target: { chatId: "123" }, anchorId: "50", limit: 4 }, auth))
+      await expectOk(post(port, "/history", { target: { chatId: "123" }, limit: 4 }, auth))
+      const historyCalls = (resultOf((await post(port, "/healthz", {}, auth)).body).diagnostics as {
+        calls: Array<{ method: string; params?: { getChatHistory?: Record<string, unknown> } }>
+      }).calls.filter((call) => call.method === "invoke:GET_CHAT_HISTORY").slice(-2)
+      expect(historyCalls[0]?.params?.getChatHistory).toMatchObject({ mode: 4, anchorId: "50", includeAnchor: true })
+      expect(historyCalls[1]?.params?.getChatHistory).not.toHaveProperty("mode")
 
       const reactions = await post(port, "/reactions", {
         target: { chatId: "123" },

@@ -11,6 +11,7 @@ import {
   InlineSdkAuthenticationError,
   JsonFileStateStore,
   GetMeInput,
+  GetChatHistoryMode,
   GetChatInput,
   Method,
   InputPeer,
@@ -604,6 +605,7 @@ async function endpointSendAttachment(res: ServerResponse, body: unknown) {
   const height = readOptionalNumber(record, "height")
   const duration = readOptionalNumber(record, "duration")
   const waveform = readOptionalString(record, "waveform")
+  const sendMode = readOptionalString(record, "sendMode")
   const info = await statAttachment(filePath)
   if (info.size > uploadMaxBytes) {
     throw new SidecarError(`attachment exceeds Inline upload cap (${info.size} > ${uploadMaxBytes} bytes)`, "too_long")
@@ -633,6 +635,7 @@ async function endpointSendAttachment(res: ServerResponse, body: unknown) {
     media,
     ...(caption ? { text: caption, parseMarkdown } : {}),
     ...(replyToMsgId ? { replyToMsgId } : {}),
+    ...(sendMode === "silent" ? { sendMode: "silent" as const } : {}),
   }
   const sent = "chatId" in target
     ? await client.sendMessage({ chatId: target.chatId, ...sendParams })
@@ -769,7 +772,7 @@ async function endpointHistory(res: ServerResponse, body: unknown) {
     getChatHistory: {
       peerId: inputPeerFromTarget(target),
       limit,
-      ...(anchorId ? { anchorId, includeAnchor: true } : {}),
+      ...(anchorId ? { mode: GetChatHistoryMode.HISTORY_MODE_AROUND, anchorId, includeAnchor: true } : {}),
     },
   })
   const history = result as { getChatHistory?: { messages?: unknown[] } }
