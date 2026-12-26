@@ -21,6 +21,11 @@
  * - Read: when the chat's read frontier reaches a shown message, its
  *   notification closes (Mac `NotificationSyncOps`: `messageId <= readUpTo`).
  *   An entry leaving the feed does not close anything.
+ * - Deleted: its notification closes, told by the chat's last message going
+ *   back behind it. The message's own row says nothing: it also leaves the
+ *   device when the feed releases it.
+ * - Page gone: a reload or a closed tab closes them all, for the next page
+ *   knows nothing of them and could neither close nor open them.
  * - Edit: the Mac schedules only for new messages and never touches a shown
  *   notification on edit; an edit changes a row, not the feed, so nothing here.
  */
@@ -88,7 +93,9 @@ export type NotificationSoundEvent = {
 export type NotificationControllerOptions = {
   readonly session: NotificationSession
   readonly notifications: Capability<Notifications>
-  readonly lifecycle: { readonly visible: ReadSignal<boolean>; readonly focused: ReadSignal<boolean> }
+  readonly lifecycle: { readonly visible: ReadSignal<boolean>; readonly focused: ReadSignal<boolean>; onPageHide?(listener: () => void): Dispose }
+  /** Whether a picture is on the device, so that it can be shown without a download. Default: none is. */
+  readonly pictureReady?: (url: string) => boolean
   /**
    * This context's link role. Only `leader` shows; `undefined` (a connector
    * without an election, such as an in-process core) counts as the only
@@ -140,7 +147,7 @@ const higher = (a: MessageID | undefined, b: MessageID | undefined): MessageID |
 
 const randomContextId = () => Math.random().toString(36).slice(2, 12)
 
-type OpenNotification = { readonly chatId: ChatID; readonly messageId: MessageID }
+type OpenNotification = { readonly chatId: ChatID; readonly messageId: MessageID; /** The chat's last message has come this far. */ reached?: boolean }
 
 export const createNotificationController = (options: NotificationControllerOptions): NotificationController => {
   const { session, clock, settings } = options
@@ -267,9 +274,10 @@ export const createNotificationController = (options: NotificationControllerOpti
 
     const chat = peek<ChatRow>("chat", chatId)
     const dialog = dialogOf(chatId)
+    const sender = peek<UserRow>("user", message.fromId)
     const content = notificationContent({
       message,
-      sender: peek<UserRow>("user", message.fromId),
+      sender,
       chat,
       space: chat?.spaceId ? peek<SpaceRow>("space", chat.spaceId) : undefined,
       isDirect: (dialog?.peerUserId ?? chat?.peerUserId) !== undefined,
@@ -281,6 +289,7 @@ export const createNotificationController = (options: NotificationControllerOpti
       title: content.title,
       body: content.body,
       group: chatNotificationGroup(chatId),
+      ...(sender?.photoUrl && options.pictureReady?.(sender.photoUrl) ? { icon: sender.photoUrl } : {}),
       silent: decision.silent,
       urgent: decision.urgent,
       data,
@@ -313,15 +322,22 @@ export const createNotificationController = (options: NotificationControllerOpti
     }),
   )
 
-  // Close notifications the user has read (here or on another device).
+  // Close notifications the user has read (here or on another device), and those of deleted messages.
   disposers.push(
     effect(() => {
       for (const chatId of openChats.get()) {
         const readMax = readMaxOf(chatId)
-        if (readMax === undefined) continue
+        const chat = store.row("chat", chatId).get()
+        const last = chat?.lastMessageId
         untracked(() => {
           for (const [tag, entry] of Array.from(open)) {
-            if (entry.chatId !== chatId || compareMessageIds(entry.messageId, readMax) > 0) continue
+            if (entry.chatId !== chatId) continue
+            const read = readMax !== undefined && compareMessageIds(entry.messageId, readMax) <= 0
+            const reached = last !== undefined && compareMessageIds(last, entry.messageId) >= 0
+            if (reached) entry.reached = true
+            // The chat ended with it or a later one, and no longer does.
+            const deleted = chat !== undefined && !reached && entry.reached === true
+            if (!read && !deleted) continue
             if (options.notifications.available) options.notifications.close(tag)
             forget(tag)
           }
@@ -340,6 +356,13 @@ export const createNotificationController = (options: NotificationControllerOpti
     )
   }
 
+  const closeAll = () => {
+    if (options.notifications.available) for (const tag of open.keys()) options.notifications.close(tag)
+    open.clear()
+    publishOpenChats()
+  }
+  if (options.lifecycle.onPageHide) disposers.push(options.lifecycle.onPageHide(closeAll))
+
   let disposed = false
   return {
     openTags: () => [...open.keys()],
@@ -351,8 +374,7 @@ export const createNotificationController = (options: NotificationControllerOpti
       for (const dispose of disposers.splice(0).reverse()) dispose()
       viewing.dispose()
       // Signing out: nothing of this account stays on screen.
-      if (options.notifications.available) for (const tag of open.keys()) options.notifications.close(tag)
-      open.clear()
+      closeAll()
     },
   }
 }

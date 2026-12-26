@@ -281,6 +281,46 @@ describe("message notifications", () => {
     expect(c.fake.notifications.openTags()).toEqual([])
   })
 
+  it("closes a deleted message's notification, whether others are left in the chat or none", async () => {
+    const c = setup()
+    c.attach()
+    const chat = (last?: number) => chatRow(5, { peerUserId: uid(1), ...(last ? { lastMessageId: mid(last) } : {}) })
+    const dialog = dialogRow(5, { peerUserId: uid(1) })
+    await c.sidebar([ann, chat(50), dialog])
+    // The chat's own row may say so a moment after the feed: that is no deletion.
+    await c.arrive(5, message(5, 51))
+    expect(c.fake.notifications.openTags()).toEqual([tag(5, 51)])
+    await c.sidebar([ann, chat(51), dialog])
+    expect(c.fake.notifications.openTags()).toEqual([tag(5, 51)])
+    await c.sidebar([ann, chat(50), dialog])
+    expect(c.fake.notifications.openTags()).toEqual([])
+
+    await c.arrive(5, message(5, 52))
+    await c.sidebar([ann, chat(52), dialog])
+    await c.sidebar([ann, chat(), dialog])
+    expect(c.fake.notifications.openTags()).toEqual([])
+  })
+
+  it("leaves nothing on screen when the page goes away", async () => {
+    const c = setup()
+    c.attach()
+    await dmWithAnn(c)
+    await c.arrive(5, message(5, 51))
+    c.fake.lifecycle.pageHide(false)
+    expect(c.fake.notifications.openTags()).toEqual([])
+  })
+
+  it("shows the sender's photo when it is on the device, and does not wait for one that is not", async () => {
+    const c = setup()
+    const asked: string[] = []
+    c.attach({ pictureReady: (url) => asked.push(url) > 1 })
+    await c.sidebar([userRow(1, "Ann", { photoUrl: "https://media.test/ann" }), chatRow(5, { peerUserId: uid(1) }), dialogRow(5, { peerUserId: uid(1) })])
+    await c.arrive(5, message(5, 51))
+    await c.arrive(5, message(5, 52))
+    expect(c.fake.notifications.shown.map((n) => n.icon)).toEqual([undefined, "https://media.test/ann"])
+    expect(asked).toEqual(["https://media.test/ann", "https://media.test/ann"])
+  })
+
   it("leaves a shown notification as it is when the message is edited, as the Mac does", async () => {
     const c = setup()
     c.attach()

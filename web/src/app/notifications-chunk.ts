@@ -21,6 +21,13 @@ export type MessageNotificationsOptions = Omit<AttachNotificationsOptions, "stor
   readonly platform: { readonly window: { setTitle(title: string): void } }
 }
 
+/** A photo that was on screen lately is in the page's memory. One that is not is fetched by asking, for the next message. */
+const pictureReady = (url: string): boolean => {
+  const image = new Image()
+  image.src = url
+  return image.complete && image.naturalWidth > 0
+}
+
 export const attachMessageNotifications = (options: MessageNotificationsOptions): Dispose => {
   const { session, platform } = options
   const stopBadge = attachBadge({
@@ -35,6 +42,7 @@ export const attachMessageNotifications = (options: MessageNotificationsOptions)
     notifications: platform.notifications,
     lifecycle: platform.lifecycle,
     clock: options.clock,
+    pictureReady,
     ...(options.role ? { role: options.role } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.contextId !== undefined ? { contextId: options.contextId } : {}),
