@@ -211,6 +211,11 @@ impl EventBus {
         let Some(session) = session_of(&event) else {
             return;
         };
+        if session == FOLDER_FORMS {
+            // Each session takes only what is asked in its folder while it works.
+            self.broadcast(BusMessage::Event(event));
+            return;
+        }
         let mut routes = self.routes();
         if kind == "session.created"
             && let Some(parent) = event.pointer("/data/parentID").and_then(Value::as_str)
@@ -240,6 +245,10 @@ impl Drop for EventBus {
         let _ = self.stop.send(true);
     }
 }
+
+/// The session OpenCode names on a question from an MCP server: it knows the
+/// folder that asks, not the session.
+pub const FOLDER_FORMS: &str = "global";
 
 /// The session an event belongs to.
 pub fn session_of(event: &Value) -> Option<String> {

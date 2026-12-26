@@ -56,6 +56,8 @@ struct Script {
     version: Option<&'static str>,
     /// Sub-agent sessions of the main session.
     children: Vec<String>,
+    /// What MCP servers ask in the folder; OpenCode names no session.
+    folder_forms: Vec<Value>,
     /// Background jobs (`Job.Info`), as `GET /api/experimental/job` lists them.
     jobs: Vec<Value>,
 }
@@ -272,6 +274,30 @@ async fn inbox(State(fake): State<Fake>) -> axum::Json<Value> {
 
 async fn permissions(State(fake): State<Fake>) -> axum::Json<Value> {
     axum::Json(json!({"data": fake.script().permissions}))
+}
+
+async fn forms(
+    State(fake): State<Fake>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> axum::Json<Value> {
+    let asked = id == "global" && query.get("location[directory]") == Some(&fake.folder);
+    let forms = asked.then(|| fake.script().folder_forms.clone());
+    axum::Json(json!({"data": forms.unwrap_or_default()}))
+}
+
+async fn form_reply(
+    State(fake): State<Fake>,
+    Path((session, form)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    axum::Json(body): axum::Json<Value>,
+) -> StatusCode {
+    // OpenCode finds the form by its folder; without one it is not there.
+    if session != "global" || query.get("location[directory]") != Some(&fake.folder) {
+        return StatusCode::NOT_FOUND;
+    }
+    record(&fake, "form", json!({"form": form, "body": body})).await;
+    StatusCode::NO_CONTENT
 }
 
 async fn empty_data() -> axum::Json<Value> {
@@ -655,7 +681,8 @@ async fn serve_as(folder: &std::path::Path, script: Script, pid: u32) -> (Fake, 
             "/api/session/{id}/permission/{request}/reply",
             post(permission_reply),
         )
-        .route("/api/session/{id}/form", get(empty_data))
+        .route("/api/session/{id}/form", get(forms))
+        .route("/api/session/{id}/form/{form}/reply", post(form_reply))
         .route("/api/session/{id}/prompt", post(prompt))
         .route("/api/session/{id}/synthetic", post(synthetic))
         .route("/api/session/{id}/interrupt", post(interrupt))
@@ -823,6 +850,53 @@ async fn discovery_authenticates_waits_for_a_starting_service_and_rejects_stale_
     // No registration at all.
     config.registration = Some(state.path().join("missing").join("service.json"));
     assert!(service::discover(&config).await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_from_an_mcp_server_is_asked_and_answered() {
+    let folder = tempfile::tempdir().unwrap();
+    let form = |id: &str| {
+        json!({"id": id, "sessionID": "global", "title": "lab is requesting input",
+            "metadata": {"kind": "mcp-elicitation", "server": "lab", "message": "Which account?"},
+            "fields": [{"key": "account", "type": "string", "required": true}]})
+    };
+    let script = Script {
+        active: vec![SESSION.into()],
+        user_messages: vec!["msg_running".into()],
+        ..Script::default()
+    };
+    let (fake, url) = serve(folder.path(), script).await;
+    fake.durable(SESSION, "session.execution.started", json!({}), false);
+    let harness = harness(&fake, url).await;
+    let session = harness.open(resume(folder.path())).await.unwrap();
+    let mut events = session.events();
+    let asks = |id: &'static str| move |event: &Event| matches!(event, Event::Interaction(it) if it.id.as_str() == id);
+    let _ = fake
+        .events
+        .send(json!({"id": "evt_f", "type": "form.created",
+        "location": {"directory": fake.folder}, "data": {"form": form("frm_1")}}));
+    until(&mut events, asks("frm_1")).await;
+    // Asked while the stream was down.
+    fake.script().folder_forms = vec![form("frm_1"), form("frm_2")];
+    fake.cut.send_modify(|cut| *cut += 1);
+    until(&mut events, asks("frm_2")).await;
+    for id in ["frm_1", "frm_2"] {
+        let response = InteractionResponse::Answers {
+            answers: vec![FieldAnswer {
+                field: FieldId::new("account").unwrap(),
+                values: vec!["work".into()],
+            }],
+        };
+        let answer = Op::Answer {
+            interaction: InteractionId::new(id).unwrap(),
+            response,
+            by: UserId(1),
+        };
+        session.control(answer).await.unwrap();
+    }
+    let sent = |id: &str| json!({"form": id, "body": {"answer": {"account": "work"}}});
+    assert_eq!(fake.requests("form"), [sent("frm_1"), sent("frm_2")]);
+    assert!(session.live_work().interactions.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

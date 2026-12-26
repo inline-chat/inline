@@ -56,6 +56,7 @@ use inline_agent_bridge::{DriverSettingOption, PlanStep, PlanStepStatus, TurnId,
 use serde_json::{Value, json};
 
 use crate::api::bounded;
+use crate::events::FOLDER_FORMS;
 
 const MAX_PREVIEW_CHARS: usize = 160;
 const MAX_OUTPUT_CHARS: usize = 64_000;
@@ -371,6 +372,21 @@ impl Mapper {
     /// The running turn.
     pub fn turn(&self) -> Option<&TurnId> {
         self.turn.as_ref().map(|turn| &turn.id)
+    }
+
+    /// Whether a turn or a sub-agent runs.
+    pub fn is_working(&self) -> bool {
+        self.turn.is_some() || self.children.values().any(|child| child.running)
+    }
+
+    /// Whether a question asked in a folder may come from this session: it
+    /// works there. Of two that do, both show it, as OpenCode's app does.
+    fn may_ask(&self, event: &Value) -> bool {
+        let folder = event
+            .pointer("/location/directory")
+            .and_then(Value::as_str)
+            .map(std::path::Path::new);
+        self.is_working() && folder.is_some() && folder == self.folder()
     }
 
     /// The last durable sequence applied for this session.
@@ -694,6 +710,13 @@ impl Mapper {
                 return Vec::new();
             }
             self.last_seq = Some(seq);
+        }
+        if session == FOLDER_FORMS {
+            return match kind {
+                "form.created" if self.may_ask(event) => self.form_created(&data, event, None),
+                "form.replied" | "form.cancelled" => self.interaction_settled(data.get("id")),
+                _ => Vec::new(),
+            };
         }
         if session != self.session {
             if let Some(seq) = event.pointer("/durable/seq").and_then(Value::as_u64) {
@@ -1069,10 +1092,13 @@ impl Mapper {
         // turn they were first seen under.
         events.extend(self.close_open_tools(None, Some(turn.id.clone())));
         // Interactions die with their turn.
+        let working = self.is_working();
         let closed: Vec<String> = self
             .pending
             .iter()
-            .filter(|(_, pending)| pending.session == self.session)
+            .filter(|(_, pending)| {
+                pending.session == self.session || pending.session == FOLDER_FORMS && !working
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in closed {
@@ -3152,8 +3178,19 @@ pub fn question_form(form: &Value) -> Option<QuestionForm> {
     if out.is_empty() {
         return None;
     }
+    // OpenCode's title says only which MCP server asks, not what.
+    let asked = form.pointer("/metadata/message").and_then(Value::as_str);
+    let title = match (
+        form.pointer("/metadata/server").and_then(Value::as_str),
+        asked,
+    ) {
+        (Some(server), Some(asked)) if !asked.trim().is_empty() => {
+            Some(format!("{server}: {}", asked.trim()))
+        }
+        _ => form.get("title").and_then(Value::as_str).map(str::to_owned),
+    };
     Some(QuestionForm {
-        title: form.get("title").and_then(Value::as_str).map(str::to_owned),
+        title,
         fields: out,
         asynchronous: false,
         auto_resolution_ms: None,

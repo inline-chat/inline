@@ -705,6 +705,50 @@ fn question_forms_round_trip_typed_answers() {
     );
 }
 
+/// OpenCode does not say which session an MCP server asks for, only the folder.
+#[test]
+fn an_mcp_question_shows_where_the_agent_works() {
+    let asked = |id: &str, folder: &str| {
+        json!({"id": "evt_f", "type": "form.created", "location": {"directory": folder},
+            "data": {"form": {"id": id, "sessionID": "global",
+                "title": "lab is requesting input",
+                "metadata": {"kind": "mcp-elicitation", "server": "lab", "message": "Which account?"},
+                "fields": [{"key": "account", "type": "string", "required": true}]}}})
+    };
+    let settled = |kind: &str, id: &str| json!({"id": "evt_g", "type": kind, "data": {"id": id, "sessionID": "global"}});
+    let mut mapper = mapper();
+    assert!(mapper.apply(&asked("frm_idle", "/work/app")).is_empty());
+    mapper.apply(&durable(2, "session.execution.started", json!({})));
+    assert!(mapper.apply(&asked("frm_other", "/work/else")).is_empty());
+    let shown = mapper.apply(&asked("frm_1", "/work/app"));
+    assert!(
+        matches!(&shown[..], [Event::Interaction(Interaction {
+            kind: InteractionKind::Question { form }, turn: Some(_), ..
+        })] if form.title.as_deref() == Some("lab: Which account?")),
+        "{shown:?}"
+    );
+    // Listed again after a reconnect.
+    assert!(mapper.apply(&asked("frm_1", "/work/app")).is_empty());
+    assert!(matches!(
+        &mapper.apply(&settled("form.replied", "frm_1"))[..],
+        [Event::InteractionClosed {
+            by: ClosedBy::External,
+            ..
+        }]
+    ));
+    assert!(
+        mapper
+            .apply(&settled("form.replied", "frm_other"))
+            .is_empty()
+    );
+    mapper.apply(&asked("frm_2", "/work/app"));
+    let ended = mapper.apply(&durable(3, "session.execution.interrupted", json!({})));
+    assert!(
+        matches!(&ended[0], Event::InteractionClosed { id, .. } if id.as_str() == "frm_2"),
+        "{ended:?}"
+    );
+}
+
 #[test]
 fn forms_inline_cannot_render_stay_pending_as_dialogs() {
     let mut mapper = mapper();
