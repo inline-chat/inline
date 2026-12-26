@@ -9,6 +9,7 @@ import { MessageSelection } from "./message-selection"
 import { describe, expect, it } from "vitest"
 import { coreHarness, microtasks } from "../../app/test-fixtures"
 import { MESSAGE_ROW_ATTRIBUTE, MessageActionsController, QUICK_ACTION_ATTRIBUTE } from "../message/actions"
+import { noteAlbum } from "./albums"
 import { MessageActions, type ActionComposer, type MessageActionsOptions } from "./message-actions"
 import { kitLayers } from "./message-layers"
 
@@ -273,6 +274,50 @@ describe("message actions", () => {
     expect(list.pickerAnchor.peek()).toBeNull()
     expect(asked).toEqual([`set:${theirs.id}`, "clear", `set:${own.id}`, "clear", `set:${own.id}`, "clear"])
     list.dispose()
+  })
+
+  it("says a message was forwarded once it was, and not when it was refused", async () => {
+    const s = await setup()
+    const settle = async (result: { status: "confirmed" } | { status: "rejected"; reason: "server" }) => {
+      s.core.endpoint.patch({ settled: [{ tx: s.core.endpoint.commands("intent").at(-1)!.tx, ...result }] })
+      s.time.frame()
+      await microtasks()
+    }
+    const forwarded = () => s.toasts.filter((toast) => toast.title === "Forwarded to Ada")
+    run(s, theirs, "forward")
+    s.actions.forwardTo("9" as ChatID, "Ada")
+    expect(s.intents().at(-1)).toMatchObject({ kind: "forwardMessages" })
+    await settle({ status: "rejected", reason: "server" })
+    expect(forwarded()).toEqual([])
+    run(s, theirs, "forward")
+    s.actions.forwardTo("9" as ChatID, "Ada")
+    expect(forwarded()).toEqual([])
+    await settle({ status: "confirmed" })
+    expect(forwarded()).toHaveLength(1)
+  })
+
+  it("lets go of what was to be forwarded when the picker's code cannot load", async () => {
+    const layers = deferredLayers()
+    const s = await setup(layers.factory)
+    run(s, theirs, "forward")
+    expect(s.actions.forwardTargets.peek()).toHaveLength(1)
+    layers.fail()
+    await microtasks()
+    expect(s.actions.forwardTargets.peek()).toBeUndefined()
+  })
+
+  it("deletes an album whole, after a question that says how many", async () => {
+    const s = await setup()
+    // Drawn as one bubble, whose row is `own`.
+    noteAlbum(own.id, [theirs, own])
+    try {
+      run(s, own, "delete")
+      expect(s.actions.pendingConfirm.peek()?.title).toBe("Delete 2 messages?")
+      s.actions.confirmPending()
+      expect(s.intents().at(-1)).toMatchObject({ kind: "deleteMessages", messageIds: [theirs.messageId, own.messageId] })
+    } finally {
+      noteAlbum(own.id, [own])
+    }
   })
 
   it("copies a message link as an app URL", async () => {
