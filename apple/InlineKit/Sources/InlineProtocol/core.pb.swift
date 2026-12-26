@@ -21173,7 +21173,7 @@ public nonisolated struct BillingSubscription: Sendable {
   /// pro | believer | team | business | enterprise
   public var plan: String = String()
 
-  /// month | year | three_years | none
+  /// How often it renews: month | year | three_years | none
   public var interval: String = String()
 
   /// stripe | prepaid | wallet | comp
@@ -21199,11 +21199,22 @@ public nonisolated struct BillingSubscription: Sendable {
   /// The viewer paid for it and can open Stripe's management page.
   public var canManage: Bool = false
 
+  /// What one renewal costs for all seats, before tax. Absent when it doesn't renew or the price isn't known.
+  public var renewalUsdCents: Int64 {
+    get {_renewalUsdCents ?? 0}
+    set {_renewalUsdCents = newValue}
+  }
+  /// Returns true if `renewalUsdCents` has been explicitly set.
+  public var hasRenewalUsdCents: Bool {self._renewalUsdCents != nil}
+  /// Clears the value of `renewalUsdCents`. Subsequent reads from it will return its default value.
+  public mutating func clearRenewalUsdCents() {self._renewalUsdCents = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _paidThrough: Int64? = nil
+  fileprivate var _renewalUsdCents: Int64? = nil
 }
 
 public nonisolated struct BillingWallet: Sendable {
@@ -21229,12 +21240,23 @@ public nonisolated struct BillingWallet: Sendable {
   /// Clears the value of `btcSats`. Subsequent reads from it will return its default value.
   public mutating func clearBtcSats() {self._btcSats = nil}
 
+  /// Unix seconds. When the plan paid from this credit is no longer covered, estimated at today's BTC price.
+  public var coversUntil: Int64 {
+    get {_coversUntil ?? 0}
+    set {_coversUntil = newValue}
+  }
+  /// Returns true if `coversUntil` has been explicitly set.
+  public var hasCoversUntil: Bool {self._coversUntil != nil}
+  /// Clears the value of `coversUntil`. Subsequent reads from it will return its default value.
+  public mutating func clearCoversUntil() {self._coversUntil = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _usdCents: Int64? = nil
   fileprivate var _btcSats: Int64? = nil
+  fileprivate var _coversUntil: Int64? = nil
 }
 
 public nonisolated struct BillingPlanOffer: Sendable {
@@ -57508,7 +57530,7 @@ nonisolated extension BillingSeatReview: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension BillingSubscription: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "BillingSubscription"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}plan\0\u{1}interval\0\u{1}funding\0\u{1}status\0\u{1}seats\0\u{3}paid_through\0\u{3}cancel_at_period_end\0\u{3}can_manage\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}plan\0\u{1}interval\0\u{1}funding\0\u{1}status\0\u{1}seats\0\u{3}paid_through\0\u{3}cancel_at_period_end\0\u{3}can_manage\0\u{3}renewal_usd_cents\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -57524,6 +57546,7 @@ nonisolated extension BillingSubscription: SwiftProtobuf.Message, SwiftProtobuf.
       case 6: try { try decoder.decodeSingularInt64Field(value: &self._paidThrough) }()
       case 7: try { try decoder.decodeSingularBoolField(value: &self.cancelAtPeriodEnd) }()
       case 8: try { try decoder.decodeSingularBoolField(value: &self.canManage) }()
+      case 9: try { try decoder.decodeSingularInt64Field(value: &self._renewalUsdCents) }()
       default: break
       }
     }
@@ -57558,6 +57581,9 @@ nonisolated extension BillingSubscription: SwiftProtobuf.Message, SwiftProtobuf.
     if self.canManage != false {
       try visitor.visitSingularBoolField(value: self.canManage, fieldNumber: 8)
     }
+    try { if let v = self._renewalUsdCents {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 9)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -57570,6 +57596,7 @@ nonisolated extension BillingSubscription: SwiftProtobuf.Message, SwiftProtobuf.
     if lhs._paidThrough != rhs._paidThrough {return false}
     if lhs.cancelAtPeriodEnd != rhs.cancelAtPeriodEnd {return false}
     if lhs.canManage != rhs.canManage {return false}
+    if lhs._renewalUsdCents != rhs._renewalUsdCents {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -57577,7 +57604,7 @@ nonisolated extension BillingSubscription: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension BillingWallet: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "BillingWallet"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}usd_cents\0\u{3}btc_sats\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}usd_cents\0\u{3}btc_sats\0\u{3}covers_until\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -57587,6 +57614,7 @@ nonisolated extension BillingWallet: SwiftProtobuf.Message, SwiftProtobuf._Messa
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularInt64Field(value: &self._usdCents) }()
       case 2: try { try decoder.decodeSingularInt64Field(value: &self._btcSats) }()
+      case 3: try { try decoder.decodeSingularInt64Field(value: &self._coversUntil) }()
       default: break
       }
     }
@@ -57603,12 +57631,16 @@ nonisolated extension BillingWallet: SwiftProtobuf.Message, SwiftProtobuf._Messa
     try { if let v = self._btcSats {
       try visitor.visitSingularInt64Field(value: v, fieldNumber: 2)
     } }()
+    try { if let v = self._coversUntil {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 3)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: BillingWallet, rhs: BillingWallet) -> Bool {
     if lhs._usdCents != rhs._usdCents {return false}
     if lhs._btcSats != rhs._btcSats {return false}
+    if lhs._coversUntil != rhs._coversUntil {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
