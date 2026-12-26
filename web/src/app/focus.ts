@@ -5,6 +5,8 @@
  * - One `keydown` listener on the window feeds the keyboard dispatcher (bubble
  *   phase, so a field that handled a key, such as the composer's Enter, has
  *   already called `preventDefault` and the dispatcher ignores it).
+ * - A modal dialog keeps the app's shortcuts to itself, whichever dialog it is
+ *   (`dialogHasKeyboard`): what it asks about must not change behind it.
  * - Focus regions are marked in the markup with `data-focus-region`
  *   (`sidebar`, `timeline`, `composer`); a `focusin` listener tells the
  *   dispatcher which region has focus, so region-scoped commands (Escape in
@@ -36,12 +38,18 @@ export const regionOf = (target: unknown): FocusRegionName | undefined => {
 export type KeyboardLike = {
   handleKeyDown(event: KeyEventLike): unknown
   setFocusScopes(scopes: readonly string[]): void
+  /** A modal layer already decides which commands run (Quick Search, the media viewer). */
+  readonly hasModalLayer: { peek(): boolean }
 }
+
+/** A modal dialog without a keyboard layer of its own is open: no command runs behind it. */
+const dialogHasKeyboard = (doc: Document, keyboard: KeyboardLike): boolean =>
+  !keyboard.hasModalLayer.peek() && doc.querySelector('dialog[open][aria-modal="true"]') !== null
 
 /** Bind the window's keyboard and focus regions. Returns the unbind function. */
 export const bindWindowKeyboard = (win: Window, keyboard: KeyboardLike): (() => void) => {
   const onKeyDown = (event: KeyboardEvent) => {
-    keyboard.handleKeyDown(event)
+    if (!dialogHasKeyboard(win.document, keyboard)) keyboard.handleKeyDown(event)
   }
   const onFocusIn = (event: FocusEvent) => {
     const region = regionOf(event.target)

@@ -116,6 +116,28 @@ describe("a pane that cannot be shown", () => {
   })
 })
 
+describe("a modal dialog", () => {
+  it("keeps the app's shortcuts away from what is behind it, until it closes", () => {
+    show()
+    open(chat("5"))
+    open(chat("6"))
+    const press = () => {
+      const event = new KeyboardEvent("keydown", { key: "s", code: "KeyS", metaKey: true, bubbles: true, cancelable: true })
+      update(() => void document.body.dispatchEvent(event))
+    }
+    const dialog = document.createElement("dialog")
+    dialog.setAttribute("aria-modal", "true")
+    document.body.append(dialog)
+    dialog.setAttribute("open", "")
+    const before = shell.sidebarCollapsed.peek()
+    press()
+    expect(shell.sidebarCollapsed.peek()).toBe(before)
+    dialog.removeAttribute("open")
+    press()
+    expect(shell.sidebarCollapsed.peek()).toBe(!before)
+  })
+})
+
 describe("Escape on a page", () => {
   const pages: Destination[] = [
     { kind: "chatInfo", chatId: chatId("5") },
