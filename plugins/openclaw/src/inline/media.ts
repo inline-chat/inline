@@ -10,8 +10,8 @@ import { getInlineRuntime } from "../runtime.js"
 import { measureVoice, readMp4Info } from "./media-info.js"
 
 const DEFAULT_MEDIA_MAX_MB = 300
-const SUPPORTED_INLINE_PHOTO_MIME = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"])
-const SUPPORTED_INLINE_PHOTO_EXT = new Set(["jpg", "jpeg", "png", "gif", "webp"])
+const SUPPORTED_INLINE_PHOTO_MIME = new Set(["image/jpeg", "image/png"])
+const SUPPORTED_INLINE_PHOTO_EXT = new Set(["jpg", "jpeg", "png"])
 const SUPPORTED_INLINE_VIDEO_MIME = new Set(["video/mp4"])
 const SUPPORTED_INLINE_VIDEO_EXT = new Set(["mp4"])
 const DEFAULT_VIDEO_WIDTH = 1280

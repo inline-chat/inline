@@ -237,7 +237,10 @@ import {
   resolveInlineDirectSenderName,
   resolveInlineConversationLabel,
   resolveHistoryLimit,
+  rememberDeletedMessages,
+  type InlineReplyFacts,
   mergeInboundHistoryEntries,
+  resolveInlineReplyQuote,
   prependInlineReplyThreadAnchor,
   prependInlineParentHistoryContext,
   buildInlineChannelStructuredContext,
@@ -1239,6 +1242,7 @@ export async function monitorInlineProvider(params: {
   })
   const botMessageIdsByChat = new Map<string, string[]>()
   const groupPendingHistories = new Map<string, InlinePendingHistoryEntry[]>()
+  const deletedMessages = new Set<string>()
   const inlineAgentResolver = createInlineAgentSpecializationResolver({
     fetchAgent: async (agentId) => {
       const result = await callInlineBotApi<{
@@ -2197,7 +2201,7 @@ export async function monitorInlineProvider(params: {
           return { repliedToBot: false, replyToSenderId: null }
         })
       : undefined
-    const replyFacts = resolvedReplyFacts ?? { repliedToBot: false, replyToSenderId: null }
+    const replyFacts: InlineReplyFacts = resolvedReplyFacts ?? { repliedToBot: false, replyToSenderId: null }
     if (senderIsBot && !botAddressedThisBot && !replyFacts.repliedToBot) {
       runtime.log?.(`inline: observe bot reply to someone else chat=${String(chatId)} sender=${senderId}`)
       return
@@ -2287,6 +2291,7 @@ export async function monitorInlineProvider(params: {
                 sender: pendingHistorySender,
                 body: pendingBody,
                 timestamp: messageTimestamp || Date.now(),
+                chatId: String(chatId),
                 messageId: String(msg.id),
               }
             : null,
@@ -2332,6 +2337,12 @@ export async function monitorInlineProvider(params: {
             meId,
           })
         : historyContext
+
+    const replyQuote = resolveInlineReplyQuote({
+      message: effectiveHistoryContext.replyTarget,
+      meId,
+      senderProfilesById,
+    })
 
     const parseMarkdown = account.config.parseMarkdown ?? true
     if (inlineFollowCommand) {
@@ -2939,7 +2950,9 @@ export async function monitorInlineProvider(params: {
       isGroup && groupHistoryKey
         ? mergeInboundHistoryEntries({
             historyContextEntries: effectiveHistoryContext.inboundHistory,
-            pendingEntries: groupPendingHistories.get(groupHistoryKey) ?? [],
+            pendingEntries: (groupPendingHistories.get(groupHistoryKey) ?? []).filter(
+              (entry) => !deletedMessages.has(`${entry.chatId}:${entry.messageId}`),
+            ),
             limit: historyLimit,
           })
         : effectiveHistoryContext.inboundHistory
@@ -3045,6 +3058,7 @@ export async function monitorInlineProvider(params: {
       ...(deliveryReplyThreadContext?.threadLabel ? { ThreadLabel: deliveryReplyThreadContext.threadLabel } : {}),
       ...(msg.replyToMsgId != null ? { ReplyToId: String(msg.replyToMsgId) } : {}),
       ...(effectiveHistoryContext.replyToSenderId != null ? { ReplyToSenderId: effectiveHistoryContext.replyToSenderId } : {}),
+      ...(replyQuote ? { ReplyToBody: replyQuote.body, ReplyToSender: replyQuote.sender } : {}),
       ...(msg.replyToMsgId != null ? { ReplyToWasBot: effectiveHistoryContext.repliedToBot } : {}),
       ...(channelStructuredContext.length > 0
         ? { ChannelStructuredContext: channelStructuredContext }
@@ -5988,6 +6002,7 @@ export async function monitorInlineProvider(params: {
         }
 
         if (event.kind === "message.delete") {
+          rememberDeletedMessages(deletedMessages, event.chatId, event.messageIds)
           await queueInlineMessageLifecycleSystemEvent({
             action: "deleted",
             chatId: event.chatId,

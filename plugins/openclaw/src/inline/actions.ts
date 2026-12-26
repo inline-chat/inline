@@ -1481,38 +1481,34 @@ function parseInlineListValuesFromParams(params: Record<string, unknown>, keys: 
   return Array.from(new Set(entries.map((entry) => entry.trim()).filter(Boolean)))
 }
 
+const SINGLE_MEDIA_PARAMS = ["mediaUrl", "attachmentUrl", "url", "media", "filePath", "path", "file"]
+
+/** Only text in a list field is split at commas; elsewhere a comma is part of the file name or URL. */
+function readInlineMediaValues(params: Record<string, unknown>, keys: string[], textIsList: boolean): string[] {
+  return keys
+    .flatMap((key) => {
+      const raw = params[key]
+      if (typeof raw === "string") return textIsList ? raw.split(",") : [raw]
+      if (!Array.isArray(raw)) return parseInlineListValue(raw, key)
+      return raw.flatMap((entry) => (typeof entry === "string" ? [entry] : parseInlineListValue(entry, key)))
+    })
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+}
+
 function resolveInlineOutboundMediaInputs(params: Record<string, unknown>): string[] {
-  const plural = parseInlineListValuesFromParams(params, [
-    "mediaUrls",
-    "attachmentUrls",
-    "filePaths",
-    "paths",
-    "files",
-  ])
-  const single = parseInlineListValuesFromParams(params, [
-    "mediaUrl",
-    "attachmentUrl",
-    "url",
-    "media",
-    "filePath",
-    "path",
-    "file",
-  ])
-  return Array.from(new Set([...plural, ...single]))
+  const plural = readInlineMediaValues(params, ["mediaUrls", "attachmentUrls", "filePaths", "paths", "files"], true)
+  return Array.from(new Set([...plural, ...readInlineMediaValues(params, SINGLE_MEDIA_PARAMS, false)]))
 }
 
 function resolveInlineDownloadMediaUrl(params: Record<string, unknown>): string | undefined {
-  return parseInlineListValuesFromParams(params, [
-    "mediaUrl",
-    "fileUrl",
-    "url",
-    "media",
-    "file",
-    "filePath",
-    "path",
-    "attachmentUrl",
-    "mediaUrls",
-  ])[0]
+  return (
+    readInlineMediaValues(
+      params,
+      ["mediaUrl", "fileUrl", "url", "media", "file", "filePath", "path", "attachmentUrl"],
+      false,
+    )[0] ?? readInlineMediaValues(params, ["mediaUrls"], true)[0]
+  )
 }
 
 function normalizeInlineUserLookupToken(raw: string): string {
@@ -2230,7 +2226,7 @@ function mapChatEntry(params: {
 }) {
   const dialog = params.dialogByChatId.get(String(params.chat.id))
   const lastMessage =
-    params.chat.lastMsgId != null ? params.messagesById.get(String(params.chat.lastMsgId)) : undefined
+    params.chat.lastMsgId != null ? params.messagesById.get(`${params.chat.id}:${params.chat.lastMsgId}`) : undefined
   const peer = params.chat.peerId?.type
   let peerUser: User | null = null
   if (peer?.oneofKind === "user") {
@@ -4969,7 +4965,8 @@ export const inlineMessageActions = {
           const dialogByChatId = buildDialogMap(result.getChats.dialogs ?? [])
           const usersById = buildUserMap(result.getChats.users ?? [])
           const messagesById = new Map(
-            (result.getChats.messages ?? []).map((message) => [String(message.id), message]),
+            // Message IDs repeat across chats.
+            (result.getChats.messages ?? []).map((message) => [`${message.chatId}:${message.id}`, message]),
           )
           const chats = (result.getChats.chats ?? []).map((chat) =>
             mapChatEntry({ chat, dialogByChatId, usersById, messagesById }),

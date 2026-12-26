@@ -51,7 +51,10 @@ describe("Inline media uploads", () => {
     ["video", "video/mp4", "clip.mp4", "video"],
     ["image", "image/svg+xml", "logo.svg", "document"],
     ["image", "image/heic", "photo.heic", "document"],
-    ["image", "image/webp", "photo.webp", "photo"],
+    // The server refuses these as photos.
+    ["image", "image/webp", "photo.webp", "document"],
+    ["image", "image/gif", "wave.gif", "document"],
+    ["image", "image/jpeg", "photo.jpg", "photo"],
     ["image", "image/png", "chart.png", "photo"],
   ])("sends %s %s named %s as a %s", async (kind, contentType, fileName, type) => {
     expect(await upload({ buffer: Buffer.from([1, 2, 3]), kind, contentType, fileName })).toEqual({ kind: type, [`${type}Id`]: 9n })
