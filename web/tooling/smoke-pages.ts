@@ -54,9 +54,8 @@ const named = args.filter((arg, index) => !arg.startsWith("--") && !["--base", "
 const root = new URL("..", import.meta.url).pathname
 /**
  * Pages with no view code, left out of the default set: the storage lab is
- * framework-free and drives SQLite on OPFS from workers. (On 1 December 2026
- * it failed headless with an access handle already open on its pool file;
- * the Solid port did not touch it.)
+ * framework-free and drives SQLite on OPFS from workers. It provokes errors,
+ * which the browser logs; `browser-checks.ts` runs it as a lab.
  */
 const skipped = new Set(["lab-storage.html"])
 const pages =

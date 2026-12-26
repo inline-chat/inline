@@ -79,7 +79,7 @@ try {
       await page.waitForTimeout(500)
     }
     const done = snapshot?.status === "done"
-    if (!done || (snapshot?.failed ?? 0) > 0) failures++
+    if (!done || (snapshot?.failed ?? 0) > 0 || errors.length > 0) failures++
     if (repeat > 1) {
       console.log(`run ${run + 1}: ${snapshot?.status ?? "no lab"} passed ${snapshot?.passed ?? 0} failed ${snapshot?.failed ?? 0}${done ? "" : ` (${snapshot?.message ?? "timed out"})`}`)
       if ((snapshot?.failed ?? 0) > 0) console.log(failedRows(snapshot?.table))

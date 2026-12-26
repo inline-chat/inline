@@ -4,6 +4,7 @@ import {
   createOpfsSqlitePersistenceStore,
   eraseOpfsSqliteReplica,
   InlineSqliteUnavailableError,
+  isDamaged,
 } from "@inline/client/sqlite"
 
 type Request =
@@ -50,6 +51,7 @@ self.addEventListener("message", (event: MessageEvent<Request>) => {
         id: request.id,
         ok: false,
         reason: error instanceof InlineSqliteUnavailableError ? error.reason : "other",
+        damaged: isDamaged(error),
         message: error instanceof Error ? error.message : String(error),
         cause:
           error instanceof Error && error.cause instanceof Error
