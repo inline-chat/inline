@@ -82,7 +82,7 @@ Nothing asks on load. `prompt.requestPermission(userGesture(event))` from a clic
 
 - The permission prompt appears only from the click, in Chrome, Firefox and Safari; Firefox and Safari refuse prompts without a gesture.
 - Clicking a notification focuses the tab (and its window) and opens the chat at the message; in Safari and Firefox the focus may be refused when the tab is in another window.
-- A second `show` with the same tag replaces rather than stacks (Chrome, Firefox; Safari on macOS ignores `tag` in some versions).
+- A chat has one notification: messages that follow each other within 10 s change it in place, with a count and one sound (Chrome, Firefox; Safari on macOS ignores `tag` in some versions).
 - `close(tag)` on read removes the notification from the OS notification center, not only from the page.
 - Two tabs: only the leader shows; reading in a follower tab while the leader tab is hidden does not notify.
 - Title prefix and favicon in each tab; the app badge when installed as a PWA.
