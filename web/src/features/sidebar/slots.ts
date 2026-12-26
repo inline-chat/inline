@@ -44,12 +44,3 @@ export const assignSlots = (previous: SlotKeys, window: readonly RowKey[], slack
   if (next.length === previous.length && next.every((key, index) => key === previous[index])) return previous
   return next
 }
-
-/** Keys of `next` that `previous` did not show: the slots that must update. */
-export const enteringKeys = (previous: SlotKeys, next: SlotKeys): RowKey[] => {
-  if (previous === next) return []
-  const before = new Set(previous)
-  const entering: RowKey[] = []
-  for (const key of next) if (key !== undefined && !before.has(key)) entering.push(key)
-  return entering
-}

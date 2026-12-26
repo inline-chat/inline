@@ -1,6 +1,6 @@
 import type { RowKey } from "@inline/core-protocol"
 import { describe, expect, it } from "vitest"
-import { assignSlots, enteringKeys } from "./slots"
+import { assignSlots } from "./slots"
 
 const k = (...ns: number[]) => ns.map((n) => `dialog:${n}` as RowKey)
 
@@ -32,11 +32,5 @@ describe("assignSlots", () => {
     const big = assignSlots([], k(...Array.from({ length: 40 }, (_, i) => i)))
     const small = assignSlots(big, k(0, 1), 4)
     expect(small).toEqual(k(0, 1))
-  })
-
-  it("names the keys a new assignment shows that the old did not", () => {
-    const first = assignSlots([], k(1, 2, 3))
-    expect(enteringKeys(first, assignSlots(first, k(2, 3, 4)))).toEqual(k(4))
-    expect(enteringKeys(first, first)).toEqual([])
   })
 })

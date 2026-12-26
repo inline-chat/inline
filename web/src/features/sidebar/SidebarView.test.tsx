@@ -293,27 +293,14 @@ describe("SidebarView", () => {
     const elements = options()
     for (const row of [16, 20, 24]) scrollTo(row * 40)
     expect(handle.snapshot()!.slots).toBe(slots)
-    expect(handle.snapshot()!.lite).toBe(0)
     expect(options()).toEqual(elements)
     expect(rowOf(34)?.textContent).toContain("Chat 34")
     expect(rowOf(34)?.hidden).toBe(false)
   })
 
-  it("a fling draws entering rows lite, then fills them in where they are", async () => {
+  it("a long jump draws the chats it lands on in full", () => {
     scrollTo(40 * 40)
-    const lite = handle.snapshot()!.lite
-    expect(lite).toBeGreaterThan(0)
-    // Lite: the picture and the title, no badge or preview line.
     const row = rowOf(42)!
-    expect(row.querySelector("svg")).not.toBeNull()
-    expect(row.textContent).toBe("Chat 42")
-    expect(row.getAttribute("aria-label")).toBe("Chat 42")
-    // Settles 120 ms after the last fast scroll, then fills in a few rows per frame.
-    await vi.waitFor(() => {
-      update(() => {})
-      expect(handle.snapshot()!.lite).toBe(0)
-    }, 5_000)
-    expect(rowOf(42)).toBe(row)
     expect(row.getAttribute("aria-label")).toBe("Chat 42, 1 unread")
     // Title and badge.
     expect(row.textContent).toBe("Chat 421")

@@ -26,9 +26,6 @@ export type SidebarSnapshot = {
   readonly typeahead: string
   /** Recycled row elements, including empty spares. */
   readonly slots: number
-  /** Rows drawn lite (fast scroll), not yet filled in. */
-  readonly lite: number
-  readonly fast: boolean
 }
 
 export class SidebarHandle {

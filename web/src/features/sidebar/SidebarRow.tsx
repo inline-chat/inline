@@ -1,15 +1,14 @@
 /**
  * One recycled row (a slot). It is created once per slot and swaps which
- * chat it shows (`controller.slot(i)`), so scrolling reuses the DOM: text
+ * chat it shows (`controller.keyAt(i)`), so scrolling reuses the DOM: text
  * and attributes change, nothing mounts. The component runs once; each DOM
  * binding reads the slot's signals (its view, its item, whether it is the
  * context menu's target, its compose activity) directly, so a change to one
  * chat updates that row's text and attributes and runs no component, and a
  * reorder touches no row binding: the controller positions rows from
- * outside. While the list scrolls fast, a row entering is drawn lite (the
- * picture without a photo, and the title) and filled in when scrolling settles.
+ * outside.
  *
- * The row element itself never changes for a slot (empty, loading, lite and
+ * The row element itself never changes for a slot (empty, loading and
  * full are attributes and children of the same element), so the controller's
  * part keeps it and focus stays on it.
  *
@@ -43,26 +42,22 @@ export type SidebarRowProps = {
 
 export function SidebarRow(props: SidebarRowProps) {
   // Per-slot and per-key signals, cached by the controller and the model: reading them is a map lookup.
-  const view = () => props.controller.slot(props.slot).get()
-  const item = () => props.controller.itemOf(view().key).get()
-  const activity = () => props.controller.activityOf(view().key).get()
-  const contextTarget = () => props.controller.contextTargetOf(view().key).get()
+  const key = () => props.controller.keyAt(props.slot).get()
+  const item = () => props.controller.itemOf(key()).get()
+  const activity = () => props.controller.activityOf(key()).get()
+  const contextTarget = () => props.controller.contextTargetOf(key()).get()
   const compact = () => !props.controller.metrics.showsPreview
   const dot = () => props.unreadStyle === "dot"
   const pinMark = () => props.controller.pinMarks.get() && item()?.pinned === true
-  /** The item while the row is drawn lite; undefined otherwise. */
-  const lite = () => (view().lite ? item() : undefined)
-  /** The item while the row is drawn in full; undefined while empty, loading or lite. */
-  const full = () => (view().lite ? undefined : item())
   const closable = () => {
-    const current = full()
+    const current = item()
     return current !== undefined && props.controller.closable(current)
   }
   const label = () => {
-    if (view().key === undefined) return undefined
+    if (key() === undefined) return undefined
     const current = item()
     if (!current) return "Chat"
-    return view().lite ? current.title : rowLabel(current, activity()?.text)
+    return rowLabel(current, activity()?.text)
   }
   const selected = () => {
     const current = item()
@@ -71,83 +66,69 @@ export function SidebarRow(props: SidebarRowProps) {
   return (
     <div
       ref={attach(props.controller.slotPart(props.slot))}
-      hidden={view().key === undefined}
+      hidden={key() === undefined}
       aria-label={label()}
       aria-selected={selected()}
       {...sx(
         styles.row,
         compact() ? styles.rowCompact : styles.rowStandard,
-        view().key === undefined && styles.empty,
+        key() === undefined && styles.empty,
         !!item()?.selected && styles.selected,
         closable() && styles.closable,
-        full() !== undefined && contextTarget() && styles.contextTarget,
+        item() !== undefined && contextTarget() && styles.contextTarget,
       )}
     >
-      <Switch>
-        <Match when={lite()}>
-          {(current) => (
-            <>
-              <SidebarAvatar avatar={current().avatar} title={current().title} compact={compact()} lite />
-              <div aria-hidden="true" {...stylex.attrs(styles.text)}>
+      <Show when={item()}>
+        {(current) => (
+          <>
+            <Show when={dot() && current().hasUnread}>
+              <span
+                aria-hidden="true"
+                {...sx(styles.leadingDot, current().prominent ? styles.prominentFill : styles.mutedDot)}
+              />
+            </Show>
+            <SidebarAvatar avatar={current().avatar} title={current().title} compact={compact()} />
+            <div aria-hidden="true" {...stylex.attrs(styles.text)}>
+              <div {...stylex.attrs(styles.line)}>
                 <span dir="auto" {...stylex.attrs(styles.title)}>
                   {current().title}
                 </span>
-              </div>
-            </>
-          )}
-        </Match>
-        <Match when={full()}>
-          {(current) => (
-            <>
-              <Show when={dot() && current().hasUnread}>
-                <span
-                  aria-hidden="true"
-                  {...sx(styles.leadingDot, current().prominent ? styles.prominentFill : styles.mutedDot)}
-                />
-              </Show>
-              <SidebarAvatar avatar={current().avatar} title={current().title} compact={compact()} />
-              <div aria-hidden="true" {...stylex.attrs(styles.text)}>
-                <div {...stylex.attrs(styles.line)}>
-                  <span dir="auto" {...stylex.attrs(styles.title)}>
-                    {current().title}
+                <Show
+                  when={compact()}
+                  fallback={
+                    <Show when={!current().hasUnread && pinMark()}>
+                      <PinIcon style={styles.pin} />
+                    </Show>
+                  }
+                >
+                  <span {...stylex.attrs(styles.trailing)}>
+                    <Show when={activity()}>{(status) => <ActivityIndicator kind={status().kind} />}</Show>
+                    <Trailing item={current()} showCount={!dot()} pin={pinMark()} />
                   </span>
-                  <Show
-                    when={compact()}
-                    fallback={
-                      <Show when={!current().hasUnread && pinMark()}>
-                        <PinIcon style={styles.pin} />
-                      </Show>
-                    }
-                  >
+                </Show>
+              </div>
+              <Show when={!compact()}>
+                <div {...stylex.attrs(styles.line, styles.previewLine)}>
+                  <Show when={activity()} fallback={<Preview preview={current().preview} />}>
+                    {(status) => <ActivityPreview status={status()} />}
+                  </Show>
+                  <Show when={current().hasUnread || activityBadge(current())}>
                     <span {...stylex.attrs(styles.trailing)}>
-                      <Show when={activity()}>{(status) => <ActivityIndicator kind={status().kind} />}</Show>
                       <Trailing item={current()} showCount={!dot()} pin={pinMark()} />
                     </span>
                   </Show>
                 </div>
-                <Show when={!compact()}>
-                  <div {...stylex.attrs(styles.line, styles.previewLine)}>
-                    <Show when={activity()} fallback={<Preview preview={current().preview} />}>
-                      {(status) => <ActivityPreview status={status()} />}
-                    </Show>
-                    <Show when={current().hasUnread || activityBadge(current())}>
-                      <span {...stylex.attrs(styles.trailing)}>
-                        <Trailing item={current()} showCount={!dot()} pin={pinMark()} />
-                      </span>
-                    </Show>
-                  </div>
-                </Show>
-              </div>
-              {/* Pointer only: an option holds no controls. Delete and the row's menu do the same. */}
-              <Show when={closable()}>
-                <span aria-hidden="true" title="Close from Sidebar. Find this chat again in All Chats." data-row-close="" {...stylex.attrs(styles.close)}>
-                  <CloseIcon size={11} />
-                </span>
               </Show>
-            </>
-          )}
-        </Match>
-      </Switch>
+            </div>
+            {/* Pointer only: an option holds no controls. Delete and the row's menu do the same. */}
+            <Show when={closable()}>
+              <span aria-hidden="true" title="Close from Sidebar. Find this chat again in All Chats." data-row-close="" {...stylex.attrs(styles.close)}>
+                <CloseIcon size={11} />
+              </span>
+            </Show>
+          </>
+        )}
+      </Show>
     </div>
   )
 }
@@ -270,12 +251,12 @@ function ActivityIndicator(props: { kind: SidebarActivityStatus["kind"] }) {
 /**
  * A person's photo or letter on their color, or a thread's emoji or symbol
  * (bare in compact rows, as on the Mac). The box has its size before any
- * image loads; `lite` leaves the photo out.
+ * image loads.
  */
-export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compact: boolean; lite?: boolean }) {
+export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compact: boolean }) {
   const sizeStyle = () => (props.compact ? styles.avatarCompact : styles.avatarStandard)
   const person = () => (props.avatar.kind === "user" ? props.avatar : undefined)
-  const { photo, missing } = shownPhoto(() => (props.lite ? undefined : person()?.photoUrl))
+  const { photo, missing } = shownPhoto(() => person()?.photoUrl)
   const thread = () => (props.avatar.kind === "chat" ? props.avatar : undefined)
   const face = () => avatarFace(props.title, person()?.seed ?? "")
   const faceColors = () => dynamic.colors(face().colors.gradientTop, face().colors.background, face().colors.border)

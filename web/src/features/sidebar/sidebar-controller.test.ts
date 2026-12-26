@@ -152,44 +152,17 @@ describe("SidebarController", () => {
     expect(s.controller.slotKeys.peek()).toBe(slots)
     // Three rows down: the window grows at the bottom (the first row stays as
     // the current row), so every slot keeps its key and new slots are added.
-    s.controller.scrolled(rowTop(3, 40))
+    s.controller.setViewport(rowTop(3, 40), 406)
     const grown = s.controller.slotKeys.peek()
     expect(grown.slice(0, 12)).toEqual(slots)
-    // Twenty rows further, four at a time (slow): rows leaving free slots for
-    // rows entering; the slot count holds and nothing is drawn lite.
-    for (const row of [7, 11, 15, 19, 23]) s.controller.scrolled(rowTop(row, 40))
+    // Twenty rows further, four at a time: rows leaving free slots for
+    // rows entering; the slot count holds.
+    for (const row of [7, 11, 15, 19, 23]) s.controller.setViewport(rowTop(row, 40), 406)
     const after = s.controller.slotKeys.peek()
     expect(after.length).toBe(grown.length)
     expect(new Set(after).size).toBe(after.length)
     expect(after).toContain(s.controller.currentKey.peek())
-    for (let slot = 0; slot < after.length; slot++) {
-      const view = s.controller.slot(slot).peek()
-      expect(view.key).toBe(after[slot])
-      expect(view.lite).toBe(false)
-    }
-  })
-
-  it("draws rows lite while scrolling fast and fills them in a few per frame after", () => {
-    const s = setup()
-    const { rows, dialogs } = seed(5000)
-    s.deliver(rows, dialogs)
-    s.controller.scrolled(rowTop(1000, 40))
-    const lite = () => s.controller.slotKeys.peek().filter((_, slot) => s.controller.slot(slot).peek().lite).length
-    expect(s.controller.snapshot().fast).toBe(true)
-    expect(lite()).toBeGreaterThan(8)
-    // A small move while still fast keeps lite; then scrolling settles.
-    s.controller.scrolled(rowTop(1001, 40))
-    s.clock.advance(120)
-    expect(s.controller.snapshot().fast).toBe(false)
-    const before = lite()
-    s.clock.advance(16)
-    expect(lite()).toBe(Math.max(0, before - 8))
-    s.clock.advance(16 * 10)
-    expect(lite()).toBe(0)
-    // A slow scroll draws full rows.
-    s.controller.scrolled(rowTop(1003, 40))
-    expect(lite()).toBe(0)
-    expect(s.controller.snapshot().lite).toBe(0)
+    after.forEach((key, slot) => expect(s.controller.keyAt(slot).peek()).toBe(key))
   })
 
   it("is loading, not empty, until the core answers, and holds the list across a mode switch", () => {

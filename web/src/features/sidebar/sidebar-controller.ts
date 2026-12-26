@@ -2,7 +2,7 @@
  * The sidebar list's controller: windowing, roving focus, keyboard,
  * typeahead, pointer activation, the context menu target and the "unread
  * below" state. Framework-free; the view renders `slotCount` recycled rows
- * (`slot(i)` says which key each shows; see slots.ts) and hands elements to
+ * (`keyAt(i)` says which chat each shows; see slots.ts) and hands elements to
  * the parts (`scroller`, `listbox`, `slotPart(i)`).
  *
  * What it reads from the model, and nothing else: `items` (the core's
@@ -12,10 +12,6 @@
  *
  * Rows are positioned here, imperatively (`transform`, `aria-posinset`,
  * `tabindex`), so a reorder moves elements without rendering a row body.
- *
- * While the list scrolls faster than half a viewport per event, rows that
- * enter are drawn "lite" (title and avatar color only) and filled in a few
- * per frame once scrolling settles.
  */
 
 import type { RowKey } from "@inline/core-protocol"
@@ -77,7 +73,7 @@ import {
 } from "./keyboard"
 import { LIST_LABEL } from "./labels"
 import { dragRow, type Arrangement } from "./reorder"
-import { assignSlots, enteringKeys, type SlotKeys } from "./slots"
+import { assignSlots, type SlotKeys } from "./slots"
 import { TitleTypeahead } from "./typeahead"
 
 /** The part of `SidebarModel` the list uses. */
@@ -144,24 +140,11 @@ const prefersReducedMotion = (): boolean =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
 
 const EMPTY_INDICES: readonly number[] = Object.freeze([])
-const EMPTY_KEYS: ReadonlySet<RowKey> = new Set()
 const NO_ITEM: ReadSignal<SidebarItem | undefined> = computed(() => undefined)
 const NO_TARGET: ReadSignal<boolean> = computed(() => false)
 const NO_ACTIVITY: ReadSignal<SidebarActivityStatus | undefined> = computed(() => undefined)
 /** Cached activity signals kept at most; past it the cache is dropped and rows get fresh ones. */
 const ACTIVITY_CACHE_LIMIT = 1024
-
-/** A scroll event that moves more than this share of the viewport is fast. */
-const FAST_SCROLL_FRACTION = 0.5
-/** Fast scrolling ends this long after the last fast event. */
-const SETTLE_MS = 120
-/** Lite rows filled in per frame after scrolling settles. */
-const FILL_PER_FRAME = 8
-
-/** What one recycled row shows. */
-export type SlotView = { readonly key: RowKey | undefined; readonly lite: boolean }
-
-const EMPTY_SLOT: SlotView = Object.freeze({ key: undefined, lite: false })
 
 /** After a list change: soon, but in its own task. */
 const UNREAD_COUNT_DELAY = 50
@@ -227,14 +210,9 @@ export class SidebarController {
   readonly #slotElements: (HTMLElement | undefined)[] = []
   readonly #slotOfElement = new WeakMap<Element, number>()
   readonly #slotParts: Part[] = []
-  readonly #slotViews: ReadSignal<SlotView>[] = []
+  readonly #slotKeySignals: ReadSignal<RowKey | undefined>[] = []
   readonly #slotIndex: ReadSignal<ReadonlyMap<RowKey, number>>
-  readonly #lite = signal<ReadonlySet<RowKey>>(EMPTY_KEYS)
-  readonly #settleTimer: Timer
-  readonly #fillTimer: Timer
   readonly #warmTimer: Timer
-  #fast = false
-  #fillFrame: number | undefined
   readonly #contextSignals = new Map<RowKey, ReadSignal<boolean>>()
   readonly #disposers: Dispose[] = []
   /** The keys as the model has them, and how a drag shows them (`reorder.ts`). */
@@ -261,8 +239,6 @@ export class SidebarController {
     this.#typeahead = new TitleTypeahead(options.clock ? { clock: options.clock } : {})
     this.#unreadTimer = new Timer(options.clock ?? systemClock)
     this.#unreadScrollTimer = new Timer(options.clock ?? systemClock)
-    this.#settleTimer = new Timer(options.clock ?? systemClock)
-    this.#fillTimer = new Timer(options.clock ?? systemClock)
     this.#warmTimer = new Timer(options.clock ?? systemClock)
     this.mode = this.model.mode
     this.hasFocus = this.#hasFocus
@@ -449,9 +425,6 @@ export class SidebarController {
       () => {
         this.#unreadTimer.stop()
         this.#unreadScrollTimer.stop()
-        this.#settleTimer.stop()
-        this.#fillTimer.stop()
-        if (this.#fillFrame !== undefined) cancelAnimationFrame(this.#fillFrame)
       },
     )
     // Reveal the selected chat when the selection changes from elsewhere
@@ -534,21 +507,9 @@ export class SidebarController {
     return key === undefined ? NO_ITEM : this.model.item(key)
   }
 
-  /** What recycled row `slot` shows. Per slot, so a slot's bindings run only when its key or lite flag changes. */
-  slot(slot: number): ReadSignal<SlotView> {
-    let view = this.#slotViews[slot]
-    if (!view) {
-      view = computed(
-        () => {
-          const key = this.slotKeys.get()[slot]
-          if (key === undefined) return EMPTY_SLOT
-          return { key, lite: this.#lite.get().has(key) }
-        },
-        { equals: (a, b) => a.key === b.key && a.lite === b.lite },
-      )
-      this.#slotViews[slot] = view
-    }
-    return view
+  /** The chat recycled row `slot` shows. Per slot, so a slot's bindings run only when its key changes. */
+  keyAt(slot: number): ReadSignal<RowKey | undefined> {
+    return (this.#slotKeySignals[slot] ??= computed(() => this.slotKeys.get()[slot]))
   }
 
   /** The option element of recycled row `slot`. Stable per slot. */
@@ -733,27 +694,6 @@ export class SidebarController {
     return true
   }
 
-  /**
-   * A scroll event at `top`. A move of more than half the viewport marks the
-   * scroll fast: rows entering the window are drawn lite until it settles.
-   */
-  scrolled(top: number): void {
-    const height = this.#viewportHeight.peek()
-    const delta = Math.abs(top - this.#scrollTop.peek())
-    if (height > 0 && delta > height * FAST_SCROLL_FRACTION) this.#fast = true
-    if (this.#fast) this.#settleTimer.start(SETTLE_MS, () => this.#settle())
-    batch(() => {
-      const before = this.slotKeys.peek()
-      this.#scrollTop.set(top)
-      if (!this.#fast) return
-      const entering = enteringKeys(before, this.slotKeys.peek())
-      if (entering.length === 0) return
-      const lite = new Set(this.#lite.peek())
-      for (const key of entering) lite.add(key)
-      this.#lite.set(lite)
-    })
-  }
-
   /** The scroll position and height, as the scroller reports them. Tests call it directly. */
   setViewport(scrollTop: number, height: number): void {
     batch(() => {
@@ -781,8 +721,6 @@ export class SidebarController {
       contextKey: this.#contextKey.peek(),
       typeahead: this.#typeahead.buffer,
       slots: this.slotCount.peek(),
-      lite: this.#lite.peek().size,
-      fast: this.#fast,
     }
   }
 
@@ -910,50 +848,6 @@ export class SidebarController {
     })
   }
 
-  /** Fast scrolling ended: fill lite rows in, a few per frame, visible ones first. */
-  #settle(): void {
-    this.#fast = false
-    this.#scheduleFill()
-  }
-
-  #scheduleFill(): void {
-    if (this.#disposed || this.#fillFrame !== undefined || this.#fillTimer.running) return
-    const step = () => {
-      this.#fillFrame = undefined
-      this.#fillStep()
-    }
-    if (typeof requestAnimationFrame === "function") this.#fillFrame = requestAnimationFrame(step)
-    else this.#fillTimer.start(16, step)
-  }
-
-  #fillStep(): void {
-    if (this.#disposed || this.#fast) return
-    const lite = this.#lite.peek()
-    if (lite.size === 0) return
-    const shown = this.#slotIndex.peek()
-    const visible = visibleRange(
-      { scrollTop: this.#scrollTop.peek(), height: this.#viewportHeight.peek() },
-      this.displayKeys.peek().length,
-      this.metrics.rowHeight,
-      0,
-      this.gap.peek(),
-    )
-    const index = this.#index.peek()
-    const order = [...lite]
-      .filter((key) => shown.has(key))
-      .sort((a, b) => {
-        const rank = (key: RowKey) => {
-          const at = index.get(key) ?? Infinity
-          return at >= visible.first && at < visible.last ? at : at + 1e9
-        }
-        return rank(a) - rank(b)
-      })
-    // Keys that left the window are dropped from the set too.
-    const next = new Set(order.slice(FILL_PER_FRAME))
-    this.#lite.set(next.size === 0 ? EMPTY_KEYS : next)
-    if (next.size > 0) this.#scheduleFill()
-  }
-
   /** Each timer debounces its own trigger: list and unread changes, scrolling. */
   #scheduleUnreadCount(timer: Timer, delay: number): void {
     if (this.#disposed) return
@@ -996,7 +890,7 @@ export class SidebarController {
   #attachScroller(element: HTMLElement): Dispose {
     this.#scroller = element
     this.#startScroll()
-    const onScroll = () => this.scrolled(element.scrollTop)
+    const onScroll = () => this.#scrollTop.set(element.scrollTop)
     element.addEventListener("scroll", onScroll, { passive: true })
     const resize =
       typeof ResizeObserver === "function"
