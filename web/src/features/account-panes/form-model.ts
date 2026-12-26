@@ -11,7 +11,7 @@
 import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, RowKey, SpaceRow, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
-import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
+import { computed, effect, signal, untracked, type ReadSignal, type Signal } from "@inline/reactive"
 import { DialogController } from "@inline/ui"
 import type { AccountSession } from "@inline/view/features"
 import { actionHandle, isOnline, type ActionHandle, type ActionOutcome } from "@inline/view/features"
@@ -272,30 +272,60 @@ export class SpaceGroups {
 }
 
 /**
+ * A list only the server has: asked for once connected (a settings page opened
+ * at startup comes before the connection), and again by hand after a refusal,
+ * which `load` keeps.
+ */
+export class ServerList<T> {
+  readonly rows = signal<readonly T[] | undefined>(undefined)
+  readonly load: ActionForm
+  /** No network, so there is nothing to wait for. */
+  readonly offline: ReadSignal<boolean>
+  readonly #fetch: (form: ActionForm) => Promise<readonly T[] | undefined>
+  readonly #stop: () => void
+
+  constructor(session: AccountSession, fetch: (form: ActionForm) => Promise<readonly T[] | undefined>) {
+    this.load = new ActionForm(session)
+    this.#fetch = fetch
+    this.offline = computed(() => session.coreResource.get()?.connection === "waitingForNetwork")
+    this.#stop = effect(() => {
+      if (isOnline(session.coreResource.get()?.connection) && this.rows.peek() === undefined) void untracked(() => this.refresh())
+    })
+  }
+
+  async refresh(): Promise<void> {
+    if (this.load.busy.peek()) return
+    const rows = await this.#fetch(this.load)
+    if (rows) this.rows.set(rows)
+  }
+
+  dispose(): void {
+    this.#stop()
+    this.load.dispose()
+  }
+}
+
+/**
  * The bots this account made (Mac Settings > Bots): listed from the server,
  * made with a name and a username ending in "bot", their token shown on
  * request (or replaced, which revokes the old one), deleted.
  */
 export class BotList {
   readonly form: ActionForm
-  readonly bots = signal<readonly BotSummary[] | undefined>(undefined)
+  readonly list: ServerList<BotSummary>
   /** The token on screen, for one bot at a time. */
   readonly token = signal<{ botUserId: UserID; token: string } | undefined>(undefined)
 
-  readonly #stop: () => void
-
   constructor(session: AccountSession) {
     this.form = new ActionForm(session)
-    // Loads once connected (Settings opened at startup comes before the connection).
-    this.#stop = effect(() => {
-      if (!isOnline(session.coreResource.get()?.connection) || this.bots.peek() !== undefined || this.form.busy.peek()) return
-      void untracked(() => this.load())
+    this.list = new ServerList(session, async (form) => {
+      const outcome = await form.run({ kind: "listBots" }, "load your bots")
+      return outcome && (outcome.bots ?? [])
     })
   }
 
-  async load(): Promise<void> {
-    const outcome = await this.form.run({ kind: "listBots" }, "load your bots")
-    if (outcome) this.bots.set(outcome.bots ?? [])
+  get bots(): Signal<readonly BotSummary[] | undefined> {
+    return this.list.rows
   }
 
   async create(name: string, username: string): Promise<boolean> {
@@ -312,7 +342,10 @@ export class BotList {
     if (!outcome) return false
     const made = outcome.bots?.[0]
     if (made) {
-      this.bots.set([...(this.bots.peek() ?? []), made])
+      const bots = this.bots.peek()
+      if (bots) this.bots.set([...bots, made])
+      // The other bots are not here yet: ask for all of them.
+      else void this.list.refresh()
       if (outcome.token) this.token.set({ botUserId: made.userId, token: outcome.token })
     }
     return true
@@ -371,7 +404,7 @@ export class BotList {
   }
 
   dispose(): void {
-    this.#stop()
+    this.list.dispose()
     this.form.dispose()
     this.token.set(undefined)
   }
@@ -499,24 +532,17 @@ export const inviteTokenFrom = (value: string): string | undefined => {
 
 /** The account's signed-in devices: loaded when made, refreshed after a sign-out. */
 export class DeviceList {
-  readonly sessions = signal<readonly DeviceSession[] | undefined>(undefined)
+  readonly list: ServerList<DeviceSession>
   readonly form: ActionForm
   readonly revoking = signal<string | undefined>(undefined)
 
-  readonly #stop: () => void
-
   constructor(session: AccountSession) {
     this.form = new ActionForm(session)
-    // Loads once connected (a settings page opened at startup is often first).
-    this.#stop = effect(() => {
-      if (!isOnline(session.coreResource.get()?.connection) || this.sessions.peek() !== undefined || this.form.busy.peek()) return
-      void untracked(() => this.load())
-    })
+    this.list = new ServerList(session, async (form) => (await form.run({ kind: "listSessions" }, "list your devices"))?.sessions)
   }
 
-  async load(): Promise<void> {
-    const outcome = await this.form.run({ kind: "listSessions" }, "list your devices")
-    if (outcome?.sessions) this.sessions.set(outcome.sessions)
+  get sessions(): Signal<readonly DeviceSession[] | undefined> {
+    return this.list.rows
   }
 
   async signOut(sessionId: string): Promise<void> {
@@ -527,7 +553,7 @@ export class DeviceList {
   }
 
   dispose(): void {
-    this.#stop()
+    this.list.dispose()
     this.form.dispose()
   }
 }

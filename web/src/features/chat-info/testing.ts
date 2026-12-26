@@ -19,6 +19,7 @@ import type {
   Command,
   ComposeActivity,
   CoreEndpoint,
+  CoreResource,
   DialogRow,
   Intent,
   IntentRejection,
@@ -84,6 +85,7 @@ export class FakeChatCore {
   readonly #members = new Map<SpaceID, { members: SpaceMemberInput[]; roster: RosterState }>()
   readonly #groups = new Map<string, UserGroupRow>()
   #spaces: readonly SpaceRow[] = []
+  #connection: CoreResource["connection"] | undefined
   #compose: ComposeActivity[] = []
   readonly #chatMedia = new Map<string, { rows: MessageRow[]; resource: Omit<ChatMediaResource, "kind"> }>()
   /** `ensure` commands, in order. */
@@ -170,6 +172,12 @@ export class FakeChatCore {
   /** The account's spaces, all of them. */
   setSpaces(rows: readonly SpaceRow[]): void {
     this.#spaces = rows
+    this.publish()
+  }
+
+  /** Until this is set, the core says nothing about itself. */
+  setConnection(connection: CoreResource["connection"]): void {
+    this.#connection = connection
     this.publish()
   }
 
@@ -280,6 +288,10 @@ export class FakeChatCore {
         return this.#chatParticipants(query.chatId)
       case "spaceMembers":
         return this.#spaceMembers(query.spaceId)
+      case "core":
+        return this.#connection === undefined
+          ? { keys: [], rows: [] }
+          : { keys: [], rows: [], resource: { kind: "core", phase: "ready", connection: this.#connection, storage: "persistent", buildId: "test" } }
       case "spaces":
         return { keys: this.#spaces.map(rowKeyOf), rows: [...this.#spaces] }
       case "userGroups": {

@@ -34,7 +34,7 @@ import { canDeleteChat } from "../chat/chat-exit"
 import { ChatExitLauncher } from "../chat/ChatExitDialog"
 import { AddPeopleBody } from "../chat-info"
 import { ConfirmDialog } from "./ConfirmDialog"
-import { ActionForm, BotList, Confirmation, DeviceList, SpaceGroups, SpaceInvites, ThreadPlacement, UserProfile } from "./form-model"
+import { ActionForm, BotList, Confirmation, DeviceList, type ServerList, SpaceGroups, SpaceInvites, ThreadPlacement, UserProfile } from "./form-model"
 import type { CreateSpaceForm, NewThreadForm } from "./page-forms"
 
 type Common = {
@@ -102,6 +102,26 @@ function ErrorText(props: { form: ActionForm }) {
     <p role="alert" aria-live="polite" {...sx(styles.error, !error() && styles.hidden)}>
       {error() ?? ""}
     </p>
+  )
+}
+
+/** What a server's list says until its rows are here: that it loads, or why it cannot and Try Again. */
+function ServerListStatus<T>(props: { list: ServerList<T>; loading: string }) {
+  const failed = () => props.list.load.error.get() !== undefined
+  return (
+    <>
+      <ErrorText form={props.list.load} />
+      <Show
+        when={failed()}
+        fallback={<p {...stylex.attrs(styles.description)}>{props.list.offline.get() ? "You're offline." : props.loading}</p>}
+      >
+        <div {...stylex.attrs(styles.actions, styles.start)}>
+          <Button size="small" onClick={() => void props.list.refresh()}>
+            Try Again
+          </Button>
+        </div>
+      </Show>
+    </>
   )
 }
 
@@ -700,20 +720,7 @@ export function DeviceSessions(props: Common) {
       <ErrorText form={list.form} />
       <Show
         when={list.sessions.get()}
-        fallback={
-          <Show
-            when={list.form.busy.get()}
-            fallback={
-              <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Button size="small" onClick={() => void list.load()}>
-                  Show Devices
-                </Button>
-              </div>
-            }
-          >
-            <p {...stylex.attrs(styles.description)}>Loading devices…</p>
-          </Show>
-        }
+        fallback={<ServerListStatus list={list.list} loading="Loading devices…" />}
       >
         {(sessions) => (
           <ul {...stylex.attrs(styles.memberList)}>
@@ -1197,7 +1204,7 @@ export function BotsSection(props: Common) {
   return (
     <div {...stylex.attrs(styles.form)}>
       <Show when={bots() === undefined}>
-        <p {...stylex.attrs(styles.description)}>Loading your bots…</p>
+        <ServerListStatus list={model.list} loading="Loading your bots…" />
       </Show>
       <Show when={bots()?.length === 0}>
         <p {...stylex.attrs(styles.description)}>You have no bots yet.</p>

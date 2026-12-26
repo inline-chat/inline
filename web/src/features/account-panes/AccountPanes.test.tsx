@@ -8,7 +8,7 @@ import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
-import { SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
+import { BotsSection, DeviceSessions, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
 
 const me = userId("1")
 const ada = userId("2")
@@ -202,4 +202,35 @@ describe("a page whose subject is not there", () => {
     await settle()
     expect(document.body.textContent).toBe("NNiaSend Message")
   })
+})
+
+describe("lists only the server has", () => {
+  const connect = async () => {
+    h.core.setConnection("connected")
+    await settle()
+  }
+  for (const [name, view, kind, loading, answered] of [
+    ["bots", () => <BotsSection session={session} />, "listBots", "Loading your bots…", { bots: [] }],
+    ["devices", () => <DeviceSessions session={session} />, "listSessions", "Loading devices…", { sessions: [] }],
+  ] as const) {
+    it(`say why the ${name} are not here, and load them again on request`, async () => {
+      await show(view)
+      h.core.setConnection("waitingForNetwork")
+      await settle()
+      expect(document.body.textContent).toContain("You're offline.")
+      expect(sent(kind)).toEqual([])
+      await connect()
+      expect(sent(kind)).toHaveLength(1)
+      expect(document.body.textContent).toContain(loading)
+      await answer({ status: "rejected", reason: "server", message: "Not now." })
+      expect(document.body.textContent).toContain("Not now.")
+      expect(document.body.textContent).not.toContain(loading)
+      await press(button("Try Again"))
+      expect(sent(kind)).toHaveLength(2)
+      expect(document.body.textContent).toContain(loading)
+      await answer({ status: "confirmed", ...answered })
+      expect(document.body.textContent).not.toContain(loading)
+      expect(has("Try Again")).toBe(false)
+    })
+  }
 })
