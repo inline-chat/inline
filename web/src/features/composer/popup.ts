@@ -9,7 +9,8 @@ import { effect, untracked, type Dispose } from "@inline/reactive"
 import { hideLayer, placeLayer, showLayer, trackLayer, type Part, type Rect } from "@inline/ui"
 import type { ComposerModel } from "./model"
 
-const PLACEMENT = { placement: "top-start", offset: 6, padding: 8 } as const
+/** `maxHeight`: five rows and the list's padding. */
+const PLACEMENT = { placement: "top-start", offset: 6, padding: 8, maxHeight: 170 } as const
 
 /** The popup element's part (`popover="manual"`). */
 export const popupPart = (model: Pick<ComposerModel, "composer" | "autocomplete" | "surfaceElement">): Part => ({

@@ -243,6 +243,17 @@ describe("layer placement", () => {
     expect(layer.style.getPropertyValue("--ui-available-height")).toBe("256px")
   })
 
+  test("a list capped in height sits at the anchor, not where all its rows would reach", () => {
+    const anchor = mount(h("div", {}, "anchor"))
+    const layer = mount(h("div", {}, "layer"))
+    setRect(anchor, 10, 600, 50, 20)
+    setRect(layer, 0, 0, 100, 170)
+    Object.defineProperty(layer, "scrollHeight", { value: 300 })
+    placeLayer(layer, { anchor, placement: "top-start", offset: 6, maxHeight: 170, boundary: () => ({ x: 0, y: 0, width: 400, height: 800 }) })
+    expect(layer.style.top).toBe(`${600 - 6 - 170}px`)
+    expect(layer.style.getPropertyValue("--ui-available-height")).toBe("170px")
+  })
+
   test("reads the writing direction from the closest dir attribute", () => {
     const anchor = h("button", {}, "anchor")
     const layer = h("div", {}, "layer")

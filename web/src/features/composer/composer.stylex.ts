@@ -24,7 +24,5 @@ export const composerSize = stylex.defineVars({
   /** (minHeight - sendButton) / 2 */
   sendInset: "2px",
   suggestionRow: "32px",
-  /** Five rows and the list's padding. */
-  suggestionsMaxHeight: "170px",
   suggestionsWidth: "320px",
 })

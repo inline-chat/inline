@@ -11,6 +11,11 @@ export type AnchorSource = Element | Rect | (() => Element | Rect | null)
 export type PlaceOptions = Omit<PositionInput, "anchor" | "floating" | "boundary" | "dir"> & {
   anchor: AnchorSource
   boundary?: () => Rect
+  /**
+   * The tallest the layer gets before it scrolls. Give it here and not in the
+   * layer's styles: the place is worked out from the height all rows would take.
+   */
+  maxHeight?: number
 }
 
 const resolveAnchor = (source: AnchorSource): Rect | null => {
@@ -25,12 +30,13 @@ export const placeLayer = (floating: HTMLElement, options: PlaceOptions): Positi
   if (!anchor) return null
   const doc = floating.ownerDocument
   const measured = floating.getBoundingClientRect()
+  const cap = options.maxHeight ?? Infinity
   const result = computePosition({
     ...options,
     anchor,
     floating: {
       width: Math.max(measured.width, floating.scrollWidth),
-      height: Math.max(measured.height, floating.scrollHeight),
+      height: Math.min(cap, Math.max(measured.height, floating.scrollHeight)),
     },
     boundary: options.boundary?.() ?? viewportRect(doc),
     dir: directionOf(floating),
@@ -42,7 +48,7 @@ export const placeLayer = (floating: HTMLElement, options: PlaceOptions): Positi
   style.left = `${result.x}px`
   style.top = `${result.y}px`
   style.setProperty("--ui-available-width", `${result.maxWidth}px`)
-  style.setProperty("--ui-available-height", `${result.maxHeight}px`)
+  style.setProperty("--ui-available-height", `${Math.min(cap, result.maxHeight)}px`)
   if (result.arrow?.x !== undefined) style.setProperty("--ui-arrow-x", `${result.arrow.x}px`)
   if (result.arrow?.y !== undefined) style.setProperty("--ui-arrow-y", `${result.arrow.y}px`)
   floating.setAttribute("data-side", result.side)

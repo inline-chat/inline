@@ -89,7 +89,7 @@ const styles = stylex.create({
     borderStyle: "none",
     boxSizing: "border-box",
     inlineSize: `min(${composerSize.suggestionsWidth}, var(--ui-available-width, 100vw))`,
-    maxBlockSize: `min(${composerSize.suggestionsMaxHeight}, var(--ui-available-height, 50vh))`,
+    maxBlockSize: "var(--ui-available-height, 50vh)",
     overflowY: "auto",
     overscrollBehavior: "contain",
     color: color.label,
