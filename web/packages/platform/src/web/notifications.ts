@@ -3,9 +3,11 @@
  * those need a service worker registration's `showNotification`, which only
  * some browsers honor; the flags say so and `onAction` never fires.
  *
- * Identity: one tag per message. The browser replaces a notification with the
- * same tag; on top of that a tag already shown in this context is ignored, so
- * a replayed update cannot notify twice. Cross-tab de-duplication is the
+ * Identity: one tag per message; a tag already shown in this context is
+ * ignored, so a replayed update cannot notify twice. Page notifications have
+ * no groups, so a group (a conversation) has one notification, which shows
+ * its newest message and how many it stands for; messages that follow each
+ * other closely change it without a sound. Cross-tab de-duplication is the
  * caller's job (only the leader shows notifications, package 2H).
  */
 
@@ -25,6 +27,19 @@ import { toPermissionState, type PageNotificationLike, type PermissionStatusLike
 /** How many tags a context remembers for de-duplication. */
 export const SHOWN_TAG_MEMORY = 500
 
+/** A message this soon after the last one of its group makes no sound of its own. */
+export const BURST_MS = 10_000
+
+/** What is on screen for one group, or for one message that has none. */
+type Shown = {
+  readonly notification: PageNotificationLike
+  readonly data: NotificationData
+  /** The message it shows. */
+  readonly tag: string
+  /** The messages it stands for, the shown one last. */
+  readonly tags: string[]
+}
+
 export interface WebNotifications {
   readonly capability: Capability<Notifications>
   dispose(): void
@@ -37,7 +52,10 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
   }
 
   const permission = signal<NotificationPermissionState>(toPermissionState(api.permission))
-  const open = new Map<string, { notification: PageNotificationLike; data: NotificationData }>()
+  /** By the tag the browser knows it by: the group's, or the message's own. */
+  const open = new Map<string, Shown>()
+  /** When each group last showed a message. */
+  const lastShown = new Map<string, number>()
   const shownTags = new Set<string>()
   const clickListeners = new Set<(click: NotificationClick) => void>()
   let disposed = false
@@ -68,14 +86,25 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
     if (!oldest.done) shownTags.delete(oldest.value)
   }
 
-  const close = (tag: string) => {
-    const entry = open.get(tag)
+  const remove = (key: string) => {
+    const entry = open.get(key)
     if (!entry) return
-    open.delete(tag)
+    open.delete(key)
     try {
       entry.notification.close()
     } catch {
       // Already gone.
+    }
+  }
+
+  const close = (tag: string) => {
+    for (const [key, entry] of open) {
+      const index = entry.tags.indexOf(tag)
+      if (index < 0) continue
+      // An earlier message of the group: a newer one is what is on screen.
+      if (entry.tag !== tag) entry.tags.splice(index, 1)
+      else remove(key)
+      return
     }
   }
 
@@ -101,13 +130,20 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
       if (disposed) return false
       if (toPermissionState(api.permission) !== "granted") return false
       if (shownTags.has(request.tag)) return false
+      const key = request.group ?? request.tag
+      const now = env.clock.now()
+      const last = lastShown.get(key)
+      const burst = last !== undefined && now - last < BURST_MS && !request.urgent
+      // Within a burst the browser changes the notification with the same tag in place. Later, a new one is announced.
+      const tags = [...(open.get(key)?.tags ?? []), request.tag]
+      if (!burst) remove(key)
       let notification: PageNotificationLike
       try {
-        notification = new api(request.title, {
-          tag: request.tag,
+        notification = new api(tags.length > 1 ? `${request.title} · ${tags.length} new` : request.title, {
+          tag: key,
           ...(request.body !== undefined ? { body: request.body } : {}),
           ...(request.icon !== undefined ? { icon: request.icon } : {}),
-          ...(request.silent ? { silent: true } : {}),
+          ...(request.silent || burst ? { silent: true } : {}),
           ...(request.urgent ? { requireInteraction: true } : {}),
         })
       } catch {
@@ -116,24 +152,25 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
       }
       remember(request.tag)
       const data = request.data
-      open.set(request.tag, { notification, data })
+      open.set(key, { notification, data, tag: request.tag, tags })
+      if (request.group !== undefined) lastShown.set(key, now)
       notification.onclick = () => {
         try {
           env.window.focus()
         } catch {
           // Focus is best effort.
         }
-        close(request.tag)
+        remove(key)
         for (const listener of Array.from(clickListeners)) listener({ tag: request.tag, data })
       }
       notification.onclose = () => {
-        if (open.get(request.tag)?.notification === notification) open.delete(request.tag)
+        if (open.get(key)?.notification === notification) open.delete(key)
       }
       return true
     },
     close,
     closeWhere(match) {
-      for (const [tag, entry] of Array.from(open)) if (match(entry.data)) close(tag)
+      for (const [key, entry] of Array.from(open)) if (match(entry.data)) remove(key)
     },
     onClick(listener) {
       clickListeners.add(listener)
