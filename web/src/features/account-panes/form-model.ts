@@ -12,6 +12,7 @@ import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRow, RowKey, Spa
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
+import { DialogController } from "@inline/ui"
 import type { AccountSession } from "@inline/view/features"
 import { actionHandle, isOnline, type ActionHandle, type ActionOutcome } from "@inline/view/features"
 
@@ -81,6 +82,33 @@ export class ActionForm {
 
   dispose(): void {
     this.#disposed = true
+  }
+}
+
+/** An action that asks first: the alert (`ConfirmDialog`) and the action's own form, whose refusal the alert shows. */
+export class Confirmation {
+  readonly form: ActionForm
+  readonly dialog = new DialogController({ role: "alertdialog" })
+
+  constructor(session: AccountSession) {
+    this.form = new ActionForm(session)
+  }
+
+  ask(): void {
+    this.form.clearError()
+    this.dialog.open()
+  }
+
+  /** Run what was asked about. The alert closes once it is done, and stays to say why it was not. */
+  async confirm<T>(run: (form: ActionForm) => Promise<T | undefined>): Promise<T | undefined> {
+    const outcome = await run(this.form)
+    if (outcome !== undefined) this.dialog.close("action")
+    return outcome
+  }
+
+  dispose(): void {
+    this.form.dispose()
+    this.dialog.dispose()
   }
 }
 
@@ -165,8 +193,9 @@ export class ThreadPlacement {
     return this.#participants.peek()
   }
 
-  makePublic() {
-    return this.form.run({ kind: "setChatVisibility", chatId: this.chatId, isPublic: true }, "make the thread public")
+  /** `form`: the alert's that asked. */
+  makePublic(form: ActionForm) {
+    return form.run({ kind: "setChatVisibility", chatId: this.chatId, isPublic: true }, "make the thread public")
   }
 
   /** Private to these people (the server keeps the one who asks). */

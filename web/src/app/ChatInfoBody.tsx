@@ -92,6 +92,7 @@ export function ChatInfoBody(props: {
               title={chat()?.title ?? ""}
               emoji={chat()?.emoji}
               renaming={props.shell.renaming}
+              onDeleted={(title) => void props.shell.toasts.show({ duration: 4000, title })}
             />
           </Show>
         }

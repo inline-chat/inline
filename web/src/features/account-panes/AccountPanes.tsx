@@ -30,8 +30,10 @@ import type { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
+import { ChatExitLauncher } from "../chat/ChatExitDialog"
 import { AddPeopleBody } from "../chat-info"
-import { ActionForm, BotList, DeviceList, SpaceGroups, SpaceInvites, ThreadPlacement, UserProfile } from "./form-model"
+import { ConfirmDialog } from "./ConfirmDialog"
+import { ActionForm, BotList, Confirmation, DeviceList, SpaceGroups, SpaceInvites, ThreadPlacement, UserProfile } from "./form-model"
 import type { CreateSpaceForm, NewThreadForm } from "./page-forms"
 
 type Common = {
@@ -738,14 +740,19 @@ export function DeviceSessions(props: Common) {
 
 /** `renaming`: the thread Rename Thread was picked for. Its title field takes focus, its text selected. */
 export function ThreadSettings(
-  props: Common & { chatId: ChatID; title: string; emoji?: string | undefined; renaming: Signal<ChatID | undefined> },
+  props: Common & {
+    chatId: ChatID
+    title: string
+    emoji?: string | undefined
+    renaming: Signal<ChatID | undefined>
+    /** The thread is deleted, and this pane with it: "Chat deleted". */
+    onDeleted: (text: string) => void
+  },
 ) {
   const form = createModel(() => new ActionForm(props.session))
-  const remove = createModel(() => new ActionForm(props.session))
   const busy = () => form.busy.get()
-  const deleting = () => remove.busy.get()
-  // View-local: the delete button asks once before it deletes.
-  const [confirming, setConfirming] = createSignal(false)
+  // View-local: Delete Chat's alert, a fresh one each time it is asked for.
+  const [deleting, setDeleting] = createSignal<object | undefined>(undefined)
   const submit = async (event: FormSubmitEvent) => {
     event.preventDefault()
     const element = event.currentTarget
@@ -764,16 +771,6 @@ export function ThreadSettings(
         input.select()
       })
     })
-  }
-  const destroy = async () => {
-    if (!confirming()) {
-      setConfirming(true)
-      return
-    }
-    const { session, chatId } = props
-    const what = "delete the thread"
-    // The session closes the thread's panes, this one with them.
-    if (!(await remove.follow(() => session.exitChat(chatId, "delete", what), what))) setConfirming(false)
   }
   return (
     <>
@@ -807,19 +804,23 @@ export function ThreadSettings(
       </Show>
       <ThreadPlacementForm session={props.session} chatId={props.chatId} />
       <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
-        <ErrorText form={remove} />
         <div {...stylex.attrs(styles.actions, styles.start)}>
-          <Button variant="destructive" onClick={() => void destroy()} disabled={deleting()}>
-            {deleting() ? "Deleting…" : confirming() ? "Delete for Everyone" : "Delete Thread…"}
+          <Button variant="destructive" onClick={() => setDeleting({})}>
+            Delete Chat…
           </Button>
-          <Show when={confirming() && !deleting()}>
-            <Button onClick={() => setConfirming(false)}>Cancel</Button>
-          </Show>
         </div>
-        <Show when={confirming()}>
-          <p {...stylex.attrs(styles.description)}>The thread and its messages are deleted for everyone. This can't be undone.</p>
-        </Show>
       </div>
+      <Show when={deleting()} keyed>
+        {(_asked) => (
+          <ChatExitLauncher
+            session={props.session}
+            chatId={props.chatId}
+            exit="delete"
+            chatTitle={props.title.trim() || "New thread"}
+            onDone={(text) => props.onDeleted(text)}
+          />
+        )}
+      </Show>
     </>
   )
 }
@@ -836,9 +837,9 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
     const spaceId = chat()?.spaceId
     return spaceId !== undefined ? model().spaceMembers(spaceId).get() : noMembers
   }
-  // View-local: choosing who keeps a thread made private; Make Public asking once.
+  // View-local: choosing who keeps a thread made private.
   const [choosing, setChoosing] = createSignal(false)
-  const [confirmPublic, setConfirmPublic] = createSignal(false)
+  const publishing = createModel(() => new Confirmation(props.session))
   // The server lets the thread's creator or the space's admins change these; DMs have none.
   const editable = () => {
     const row = chat()
@@ -855,85 +856,85 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
   return (
     <Show when={editable()}>
       {(chat) => (
-        <Switch>
-          <Match when={choosing() ? current() : undefined}>
-            {(spaceId) => (
-              <PrivateMembersForm model={model()} spaceId={spaceId()} me={props.session.userId} onDone={() => setChoosing(false)} />
-            )}
-          </Match>
-          {/* A move or a new list of spaces makes a new form, so the select shows where the thread is. */}
-          <Match when={`${current() ?? "home"}:${spaces().length}`} keyed>
-            <form
-              onSubmit={(event: FormSubmitEvent) => {
-                event.preventDefault()
-                const target = value(event.currentTarget, "space")
-                void model().move(target === "home" ? undefined : (target as SpaceID))
-              }}
-              {...stylex.attrs(styles.form, styles.secondaryForm)}
-            >
-              <h3 {...stylex.attrs(styles.subtitle)}>Visibility and Place</h3>
-              <Show when={current() !== undefined} fallback={<p {...stylex.attrs(styles.description)}>In Home: only the people in it can see it.</p>}>
-                <div {...stylex.attrs(styles.actions, styles.start)}>
-                  <p {...stylex.attrs(styles.description)}>
-                    {chat().isPublic ? `Public: everyone in ${space()?.name ?? "the space"} can see it.` : "Private: only the people in it can see it."}
-                  </p>
-                  <Show
-                    when={chat().isPublic}
-                    fallback={
-                      <Button
-                        disabled={busy()}
-                        onClick={() => {
-                          // Asks once: a public thread drops guests and people outside the space.
-                          if (!confirmPublic()) {
-                            setConfirmPublic(true)
-                            return
-                          }
-                          setConfirmPublic(false)
-                          void model().makePublic()
-                        }}
-                      >
-                        {confirmPublic() ? "Make Public for the Space" : "Make Public…"}
-                      </Button>
-                    }
-                  >
-                    <Button disabled={busy()} onClick={() => setChoosing(true)}>
-                      Make Private…
-                    </Button>
-                  </Show>
-                </div>
-              </Show>
-              <Show
-                when={!chat().isPublic}
-                // The server moves private threads only.
-                fallback={<p {...stylex.attrs(styles.description)}>Make it private to move it to Home.</p>}
+        <>
+          <Switch>
+            <Match when={choosing() ? current() : undefined}>
+              {(spaceId) => (
+                <PrivateMembersForm model={model()} spaceId={spaceId()} me={props.session.userId} onDone={() => setChoosing(false)} />
+              )}
+            </Match>
+            {/* A move or a new list of spaces makes a new form, so the select shows where the thread is. */}
+            <Match when={`${current() ?? "home"}:${spaces().length}`} keyed>
+              <form
+                onSubmit={(event: FormSubmitEvent) => {
+                  event.preventDefault()
+                  const target = value(event.currentTarget, "space")
+                  void model().move(target === "home" ? undefined : (target as SpaceID))
+                }}
+                {...stylex.attrs(styles.form, styles.secondaryForm)}
               >
-                <label {...stylex.attrs(styles.field)}>
-                  <span {...stylex.attrs(styles.label)}>Move to</span>
-                  <SelectFrame>
-                    <select name="space" disabled={busy()} {...stylex.attrs(styles.select)}>
-                      <option value="home" defaultSelected={current() === undefined}>
-                        Home
-                      </option>
-                      <For each={targets()}>
-                        {(row) => (
-                          <option value={row.id} defaultSelected={row.id === current()}>
-                            {row.name}
-                          </option>
-                        )}
-                      </For>
-                    </select>
-                  </SelectFrame>
-                </label>
-                <div {...stylex.attrs(styles.actions, styles.start)}>
-                  <Button type="submit" disabled={busy()}>
-                    {busy() ? "Saving…" : "Move"}
-                  </Button>
-                </div>
-              </Show>
-              <ErrorText form={model().form} />
-            </form>
-          </Match>
-        </Switch>
+                <h3 {...stylex.attrs(styles.subtitle)}>Visibility and Place</h3>
+                <Show when={current() !== undefined} fallback={<p {...stylex.attrs(styles.description)}>In Home: only the people in it can see it.</p>}>
+                  <div {...stylex.attrs(styles.actions, styles.start)}>
+                    <p {...stylex.attrs(styles.description)}>
+                      {chat().isPublic ? `Public: everyone in ${space()?.name ?? "the space"} can see it.` : "Private: only the people in it can see it."}
+                    </p>
+                    <Show
+                      when={chat().isPublic}
+                      fallback={
+                        <Button disabled={busy()} onClick={() => publishing.ask()}>
+                          Make Public…
+                        </Button>
+                      }
+                    >
+                      <Button disabled={busy()} onClick={() => setChoosing(true)}>
+                        Make Private…
+                      </Button>
+                    </Show>
+                  </div>
+                </Show>
+                <Show
+                  when={!chat().isPublic}
+                  // The server moves private threads only.
+                  fallback={<p {...stylex.attrs(styles.description)}>Make it private to move it to Home.</p>}
+                >
+                  <label {...stylex.attrs(styles.field)}>
+                    <span {...stylex.attrs(styles.label)}>Move to</span>
+                    <SelectFrame>
+                      <select name="space" disabled={busy()} {...stylex.attrs(styles.select)}>
+                        <option value="home" defaultSelected={current() === undefined}>
+                          Home
+                        </option>
+                        <For each={targets()}>
+                          {(row) => (
+                            <option value={row.id} defaultSelected={row.id === current()}>
+                              {row.name}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                    </SelectFrame>
+                  </label>
+                  <div {...stylex.attrs(styles.actions, styles.start)}>
+                    <Button type="submit" disabled={busy()}>
+                      {busy() ? "Saving…" : "Move"}
+                    </Button>
+                  </div>
+                </Show>
+                <ErrorText form={model().form} />
+              </form>
+            </Match>
+          </Switch>
+          <ConfirmDialog
+            confirmation={publishing}
+            title="Make this thread public?"
+            description="Everyone in this space will be able to read and join it."
+            action="Make Public"
+            busyAction="Saving…"
+            destructive={false}
+            onConfirm={() => void publishing.confirm((form) => model().makePublic(form))}
+          />
+        </>
       )}
     </Show>
   )

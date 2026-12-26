@@ -1,0 +1,125 @@
+// @vitest-environment happy-dom
+/** The account panes in a real document, over a scripted core: what a press sends, what is asked first, and where the focus goes. */
+import type { ChatRow, Intent } from "@inline/core-protocol"
+import { chatId, spaceId, userId, type ChatID } from "@inline/ids"
+import { signal } from "@inline/reactive"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
+import { AccountSession } from "@inline/view/features"
+import type { JSX } from "@solidjs/web"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { testHarness, type TestHarness } from "../chat-info/testing"
+import { ThreadSettings } from "./AccountPanes"
+
+const me = userId("1")
+const ada = userId("2")
+const team = spaceId("7")
+
+let h: TestHarness
+let session: AccountSession
+let mounted: Mounted | undefined
+let reports: string[]
+
+beforeEach(() => {
+  reports = []
+  const record = (...args: unknown[]) => void reports.push(args.map(String).join(" "))
+  vi.spyOn(console, "warn").mockImplementation(record)
+  vi.spyOn(console, "error").mockImplementation(record)
+  h = testHarness({ me })
+  h.core.setUsers([
+    { kind: "user", id: me, firstName: "Mo" },
+    { kind: "user", id: ada, firstName: "Ada", username: "ada" },
+  ])
+  h.core.setSpaces([{ kind: "space", id: team, name: "Team" }])
+  session = new AccountSession({
+    userId: me,
+    token: "t",
+    connect: () => ({ core: h.core.endpoint, client: h.client, close: () => {} }),
+    clock: h.time,
+  })
+  h.core.intentMode = "hold"
+})
+afterEach(() => {
+  mounted?.unmount()
+  mounted = undefined
+  h.dispose()
+  document.body.replaceChildren()
+  vi.restoreAllMocks()
+  // No untracked-read or other reports from Solid.
+  expect(reports).toEqual([])
+})
+
+const settle = async () => {
+  await h.flush()
+  update(() => {})
+}
+const show = async (view: () => JSX.Element) => {
+  mounted = mount(view)
+  await settle()
+}
+const button = (text: string, root: ParentNode = document) => {
+  const found = [...root.querySelectorAll("button")].find((item) => item.textContent?.trim() === text)
+  if (!found) throw new Error(`No button "${text}"`)
+  return found
+}
+const has = (text: string) => [...document.querySelectorAll("button")].some((item) => item.textContent?.trim() === text)
+const alert = () => document.querySelector<HTMLDialogElement>('dialog[role="alertdialog"][open]')
+const press = async (element: HTMLElement) => {
+  update(() => element.click())
+  await settle()
+}
+const sent = <K extends Intent["kind"]>(kind: K) => h.core.intentsOf(kind)
+/** The core's answer to the last thing asked of it. */
+const answer = async (result: { status: "confirmed"; [key: string]: unknown } | { status: "rejected"; reason: "server"; message?: string }) => {
+  h.core.publish([{ tx: h.core.intents.at(-1)!.tx, ...result } as never])
+  await settle()
+}
+
+describe("a thread's settings", () => {
+  const id = chatId("10")
+  const renaming = signal<ChatID | undefined>(undefined)
+  const deleted: string[] = []
+  const open = async (chat: Partial<ChatRow> = {}) => {
+    deleted.length = 0
+    const row: ChatRow = { kind: "chat", id, title: "Launch week", createdBy: me, ...chat }
+    h.core.setChat(row)
+    session.client.subscribe({ kind: "chat", chatId: id })
+    await show(() => (
+      <ThreadSettings session={session} chatId={id} title={row.title ?? ""} renaming={renaming} onDeleted={(text) => deleted.push(text)} />
+    ))
+  }
+
+  it("deletes the thread only after the alert, however fast its button is pressed", async () => {
+    await open()
+    update(() => {
+      button("Delete Chat…").click()
+      button("Delete Chat…").click()
+    })
+    await settle()
+    expect(sent("deleteChat")).toEqual([])
+    expect(alert()?.textContent).toContain("Delete “Launch week”?")
+    expect(document.activeElement?.textContent?.trim()).toBe("Cancel")
+    // The second press of a double click does not answer it either.
+    button("Delete", alert()!).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }))
+    await settle()
+    expect(sent("deleteChat")).toEqual([])
+    await press(button("Delete", alert()!))
+    expect(sent("deleteChat")).toEqual([{ kind: "deleteChat", chatId: id }])
+    await answer({ status: "confirmed" })
+    expect(deleted).toEqual(["Chat deleted"])
+  })
+
+  it("makes a thread public only after the alert, which stays to say why it could not", async () => {
+    await open({ spaceId: team, isPublic: false })
+    update(() => {
+      button("Make Public…").click()
+      button("Make Public…").click()
+    })
+    await settle()
+    expect(sent("setChatVisibility")).toEqual([])
+    expect(alert()?.textContent).toContain("Everyone in this space will be able to read and join it.")
+    await press(button("Make Public", alert()!))
+    expect(sent("setChatVisibility")).toEqual([{ kind: "setChatVisibility", chatId: id, isPublic: true }])
+    await answer({ status: "rejected", reason: "server", message: "Not now." })
+    expect(alert()?.querySelector('[role="alert"]')?.textContent).toBe("Not now.")
+  })
+})
