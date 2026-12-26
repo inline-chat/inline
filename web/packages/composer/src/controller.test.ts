@@ -538,6 +538,48 @@ describe("send", () => {
     expect(doc.text.slice(doc.selection.focus)).toBe("ing")
   })
 
+  it("keeps the marks of refused messages on their words when they come back behind one another", async () => {
+    const { controller, settle } = setup()
+    for (const word of ["first", "second"]) {
+      controller.insertText("a ")
+      controller.toggleMark("bold")
+      controller.insertText(word)
+      controller.toggleMark("bold")
+      void controller.send()
+    }
+    controller.insertText("typing")
+    await settle({ status: "rejected", reason: "storageFull" })
+    await settle({ status: "rejected", reason: "storageFull" })
+    const { text, entities } = controller.doc.peek()
+    expect(text).toBe("a first\na second\ntyping")
+    expect(entities.map((e) => [e.type, text.slice(e.offset, e.offset + e.length)])).toEqual([
+      ["bold", "first"],
+      ["bold", "second"],
+    ])
+  })
+
+  it("does not put a refused message's reply on what was typed since", async () => {
+    const { controller, settle } = setup()
+    controller.setReply({ messageId: msg("5") })
+    controller.insertText("an answer")
+    void controller.send()
+    controller.insertText("something else")
+    await settle({ status: "rejected", reason: "storageFull" })
+    expect(controller.doc.peek().text).toBe("an answer\nsomething else")
+    expect(controller.reply.peek()).toBeNull()
+  })
+
+  it("with files, saves the text as the draft again when the send is refused", async () => {
+    const { time, saves, controller, settle } = setup({ hasAttachments: signal(true) })
+    controller.insertText("caption")
+    void controller.send()
+    time.advance(1_000)
+    expect(saves).toEqual([])
+    await settle({ status: "rejected", reason: "storageFull" })
+    time.advance(1_000)
+    expect(saves.map((save) => save.text)).toEqual(["caption"])
+  })
+
   it("puts a refused message with the draft behind an edit, not into the edit", async () => {
     const { saves, controller, settle } = setup()
     controller.insertText("unsent")
