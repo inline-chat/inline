@@ -3720,6 +3720,13 @@ final class TimelineMessageListRootView: NSView {
     onLayout?()
   }
 
+  /// A chat switch lays the list out before it joins the window, where the toolbar's height is unknown, and joining
+  /// causes no layout by itself: the opening place would be corrected only after the first frame was drawn.
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil { needsLayout = true }
+  }
+
   override func viewDidEndLiveResize() {
     super.viewDidEndLiveResize()
     onEndLiveResize?()
