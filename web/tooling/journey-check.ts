@@ -109,6 +109,34 @@ const steps: Step[] = [
     await page.waitForURL((url) => url.pathname.endsWith("/1001"), { timeout: PATIENCE })
     await holds("half a draft")
   }],
+  ["typing, leaving, coming back and sending in a hurry loses nothing and sends nothing twice", async (page, { type, row, one, holds, composer }) => {
+    const visit = async (title: "Launch week" | "Ava Chen") => {
+      await row(title).click()
+      await page.waitForURL((url) => url.pathname.endsWith("/1001") === (title === "Launch week"), { timeout: PATIENCE })
+    }
+    await visit("Launch week")
+    await holds("half a draft")
+    await composer.click()
+    await page.keyboard.press("ControlOrMeta+a")
+    await page.keyboard.press("Backspace")
+    for (let round = 0; round < 8; round++) {
+      await type(`hurry ${round} sent`)
+      await page.keyboard.press("Enter")
+      await page.keyboard.type(`hurry ${round} left`)
+      await visit("Ava Chen")
+      await visit("Launch week")
+      await holds(`hurry ${round} left`)
+      await composer.click()
+      await page.keyboard.press("ControlOrMeta+ArrowDown")
+      await page.keyboard.type(" and back")
+      await page.keyboard.press("Enter")
+      await visit("Ava Chen")
+      await visit("Launch week")
+      await holds("")
+    }
+    for (let round = 0; round < 8; round++) for (const said of [`hurry ${round} sent`, `hurry ${round} left and back`]) await one(said)
+    await type("half a draft")
+  }],
   ["the messages and the draft are there after a reload", async (page, { one, holds }) => {
     await page.waitForTimeout(1_000)
     await page.reload()

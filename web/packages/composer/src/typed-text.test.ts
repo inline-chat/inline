@@ -1,5 +1,6 @@
+import { joinUnseenDraft, type UnseenDraft } from "@inline/core-protocol"
 import type { MessageID } from "@inline/ids"
-import { manualTime, signal } from "@inline/reactive"
+import { manualTime, signal, type Signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import { collapsed, createChatText, createComposerController, type ChatText, type ComposerController, type SendOutcome, type SendRequest } from "./index"
 import type { PasteModule } from "./clipboard"
@@ -14,7 +15,7 @@ import type { PasteModule } from "./clipboard"
  * only go when the person took it out.
  *
  * The runs are the same each time. One is run again with
- * COMPOSER_SEED=<seed>, and more of them with COMPOSER_RUNS=<count>.
+ * COMPOSER_SEED=<seed>, and more of them, from there, with COMPOSER_RUNS=<count>.
  * `model/property.test.ts` does the same for the document under it.
  */
 
@@ -34,10 +35,10 @@ const wordsIn = (text: string): string[] => text.match(WORD) ?? []
 
 type Row = { readonly text: string; readonly revision: number }
 type Edit = { readonly messageId: MessageID; readonly text: string }
-type Chat = { row: Row | null; shownRow: Row | null; left: Edit[]; readonly text: ChatText; readonly messages: Map<MessageID, string> }
+type Chat = { row: Row | null; shownRow: Row | null; left: Edit[]; readonly text: ChatText; readonly hasAttachments: Signal<boolean>; readonly messages: Map<MessageID, string> }
 /** What the page asked of the core, answered in the order it was asked. */
 type Job =
-  | { readonly kind: "save"; readonly chat: Chat; readonly row: Row }
+  | { readonly kind: "save"; readonly chat: Chat; readonly row: Row; readonly unseen: UnseenDraft | undefined; readonly answer: () => void }
   | { readonly kind: "send"; readonly chat: Chat; readonly request: SendRequest; readonly from: ComposerController; readonly whole: string; readonly answer: (outcome: SendOutcome) => void }
 
 const settled = async () => {
@@ -49,7 +50,7 @@ const run = async (seed: number, steps: number) => {
   const int = (n: number) => Math.floor(random() * n)
   const pick = <T>(list: readonly T[]): T => list[int(list.length)]!
   const time = manualTime()
-  const chats: Chat[] = [0, 1].map(() => ({ row: null, shownRow: null, left: [], text: createChatText(), messages: new Map() }))
+  const chats: Chat[] = [0, 1].map(() => ({ row: null, shownRow: null, left: [], text: createChatText(), hasAttachments: signal(false), messages: new Map() }))
   const queue: Job[] = []
   const sent: string[] = []
   /** Every word typed so far that the person has not taken out again. */
@@ -60,14 +61,16 @@ const run = async (seed: number, steps: number) => {
   let words = 0
   let arrive: (() => void)[] = []
 
-  const open = (chat: Chat) => {
-    const hasAttachments = signal(false)
+  /** `known`: the store has said which draft the chat has. Before that, there may be an older copy, or none. */
+  const open = (chat: Chat, known = true) => {
+    const { hasAttachments } = chat
     const composer: ComposerController = createComposerController({
       clock: time,
       safeUrl: () => null,
       hasAttachments,
-      ...(chat.shownRow ? { initial: chat.shownRow } : {}),
-      saveDraft: (text, _entities, revision) => void queue.push({ kind: "save", chat, row: { text, revision } }),
+      ...(chat.shownRow && (known || random() < 0.5) ? { initial: chat.shownRow } : {}),
+      storedKnown: known,
+      saveDraft: (text, _entities, revision, unseen) => new Promise<void>((answer) => queue.push({ kind: "save", chat, row: { text, revision }, unseen, answer })),
       send: async (request) => {
         // An edited message shows its new text at once.
         if (request.edit) {
@@ -85,33 +88,36 @@ const run = async (seed: number, steps: number) => {
         return outcome
       },
       chatText: chat.text,
-      // The module for rich text comes late; it keeps the words.
+      // The module for rich text comes late; it keeps the words, and adds what the plain text has not.
       loadPaste: () =>
         new Promise<PasteModule>((resolve) =>
-          arrive.push(() => resolve({ sanitizePaste: (content: { text?: string }) => ({ text: content.text ?? "", entities: [] }) } as unknown as PasteModule)),
+          arrive.push(() => resolve({ sanitizePaste: (content: { html: string }) => ({ text: `• ${content.html}`, entities: [] }) } as unknown as PasteModule)),
         ),
     })
-    return { chat, composer, hasAttachments }
+    return { chat, composer, known }
   }
   const visit = async (chat: Chat) => {
-    // A person is not back before the core has saved the draft, nor before it took a send that empties one.
-    while (queue.some((job) => job.chat === chat && (job.kind === "save" || chat.row))) await answer(false)
-    page = open(chat)
-    page.composer.followStored(chat.shownRow)
+    page = open(chat, random() < 0.8)
+    if (page.known) page.composer.followStored(chat.shownRow)
     const edit = chat.left.shift()
     if (edit) page.composer.startEdit({ messageId: edit.messageId }, edit)
   }
   let page = open(chats[0]!)
   page.composer.followStored(null)
 
-  let pastedOver = false
+  /** Pasted without a plain text: not to be seen before the module is here. What they were pasted over goes only then. */
+  let unseen: { readonly word: string; readonly over: readonly string[] }[] = []
+  const pasted = new Set<ComposerController>()
   const pasteArrives = async () => {
-    const before = wordsIn(text())
     for (const resolve of arrive.splice(0)) resolve()
+    await Promise.all([...pasted].map((composer) => composer.latePastes()))
+    pasted.clear()
     await settled()
-    // What it was pasted over goes only now.
-    if (pastedOver) for (const word of before) if (!text().includes(word)) kept.delete(word)
-    pastedOver = false
+    for (const { word, over } of unseen) {
+      kept.add(word)
+      for (const gone of over) if (!text().includes(gone)) kept.delete(gone)
+    }
+    unseen = []
   }
   const text = () => page.composer.doc.peek().text
   /** A place between words. */
@@ -139,7 +145,9 @@ const run = async (seed: number, steps: number) => {
     if (!job) return
     const { chat } = job
     if (job.kind === "save") {
-      if (!chat.row || chat.row.revision <= job.row.revision) chat.row = job.row.text.trim() ? job.row : null
+      // The core's own rules (`writeDraft` in client/src/host/drafts.ts).
+      const row = chat.row && job.unseen ? { text: joinUnseenDraft(chat.row, job.row, job.unseen).text, revision: Math.max(job.row.revision, chat.row.revision + 1) } : job.row
+      if (!chat.row || chat.row.revision <= row.revision) chat.row = row.text.trim() ? row : null
     } else if (!refuse) {
       const { request } = job
       if (!request.edit) {
@@ -156,9 +164,10 @@ const run = async (seed: number, steps: number) => {
     if (refuse && job.kind === "send" && job.request.edit) for (const word of wordsIn(job.request.text)) both.add(word)
     if (chat.shownRow !== chat.row) {
       chat.shownRow = chat.row
-      if (page.chat === chat) page.composer.followStored(chat.row)
+      if (page.chat === chat && page.known) page.composer.followStored(chat.row)
     }
-    if (job.kind === "send") job.answer(refuse ? { status: "rejected", reason: "storageFull" } : { status: "accepted" })
+    if (job.kind === "save") job.answer()
+    else job.answer(refuse ? { status: "rejected", reason: "storageFull" } : { status: "accepted" })
     await settled()
   }
 
@@ -175,6 +184,13 @@ const run = async (seed: number, steps: number) => {
     expect(all.filter((word, i) => all.indexOf(word) !== i && !both.has(word)), `${where}: sent twice`).toEqual([])
   }
 
+  const storeAnswers = () => {
+    if (page.known) return
+    log.push("the store answers")
+    page = { ...page, known: true }
+    page.composer.followStored(page.chat.shownRow)
+  }
+
   const step = async () => {
     const { composer } = page
     const before = wordsIn(text())
@@ -183,8 +199,6 @@ const run = async (seed: number, steps: number) => {
     let removes = selection.anchor !== selection.focus
     const say = (what: string) => void log.push(what)
     const choice = random()
-    // The module is here after a few words typed: a paste it is late for by more can land inside a word.
-    if (choice >= (composing === undefined ? 0.36 : 0.5) && (choice < 0.7 || choice >= 0.85)) await pasteArrives()
     if (composing !== undefined && choice < 0.5) {
       const done = random() < 0.5
       compose(done ? newWord() : `${composing}ま`, done)
@@ -197,11 +211,13 @@ const run = async (seed: number, steps: number) => {
       say("compose")
       compose("ま", false)
     } else if (choice < 0.32) {
-      const plain = random() < 0.4
+      const how = random()
       const word = newWord()
-      if (!plain && removes) pastedOver = true
-      say(`paste ${word}${plain ? "" : " with formatting"}`)
-      composer.paste(plain ? { text: word } : { text: word, html: `<b>${word}</b>` })
+      say(`paste ${word}${how < 0.4 ? "" : how < 0.8 ? " with formatting" : " with only formatting"}`)
+      const over = wordsIn(text().slice(Math.min(selection.anchor, selection.focus), Math.max(selection.anchor, selection.focus)))
+      composer.paste({ ...(how < 0.8 ? { text: word } : {}), ...(how < 0.4 ? {} : { html: word }) })
+      pasted.add(composer)
+      if (!text().includes(word)) unseen.push({ word, over })
     } else if (choice < 0.36) {
       say("the paste module arrives")
       await pasteArrives()
@@ -224,6 +240,8 @@ const run = async (seed: number, steps: number) => {
       removes = true
       composer.redo()
     } else if (choice < 0.62) {
+      // A send before that would drop a stored draft nobody has seen: not looked at here.
+      storeAnswers()
       say(composer.editing.peek() ? "save the edit" : "send")
       void composer.send()
       await settled()
@@ -238,19 +256,18 @@ const run = async (seed: number, steps: number) => {
       removes = true
       composer.cancelEdit()
     } else if (choice < 0.7) {
-      const on = !page.hasAttachments.peek()
+      const on = !page.chat.hasAttachments.peek()
       say(on ? "attach a file" : "remove the file")
-      if (!composer.sending.peek()) page.hasAttachments.set(on)
+      if (!composer.sending.peek()) page.chat.hasAttachments.set(on)
     } else if (choice < 0.78) {
       const ms = pick([50, 299, 300, 1_000])
       say(`wait ${ms} ms`)
       time.advance(ms)
+      storeAnswers()
     } else if (choice < 0.85) {
       const next = pick(chats)
       say(next === page.chat ? "close and open the chat again" : "go to the other chat")
       composing = undefined
-      // A send refused after its chat was left twice can take the place of the later draft: not looked at here.
-      while (queue.some((job) => job.kind === "send" && job.chat === page.chat && job.from !== composer)) await answer(false)
       const editing = composer.editing.peek()
       if (editing) page.chat.left.push({ messageId: editing.messageId, text: text() })
       composer.dispose()
@@ -278,6 +295,7 @@ const run = async (seed: number, steps: number) => {
       page.composer.cancelEdit()
     }
     page.composer.dispose()
+    await pasteArrives()
     check("at the end")
     while (queue.length > 0) await answer(false)
     check("at the end")
@@ -291,9 +309,9 @@ const run = async (seed: number, steps: number) => {
 }
 
 describe("a random person in two chats", () => {
-  const fixed = Number(process.env["COMPOSER_SEED"] ?? Number.NaN)
-  const runs = Number(process.env["COMPOSER_RUNS"] ?? 150)
-  const seeds = Number.isFinite(fixed) ? [fixed] : Array.from({ length: runs }, (_, i) => 5000 + i)
+  const first = process.env["COMPOSER_SEED"]
+  const runs = Number(process.env["COMPOSER_RUNS"] ?? (first === undefined ? 150 : 1))
+  const seeds = Array.from({ length: runs }, (_, i) => Number(first ?? 5000) + i)
 
   it(`loses no word and sends none twice (${seeds.length} seeds × 150 steps)`, async () => {
     for (const seed of seeds) await run(seed, 150)
