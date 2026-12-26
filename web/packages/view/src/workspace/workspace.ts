@@ -53,6 +53,9 @@ export type WorkspaceState = {
  */
 export type OpenIntent = "here" | "otherPane" | "newPane" | "newTab" | "newWindow"
 
+/** Whether it opens in this window, whichever pane: that one takes typing then. */
+export const opensInWindow = (intent: OpenIntent): boolean => intent !== "newTab" && intent !== "newWindow"
+
 export type OpenOptions = {
   readonly intent?: OpenIntent
   /** Move focus to the pane that opened the destination. Defaults to true. */
