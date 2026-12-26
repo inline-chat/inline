@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { eq } from "drizzle-orm"
 import { db } from "../../db"
 import { billingEvents, billingSubscriptions, billingWalletEntries, members, spaces, users } from "../../db/schema"
-import { setBtcUsdForTests } from "../../modules/billing/btcPrice"
+import * as btcPrice from "../../modules/billing/btcPrice"
 import { warnLowCredit } from "../../modules/billing/creditWarnings"
+import { getBillingHandler } from "../../realtime/handlers/billing"
 import { LowCreditTemplate } from "../../utils/email"
 import { setupTestLifecycle, testUtils } from "../setup"
 
@@ -11,7 +12,7 @@ const DAY = 86_400_000
 const now = new Date("2026-06-01T12:00:00Z")
 const inDays = (days: number) => new Date(now.getTime() + days * DAY)
 
-describe("low credit warnings", () => {
+describe("plans paid from credit", () => {
   setupTestLifecycle()
   let spaceId: number
   let subId: number
@@ -45,7 +46,7 @@ describe("low credit warnings", () => {
     await join("member@example.com", "member")
     subId = await planFor({ spaceId }, inDays(20))
   })
-  afterEach(() => setBtcUsdForTests(null))
+  afterEach(() => btcPrice.setBtcUsdForTests(null))
 
   test("owners and admins hear once at 30 days and once at 7, and so does the team", async () => {
     await warn(inDays(-15))
@@ -66,7 +67,27 @@ describe("low credit warnings", () => {
   test("two servers sweeping together send one email each", async () => {
     await Promise.all([warn(), warn(), warn()])
     expect(emailed()).toEqual(["admin@example.com", "owner@example.com"])
-    expect(team).toHaveBeenCalledTimes(1)
+    expect(team.mock.calls.map(([text]) => text.split(". ")[1])).toEqual(["Emailed 2 of 2."])
+  })
+
+  test("a plan renewed or replaced while an earlier one is being emailed is read again", async () => {
+    const other = await testUtils.createUser("solo@example.com")
+    await db.update(users).set({ pendingSetup: false }).where(eq(users.id, other.id))
+    const second = await planFor({ userId: other.id }, inDays(0.5))
+    await db.insert(billingWalletEntries).values({ userId: other.id, currency: "usd", amount: 30_000, kind: "admin_topup" })
+    const during = async (change: () => Promise<unknown>) => {
+      email.mockReset()
+      email.mockImplementationOnce(async () => { await change() })
+      await warn()
+      return email.mock.calls.filter(([input]) => input.to === "solo@example.com").map(([input]) => input.content.variables.runsOut)
+    }
+    expect(await during(async () => {
+      await db.insert(billingWalletEntries).values({ userId: other.id, currency: "usd", amount: -30_000, kind: "plan_charge", subscriptionId: second })
+      await db.update(billingSubscriptions).set({ paidThrough: inDays(29.5) }).where(eq(billingSubscriptions.id, second))
+    })).toEqual([inDays(29.5)])
+
+    await db.delete(billingEvents)
+    expect(await during(() => db.update(billingSubscriptions).set({ endedAt: now, status: "replaced" }).where(eq(billingSubscriptions.id, second)))).toEqual([])
   })
 
   test("a top-up that lasts stops the warnings, and they start over when it runs low", async () => {
@@ -82,20 +103,21 @@ describe("low credit warnings", () => {
   test("a price that recovers after the last warning doesn't send the first one again", async () => {
     await db.update(billingSubscriptions).set({ chargeCurrency: "btc", paidThrough: inDays(2) }).where(eq(billingSubscriptions.id, subId))
     await credit(100_000, "btc")
-    setBtcUsdForTests(() => 30_000) // $30 of $300: about 3 more days
+    btcPrice.setBtcUsdForTests(() => 30_000) // $30 of $300: about 3 more days
     await warn()
     expect(email).toHaveBeenCalledTimes(2)
-    setBtcUsdForTests(() => 120_000) // about 12 more days
+    btcPrice.setBtcUsdForTests(() => 120_000) // about 12 more days
     await warn()
     expect(email).toHaveBeenCalledTimes(2)
   })
 
   test("no bitcoin price means no guess, and the next sweep warns", async () => {
     await db.update(billingSubscriptions).set({ chargeCurrency: "btc" }).where(eq(billingSubscriptions.id, subId))
-    setBtcUsdForTests(() => null)
+    await credit(10_000, "btc")
+    btcPrice.setBtcUsdForTests(() => null)
     await warn()
     expect(email).not.toHaveBeenCalled()
-    setBtcUsdForTests(() => 100_000)
+    btcPrice.setBtcUsdForTests(() => 100_000)
     await warn()
     expect(email).toHaveBeenCalledTimes(2)
   })
@@ -137,6 +159,58 @@ describe("low credit warnings", () => {
     await planFor({ userId: user.id }, inDays(5))
     await warn()
     expect(emailed()).toEqual(["solo@example.com"])
+  })
+
+  test("the plan screen gets the price, the period and how long the credit lasts", async () => {
+    const [admin] = await db.select().from(users).where(eq(users.email, "admin@example.com"))
+    const read = async () => (await getBillingHandler({}, { userId: admin!.id, isBot: false } as any)).spaces[0]!
+    const paidThrough = inDays(20)
+    const seconds = (date: Date) => BigInt(date.getTime() / 1000)
+
+    // Used up: the credit still shows, and it ends with the time already paid for.
+    expect(await read()).toMatchObject({
+      subscription: { plan: "business", interval: "month", funding: "wallet", seats: 10, renewalUsdCents: 30_000n, paidThrough: seconds(paidThrough) },
+      wallet: { usdCents: 0n, coversUntil: seconds(paidThrough) },
+    })
+    await credit(30_000)
+    expect((await read()).wallet).toMatchObject({ usdCents: 30_000n, coversUntil: seconds(new Date("2026-07-21T12:00:00Z")) })
+
+    // Bitcoin credit is estimated at today's price, and left out without one.
+    await db.update(billingSubscriptions).set({ chargeCurrency: "btc" }).where(eq(billingSubscriptions.id, subId))
+    await credit(300_000, "btc")
+    btcPrice.setBtcUsdForTests(() => 100_000)
+    expect((await read()).wallet).toMatchObject({ usdCents: 30_000n, btcSats: 300_000n, coversUntil: seconds(new Date("2026-07-21T12:00:00Z")) })
+    btcPrice.setBtcUsdForTests(() => null)
+    expect((await read()).wallet?.coversUntil).toBeUndefined()
+
+    // A price fixed in bitcoin has no fixed dollar price.
+    await db.update(billingSubscriptions).set({ chargeAmount: 300_000 }).where(eq(billingSubscriptions.id, subId))
+    expect((await read()).subscription?.renewalUsdCents).toBeUndefined()
+    expect((await read()).wallet?.coversUntil).toBe(seconds(new Date("2026-07-21T12:00:00Z")))
+  })
+
+  test("a price source that hangs holds the plan screen up once, briefly", async () => {
+    const [admin] = await db.select().from(users).where(eq(users.email, "admin@example.com"))
+    await db.update(billingSubscriptions).set({ chargeCurrency: "btc" }).where(eq(billingSubscriptions.id, subId))
+    await credit(300_000, "btc")
+    await planFor({ userId: admin!.id }, inDays(20), "btc")
+    await db.insert(billingWalletEntries).values({ userId: admin!.id, currency: "btc", amount: 300_000, kind: "btc_topup" })
+    const hang = spyOn(btcPrice, "btcUsdSpot").mockImplementation(() => new Promise(() => {}))
+    const started = performance.now()
+    const result = await getBillingHandler({}, { userId: admin!.id, isBot: false } as any)
+    hang.mockRestore()
+    expect(performance.now() - started).toBeLessThan(2_500)
+    expect(result.me!.wallet).toMatchObject({ btcSats: 300_000n, coversUntil: undefined })
+    expect(result.spaces[0]!.wallet).toMatchObject({ btcSats: 300_000n, coversUntil: undefined })
+  })
+
+  test("other plans keep their period and get no credit dates", async () => {
+    const [admin] = await db.select().from(users).where(eq(users.email, "admin@example.com"))
+    await db.update(billingSubscriptions).set({ funding: "comp", chargeCurrency: null, chargeInterval: null, chargeUsdCents: null }).where(eq(billingSubscriptions.id, subId))
+    const [space] = (await getBillingHandler({}, { userId: admin!.id, isBot: false } as any)).spaces
+    expect(space!.subscription).toMatchObject({ interval: "none", funding: "comp" })
+    expect(space!.subscription!.renewalUsdCents).toBeUndefined()
+    expect(space!.wallet).toBeUndefined()
   })
 
   test("the email says what happens and what to do", () => {
