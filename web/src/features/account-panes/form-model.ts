@@ -397,6 +397,8 @@ export class UserProfile {
   }
 }
 
+const roleRank = (member: MemberRow): number => (member.role === "owner" ? 0 : member.role === "admin" ? 1 : 2)
+
 /** One space's row and its invite link, loaded on request. */
 export class SpaceInvites {
   readonly space: ReadSignal<SpaceRow | undefined>
@@ -409,7 +411,7 @@ export class SpaceInvites {
   readonly emailForm: ActionForm
   readonly leaveForm: ActionForm
   readonly invited = signal<readonly string[]>([])
-  /** The space's members with their user rows, as the core lists them (owner and admins first). */
+  /** The space's members with their user rows: the owner, the admins, then the others, each as the core lists them. */
   readonly members: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>
   /** Role changes and removals (admins and the owner). */
   readonly memberForm: ActionForm
@@ -438,7 +440,8 @@ export class SpaceInvites {
         .get()
         .map((key) => store.rowByKey(key).get())
         .filter((value): value is MemberRow => (value as MemberRow | undefined)?.kind === "member")
-        .map((member) => ({ member, user: store.rowByKey(rowKey("user", member.userId)).get() as UserRow | undefined })),
+        .map((member) => ({ member, user: store.rowByKey(rowKey("user", member.userId)).get() as UserRow | undefined }))
+        .sort((left, right) => roleRank(left.member) - roleRank(right.member)),
     )
   }
 

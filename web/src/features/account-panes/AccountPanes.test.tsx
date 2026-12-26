@@ -152,6 +152,13 @@ describe("a space's page", () => {
     expect(document.querySelector('input[name="email"]')).not.toBeNull()
   })
 
+  it("lists the owner and the admins first", async () => {
+    h.core.setUsers([{ kind: "user", id: userId("3"), firstName: "Bo" }])
+    h.core.setSpaceMembers(team, [{ userId: me, role: "member" }, { userId: ada, role: "admin" }, { userId: userId("3"), role: "owner" }])
+    await show(() => <SpacePane session={session} spaceId={team} />)
+    expect([...document.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["BBoOwner", "AAdaAdmin", "MMo"])
+  })
+
   it("asks before it removes somebody, in an alert that gives the focus back and says what went wrong", async () => {
     await open()
     const more = document.querySelector<HTMLButtonElement>('button[aria-label="Actions for Ada"]')!
