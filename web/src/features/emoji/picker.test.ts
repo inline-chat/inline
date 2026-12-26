@@ -173,10 +173,10 @@ describe("full picker: search and keys (EmojiPickerPopover2.swift lines 548-567,
     const { controller } = picker(makeServices().services)
     const names: (string | undefined)[] = []
     const stop = effect(() => void names.push(controller.preview.get()?.info.shortcode))
-    controller.setQuery("ta")
-    controller.setQuery("tada")
+    controller.setQuery("r")
+    controller.setQuery("rocket")
     stop()
-    expect(names.at(-1)).toBe("tada")
+    expect(names.at(-1)).toBe("rocket")
   })
 
   it("an initial query (typed in the reaction row) searches from the start", () => {
