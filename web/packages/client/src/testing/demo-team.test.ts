@@ -55,6 +55,23 @@ describe("the team account", () => {
     expect(grouped / older).toBeGreaterThan(1 / 3)
   })
 
+  it("has chats that were closed or archived, each with a conversation of its own", () => {
+    const archive = account.chats.filter((chat) => chat.archived)
+    const closed = account.chats.filter((chat) => !chat.open && !chat.archived)
+    expect(archive.length).toBeGreaterThanOrEqual(6)
+    expect(closed.length).toBeGreaterThanOrEqual(5)
+    for (const chats of [archive, closed]) {
+      expect(chats.some((chat) => chat.peerUserId != null)).toBe(true)
+      expect(new Set(chats.flatMap((chat) => chat.spaceId ?? [])).size).toBe(2)
+    }
+    const texts = [...archive, ...closed].flatMap((chat) => {
+      // Closed and put away with nothing left to read.
+      expect(chat.readMaxId).toBe(BigInt(chat.count))
+      return [0, 1, 2].map((back) => account.messageAt(chat, BigInt(chat.count - back)).text)
+    })
+    expect(new Set(texts).size).toBe(texts.length)
+  })
+
   it("shows every kind of content, an unread mention of the account among them", () => {
     const seen = new Set<string>()
     for (const chat of account.chats) {

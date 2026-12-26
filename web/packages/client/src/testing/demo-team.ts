@@ -76,6 +76,8 @@ type Chat = {
   unread?: number
   pinned?: boolean
   archived?: boolean
+  /** Not among the open chats, but in All Chats. */
+  closed?: boolean
   /** Messages before the written ones (`demo-team-talk.ts`). */
   older?: number
   /** A reply thread: the chat (its title) and the line of it that it answers. */
@@ -390,7 +392,12 @@ const CHATS: readonly Chat[] = [
     ago: 40 * DAY,
     archived: true,
     older: 60,
-    lines: [["jonas", 0, "Redirects are in place, we can turn it off"]],
+    lines: [
+      ["theo", 0, "Is anybody still reading the old help pages?"],
+      ["jonas", 14, "About ten people a day, and all of them come from one search result"],
+      ["theo", 3, "Then let's send them to the new page and be done with it"],
+      ["jonas", 95, "Redirects are in place, we can turn it off"],
+    ],
   },
   {
     title: "Summer offsite",
@@ -401,7 +408,12 @@ const CHATS: readonly Chat[] = [
     ago: 90 * DAY,
     archived: true,
     older: 110,
-    lines: [["sam", 0, "Everybody home? That was a good one"]],
+    lines: [
+      ["ava", 0, "Train at 9:40 from platform 6. I have all the tickets"],
+      ["noah", 5, "I have all the snacks"],
+      ["me", 2, "The right people in the right jobs"],
+      ["sam", 9 * HOUR, "Everybody home? That was a good one", { react: ["❤️", ["ava", "noah", "me"]] }],
+    ],
   },
   // The IDs of the chats go by this list: a new one goes last.
   {
@@ -426,6 +438,123 @@ const CHATS: readonly Chat[] = [
       ["kenta", 25, "I take January. Does everybody eat fish?"],
       ["ava", 4, "Yes!"],
       ["priya", 11, "I don't, but I eat everything around it"],
+    ],
+  },
+  {
+    title: "New prices",
+    space: 0,
+    isPublic: true,
+    people: ["priya", "ava", "layla"],
+    ago: 74 * DAY,
+    archived: true,
+    older: 40,
+    lines: [
+      ["layla", 0, "Two weeks in: 9 customers asked about it, 1 left"],
+      ["ava", 12, "That is far better than I feared"],
+      ["priya", 4, "The mail a month before did it. Let's do that every time"],
+    ],
+  },
+  {
+    title: "Office printer",
+    emoji: "🖨️",
+    space: 1,
+    isPublic: true,
+    people: ["jonas", "theo", "sam"],
+    ago: 52 * DAY,
+    archived: true,
+    lines: [
+      ["jonas", 0, "It prints again. It was out of yellow, for a black and white page"],
+      ["theo", 6, "I respect its principles"],
+      ["sam", 31, "There are two spare sets in the cupboard now, top shelf"],
+    ],
+  },
+  {
+    title: "Hiring: support lead",
+    space: 0,
+    people: ["ava", "priya"],
+    ago: 61 * DAY,
+    archived: true,
+    older: 25,
+    lines: [
+      ["ava", 0, "Layla said yes! She starts on the first"],
+      ["priya", 3, "Best news of the month"],
+      ["me", 8, "I'll set up her accounts and order the laptop"],
+    ],
+  },
+  {
+    people: ["jonas"],
+    ago: 35 * DAY,
+    archived: true,
+    older: 20,
+    lines: [
+      ["jonas", 0, "Did you find the adapter?"],
+      ["me", 17, "In my bag the whole time. Sorry for the search party"],
+      ["jonas", 2, "We had a nice walk through the building"],
+    ],
+  },
+  {
+    title: "Calendar export",
+    space: 0,
+    isPublic: true,
+    people: ["kenta", "noah"],
+    ago: 9 * DAY,
+    closed: true,
+    older: 30,
+    lines: [
+      ["kenta", 0, "Export works for shared calendars now, private events are left out"],
+      ["noah", 22, "Tried it with my own, all 340 events are there"],
+      ["me", 5, "Then this one is done. Thank you both"],
+    ],
+  },
+  {
+    title: "Partner logos",
+    space: 0,
+    isPublic: true,
+    people: ["mia", "ava"],
+    ago: 12 * DAY,
+    closed: true,
+    lines: [
+      ["mia", 0, "Six of eight sent theirs as an SVG. The other two sent a photo of a screen"],
+      ["ava", 9, "I'll write to them again, nicely"],
+      ["mia", 3 * HOUR, "All eight are on the page"],
+    ],
+  },
+  {
+    people: ["mia"],
+    ago: 10 * DAY,
+    closed: true,
+    older: 35,
+    lines: [
+      ["mia", 0, "Do you still have the photos from the workshop?"],
+      ["me", 13, "Yes, they are in the shared folder"],
+      ["mia", 2, "Found them, you are an archive"],
+    ],
+  },
+  {
+    title: "Coffee machine",
+    emoji: "☕",
+    space: 1,
+    isPublic: true,
+    people: ["sam", "layla", "kenta"],
+    ago: 16 * DAY,
+    closed: true,
+    older: 15,
+    lines: [
+      ["sam", 0, "It needs descaling every second Monday. I put a list on the door"],
+      ["layla", 7, "I signed up for the next one"],
+      ["kenta", 40, "The one after is mine"],
+    ],
+  },
+  {
+    title: "Status page wording",
+    space: 0,
+    people: ["layla", "priya"],
+    ago: 20 * DAY,
+    closed: true,
+    lines: [
+      ["layla", 0, "Can we say what is broken before we say that we are sorry?"],
+      ["priya", 6, "Yes please. What, since when, and when we write next"],
+      ["layla", 18, "I changed all four templates to that"],
     ],
   },
 ]
@@ -526,8 +655,8 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
       pinned: chat.pinned ?? false,
       ...(chat.pinned ? { pinnedOrder: `p${pins++}` } : {}),
       archived: chat.archived ?? false,
-      open: !chat.archived,
-      ...(chat.archived ? {} : { order: `o${rank.get(chat)!.toString(36).padStart(4, "0")}` }),
+      open: !chat.archived && !chat.closed,
+      ...(chat.archived || chat.closed ? {} : { order: `o${rank.get(chat)!.toString(36).padStart(4, "0")}` }),
       voice: 0,
     }
   })
