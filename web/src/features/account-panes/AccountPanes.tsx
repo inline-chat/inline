@@ -458,55 +458,58 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
     if (await model.inviteEmail(value(element, "email"))) element.reset()
   }
   return (
-    <Page title={model.space.get()?.name ?? "Space"} description="Invite people with a link or by email.">
-      <section {...stylex.attrs(styles.form)}>
-        <h2 {...stylex.attrs(styles.subtitle)}>Invite link</h2>
-        <Show
-          when={model.link.get()}
-          fallback={
-            <div {...stylex.attrs(styles.actions, styles.start)}>
-              <Show
-                when={model.noLink.get()}
-                fallback={
-                  <Button onClick={() => void model.loadLink()} disabled={busy()}>
-                    {busy() ? "Getting Link…" : "Show Invite Link"}
+    <Page title={model.space.get()?.name ?? "Space"} description={canManage() ? "Invite people with a link or by email." : undefined}>
+      {/* The server gives a link and takes invitations from admins only. */}
+      <Show when={canManage()}>
+        <section {...stylex.attrs(styles.form)}>
+          <h2 {...stylex.attrs(styles.subtitle)}>Invite link</h2>
+          <Show
+            when={model.link.get()}
+            fallback={
+              <div {...stylex.attrs(styles.actions, styles.start)}>
+                <Show
+                  when={model.noLink.get()}
+                  fallback={
+                    <Button onClick={() => void model.loadLink()} disabled={busy()}>
+                      {busy() ? "Getting Link…" : "Show Invite Link"}
+                    </Button>
+                  }
+                >
+                  <span {...stylex.attrs(styles.description)}>This space has no invite link.</span>
+                  <Button onClick={() => void model.loadLink(true)} disabled={busy()}>
+                    {busy() ? "Creating Link…" : "Create Link"}
                   </Button>
-                }
-              >
-                <span {...stylex.attrs(styles.description)}>This space has no invite link.</span>
-                <Button onClick={() => void model.loadLink(true)} disabled={busy()}>
-                  {busy() ? "Creating Link…" : "Create Link"}
-                </Button>
-              </Show>
-            </div>
-          }
-        >
-          {(link) => (
-            <div {...stylex.attrs(styles.linkRow)}>
-              <code dir="ltr" {...stylex.attrs(styles.link)}>
-                {link()}
-              </code>
-              <Show when={props.copyText}>
-                <Button onClick={() => props.copyText?.(link())}>Copy</Button>
-              </Show>
-            </div>
-          )}
-        </Show>
-        <ErrorText form={model.form} />
-      </section>
-      <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
-        <h2 {...stylex.attrs(styles.subtitle)}>Invite by email</h2>
-        <TextField label="Email" name="email" type="email" autocomplete="off" readonly={sending()} onInput={() => model.emailForm.clearError()} />
-        <ErrorText form={model.emailForm} />
-        <Show when={model.invited.get().length > 0}>
-          <p {...stylex.attrs(styles.description)}>Invited: {model.invited.get().join(", ")}</p>
-        </Show>
-        <div {...stylex.attrs(styles.actions)}>
-          <Button type="submit" variant="primary" disabled={sending()}>
-            {sending() ? "Sending…" : "Send Invitation"}
-          </Button>
-        </div>
-      </form>
+                </Show>
+              </div>
+            }
+          >
+            {(link) => (
+              <div {...stylex.attrs(styles.linkRow)}>
+                <code dir="ltr" {...stylex.attrs(styles.link)}>
+                  {link()}
+                </code>
+                <Show when={props.copyText}>
+                  <Button onClick={() => props.copyText?.(link())}>Copy</Button>
+                </Show>
+              </div>
+            )}
+          </Show>
+          <ErrorText form={model.form} />
+        </section>
+        <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
+          <h2 {...stylex.attrs(styles.subtitle)}>Invite by email</h2>
+          <TextField label="Email" name="email" type="email" autocomplete="off" readonly={sending()} onInput={() => model.emailForm.clearError()} />
+          <ErrorText form={model.emailForm} />
+          <Show when={model.invited.get().length > 0}>
+            <p {...stylex.attrs(styles.description)}>Invited: {model.invited.get().join(", ")}</p>
+          </Show>
+          <div {...stylex.attrs(styles.actions)}>
+            <Button type="submit" variant="primary" disabled={sending()}>
+              {sending() ? "Sending…" : "Send Invitation"}
+            </Button>
+          </div>
+        </form>
+      </Show>
       <div {...stylex.attrs(styles.actions, styles.start, styles.secondaryForm)}>
         <Button onClick={() => props.session.workspace.open({ kind: "newThread", spaceId: props.spaceId })}>New Thread in This Space</Button>
       </div>

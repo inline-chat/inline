@@ -139,6 +139,19 @@ describe("a space's page", () => {
     await show(() => <SpacePane session={session} spaceId={team} />)
   }
 
+  it("offers invitations only to its admins, whom alone the server lets invite", async () => {
+    await open("member")
+    expect(document.body.textContent).toContain("Members (2)")
+    expect(document.body.textContent).not.toContain("Invite people")
+    expect(has("Show Invite Link")).toBe(false)
+    expect(document.querySelector('input[name="email"]')).toBeNull()
+    expect(has("New Thread in This Space")).toBe(true)
+    h.core.setSpaceMembers(team, [{ userId: me, role: "admin" }, { userId: ada }])
+    await settle()
+    expect(has("Show Invite Link")).toBe(true)
+    expect(document.querySelector('input[name="email"]')).not.toBeNull()
+  })
+
   it("asks before it removes somebody, in an alert that gives the focus back and says what went wrong", async () => {
     await open()
     const more = document.querySelector<HTMLButtonElement>('button[aria-label="Actions for Ada"]')!
