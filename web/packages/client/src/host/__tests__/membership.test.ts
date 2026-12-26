@@ -220,13 +220,9 @@ describe("a space the account left once and joined again", () => {
     mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "one" })
     await mh.time.advance(20 * 86_400_000)
 
-    // The account's history, with all three, comes after its chat list.
     await mh.start({ online: false })
     mh.ui.subscribeTo(2, { kind: "sidebar", mode: "all" })
-    const history = mh.late("getUpdates")
     mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
-    await mh.until(() => history.held() && mh.ui.list(2).length === 1, "the chat list")
-    await history.arrive()
     await mh.time.advance(30_000)
     await mh.synced()
     expect(mh.ui.rows(2).map((row) => (row as DialogRow).chatId)).toEqual(["10"])

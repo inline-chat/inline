@@ -50,6 +50,7 @@ export class HostSyncEngine extends SyncEngine {
       logger: options.logger,
       onBucketStalled: () => options.onStallsChanged(),
       onCatchUpChanged: () => options.onStallsChanged(),
+      startFromSnapshot: true,
     })
     this.hooks = options
   }
