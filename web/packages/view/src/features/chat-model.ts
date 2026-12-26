@@ -46,6 +46,7 @@ import {
   type Clock,
   type Dispose,
   type ReadSignal,
+  type Signal,
   type StoreClient,
   type SubscriptionHandle,
 } from "@inline/reactive"
@@ -240,7 +241,7 @@ export class ChatModel {
   readonly #draftSub: SubscriptionHandle
   readonly #drafts: DraftSaves
   #peerSub: SubscriptionHandle | undefined
-  #rosterSub: SubscriptionHandle | undefined
+  #roster: { readonly sub: Signal<SubscriptionHandle | undefined>; readonly dispose: Dispose } | undefined
   readonly #reads: ReadMarker
   /** A read-all for a hand-set unread mark is on its way (one at a time). */
   #clearingMark = false
@@ -404,13 +405,30 @@ export class ChatModel {
   }
 
   /**
-   * The people with access (`chatParticipants` row keys). Asked for on first
-   * read and kept with the model, so a chat shown again has them at once.
+   * The list of the chat's people, the same one Chat Info shows
+   * (`rosterQuery`). Asked for on first read and kept with the model, so a
+   * chat shown again, and its Chat Info, have them at once. Undefined until
+   * the chat's row says which list that is.
    */
-  get roster(): ReadSignal<readonly RowKey[]> {
-    if (this.#disposed) return { get: () => [], peek: () => [] }
-    this.#rosterSub ??= this.#client.subscribe({ kind: "chatParticipants", chatId: this.chatId })
-    return this.#rosterSub.list
+  get roster(): ReadSignal<SubscriptionHandle | undefined> {
+    if (this.#disposed) return { get: () => undefined, peek: () => undefined }
+    return (this.#roster ??= untracked(() => this.#openRoster())).sub
+  }
+
+  #openRoster() {
+    const sub = signal<SubscriptionHandle | undefined>(undefined)
+    const store = this.#client.store
+    const query = computed(() => rosterQuery(this.chatId, (id) => store.row("chat", id).get()), { equals: plainEqual })
+    const dispose = scoped(() => {
+      effect(() => {
+        const wanted = query.get()
+        if (!wanted) return
+        const handle = untracked(() => (this.#options.subscribe ?? this.#client.subscribe)(wanted))
+        sub.set(handle)
+        return () => handle.unsubscribe()
+      })
+    })[1]
+    return { sub, dispose }
   }
 
   // MARK: - Users
@@ -915,8 +933,29 @@ export class ChatModel {
     this.#window.unsubscribe()
     this.#chatSub.unsubscribe()
     this.#draftSub.unsubscribe()
-    this.#rosterSub?.unsubscribe()
+    this.#roster?.dispose()
+    this.#roster = undefined
   }
+}
+
+/**
+ * Whose people a chat shows, by the Mac's rule
+ * (`ChatParticipantsWithMembersViewModel`): a subthread its top-level chat's,
+ * a public thread its space's members, any other thread its own.
+ */
+export const rosterQuery = (chatId: ChatID, chat: (id: ChatID) => ChatRow | undefined): QueryDescriptor | undefined => {
+  const own = chat(chatId)
+  if (!own) return undefined
+  let root = own
+  const seen = new Set([chatId])
+  while (root.parentChatId !== undefined && !seen.has(root.parentChatId)) {
+    seen.add(root.parentChatId)
+    const parent = chat(root.parentChatId)
+    if (!parent) break
+    root = parent
+  }
+  if (root.spaceId !== undefined && root.isPublic === true) return { kind: "spaceMembers", spaceId: root.spaceId }
+  return { kind: "chatParticipants", chatId: root.peerUserId === undefined ? root.id : chatId }
 }
 
 /** Map a send result onto the composer's outcome. Only `accepted` clears the composer. */

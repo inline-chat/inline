@@ -52,7 +52,7 @@ import { createAddPeople, type AddPeopleModel } from "./add-people"
 import { createChatMediaModel, type ChatMediaModel, type ChatMediaTabId } from "./chat-media-model"
 import { createMediaGrid, type MediaGrid } from "./media-grid"
 import { createMemberActions, type MemberActions, type MemberActionsOptions } from "./member-actions"
-import { createParticipantsModel, type ParticipantsModel } from "./participants-model"
+import { createParticipantsModel, type ParticipantsModel, type ParticipantsModelOptions } from "./participants-model"
 
 /** The pane's own tabs. All but `settings` are destination tabs. */
 export type ChatInfoPaneTab = "participants" | ChatMediaTabId | "settings"
@@ -143,6 +143,8 @@ export type ChatInfoModelOptions = {
   readonly participants?: ParticipantsModel
   /** The media tabs' services. Without it the media tabs list rows with no thumbnails and open nothing. */
   readonly media?: ChatInfoMediaOptions
+  /** The people the open chat already has (`ChatModel.roster`), for the first frame. */
+  readonly resident?: ParticipantsModelOptions["resident"]
   /** Outcomes of adding and removing participants, for the app's toasts (they also show under the list). */
   readonly onNotice?: MemberActionsOptions["onNotice"]
 }
@@ -212,7 +214,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   const store = client.store
   const clock = options.clock ?? browserClock()
   const ownsParticipants = options.participants === undefined
-  const participants = options.participants ?? createParticipantsModel({ client, chatId, viewerId, clock })
+  const participants = options.participants ?? createParticipantsModel({ client, chatId, viewerId, clock, resident: options.resident })
   const offline = options.offline ?? signal(false)
 
   const chat = participants.chat

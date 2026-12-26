@@ -32,7 +32,7 @@ const participants = createParticipantsModel({ client: session.client, chatId, v
 | `access` | Effective access: the list's people, group members, public members who can see public chats, plus the chat's own grants when it inherits. Mentions rank by it and the add policy checks against it |
 | `chat`, `root`, `spaceId` | The chat's row, the top of its chain, the root's space |
 
-Rules (Mac `ChatParticipantsWithMembersViewModel`): a chat with a parent inherits its top-level chat's list; a direct message lists its peer; a public thread in a space lists the space's members (the viewer first, then by join date); anything else its own participants (group grants by name, then people by name). A parent missing from the store is waited for `missingChatWaitMs` (1 s), then the chain ends where it is. When the source changes, the previous list stays until the new one is answered, so the list never flashes empty.
+Rules (Mac `ChatParticipantsWithMembersViewModel`): a chat with a parent inherits its top-level chat's list; a direct message lists its peer; a public thread in a space lists the space's members (the viewer first, then by join date); anything else its own participants (group grants by name, then people by name). A parent missing from the store is waited for `missingChatWaitMs` (1 s), then the chain ends where it is. When the source changes, the previous list stays until the new one is answered, so the list never flashes empty. `resident` is the list the open chat already has (`ChatModel.roster`, the same query by the same rules): shown until this model's own is answered, so Chat Info opens with its people in the first frame.
 
 ## Chat info pane
 

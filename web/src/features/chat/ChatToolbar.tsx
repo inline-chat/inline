@@ -51,16 +51,15 @@ class ToolbarModel {
       this.people = computed(() => ({ users: [], count: 0 }))
       return
     }
-    const keys = chat.roster
+    const { roster: list } = chat
     this.people = computed(() => {
-      // People only: the roster also lists the groups with access.
-      const members = keys.get().flatMap((key) => {
-        const row = store.rowByKey(key).get() as MemberRow | undefined
-        return row?.kind === "member" ? [row] : []
-      })
+      // People only: the roster also lists the groups with access. Counted by
+      // key: after a reload only the first few rows are here at first.
+      const members = list.get()?.list.get().filter((key) => key.startsWith("member:")) ?? []
       const users: UserRow[] = []
-      for (const member of members.slice(0, 3)) {
-        const user = store.row("user", member.userId).get() as UserRow | undefined
+      for (const key of members.slice(0, 3)) {
+        const member = store.rowByKey(key).get() as MemberRow | undefined
+        const user = member && store.row("user", member.userId).get()
         if (user) users.push(user)
       }
       return { users, count: members.length }

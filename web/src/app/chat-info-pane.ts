@@ -35,7 +35,7 @@ export type ChatInfoMediaInput = {
 }
 
 export type ChatInfoPaneInput = {
-  readonly session: Pick<AccountSession, "client" | "userId" | "dialogFor" | "intents" | "health" | "workspace">
+  readonly session: Pick<AccountSession, "client" | "userId" | "dialogFor" | "intents" | "health" | "workspace" | "chats">
   readonly paneId: PaneId
   readonly chatId: ChatID
   readonly tab?: ChatInfoTab
@@ -72,6 +72,7 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
     viewerId: session.userId,
     dialog: session.dialogFor(chatId),
     intents: session.intents,
+    resident: session.chats.peek(chatId)?.roster.peek(),
     offline: computed(() => session.health.get().kind === "offline"),
     ...(input.tab ? { tab: input.tab } : {}),
     onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, ...(next ? { tab: next } : {}) }, paneId),

@@ -80,7 +80,7 @@ A connector may return `provisional` (a `ClientSnapshotData` from `exportProvisi
 
 `chats.open(chatId, anchor?)` creates or reuses a `ChatModel` and returns a lease. Chats shown in a pane (their current destination) and leased chats are never released and do not count against the capacity; of the others the `capacity` most recent (default 5) stay subscribed, so switching back paints from memory. A released model whose send is still in flight stays alive until the send's first result. Opening a resident chat at `{ around }` moves its window there.
 
-`chats.warm(chatId)` starts loading a chat that is likely to be opened next, so its first frame has its messages. One chat is warm at a time, outside the capacity: the next one asked for replaces it, and opening it makes it an ordinary resident chat. `ChatModel.roster` (the people with access) is asked for on first read and kept as long as the model.
+`chats.warm(chatId)` starts loading a chat that is likely to be opened next, so its first frame has its messages. One chat is warm at a time, outside the capacity: the next one asked for replaces it, and opening it makes it an ordinary resident chat. `ChatModel.roster` (the subscription to the chat's people: a subthread's are its top-level chat's, a public thread's its space's members, `rosterQuery`) is asked for on first read and kept as long as the model; the header's faces and Chat Info's first frame read it.
 
 ## SidebarModel (`sidebar-model.ts`)
 
