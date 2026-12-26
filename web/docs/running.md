@@ -24,7 +24,7 @@ await d.send({ kind: "media", uploadLatencyMs: 1500, failNext: 1 })
 ## Tests
 
 - `bun run typecheck`, `bun run lint`, `bun run test` (the app), `bun run test:packages`.
-- `bun run check:browser`: headless Chrome. Every page without errors, nothing blinking on a reload or a chat switch, photos sent sized and without a location, scroll drift, SQLite on real files, and a day's use of the demo.
+- `bun run check:browser`: headless Chrome. Every page without errors, nothing blinking on a reload or a chat switch, photos sent sized and without a location, scroll drift, SQLite on real files, and a day's use of the demo. `--only timeline,pages` runs some of them.
 - `bun run monkey --base http://localhost:8001 --seed 1,2,3`: a random person in the demo. A failure prints its seed.
 - `bun run build && bun run check:production`: the real build under the real content policy. The development server cannot show a policy fault, and one once kept the app from starting.
 - After changing sync, the outbox or the stores, from `packages/client`: `MODEL_SYNC_SEEDS=600 bunx vitest run src/testing/model-sync` tries new random schedules against a model of the server (about 30 s). `MODEL_SYNC_SEED=<n>` repeats one.
