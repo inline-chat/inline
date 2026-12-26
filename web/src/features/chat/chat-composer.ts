@@ -17,9 +17,10 @@
  * file, `chat-attachments.ts`).
  */
 
+import { createChatText, type ChatText } from "@inline/composer"
 import { rowKey, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { userShortName } from "@inline/chat-ui"
-import type { MessageID } from "@inline/ids"
+import type { ChatID, MessageID } from "@inline/ids"
 import { effect, signal, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { VoiceMessage, VoiceMessageOptions } from "./voice-message"
 import type { VoiceControl } from "../composer/model"
@@ -173,8 +174,15 @@ const loadOutgoing = () =>
     throw error
   }))
 
-/** The composer that shows each chat now. A chat left while its send is pending may be open again when the answer comes. */
-const shown = new WeakMap<OpenChat["model"], ComposerModel["composer"]>()
+/** The newest text of each chat of a session, for the composers that show it one after another: the stored draft may be behind it. */
+const texts = new WeakMap<OpenChat["drafts"], Map<ChatID, ChatText>>()
+const chatTextOf = ({ drafts, chatId }: OpenChat): ChatText => {
+  let chats = texts.get(drafts)
+  if (!chats) texts.set(drafts, (chats = new Map()))
+  let text = chats.get(chatId)
+  if (!text) chats.set(chatId, (text = createChatText()))
+  return text
+}
 
 export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   // Fetch the send-time text processing while the chat opens.
@@ -184,6 +192,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     () => {},
   )
   const { chat } = deps
+  const chatText = chatTextOf(chat)
   const initial = chat.initialDraft()
   const peekRow = deps.peekRow
   const describeMessage = peekRow
@@ -216,7 +225,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       return chat.send({ ...request, text: outgoing.text, entities: outgoing.entities })
     },
     saveDraft: (text, entities, revision, unseen) => chat.saveDraft(text, entities, revision, unseen),
-    heir: () => shown.get(chat.model),
+    chatText,
     safeUrl: deps.safeUrl,
     ...(initial ? { initial } : {}),
     storedKnown: chat.model.draftKnown.peek(),
@@ -286,8 +295,8 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       if (outcome.status !== "accepted" && closed) {
         if (request.edit) {
           chat.model.keepUnfinishedEdit({ messageId: request.edit.messageId, text: request.text, entities: request.entities })
-        } else if (request.replyTo && !shown.has(chat.model) && !leftReplies.has(chat.chatId)) {
-          // The text becomes the draft again. A composer that shows the chat takes both back itself (`heir`).
+        } else if (request.replyTo && chatText.shown.length === 0 && !leftReplies.has(chat.chatId)) {
+          // The text becomes the draft again. A composer that shows the chat takes both back itself (`ChatText`).
           chat.model.keepLeftReply(request.replyTo.messageId)
         }
       }
@@ -300,11 +309,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   })
   let closed = false
   replyHolder = model
-  shown.set(chat.model, model.composer)
   const disposers: Dispose[] = [
-    () => {
-      if (shown.get(chat.model) === model.composer) shown.delete(chat.model)
-    },
     ...(voice ? [() => voice.dispose()] : []),
     followDraft(chat, model.composer),
     deps.shell.registerComposer(deps.paneId, model),

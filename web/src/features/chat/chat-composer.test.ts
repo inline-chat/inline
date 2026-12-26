@@ -37,11 +37,13 @@ type Outcome = Awaited<ReturnType<OpenChat["send"]>>
 const setup = () => {
   const log: string[] = []
   const settle: ((outcome: Outcome) => void)[] = []
+  /** Draft saves the core has not made yet; call one to store it. */
+  const saves: (() => void)[] = []
   const unsaved = new UnsavedWork()
   let left: unknown
   const drafts = new DraftSaves({} as never)
   const model = {
-    draft: signal(undefined),
+    draft: signal<{ text: string; revision: number } | undefined>(undefined),
     draftKnown: signal(true),
     messageRow: () => undefined,
     draftSent: (revision: number) => log.push(`sent ${revision}`),
@@ -58,8 +60,14 @@ const setup = () => {
       chatId: "5" as ChatID,
       model,
       drafts,
-      initialDraft: () => undefined,
-      saveDraft: (text: string, _entities: unknown, revision: number) => log.push(`draft ${revision} ${text}`),
+      initialDraft: () => model.draft.peek(),
+      saveDraft: (text: string, _entities: unknown, revision: number) => {
+        log.push(`draft ${revision} ${text}`)
+        return new Promise<void>((resolve) => saves.push(() => {
+          model.draft.set(text ? { text, revision } : undefined)
+          resolve()
+        }))
+      },
       send: (request: { text: string; silent?: boolean }) => {
         log.push(`send ${request.text}${request.silent ? " (silent)" : ""}`)
         return new Promise<Outcome>((resolve) => settle.push(resolve))
@@ -80,7 +88,7 @@ const setup = () => {
     settle.shift()!(outcome)
     for (let i = 0; i < 10; i++) await Promise.resolve()
   }
-  return { log, unsaved, drafts, open, answer }
+  return { log, unsaved, drafts, open, answer, saves, stored: model.draft }
 }
 
 /** What the composer asks of the chat's attachments, with a file always there. */
@@ -125,6 +133,97 @@ describe("a chat's composer", () => {
     await s.answer({ status: "rejected", reason: "storageFull" })
     expect(second.model.composer.doc.peek().text).toBe("unsent")
     expect(second.model.composer.reply.peek()).toEqual({ messageId: "9" })
+  })
+
+  describe("left and opened again before the core has answered", () => {
+    const text = (chat: ReturnType<ReturnType<typeof setup>["open"]>) => chat.model.composer.doc.peek().text
+
+    it("goes on with what was typed, not with the older stored draft, and saves over it", () => {
+      const s = setup()
+      s.stored.set({ text: "old", revision: 3 })
+      const first = s.open()
+      expect(text(first)).toBe("old")
+      first.model.composer.insertText(" and new")
+      first.dispose()
+      const second = s.open()
+      expect(text(second)).toBe("old and new")
+      second.model.composer.insertText(", and more")
+      second.dispose()
+      expect(s.log).toEqual(["draft 4 old and new", "draft 5 old and new, and more"])
+      // Cleared: the stored draft does not come back either.
+      const third = s.open()
+      third.model.composer.selectAll()
+      third.model.composer.deleteSelection()
+      third.dispose()
+      expect(text(s.open())).toBe("")
+    })
+
+    it("does not show a message that is on its way as the draft it was stored as", async () => {
+      chunk.arrive()
+      const s = setup()
+      s.stored.set({ text: "hello", revision: 3 })
+      const first = s.open()
+      void first.model.composer.send()
+      first.dispose()
+      const second = s.open()
+      expect(text(second)).toBe("")
+      expect(await second.model.composer.send()).toBe(false)
+      second.model.composer.insertText("next")
+      s.stored.set(undefined)
+      await s.answer({ status: "accepted" })
+      expect(text(second)).toBe("next")
+      second.dispose()
+      expect(s.log.filter((line) => line.startsWith("send"))).toEqual(["send hello"])
+      expect(s.log.at(-1)).toMatch(/^draft \d+ next$/)
+    })
+
+    it("does not show a message with files either, and brings it back when it is refused", async () => {
+      chunk.arrive()
+      for (const accepted of [true, false]) {
+        const s = setup()
+        s.stored.set({ text: "look", revision: 3 })
+        const first = s.open({ attachments })
+        void first.model.composer.send()
+        first.model.composer.insertText(" more")
+        first.dispose()
+        const second = s.open()
+        expect(text(second)).toBe("more")
+        await s.answer(accepted ? { status: "accepted" } : { status: "rejected", reason: "storageFull" })
+        expect(text(second)).toBe(accepted ? "more" : "look\nmore")
+        second.dispose()
+        expect(s.log.at(-1)).toMatch(accepted ? /^draft \d+ more$/ : /^draft \d+ look\nmore$/)
+      }
+    })
+
+    it("joins a message refused late to the newest text, not to what the chat had when it was sent", async () => {
+      chunk.arrive()
+      const s = setup()
+      const first = s.open()
+      first.model.composer.insertText("refused")
+      void first.model.composer.send()
+      first.dispose()
+      const second = s.open()
+      second.model.composer.insertText("later")
+      second.dispose()
+      await s.answer({ status: "rejected", reason: "storageFull" })
+      expect(s.log.at(-1)).toMatch(/^draft \d+ refused\nlater$/)
+      const revisions = s.log.filter((line) => line.startsWith("draft")).map((line) => Number(line.split(" ")[1]))
+      expect(revisions).toEqual([...new Set(revisions)].sort((a, b) => a - b))
+      expect(text(s.open())).toBe("refused\nlater")
+    })
+
+    it("starts from the stored draft again once everything is answered", async () => {
+      const s = setup()
+      const first = s.open()
+      first.model.composer.insertText("from here")
+      first.dispose()
+      s.saves.shift()!()
+      await Promise.resolve()
+      await Promise.resolve()
+      // Another tab has the chat meanwhile.
+      s.stored.set({ text: "from the other tab", revision: 1 })
+      expect(text(s.open())).toBe("from the other tab")
+    })
   })
 
   it("keeps a text the server would refuse for its length, and says so; one at the limit goes", async () => {

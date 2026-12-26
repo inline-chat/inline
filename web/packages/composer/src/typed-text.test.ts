@@ -1,7 +1,7 @@
 import type { MessageID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
-import { collapsed, createComposerController, type ComposerController, type SendOutcome, type SendRequest } from "./index"
+import { collapsed, createChatText, createComposerController, type ChatText, type ComposerController, type SendOutcome, type SendRequest } from "./index"
 import type { PasteModule } from "./clipboard"
 
 /**
@@ -34,7 +34,7 @@ const wordsIn = (text: string): string[] => text.match(WORD) ?? []
 
 type Row = { readonly text: string; readonly revision: number }
 type Edit = { readonly messageId: MessageID; readonly text: string }
-type Chat = { row: Row | null; shownRow: Row | null; left: Edit[]; readonly messages: Map<MessageID, string> }
+type Chat = { row: Row | null; shownRow: Row | null; left: Edit[]; readonly text: ChatText; readonly messages: Map<MessageID, string> }
 /** What the page asked of the core, answered in the order it was asked. */
 type Job =
   | { readonly kind: "save"; readonly chat: Chat; readonly row: Row }
@@ -49,7 +49,7 @@ const run = async (seed: number, steps: number) => {
   const int = (n: number) => Math.floor(random() * n)
   const pick = <T>(list: readonly T[]): T => list[int(list.length)]!
   const time = manualTime()
-  const chats: Chat[] = [0, 1].map(() => ({ row: null, shownRow: null, left: [], messages: new Map() }))
+  const chats: Chat[] = [0, 1].map(() => ({ row: null, shownRow: null, left: [], text: createChatText(), messages: new Map() }))
   const queue: Job[] = []
   const sent: string[] = []
   /** Every word typed so far that the person has not taken out again. */
@@ -84,7 +84,7 @@ const run = async (seed: number, steps: number) => {
         }
         return outcome
       },
-      heir: () => (page.chat === chat && page.composer !== composer ? page.composer : undefined),
+      chatText: chat.text,
       // The module for rich text comes late; it keeps the words.
       loadPaste: () =>
         new Promise<PasteModule>((resolve) =>

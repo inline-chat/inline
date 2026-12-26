@@ -354,7 +354,7 @@ describe("read-back of browser typing", () => {
     lines(root)[0]!.prepend(text)
     fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
     compose(root, text, "に")
-    controller.takeBack({ ...controller.doc.peek(), text: "refused", entities: [] }, undefined, "failed")
+    controller.putBack({ ...controller.doc.peek(), text: "refused", entities: [] })
     expect(readDomText(root)).toBe("refused\nに")
     fire(root, new CompositionEvent("compositionend", { bubbles: true, data: "に" }))
     expect(controller.doc.peek().text).toBe("refused\nに")

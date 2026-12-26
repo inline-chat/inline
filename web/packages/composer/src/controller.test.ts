@@ -3,6 +3,7 @@ import { manualTime, signal, type ManualTime } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import {
   collapsed,
+  createChatText,
   createComposerController,
   type ComposerEntity,
   type ComposerOptions,
@@ -134,6 +135,48 @@ describe("draft persistence", () => {
       expect(controller.doc.peek().revision).toBeGreaterThan(40)
       time.advance(300)
       expect(saves.map((save) => save.text)).toEqual(["stored\ntyped first"])
+    })
+
+    it("joins the stored draft also when the chat was left and opened again before that", () => {
+      // Left twice: which of the two saves the store shows first is not known here.
+      for (const left of [1, 2]) {
+        const chatText = createChatText()
+        const first = setup({ storedKnown: false, chatText, saveDraft: () => new Promise<void>(() => {}) })
+        first.controller.insertText("typed")
+        first.controller.dispose()
+        const second = setup({ storedKnown: false, chatText, saveDraft: () => new Promise<void>(() => {}) })
+        second.controller.insertText(" on")
+        if (left === 2) second.controller.dispose()
+        const last = left === 2 ? setup({ storedKnown: false, chatText }) : second
+        // The store has joined the first save to its own draft by then, and not the later one.
+        last.controller.followStored({ text: "stored\ntyped", revision: 2 })
+        expect(last.controller.doc.peek().text).toBe("stored\ntyped on")
+      }
+    })
+
+    it("joins a stored draft of a lower revision too: what is counted here started from none", () => {
+      const chatText = createChatText()
+      const first = setup({ storedKnown: false, chatText, saveDraft: () => new Promise<void>(() => {}) })
+      for (const word of ["one", " two", " three"]) first.controller.insertText(word)
+      first.controller.dispose()
+      const { controller } = setup({ storedKnown: false, chatText })
+      controller.insertText(" four")
+      controller.followStored({ text: "stored", revision: 1 })
+      expect(controller.doc.peek().text).toBe("stored\none two three four")
+    })
+
+    it("sends the stored draft with a revision that takes it along, also when a save made before is still to come", async () => {
+      const chatText = createChatText()
+      const first = setup({ storedKnown: false, chatText, saveDraft: () => new Promise<void>(() => {}) })
+      first.controller.insertText("x")
+      first.controller.deleteBackward()
+      first.controller.dispose()
+      const { sent, controller } = setup({ chatText })
+      controller.followStored({ text: "stored", revision: 14 })
+      expect(controller.doc.peek().text).toBe("stored")
+      void controller.send()
+      // The core joins the empty save to the stored draft, which makes that one revision newer.
+      expect(sent[0]!.revision).toBeGreaterThanOrEqual(15)
     })
 
     it("keeps typing that continued an older copy of the draft", () => {
@@ -273,6 +316,33 @@ describe("draft persistence", () => {
     expect(controller.doc.peek().text).toBe("message")
     controller.cancelEdit()
     expect(controller.doc.peek().text).toBe("draft from the other tab")
+  })
+
+  it("keeps the draft behind an edit while its save is on its way and the row of an older one goes", () => {
+    const { time, controller } = setup({ saveDraft: () => new Promise<void>(() => {}) })
+    controller.insertText("a")
+    time.advance(300)
+    controller.deleteBackward()
+    time.advance(300)
+    controller.insertText("newer")
+    // Saved now, behind the older ones.
+    controller.startEdit({ messageId: msg("9") }, { text: "message" })
+    controller.followStored({ text: "a", revision: 1 })
+    controller.followStored(null)
+    controller.cancelEdit()
+    controller.followStored(null)
+    expect(controller.doc.peek().text).toBe("newer")
+  })
+
+  it("saves what is typed after an edit over a draft another tab stored during it", () => {
+    const { time, saves, controller } = setup()
+    controller.startEdit({ messageId: msg("9") }, { text: "message" })
+    controller.followStored({ text: "from the other tab", revision: 40 })
+    controller.cancelEdit()
+    controller.insertText(", and on")
+    time.advance(300)
+    expect(saves).toHaveLength(1)
+    expect(saves[0]!.revision).toBeGreaterThan(40)
   })
 
   it("saves the pending draft on dispose", () => {
@@ -452,11 +522,12 @@ describe("send", () => {
   })
 
   it("puts a message refused after the chat was left into the composer that shows the chat now", async () => {
-    const next = setup()
-    const { saves, controller, settle } = setup({ heir: () => next.controller })
+    const chatText = createChatText()
+    const { saves, controller, settle } = setup({ chatText })
     controller.insertText("unsent")
     void controller.send()
     controller.dispose()
+    const next = setup({ chatText })
     next.controller.insertText("typing")
     await settle({ status: "rejected", reason: "storageFull" })
     expect(next.controller.doc.peek().text).toBe("unsent\ntyping")
@@ -673,6 +744,21 @@ describe("send", () => {
     void controller.send()
     expect(sent.map((s) => s.text)).toEqual(["first", "more"])
     await settle({ status: "accepted" })
+  })
+
+  it("with files, does not keep the text for a message refused before it that came back in front", async () => {
+    const files = signal(false)
+    const { controller, settle } = setup({ hasAttachments: files })
+    controller.insertText("first")
+    void controller.send()
+    files.set(true)
+    controller.insertText("caption")
+    void controller.send()
+    await settle({ status: "rejected", reason: "storageFull" })
+    expect(controller.doc.peek().text).toBe("first\ncaption")
+    files.set(false)
+    await settle({ status: "accepted" })
+    expect(controller.doc.peek().text).toBe("first")
   })
 
   it("with files, keeps everything when the sent text itself changed while the intent was committed", async () => {

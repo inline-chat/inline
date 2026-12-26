@@ -50,6 +50,7 @@ import {
   type Selection,
   type Trigger,
 } from "./model"
+import { createChatText, type ChatText, type DraftState, type Refused, type SavedDraft, type ShownComposer } from "./chat-text"
 import { keyCommand, type AutocompleteKey, type KeyInput, type Platform, type SendKey } from "./keys"
 import { loadPasteModule, pasteModuleIfLoaded, type PasteModule } from "./clipboard"
 import {
@@ -107,8 +108,9 @@ export type ComposerOptions = {
   /**
    * Persist the draft. Called after a pause in typing and on flush; not while editing a message.
    * `unseen`: the stored draft is not known yet, so this one has to be joined to it.
+   * What it returns settles once the stored draft shows the save (or it was refused).
    */
-  saveDraft?: (text: string, entities: ComposerEntity[], revision: number, unseen?: UnseenDraft) => void
+  saveDraft?: (text: string, entities: ComposerEntity[], revision: number, unseen?: UnseenDraft) => unknown
   /** The link allowlist from `chat-ui`, for paste and `setLink`. */
   safeUrl: UrlPolicy
   /** A draft to start from, restored synchronously. */
@@ -133,8 +135,11 @@ export type ComposerOptions = {
   onRequestLink?: () => void
   /** Files pasted or dropped. Attachments are not part of this package yet. */
   onFiles?: (files: readonly File[]) => void
-  /** The composer that shows this chat now, after this one was disposed: a message refused late goes back into it. */
-  heir?: () => ComposerHeir | undefined
+  /**
+   * The chat's newest text, shared by the composers that show it one after another (or side by
+   * side). It goes before `initial` while it is newer. Default: this composer's own.
+   */
+  chatText?: ChatText
   /** Something other than text that makes the message sendable (attachments). */
   hasAttachments?: ReadSignal<boolean>
   /** HTML parser for paste; see `defaultHtmlParser`. */
@@ -149,19 +154,7 @@ export type ComposerOptions = {
   loadPaste?: () => Promise<PasteModule>
 }
 
-/** Where an offset of `before` is after one change; at the change's start it stays before inserted text. */
-const mapOffset = (offset: number, change: { from: number; to: number; inserted: string } | null): number => {
-  if (!change || offset <= change.from) return offset
-  if (offset >= change.to) return offset + change.inserted.length - (change.to - change.from)
-  return change.from + change.inserted.length
-}
-
 export type ComposerController = ReturnType<typeof createComposerController>
-
-/** The part of a composer that takes a message back (`ComposerOptions.heir`). */
-export type ComposerHeir = {
-  takeBack(sent: DocState, replyTo: ReplyTarget | undefined, reason: string | undefined): void
-}
 
 /** What the core stores no draft for. */
 const isBlank = (state: DocState): boolean => state.entities.length === 0 && state.text.trim().length === 0
@@ -169,15 +162,24 @@ const isBlank = (state: DocState): boolean => state.entities.length === 0 && sta
 const isSignal = <T>(value: T | ReadSignal<T> | undefined): value is ReadSignal<T> =>
   typeof value === "object" && value !== null && "peek" in value
 
+/** Where an offset of `before` is after one change; at the change's start it stays before inserted text. */
+const mapOffset = (offset: number, change: { from: number; to: number; inserted: string } | null): number => {
+  if (!change || offset <= change.from) return offset
+  if (offset >= change.to) return offset + change.inserted.length - (change.to - change.from)
+  return change.from + change.inserted.length
+}
+
 export const createComposerController = (options: ComposerOptions) => {
   const clock = options.clock ?? browserClock()
   const debounceMs = options.draftDebounceMs ?? 300
   const platform = options.platform ?? "other"
   const sendKey: ReadSignal<SendKey> = isSignal(options.sendKey) ? options.sendKey : signal(options.sendKey ?? "enter")
 
-  const initial = options.initial
-    ? createDoc({ text: options.initial.text, entities: options.initial.entities ?? [], revision: options.initial.revision })
-    : createDoc()
+  const chat = options.chatText ?? createChatText()
+  /** The chat's newest text is not stored yet: go on with it. */
+  const left = chat.shown.at(-1)?.state() ?? chat.left
+  const start = left?.doc ?? options.initial
+  const initial = start ? createDoc({ text: start.text, entities: start.entities ?? [], revision: start.revision }) : createDoc()
   const doc = signal<DocState>(initial)
   const history = signal<History>(emptyHistory())
   const reply = signal<ReplyTarget | null>(null)
@@ -189,21 +191,24 @@ export const createComposerController = (options: ComposerOptions) => {
   let lastOrigin: "dom" | "model" = "model"
 
   let stash: { doc: DocState; history: History } | null = null
-  let lastSaved = initial.revision
+  /** The text from before the store answered. */
+  const from = left ? left.from : initial.text
+  let lastSaved = left?.saved ?? initial.revision
   /**
    * The stored draft revision this composer's content answers to: restored, saved or sent from here.
    * 0 once nothing is stored: revisions are counted per tab, so the next draft may start lower.
    */
-  let synced = initial.revision
+  let synced = left?.synced ?? initial.revision
   /** Saves from here the store has not shown yet. A row that matches one is an echo, not another tab's draft. */
-  let own: { readonly revision: number; readonly text: string }[] = []
-  /** The last save made before the store answered: it may be in the first draft the store shows. */
-  let savedUnseen: string | undefined
-  let sendsInFlight = 0
+  let own: readonly SavedDraft[] = left?.own ?? []
+  /** The saves made before the store answered, the last one first: one may be in the first draft the store shows. */
+  let savedUnseen = left?.savedUnseen ?? []
   /** The stored draft last seen by `followStored` (null: there was none; undefined: the store has not answered). */
-  let stored: number | null | undefined = options.storedKnown === false ? undefined : null
+  let stored: number | null | undefined = left ? left.stored : options.storedKnown === false ? undefined : null
   /** The start of the document that came back from refused sends, in the order they were sent. */
-  let returned = ""
+  let returned = left?.returned ?? ""
+  /** The message with files that is on its way: it keeps the composer until the answer. */
+  let withFiles: DocState | null = null
   let saveTimer: unknown = null
   let disposed = false
 
@@ -249,22 +254,71 @@ export const createComposerController = (options: ComposerOptions) => {
 
   const store = (draft: DocState) => {
     const blank = isBlank(draft)
-    if (!blank) own.push({ revision: draft.revision, text: draft.text })
-    synced = blank && stored === null ? 0 : draft.revision
-    if (stored !== undefined) {
-      options.saveDraft?.(draft.text, [...draft.entities], draft.revision)
-      return
+    const save = { revision: draft.revision, text: draft.text }
+    if (!blank) {
+      own = [...own, save]
+      chat.saves = [...chat.saves, save]
     }
-    const unseen = { from: initial.text, ...(savedUnseen === undefined ? {} : { saved: savedUnseen }) }
-    savedUnseen = draft.text
-    options.saveDraft?.(draft.text, [...draft.entities], draft.revision, unseen)
+    synced = blank && stored === null ? 0 : draft.revision
+    const unseen = stored === undefined ? { from, ...(savedUnseen.length === 0 ? {} : { saved: savedUnseen[0]! }) } : undefined
+    if (unseen) savedUnseen = [draft.text, ...savedUnseen]
+    const waited = wait()
+    const answered = () => {
+      chat.saves = chat.saves.filter((other) => other !== save)
+      waited()
+    }
+    const saving = unseen
+      ? options.saveDraft?.(draft.text, [...draft.entities], draft.revision, unseen)
+      : options.saveDraft?.(draft.text, [...draft.entities], draft.revision)
+    void Promise.resolve(saving).then(answered, answered)
   }
 
-  /** The core committed a send made from `revision`, and dropped the stored draft with it. */
   const consumed = (revision: number) => {
     own = own.filter((save) => save.revision > revision)
-    if (synced === revision || (stored === null && sendsInFlight === 0)) synced = 0
+    if (synced === revision || (stored === null && chat.sends === 0)) synced = 0
+    // What was typed after a message with files, taken over from the composer that sent it.
+    if (saveTimer === null) scheduleSave()
   }
+
+  // -------------------------------------------------------------------------
+  // The chat's newest text (`ChatText`)
+
+  /** Something of the chat is on its way: its newest text is kept until the returned function is called. */
+  const wait = () => {
+    chat.waiting++
+    return () => {
+      chat.waiting--
+      forget()
+    }
+  }
+
+  const forget = () => {
+    if (chat.waiting === 0 && chat.shown.length === 0) chat.left = undefined
+  }
+
+  /** The draft as the next composer goes on with it: without a message that is on its way, and not the text of an edit. */
+  const state = (): DraftState => {
+    let draft = stash?.doc ?? doc.peek()
+    let saved = stash ? draft.revision : lastSaved
+    const rest = withFiles && withoutSent(draft, withFiles)
+    if (withFiles && rest) {
+      // The send drops the draft it was made from; anything saved after that has the message in it.
+      if (draft.revision === withFiles.revision) saved = rest.revision
+      draft = rest
+    }
+    return { doc: draft, saved, synced, own, stored, from, savedUnseen, returned }
+  }
+
+  /** The composers that show the chat now. With none, one that goes on with what was left there, for as long as this takes. */
+  const inChat = (use: (composers: readonly ShownComposer[]) => void) => {
+    if (chat.shown.length > 0) return use(chat.shown)
+    const next: { dispose(): void } = createComposerController({ ...options, chatText: chat })
+    use(chat.shown)
+    next.dispose()
+  }
+
+  const putBackInChat = (text: DocState, refused?: Refused) =>
+    disposed ? inChat((composers) => composers.at(-1)!.putBack(text, refused)) : putBack(text, refused)
 
   const scheduleSave = () => {
     if (disposed || editing.peek() || !options.saveDraft) return
@@ -337,7 +391,7 @@ export const createComposerController = (options: ComposerOptions) => {
     if (disposed) return false
     batch(() => {
       // Another message is being edited by now: this one's text is kept with the draft.
-      if (editing.peek()) return takeBack(createDoc(content), undefined, outcome.reason)
+      if (editing.peek()) return putBack(createDoc(content), { replyTo: undefined, reason: outcome.reason })
       startEdit(target, content)
       error.set(outcome.reason ?? "rejected")
     })
@@ -373,24 +427,14 @@ export const createComposerController = (options: ComposerOptions) => {
     lastSaved = current.revision
     synced = current.revision
     sending.set(true)
+    withFiles = current
+    const answered = wait()
     const outcome = await settled(request)
     // An edit started meanwhile has the composer: the message waits behind it.
     const behind = editing.peek() ? stash : null
-    if (disposed) {
-      const now = behind ? behind.doc : doc.peek()
-      const changed = now.revision !== current.revision
-      if (outcome.status === "accepted") {
-        // What was typed after it was saved when the chat was left, with the sent text in front.
-        // A composer that shows the chat again has that text, and maybe more by now.
-        const rest = changed && !options.heir?.() ? withoutSent(now, current) : null
-        if (rest) store(rest)
-        return true
-      }
-      // Kept until now, so leaving the chat did not save it. Text typed after it was saved then, with it in front.
-      if (!changed) returnLate(current, replyTo ?? undefined, outcome.reason)
-      return false
-    }
-    batch(() => {
+    // After the chat was left, its text went on without the message (`state`), unless that was changed and stayed in it.
+    const gone = disposed && withoutSent(behind ? behind.doc : doc.peek(), current) !== null
+    if (!disposed) batch(() => {
       sending.set(false)
       if (outcome.status !== "accepted") error.set(outcome.reason ?? "rejected")
       if (behind) {
@@ -425,26 +469,32 @@ export const createComposerController = (options: ComposerOptions) => {
       }
       clearSent(current)
     })
-    if (outcome.status === "accepted") consumed(current.revision)
+    withFiles = null
+    if (outcome.status === "accepted") inChat((composers) => composers.forEach((composer) => composer.consumed(current.revision)))
+    else if (gone) putBackInChat(current, { replyTo: replyTo ?? undefined, reason: outcome.reason })
+    answered()
     return outcome.status === "accepted"
   }
 
   /** `now` without the sent text it still starts with; null when that text was changed. */
   const withoutSent = (now: DocState, sent: DocState): DocState | null => {
-    if (!now.text.startsWith(sent.text)) return null
-    let cut = sent.text.length
+    // A message refused meanwhile came back in front of it.
+    const front = returned.length > 0 && now.text.startsWith(`${returned}\n`) ? returned.length + 1 : 0
+    const from = now.text.startsWith(sent.text, front) ? front : 0
+    if (!now.text.startsWith(sent.text, from)) return null
+    let cut = from + sent.text.length
     while (cut < now.text.length && /\s/u.test(now.text[cut]!)) cut++
-    return deleteRange(now, { from: 0, to: cut })
+    return deleteRange(now, { from: cut < now.text.length || from === 0 ? from : from - 1, to: cut })
   }
 
   const settled = async (request: SendRequest): Promise<SendOutcome> => {
-    sendsInFlight++
+    chat.sends++
     try {
       return await options.send(request)
     } catch {
       return { status: "rejected", reason: "failed" }
     } finally {
-      sendsInFlight--
+      chat.sends--
     }
   }
 
@@ -467,14 +517,12 @@ export const createComposerController = (options: ComposerOptions) => {
    */
   const sendAtOnce = async (sent: DocState, request: SendRequest): Promise<boolean> => {
     batch(() => clearSent(sent))
+    const answered = wait()
     const outcome = await settled(request)
-    if (outcome.status === "accepted") {
-      consumed(sent.revision)
-      return true
-    }
-    if (disposed) returnLate(sent, request.replyTo, outcome.reason)
-    else takeBack(sent, request.replyTo, outcome.reason)
-    return false
+    if (outcome.status === "accepted") inChat((composers) => composers.forEach((composer) => composer.consumed(sent.revision)))
+    else putBackInChat(sent, { replyTo: request.replyTo, reason: outcome.reason })
+    answered()
+    return outcome.status === "accepted"
   }
 
   /** `sent` in front of what was typed since, and after what came back before it. The caret stays with the typing. */
@@ -494,8 +542,8 @@ export const createComposerController = (options: ComposerOptions) => {
     return last ? merged : setSelection(merged, { anchor: moved(now.selection.anchor), focus: moved(now.selection.focus) })
   }
 
-  /** Put a refused message back into this composer, and say why it is here. */
-  const takeBack = (sent: DocState, replyTo: ReplyTarget | undefined, reason: string | undefined) => {
+  /** Put a refused message (or a paste that came too late) back into this composer, and say why it is here. */
+  const putBack = (sent: DocState, refused?: Refused) => {
     batch(() => {
       if (editing.peek() && stash) {
         // An edit has the composer: the text waits with the draft behind it, saved now (edits save nothing).
@@ -504,26 +552,12 @@ export const createComposerController = (options: ComposerOptions) => {
         store(merged)
       } else {
         const now = doc.peek()
-        if (replyTo && now.text.length === 0 && !reply.peek()) reply.set(replyTo)
+        if (refused?.replyTo && now.text.length === 0 && !reply.peek()) reply.set(refused.replyTo)
         history.set(emptyHistory())
         setDoc(withUnsent(now, sent), "model")
       }
-      error.set(reason ?? "rejected")
+      if (refused) error.set(refused.reason ?? "rejected")
     })
-  }
-
-  /** A message refused after the chat was left: back into the composer that shows the chat now, or its draft. */
-  const returnLate = (sent: DocState, replyTo: ReplyTarget | undefined, reason: string | undefined) => {
-    const heir = options.heir?.()
-    if (heir) return heir.takeBack(sent, replyTo, reason)
-    const behind = editing.peek() ? stash : null
-    const now = behind ? behind.doc : doc.peek()
-    // Still there, as with files (the caret may have moved): not put in front of itself.
-    const merged = now.revision === sent.revision ? now : withUnsent(now, sent)
-    // Kept here too, so the next refusal adds to it.
-    if (behind) stash = { doc: merged, history: emptyHistory() }
-    else doc.set(merged)
-    store(merged)
   }
 
   /**
@@ -531,11 +565,11 @@ export const createComposerController = (options: ComposerOptions) => {
    * draft, or after the newer copy of the one it continued. A change inside an older copy stands as it is.
    */
   const joined = (now: DocState, draft: { text: string; entities?: readonly ComposerEntity[] }): DocState => {
-    const before = savedUnseen === undefined ? draft : draftWithout(draft, initial.text, savedUnseen)
+    const before = savedUnseen.reduce((stored, saved) => (stored === draft ? draftWithout(draft, from, saved) : stored), draft)
     const content = { text: before.text, entities: before.entities ?? [] }
-    if (initial.text.length === 0) return withUnsent(now, createDoc(content))
-    if (!now.text.startsWith(initial.text)) return now
-    const next = replaceRange(now, { from: 0, to: initial.text.length }, content, { inheritMarks: false })
+    if (from.length === 0) return withUnsent(now, createDoc(content))
+    if (!now.text.startsWith(from)) return now
+    const next = replaceRange(now, { from: 0, to: from.length }, content, { inheritMarks: false })
     const moved = (offset: number) => Math.max(0, offset + next.text.length - now.text.length)
     return setSelection(next, { anchor: moved(now.selection.anchor), focus: moved(now.selection.focus) })
   }
@@ -553,17 +587,18 @@ export const createComposerController = (options: ComposerOptions) => {
     const first = before === undefined
     stored = draft?.revision ?? null
     const shown = synced
-    const unseen = own
+    const { saves } = chat
     // Held back until now.
     if (first) scheduleSave()
     if (draft) {
       const echo = own.some((save) => save.revision === draft.revision && save.text === draft.text)
       own = own.filter((save) => save.revision > draft.revision)
+      chat.saves = saves.filter((save) => save.revision > draft.revision)
       if (echo) {
         synced = Math.max(synced, draft.revision)
         return
       }
-    } else if (sendsInFlight === 0) {
+    } else if (chat.sends === 0) {
       // While a send is on its way the row may come back (a core change): `consumed` resets it then.
       synced = 0
     }
@@ -572,16 +607,23 @@ export const createComposerController = (options: ComposerOptions) => {
     const behind = editing.peek() ? stash : null
     if (editing.peek() && !behind) return
     const current = behind ? behind.doc : doc.peek()
-    // Also a save the store never showed: it was refused for a draft of a higher revision that nobody saw here.
-    const unsaved = !behind && (current.revision !== lastSaved || unseen.some((save) => save.revision === current.revision))
+    // Also while the save of it is on its way: the store may hold it back for a draft of a higher revision that nobody saw here.
+    const unsaved = (!behind && current.revision !== lastSaved) || saves.some((save) => save.text === current.text)
     let next: DocState
     if (draft) {
-      if (draft.revision <= synced) return
+      // At the first answer revisions say nothing yet: saves made before it counted from an older draft, or from none.
+      if (draft.revision <= synced && (!first || chat.sends > 0 || draft.text === from)) return
+      // Each save made before the first answer is joined to the stored draft when the core gets to it, which counts it up by one.
+      const reached = draft.revision + (first ? savedUnseen.length : 0)
       if (unsaved) {
         const kept = first ? joined(current, draft) : current
         // The store keeps the higher revision: move past it, so this text is saved over it and a send consumes it.
-        if (kept !== current || kept.revision <= draft.revision) {
-          setDoc({ ...kept, revision: Math.max(kept.revision, draft.revision + 1) }, "model")
+        if (kept !== current || kept.revision <= reached) {
+          const newer = { ...kept, revision: Math.max(kept.revision, reached + 1) }
+          if (behind) {
+            stash = { doc: newer, history: emptyHistory() }
+            store(newer)
+          } else setDoc(newer, "model")
         }
         return
       }
@@ -589,7 +631,7 @@ export const createComposerController = (options: ComposerOptions) => {
       next = createDoc({
         text: draft.text,
         entities: draft.entities ?? [],
-        revision: Math.max(draft.revision, current.revision + 1),
+        revision: Math.max(reached, current.revision + 1),
       })
     } else {
       if (unsaved || before === null || (!first && before !== shown) || current.text.length === 0) return
@@ -614,7 +656,8 @@ export const createComposerController = (options: ComposerOptions) => {
       editing.set(null)
       const current = doc.peek()
       const restored = saved
-        ? { ...saved.doc, revision: current.revision + 1, pendingMarks: null }
+        ? // Past both: another tab's draft may have taken its place meanwhile, with a revision of its own.
+          { ...saved.doc, revision: Math.max(current.revision, saved.doc.revision) + 1, pendingMarks: null }
         : createDoc({ revision: current.revision + 1 })
       // Identical to the draft saved before the edit started. A message on its way with files was not saved.
       if (!sending.peek()) lastSaved = restored.revision
@@ -977,8 +1020,14 @@ export const createComposerController = (options: ComposerOptions) => {
   const dispose = () => {
     if (disposed) return
     saveNow()
+    chat.left = state()
+    chat.shown.splice(chat.shown.indexOf(shownHere), 1)
     disposed = true
+    forget()
   }
+
+  const shownHere: ShownComposer = { state, consumed, putBack }
+  chat.shown.push(shownHere)
 
   return {
     // State
@@ -1076,7 +1125,7 @@ export const createComposerController = (options: ComposerOptions) => {
     followStored,
     /** Save a pending draft now: `visibilitychange` to hidden, `pagehide`, switching chats. */
     flushDraft: saveNow,
-    takeBack,
+    putBack,
     /** Whether a draft change is waiting for its debounce. */
     hasPendingDraft: () => saveTimer !== null,
     dispose,

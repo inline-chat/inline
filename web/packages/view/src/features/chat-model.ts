@@ -869,8 +869,8 @@ export class ChatModel {
    * Persist the composer's draft. An older revision than the saved one is ignored by the core.
    * Works after disposal too: a message refused late becomes the draft of a chat that left the cache.
    */
-  saveDraft(text: string, entities: readonly Entity[] | undefined, revision: number, unseen?: UnseenDraft): void {
-    this.#drafts.save(this.chatId, text, entities, revision, unseen)
+  saveDraft(text: string, entities: readonly Entity[] | undefined, revision: number, unseen?: UnseenDraft): Promise<void> {
+    return this.#drafts.save(this.chatId, text, entities, revision, unseen)
   }
 
   /** Keep the edit the composer is closing with. It outlives this model, as a draft does, but not the chat. */

@@ -359,9 +359,7 @@ export class OpenChat {
   }
 
   /** The composer's `saveDraft`. */
-  saveDraft = (text: string, entities: ComposerSendRequest["entities"] | undefined, revision: number, unseen?: UnseenDraft): void => {
-    this.model.saveDraft(text, entities, revision, unseen)
-  }
+  saveDraft = (text: string, entities: ComposerSendRequest["entities"] | undefined, revision: number, unseen?: UnseenDraft): Promise<void> => this.model.saveDraft(text, entities, revision, unseen)
 
   /** The draft to start the composer from, read synchronously (a resident chat has it). */
   initialDraft(): { text: string; entities?: ComposerSendRequest["entities"]; revision: number } | undefined {
