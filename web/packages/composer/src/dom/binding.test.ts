@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import type { UserID } from "@inline/ids"
 import { manualTime } from "@inline/reactive"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createComposerController, type ComposerOptions, type SendRequest } from "../controller"
 import { collapsed, docLines, type ComposerEntity } from "../model"
 import { loadPasteModule, type PasteModule } from "../clipboard"
@@ -15,6 +15,7 @@ const user = "42" as UserID
 const cleanups: (() => void)[] = []
 afterEach(() => {
   while (cleanups.length) cleanups.pop()!()
+  vi.restoreAllMocks()
   document.body.replaceChildren()
 })
 
@@ -183,6 +184,46 @@ describe("selection mapping", () => {
     controller.insertText("X")
     const selection = document.getSelection()!
     expect(domPointToOffset(root, selection.focusNode!, selection.focusOffset)).toBe(2)
+  })
+})
+
+describe("the caret in a long text", () => {
+  const box = (top: number) => ({ top, bottom: top + 20, height: 20 }) as DOMRect
+
+  /** Lines of 20 px in a surface of 100 px, with 10 px of padding. */
+  const layOut = (root: HTMLElement) => {
+    root.style.padding = "10px"
+    const place = (node: Node) => {
+      const line = lines(root).findIndex((candidate) => candidate === node || candidate.contains(node))
+      return box(10 + line * 20 - root.scrollTop)
+    }
+    vi.spyOn(root, "clientHeight", "get").mockReturnValue(100)
+    vi.spyOn(root, "scrollHeight", "get").mockImplementation(() => lines(root).length * 20 + 20)
+    vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+      // An empty line has no caret box.
+      return (this.startContainer.nodeType === 3 ? [place(this.startContainer)] : []) as unknown as DOMRectList
+    })
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this === root ? box(0) : place(this)
+    })
+  }
+
+  it("stays in sight after a paste, a new line, undo and redo", () => {
+    const { root, controller } = mount()
+    layOut(root)
+    controller.paste({ text: Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n") })
+    expect(root.scrollTop).toBe(20 * 20 + 20 - 100)
+    controller.insertLineBreak()
+    expect(root.scrollTop).toBe(21 * 20 + 20 - 100)
+    controller.setSelection(collapsed(0))
+    controller.paste({ text: "top " })
+    expect(root.scrollTop).toBe(0)
+    controller.undo()
+    controller.undo()
+    controller.undo()
+    root.scrollTop = 0
+    controller.redo()
+    expect(root.scrollTop).toBe(20 * 20 + 20 - 100)
   })
 })
 

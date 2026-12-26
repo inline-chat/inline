@@ -17,7 +17,7 @@ import {
 } from "../model"
 import { INTERNAL_MIME, type ClipboardContent } from "../internal"
 import { fillLine, isLineElement, lineMatchesDom, renderLine, type ComposerClassNames } from "./render"
-import { domPointToOffset, readDomText, readSelection, writeSelection } from "./selection"
+import { domPointToOffset, readDomText, readSelection, revealCaret, writeSelection } from "./selection"
 
 /**
  * The DOM binding: imperative code handed one element, which becomes the
@@ -224,6 +224,8 @@ export const attachComposer = (
     // Our own mutations are not input.
     observer.takeRecords()
     if ((changed || !fromDom) && isFocused()) writeSelection(root, state.selection)
+    // The browser keeps the caret in sight for what it types itself; a paste, a new line or an undo is ours.
+    if (!fromDom && isFocused()) revealCaret(root, state.selection)
   }
 
   // -------------------------------------------------------------------------

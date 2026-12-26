@@ -263,3 +263,24 @@ export const writeSelection = (root: Element, selection: Selection) => {
   domSelection.addRange(range)
   if (focus !== anchor) domSelection.extend(focus.node, focus.offset)
 }
+
+/**
+ * Scroll the surface so the caret of a model selection is inside it, padding
+ * included. A selection set from code scrolls nothing; `scrollIntoView` would
+ * move the page too.
+ */
+export const revealCaret = (root: HTMLElement, selection: Selection) => {
+  if (root.scrollHeight <= root.clientHeight) return
+  const { node, offset } = offsetToDomPoint(root, selection.focus)
+  const range = root.ownerDocument.createRange()
+  range.setStart(node, offset)
+  // An empty line, and the place beside a mention, have no caret box of their own: the line's or the mention's does.
+  const beside = node.childNodes[offset - 1] ?? node
+  const caret = range.getClientRects()[0] ?? (beside.nodeType === 1 ? (beside as Element) : root).getBoundingClientRect()
+  const style = root.ownerDocument.defaultView!.getComputedStyle(root)
+  const top = root.getBoundingClientRect().top + root.clientTop
+  const above = caret.top - top - parseFloat(style.paddingTop)
+  const below = caret.bottom - top - root.clientHeight + parseFloat(style.paddingBottom)
+  if (above < 0) root.scrollTop += above
+  else if (below > 0) root.scrollTop += Math.ceil(below)
+}
