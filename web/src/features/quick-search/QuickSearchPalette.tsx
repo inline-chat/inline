@@ -232,8 +232,12 @@ function Status(props: { empty: QuickSearchEmptyState; hasItems: boolean; messag
     if (props.global.status === "error") errors.push("Global search failed to load")
     return errors
   })
-  const emptyText = () =>
-    props.empty === "error" ? "Failed to load" : props.empty === "noResults" ? "No results found" : "Type to search chats, people and commands"
+  const emptyText = () => {
+    if (props.empty === "error") return "Failed to load"
+    if (props.empty === "blank") return "Type to search chats, people and commands"
+    // Older messages can be on the server only: nothing found here is not "no results".
+    return props.messages.status === "done" ? "Searched messages on this device" : "No results found"
+  }
   return (
     <Switch>
       <Match when={!props.hasItems && props.empty === "loading"}>

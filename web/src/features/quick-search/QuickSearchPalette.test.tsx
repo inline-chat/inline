@@ -120,6 +120,22 @@ describe("QuickSearchPalette", () => {
     expect(model.query.peek()).toBe("a")
   })
 
+  it("says that messages were searched on this device, and nothing about messages when they were not", async () => {
+    const { model } = await opened()
+    // No space on screen: no Create row for what nothing matches.
+    const status = async (query: string) => {
+      update(() => model.setQuery(query))
+      await vi.waitFor(async () => {
+        await settle()
+        expect(model.isLoading.peek()).toBe(false)
+      })
+      expect(options()).toHaveLength(0)
+      return mounted!.container.querySelector("[role=status]")?.textContent
+    }
+    expect(await status("zzqxzzqx")).toBe("Searched messages on this device")
+    expect(await status("ж")).toBe("No results found")
+  })
+
   it("brings the active row into view when the arrows take it past the edge", async () => {
     const { fire } = await opened()
     const list = mounted!.container.querySelector<HTMLElement>("[role=listbox]")!
