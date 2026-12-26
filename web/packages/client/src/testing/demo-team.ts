@@ -11,14 +11,15 @@ import {
 } from "./demo-content"
 import { mixSeed } from "./demo-bytes"
 import { AGENT_USER_ID, demoSpaces, type DemoUser } from "./demo-people"
+import { OLDER_TALK, olderMessages, type OlderMessage } from "./demo-team-talk"
 import { SeededRandom } from "./rng"
 
 /**
  * The `team` demo account: a small invented company, written by hand. The
  * generated accounts are made of random words, which is right for load and
  * for scripts; this one reads like a real day at work, so the look of the app
- * can be judged on it. Every chat ends in a written conversation; older
- * messages come from a small pool of ordinary sentences.
+ * can be judged on it. Every chat ends in a conversation of its own; the older
+ * ones come from a pool (`demo-team-talk.ts`).
  */
 
 const PEOPLE = {
@@ -75,7 +76,7 @@ type Chat = {
   unread?: number
   pinned?: boolean
   archived?: boolean
-  /** Older messages, from the pool. */
+  /** Messages before the written ones (`demo-team-talk.ts`). */
   older?: number
   /** A reply thread: the chat (its title) and the line of it that it answers. */
   parent?: readonly [chat: string, line: number]
@@ -429,7 +430,8 @@ const CHATS: readonly Chat[] = [
   },
 ]
 
-const OLDER_LINES = [
+/** For the messages the demo's controls ask for. */
+const LIVE_LINES = [
   "Works for me",
   "I'll have a look after lunch",
   "Thanks!",
@@ -483,8 +485,6 @@ const marked = (source: string, byName: ReadonlyMap<string, DemoUser>): { text: 
 
 const FIRST_CHAT = 1_001n
 const FIRST_SPACE = 100n
-/** Seconds between two older messages, on average. */
-const OLDER_GAP = 47 * 60
 
 export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccountOptions): DemoAccount => {
   const users: DemoUser[] = Object.values(PEOPLE)
@@ -521,7 +521,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
       count,
       ...(pinnedLines.length > 0 ? { pins: pinnedLines } : {}),
       lastDate: anchor - chat.ago * 60,
-      gap: OLDER_GAP,
+      gap: 60,
       readMaxId: BigInt(count - (chat.unread ?? 0)),
       pinned: chat.pinned ?? false,
       ...(chat.pinned ? { pinnedOrder: `p${pins++}` } : {}),
@@ -561,23 +561,38 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
     return date
   }
 
+  const olderByChat = new Map<bigint, OlderMessage[]>()
+  const olderOf = (chat: DemoChatPlan) => {
+    let messages = olderByChat.get(chat.id)
+    if (!messages) {
+      const lines = written.get(chat.id)!
+      messages = olderMessages({
+        seed,
+        chatId: chat.id,
+        count: chat.count - lines.length,
+        before: lineDate(chat, lines, 0),
+        selfUserId,
+        others: chat.others.filter((other) => other !== AGENT_USER_ID),
+        talk: chat.spaceId === FIRST_SPACE + 1n ? OLDER_TALK.house : OLDER_TALK.work,
+      })
+      olderByChat.set(chat.id, messages)
+    }
+    return messages
+  }
+
   const messageAt = (chat: DemoChatPlan, id: bigint): DemoModelMessage => {
     const lines = written.get(chat.id) ?? []
     const older = chat.count - lines.length
     const position = Number(id)
     const line = lines[position - older - 1]
     if (!line) {
-      // People write a few messages in a row: who writes changes every two or three.
-      const turn = streamFor(chat, Math.floor(position / 2.5) + 1_000_000)
-      const stream = streamFor(chat, position)
-      const date = lineDate(chat, lines, 0) - (older - position + 1) * chat.gap + stream.int(0, chat.gap >> 1)
+      const { reaction, ...message } = olderOf(chat)[position - 1]!
       return {
+        ...message,
         id,
         chatId: chat.id,
-        fromId: turn.bool(0.3) ? chat.participants[0]! : turn.pick(chat.others.filter((other) => other !== AGENT_USER_ID)),
-        text: stream.pick(OLDER_LINES),
-        date: BigInt(date),
-        reactions: [],
+        date: BigInt(message.date),
+        reactions: reaction ? [{ ...reaction, date: BigInt(message.date + 30) }] : [],
       }
     }
     const [who, , source, more = {}] = line
@@ -642,11 +657,11 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
     groups,
     chats,
     totalMessages: chats.reduce((sum, chat) => sum + chat.count, 0),
-    voices: [OLDER_LINES],
+    voices: [LIVE_LINES],
     messageAt,
     holeAt: () => false,
     authorAt: (chat, id) => messageAt(chat, id).fromId,
     user: (id) => usersById.get(id),
-    textFor: (_chat, random) => random.pick(OLDER_LINES),
+    textFor: (_chat, random) => random.pick(LIVE_LINES),
   }
 }

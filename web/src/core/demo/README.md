@@ -18,6 +18,7 @@ The simulated server lives in the client package's test infrastructure, so Node 
 | --- | --- |
 | `demo-account.ts` | `createDemoAccount({ seed, scale, anchor })`: the account plan. Structure from `generateSeedAccount`, texts from a corpus it generates, people and membership from `demo-people.ts`, content from `demo-content.ts`; every seeded message a pure function of (seed, chat, message ID). |
 | `demo-team.ts` | `scale: "team"`: a small invented company written by hand, with real sentences and one message at least of every kind of content. A line carries more through `More`; a new chat goes last, since the IDs go by the list. For looking at the app; the generated accounts are random words. |
+| `demo-team-talk.ts` | The team's older messages: short conversations in working hours, in the time zone of whoever looks. |
 | `demo-people.ts` | Users (first and last names in five scripts, usernames, avatar or not), space rosters with roles. |
 | `demo-content.ts` | Message content: media specs and their wire encoding (memoized), entities, emoji-only, forwards, edits, bot blocks, buttons and forms, seeded holes; JSON for the saved state. |
 | `demo-bytes.ts` | Bytes made on demand: palette PNGs with stored deflate (size known from the dimensions alone), stripped thumbnails (a small JPEG encoder against the clients' fixed header), WAV voice notes, ASCII documents, seeded noise, avatar `data:` URLs. No canvas. |

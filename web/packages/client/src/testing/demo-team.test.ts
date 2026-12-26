@@ -28,6 +28,33 @@ describe("the team account", () => {
     }
   })
 
+  it("is written in working hours, a few messages at a time", () => {
+    // A Wednesday afternoon, wherever the test runs.
+    const now = new Date(2027, 0, 13, 16).getTime() / 1_000
+    const team = createDemoAccount({ seed: 1, scale: "team", anchor: now })
+    let older = 0
+    let atNight = 0
+    let grouped = 0
+    for (const chat of team.chats) {
+      let last: { fromId: bigint; date: bigint } | undefined
+      const messages = Array.from({ length: chat.count }, (_, index) => team.messageAt(chat, BigInt(index + 1)))
+      for (const message of messages) {
+        const at = new Date(Number(message.date) * 1_000)
+        older += 1
+        if (at.getHours() < 7 || at.getHours() >= 23) atNight += 1
+        if (last?.fromId === message.fromId && message.date - last.date <= 300n) grouped += 1
+        if (message.text.startsWith("I'll be offline from four")) expect(at.getHours()).toBeLessThan(16)
+        last = message
+      }
+      // Any one of them is the same without the others.
+      const again = createDemoAccount({ seed: 1, scale: "team", anchor: now })
+      expect(again.messageAt(chat, BigInt(Math.ceil(chat.count / 2)))).toEqual(messages[Math.ceil(chat.count / 2) - 1])
+    }
+    expect(older).toBeGreaterThan(2_000)
+    expect(atNight / older).toBeLessThan(0.02)
+    expect(grouped / older).toBeGreaterThan(1 / 3)
+  })
+
   it("shows every kind of content, an unread mention of the account among them", () => {
     const seen = new Set<string>()
     for (const chat of account.chats) {
