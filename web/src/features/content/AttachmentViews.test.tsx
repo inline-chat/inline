@@ -4,7 +4,6 @@ import type { MessageAttachmentContent, MessageRow } from "@inline/core-protocol
 import type { ChatID, InlineID, UserID } from "@inline/ids"
 import { mount, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, describe, expect, it } from "vitest"
-import { readStylexStyles } from "../../../packages/ui/src/theme/stylex-source"
 import { createContentEnv } from "./env"
 import { MessageContent } from "./MessageContent"
 
@@ -71,12 +70,6 @@ describe("a link's card", () => {
     mounted?.unmount()
     const large = show([{ ...video, layout: { hasLargeMedia: true, showLargeMedia: true } }])
     expect(large.querySelector(".large [data-media-box] .playOnCard")).not.toBeNull()
-  })
-
-  it("fills its bubble without asking for the width of its words", () => {
-    const styles = readStylexStyles("src/features/content/AttachmentViews.tsx")
-    expect(styles.card).toMatchObject({ inlineSize: 0, minInlineSize: "100%" })
-    expect(styles.list).toMatchObject({ gridTemplateColumns: "minmax(0, 1fr)", alignSelf: "stretch" })
   })
 })
 

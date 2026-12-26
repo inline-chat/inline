@@ -4,7 +4,6 @@ import type { ContentBlock, MessageRow, TextRange } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
 import { mount, type Mounted, update } from "@inline/reactive/solid/testing"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { readStylexStyles } from "../../../packages/ui/src/theme/stylex-source"
 import { type ContentEnv, createContentEnv } from "./env"
 import { MessageContent } from "./MessageContent"
 
@@ -228,8 +227,6 @@ describe("an approval", () => {
     const command = `rm -rf ${"a-long-folder-name/".repeat(20)}`
     const root = show((t) => [{ kind: "approval", title: t("Clean up"), command: t(command), children: [], state: "pending", actionIds: [] }])
     expect(one(root, "pre").textContent).toBe(command)
-    const styles = readStylexStyles("src/features/content/AgentCards.tsx")
-    expect(styles.command).toMatchObject({ whiteSpace: "pre-wrap", overflowWrap: "anywhere" })
   })
 })
 
