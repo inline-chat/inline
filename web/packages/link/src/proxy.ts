@@ -118,7 +118,7 @@ export class CoreProxy implements CoreEndpoint {
         this.hello = command
         break
       case "session":
-        this.session = command.action === "start" ? command : undefined
+        if (command.action !== "resetData") this.session = command.action === "start" ? command : undefined
         if (command.action === "signOut" && !this.route) this.queued.push(command)
         break
       case "subscribe":

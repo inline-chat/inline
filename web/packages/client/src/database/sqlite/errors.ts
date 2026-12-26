@@ -32,3 +32,18 @@ export const isInlineSqliteStartupFallbackSafe = (
   (error.reason === "worker-required" ||
     error.reason === "opfs-unsupported" ||
     error.reason === "opfs-permission-denied")
+
+const SQLITE_CORRUPT = 11
+const SQLITE_NOTADB = 26
+
+/**
+ * What is stored cannot be read, and will not be the next time either. Never
+ * true for a full disk, a failed read or files somebody else holds.
+ */
+export const isDamaged = (error: unknown, depth = 0): boolean => {
+  if (error == null || typeof error !== "object" || depth > 8) return false
+  const { name, resultCode, cause } = error as { name?: unknown; resultCode?: unknown; cause?: unknown }
+  if (name === "InlineSqliteCorruptionError") return true
+  const primary = typeof resultCode === "number" ? resultCode & 0xff : undefined
+  return primary === SQLITE_CORRUPT || primary === SQLITE_NOTADB || isDamaged(cause, depth + 1)
+}

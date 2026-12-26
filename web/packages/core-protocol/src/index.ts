@@ -484,6 +484,11 @@ export type CoreResource = {
   /** Human-readable reason when `phase` is `failed`. Never contains user data. */
   failure?: string
   /**
+   * On `failed`: the database on this device cannot be read, and trying again
+   * will not help. The session action `resetData` starts over without it.
+   */
+  damaged?: true
+  /**
    * Sync scopes that stopped retrying (absent when none). Their data may be
    * behind until the next connection or a `retrySync` intent. Show a quiet
    * indicator with a retry, not an error.
@@ -997,6 +1002,8 @@ export type Command =
   | { kind: "hello"; buildId: string; protocol: number }
   | { kind: "session"; action: "start"; session: SessionInfo }
   | { kind: "session"; action: "signOut" }
+  /** Only while the core resource says `damaged`: remove the account's data from this device and start again, still signed in. */
+  | { kind: "session"; action: "resetData" }
   | { kind: "signal"; signal: BrowserSignal }
   | { kind: "subscribe"; sub: SubId; query: QueryDescriptor }
   | { kind: "unsubscribe"; sub: SubId }

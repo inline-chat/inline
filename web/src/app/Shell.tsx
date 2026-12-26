@@ -209,6 +209,11 @@ function MainColumn(props: { services: AppServices; shell: ShellModel }) {
           services={props.services}
           screen={kind()}
           failure={props.shell.session.coreResource.get()?.failure}
+          onReset={
+            props.shell.session.coreResource.get()?.damaged
+              ? () => props.shell.session.core.post({ kind: "session", action: "resetData" })
+              : undefined
+          }
         />
       )}
     </Show>
@@ -225,7 +230,7 @@ function MainColumn(props: { services: AppServices; shell: ShellModel }) {
 const statusScreens = signal<typeof import("./StatusScreen") | "failed" | null>(null)
 let statusScreensRequested = false
 
-function StatusScreen(props: { services: AppServices; screen: StatusScreenKind; failure?: string | undefined }) {
+function StatusScreen(props: { services: AppServices; screen: StatusScreenKind; failure?: string | undefined; onReset?: (() => void) | undefined }) {
   if (!statusScreensRequested) {
     statusScreensRequested = true
     void import("./StatusScreen").then(

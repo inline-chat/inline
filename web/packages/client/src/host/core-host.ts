@@ -50,6 +50,7 @@ import {
 } from "./account-core"
 import { handledQuery } from "../queries/compute"
 import { isMediaRef } from "../queries/validate"
+import { isDamaged } from "../database/sqlite/errors"
 import { hasErrorNamed } from "./errors"
 import { runIntent } from "./intents"
 import {
@@ -193,6 +194,8 @@ export class CoreHost implements CoreEndpoint {
   private readonly files = new Map<UserID, AccountFiles>()
   private userId: UserID | undefined
   private failure: string | undefined
+  /** The session whose replica on this device cannot be read (`resetData`). */
+  private damaged: SessionInfo | undefined
   private account: AccountCore | null = null
   /** Storage of a session that failed to start, kept so sign-out can erase it. */
   private unopenedStorage: HostStorage | null = null
@@ -283,6 +286,7 @@ export class CoreHost implements CoreEndpoint {
       buildId: this.options.buildId,
       ...(this.userId ? { userId: this.userId } : {}),
       ...(this.failure ? { failure: this.failure } : {}),
+      ...(this.damaged ? { damaged: true as const } : {}),
       ...(this.stalledSync ? { stalledSync: this.stalledSync } : {}),
       ...(this.firstLoad ? { firstLoad: this.firstLoad } : {}),
       ...(this.searchIndex ? { searchIndex: this.searchIndex } : {}),
@@ -365,6 +369,8 @@ export class CoreHost implements CoreEndpoint {
           void this.enqueueSession(() => this.startSession(session))
         } else if (command.action === "signOut") {
           void this.enqueueSession(() => this.signOut())
+        } else if (command.action === "resetData") {
+          void this.enqueueSession(() => this.resetData())
         }
         return
       case "signal":
@@ -458,6 +464,7 @@ export class CoreHost implements CoreEndpoint {
     const generation = ++this.generation
     this.userId = session.userId
     this.failure = undefined
+    this.damaged = undefined
     this.erased = undefined
     this.phase = "starting"
     this.connection = "idle"
@@ -573,6 +580,7 @@ export class CoreHost implements CoreEndpoint {
             (error as { reason?: unknown }).reason === "opfs-busy"
           ? "Another window is still using this account's storage"
           : "The local database could not be opened"
+      if (isDamaged(error)) this.damaged = session
       this.setSubscriptionsReady(true)
       this.recomputeAll = true
       this.coreChanged()
@@ -593,6 +601,19 @@ export class CoreHost implements CoreEndpoint {
       }
     }
     this.coreChanged()
+  }
+
+  /**
+   * The replica cannot be read: start over without it. The erase marker does
+   * the work, as after a sign-out that was cut short (`erase.ts`), and the
+   * account's data comes from the server again. What was never sent is lost.
+   */
+  private async resetData() {
+    const session = this.damaged
+    if (!session || this.phase !== "failed") return
+    await writeEraseMarker(this.filesFor(session.userId), this.now())
+    await this.unopenedStorage?.store.close().catch(() => undefined)
+    await this.startSession(session)
   }
 
   /**
@@ -695,6 +716,7 @@ export class CoreHost implements CoreEndpoint {
     }
     this.phase = "signedOut"
     this.failure = undefined
+    this.damaged = undefined
     this.connection = options.revoked ? "sessionRevoked" : "idle"
     this.stalledSync = undefined
     this.firstLoad = undefined

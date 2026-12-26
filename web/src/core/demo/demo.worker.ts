@@ -10,7 +10,7 @@
  * and channel names are the demo's own (`demoNames`), never a real
  * account's. Development only: nothing in `main.tsx` reaches this file.
  */
-import { CoreHost, openOpfsHostStorage, type HostStorage } from "@inline/client/host"
+import { CoreHost, eraseOpfsHostStorage, openOpfsHostStorage, type HostStorage } from "@inline/client/host"
 import { createSqliteMemoryPersistenceStore } from "@inline/client/sqlite"
 import type { UserID } from "@inline/ids"
 import { Log } from "@inline/log"
@@ -77,6 +77,9 @@ serveCore(self, () => {
       config.storage === "opfs"
         ? openOpfsHostStorage(userId, { namespace: names.namespace })
         : memoryStorage(),
+    ...(config.storage === "opfs"
+      ? { eraseStorage: (userId: UserID) => eraseOpfsHostStorage(userId, { namespace: names.namespace }) }
+      : {}),
     createTransport: () => world.transport,
     media: {
       // The demo's own media directory, never a real account's.
