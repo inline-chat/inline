@@ -164,7 +164,7 @@ export function NewThreadPane(props: Common & { form: NewThreadForm; spaceId?: S
           name="title"
           maxlength={200}
           autocomplete="off"
-          disabled={busy()}
+          busy={busy()}
           value={props.form.title.get()}
           onInput={(event) => {
             props.form.title.set(event.currentTarget.value)
@@ -202,7 +202,7 @@ export function NewThreadPane(props: Common & { form: NewThreadForm; spaceId?: S
         </Show>
         <ErrorText form={form()} />
         <div {...stylex.attrs(styles.actions)}>
-          <Button type="submit" variant="primary" disabled={busy()}>
+          <Button type="submit" variant="primary" busy={busy()}>
             {busy() ? "Creating…" : "Create Thread"}
           </Button>
         </div>
@@ -242,7 +242,7 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
           name="name"
           maxlength={100}
           autocomplete="organization"
-          disabled={busy()}
+          busy={busy()}
           value={props.form.name.get()}
           onInput={(event) => {
             props.form.name.set(event.currentTarget.value)
@@ -251,7 +251,7 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
         />
         <ErrorText form={form()} />
         <div {...stylex.attrs(styles.actions)}>
-          <Button type="submit" variant="primary" disabled={busy()}>
+          <Button type="submit" variant="primary" busy={busy()}>
             {busy() ? "Creating…" : "Create Space"}
           </Button>
         </div>
@@ -263,7 +263,7 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
           name="link"
           placeholder="https://inline.chat/invite/…"
           autocomplete="off"
-          disabled={props.form.joinForm.busy.get()}
+          busy={props.form.joinForm.busy.get()}
           value={props.form.link.get()}
           onInput={(event) => {
             props.form.link.set(event.currentTarget.value)
@@ -295,7 +295,7 @@ function JoinForm(props: { form: ActionForm; onSubmit: () => Promise<unknown>; c
       {fields()}
       <ErrorText form={props.form} />
       <div {...stylex.attrs(styles.actions)}>
-        <Button type="submit" variant={fields() ? "secondary" : "primary"} disabled={busy()}>
+        <Button type="submit" variant={fields() ? "secondary" : "primary"} busy={busy()}>
           {busy() ? "Joining…" : "Join Space"}
         </Button>
       </div>
@@ -343,7 +343,7 @@ export function JoinPublicSpacePane(props: Common & { handle: string }) {
     <Page title={`Join @${props.handle}`} description="This space is public: join to see its threads and chat with its members.">
       <ErrorText form={form} />
       <div {...stylex.attrs(styles.actions, styles.start)}>
-        <Button variant="primary" onClick={() => void join()} disabled={busy()}>
+        <Button variant="primary" onClick={() => void join()} busy={busy()}>
           {busy() ? "Joining…" : "Join Space"}
         </Button>
       </div>
@@ -365,7 +365,7 @@ const roleOf = (member: MemberRow): "admin" | "member" | "guest" =>
 function MemberMenu(props: {
   member: MemberRow
   name: string
-  disabled: boolean
+  busy: boolean
   /** A public space lets nobody it removed back in through its link: Block and Remove would be the same. */
   publicSpace: boolean
   setRole: (role: "admin" | "member" | "guest") => void
@@ -414,7 +414,7 @@ function MemberMenu(props: {
         label={`Actions for ${props.name}`}
         icon={<MoreIcon />}
         size="small"
-        disabled={props.disabled}
+        busy={props.busy}
         aria-haspopup="menu"
         onClick={(event) => {
           button = event.currentTarget
@@ -516,13 +516,13 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                     <Show
                       when={model.noLink.get()}
                       fallback={
-                        <Button onClick={() => void model.loadLink()} disabled={busy()}>
+                        <Button onClick={() => void model.loadLink()} busy={busy()}>
                           {busy() ? "Getting Link…" : "Show Invite Link"}
                         </Button>
                       }
                     >
                       <span {...stylex.attrs(styles.description)}>This space has no invite link.</span>
-                      <Button onClick={() => void model.loadLink(true)} disabled={busy()}>
+                      <Button onClick={() => void model.loadLink(true)} busy={busy()}>
                         {busy() ? "Creating Link…" : "Create Link"}
                       </Button>
                     </Show>
@@ -550,7 +550,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                 <p {...stylex.attrs(styles.description)}>Invited: {model.invited.get().join(", ")}</p>
               </Show>
               <div {...stylex.attrs(styles.actions)}>
-                <Button type="submit" variant="primary" disabled={sending()}>
+                <Button type="submit" variant="primary" busy={sending()}>
                   {sending() ? "Sending…" : "Send Invitation"}
                 </Button>
               </div>
@@ -588,7 +588,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                           <MemberMenu
                             member={member()}
                             name={name()}
-                            disabled={managing()}
+                            busy={managing()}
                             publicSpace={space().isPublic === true}
                             setRole={(role) =>
                               void model.memberForm.run(
@@ -625,7 +625,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
             <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
               <ErrorText form={model.leaveForm} />
               <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Button variant="destructive" onClick={() => void leave()} disabled={leaving()}>
+                <Button variant="destructive" onClick={() => void leave()} busy={leaving()}>
                   {isOwner()
                     ? leaving()
                       ? "Deleting…"
@@ -696,7 +696,7 @@ export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => 
           </Show>
           <ErrorText form={form} />
           <Show when={user() && props.userId !== props.session.userId}>
-            <Button variant="primary" onClick={() => void message()} disabled={busy()}>
+            <Button variant="primary" onClick={() => void message()} busy={busy()}>
               {busy() ? "Opening…" : "Send Message"}
             </Button>
           </Show>
@@ -847,7 +847,7 @@ export function ThreadSettings(
                 onChoose={(value) => draft().setEmoji(value)}
               />
               <Show when={draft().emoji.get()}>
-                <Button size="small" disabled={busy()} onClick={() => draft().setEmoji("")}>
+                <Button size="small" busy={busy()} onClick={() => draft().setEmoji("")}>
                   Remove Icon
                 </Button>
               </Show>
@@ -863,12 +863,12 @@ export function ThreadSettings(
           value={draft().title.get()}
           maxlength={200}
           autocomplete="off"
-          disabled={busy()}
+          busy={busy()}
           onInput={(event) => draft().setTitle(event.currentTarget.value)}
         />
         <ErrorText form={draft().form} />
         <div {...stylex.attrs(styles.actions, styles.start)}>
-          <Button type="submit" disabled={busy() || !draft().savable.get()}>
+          <Button type="submit" busy={busy()} disabled={!busy() && !draft().savable.get()}>
             {busy() ? "Saving…" : "Save"}
           </Button>
           <Show when={draft().form.done.get()}>
@@ -987,12 +987,12 @@ function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
                     <Show
                       when={chat().isPublic}
                       fallback={
-                        <Button disabled={busy()} onClick={() => publishing.ask()}>
+                        <Button busy={busy()} onClick={() => publishing.ask()}>
                           Make Public…
                         </Button>
                       }
                     >
-                      <Button disabled={busy()} ref={attach(forms().opener("private"))} onClick={() => forms().open("private")}>
+                      <Button busy={busy()} ref={attach(forms().opener("private"))} onClick={() => forms().open("private")}>
                         Make Private…
                       </Button>
                     </Show>
@@ -1021,7 +1021,7 @@ function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
                     </SelectFrame>
                   </label>
                   <div {...stylex.attrs(styles.actions, styles.start)}>
-                    <Button type="submit" disabled={busy()}>
+                    <Button type="submit" busy={busy()}>
                       {busy() ? "Saving…" : "Move"}
                     </Button>
                   </div>
@@ -1080,7 +1080,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
               separated
             >
               <h2 {...stylex.attrs(styles.subtitle)}>{group() ? "Edit Group" : "New Group"}</h2>
-              <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={100} autocomplete="off" disabled={busy()} />
+              <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={100} autocomplete="off" busy={busy()} />
               <ul {...stylex.attrs(styles.memberList)}>
                 <For each={props.members} keyed={memberKey}>
                   {(entry) => {
@@ -1115,7 +1115,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
               </ul>
               <ErrorText form={model.form} />
               <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Button type="submit" variant="primary" disabled={busy()}>
+                <Button type="submit" variant="primary" busy={busy()}>
                   {busy() ? "Saving…" : group() ? "Save" : "Create Group"}
                 </Button>
                 <Button
@@ -1123,7 +1123,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                     setArmed(undefined)
                     forms.close()
                   }}
-                  disabled={busy()}
+                  busy={busy()}
                 >
                   Cancel
                 </Button>
@@ -1131,7 +1131,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                   {(group) => (
                     <Button
                       variant="destructive"
-                      disabled={busy()}
+                      busy={busy()}
                       onClick={() => {
                         const id = group().id
                         const pending = armed()
@@ -1244,10 +1244,10 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
       </ul>
       <ErrorText form={props.model.form} />
       <div {...stylex.attrs(styles.actions, styles.start)}>
-        <Button type="submit" variant="primary" disabled={busy()}>
+        <Button type="submit" variant="primary" busy={busy()}>
           {busy() ? "Saving…" : "Make Private"}
         </Button>
-        <Button onClick={() => props.forms.close()} disabled={busy()}>
+        <Button onClick={() => props.forms.close()} busy={busy()}>
           Cancel
         </Button>
       </div>
@@ -1325,15 +1325,15 @@ export function BotsSection(props: Common) {
                   forms={forms}
                   onSubmit={(form) => model.update(bot().userId, value(form, "name"), value(form, "username"))}
                 >
-                  <TextField label="Bot Name" name="name" defaultValue={bot().name} maxlength={64} autocomplete="off" disabled={busy()} />
-                  <TextField label="Username" name="username" defaultValue={bot().username ?? ""} maxlength={40} autocomplete="off" disabled={busy()} />
+                  <TextField label="Bot Name" name="name" defaultValue={bot().name} maxlength={64} autocomplete="off" busy={busy()} />
+                  <TextField label="Username" name="username" defaultValue={bot().username ?? ""} maxlength={40} autocomplete="off" busy={busy()} />
                   <ErrorText form={model.form} />
                   <div {...stylex.attrs(styles.actions, styles.start)}>
-                    <Button type="submit" variant="primary" disabled={busy()}>
+                    <Button type="submit" variant="primary" busy={busy()}>
                       {busy() ? "Saving…" : "Save"}
                     </Button>
                     <Button
-                      disabled={busy()}
+                      busy={busy()}
                       onClick={() => {
                         const userId = bot().userId
                         void pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png" }).then(([file]) =>
@@ -1343,7 +1343,7 @@ export function BotsSection(props: Common) {
                     >
                       Change Photo…
                     </Button>
-                    <Button disabled={busy()} onClick={() => forms.close()}>
+                    <Button busy={busy()} onClick={() => forms.close()}>
                       Cancel
                     </Button>
                   </div>
@@ -1351,16 +1351,16 @@ export function BotsSection(props: Common) {
               </Show>
               <div {...stylex.attrs(styles.actions, styles.start)}>
                 <Show when={editing() !== bot().userId}>
-                  <Button size="small" disabled={busy()} ref={attach(forms.opener(bot().userId))} onClick={() => forms.open(bot().userId)}>
+                  <Button size="small" busy={busy()} ref={attach(forms.opener(bot().userId))} onClick={() => forms.open(bot().userId)}>
                     Edit…
                   </Button>
                 </Show>
-                <Button size="small" disabled={busy()} onClick={() => void model.reveal(bot().userId)}>
+                <Button size="small" busy={busy()} onClick={() => void model.reveal(bot().userId)}>
                   Show Token
                 </Button>
                 <Button
                   size="small"
-                  disabled={busy()}
+                  busy={busy()}
                   onClick={() => {
                     const userId = bot().userId
                     confirm(`rotate:${userId}`, () => void model.reveal(userId, true))
@@ -1371,7 +1371,7 @@ export function BotsSection(props: Common) {
                 <Button
                   size="small"
                   variant="destructive"
-                  disabled={busy()}
+                  busy={busy()}
                   onClick={() => {
                     const userId = bot().userId
                     confirm(`delete:${userId}`, () => {
@@ -1405,15 +1405,15 @@ export function BotsSection(props: Common) {
         }
       >
         <InlineForm forms={forms} onSubmit={(form) => model.create(value(form, "name"), value(form, "username"))}>
-          <TextField label="Bot Name" name="name" maxlength={64} autocomplete="off" disabled={busy()} />
-          <TextField label="Username" name="username" placeholder="username_bot" maxlength={40} autocomplete="off" disabled={busy()} />
+          <TextField label="Bot Name" name="name" maxlength={64} autocomplete="off" busy={busy()} />
+          <TextField label="Username" name="username" placeholder="username_bot" maxlength={40} autocomplete="off" busy={busy()} />
           <p {...stylex.attrs(styles.description)}>Usernames end with “bot” and are not case-sensitive.</p>
           <ErrorText form={model.form} />
           <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button type="submit" variant="primary" disabled={busy()}>
+            <Button type="submit" variant="primary" busy={busy()}>
               {busy() ? "Creating…" : "Create Bot"}
             </Button>
-            <Button onClick={() => forms.close()} disabled={busy()}>
+            <Button onClick={() => forms.close()} busy={busy()}>
               Cancel
             </Button>
           </div>
@@ -1497,7 +1497,7 @@ export function ProfileEditor(props: Common) {
         {...stylex.attrs(styles.form)}
       >
         <div {...stylex.attrs(styles.actions, styles.start)}>
-          <Button onClick={() => void changePhoto()} disabled={uploading()}>
+          <Button onClick={() => void changePhoto()} busy={uploading()}>
             {uploading() ? "Uploading Photo…" : "Change Photo…"}
           </Button>
         </div>
@@ -1508,10 +1508,10 @@ export function ProfileEditor(props: Common) {
           defaultValue={me()?.firstName ?? ""}
           maxlength={64}
           autocomplete="given-name"
-          disabled={busy()}
+          busy={busy()}
           onInput={() => form.clearError()}
         />
-        <TextField label="Last Name" name="lastName" defaultValue={me()?.lastName ?? ""} maxlength={64} autocomplete="family-name" disabled={busy()} onInput={() => form.clearError()} />
+        <TextField label="Last Name" name="lastName" defaultValue={me()?.lastName ?? ""} maxlength={64} autocomplete="family-name" busy={busy()} onInput={() => form.clearError()} />
         <TextField
           label="Username"
           name="username"
@@ -1521,7 +1521,7 @@ export function ProfileEditor(props: Common) {
           autocapitalize="off"
           spellcheck="false"
           dir="ltr"
-          disabled={busy()}
+          busy={busy()}
           onInput={() => form.clearError()}
         />
         <ErrorText form={form} />
@@ -1531,7 +1531,7 @@ export function ProfileEditor(props: Common) {
               Saved
             </span>
           </Show>
-          <Button type="submit" variant="primary" disabled={busy()}>
+          <Button type="submit" variant="primary" busy={busy()}>
             {busy() ? "Saving…" : "Save"}
           </Button>
         </div>

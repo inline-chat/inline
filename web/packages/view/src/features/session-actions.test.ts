@@ -297,7 +297,7 @@ describe("message row actions", () => {
 
   it("pins a message that is not pinned and unpins one that is", async () => {
     const s = await setup()
-    const pin = () => s.session.actions.actionsFor(own.id).find((a) => a.id === "pin")!
+    const pin = () => messageRowActions(s.session.actions, own.id).find((a) => a.id === "pin")!
     expect(pin().label).toBe("Pin")
     pin().run({ rowId: own.id, via: "menu" })
     expect(s.lastIntent().intent).toEqual({ kind: "pinMessage", chatId: cid(5), messageId: own.messageId, unpin: false })
@@ -329,7 +329,7 @@ describe("message row actions", () => {
     const actions = messageRowActions(s.session.actions, own.id)
     expect(actions.find((a) => a.id === "delete")?.enabled).toBe(false)
     expect(actions.find((a) => a.id === "reply")?.enabled).toBe(true)
-    expect(s.session.actions.actionsFor(failed.id).find((a) => a.id === "resend")?.enabled).toBe(false)
+    expect(messageRowActions(s.session.actions, failed.id).find((a) => a.id === "resend")?.enabled).toBe(false)
   })
 })
 

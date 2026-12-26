@@ -17,28 +17,45 @@ import { TooltipContent } from "./Tooltip"
 export type ButtonVariant = "primary" | "secondary" | "plain" | "destructive"
 export type ButtonSize = "small" | "regular" | "large"
 
-export type ButtonProps = Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "style" | "class" | "ref"> & {
+export type ButtonProps = Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "style" | "class" | "ref" | "onClick"> & {
   variant?: ButtonVariant
   size?: ButtonSize
+  /**
+   * What it or its form started is running: it looks disabled and presses do
+   * nothing, but it keeps the focus, which a disabled button would drop.
+   */
+  busy?: boolean
+  onClick?: (event: MouseEvent & { currentTarget: HTMLButtonElement; target: Element }) => void
   /** Shown before the label. */
   icon?: JSX.Element
   ref?: (element: HTMLButtonElement) => void
   style?: stylex.StyleXStyles
 }
 
+/** Pressing Return in a field presses the form's button too, so a busy one also keeps its form from being sent again. */
+const press =
+  (props: ButtonProps | IconButtonProps): NonNullable<ButtonProps["onClick"]> =>
+  (event) => {
+    if (props.busy) event.preventDefault()
+    else props.onClick?.(event)
+  }
+
 /** A push button. Defaults to `type="button"` so it never submits a form by accident. */
 export function Button(props: ButtonProps) {
-  const rest = omit(props, "variant", "size", "icon", "children", "style", "ref")
+  const rest = omit(props, "variant", "size", "icon", "children", "style", "ref", "busy", "onClick")
   return (
     <button
       type="button"
+      aria-disabled={props.busy ? "true" : undefined}
       {...rest}
+      onClick={press(props)}
       ref={props.ref}
       {...stylex.attrs(
         styles.base,
         shared.focusRing,
         sizes[props.size ?? "regular"],
         variants[props.variant ?? "secondary"],
+        props.busy && styles.busy,
         !!props.disabled && styles.disabled,
         props.style,
       )}
@@ -71,7 +88,7 @@ export const keepFocus = (event: MouseEvent): void => event.preventDefault()
 
 /** A square icon-only button with a tooltip that is its accessible name. A mouse press leaves focus alone. */
 export function IconButton(props: IconButtonProps) {
-  const rest = omit(props, "label", "icon", "part", "pressed", "shortcut", "keyshortcuts", "size", "style", "ref")
+  const rest = omit(props, "label", "icon", "part", "pressed", "shortcut", "keyshortcuts", "size", "style", "ref", "busy", "onClick")
   const tooltip = createModel(() => new TooltipController())
   const trigger = createModel(() => (props.part ? combineParts(tooltip.trigger, props.part) : tooltip.trigger))
   return (
@@ -81,8 +98,10 @@ export function IconButton(props: IconButtonProps) {
         aria-label={props.label}
         aria-pressed={props.pressed === undefined ? undefined : props.pressed ? "true" : "false"}
         aria-keyshortcuts={props.keyshortcuts}
+        aria-disabled={props.busy ? "true" : undefined}
         onMouseDown={keepFocus}
         {...rest}
+        onClick={press(props)}
         ref={[attach(trigger), props.ref]}
         {...stylex.attrs(
           styles.base,
@@ -90,6 +109,7 @@ export function IconButton(props: IconButtonProps) {
           iconSizes[props.size ?? "regular"],
           variants.plain,
           props.pressed && styles.pressed,
+          props.busy && styles.busy,
           !!props.disabled && styles.disabled,
           props.style,
         )}
@@ -133,6 +153,7 @@ const styles = stylex.create({
     backgroundColor: color.controlPressed,
     color: color.accent,
   },
+  busy: { opacity: 0.45 },
   disabled: {
     opacity: 0.45,
     pointerEvents: "none",

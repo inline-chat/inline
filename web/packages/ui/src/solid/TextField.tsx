@@ -20,6 +20,8 @@ export type TextFieldProps = Omit<JSX.InputHTMLAttributes<HTMLInputElement>, "st
    * its error elsewhere (a shared region). Sets `aria-invalid` and the invalid border.
    */
   invalid?: boolean
+  /** Its form's action is running: it looks disabled and cannot be changed, but keeps the focus, which a disabled field would drop. */
+  busy?: boolean
   /** IDs of elements outside the field that describe it, appended to `aria-describedby`. */
   describedBy?: string
   size?: "small" | "regular" | "large"
@@ -32,7 +34,7 @@ export type TextFieldProps = Omit<JSX.InputHTMLAttributes<HTMLInputElement>, "st
  * picks its own direction. Use `onInput` for typing and `onChange` for commits.
  */
 export function TextField(props: TextFieldProps) {
-  const rest = omit(props, "label", "hideLabel", "description", "error", "invalid", "describedBy", "size", "ref", "style")
+  const rest = omit(props, "label", "hideLabel", "description", "error", "invalid", "busy", "describedBy", "size", "ref", "style")
   const id = createUniqueId()
   const descriptionId = `${id}-description`
   const errorId = `${id}-error`
@@ -50,9 +52,11 @@ export function TextField(props: TextFieldProps) {
         dir="auto"
         aria-invalid={isInvalid() ? "true" : undefined}
         aria-describedby={describedBy()}
+        aria-disabled={props.busy ? "true" : undefined}
+        readonly={props.busy}
         {...rest}
         ref={props.ref}
-        {...sx(styles.input, sizes[props.size ?? "regular"], isInvalid() && styles.invalid, !!props.disabled && styles.disabled)}
+        {...sx(styles.input, sizes[props.size ?? "regular"], isInvalid() && styles.invalid, (props.busy || !!props.disabled) && styles.disabled)}
       />
       <Show when={props.description}>
         <span id={descriptionId} {...stylex.attrs(styles.description)}>

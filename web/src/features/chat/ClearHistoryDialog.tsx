@@ -41,12 +41,12 @@ export function ClearHistoryDialog(props: { controller: DialogController; form: 
       description={props.chatTitle}
       footer={
         <>
-          <Button onClick={() => props.controller.close("button")} disabled={busy()}>
+          <Button onClick={() => props.controller.close("button")} busy={busy()}>
             Cancel
           </Button>
           <Button
             variant="destructive"
-            disabled={busy()}
+            busy={busy()}
             onClick={() =>
               void props.form.submit().then((done) => {
                 if (!done) return

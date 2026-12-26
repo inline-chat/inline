@@ -313,6 +313,18 @@ describe("the focus around a form inside a page", () => {
     await focused(() => button("New Group…"))
   })
 
+  it("stays in the field while Return saves", async () => {
+    await show(() => <BotsSection session={session} />)
+    await click("New Bot…")
+    type("name", "Helper")
+    type("username", "helper_bot")
+    input("username").focus()
+    await press(button("Create Bot"))
+    expect(button("Creating…").getAttribute("aria-disabled")).toBe("true")
+    expect(input("username").disabled).toBe(false)
+    expect(document.activeElement).toBe(input("username"))
+  })
+
   it("is the first field of a new bot, whose refusal goes with the form", async () => {
     await show(() => <BotsSection session={session} />)
     await click("New Bot…")

@@ -68,7 +68,7 @@ export function DataPage(props: {
                 </Show>
                 <Button
                   aria-describedby={ids.descriptionId}
-                  disabled={status() === "clearing"}
+                  busy={status() === "clearing"}
                   onClick={() => void action().run()}
                 >
                   Clear Cached Media

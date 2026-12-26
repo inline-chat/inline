@@ -32,7 +32,7 @@ export function ConfirmDialog(props: {
       closeButton={false}
       footer={
         <>
-          <Button onClick={() => props.confirmation.dialog.close("button")} disabled={busy()}>
+          <Button onClick={() => props.confirmation.dialog.close("button")} busy={busy()}>
             Cancel
           </Button>
           <Button
@@ -41,7 +41,7 @@ export function ConfirmDialog(props: {
               // The second press of the double click that asked is not the answer.
               if (event.detail < 2) props.onConfirm()
             }}
-            disabled={busy()}
+            busy={busy()}
           >
             {busy() ? props.busyAction : props.action}
           </Button>

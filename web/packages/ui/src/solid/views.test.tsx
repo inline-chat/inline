@@ -29,7 +29,7 @@ import {
   TextSizeStepper,
   ThemeSwatchGrid,
 } from "./Appearance"
-import { IconButton } from "./Button"
+import { Button, IconButton } from "./Button"
 import { Combobox, Listbox, Tabs } from "./Collections"
 import { SplitView, ToastRegion, ToggleButton } from "./Controls"
 import { Avatar, Badge, Progress, ScrollArea, Separator } from "./Display"
@@ -81,6 +81,48 @@ const show = (view: Parameters<typeof mount>[0]): HTMLElement => {
   mounted = mount(view)
   return mounted.container
 }
+
+describe("a busy form", () => {
+  it("keeps the focus, and neither a press nor Return does anything until it is done", () => {
+    const [busy, setBusy] = createSignal(false)
+    let sent = 0
+    let pressed = 0
+    mounted = mount(() => (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          sent += 1
+        }}
+      >
+        <TextField label="Name" name="name" busy={busy()} />
+        <Button type="submit" busy={busy()}>
+          Save
+        </Button>
+        <Button busy={busy()} onClick={() => (pressed += 1)}>
+          Cancel
+        </Button>
+      </form>
+    ))
+    const input = document.querySelector("input")!
+    const [save, cancel] = document.querySelectorAll("button")
+    const send = () => (save!.click(), cancel!.click())
+    input.focus()
+    send()
+    expect([sent, pressed]).toEqual([1, 1])
+    setBusy(true)
+    flush()
+    expect(document.activeElement).toBe(input)
+    expect([input.readOnly, input.disabled, input.getAttribute("aria-disabled")]).toEqual([true, false, "true"])
+    expect([save!.disabled, save!.getAttribute("aria-disabled")]).toEqual([false, "true"])
+    send()
+    expect([sent, pressed]).toEqual([1, 1])
+    setBusy(false)
+    flush()
+    send()
+    expect([sent, pressed]).toEqual([2, 2])
+    expect([input.readOnly, input.hasAttribute("aria-disabled")]).toEqual([false, false])
+  })
+})
 
 describe("IconButton", () => {
   it("leaves focus where it is when the mouse presses it", () => {

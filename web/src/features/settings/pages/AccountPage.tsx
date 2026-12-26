@@ -129,10 +129,10 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
         closeButton={false}
         footer={
           <>
-            <Button onClick={() => dialog.close("button")} disabled={signingOut()}>
+            <Button onClick={() => dialog.close("button")} busy={signingOut()}>
               Cancel
             </Button>
-            <Button variant="destructive" onClick={confirm} disabled={signingOut()}>
+            <Button variant="destructive" onClick={confirm} busy={signingOut()}>
               {signingOut() ? "Signing Out…" : "Sign Out"}
             </Button>
           </>

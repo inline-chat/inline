@@ -1,8 +1,8 @@
 /**
  * Forms inside a page, and what happens to the focus around them.
  *
- * `submitKeepingFocus` runs any form's action: its fields and button are
- * disabled meanwhile, which drops the focus. `InlineForm` is a form that takes
+ * `submitKeepingFocus` runs any form's action and sees to the focus after it:
+ * while it runs, the kit's `busy` fields and buttons keep it. `InlineForm` is a form that takes
  * the place of the button that opened it (New Bot…, New Group…, Make
  * Private…): it starts in its first field, and its button has the focus back
  * when it closes. `InlineForms` knows which of a page part's forms is open.
@@ -35,7 +35,7 @@ const focusIsLoose = (form: HTMLFormElement): boolean => {
 export const submitKeepingFocus = async <T,>(form: HTMLFormElement, run: () => Promise<T>): Promise<T> => {
   const held = document.activeElement
   const result = await run()
-  // Once the page shows the result: until then the fields and the button are still disabled.
+  // Once the page shows the result: a button may have nothing left to do then (Save), and is disabled.
   setTimeout(() => {
     if (!form.isConnected || !focusIsLoose(form)) return
     const own = held instanceof HTMLElement && form.contains(held) ? held : undefined
