@@ -22,7 +22,7 @@ describe("the message text settings", () => {
   ])("reach %s", (_where, style) => {
     expect(style?.fontFamily).toBe("var(--chatText-messageFontFamily)")
     expect(style?.fontSize).toBe(SIZE)
-    expect(style?.lineHeight).toContain("var(--chatText-messageLineSpacing)")
+    expect(style?.lineHeight).toBe("var(--chatText-messageLineHeight)")
   })
 
   it("scale a message of emoji alone", () => {
@@ -36,8 +36,8 @@ describe("the message text settings", () => {
 
   it("keep the proportions of code, headings, tables and captions", () => {
     const parts = {
-      ...declared("./MessageRowView.tsx", "text"),
-      ...declared("../content/RichText.tsx", "text"),
+      ...declared("./text-classes.ts", "text"),
+      ...declared("./text-classes.ts", "textCards"),
       ...declared("../content/RichText.tsx", "contentText"),
       ...declared("../content/BlockViews.tsx"),
       ...declared("../content/BlockViews.tsx", "headingSizes"),
@@ -46,8 +46,8 @@ describe("the message text settings", () => {
     }
     const sizes = Object.entries(parts).filter(([, style]) => style.fontSize !== undefined)
     expect(sizes.length).toBeGreaterThan(12)
-    const fixed = sizes.filter(([, style]) => !/\dem\b/.test(String(style.fontSize)) && !String(style.fontSize).includes(SIZE))
+    const fixed = sizes.filter(([, style]) => !/\dem\b|^inherit$/.test(String(style.fontSize)) && !String(style.fontSize).includes(SIZE))
     // Badges: a chip's one word.
-    expect(fixed.map(([name]) => name).sort()).toEqual(["chip", "priority", "recommended"])
+    expect(fixed.map(([name]) => name).sort()).toEqual(["chip", "recommended"])
   })
 })

@@ -1,5 +1,4 @@
 import {
-  plainContent,
   readInternal,
   type ClipboardContent,
   type HtmlParser,
@@ -20,6 +19,8 @@ import { markKey, normalizeEntities, normalizeText, type ComposerEntity, type Ma
  *   strikethrough (`s`, `strike`, `del`, `text-decoration`), inline code
  *   (`code`, `kbd`, `samp`, `tt`), code blocks (`pre`), and links (`a[href]`
  *   whose URL the injected policy accepts);
+ * - line breaks and indentation of the source stay where its `white-space`
+ *   says the page shows them (VS Code, a message copied from this app);
  * - blocks and `br` become line breaks; list items get a bullet or number;
  *   table cells are separated by tabs;
  * - everything else (scripts, styles, images, frames, forms, comments,
@@ -35,23 +36,7 @@ import { markKey, normalizeEntities, normalizeText, type ComposerEntity, type Ma
  * Text then goes through `normalizeText`: line endings become `\n`,
  * non-breaking spaces become spaces, control characters are removed, and the
  * zero-width non-joiner (U+200C) that Persian depends on is kept.
- *
- * Loaded on first use (`loadPasteModule` in `./clipboard`, or the subpath
- * `@inline/composer/paste`): the controller pastes the composer's own
- * payloads and plain text without it (`quickPaste`), and parses HTML late
- * when a paste arrives before this module does.
  */
-
-export {
-  INTERNAL_MIME,
-  parseInternal,
-  serializeInternal,
-  wroteInternal,
-  type ClipboardContent,
-  type HtmlParser,
-  type PastedContent,
-  type UrlPolicy,
-} from "./internal"
 
 export type PasteOptions = {
   /** The app's link allowlist (owned by `chat-ui`). */
@@ -60,8 +45,6 @@ export type PasteOptions = {
   plain?: boolean
   /** Defaults to `defaultHtmlParser`. */
   parseHtml?: HtmlParser
-  /** HTML longer than this falls back to plain text. Start: 512 KB. */
-  maxHtmlLength?: number
   /**
    * Recognizes the composer's own payloads (`./internal`). Default
    * `documentClipboard`: only this document's. The web app passes one keyed
@@ -69,8 +52,6 @@ export type PasteOptions = {
    */
   clipboard?: InternalClipboard
 }
-
-const MAX_HTML = 512 * 1024
 
 /** `Document.parseHTML` (the HTML Sanitizer API), which TypeScript's DOM types do not have yet. */
 type SafeParser = { parseHTML?: (html: string, options: { sanitizer: object }) => Document }
@@ -104,14 +85,14 @@ export const sanitizePaste = (content: ClipboardContent, options: PasteOptions):
     if (internal) return internal
   }
   const plain = content.text ?? ""
-  if (!options.plain && content.html && content.html.length <= (options.maxHtmlLength ?? MAX_HTML)) {
+  if (!options.plain && content.html) {
     const doc = (options.parseHtml ?? defaultHtmlParser)(content.html)
     if (doc) {
       const fromHtml = htmlDocumentToContent(doc, options.safeUrl)
       if (fromHtml.text.trim() !== "" || plain.trim() === "") return fromHtml
     }
   }
-  return plainContent(content)
+  return { text: normalizeText(plain).text, entities: [] }
 }
 
 // ---------------------------------------------------------------------------
@@ -164,9 +145,28 @@ const ELEMENT = 1
 const TEXT = 3
 const CDATA = 4
 
+/** What the page keeps of its own white space: all of it (`pre`), its line breaks (`lines`), or neither. */
+type Space = "pre" | "lines" | "none"
+
+/** `white-space`, and `white-space-collapse`, which some apps write instead. Anything else leaves the parent's. */
+const spaces: Readonly<Record<string, Space>> = {
+  pre: "pre",
+  "pre-wrap": "pre",
+  "break-spaces": "pre",
+  preserve: "pre",
+  "pre-line": "lines",
+  "preserve-breaks": "lines",
+  normal: "none",
+  nowrap: "none",
+  collapse: "none",
+  initial: "none",
+}
+
 type Frame = {
   marks: Map<string, Mark>
+  /** Inside a `<pre>`: a code block, whatever its style says. */
   pre: boolean
+  space: Space
   inLink: boolean
 }
 
@@ -223,9 +223,22 @@ class Walker {
     this.entities.push(entity)
   }
 
+  private lineBreak() {
+    this.flushBreak()
+    this.pendingSpace = false
+    this.emit("\n", new Map())
+  }
+
   private text(raw: string, frame: Frame) {
-    if (frame.pre) {
+    if (frame.pre || frame.space === "pre") {
       this.emit(raw.replace(/\r\n?/g, "\n"), frame.marks)
+      return
+    }
+    if (frame.space === "lines" && /[\r\n]/.test(raw)) {
+      raw.split(/\r\n?|\n/).forEach((line, index) => {
+        if (index > 0) this.lineBreak()
+        this.text(line, frame)
+      })
       return
     }
     const collapsed = raw.replace(/[ \t\n\r\f]+/g, " ")
@@ -269,15 +282,14 @@ class Walker {
     }
 
     if (tag === "br") {
-      this.flushBreak()
-      this.pendingSpace = false
-      this.emit("\n", new Map())
+      this.lineBreak()
       return
     }
 
     const marks = new Map(frame.marks)
     let pre = frame.pre
     let inLink = frame.inLink
+    const space = spaces[style.get("white-space") ?? style.get("white-space-collapse") ?? ""] ?? frame.space
     const add = (mark: Mark) => marks.set(markKey(mark), mark)
     const removeType = (type: MarkType) => {
       for (const [key, mark] of marks) if (mark.type === type) marks.delete(key)
@@ -326,14 +338,15 @@ class Walker {
       const list = this.lists[this.lists.length - 1]
       this.flushBreak()
       const bullet = list?.ordered ? `${list.next++}. ` : "• "
-      this.emit(bullet, new Map())
+      // Two spaces a level: a list inside a list stays inside it.
+      this.emit("  ".repeat(Math.max(0, this.lists.length - 1)) + bullet, new Map())
     }
     if ((tag === "td" || tag === "th") && el.previousElementSibling) {
       this.flushBreak()
       this.emit("\t", new Map())
     }
 
-    const childFrame: Frame = { marks, pre, inLink }
+    const childFrame: Frame = { marks, pre, space, inLink }
     this.children(el, childFrame)
 
     if (tag === "ul" || tag === "ol") this.lists.pop()
@@ -358,7 +371,7 @@ const languageOf = (pre: Element): string | undefined => {
 export const htmlDocumentToContent = (doc: Document, safeUrl: UrlPolicy): PastedContent => {
   const walker = new Walker(safeUrl)
   const root = doc.body ?? doc.documentElement
-  if (root) walker.walk(root, { marks: new Map(), pre: false, inLink: false })
+  if (root) walker.walk(root, { marks: new Map(), pre: false, space: "none", inLink: false })
   // Drop leading and trailing line breaks left by block boundaries.
   let text = walker.out
   let entities = walker.entities
@@ -377,4 +390,60 @@ export const htmlDocumentToContent = (doc: Document, safeUrl: UrlPolicy): Pasted
       (e) => !(e.type === "textUrl" && clean.text.slice(e.offset, e.offset + e.length) === e.url),
     ),
   }
+}
+
+// ---------------------------------------------------------------------------
+// The way out: what other apps get of a copy
+
+/** Tag (and attributes) per entity; the rest goes out as its text. The link was accepted by the URL policy when it was made. */
+const openTag = (entity: ComposerEntity): string | undefined => {
+  switch (entity.type) {
+    case "bold":
+      return "b"
+    case "italic":
+      return "i"
+    case "underline":
+      return "u"
+    case "strikethrough":
+      return "s"
+    case "code":
+    case "pre":
+    case "blockquote":
+      return entity.type
+    case "textUrl":
+      return `a href="${escapeHtml(entity.url ?? "")}"`
+    default:
+      return undefined
+  }
+}
+
+const escapeHtml = (text: string): string =>
+  text.replace(/[&<>"]/g, (character) => `&${{ "&": "amp", "<": "lt", ">": "gt", '"': "quot" }[character]!};`)
+
+/** Copied text as plain HTML for other apps: tags for the formatting, no classes or styles. `sanitizePaste` reads it back. */
+export const contentToHtml = ({ text, entities }: PastedContent): string => {
+  const marks = entities.flatMap((entity) => {
+    const tag = openTag(entity)
+    return tag ? [{ tag, code: entity.type === "pre", block: entity.type === "pre" || entity.type === "blockquote", from: entity.offset, to: entity.offset + entity.length }] : []
+  })
+  // Indentation and runs of spaces, which HTML would fold. Not in code, where such a space breaks what is pasted.
+  const spaced = text.replace(/^ | (?= )/gm, "\u00A0")
+  const cuts = [...new Set([0, text.length, ...marks.flatMap((mark) => [mark.from, mark.to])])].sort((a, b) => a - b)
+  let out = ""
+  let open: typeof marks = []
+  cuts.forEach((at, index) => {
+    // Marks may cross: close from the first one that ends, and open again the ones still running.
+    const kept = open.findIndex((mark) => mark.to <= at)
+    const closed = kept < 0 ? [] : open.splice(kept)
+    for (const mark of closed.reverse()) out += `</${mark.tag.split(" ")[0]}>`
+    const opened = marks.filter((mark) => mark.from <= at && mark.to > at && !open.includes(mark))
+    for (const mark of opened) out += `<${mark.tag}>`
+    open = [...open, ...opened]
+    const code = open.some((mark) => mark.code)
+    const run = escapeHtml((code ? text : spaced).slice(at, cuts[index + 1] ?? at))
+    // A block ends its line itself.
+    const ended = !code && closed.some((mark) => mark.block) ? run.replace(/^\n/, "") : run
+    out += code ? run : ended.replace(/\n/g, "<br>")
+  })
+  return out
 }

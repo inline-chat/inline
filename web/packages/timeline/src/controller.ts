@@ -1,7 +1,7 @@
 /**
  * The timeline controller: the one owner of the message list's scroll
  * position. Framework-free; it reads DOM facts and issues commands through a
- * `TimelineHost` and exposes its state as signals. See the README for the
+ * `TimelineHost` and exposes its state as signals.
  * model and `web/docs/timeline-and-composer.md` for the rules. The behavioral
  * reference is `apple/InlineMac/Views/MessageList/MessageListAppKit.swift`.
  */
@@ -13,6 +13,7 @@ import {
   GROW_ROWS,
   MIN_CORRECTION_PX,
   OFFSET_ROUNDING_TOLERANCE_PX,
+  PAGE_SHARE,
   REST_DELAY_MS,
   REST_ROWS_PER_FRAME,
   SCROLL_IDLE_MS,
@@ -47,6 +48,7 @@ import {
   type ReadDecision,
   type WindowRequest,
 } from "./policy"
+import { ReplyReturns } from "./reply-returns"
 
 export type TimelineMode =
   /** At the bottom; new rows keep it at the bottom. */
@@ -116,6 +118,8 @@ export type TimelineControllerOptions = {
   savePlace?: (place: SavedPlace | null) => void
   /** The rendered range was cut down to the rows around the reader. The core can let go of the loaded rows outside it. */
   trimmed?: () => void
+  /** The message a jump went to is no more; it landed on the nearest one. Not said of one that could not be reached. */
+  messageGone?: (messageId: MessageID) => void
 }
 
 export interface TimelineController {
@@ -140,10 +144,15 @@ export interface TimelineController {
   open(input: { target: OpenTarget; items: readonly TimelineItem[]; window: TimelineWindow }): void
   setItems(items: readonly TimelineItem[], window: TimelineWindow): void
   setReadState(state: ReadState): void
-  jumpToMessage(messageId: MessageID, options?: { highlight?: boolean }): void
+  /** `from`: the reply whose quote was clicked, which `jumpDown` then goes back to. */
+  jumpToMessage(messageId: MessageID, options?: { highlight?: boolean; from?: MessageID }): void
   jumpToLatest(): void
+  /** The scroll button: back to the reply the reader jumped from, if there is one below, else to latest. */
+  jumpDown(): void
   /** The arrow keys moved to a rendered row: bring it into view, at once. `travel` is the way they went. */
   showRow(key: ItemKey, travel: "up" | "down"): void
+  /** Page Up or Page Down where the list does not have focus (the composer): most of a view, at once. */
+  scrollPage(direction: "up" | "down"): void
   /** The user sent a message from this chat's composer. */
   userSent(): void
   /** The connection to the server was lost. */
@@ -314,6 +323,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
   let openBoundary: MessageID | undefined
   let activity: Activity = { visible: false, active: false }
   let highlightSeq = 0
+  const returns = new ReplyReturns()
   let lastPlace: SavedPlace | null | undefined
   let cancelReveal: (() => void) | undefined
 
@@ -459,7 +469,14 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       ;(rect.top >= -MIN_CORRECTION_PX ? started : cut).push({ key, offset: rect.top })
     }
     anchors = started.concat(cut)
+    if (!returns.isEmpty) returns.scrolled(visibleMessageIds())
   }
+
+  const visibleMessageIds = (): MessageID[] =>
+    host.visibleKeys().flatMap((key) => {
+      const item = messageItemAt(key)
+      return item ? (item.album ?? [item.row]).flatMap((row) => row.messageId ?? []) : []
+    })
 
   const anchorKeys = () => anchors.map((anchor) => anchor.key)
 
@@ -784,6 +801,8 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
 
   const maybeTrim = () => {
     if (userScrolling || animation || jump || placement || hidden.peek()) return
+    // The rows that go would take the selected text with them: at the next rest after it is let go.
+    if (host.holdsSelection?.()) return
     const current = range.peek()
     const visible = host.visibleKeys()
     const first = visible.length ? indexByKey.get(visible[0]!) : undefined
@@ -1275,12 +1294,11 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       return
     }
     wroteSinceScroll = false
-    if (userScrolling) {
-      acceptMove(offset, true)
-      return
-    }
-    // Moved by something else: find in page, focus, or the browser clamping a shorter list.
-    acceptMove(offset, false)
+    // Without an input first it is the reader's too (middle-button autoscroll, a browser's own keys, an assistive
+    // tool, find in page), unless the browser only clamped a list that got shorter.
+    const clamped = !userScrolling && offset < lastOffset && atExactBottom(geometry().distance)
+    if (!clamped) userScrolling = true
+    acceptMove(offset, !clamped)
   }
 
   function endUserScroll() {
@@ -1404,6 +1422,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       lastPlace = undefined
       scrolledAway = false
       pinned = true
+      returns.clear()
       highlight.set(null)
       hidden.set(false)
       spinner.set(false)
@@ -1609,6 +1628,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       return
     }
     stopJumpWait()
+    if (pending.highlight) send(() => options.messageGone?.(id))
     // The message is gone: land on the nearest message instead, without a highlight. Mac: `nearestDisplayedMessageID`.
     let nearest: ItemKey | undefined
     let nearestId: MessageID | undefined
@@ -1709,8 +1729,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }
   }
 
-  function jumpToMessage(messageId: MessageID, jumpOptions: { highlight?: boolean } = {}) {
+  function jumpToMessage(messageId: MessageID, jumpOptions: { highlight?: boolean; from?: MessageID } = {}) {
     if (disposed) return
+    if (jumpOptions.from !== undefined) returns.jumped(jumpOptions.from, messageId)
     const highlightTarget = jumpOptions.highlight ?? true
     endUnreadFetch()
     const travel = travelTo(messageId)
@@ -1756,8 +1777,15 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     send(() => options.request?.({ around: messageId }))
   }
 
+  const jumpDown = () => {
+    const reply = returns.next(visibleMessageIds())
+    if (reply !== undefined) jumpToMessage(reply)
+    else jumpToLatest()
+  }
+
   const jumpToLatest = () => {
     if (disposed) return
+    returns.clear()
     if (unreadFetch) {
       fallbackToLatest()
       return
@@ -1819,6 +1847,16 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     acceptMove(host.scrollOffset(), true)
   }
 
+  const scrollPage = (direction: "up" | "down") => {
+    if (disposed || hidden.peek()) return
+    onInput({ kind: "input", source: "key", direction })
+    const { offset, viewportHeight, max } = geometry()
+    const { top, bottom } = host.insets()
+    const page = PAGE_SHARE * (viewportHeight - top - bottom)
+    host.setScrollOffset(clamp(offset + (direction === "up" ? -page : page), 0, max))
+    acceptMove(host.scrollOffset(), true)
+  }
+
   const controller: TimelineController = {
     mode,
     items: itemsSignal,
@@ -1839,7 +1877,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }),
     jumpToMessage: guard(jumpToMessage),
     jumpToLatest: guard(jumpToLatest),
+    jumpDown: guard(jumpDown),
     showRow: guard(showRow),
+    scrollPage: guard(scrollPage),
     userSent: guard(() => {
       if (unreadFetch) {
         fallbackToLatest()

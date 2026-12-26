@@ -271,7 +271,7 @@ describe("trimming", () => {
   })
 })
 
-describe("read marking (rule 4)", () => {
+describe("read marking", () => {
   it("reads all at the live end inside the follow zone", () => {
     const h = createHarness()
     h.open({ kind: "latest" }, history(1, 200))

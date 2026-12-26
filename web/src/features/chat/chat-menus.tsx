@@ -1,21 +1,23 @@
 /**
  * What the menus of a chat's title strip and of its pinned bar offer, and the
- * dialogs their last items open. Part of the content chunk, which loads right
- * after the first paint: until then no menu is open, and one asked for sooner
- * waits for it (`menu-kit.ts`).
+ * dialogs their last items open.
  */
 
 import { memberRowId, type ChatRow, type DialogRow, type Intent, type MemberRow, type UserRow } from "@inline/core-protocol"
-import type { ChatID, MessageID } from "@inline/ids"
+import type { MessageID } from "@inline/ids"
 import { signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { MenuEntry } from "@inline/ui"
 import { toAppUrl } from "@inline/view"
-import { actionHandle, chatTitle, type AccountSession, type PinnedBarState } from "@inline/view/features"
+import { actionHandle, chatTitle, type AccountSession, type ChatModel, type PinnedBarState } from "@inline/view/features"
 import { Show } from "solid-js"
+import { ChatExitLauncher } from "./ChatExitDialog"
+import { ClearHistoryLauncher } from "./ClearHistoryDialog"
 import { chatExit, type ChatExit } from "./chat-exit"
 import type { ChatTranslation } from "./chat-translation"
 import { canClearHistory } from "./clear-history-rule"
 import type { ConfirmRequest } from "./message-actions"
+import { Nudge, offersNudge } from "./nudge"
+import type { ContentToast } from "./chat-content"
 import { NOTIFICATION_MODES, notificationMode, notificationModeLabel } from "./notification-modes"
 
 /** What the menus act through. Read when an item is chosen. */
@@ -24,14 +26,16 @@ export type ChatMenuActions = {
   /** Copy to the clipboard, with its toast. Without it the copy items are left out. */
   readonly copy?: (text: string, what: string) => void
   /** A short confirmation ("History deleted"). */
-  readonly toast?: (title: string) => void
+  readonly toast?: (toast: ContentToast) => void
+  /** The app's alert, for an Urgent Nudge. */
+  readonly ask: (request: ConfirmRequest) => void
   /** The chat's translation, for "Translate Messages". */
   readonly translation?: Pick<ChatTranslation, "enabled" | "setEnabled">
 }
 
 export type ChatMenusOptions = {
   readonly session: AccountSession
-  readonly chatId: ChatID
+  readonly chat: Pick<ChatModel, "chatId" | "send">
   readonly dialog: ReadSignal<DialogRow | undefined>
   readonly actions: ChatMenuActions
 }
@@ -39,18 +43,25 @@ export type ChatMenusOptions = {
 /** The menus of one title strip. Its lists are read in the menus' computeds: they follow the chat while open. */
 export class ChatMenus {
   readonly options: ChatMenusOptions
-  /** The dialog an item opened. Its code loads when it is chosen; each choice is a new object, and a fresh dialog. */
-  readonly clearing = signal<{ readonly chunk: typeof import("./ClearHistoryDialog") } | undefined>(undefined)
-  readonly exiting = signal<{ readonly chunk: typeof import("./ChatExitDialog"); readonly exit: ChatExit } | undefined>(undefined)
+  /** The dialog an item opened. Each choice is a new object, and a fresh dialog. */
+  readonly clearing = signal<object | undefined>(undefined)
+  readonly exiting = signal<{ readonly exit: ChatExit } | undefined>(undefined)
+  readonly nudge: Nudge
   #stopSpace: Dispose | undefined
 
   constructor(options: ChatMenusOptions) {
     this.options = options
+    this.nudge = new Nudge({
+      chat: options.chat,
+      ask: (request) => options.actions.ask(request),
+      toast: (toast) => options.actions.toast?.(toast),
+    })
   }
 
   /** The bell: like the account, all, mentions, none. */
   notifications(): MenuEntry[] {
-    const { chatId, dialog } = this.options
+    const { chat, dialog } = this.options
+    const { chatId } = chat
     const selected = notificationMode(dialog.get())
     return NOTIFICATION_MODES.map((mode) => ({
       type: "radio",
@@ -61,19 +72,55 @@ export class ChatMenus {
     }))
   }
 
-  /** "…": the everyday items of the Mac toolbar's menu. */
+  /** Nudge and Urgent Nudge, in a direct chat with a person. */
+  nudges(): MenuEntry[] {
+    if (!offersNudge(this.#chat(), this.#peer())) return []
+    const disabled = this.nudge.sending.get()
+    return [
+      { type: "item", id: "nudge", label: "Nudge", disabled, onSelect: () => this.nudge.send() },
+      { type: "item", id: "urgentNudge", label: "Urgent Nudge…", destructive: true, disabled, onSelect: () => this.nudge.askUrgent() },
+    ]
+  }
+
+  /** "…": the everyday items of the Mac toolbar's menu, in its order. */
   more(): MenuEntry[] {
-    const { actions, chatId, dialog, session } = this.options
-    untracked(() => this.#followRole())
+    const { actions, chat: { chatId }, dialog, session } = this.options
+    untracked(() => this.followRole())
     const row = dialog.get()
     const archived = row?.archived === true
-    const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true
+    const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true || (row?.unreadMentionsCount ?? 0) + (row?.unreadReactionsCount ?? 0) > 0
     const { copy, translation } = actions
     // The Mac's last group: Delete History, then the way out of the thread.
     const exit = chatExit(this.#chat(), session.userId)
+    const nudges = this.nudges()
     const clearable = canClearHistory(this.#chat(), session.userId, this.#member())
+    const pinned = row?.pinned === true
+    const place: MenuEntry[] = []
+    const chat = this.#chat()
+    if (chat && chat.peerUserId === undefined) {
+      place.push({ type: "item", id: "rename", label: "Rename Chat…", onSelect: () => session.actions.renameThread(chatId) })
+      const role = this.#member()?.role
+      // Those who may move it, as the form this opens (Chat Info, Settings).
+      if (chat.createdBy === session.userId || role === "owner" || role === "admin") {
+        place.push({
+          type: "item",
+          id: "move",
+          label: chat.spaceId === undefined ? "Move to Space…" : "Move Out of Space…",
+          onSelect: () => session.workspace.open({ kind: "chatInfo", chatId, tab: "settings" }),
+        })
+      }
+    }
+    if (row && (archived || (row.open !== true && !pinned))) {
+      place.push({
+        type: "item",
+        id: "keep",
+        label: "Keep in Sidebar",
+        onSelect: () => this.#run({ kind: "setDialogOpen", chatId, open: true }, "keep the chat"),
+      })
+    }
     return [
       { type: "item", id: "info", label: "Chat Info", onSelect: () => actions.onOpenPeople() },
+      ...(nudges.length > 0 ? [{ type: "separator" as const, id: "nudges" }, ...nudges] : []),
       ...(copy
         ? ([
             { type: "separator", id: "copy" },
@@ -86,6 +133,24 @@ export class ChatMenus {
             { type: "item", id: "id", label: "Copy Chat ID", onSelect: () => copy(String(chatId), "Chat ID copied") },
           ] satisfies MenuEntry[])
         : []),
+      ...(place.length > 0 ? [{ type: "separator" as const, id: "place" }, ...place] : []),
+      { type: "separator", id: "state" },
+      {
+        type: "item",
+        id: "pin",
+        label: pinned ? "Unpin" : "Pin",
+        onSelect: () => this.#run({ kind: "setDialogPinned", chatId, pinned: !pinned }, pinned ? "unpin the chat" : "pin the chat"),
+      },
+      unread
+        ? { type: "item", id: "read", label: "Mark as Read", onSelect: () => this.#run({ kind: "readAll", chatId }, "mark the chat read") }
+        : { type: "item", id: "unread", label: "Mark as Unread", onSelect: () => this.#run({ kind: "markUnread", chatId }, "mark the chat unread") },
+      {
+        type: "item",
+        id: "archive",
+        label: archived ? "Unarchive" : "Archive",
+        onSelect: () =>
+          this.#run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
+      },
       ...(translation
         ? ([
             { type: "separator", id: "translation" },
@@ -98,17 +163,6 @@ export class ChatMenus {
             },
           ] satisfies MenuEntry[])
         : []),
-      { type: "separator", id: "state" },
-      unread
-        ? { type: "item", id: "read", label: "Mark as Read", onSelect: () => this.#run({ kind: "readAll", chatId }, "mark the chat read") }
-        : { type: "item", id: "unread", label: "Mark as Unread", onSelect: () => this.#run({ kind: "markUnread", chatId }, "mark the chat unread") },
-      {
-        type: "item",
-        id: "archive",
-        label: archived ? "Unarchive" : "Archive",
-        onSelect: () =>
-          this.#run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
-      },
       ...(clearable || exit ? [{ type: "separator" as const, id: "danger" }] : []),
       ...(clearable
         ? [
@@ -117,7 +171,7 @@ export class ChatMenus {
               id: "clearHistory",
               label: "Delete History…",
               destructive: true,
-              onSelect: () => void import("./ClearHistoryDialog").then((chunk) => this.clearing.set({ chunk })),
+              onSelect: () => this.clearing.set({}),
             },
           ]
         : []),
@@ -128,7 +182,7 @@ export class ChatMenus {
               id: "exit",
               label: exit === "delete" ? "Delete Chat…" : "Leave Chat…",
               destructive: true,
-              onSelect: () => void import("./ChatExitDialog").then((chunk) => this.exiting.set({ chunk, exit })),
+              onSelect: () => this.exiting.set({ exit }),
             },
           ]
         : []),
@@ -138,16 +192,22 @@ export class ChatMenus {
   /** The chat's title, for the dialogs. */
   title(): string {
     const chat = this.#chat()
-    const peer = chat?.peerUserId === undefined ? undefined : this.options.session.client.store.row("user", chat.peerUserId).get()
-    return chatTitle(chat, peer?.kind === "user" ? (peer as UserRow) : undefined, chat?.peerUserId)
+    return chatTitle(chat, this.#peer(), chat?.peerUserId)
   }
 
   dispose(): void {
     this.#stopSpace?.()
   }
 
+  /** The other person of a direct chat. */
+  #peer(): UserRow | undefined {
+    const peerUserId = this.#chat()?.peerUserId
+    const row = peerUserId === undefined ? undefined : this.options.session.client.store.row("user", peerUserId).get()
+    return row?.kind === "user" ? (row as UserRow) : undefined
+  }
+
   #chat(): ChatRow | undefined {
-    const row = this.options.session.client.store.row("chat", this.options.chatId).get()
+    const row = this.options.session.client.store.row("chat", this.options.chat.chatId).get()
     return row?.kind === "chat" ? (row as ChatRow) : undefined
   }
 
@@ -159,8 +219,8 @@ export class ChatMenus {
     return row?.kind === "member" ? (row as MemberRow) : undefined
   }
 
-  /** The viewer's role in the thread's space, for Delete History: asked for with the first menu, kept while the strip is there. */
-  #followRole(): void {
+  /** The viewer's role in the thread's space, for Delete History: asked for as the pointer or focus nears "…", so the menu opens with all its items, and kept while the strip is there. */
+  followRole(): void {
     const chat = this.#chat()
     if (this.#stopSpace || !chat?.spaceId || chat.peerUserId !== undefined) return
     const handle = this.options.session.client.subscribe({ kind: "spaceMembers", spaceId: chat.spaceId })
@@ -179,23 +239,23 @@ export function ChatMenuDialogs(props: { menus: ChatMenus }) {
   return (
     <>
       <Show when={props.menus.clearing.get()} keyed>
-        {({ chunk }) => (
-          <chunk.ClearHistoryLauncher
+        {(_request) => (
+          <ClearHistoryLauncher
             session={options().session}
-            chatId={options().chatId}
+            chatId={options().chat.chatId}
             chatTitle={props.menus.title()}
-            onDone={() => options().actions.toast?.("History deleted")}
+            onDone={() => options().actions.toast?.({ title: "History deleted", tone: "neutral" })}
           />
         )}
       </Show>
       <Show when={props.menus.exiting.get()} keyed>
-        {({ chunk, exit }) => (
-          <chunk.ChatExitLauncher
+        {(exiting) => (
+          <ChatExitLauncher
             session={options().session}
-            chatId={options().chatId}
-            exit={exit}
+            chatId={options().chat.chatId}
+            exit={exiting.exit}
             chatTitle={props.menus.title()}
-            onDone={(done) => options().actions.toast?.(done)}
+            onDone={(done) => options().actions.toast?.({ title: done, tone: "neutral" })}
           />
         )}
       </Show>

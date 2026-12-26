@@ -161,22 +161,14 @@ describe("open intents", () => {
     expect(workspace.focusedDestination.peek()).toEqual(chat("1"))
   })
 
-  test("newPane inserts right of the focused pane, up to the limit", () => {
-    const { workspace } = make({ initial: chat("1"), maxPanes: 3 })
+  test("newPane inserts right of the focused pane, every time", () => {
+    const { workspace } = make({ initial: chat("1") })
     workspace.open(chat("2"), { intent: "newPane" })
     workspace.focus(workspace.panes.peek()[0]?.id ?? "")
     workspace.open(chat("3"), { intent: "newPane" })
     expect(shown(workspace)).toEqual([chat("1"), chat("3"), chat("2")])
-    // At the limit, newPane behaves like otherPane.
     workspace.open(chat("4"), { intent: "newPane" })
-    expect(workspace.panes.peek()).toHaveLength(3)
-    expect(shown(workspace)).toEqual([chat("1"), chat("3"), chat("4")])
-  })
-
-  test("with one pane allowed, otherPane opens here", () => {
-    const { workspace } = make({ initial: chat("1"), maxPanes: 1 })
-    workspace.open(chat("2"), { intent: "otherPane" })
-    expect(shown(workspace)).toEqual([chat("2")])
+    expect(shown(workspace)).toEqual([chat("1"), chat("3"), chat("4"), chat("2")])
   })
 
   test("newTab and newWindow go to the opener", () => {

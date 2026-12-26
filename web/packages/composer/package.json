@@ -8,14 +8,6 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
-    },
-    "./paste": {
-      "types": "./src/paste.ts",
-      "default": "./src/paste.ts"
-    },
-    "./outgoing": {
-      "types": "./src/outgoing.ts",
-      "default": "./src/outgoing.ts"
     }
   },
   "scripts": {

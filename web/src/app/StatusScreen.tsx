@@ -1,7 +1,6 @@
 /**
  * The full-pane status screens (`status.ts` decides which): outdated,
- * superseded, failed, signed out and signing out. Rare, so a chunk of its
- * own (`Shell.tsx` loads it when one shows), out of the first paint's code.
+ * superseded, failed, signed out and signing out.
  */
 
 import { Button } from "@inline/ui/solid"
@@ -41,20 +40,40 @@ export const statusScreenText: Record<StatusScreenKind, { title: string; body: s
   },
 }
 
-export function StatusScreen(props: { services: AppServices; screen: StatusScreenKind; failure?: string | undefined }) {
-  const text = () => statusScreenText[props.screen]
+/** `failed`, when trying again cannot help. */
+const damagedText = {
+  title: "Inline can't read its data on this device",
+  body: "Resetting removes the damaged data and loads your chats again. You stay signed in. Drafts and messages that weren't sent yet are lost.",
+  action: "Try Again",
+}
+
+export function StatusScreen(props: {
+  services: AppServices
+  screen: StatusScreenKind
+  failure?: string | undefined
+  /** The data on this device is damaged: start over without it. */
+  onReset?: (() => void) | undefined
+}) {
+  const text = () => (props.onReset ? damagedText : statusScreenText[props.screen])
   const [copied, setCopied] = createSignal<"idle" | "copied" | "failed">("idle")
   return (
     <div role="alert" {...stylex.attrs(styles.screen)}>
       <h2 {...stylex.attrs(styles.title)}>{text().title}</h2>
       <p {...stylex.attrs(styles.body)}>{text().body}</p>
-      <Show when={props.screen === "failed" && props.failure}>
+      <Show when={props.screen === "failed" && !props.onReset && props.failure}>
         <p {...stylex.attrs(styles.detail)}>{props.failure}</p>
       </Show>
       <div {...stylex.attrs(styles.actions)}>
+        <Show when={props.onReset}>
+          {(reset) => (
+            <Button variant="primary" onClick={() => reset()()}>
+              Reset Data
+            </Button>
+          )}
+        </Show>
         <Show when={text().action}>
           {(action) => (
-            <Button variant="primary" onClick={() => props.services.reload()}>
+            <Button variant={props.onReset ? "secondary" : "primary"} onClick={() => props.services.reload()}>
               {action()}
             </Button>
           )}

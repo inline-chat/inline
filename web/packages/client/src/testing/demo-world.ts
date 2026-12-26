@@ -1,6 +1,7 @@
 import { DialogNotificationSettings_Mode, MessageEntity_Type } from "@inline-chat/protocol/core"
 import { Log } from "@inline/log"
 import { createDemoAccount, isDemoScale, type DemoAccount, type DemoChatPlan, type DemoScale } from "./demo-account"
+import { DemoColleagues } from "./demo-colleagues"
 import {
   botMessage,
   emojiOnly,
@@ -23,12 +24,8 @@ import {
   type DemoStatus,
   type DemoStorageKind,
 } from "./demo-protocol"
-import {
-  DemoServerModel,
-  isDemoPersistedState,
-  type DemoDialogOverrides,
-  type DemoPersistedState,
-} from "./demo-server-model"
+import { isDemoPersistedState, type DemoDialogOverrides, type DemoPersistedState } from "./demo-persisted-state"
+import { DemoServerModel } from "./demo-server-model"
 import { realTurn } from "./event-loop"
 import { SeededRandom } from "./rng"
 import { ScriptedTransport } from "./scripted-transport"
@@ -108,7 +105,7 @@ const AGENT_EMOJI = ["👍", "🎉", "👀", "🔥", "✅", "🙏", "😂", "❤
 const COMPOSE_REFRESH_MS = 3_000
 const ACTIVITY_TICK_MS = 1_000
 /** Chance per tick that someone starts typing somewhere, by level. */
-const ACTIVITY_RATE: Record<DemoActivityLevel, number> = { off: 0, low: 0.08, normal: 0.25, busy: 0.6 }
+const ACTIVITY_RATE: Record<DemoActivityLevel, number> = { off: 0, answers: 0, low: 0.08, normal: 0.25, busy: 0.6 }
 const SAMPLES_DELAY_MS = 1_500
 const RTL_TEXTS = [
   "مرحبا بالجميع، الإصدار جاهز للمراجعة غدا",
@@ -170,6 +167,9 @@ export class DemoWorld {
 
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private saveDirty = false
+  /** The call being answered changed something: it is saved before its answer leaves. */
+  private changedByCall = false
+  private answering = false
   private saving: Promise<void> = Promise.resolve()
   private statusTimer: ReturnType<typeof setTimeout> | undefined
   private housekeeping: ReturnType<typeof setInterval> | undefined
@@ -247,7 +247,7 @@ export class DemoWorld {
     this.account = account
     this.model = model
     this.recent = account.chats
-      .filter((chat) => !chat.archived && (chat.open || chat.pinned))
+      .filter((chat) => !chat.archived && (chat.open || chat.pinned) && model.hasAccess(chat.id))
       .sort(
         (left, right) =>
           Number(right.pinned) - Number(left.pinned) ||
@@ -255,10 +255,35 @@ export class DemoWorld {
       )
       .slice(0, 12)
       .map((chat) => chat.id)
-    model.onChange = (change) => this.scheduleSave(change.kind === "user")
+    model.onChange = (change) => {
+      this.changedByCall = true
+      // Until the call is answered its changes are not all there: it is saved then, once.
+      this.scheduleSave(change.kind === "user" && !this.answering)
+    }
     model.schedule = (delayMs, run) => this.later(delayMs, run)
+    if (scale === "team") {
+      const colleagues = new DemoColleagues({
+        model,
+        random: this.random,
+        later: (delayMs, run) => this.later(delayMs, run),
+        showTyping: (chatId, userId, ms, action) => this.startTyping(chatId.toString(), userId.toString(), ms, action),
+        isOff: () => this.activityLevel === "off",
+      })
+      model.onSent = (message) => colleagues.heard(message)
+    }
     const { turn } = this.options
-    const endpoint = new ModelServerEndpoint(model, this.transport, turn ? { turn } : {})
+    const endpoint = new ModelServerEndpoint(model, this.transport, {
+      ...(turn ? { turn } : {}),
+      beforeRpc: () => {
+        this.changedByCall = false
+        this.answering = true
+      },
+      // A read, or what others did meanwhile (a stream), waits for nothing.
+      beforeResult: () => {
+        this.answering = false
+        return this.changedByCall ? this.flushSave() : undefined
+      },
+    })
     endpoint.interceptor = (frame) => this.intercept(frame)
     this.endpoint = endpoint
     this.isReady = true
@@ -499,9 +524,9 @@ export class DemoWorld {
   }
 
   private pickRecent(): bigint {
-    const candidates = this.recent.slice(0, 8)
+    const candidates = this.recent.filter((id) => this.model?.hasAccess(id)).slice(0, 8)
     if (candidates.length === 0) {
-      const first = this.account?.chats[0]
+      const first = this.account?.chats.find((chat) => this.model?.hasAccess(chat.id))
       if (!first) throw new Error("The demo account has no chats")
       return first.id
     }
@@ -551,7 +576,7 @@ export class DemoWorld {
         break
       }
       case "mention": {
-        const mention = "@Demo"
+        const mention = `@${model.demoUser(model.selfUserId)!.firstName}`
         body = `${mention} ${body}`
         extras = {
           entities: [
@@ -892,7 +917,7 @@ export class DemoWorld {
     this.activityLevel = level
     if (this.activityTimer) clearInterval(this.activityTimer)
     this.activityTimer = undefined
-    if (level === "off" || this.disposed) return
+    if (ACTIVITY_RATE[level] === 0 || this.disposed) return
     this.activityTimer = setInterval(() => this.activityTick(), ACTIVITY_TICK_MS)
   }
 
@@ -928,7 +953,7 @@ export class DemoWorld {
     const recent = new Set(this.recent)
     const chats = [
       ...this.recent.flatMap((id) => (model.plan(id) ? [model.plan(id)!] : [])),
-      ...account.chats.filter((chat) => !recent.has(chat.id) && !chat.archived && chat.open).slice(0, 30),
+      ...account.chats.filter((chat) => !recent.has(chat.id) && !chat.archived && chat.open && model.hasAccess(chat.id)).slice(0, 30),
     ]
     const note = (key: keyof DemoSamples, chat: DemoChatPlan, id: bigint) => {
       if (samples[key] == null) (samples as Record<string, unknown>)[key] = { chatId: chat.id.toString(), messageId: id.toString() }

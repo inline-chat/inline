@@ -58,7 +58,7 @@ const setup = (newAccount: boolean) => {
       return harness.connection
     },
     platform: createFakePlatform().platform,
-    keyboardPlatform: { os: "mac", surface: "browser" },
+    keyboardPlatform: "mac",
     clock: time,
     metrics: createBootMetrics({ performance: fakePerformance(), afterPaint: manualPaints().afterPaint }),
     storage: memoryStorage(),

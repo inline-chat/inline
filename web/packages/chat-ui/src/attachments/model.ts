@@ -2,7 +2,7 @@
 
 import type { MessageRow } from "@inline/core-protocol"
 import { externalTaskModel, type ExternalTaskModel } from "./external-task"
-import { urlPreviewModel, type UrlPreviewModel, type UrlPreviewOptions } from "./url-preview"
+import { urlPreviewModel, type UrlPreviewModel } from "./url-preview"
 
 export type AttachmentModel =
   | ({ readonly kind: "urlPreview" } & UrlPreviewModel)
@@ -10,11 +10,10 @@ export type AttachmentModel =
 
 export const attachmentModels = (
   row: Pick<MessageRow, "attachments">,
-  options: UrlPreviewOptions = {},
 ): AttachmentModel[] => {
   const result: AttachmentModel[] = []
   for (const attachment of row.attachments ?? []) {
-    if (attachment.kind === "urlPreview") result.push({ kind: "urlPreview", ...urlPreviewModel(attachment, options) })
+    if (attachment.kind === "urlPreview") result.push({ kind: "urlPreview", ...urlPreviewModel(attachment) })
     else if (attachment.kind === "externalTask") result.push({ kind: "externalTask", ...externalTaskModel(attachment) })
   }
   return result

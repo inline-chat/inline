@@ -47,7 +47,6 @@ import {
   type AppWindow,
   type LongWorkSummary,
 } from "./probes"
-import { classifyInitialScripts, fileName, type ResourceFact } from "./resources"
 import {
   busyByWindow,
   busyIntervals,
@@ -78,7 +77,6 @@ export type JourneyName =
   | "scrollPaging"
   | "sidebar"
   | "memory"
-  | "initialJs"
   | "leaderHandoff"
 
 /** Run order of "run all": reloads first, the memory reading last. */
@@ -92,7 +90,6 @@ export const JOURNEYS: readonly JourneyName[] = [
   "streaming",
   "scrollPaging",
   "sidebar",
-  "initialJs",
   "leaderHandoff",
   "memory",
 ]
@@ -109,7 +106,6 @@ export const JOURNEY_BUDGETS: Record<JourneyName, readonly BudgetId[]> = {
   scrollPaging: ["scroll"],
   sidebar: ["sidebar-scroll", "sidebar-update"],
   memory: ["memory-heap", "memory-dom"],
-  initialJs: ["initial-js"],
   leaderHandoff: ["leader-handoff"],
 }
 
@@ -170,7 +166,7 @@ const SCROLL_STEP_PX = 80
 const SCROLL_MAX_FRAMES = 1_500
 const SIDEBAR_STEP_PX = 320
 const SIDEBAR_MAX_FRAMES = 900
-/** The sidebar README: about 30 to 45 rows rendered, whatever the list length. */
+/** About 30 to 45 rows rendered, whatever the list length. */
 const SIDEBAR_ROW_LIMIT = 50
 /** Candidate chats for switches: within the rows rendered at the top of the sidebar. */
 const CANDIDATE_ROWS = 25
@@ -1187,70 +1183,6 @@ export class Journeys {
     }
   }
 
-  async initialJs(): Promise<JourneyResult> {
-    const win = this.frame.win()
-    const shell = win.performance.getEntriesByName("inline.boot.shell-paint", "measure")[0]
-    if (!shell) throw new Error("No inline.boot.shell-paint measure in this page load of the app.")
-    const shellAt = shell.startTime + shell.duration
-    const facts: ResourceFact[] = (win.performance.getEntriesByType("resource") as PerformanceResourceTiming[]).map((entry) => ({
-      name: entry.name,
-      initiatorType: entry.initiatorType,
-      startTime: entry.startTime,
-      transferSize: entry.transferSize,
-      encodedBodySize: entry.encodedBodySize,
-      decodedBodySize: entry.decodedBodySize,
-    }))
-    const { counted, excluded } = classifyInitialScripts(facts, shellAt, win.location.origin)
-    const canGzip = typeof CompressionStream === "function"
-    const files: { file: string; transfer: number; encoded: number; decoded: number; gzip: number | undefined }[] = []
-    for (const entry of counted) {
-      let gzip: number | undefined
-      if (canGzip) {
-        try {
-          const response = await fetch(entry.name, { cache: "force-cache" })
-          const body = response.body
-          if (body) gzip = (await new Response(body.pipeThrough(new CompressionStream("gzip"))).arrayBuffer()).byteLength
-        } catch {
-          gzip = undefined
-        }
-      }
-      files.push({
-        file: fileName(entry.name),
-        transfer: entry.transferSize,
-        encoded: entry.encodedBodySize,
-        decoded: entry.decodedBodySize,
-        gzip,
-      })
-    }
-    const missing = files.filter((f) => f.gzip === undefined).length
-    const kb = (bytes: number) => bytes / 1_000
-    const gzipTotal = sum(files.map((f) => f.gzip ?? f.encoded))
-    const doubts = [
-      ...(missing > 0 ? [`${missing} files could not be gzipped here; their encoded size is used`] : []),
-      ...(facts.length >= 250 ? ["the resource timing buffer is full (250 entries): scripts may be missing"] : []),
-    ]
-    return {
-      rows: [
-        budgetRow("initialJs", budgetById("initial-js"), {
-          measure: "gzip size of the scripts fetched before the shell painted",
-          method: "resource timing of the app frame up to inline.boot.shell-paint; each script fetched again and gzipped in the browser",
-          input: "passive",
-          samples: files.length === 0 ? [] : [kb(gzipTotal)],
-          caveat:
-            "gzip computed with CompressionStream (the preview server does not compress); production may serve brotli, which is smaller. Workers, the SQLite WASM and demo or labs-only chunks are excluded (raw data lists them). KB is 1,000 bytes.",
-          ...(doubts.length > 0 ? { inconclusive: doubts } : {}),
-          extras: [
-            extra("files", String(files.length)),
-            extra("decoded", `${roundTo(kb(sum(files.map((f) => f.decoded))), 1)} KB`),
-            extra("as served (encoded)", `${roundTo(kb(sum(files.map((f) => f.encoded))), 1)} KB`),
-            extra("shell painted at", ms(shellAt)),
-          ],
-        }, { allowed: true }),
-      ],
-      raw: { shellAt, files, excluded },
-    }
-  }
-
   async leaderHandoff(): Promise<JourneyResult> {
     return {
       rows: [
@@ -1260,7 +1192,7 @@ export class Journeys {
           input: "passive",
           samples: [],
           notMeasured:
-            "needs a second tab and closing the leader with a send in flight; a single page cannot do it honestly (app README check 12 by hand)",
+            "needs a second tab and closing the leader with a send in flight; a single page cannot do it honestly (by hand)",
         }, { allowed: true }),
       ],
       raw: null,

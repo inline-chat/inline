@@ -19,6 +19,8 @@ export type BrowserSignalOptions = {
   wakeCheckMs?: number
   /** A check that runs this much later than scheduled counts as a wake. Default 30000. */
   wakeGapMs?: number
+  /** The same while the page is hidden: browsers run its timers once a minute. Default 120000. */
+  hiddenWakeGapMs?: number
 }
 
 /**
@@ -27,8 +29,7 @@ export type BrowserSignalOptions = {
  * at once.
  *
  * The wake detector is a timer that notices it ran much later than scheduled.
- * Throttled background timers can look the same, so it only reports `wake`; it
- * never decides anything about liveness.
+ * It only reports `wake`; it never decides anything about liveness.
  */
 export const watchBrowserSignals = (
   target: { post(command: Command): void },
@@ -39,6 +40,7 @@ export const watchBrowserSignals = (
   const clock = options.clock ?? systemClock()
   const checkMs = options.wakeCheckMs ?? 10_000
   const gapMs = options.wakeGapMs ?? 30_000
+  const hiddenGapMs = options.hiddenWakeGapMs ?? 120_000
   const cleanups: (() => void)[] = []
 
   const post = (signal: Extract<Command, { kind: "signal" }>["signal"]) => target.post({ kind: "signal", signal })
@@ -69,7 +71,7 @@ export const watchBrowserSignals = (
     let timer: TimerHandle | undefined
     const tick = () => {
       const now = clock.now()
-      if (now - expected >= gapMs) post({ kind: "wake" })
+      if (now - expected >= (doc?.visibilityState === "hidden" ? hiddenGapMs : gapMs)) post({ kind: "wake" })
       expected = now + checkMs
       timer = clock.setTimeout(tick, checkMs)
     }

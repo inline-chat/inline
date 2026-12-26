@@ -1,8 +1,8 @@
 /**
- * One open chat's mention models, made when the mentions chunk arrives
- * (`mentions-chunk.ts`; the static side is `chat-mentions.ts`): the
- * participants model, the `@` suggestions over it, and the rule-14 check
- * after a send (`mentions/README.md`, "Mention add policy").
+ * One open chat's mention models, made at the first `@`
+ * (`chat-mentions.ts`): the
+ * participants model, the `@` suggestions over it, and the check
+ * after a send.
  *
  * Rule 14, as the Mac acts on `MentionedParticipantAddPolicy`:
  *
@@ -63,7 +63,7 @@ export const addedNotice = (names: readonly string[]): { title: string } => ({
 export type ChatMentionModels = {
   readonly participants: ParticipantsModel
   readonly suggestions: MentionSuggestions
-  /** A message with these entities was accepted: the rule-14 decision, acted on as above. */
+  /** A message with these entities was accepted: the decision, acted on as above. */
   afterSend(entities: readonly Entity[]): MentionAddDecision
   dispose(): void
 }

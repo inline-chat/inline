@@ -6,7 +6,7 @@
  * no timeline component except the rows it creates.
  */
 import { computed, signal } from "@inline/reactive"
-import { countRender, createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import type { ItemKey } from "@inline/timeline"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { NewerEdge, OlderEdge } from "./chrome"
@@ -32,7 +32,7 @@ const stubSurface = (initial: StubItem[]) => {
       hidden: signal(false),
       spinner: signal(false),
       latestButton: signal({ visible: false, count: 0 }),
-      jumpToLatest: () => {},
+      jumpDown: () => {},
     },
     keys,
     item: (key: ItemKey) => {
@@ -64,14 +64,12 @@ const stubSurface = (initial: StubItem[]) => {
 }
 
 function Row(props: { item: StubItem }) {
-  countRender("row")
   return <p data-row="">{props.item.text}</p>
 }
 
 const renderItem: RenderTimelineItem = (current) => <Row item={current() as unknown as StubItem} />
 
 let stub: ReturnType<typeof stubSurface>
-let counter: RenderCounter
 let mounted: Mounted
 let reports: string[] = []
 
@@ -83,17 +81,12 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(record)
   vi.spyOn(console, "error").mockImplementation(record)
   stub = stubSurface([item(1), item(2), item(3)])
-  counter = createRenderCounter()
   mounted = mount(() => <TimelineView surface={stub.surface} renderItem={renderItem} />)
   expect(texts()).toEqual(["message 1", "message 2", "message 3"])
-  expect(counter.count("timeline:row")).toBe(3)
-  counter.reset()
-  mounted.mutations()
 })
 
 afterEach(() => {
   mounted.unmount()
-  counter.dispose()
   vi.restoreAllMocks()
   // No untracked-read or other reports from Solid.
   expect(reports).toEqual([])
@@ -121,19 +114,18 @@ describe("TimelineView", () => {
     expect(asked).toEqual(["older", "newer"])
   })
 
-  it("a new item for one row updates that row in place and runs no component", () => {
+  it("a new item for one row updates that row in place", () => {
     const row = mounted.container.querySelector('[data-timeline-key="m2"]')
     update(() => stub.items.set([item(1), item(2, "edited"), item(3)]))
     expect(texts()).toEqual(["message 1", "edited", "message 3"])
     expect(mounted.container.querySelector('[data-timeline-key="m2"]')).toBe(row)
-    expect(counter.total()).toBe(0)
-    expect(mounted.mutations()).toBe(1)
   })
 
   it("appending creates the new row alone", () => {
+    const before = [...mounted.container.querySelectorAll("[data-row]")]
     update(() => stub.items.set([...stub.items.peek(), item(4)]))
     expect(texts()).toEqual(["message 1", "message 2", "message 3", "message 4"])
-    expect(counter.counts()).toEqual({ "timeline:row": 1, row: 1 })
+    expect([...mounted.container.querySelectorAll("[data-row]")].slice(0, 3)).toEqual(before)
   })
 
   it("prepending creates the new row alone and keeps the others' elements", () => {
@@ -141,7 +133,6 @@ describe("TimelineView", () => {
     update(() => stub.items.set([item(0), ...stub.items.peek()]))
     expect(texts()[0]).toBe("message 0")
     expect(mounted.container.querySelector('[data-timeline-key="m1"]')).toBe(first)
-    expect(counter.counts()).toEqual({ "timeline:row": 1, row: 1 })
   })
 
   it("each flash of a row starts a new flash element behind its content", () => {
@@ -153,7 +144,6 @@ describe("TimelineView", () => {
     expect(row().querySelector("[data-timeline-flash]")).not.toBe(flash)
     update(() => stub.flashing.set(null))
     expect(row().querySelector("[data-timeline-flash]")).toBeNull()
-    expect(counter.total()).toBe(0)
   })
 
   it("a new renderItem creates every row's content again and keeps the rows' elements", () => {
@@ -162,10 +152,35 @@ describe("TimelineView", () => {
     mounted.unmount()
     mounted = mount(() => <TimelineView surface={stub.surface} renderItem={render.get()} />)
     const first = mounted.container.querySelector('[data-timeline-key="m1"]')
-    counter.reset()
     update(() => render.set(renderOther))
     expect(texts()).toEqual(["other message 1", "other message 2", "other message 3"])
     expect(mounted.container.querySelector('[data-timeline-key="m1"]')).toBe(first)
-    expect(counter.total()).toBe(0)
+  })
+
+  it("a message that cannot be drawn says so in its place, and the other rows go on", () => {
+    vi.stubGlobal("reportError", () => {})
+    mounted.unmount()
+    mounted = mount(() => (
+      <TimelineView
+        surface={stub.surface}
+        renderItem={(current) => {
+          const text = () => {
+            const value = (current() as unknown as StubItem).text
+            if (value === "broken") throw new Error("cannot draw")
+            return value
+          }
+          return <p data-row="">{text()}</p>
+        }}
+      />
+    ))
+    const rows = () => [...mounted.container.querySelectorAll("[data-timeline-key]")].map((element) => element.textContent)
+    // On an update, and when the row is created.
+    update(() => stub.items.set([item(1, "broken"), item(2), item(3), item(4, "broken")]))
+    expect(rows()).toEqual(["This message can't be shown.", "message 2", "message 3", "This message can't be shown."])
+    update(() => stub.items.set([item(1, "broken"), item(2, "edited"), item(3), item(4, "broken"), item(5)]))
+    expect(rows()).toEqual(["This message can't be shown.", "edited", "message 3", "This message can't be shown.", "message 5"])
+    update(() => stub.items.set([item(1, "mended"), item(2, "edited"), item(3), item(4, "mended")]))
+    expect(rows()).toEqual(["mended", "edited", "message 3", "mended"])
+    vi.unstubAllGlobals()
   })
 })

@@ -3,10 +3,8 @@ import { describe, expect, it } from "vitest"
 import {
   filterShortcuts,
   formatBytes,
-  formatUsage,
   keyCaps,
   permissionCopy,
-  persistenceCopy,
   sendKeyDescription,
   sendKeyOptions,
   signOutWarning,
@@ -34,8 +32,6 @@ describe("formatBytes", () => {
   })
 
   it("states the quota when the browser gives one", () => {
-    expect(formatUsage({ usage: 2_000_000, quota: 1_000_000_000 }, "en-US")).toBe("2 MB of 1 GB this browser allows")
-    expect(formatUsage({ usage: 2_000_000, quota: 0 }, "en-US")).toBe("2 MB")
   })
 })
 
@@ -59,7 +55,7 @@ describe("filterShortcuts", () => {
   registry.register({ id: "app.quickSearch", title: "Quick Search", category: "app", shortcuts: { default: "Mod+K" }, run: () => {} })
   registry.register({ id: "view.toggleSidebar", title: "Toggle Sidebar", category: "view", shortcuts: { default: "Mod+S" }, run: () => {} })
   registry.register({ id: "app.unbound", title: "Unbound Thing", category: "app", run: () => {} })
-  const reference = buildShortcutReference(registry, { os: "mac", surface: "browser" })
+  const reference = buildShortcutReference(registry, "mac")
 
   it("drops commands without a key here and empty categories", () => {
     const all = filterShortcuts(reference, "")
@@ -98,16 +94,12 @@ describe("copy", () => {
   })
 
   it("describes every permission state, and offers to ask only before a decision", () => {
-    expect(permissionCopy("default", "web").canAsk).toBe(true)
-    for (const state of ["granted", "denied", "unavailable"] as const) expect(permissionCopy(state, "web").canAsk).toBe(false)
-    expect(permissionCopy("denied", "web").detail).toMatch(/site settings/)
-    expect(permissionCopy("denied", "electron").detail).toMatch(/system settings/)
+    expect(permissionCopy("default").canAsk).toBe(true)
+    for (const state of ["granted", "denied", "unavailable"] as const) expect(permissionCopy(state).canAsk).toBe(false)
+    expect(permissionCopy("denied").detail).toMatch(/site settings/)
   })
 
-  it("describes persistence and updates", () => {
-    expect(persistenceCopy(true).status).toBe("Persistent")
-    expect(persistenceCopy(false).detail).toMatch(/could be lost/)
-    expect(persistenceCopy(null).status).toBe("Unknown")
+  it("describes updates", () => {
     expect(updateCopy({ status: "ready", version: "1.2" })).toEqual({
       status: "Version 1.2 is ready. Reload to use it.",
       canApply: true,

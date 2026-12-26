@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
 import {
   DEFAULT_APPEARANCE_SETTINGS,
-  lineSpacingTitle,
+  LINE_HEIGHT_STEPS,
+  lineAdvance,
+  lineHeightTitle,
   nextLargerTextSize,
   nextSmallerTextSize,
   parseAppearanceSettings,
@@ -17,11 +19,9 @@ describe("parseAppearanceSettings", () => {
       appearance: "system",
       theme: "system",
       textSize: 13,
-      lineSpacing: 1,
+      lineHeight: 1.28,
       sidebarItemSize: "compact",
-      messageStyle: "bubble",
       unreadBadgeStyle: "dot",
-      compactToolbar: false,
       centeredChats: true,
     })
   })
@@ -32,12 +32,10 @@ describe("parseAppearanceSettings", () => {
       appearance: "dark",
       theme: "neon-noir",
       textSize: 17,
-      lineSpacing: 1.3,
+      lineHeight: 1.4,
       messageFont: "monospace",
       sidebarItemSize: "standard",
-      messageStyle: "minimal",
       unreadBadgeStyle: "numbered",
-      compactToolbar: true,
       centeredChats: false,
     })
     expect(parseAppearanceSettings(serializeAppearanceSettings(settings))).toEqual(settings)
@@ -58,18 +56,30 @@ describe("parseAppearanceSettings", () => {
     expect(parseAppearanceSettings({ textSize: 0 }).textSize).toBe(13)
     expect(parseAppearanceSettings({ textSize: -3 }).textSize).toBe(13)
     expect(parseAppearanceSettings({ textSize: Number.POSITIVE_INFINITY }).textSize).toBe(13)
-    expect(parseAppearanceSettings({ lineSpacing: 5 }).lineSpacing).toBe(2)
-    expect(parseAppearanceSettings({ lineSpacing: 0.8 }).lineSpacing).toBe(1)
-    expect(parseAppearanceSettings({ lineSpacing: 1.4 }).lineSpacing).toBe(1.4)
+    expect(parseAppearanceSettings({ lineHeight: 5 }).lineHeight).toBe(2)
+    expect(parseAppearanceSettings({ lineHeight: 0.8 }).lineHeight).toBe(1.2)
+    expect(parseAppearanceSettings({ lineHeight: 1.35 }).lineHeight).toBe(1.35)
+    expect(parseAppearanceSettings({ lineHeight: 0 }).lineHeight).toBe(1.28)
   })
 
   describe("migration", () => {
-    it("reads an unversioned object with legacy spellings", () => {
-      expect(
-        parseAppearanceSettings({ appearance: "Auto", theme: "CatppuccinMocha", textSize: "15", lineSpacing: "1.15" }),
-      ).toEqual({ ...DEFAULT_APPEARANCE_SETTINGS, appearance: "system", theme: "pastel", textSize: 15, lineSpacing: 1.15 })
-      expect(parseAppearanceSettings({ theme: "PeonyPink" }).theme).toBe("pastel")
-      expect(parseAppearanceSettings({ theme: "Orchid" }).theme).toBe("pastel")
+    it("reads an unversioned object, and numbers stored as text", () => {
+      expect(parseAppearanceSettings({ theme: "pastel", textSize: "15", lineHeight: "1.4" })).toEqual({
+        ...DEFAULT_APPEARANCE_SETTINGS,
+        theme: "pastel",
+        textSize: 15,
+        lineHeight: 1.4,
+      })
+    })
+
+    it("keeps the line spacing somebody had picked before the steps changed", () => {
+      const from = (lineSpacing: unknown) => parseAppearanceSettings({ version: 1, lineSpacing }).lineHeight
+      expect([1, 1.15, 1.3, 1.5].map(from)).toEqual([1.28, 1.4, 1.55, 1.8])
+      // Set by hand, and nothing: as wide as it was, and the default.
+      expect([from(1.4), from("1.15"), from(0.8), from(undefined)]).toEqual([1.68, 1.4, 1.28, 1.28])
+      // Once the new setting is written it is the one that counts.
+      expect(parseAppearanceSettings({ version: 1, lineSpacing: 1.5, lineHeight: 1.2 }).lineHeight).toBe(1.2)
+      expect(JSON.parse(serializeAppearanceSettings(parseAppearanceSettings({ lineSpacing: 1.5 })))).not.toHaveProperty("lineSpacing")
     })
 
     it("maps a removed or unknown theme to System, like ThemePreference", () => {
@@ -102,12 +112,12 @@ describe("text size steps", () => {
   })
 
   it("name the line spacing steps as the Mac settings do", () => {
-    expect([1, 1.15, 1.3, 1.5, 1.8].map(lineSpacingTitle)).toEqual([
-      "Standard",
-      "Comfortable",
-      "Relaxed",
-      "Spacious",
-      "1.8×",
-    ])
+    expect([...LINE_HEIGHT_STEPS, 1.8].map(lineHeightTitle)).toEqual(["Compact", "Standard", "Relaxed", "Spacious", "1.8×"])
+  })
+
+  it("put lines whole pixels apart, never closer than the font's own height", () => {
+    expect(LINE_HEIGHT_STEPS.map((step) => lineAdvance(13, step))).toEqual([16, 17, 18, 20])
+    expect([10, 14, 18, 32].map((size) => lineAdvance(size, 1.28))).toEqual([13, 18, 23, 41])
+    expect(lineAdvance(13, 1)).toBe(16)
   })
 })

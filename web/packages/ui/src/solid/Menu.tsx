@@ -1,7 +1,7 @@
 import * as stylex from "@stylexjs/stylex"
 import { attach } from "@inline/reactive/solid"
 import type { JSX } from "@solidjs/web"
-import { createMemo, For, Match, omit, Show, Switch } from "solid-js"
+import { createMemo, For, Match, Show, Switch } from "solid-js"
 import type { ContextMenuController } from "../context-menu/controller"
 import type { MenuController, MenuEntry } from "../menu/controller"
 import { color } from "../tokens/color.stylex"
@@ -9,8 +9,7 @@ import { font } from "../tokens/font.stylex"
 import { radius } from "../tokens/radius.stylex"
 import { size } from "../tokens/size.stylex"
 import { space } from "../tokens/space.stylex"
-import { Button, type ButtonProps } from "./Button"
-import { CheckIcon, ChevronDownIcon, ChevronIcon, DotIcon } from "./icons"
+import { CheckIcon, ChevronIcon, DotIcon } from "./icons"
 import { shared, sx } from "./styles"
 
 type ItemEntry = Exclude<MenuEntry, { type: "separator" | "label" }>
@@ -118,22 +117,6 @@ function MenuItemView(props: { menu: MenuController; id: string; entry: ItemEntr
         <ChevronIcon size={12} style={styles.chevron} />
       </Show>
     </div>
-  )
-}
-
-export type MenuButtonProps = Omit<ButtonProps, "ref"> & { menu: MenuController; children: JSX.Element }
-
-/** A button that opens a menu (APG "Menu Button"), with its content. */
-export function MenuButton(props: MenuButtonProps) {
-  const rest = omit(props, "menu", "children")
-  return (
-    <>
-      <Button {...rest} ref={attach(props.menu.trigger)}>
-        {props.children}
-        <ChevronDownIcon size={12} />
-      </Button>
-      <MenuContent menu={props.menu} />
-    </>
   )
 }
 

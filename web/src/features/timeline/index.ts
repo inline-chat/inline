@@ -1,4 +1,4 @@
-/** The message list view. See README.md. */
+/** The message list view. */
 
 export { TimelineView, type RenderTimelineItem, type TimelineViewProps } from "./TimelineView"
 export {

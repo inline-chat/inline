@@ -87,6 +87,14 @@ describe("media", () => {
     expect(result.hasUnsupportedContent).toBeUndefined()
   })
 
+  it("says whether a photo is see-through only when the server has looked", () => {
+    const transparent = (extra: Partial<Photo>) => {
+      const { media } = row(proto({ media: { media: { oneofKind: "photo", photo: { photo: { ...photo(), ...extra } } } } }))
+      return media?.kind === "photo" ? media.photo.transparent : "no photo"
+    }
+    expect([transparent({ transparent: true }), transparent({ transparent: false }), transparent({})]).toEqual([true, false, undefined])
+  })
+
   it("marks a sticker photo", () => {
     const result = row(proto({ isSticker: true, media: { media: { oneofKind: "photo", photo: { photo: photo() } } } }))
     expect(result.media).toMatchObject({ kind: "photo", sticker: true })
@@ -292,6 +300,9 @@ describe("attachments, headers, service, buttons", () => {
     expect(backlink.service).toEqual({ kind: "threadBacklink", sourceChatId: "12", sourceTitle: "Launch" })
     const pinned = row(proto({ serviceMessage: { event: { oneofKind: "pinnedMessage", pinnedMessage: { messageId: 3n } } } }))
     expect(pinned.service).toEqual({ kind: "pinnedMessage", messageId: "3" })
+    const autoDelete = (period: number) => row(proto({ serviceMessage: { event: { oneofKind: "autoDelete", autoDelete: { period } } } }))
+    expect(autoDelete(604_800).service).toEqual({ kind: "autoDelete", period: 604_800 })
+    expect(autoDelete(0).service).toEqual({ kind: "autoDelete", period: 0 })
     const transcript = row(
       proto({
         serviceMessage: {
@@ -334,6 +345,7 @@ describe("attachments, headers, service, buttons", () => {
                   style: MessageAction_Style.PRIMARY,
                   action: { oneofKind: "callback", callback: { data: new Uint8Array([1]) } },
                   confirm: { title: "Sure?", confirmText: "Yes" },
+                  subtitle: " on main ",
                   requiredGrant: AgentGrantRequirement.APPROVE,
                 },
                 {
@@ -377,6 +389,7 @@ describe("attachments, headers, service, buttons", () => {
           style: "primary",
           action: { kind: "callback" },
           confirm: { title: "Sure?", confirmText: "Yes" },
+          subtitle: "on main",
           requiredGrant: "approve",
         },
         { actionId: "copy", text: "Copy", style: "default", action: { kind: "copyText", text: "abc" } },

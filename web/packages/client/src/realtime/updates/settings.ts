@@ -19,6 +19,21 @@ import {
 
 export const USER_SETTINGS_ID = 0 as const
 
+/*
+ * Whether reactions notify is not in the stored row: it is kept for the
+ * session, from what the server last said or this device last set, and asked
+ * for once per session (`AccountCore.ensureSettings`). Every change to it also
+ * replaces the stored row, which is what tells the row's readers.
+ */
+const reactionNotifications = new WeakMap<Db, boolean>()
+
+export const readReactionNotifications = (db: Db): boolean | undefined => reactionNotifications.get(db)
+
+export const setReactionNotifications = (db: Db, on: boolean | undefined) => {
+  if (on === undefined) reactionNotifications.delete(db)
+  else reactionNotifications.set(db, on)
+}
+
 const notificationMode = (
   mode: NotificationSettings_Mode | undefined,
 ): NotificationMode | undefined => {
@@ -125,13 +140,17 @@ export const readUserSettings = (db: Db): UserSettings | undefined =>
   db.get(userSettingsRef(db))
 
 export const applyUserSettings = (db: Db, settings: ProtocolUserSettings) => {
+  const reactions = settings.notificationSettings?.reactions
+  if (reactions !== undefined) setReactionNotifications(db, reactions)
   db.replace(mergeUserSettings(readUserSettings(db), settings))
 }
 
 /** The protocol form of a settings patch, for `UPDATE_USER_SETTINGS`. */
 export type UserSettingsPatch = Partial<
-  Pick<UserSettings, "notifications" | "privacy" | "compose" | "messageGestures">
->
+  Pick<UserSettings, "privacy" | "compose" | "messageGestures">
+> & {
+  notifications?: NonNullable<UserSettings["notifications"]> & { reactions?: boolean }
+}
 
 export const protocolUserSettings = (
   patch: UserSettingsPatch,
@@ -145,6 +164,7 @@ export const protocolUserSettings = (
           zenModeUsesDefaultRules: patch.notifications.zenModeUsesDefaultRules,
           zenModeCustomRules: patch.notifications.zenModeCustomRules,
           disableDmNotifications: patch.notifications.disableDmNotifications,
+          reactions: patch.notifications.reactions,
         }),
       }
     : {}),
@@ -155,11 +175,12 @@ export const protocolUserSettings = (
     : {}),
 })
 
-/** Overlay a local patch on the stored settings (the optimistic value). */
+/** Overlay a local patch on the stored settings (the optimistic value). `reactions` is not stored. */
 export const patchUserSettings = (
   existing: UserSettings | undefined,
   patch: UserSettingsPatch,
 ): UserSettings => {
+  const { reactions: _, ...notifications } = patch.notifications ?? {}
   const base = existing ?? {
     kind: DbObjectKind.UserSettings,
     id: USER_SETTINGS_ID,
@@ -167,7 +188,7 @@ export const patchUserSettings = (
   return {
     ...base,
     ...(patch.notifications
-      ? { notifications: { ...base.notifications, ...defined(patch.notifications) } }
+      ? { notifications: { ...base.notifications, ...defined(notifications) } }
       : {}),
     ...(patch.privacy
       ? { privacy: { ...base.privacy, ...defined(patch.privacy) } }

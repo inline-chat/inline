@@ -34,7 +34,8 @@ import {
 
 /**
  * Seeded random edit sequences. Each run prints its seed on failure; re-run
- * one with COMPOSER_SEED=<seed>.
+ * one with COMPOSER_SEED=<seed>. Sends, drafts and edits around the document
+ * are in `../typed-text.test.ts`.
  */
 
 const mulberry32 = (seed: number) => {

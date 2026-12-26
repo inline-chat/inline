@@ -6,7 +6,6 @@ import { DraftSaves } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { UnsavedWork } from "../../app/unsaved-work"
 import { scriptedCore } from "../media/test-support"
-import * as attachmentsChunk from "./attachments-chunk"
 import { SessionAttachments } from "./chat-attachments"
 import { createChatComposer, type ChatComposerDeps } from "./chat-composer"
 import type { OpenChat } from "./chat-pane-model"
@@ -62,12 +61,8 @@ const setup = (extra: Partial<ChatComposerDeps> = {}) => {
 describe("the list after a media send", () => {
   it("goes to a sent file when its message appears, not at the key press or the core's answer", async () => {
     const core = scriptedCore()
-    const session = new SessionAttachments({
-      chunk: { value: signal(attachmentsChunk), load: async () => attachmentsChunk },
-      client: core.client,
-      userId,
-    })
-    await session.load()
+    const shown = vi.spyOn(core.client.store, "addOverlay")
+    const session = new SessionAttachments({ client: core.client, userId })
     const { model, dispose } = setup({ attachments: { model: session.forChat(chatId), session } })
     model.composer.pasteFiles([new File(["x"], "notes.pdf", { type: "application/pdf" })])
     await core.flush()
@@ -82,6 +77,8 @@ describe("the list after a media send", () => {
     core.settle(core.intents("attachFile")[0]!.tx, "confirmed")
     await core.flush()
     expect(core.intents("sendMedia")).toHaveLength(1)
+    // The row joins the open chat's list with the send, not with the core's answer.
+    expect(shown).toHaveBeenCalledWith(core.intents("sendMedia")[0]!.tx, [expect.objectContaining({ appendTo: [1] })])
     expect(log).toEqual(["to latest"])
     core.settle(core.intents("sendMedia")[0]!.tx, "accepted")
     expect(await sending).toBe(true)
@@ -91,6 +88,7 @@ describe("the list after a media send", () => {
   })
 
   it("goes to a voice message once its row is in the list", async () => {
+    vi.stubGlobal("window", {})
     vi.stubGlobal("MediaRecorder", { isTypeSupported: () => true })
     vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => {} } })
     const { model, dispose } = setup({ voice: { client: scriptedCore().client, userId } })

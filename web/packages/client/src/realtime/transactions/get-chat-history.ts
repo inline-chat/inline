@@ -39,6 +39,8 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
   readonly kind = Query()
   readonly context: GetChatHistoryContext
   private messageWindowIntents = new Map<ChatID, number>()
+  /** The row at the end of the window an older or newer page was asked for. */
+  private besideRow: MessageKey | undefined
   /** The chat's newest known message when the request was made. */
   private knownMaxId: bigint | undefined
   /** The page was read before a change this device already holds: nothing of it was stored. */
@@ -47,6 +49,8 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
   constructor(
     context: GetChatHistoryContext,
     private readonly acceptStale = false,
+    /** Asked again for this one: it is for the place the window was at then. */
+    private readonly before?: GetChatHistoryTransaction,
   ) {
     this.context = context
   }
@@ -69,12 +73,15 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
   }
 
   beforeExecute(db: Db) {
-    this.messageWindowIntents = db.captureResidentMessageWindowIntents()
+    this.messageWindowIntents = this.before?.messageWindowIntents ?? db.captureResidentMessageWindowIntents()
     const chatId = chatIdForPeer(db, this.context.peerId)
     this.knownMaxId =
       chatId == null
         ? undefined
         : db.newestKnownMessage(chatId)
+    const { mode } = this.context
+    const edge = mode === GetChatHistoryMode.HISTORY_MODE_OLDER ? "oldest" : mode === GetChatHistoryMode.HISTORY_MODE_NEWER ? "newest" : undefined
+    this.besideRow = this.before?.besideRow ?? (chatId && edge && db.messageWindowEdge(chatId, edge))
   }
 
   /**
@@ -186,6 +193,8 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
         db.settleResidentMessageWindow(chatId)
         continue
       }
+      // The window went elsewhere meanwhile (a jump, a trim): next to the rows it has now, these would leave a hole.
+      if (this.besideRow && !db.fullChatWindows.contains(chatId, this.besideRow)) continue
       db.extendResidentMessageWindow(
         chatId,
         keys,
@@ -211,10 +220,12 @@ export const getChatHistory = (context: GetChatHistoryContext) => new GetChatHis
 export const queryChatHistory = (
   realtime: { query(transaction: Transaction): Promise<RpcResult["result"] | undefined> },
   context: GetChatHistoryContext,
-) =>
-  readFresh(
-    (last) => new GetChatHistoryTransaction(context, last),
-    (page) => realtime.query(page),
+) => {
+  let page: GetChatHistoryTransaction | undefined
+  return readFresh(
+    (last) => (page = new GetChatHistoryTransaction(context, last, page)),
+    (read) => realtime.query(read),
   )
+}
 
 export { GetChatHistoryMode }

@@ -79,6 +79,23 @@ impl ApiError {
         }
     }
 
+    /// Inline gave no answer: it can't be reached, was too slow or failed.
+    /// A refusal is an answer.
+    pub(crate) fn is_silence(&self) -> bool {
+        use inline_client::ClientErrorCategory as Category;
+        let Self::Request(ClientRequestError::Backend(error)) = self else {
+            return false;
+        };
+        matches!(
+            error.category,
+            Category::Network
+                | Category::Timeout
+                | Category::CommitOutcomeUnknown
+                | Category::RateLimited
+                | Category::Internal
+        )
+    }
+
     pub(crate) fn failure(&self) -> Failure {
         use inline_client::ClientErrorCategory as Category;
         let Self::Request(ClientRequestError::Backend(error)) = self else {
@@ -772,6 +789,28 @@ mod tests {
         assert!(!offline.is_permanent());
         assert!(!error(ClientErrorCategory::Timeout, None).is_permanent());
         assert!(!error(ClientErrorCategory::PermissionDenied, None).is_permanent());
+    }
+
+    /// Only what says nothing about the person: a refusal is an answer.
+    #[test]
+    fn a_refusal_is_no_silence() {
+        use ClientErrorCategory as Category;
+        for (category, silent) in [
+            (Category::Network, true),
+            (Category::Timeout, true),
+            (Category::CommitOutcomeUnknown, true),
+            (Category::RateLimited, true),
+            (Category::Internal, true),
+            (Category::InvalidInput, false),
+            (Category::NotFound, false),
+            (Category::PermissionDenied, false),
+            (Category::AuthRequired, false),
+            (Category::ReloginRequired, false),
+            (Category::Unsupported, false),
+        ] {
+            assert_eq!(error(category, None).is_silence(), silent, "{category:?}");
+        }
+        assert!(!ApiError::UnexpectedResult("answer").is_silence());
     }
 
     #[test]

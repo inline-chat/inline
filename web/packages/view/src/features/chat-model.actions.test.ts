@@ -3,7 +3,7 @@ import type { Command, Intent, MessageRow } from "@inline/core-protocol"
 import { rowKeyOf, sentMessageRowId } from "@inline/core-protocol"
 import { message } from "@inline/reactive/testing"
 import { ChatModel, predictReactions } from "./chat-model"
-import { IntentTracker } from "./intent-outcome"
+import { IntentTracker, type ActionNotice } from "./intent-outcome"
 import { canDeleteMessage, canEditMessage, messageAbilities } from "./message-abilities"
 import { chatRow, cid, harness, keys, mid, uid, upserts, windowResource } from "./test-support"
 
@@ -30,6 +30,7 @@ const sent = (clientKey: string, state: MessageRow["state"], messageId?: number)
 
 const setup = (options: { tracker?: boolean } = {}) => {
   const h = harness()
+  const notices: ActionNotice[] = []
   const posted: Command[] = []
   const tracker = options.tracker === false ? undefined : new IntentTracker({ core: h.endpoint, store: h.client.store })
   const model = new ChatModel({
@@ -41,6 +42,7 @@ const setup = (options: { tracker?: boolean } = {}) => {
     random: () => 0.5,
     newClientKey: () => "100",
     ...(tracker ? { intents: tracker } : {}),
+    notify: (notice) => notices.push(notice),
     post: (command) => {
       posted.push(command)
       h.endpoint.post(command)
@@ -68,7 +70,7 @@ const setup = (options: { tracker?: boolean } = {}) => {
     const command = h.endpoint.commands("intent").at(-1)!
     return { tx: command.tx, intent: command.intent }
   }
-  return { ...h, model, release, windowSub, history, openWindow, lastIntent, posted, tracker }
+  return { ...h, model, release, windowSub, history, openWindow, lastIntent, posted, tracker, notices }
 }
 
 const keyOf = (row: MessageRow) => rowKeyOf(row)
@@ -112,16 +114,30 @@ describe("ChatModel actions", () => {
     expect(s.tracker!.size).toBe(0)
   })
 
-  it("an edit refused offline restores the row and says why", async () => {
+  it("an edit the composer let go of says so when the server refuses it later", async () => {
+    const s = setup()
+    await s.openWindow()
+    const saved = s.model.sendFromComposer({ kind: "edit", text: "waits", entities: [], revision: 1, edit: { messageId: mid(2) } } as never)
+    const { tx } = s.lastIntent()
+    s.endpoint.patch({ settled: [{ tx, status: "accepted" }] })
+    await s.flush()
+    expect(await saved).toEqual({ status: "accepted" })
+    expect(s.notices).toEqual([])
+    s.endpoint.patch({ settled: [{ tx, status: "rejected", reason: "server" }] })
+    await s.flush()
+    expect(s.notices).toMatchObject([{ kind: "refused", title: "Couldn't edit the message" }])
+  })
+
+  it("an edit refused at once restores the row and says why", async () => {
     const s = setup()
     await s.openWindow()
     const key = keyOf(s.history[1]!)
     const handle = s.model.edit(mid(2), "never")
     expect(s.model.row(key).peek()?.text).toBe("never")
-    s.endpoint.patch({ settled: [{ tx: handle.tx, status: "rejected", reason: "offline" }] })
+    s.endpoint.patch({ settled: [{ tx: handle.tx, status: "rejected", reason: "unavailable" }] })
     await s.flush()
     const result = await handle
-    expect(result).toMatchObject({ status: "rejected", reason: "offline", retryable: true, notice: { kind: "offline", tone: "error" } })
+    expect(result).toMatchObject({ status: "rejected", reason: "unavailable", retryable: true, notice: { kind: "unavailable", tone: "error" } })
     expect(s.model.row(key).peek()?.text).toBe("hello there")
     expect(await handle.outcome).toEqual(result)
   })
@@ -284,14 +300,23 @@ describe("ChatModel actions", () => {
     expect((await handle.outcome).status).toBe("confirmed")
   })
 
-  it("says what the viewer can do with each message, and which is the last editable", async () => {
+  it("says what the viewer can do with each message", async () => {
     const s = setup()
     await s.openWindow()
     expect(s.model.abilities(keyOf(s.history[1]!))).toMatchObject({ edit: true, delete: true, reply: true, react: true })
     expect(s.model.abilities(keyOf(s.history[2]!))).toMatchObject({ edit: false, delete: true, reply: true })
     expect(s.model.abilities(keyOf(s.history[4]!))).toMatchObject({ edit: false, delete: false, cancel: true, react: false })
     expect(s.model.abilities(keyOf(s.history[5]!))).toMatchObject({ delete: true, resend: true, reply: false })
-    expect(s.model.lastEditableMessageId()).toBe(mid(4))
+  })
+
+  it("edits the message just sent once it is sent, and no older one while it is on its way", async () => {
+    const s = setup()
+    await s.openWindow()
+    // The newest one that did not fail is still being sent.
+    expect(s.model.lastEditableMessageId()).toBeUndefined()
+    s.endpoint.patch({ rows: upserts(sent("71", "sent", 5)) })
+    await s.flush()
+    expect(s.model.lastEditableMessageId()).toBe(mid(5))
   })
 })
 

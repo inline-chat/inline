@@ -82,6 +82,7 @@ export const userRow = (user: User): UserRow => ({
   ...(user.bot ? { bot: true } : {}),
   ...(user.profilePhoto?.cdnUrl ? { photoUrl: user.profilePhoto.cdnUrl } : {}),
   ...(user.profilePhoto?.transparent !== undefined ? { photoTransparent: user.profilePhoto.transparent } : {}),
+  ...(user.bio ? { bio: user.bio } : {}),
   ...(user.timeZone ? { timeZone: user.timeZone } : {}),
 })
 
@@ -239,6 +240,7 @@ export const messageRow = (
     ...(entities.length > 0 ? { entities } : {}),
     ...(message.replyToMsgId ? { replyToMessageId: message.replyToMsgId } : {}),
     ...(message.editDate ? { editDate: message.editDate } : {}),
+    ...(message.editWaiting ? { editWaiting: true } : {}),
     state: messageState(message),
     ...(reactions.length > 0 ? { reactions } : {}),
     ...(content.unsupported ? { hasUnsupportedContent: true } : {}),
@@ -360,18 +362,3 @@ export const entitiesToProtocol = (
     }),
   }
 }
-
-/** Validate entities that arrived over the protocol. */
-export const isValidEntityList = (value: unknown): value is Entity[] =>
-  Array.isArray(value) &&
-  value.every(
-    (entity) =>
-      entity != null &&
-      typeof entity === "object" &&
-      typeof (entity as Entity).type === "string" &&
-      (entity as Entity).type in protocolTypeByEntity &&
-      Number.isSafeInteger((entity as Entity).offset) &&
-      (entity as Entity).offset >= 0 &&
-      Number.isSafeInteger((entity as Entity).length) &&
-      (entity as Entity).length >= 0,
-  )

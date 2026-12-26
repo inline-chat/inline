@@ -12,58 +12,43 @@ import type { SettingsPage } from "@inline/view"
 
 export type SettingsPageId = Extract<
   SettingsPage,
-  "account" | "general" | "appearance" | "notifications" | "data" | "hotkeys" | "updates"
+  "account" | "general" | "appearance" | "notifications" | "privacy" | "data" | "sessions" | "bots" | "hotkeys" | "updates"
 >
-
-export type SettingsIcon = "account" | "general" | "appearance" | "notifications" | "data" | "shortcuts" | "about"
 
 export type SettingsPageSpec = {
   readonly id: SettingsPageId
   readonly title: string
-  readonly icon: SettingsIcon
-  /** Pages in the same group sit together in the list, as in the Mac sidebar. */
-  readonly group: number
-  /** Shown only with a signed-in account. */
-  readonly needsAccount?: boolean
 }
 
-/** Mac order (`SettingsCategory.sidebarGroups`), with the pages the web has. */
-export const SETTINGS_PAGES: readonly SettingsPageSpec[] = [
-  { id: "account", title: "Account", icon: "account", group: 0, needsAccount: true },
-  { id: "general", title: "General", icon: "general", group: 1 },
-  { id: "appearance", title: "Appearance", icon: "appearance", group: 1 },
-  { id: "notifications", title: "Notifications", icon: "notifications", group: 1 },
-  { id: "data", title: "Data & Storage", icon: "data", group: 2 },
-  { id: "hotkeys", title: "Keyboard Shortcuts", icon: "shortcuts", group: 3 },
-  { id: "updates", title: "About", icon: "about", group: 4 },
+/** Mac order and groups (`SettingsCategory.sidebarGroups`), with the pages the web has. */
+export const SETTINGS_GROUPS: readonly (readonly SettingsPageSpec[])[] = [
+  [{ id: "account", title: "Account" }],
+  [
+    { id: "general", title: "General" },
+    { id: "appearance", title: "Appearance" },
+    { id: "notifications", title: "Notifications" },
+  ],
+  [
+    { id: "privacy", title: "Privacy" },
+    { id: "data", title: "Data & Storage" },
+    { id: "sessions", title: "Active Sessions" },
+  ],
+  [
+    { id: "bots", title: "Bots" },
+    { id: "hotkeys", title: "Keyboard Shortcuts" },
+  ],
+  [{ id: "updates", title: "About" }],
 ]
+
+export const SETTINGS_PAGES: readonly SettingsPageSpec[] = SETTINGS_GROUPS.flat()
 
 /** The page `/settings` opens, as on the Mac. */
 export const DEFAULT_SETTINGS_PAGE: SettingsPageId = "general"
 
-/** Mac pages the web does not have yet, for a link from elsewhere (`/settings/connectors`). */
-export const UNAVAILABLE_PAGE_TITLES: Partial<Record<SettingsPage, string>> = {
-  "audio-video": "Audio and Video",
-  connectors: "Connectors",
-  experimental: "Experimental",
-  debug: "Debug",
-}
-
-/** Mac pages whose content the web keeps on another page: a link to one opens that page. */
-export const PAGE_ALIASES: Partial<Record<SettingsPage, SettingsPageId>> = {
-  sessions: "account",
-  bots: "account",
-  privacy: "account",
-}
-
 export const isSettingsPageId = (page: unknown): page is SettingsPageId =>
   SETTINGS_PAGES.some((spec) => spec.id === page)
 
-export const pageSpec = (id: SettingsPageId): SettingsPageSpec => {
-  const spec = SETTINGS_PAGES.find((candidate) => candidate.id === id)
-  if (!spec) throw new Error(`Unknown settings page: ${id}`)
-  return spec
-}
+export const pageSpec = (id: SettingsPageId): SettingsPageSpec => SETTINGS_PAGES.find((candidate) => candidate.id === id)!
 
 export type SettingsItemSpec = {
   readonly id: string
@@ -87,9 +72,10 @@ const item = (
 /** Every searchable row, in page order, then row order. Titles and keywords follow `SettingsSearchItem.swift`. */
 export const SETTINGS_ITEMS = [
   item("account", "Profile", "profile", "Profile", ["name", "photo", "avatar", "picture"]),
-  item("account", "Account", "username", "Username", ["handle", "public name"]),
+  item("account", "Profile", "username", "Username", ["handle", "public name"]),
+  item("account", "Profile", "bio", "Bio", ["about", "description"]),
   item("account", "Account", "email", "Email", ["mail", "address"]),
-  item("account", "Session", "thisDevice", "This Device", ["sign out", "log out", "logout", "browser", "device name"]),
+  item("account", "Account", "signOut", "Sign Out", ["log out", "logout", "this device"]),
 
   item("general", "Writing", "sendMessages", "Send Messages", ["return", "enter", "command", "cmd", "ctrl", "keyboard"]),
   item("general", "Writing", "checkSpelling", "Check Spelling While Typing", ["spellcheck", "underline", "typo"]),
@@ -97,30 +83,41 @@ export const SETTINGS_ITEMS = [
 
   item("appearance", "Appearance", "appearance", "Appearance", ["dark mode", "light mode", "system", "auto"]),
   item("appearance", "Appearance", "theme", "Theme", ["colors", "palette", "accent"]),
-  item("appearance", "Sidebar", "sidebarItemSize", "Item Size", ["density", "compact", "row height"]),
+  item("appearance", "Sidebar", "sidebarItemSize", "Item Size", ["density", "compact", "row height", "previews"]),
+  item("appearance", "Sidebar", "unreadBadgeStyle", "Unread Badge Style", ["count", "dot", "unread", "numbered"]),
   item("appearance", "Message Text", "fonts", "Font", ["font family", "typeface", "typography", "monospace"]),
   item("appearance", "Message Text", "fontSize", "Text Size", ["font size", "text size", "bigger", "smaller", "zoom", "typography"]),
   item("appearance", "Message Text", "lineSpacing", "Line Spacing", ["line height", "leading", "spacing", "typography"]),
-  item("appearance", "Badges", "unreadBadgeStyle", "Unread Badge Style", ["count", "dot", "unread", "numbered"]),
   item("appearance", "Chat Layout", "centeredChats", "Centered Chats", ["width", "column", "layout", "composer"]),
 
-  item("notifications", "Notifications", "notificationPermission", "Notifications in This Browser", [
+  item("notifications", "This Browser", "notificationPermission", "Notifications in This Browser", [
     "permission",
     "allow",
     "alerts",
     "desktop",
     "blocked",
   ]),
-  item("notifications", "Sound", "notificationSounds", "Notification Sounds", ["alert", "mute", "silent"]),
-  item("notifications", "Badge", "appBadge", "Unread Badge", ["dock", "unread", "count", "icon", "tab title", "favicon"]),
+  item("notifications", "Your Account", "notificationMode", "Notify Me About", ["all", "only mentions", "none", "mute", "important"]),
+  item("notifications", "Your Account", "reactionNotifications", "Reactions", ["reaction", "emoji", "react", "notify"]),
+  item("notifications", "This Browser", "notificationSounds", "Notification Sounds", ["alert", "mute", "silent"]),
+  item("notifications", "This Browser", "appBadge", "Unread Badge", ["dock", "unread", "count", "icon", "tab title", "favicon"]),
 
+  item("privacy", "Discovery", "appearInGlobalSearch", "Appear in Global Search", ["username", "find", "discoverable", "visibility"]),
+  item("privacy", "Time Zone", "shareTimeZone", "Who Can See My Local Time", ["timezone", "clock", "share", "everyone", "nobody"]),
+  item("privacy", "Voice Messages", "transcribeVoiceMessages", "Transcribe Voice Messages", ["transcription", "transcript", "audio", "ai", "speech to text"]),
+
+  item("data", "Downloads", "downloadedMedia", "Downloaded Media", ["clear cache", "cached", "delete", "free up space", "remove", "clean", "photos", "videos", "files"]),
+  item("data", "Downloads", "maximumSize", "Maximum Size", ["limit", "cache", "quota", "budget"]),
   item("data", "Storage", "storageUsage", "Storage Usage", ["disk", "space", "size", "cache", "usage", "quota"]),
-  item("data", "Storage", "persistentStorage", "Persistent Storage", ["eviction", "persist", "keep", "offline"]),
-  item("data", "Storage", "clearCachedMedia", "Clear Cached Media", ["clear cache", "delete", "free up space", "remove", "clean", "downloads"]),
+
+  item("sessions", "Devices", "thisDevice", "This Device", ["browser", "device name", "current"]),
+  item("sessions", "Devices", "otherDevices", "Other Devices", ["signed in", "sessions", "revoke", "sign out", "log out", "security"]),
+
+  item("bots", "Bots", "bots", "Your Bots", ["new bot", "create", "token", "manage", "api"]),
 
   item("hotkeys", "Shortcuts", "shortcuts", "Keyboard Shortcuts", ["hotkeys", "keys", "keyboard", "commands"]),
 
-  item("updates", "Inline", "version", "Version", ["build", "build id", "release"]),
+  item("updates", "Inline", "version", "Version", ["build", "build id", "release", "copy diagnostics", "support"]),
   item("updates", "Updates", "softwareUpdate", "Software Update", ["update", "reload", "new version", "install"]),
   item("updates", "Legal", "legal", "Terms and Privacy", ["terms", "privacy", "policy", "legal"]),
 ] as const satisfies readonly SettingsItemSpec[]
@@ -132,27 +129,3 @@ const itemsById = new Map<string, SettingsItemSpec>(SETTINGS_ITEMS.map((spec) =>
 export const itemSpec = (id: SettingsItemId): SettingsItemSpec => itemsById.get(id) as SettingsItemSpec
 
 export const findItem = (id: string): SettingsItemSpec | undefined => itemsById.get(id)
-
-/** The pages to list: everything, without Account when no account is signed in. */
-export const visiblePages = (options: { readonly hasAccount: boolean }): readonly SettingsPageSpec[] =>
-  SETTINGS_PAGES.filter((spec) => !spec.needsAccount || options.hasAccount)
-
-/**
- * What a destination's page resolves to: one of `pages`, the default for
- * none, or `unavailable` with a title for a Mac page the web lacks.
- */
-export type ResolvedPage =
-  | { readonly kind: "page"; readonly id: SettingsPageId }
-  | { readonly kind: "unavailable"; readonly page: SettingsPage; readonly title: string }
-
-export const resolvePage = (page: SettingsPage | undefined, pages: readonly SettingsPageSpec[]): ResolvedPage => {
-  if (page === undefined) {
-    const first = pages.find((spec) => spec.id === DEFAULT_SETTINGS_PAGE) ?? pages[0]
-    return { kind: "page", id: first?.id ?? DEFAULT_SETTINGS_PAGE }
-  }
-  if (pages.some((spec) => spec.id === page)) return { kind: "page", id: page as SettingsPageId }
-  const alias = PAGE_ALIASES[page]
-  if (alias && pages.some((spec) => spec.id === alias)) return { kind: "page", id: alias }
-  const title = UNAVAILABLE_PAGE_TITLES[page] ?? (page === "account" ? "Account" : "Settings")
-  return { kind: "unavailable", page, title }
-}

@@ -29,7 +29,7 @@ Requires OpenCode 2.2.0+ (`CORE_FLOOR`). Older v2 releases, or
 | model, effort, permissions, mode | `POST …/model`, `PATCH … {permissions}`, `POST …/agent` |
 | compact, rename, archive | `POST …/compact`, `PATCH … {title, archived}` |
 | undo (rewind) | `POST …/revert/stage {messageID, files}` (commits on the next prompt) |
-| approvals, questions | `permission.asked` → `…/permission/{id}/reply`; `form.created` → `…/form/{id}/reply` |
+| approvals, questions | `permission.asked` → `…/permission/{id}/reply`; `form.created` → `…/form/{id}/reply`; an MCP server's question names no session (`global`), so threads working in its folder show it |
 | side call (speak gate) | `POST …/generate` |
 | stop a sub-agent | `POST /api/session/{child}/interrupt` |
 | events | `GET /api/event` (volatile); repaired from `…/log?after=` |

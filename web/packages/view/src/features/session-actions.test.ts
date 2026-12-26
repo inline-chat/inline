@@ -3,9 +3,9 @@ import type { Intent, IntentResult, MessageRow } from "@inline/core-protocol"
 import { rowKeyOf, sentMessageRowId } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { message } from "@inline/reactive/testing"
-import { allPlatforms, type Platform } from "../commands/platform"
-import { reservedComboIds } from "../commands/reserved"
+import type { OS } from "../commands/platform"
 import { AccountSession } from "./account-session"
+import { messageRowActions, sidebarRowActions } from "./action-lists"
 import type { ActionNotice } from "./intent-outcome"
 import { messageCommandIds, type ActionHooks, type MessageTarget } from "./session-actions"
 import {
@@ -22,7 +22,7 @@ import {
 } from "./test-support"
 
 const me = uid(1)
-const mac: Platform = { os: "mac", surface: "desktop" }
+const mac: OS = "mac"
 
 const sendRow = (clientKey: string, state: MessageRow["state"]): MessageRow => ({
   kind: "message",
@@ -42,7 +42,7 @@ const own = message(5, 2, "from me", { fromId: me, out: true })
 const sending = sendRow("80", "sending")
 const failed = sendRow("81", "failed")
 
-const setup = async (options: { platform?: Platform } = {}) => {
+const setup = async (options: { platform?: OS } = {}) => {
   const h = harness()
   const session = new AccountSession({
     userId: me,
@@ -70,7 +70,7 @@ const setup = async (options: { platform?: Platform } = {}) => {
     edit: (target) => calls.push({ hook: "edit", target }),
     copyText: (text, target) => calls.push({ hook: "copyText", target, value: text }),
     copyLink: (destination) => calls.push({ hook: "copyLink", value: destination }),
-    openReactionPicker: (target, anchor) => calls.push({ hook: "react", target, value: anchor }),
+    openReactionPicker: (target, anchor, button) => calls.push({ hook: "react", target, value: { anchor, button } }),
     notify: (notice) => notices.push(notice),
   }
   const lastIntent = () => h.endpoint.commands("intent").at(-1)!
@@ -80,19 +80,14 @@ const setup = async (options: { platform?: Platform } = {}) => {
 const ids = (actions: readonly { id: string }[]) => actions.map((action) => action.id)
 
 describe("message commands", () => {
-  it("registers the message commands with the Mac's shortcuts, none the browser or OS owns", async () => {
+  it("registers the message commands with the Mac's shortcuts, and none twice", async () => {
     const s = await setup()
     const registry = s.session.registry
     for (const id of Object.values(messageCommandIds)) expect(registry.get(id)?.scope).toBe("timeline")
-    expect(registry.get(messageCommandIds.reply)!.shortcutsFor(mac).map((c) => c.key)).toEqual(["r"])
-    expect(registry.get(messageCommandIds.reply)!.shortcutsFor({ os: "mac", surface: "browser" })).toEqual([])
+    // Cmd+R reloads the page.
+    expect(registry.get(messageCommandIds.reply)!.shortcutsFor(mac)).toEqual([])
     expect(registry.get(messageCommandIds.delete)!.shortcutsFor(mac)[0]).toMatchObject({ key: "Backspace", meta: true })
-    for (const platform of allPlatforms) {
-      const reserved = reservedComboIds(platform)
-      const offending = [...registry.bindings(platform).keys()].filter((id) => reserved.has(id))
-      expect(offending, `${platform.surface}-${platform.os}`).toEqual([])
-      expect(registry.conflicts(platform)).toEqual([])
-    }
+    for (const os of ["mac", "windows", "linux"] as const) expect(registry.conflicts(os)).toEqual([])
   })
 
   it("enables each command from the focused message and the hooks attached", async () => {
@@ -254,45 +249,85 @@ describe("message row actions", () => {
   it("lists the viewer's sent message as the Mac menu does, with shortcut hints", async () => {
     const s = await setup()
     s.session.attachActions(s.hooks)
-    const actions = s.session.actions.actionsFor(own.id)
+    const actions = messageRowActions(s.session.actions, own.id)
     expect(ids(actions)).toEqual(["reply", "edit", "react", "pin", "copyLink", "copyText", "delete"])
-    expect(actions.find((a) => a.id === "reply")).toMatchObject({ shortcut: "⌘R", icon: "reply", group: "reply" })
+    expect(actions.find((a) => a.id === "reply")).toMatchObject({ icon: "reply", group: "reply" })
     expect(actions.find((a) => a.id === "edit")?.shortcut).toBe("⌘E")
     expect(actions.find((a) => a.id === "copyText")?.shortcut).toBe("⌘C")
     expect(actions.find((a) => a.id === "delete")).toMatchObject({ shortcut: "⌘⌫", destructive: true, enabled: true })
     expect(actions.filter((a) => a.quick).map((a) => a.id)).toEqual(["react"])
   })
 
+  it("has the Mac's hover buttons when the app can open a thread: Reply in Thread, or Open Thread, then Add Reaction", async () => {
+    const s = await setup()
+    s.session.attachActions({ ...s.hooks, open: () => {} })
+    const quick = () => messageRowActions(s.session.actions, theirs.id).flatMap((a) => (a.quick ? [[a.label, a.icon]] : []))
+    expect(quick()).toEqual([["Reply in Thread", "replyInThread"], ["Add Reaction…", "react"]])
+    s.endpoint.patch({ rows: upserts({ ...theirs, replies: { chatId: cid(9), replyCount: 2, hasUnread: false, recentReplierUserIds: [] } } as never) })
+    await s.flush()
+    expect(quick()[0]).toEqual(["Open Thread", "replyInThread"])
+  })
+
   it("lists someone else's message without Edit", async () => {
-    const s = await setup({ platform: { os: "windows", surface: "browser" } })
+    const s = await setup({ platform: "windows" })
     s.session.attachActions(s.hooks)
-    const actions = s.session.actions.actionsFor(theirs.id)
+    const actions = messageRowActions(s.session.actions, theirs.id)
     expect(ids(actions)).toEqual(["reply", "react", "pin", "copyLink", "copyText", "delete"])
     // A browser owns Ctrl+R: no hint for Reply there.
     expect(actions.find((a) => a.id === "reply")?.shortcut).toBeUndefined()
     expect(actions.find((a) => a.id === "delete")?.shortcut).toBe("Ctrl+Backspace")
   })
 
+  it("takes the link preview off the viewer's own message, and offers it on no other", async () => {
+    const s = await setup()
+    s.session.attachActions(s.hooks)
+    const preview = { kind: "urlPreview", id: "70", title: "Example" } as const
+    const task = { kind: "externalTask", id: "71", taskId: "T-1", application: "linear", title: "Fix" } as const
+    const remove = (id: typeof own.id) => messageRowActions(s.session.actions, id).find((a) => a.id === "removeLinkPreview")
+    s.endpoint.patch({ rows: upserts({ ...own, attachments: [task] } as never, { ...theirs, attachments: [preview] } as never) })
+    await s.flush()
+    expect(remove(own.id)).toBeUndefined()
+    expect(remove(theirs.id)).toBeUndefined()
+    s.endpoint.patch({ rows: upserts({ ...own, attachments: [task, preview] } as never) })
+    await s.flush()
+    expect(remove(own.id)).toMatchObject({ label: "Remove Link Preview", enabled: true })
+    remove(own.id)!.run({ rowId: own.id, via: "menu" })
+    expect(s.lastIntent().intent).toEqual({ kind: "removeLinkPreview", chatId: cid(5), messageId: mid(2), attachmentId: "70" })
+  })
+
   it("lists a sending message with Cancel, and a failed one with Resend and Delete", async () => {
     const s = await setup()
     s.session.attachActions(s.hooks)
-    expect(ids(s.session.actions.actionsFor(sending.id))).toEqual(["copyText", "cancel"])
-    expect(ids(s.session.actions.actionsFor(failed.id))).toEqual(["copyText", "resend", "delete"])
-    s.session.actions.actionsFor(failed.id).find((a) => a.id === "resend")!.run({ rowId: failed.id, via: "menu" })
+    expect(ids(messageRowActions(s.session.actions, sending.id))).toEqual(["copyText", "cancel"])
+    expect(ids(messageRowActions(s.session.actions, failed.id))).toEqual(["copyText", "resend", "delete"])
+    messageRowActions(s.session.actions, failed.id).find((a) => a.id === "resend")!.run({ rowId: failed.id, via: "menu" })
     expect(s.lastIntent().intent).toEqual({ kind: "retrySend", chatId: cid(5), clientKey: "81" })
-    s.session.actions.actionsFor(sending.id).find((a) => a.id === "cancel")!.run({ rowId: sending.id, via: "menu" })
+    messageRowActions(s.session.actions, sending.id).find((a) => a.id === "cancel")!.run({ rowId: sending.id, via: "menu" })
     expect(s.lastIntent().intent).toMatchObject({ kind: "deleteMessages", clientKeys: ["80"] })
   })
 
-  it("leaves out what has no hook, and passes the quick action's anchor to the picker", async () => {
+  it("pins a message that is not pinned and unpins one that is", async () => {
+    const s = await setup()
+    const pin = () => messageRowActions(s.session.actions, own.id).find((a) => a.id === "pin")!
+    expect(pin().label).toBe("Pin")
+    pin().run({ rowId: own.id, via: "menu" })
+    expect(s.lastIntent().intent).toEqual({ kind: "pinMessage", chatId: cid(5), messageId: own.messageId, unpin: false })
+    s.endpoint.patch({ rows: upserts(chatRow(5, { title: "Ops", pinnedMessageIds: [own.messageId!] })) })
+    await s.flush()
+    expect(pin().label).toBe("Unpin")
+    pin().run({ rowId: own.id, via: "menu" })
+    expect(s.lastIntent().intent).toMatchObject({ kind: "pinMessage", unpin: true })
+  })
+
+  it("leaves out what has no hook, and passes the quick action's anchor and button to the picker", async () => {
     const s = await setup()
     // Pin needs no view hook: it is an intent.
-    expect(ids(s.session.actions.actionsFor(own.id))).toEqual(["pin", "delete"])
+    expect(ids(messageRowActions(s.session.actions, own.id))).toEqual(["pin", "delete"])
     s.session.attachActions(s.hooks)
     const anchor = { x: 1, y: 2, width: 3, height: 4 }
-    s.session.actions.actionsFor(own.id).find((a) => a.id === "react")!.run({ rowId: own.id, via: "quick", anchor })
-    expect(s.calls.at(-1)).toMatchObject({ hook: "react", value: anchor })
-    expect(s.session.actions.actionsFor("5:999")).toEqual([])
+    messageRowActions(s.session.actions, own.id).find((a) => a.id === "react")!.run({ rowId: own.id, via: "quick", anchor, button: "the button" })
+    expect(s.calls.at(-1)).toMatchObject({ hook: "react", value: { anchor, button: "the button" } })
+    expect(messageRowActions(s.session.actions, "5:999")).toEqual([])
   })
 
   it("disables what needs the chat model once the chat is not resident", async () => {
@@ -302,9 +337,10 @@ describe("message row actions", () => {
     s.session.openChat(cid(6)).release()
     expect(s.session.chats.peek(cid(5))).toBeUndefined()
     // The rows are still in the store until the core removes them.
-    const actions = s.session.actions.actionsFor(own.id)
+    const actions = messageRowActions(s.session.actions, own.id)
     expect(actions.find((a) => a.id === "delete")?.enabled).toBe(false)
     expect(actions.find((a) => a.id === "reply")?.enabled).toBe(true)
+    expect(messageRowActions(s.session.actions, failed.id).find((a) => a.id === "resend")?.enabled).toBe(false)
   })
 })
 
@@ -320,14 +356,14 @@ describe("sidebar row actions", () => {
     s.session.attachActions(s.hooks)
     const signal = item(s, { unreadCount: 2 })
     await s.flush()
-    const actions = s.session.actions.sidebarActionsFor(signal.peek()!)
+    const actions = sidebarRowActions(s.session.actions, signal.peek()!)
     expect(actions.map((a) => a.id)).toEqual(["pin", "read", "close", "archive", "settings", "notifications", "follow", "link", "copyLink"])
     const run = (id: string) => {
       const action = actions.find((a) => a.id === id)!
       if (action.kind !== "separator" && action.kind !== "submenu") action.run()
       return s.lastIntent().intent
     }
-    expect(actions.find((a) => a.id === "read")).toMatchObject({ label: "Mark Read" })
+    expect(actions.find((a) => a.id === "read")).toMatchObject({ label: "Mark as Read" })
     expect(run("pin")).toEqual({ kind: "setDialogPinned", chatId: cid(5), pinned: true })
     expect(run("read")).toEqual({ kind: "readAll", chatId: cid(5) })
     expect(run("close")).toEqual({ kind: "setDialogOpen", chatId: cid(5), open: false })
@@ -345,7 +381,7 @@ describe("sidebar row actions", () => {
     })
     const thread = item(s, {})
     await s.flush()
-    const actions = s.session.actions.sidebarActionsFor(thread.peek()!)
+    const actions = sidebarRowActions(s.session.actions, thread.peek()!)
     expect(ids(actions).slice(-3)).toEqual(["link", "newTab", "rename"])
     for (const action of actions.slice(-2)) if (action.kind === undefined || action.kind === "action") action.run()
     expect(opened).toEqual([
@@ -356,14 +392,14 @@ describe("sidebar row actions", () => {
     // A direct message has no name of its own.
     const direct = item(s, { peerUserId: uid(9) })
     await s.flush()
-    expect(ids(s.session.actions.sidebarActionsFor(direct.peek()!)).slice(-2)).toEqual(["link", "newTab"])
+    expect(ids(sidebarRowActions(s.session.actions, direct.peek()!)).slice(-2)).toEqual(["link", "newTab"])
   })
 
   it("offers the dialog's notification modes (the current one checked) and Follow or Unfollow for a thread, never for a direct message", async () => {
     const s = await setup()
     const thread = item(s, { notificationMode: "mentions", followMode: "following" })
     await s.flush()
-    const actions = s.session.actions.sidebarActionsFor(thread.peek()!)
+    const actions = sidebarRowActions(s.session.actions, thread.peek()!)
     const notifications = actions.find((a) => a.id === "notifications")
     if (notifications?.kind !== "submenu") throw new Error("no Notifications submenu")
     expect(notifications.label).toBe("Notifications")
@@ -386,7 +422,7 @@ describe("sidebar row actions", () => {
     // No mode: Default is checked; not followed: Follow Thread.
     const plain = item(s, {})
     await s.flush()
-    const fresh = s.session.actions.sidebarActionsFor(plain.peek()!)
+    const fresh = sidebarRowActions(s.session.actions, plain.peek()!)
     const freshNotifications = fresh.find((a) => a.id === "notifications")
     expect(freshNotifications?.kind === "submenu" && freshNotifications.actions.find((a) => a.kind === "radio" && a.checked)?.id).toBe("notifications-default")
     const followNow = fresh.find((a) => a.id === "follow")
@@ -397,28 +433,38 @@ describe("sidebar row actions", () => {
     // A direct message has the modes but nothing to follow.
     const direct = item(s, { peerUserId: uid(9) })
     await s.flush()
-    const dm = s.session.actions.sidebarActionsFor(direct.peek()!)
+    const dm = sidebarRowActions(s.session.actions, direct.peek()!)
     expect(dm.some((a) => a.id === "notifications")).toBe(true)
     expect(dm.some((a) => a.id === "follow")).toBe(false)
   })
 
-  it("offers Mark Unread, Unpin and Unarchive by state, and Close or Keep for a temporary row", async () => {
+  it("offers Mark as Unread, Unpin and Unarchive by state, and Close or Keep for a temporary row", async () => {
     const s = await setup()
     const read = item(s, { pinned: true, archived: true })
     await s.flush()
-    const labels = s.session.actions.sidebarActionsFor(read.peek()!).map((a) => (a.kind === "separator" ? "-" : a.label))
-    expect(labels).toEqual(["Unpin", "Mark Unread", "Close from Sidebar", "Unarchive", "-", "Notifications", "Follow Thread"])
-    const markUnread = s.session.actions.sidebarActionsFor(read.peek()!).find((a) => a.id === "read")!
+    const labels = sidebarRowActions(s.session.actions, read.peek()!).map((a) => (a.kind === "separator" ? "-" : a.label))
+    expect(labels).toEqual(["Unpin", "Mark as Unread", "Close from Sidebar", "Unarchive", "-", "Notifications", "Follow Thread"])
+    const markUnread = sidebarRowActions(s.session.actions, read.peek()!).find((a) => a.id === "read")!
     if (markUnread.kind === undefined || markUnread.kind === "action") markUnread.run()
     expect(s.lastIntent().intent).toEqual({ kind: "markUnread", chatId: cid(5) })
 
+    // Read, but a mention or a reaction in it is not seen yet.
+    for (const waiting of [{ unreadMentionsCount: 1 }, { unreadReactionsCount: 2 }]) {
+      const waits = item(s, waiting)
+      await s.flush()
+      expect(sidebarRowActions(s.session.actions, waits.peek()!).find((a) => a.id === "read")).toMatchObject({ label: "Mark as Read" })
+    }
+
     const temporary = item(s, { open: false })
     await s.flush()
-    const actions = s.session.actions.sidebarActionsFor(temporary.peek()!)
+    const actions = sidebarRowActions(s.session.actions, temporary.peek()!)
     expect(actions.map((a) => a.id)).toEqual(["close", "temporary", "keep"])
     const keep = actions.find((a) => a.id === "keep")!
     if (keep.kind === undefined || keep.kind === "action") keep.run()
     expect(s.lastIntent().intent).toEqual({ kind: "setDialogOpen", chatId: cid(5), open: true })
+
+    // Listed in All Chats and not in the sidebar's own list: there is nothing to close.
+    expect(ids(sidebarRowActions(s.session.actions, { ...temporary.peek()!, temporary: false }))).not.toContain("close")
   })
 
   it("closing the chat on screen leaves it, or it would stay in the list as a temporary row", async () => {
@@ -426,7 +472,7 @@ describe("sidebar row actions", () => {
     const opened: unknown[] = []
     s.session.attachActions({ ...s.hooks, open: (destination) => void opened.push(destination) })
     const close = (signal: ReturnType<typeof item>) => {
-      const action = s.session.actions.sidebarActionsFor({ ...signal.peek()!, selected: true }).find((a) => a.id === "close")!
+      const action = sidebarRowActions(s.session.actions, { ...signal.peek()!, selected: true }).find((a) => a.id === "close")!
       if (action.kind === undefined || action.kind === "action") action.run()
     }
     const open = item(s, {})
@@ -449,7 +495,7 @@ describe("sidebar row actions", () => {
     s.session.attachActions(s.hooks)
     const signal = item(s, {})
     await s.flush()
-    const pin = s.session.actions.sidebarActionsFor(signal.peek()!).find((a) => a.id === "pin")!
+    const pin = sidebarRowActions(s.session.actions, signal.peek()!).find((a) => a.id === "pin")!
     if (pin.kind === undefined || pin.kind === "action") pin.run()
     s.endpoint.patch({ settled: [{ tx: s.lastIntent().tx, status: "rejected", reason: "storageFull" }] })
     await s.flush()
@@ -466,7 +512,7 @@ describe("session health", () => {
 
     set({ connection: "waitingForNetwork" })
     await s.flush()
-    // After a connection, the rule 15 delay applies as it does to `connection`.
+    // After a connection, the delay applies as it does to `connection`.
     expect(s.session.health.peek()).toEqual({ kind: "ok" })
     s.time.advance(1_000)
     expect(s.session.health.peek()).toEqual({ kind: "offline" })

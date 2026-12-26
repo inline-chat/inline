@@ -6,7 +6,7 @@
  */
 
 import { attach } from "@inline/reactive/solid"
-import { Avatar, Badge, Button, ContextMenuArea, Dialog, SegmentedControl, Switch, sx, Tabs } from "@inline/ui/solid"
+import { Avatar, Button, ContextMenuArea, Dialog, SegmentedControl, Switch, sx, Tabs, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -17,7 +17,7 @@ import type { RowKey } from "@inline/core-protocol"
 import { isComposingEvent } from "@inline/view"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { For, Show } from "solid-js"
+import { For, Show, untrack } from "solid-js"
 import type { UserID } from "@inline/ids"
 import type { AddPeopleModel } from "./add-people"
 import { NOTIFICATION_CHOICES, type ChatInfoModel, type ControlId, type NotificationChoice } from "./chat-info-model"
@@ -36,6 +36,7 @@ export function ChatInfoPane(props: {
       <Header model={props.model} />
       <Show when={tabs().length > 1} fallback={<SettingsPanel model={props.model} extra={props.settingsExtra} />}>
         <Tabs
+          wide
           controller={props.model.tabsController}
           tabs={tabs()}
           renderPanel={(id) =>
@@ -64,34 +65,26 @@ export function ChatInfoMissing() {
 
 function Header(props: { model: ChatInfoModel }) {
   const header = () => props.model.header.get()
-  const avatar = () => header().avatar
-  const emoji = () => {
-    const current = avatar()
-    return current.kind === "chat" ? current.emoji : undefined
+  const person = () => {
+    const { avatar } = header()
+    return avatar.kind === "user" ? avatar : undefined
   }
-  const photo = () => {
-    const current = avatar()
-    return current.kind === "user" ? avatarPhoto(current) : {}
+  const thread = () => {
+    const { avatar } = header()
+    return avatar.kind === "chat" ? avatar : undefined
   }
   return (
     <header {...stylex.attrs(styles.header)}>
-      <Show
-        when={emoji()}
-        fallback={
-          <span aria-hidden="true" {...stylex.attrs(styles.avatarWrap)}>
-            <Avatar name={header().title} seed={avatar().seed} size="large" {...photo()} />
-          </span>
-        }
-      >
-        <span aria-hidden="true" {...stylex.attrs(styles.emojiAvatar)}>
-          {emoji()}
-        </span>
-      </Show>
+      <span aria-hidden="true" {...stylex.attrs(styles.avatarWrap)}>
+        <Show when={person()} fallback={<ThreadAvatar size={88} emoji={thread()?.emoji} reply={thread()?.reply} />}>
+          {(user) => <Avatar name={header().title} seed={user().seed} size="hero" {...avatarPhoto(user())} />}
+        </Show>
+      </span>
       <h2 dir="auto" {...stylex.attrs(styles.title)}>
         {header().title}
       </h2>
       <p {...stylex.attrs(styles.subtitle)}>
-        {header().countPending ? null : [header().kindLabel, header().countText].filter(Boolean).join(" · ")}
+        {header().countPending ? null : [header().kindLabel, header().username, header().countText].filter(Boolean).join(" · ")}
       </p>
     </header>
   )
@@ -102,29 +95,37 @@ function Header(props: { model: ChatInfoModel }) {
 function ParticipantsPanel(props: { model: ChatInfoModel }) {
   const ids = () => props.model.members.ids.get()
   const status = () => props.model.participants.status.get()
+  const empty = () => props.model.participants.showEmpty.get() && ids().length === 0
+  // The picker takes the row's place while it is open.
+  const addRow = () => props.model.members.canAdd.get() && !props.model.addPeople.isOpen.get()
   return (
     <div {...stylex.attrs(styles.panel)}>
-      <div {...stylex.attrs(styles.panelBar)}>
-        <p role="status" {...stylex.attrs(styles.listStatus)}>
-          {status() === "loading" ? "Updating…" : status() === "failed" ? "Couldn't refresh the list. Showing what's on this device." : ""}
-        </p>
-        <Show when={props.model.members.canAdd.get()}>
-          <Button size="small" onClick={() => props.model.addPeople.open()}>
+      <AddPeople model={props.model.addPeople} />
+      <div {...stylex.attrs(styles.card)}>
+        <Show when={addRow()}>
+          <button
+            type="button"
+            ref={attach(props.model.addPeopleRow)}
+            onClick={() => props.model.addPeople.open()}
+            {...stylex.attrs(styles.row, styles.memberRow, styles.addRow)}
+          >
+            <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar, styles.addIcon)}>
+              <AddPersonIcon />
+            </span>
             Add People
-          </Button>
+          </button>
+        </Show>
+        <Show when={!empty()} fallback={<p {...stylex.attrs(styles.note)}>No one has been added yet.</p>}>
+          <ContextMenuArea controller={props.model.participantMenu}>
+            <div ref={[attach(props.model.list.root), attach(props.model.memberListPart)]} {...sx(styles.list, addRow() && styles.listAfterAdd)}>
+              <For each={ids()}>{(key) => <ParticipantRow model={props.model} id={key} />}</For>
+            </div>
+          </ContextMenuArea>
         </Show>
       </div>
-      <AddPeople model={props.model.addPeople} />
-      <Show
-        when={!(props.model.participants.showEmpty.get() && ids().length === 0)}
-        fallback={<p {...stylex.attrs(styles.note)}>No access grants found in this chat.</p>}
-      >
-        <ContextMenuArea controller={props.model.participantMenu}>
-          <div ref={attach(props.model.list.root)} {...stylex.attrs(styles.list, styles.focusRing)}>
-            <For each={ids()}>{(key) => <ParticipantRow model={props.model} id={key} />}</For>
-          </div>
-        </ContextMenuArea>
-      </Show>
+      <p role="status" {...stylex.attrs(styles.listStatus)}>
+        {status() === "loading" ? "Updating…" : status() === "failed" ? "Couldn't refresh the list. Showing what's on this device." : ""}
+      </p>
       <MemberActionLine model={props.model} />
       <RemoveDialog model={props.model} />
     </div>
@@ -147,7 +148,7 @@ export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean
   const picked = () => picker().pickedPeople.get()
   const active = () => picker().listbox.activeId.get()
   return (
-    <div role="group" aria-label="Add people" {...stylex.attrs(styles.addPanel)}>
+    <div role="group" aria-label="Add people" {...stylex.attrs(styles.addPanel, !!props.embedded && styles.addPanelInForm)}>
       <Show when={picked().length > 0}>
         <ul aria-label="Picked" {...stylex.attrs(styles.chips)}>
           <For each={picked()} keyed={(person) => person.userId}>
@@ -238,7 +239,7 @@ function AddPeopleRow(props: {
   const picked = () => props.model.isPicked(props.userId).get()
   return (
     <div
-      ref={attach(props.model.listbox.option(props.userId))}
+      ref={attach(untrack(() => props.model.listbox.option(props.userId)))}
       aria-selected={picked() ? "true" : "false"}
       {...sx(styles.row, props.model.listbox.isActive(props.userId).get() && styles.rowActive)}
     >
@@ -295,7 +296,7 @@ function RemoveDialog(props: { model: ChatInfoModel }) {
   return (
     <Dialog
       controller={props.model.removeDialog}
-      title={question()?.title ?? "Remove participant?"}
+      title={question()?.title ?? "Remove from this thread?"}
       description={question()?.text}
       closeButton={false}
       footer={
@@ -317,15 +318,17 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
     const current = item()
     return current?.kind === "user" ? current : undefined
   }
-  const group = () => {
+  const detail = () => {
     const current = item()
-    return current?.kind === "group" ? current : undefined
+    if (current?.kind !== "user") return current?.subtitle
+    const handle = current.username ? `@${current.username}` : undefined
+    return current.bot ? ["Bot", handle].filter(Boolean).join(" · ") : handle
   }
   return (
     <div
       ref={attach(props.model.list.option(props.id))}
       data-participant={props.id}
-      {...sx(styles.row, props.model.list.isActive(props.id).get() && styles.rowActive)}
+      {...sx(styles.row, styles.memberRow, styles.memberLine, props.model.list.isActive(props.id).get() && styles.rowActive)}
     >
       <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar)}>
         <Show when={item()}>
@@ -347,34 +350,30 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
           <Show when={user()?.isViewer}>
             <span {...stylex.attrs(styles.you)}>You</span>
           </Show>
-          <Show when={user()?.role}>{(role) => <Badge>{role() === "owner" ? "Owner" : "Admin"}</Badge>}</Show>
-          <Show when={user()?.restricted}>
-            <Badge>Restricted</Badge>
-          </Show>
-          <Show when={user()?.bot}>
-            <Badge tone="warning">Bot</Badge>
-          </Show>
         </span>
-        <Show
-          when={group()}
-          fallback={
-            <Show when={user()?.username}>
-              <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
-                @{user()?.username}
-              </span>
-            </Show>
-          }
-        >
-          {(current) => (
-            <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
-              {current().subtitle}
-            </span>
-          )}
+        <Show when={detail()}>
+          <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
+            {detail()}
+          </span>
         </Show>
       </span>
+      <Show when={user()?.restricted}>
+        <span {...stylex.attrs(styles.role)}>Restricted</span>
+      </Show>
+      <Show when={user()?.role}>
+        {(role) => <span {...sx(styles.role, role() === "owner" ? styles.owner : styles.admin)}>{role() === "owner" ? "Owner" : "Admin"}</span>}
+      </Show>
     </div>
   )
 }
+
+/** A person with a plus, as the Mac's row (`person.badge.plus`). */
+const AddPersonIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+    <circle cx="8" cy="5.6" r="2.9" />
+    <path d="M2.4 15c.3-3 2.6-4.7 5.6-4.7 1 0 1.9.2 2.7.5M13.6 10.8v4.8M11.2 13.2H16" />
+  </svg>
+)
 
 // MARK: Settings
 
@@ -410,7 +409,7 @@ function SettingsPanel(props: { model: ChatInfoModel; extra?: JSX.Element }) {
         <Switch controller={props.model.archiveSwitch} label="Archived" />
       </SettingRow>
       <SettingRow model={props.model} control="unread">
-        <Button disabled={!settings().available || settings().unread} onClick={() => props.model.markUnread()}>
+        <Button disabled={!settings().available} busy={settings().unread} onClick={() => props.model.markUnread()}>
           Mark as Unread
         </Button>
       </SettingRow>
@@ -463,41 +462,30 @@ const styles = stylex.create({
   pane: {
     display: "flex",
     flexDirection: "column",
-    gap: space.xxxl,
+    gap: space.xxl,
     boxSizing: "border-box",
     inlineSize: "100%",
-    maxInlineSize: "560px",
+    // The Mac's column: 640 and 20 at each side.
+    maxInlineSize: "680px",
     marginInline: "auto",
-    paddingBlock: space.xxxl,
-    paddingInline: space.xl,
+    paddingBlock: space.xxl,
+    paddingInline: space.xxl,
     color: color.label,
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
     lineHeight: font.lineHeightBody,
   },
   header: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.sm, textAlign: "center" },
-  avatarWrap: { display: "inline-flex" },
-  emojiAvatar: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    inlineSize: "80px",
-    blockSize: "80px",
-    borderRadius: radius.pill,
-    backgroundColor: color.controlTrack,
-    fontSize: "44px",
-    lineHeight: 1,
-  },
+  avatarWrap: { display: "inline-flex", marginBlockEnd: space.xs },
   title: {
     margin: 0,
-    fontSize: font.sizeTitle3,
+    fontSize: font.sizeTitle2,
     fontWeight: font.weightSemibold,
     maxInlineSize: "100%",
     overflowWrap: "anywhere",
   },
-  subtitle: { margin: 0, minBlockSize: "1lh", color: color.secondaryLabel, fontSize: font.sizeCallout },
+  subtitle: { margin: 0, userSelect: "text", minBlockSize: "1lh", color: color.secondaryLabel, fontSize: font.sizeCallout },
   panel: { display: "flex", flexDirection: "column", gap: space.sm, minInlineSize: 0 },
-  panelBar: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: space.md },
   addPanel: {
     display: "flex",
     flexDirection: "column",
@@ -509,6 +497,8 @@ const styles = stylex.create({
     borderColor: color.separator,
     backgroundColor: color.textBackground,
   },
+  // In a form it is a field like the others.
+  addPanelInForm: { padding: 0, borderRadius: 0, borderWidth: 0, backgroundColor: "transparent" },
   chips: { display: "flex", flexWrap: "wrap", gap: space.xs, margin: 0, padding: 0, listStyle: "none" },
   chip: {
     display: "inline-flex",
@@ -523,13 +513,13 @@ const styles = stylex.create({
   search: {
     boxSizing: "border-box",
     inlineSize: "100%",
-    paddingBlock: space.sm,
+    blockSize: size.control,
     paddingInline: space.md,
     borderRadius: radius.control,
     borderWidth: space.hairline,
     borderStyle: "solid",
-    borderColor: color.separator,
-    backgroundColor: color.windowBackground,
+    borderColor: color.controlBorder,
+    backgroundColor: color.textBackground,
     color: color.label,
     fontFamily: "inherit",
     fontSize: font.sizeBody,
@@ -550,50 +540,101 @@ const styles = stylex.create({
     fontSize: font.sizeBody,
   },
   listStatus: { margin: 0, minBlockSize: "1.2em", color: color.secondaryLabel, fontSize: font.sizeCallout },
-  list: {
+  // Clipped by its corners, so rows and the focus ring reach the edge.
+  card: {
     display: "flex",
     flexDirection: "column",
-    padding: space.xs,
+    overflow: "clip",
     borderRadius: radius.content,
     borderWidth: space.hairline,
     borderStyle: "solid",
     borderColor: color.separator,
     backgroundColor: color.textBackground,
   },
+  // Every row draws its line above it: the card's edge cuts the first one off, unless "Add People" is above.
+  list: {
+    display: "flex",
+    flexDirection: "column",
+    marginBlockStart: "-1px",
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
+  },
+  listAfterAdd: { marginBlockStart: 0 },
   focusRing: {
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: "1px",
   },
+  // The Mac's row: 42 with a name and a second line in it.
   row: {
+    boxSizing: "border-box",
     display: "flex",
     alignItems: "center",
     gap: space.lg,
-    minBlockSize: "44px",
+    minBlockSize: "42px",
     paddingInline: space.md,
     paddingBlock: space.sm,
+    lineHeight: "16px",
     borderRadius: radius.menuItem,
     cursor: "default",
     userSelect: "none",
     // Long lists: rows off screen skip layout and paint.
     contentVisibility: "auto",
-    containIntrinsicSize: "auto 44px",
+    containIntrinsicSize: "auto 42px",
     backgroundColor: { default: "transparent", ":hover": color.controlHover },
   },
   rowActive: {
     backgroundColor: color.unemphasizedSelectedContentBackground,
   },
+  memberRow: { paddingInline: space.lg, borderRadius: 0 },
+  memberLine: {
+    position: "relative",
+    "::before": {
+      content: '""',
+      position: "absolute",
+      insetBlockStart: 0,
+      insetInlineStart: space.lg,
+      insetInlineEnd: 0,
+      blockSize: space.hairline,
+      backgroundColor: color.separator,
+    },
+  },
+  addRow: {
+    inlineSize: "100%",
+    borderWidth: 0,
+    color: color.label,
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    textAlign: "start",
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
+  },
+  addIcon: { alignItems: "center", justifyContent: "center", color: color.accent },
   rowAvatar: { display: "inline-flex", flexShrink: 0, inlineSize: size.avatar, blockSize: size.avatar },
   rowText: { display: "flex", flexDirection: "column", minInlineSize: 0, flexGrow: 1 },
   rowTitleLine: { display: "flex", alignItems: "center", gap: space.sm, minInlineSize: 0 },
   rowTitle: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
   rowSubtitle: {
     color: color.secondaryLabel,
-    fontSize: font.sizeCallout,
+    fontSize: font.sizeSubheadline,
+    lineHeight: "13px",
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
-  you: { color: color.secondaryLabel, fontSize: font.sizeCallout, fontWeight: font.weightSemibold, flexShrink: 0 },
+  you: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, fontWeight: font.weightSemibold, flexShrink: 0 },
+  role: {
+    flexShrink: 0,
+    paddingBlock: "1px",
+    paddingInline: space.sm,
+    borderRadius: radius.small,
+    backgroundColor: color.controlTrack,
+    color: color.secondaryLabel,
+    fontSize: font.sizeFootnote,
+    fontWeight: font.weightSemibold,
+  },
+  // The Mac's purple and green on a tint of themselves, with enough of the label's colour to read at this size.
+  owner: { color: `color-mix(in srgb, ${color.purple} 80%, ${color.label})`, backgroundColor: `color-mix(in srgb, ${color.purple} 14%, transparent)` },
+  admin: { color: `color-mix(in srgb, ${color.green} 55%, ${color.label})`, backgroundColor: `color-mix(in srgb, ${color.green} 14%, transparent)` },
   settings: { gap: space.xl },
   settingRow: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space.xs },
   settingLabel: { fontWeight: font.weightSemibold },

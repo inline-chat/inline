@@ -10,7 +10,6 @@ import type { MessageRow, MessageRowId, ReactionSummary } from "@inline/core-pro
 import type { MessageID } from "@inline/ids"
 import { computed, type ReadSignal, type Signal, signal } from "@inline/reactive"
 import { type TimelineItem, timelineItems } from "@inline/timeline"
-import { Lazy, loadMenuKit, type MenuKitCore } from "@inline/ui"
 import { createEmojiEngineLoader, type EmojiEngineLoader } from "../../features/emoji"
 import {
   createMessageTimes,
@@ -56,11 +55,6 @@ export class MessageLab {
   readonly find = new FindHighlights()
   /** Emoji names for the chips' accessible names: `loadEmojiNames()` loads the real data. */
   readonly emoji: EmojiEngineLoader = createEmojiEngineLoader()
-  /** How long the menu's code takes to arrive the first time (a slow network), in ms. */
-  menuDelay = 0
-  readonly #menuKit = new Lazy<MenuKitCore>(
-    () => new Promise((resolve, reject) => setTimeout(() => void loadMenuKit().then(resolve, reject), this.menuDelay)),
-  )
   readonly findStatus = signal("")
   #matches: { rowId: MessageRowId; ranges: FindRanges }[] = []
   #matchIndex = 0
@@ -92,7 +86,7 @@ export class MessageLab {
     this.longItems = timelineItems({ rows: long, viewerId: VIEWER_ID, timeZone }).items
     this.directionItems = timelineItems({ rows: direction, viewerId: VIEWER_ID, timeZone }).items
     this.contentItems = timelineItems({ rows: content, viewerId: VIEWER_ID, timeZone }).items
-    this.actions = new MessageActionsController({ actionsFor: (rowId) => this.#actionsFor(rowId), menuKit: this.#menuKit })
+    this.actions = new MessageActionsController({ actionsFor: (rowId) => this.#actionsFor(rowId) })
     this.#searchOrder = [...gallery, ...content, ...direction].map((row) => row.id)
   }
 
@@ -286,11 +280,6 @@ export class MessageLab {
 
   // Menu, reactions and picker anchor, for a browser check (`state()`).
 
-  /** Load the menu's code now, as the app's idle lane does. */
-  warmMenu(): Promise<void> {
-    return this.actions.warmMenu()
-  }
-
   /** Load the emoji names: chips are named "thumbs up, 3, including you" instead of by the emoji. */
   loadEmojiNames(): Promise<unknown> {
     return this.emoji.load()
@@ -300,7 +289,7 @@ export class MessageLab {
     this.actions.setPickerAnchor(null)
   }
 
-  /** A secondary click at a row's center: the browser's menu must be prevented even before the menu's code arrives. */
+  /** A secondary click at a row's center: the browser's menu must be prevented. */
   rightClick(rowId: MessageRowId): boolean {
     const row = Array.from(document.querySelectorAll("[data-message-row]")).find((el) => el.getAttribute("data-message-row") === rowId)
     if (!row) return false
@@ -317,9 +306,7 @@ export class MessageLab {
     const menus = Array.from(document.querySelectorAll<HTMLElement>("[role=menu]")).filter((menu) => menu.matches(":popover-open"))
     return {
       menu: {
-        loaded: this.#menuKit.peek() !== undefined,
-        waiting: this.actions.contextMenu.waiting.peek(),
-        open: this.actions.contextMenu.isOpen.peek(),
+        open: this.actions.contextMenu.menu.isOpen.peek(),
         row: this.actions.menuRowId.peek(),
         items: menus.flatMap((menu) =>
           Array.from(menu.querySelectorAll<HTMLElement>(":scope > [role^=menuitem]")).map((item) => ({
@@ -328,7 +315,7 @@ export class MessageLab {
           })),
         ),
       },
-      emojiNames: this.emoji.status.peek(),
+      emojiNames: this.emoji.engine.peek() !== undefined,
       chips: Array.from(document.querySelectorAll<HTMLElement>("[role=group][aria-label=Reactions] button")).map((chip) => ({
         row: chip.closest("[data-message-row]")?.getAttribute("data-message-row") ?? null,
         name: chip.getAttribute("aria-label"),

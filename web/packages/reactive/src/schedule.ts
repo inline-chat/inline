@@ -1,5 +1,5 @@
 /**
- * The three lanes. See web/docs/reactivity.md ("Scheduling").
+ * The three lanes.
  *
  * - sync: local echo of an intent. Runs now, in one batch, in the same task.
  * - frame: patches from the core. Everything queued before the next frame is

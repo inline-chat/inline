@@ -138,6 +138,35 @@ describe("empty query", () => {
     expect(model.emptyState.peek()).toBe("results")
   })
 
+  it("leaves out the open chat and starts with the one visited before it, so Return goes back", () => {
+    const { model, usage, time, context } = setup()
+    for (const key of ["chat:4", "chat:4", "chat:4", "chat:7", "chat:3"]) {
+      usage.recordSwitch(key)
+      time.advance(1000)
+    }
+    context.set({ chatId: chatId(3) })
+    model.open()
+    const [suggestions, chats] = model.sections.peek()
+    expect(ids(suggestions?.items ?? [])).toEqual(["chat:7", "chat:4"])
+    expect(ids(chats?.items ?? [])).toEqual(["user:10", "chat:2", "chat:5", "chat:6", "chat:8"])
+    expect(model.activeId.peek()).toBe("chat:7")
+    // Typing still finds it.
+    model.setQuery("product")
+    expect(ids(model.items.peek())).toContain("chat:3")
+  })
+
+  it("starts with the chat visited before also when five others are used more", () => {
+    const { model, usage, time } = setup()
+    for (const key of ["chat:2", "chat:3", "chat:4", "chat:5", "chat:6"]) {
+      usage.recordSwitch(key)
+      usage.recordSwitch(key)
+    }
+    time.advance(1000)
+    usage.recordSwitch("chat:7")
+    model.open()
+    expect(ids(model.sections.peek()[0]?.items ?? [])).toEqual(["chat:7", "chat:2", "chat:3", "chat:4", "chat:5"])
+  })
+
   it("follows usage recorded while open", () => {
     const { model, usage } = setup()
     model.open()
@@ -221,6 +250,50 @@ describe("local results", () => {
     expect(model.items.peek()).toHaveLength(0)
     model.setQuery("disabled")
     expect(model.items.peek()).toHaveLength(0)
+  })
+})
+
+describe("commands and people", () => {
+  const withCommands = () => {
+    const h = setup()
+    h.registry.register({ id: "app.newThread", title: "New Thread", category: "app", keywords: ["new", "chat", "create"], run: () => {} })
+    h.registry.register({ id: "app.createSpace", title: "Create or Join a Space", category: "app", keywords: ["new", "team"], run: () => {} })
+    h.model.open()
+    return h
+  }
+  const search = async (h: Harness, query: string, users: readonly UserRow[]) => {
+    h.model.setQuery(query)
+    h.time.advance(250)
+    h.messages.calls.at(-1)?.resolve([])
+    h.remote.calls.at(-1)?.resolve({ users })
+    await flush()
+  }
+
+  it("a name that only shares letters with a command does not list it", async () => {
+    const h = withCommands()
+    await search(h, "jonas", [user(60, "Jonas", "Muller")])
+    expect(ids(h.model.items.peek())).toEqual(["user:60"])
+    expect(sectionKinds(h.model)).toEqual(["otherUsers"])
+  })
+
+  it("the beginning of a command's words lists it", async () => {
+    const h = withCommands()
+    await search(h, "new", [])
+    const commands = h.model.sections.peek().find((s) => s.kind === "commands")
+    expect(ids(commands?.items ?? [])).toEqual(["command:app.newThread", "command:app.createSpace"])
+    await search(h, "create sp", [])
+    expect(ids(h.model.items.peek())).toContain("command:app.createSpace")
+  })
+
+  it("an exact match and a bot from the server rank with the chats; at most five others follow", async () => {
+    const h = withCommands()
+    const others = [61, 62, 63, 64, 65, 66].map((id) => user(id, `Designer ${id}`))
+    await search(h, "design", [...others, { ...user(70, "Design", "Bot"), bot: true }, user(71, "D", "Sign", "design")])
+    const [chats, people] = h.model.sections.peek()
+    expect(ids(chats?.items ?? [])).toEqual(expect.arrayContaining(["chat:2", "user:70", "user:71"]))
+    expect(chats?.items[0]?.id).toBe("user:71")
+    expect(people?.kind).toBe("otherUsers")
+    expect(people?.items).toHaveLength(5)
   })
 })
 
@@ -317,40 +390,34 @@ describe("async timing", () => {
     expect(model.messagesState.peek().status).toBe("idle")
   })
 
-  it("passes the selected space to message search", () => {
+  it("searches messages in the whole account, whatever chat is open", () => {
     const { model, time, messages, context } = setup()
     context.set({ spaceId: design.id })
     model.open()
     model.setQuery("review")
     time.advance(120)
-    expect(messages.calls[0]?.request.spaceId).toBe(design.id)
+    expect(messages.calls[0]?.request).toEqual({ query: "review", limit: 20, includeArchived: true, sort: "newest" })
   })
 })
 
 describe("stability", () => {
-  it("never moves shown items: async sections append below in arrival order", async () => {
+  it("keeps the order whatever answers first: chats, other people, spaces, messages", async () => {
     const { model, time, messages, remote } = setup()
     model.open()
     model.setQuery("de")
     const before = model.items.peek()
-    expect(before.length).toBeGreaterThan(0)
-    model.next()
+    expect(sectionKinds(model)).toEqual(["chats", "spaces"])
+    model.last()
     const active = model.activeId.peek()
 
     time.advance(250)
-    // The server answers first; messages come later and go below it.
-    remote.calls[0]?.resolve({ users: [user(50, "Devon", "Remote", "devon")] })
-    await flush()
-    const afterRemote = model.items.peek()
-    expect(afterRemote.slice(0, before.length)).toEqual(before)
-    afterRemote.slice(0, before.length).forEach((item, index) => expect(item).toBe(before[index]))
-    expect(model.activeId.peek()).toBe(active)
-
     messages.calls[0]?.resolve([hit(2, 9)])
     await flush()
-    const afterMessages = model.items.peek()
-    afterRemote.forEach((item, index) => expect(afterMessages[index]).toBe(item))
-    expect(sectionKinds(model).slice(-2)).toEqual(["global", "messages"])
+    remote.calls[0]?.resolve({ users: [user(50, "Devon", "Remote", "devon")] })
+    await flush()
+    expect(sectionKinds(model)).toEqual(["chats", "otherUsers", "spaces", "messages"])
+    // The rows already there are the same objects, and the one the user moved to stays active.
+    for (const item of before) expect(model.items.peek()).toContain(item)
     expect(model.activeId.peek()).toBe(active)
   })
 
@@ -363,9 +430,10 @@ describe("stability", () => {
     messages.calls[0]?.resolve([hit(4, 1)])
     await flush()
     expect(model.activeId.peek()).toBe(`message:${chatId(4)}:${messageId(1)}`)
+    // Nothing was chosen: the person above the messages is what Return opens now.
     remote.calls[0]?.resolve({ users: [user(60, "Zebra", "Stripes")] })
     await flush()
-    expect(model.activeId.peek()).toBe(`message:${chatId(4)}:${messageId(1)}`)
+    expect(model.activeId.peek()).toBe("user:60")
   })
 
   it("keeps the active item across a store update while it exists, else falls back to the first", () => {
@@ -388,9 +456,9 @@ describe("stability", () => {
     time.advance(250)
     remote.calls[0]?.resolve({ users: [user(10, "Ada", "Lovelace", "ada"), user(70, "Adam", "Smith"), user(71, "Nobody")] })
     await flush()
-    const global = model.sections.peek().find((s) => s.kind === "global")
-    expect(ids(global?.items ?? [])).toEqual(["user:70"])
-    expect(global?.items[0]).toMatchObject({ kind: "user", remote: true, titleRanges: [[0, 3]] })
+    const others = model.sections.peek().find((s) => s.kind === "otherUsers")
+    expect(ids(others?.items ?? [])).toEqual(["user:70"])
+    expect(others?.items[0]).toMatchObject({ kind: "user", remote: true, titleRanges: [[0, 3]] })
   })
 })
 

@@ -15,7 +15,6 @@
 
 import {
   rowKey,
-  type ChatRow,
   type ActionAnswer,
   type Intent,
   type MessageRow,
@@ -24,7 +23,7 @@ import {
 } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { computed, signal, type ReadSignal, type StoreClient } from "@inline/reactive"
-import type { Platform } from "../commands/platform"
+import type { OS } from "../commands/platform"
 import type { CommandRegistry, CommandSpec } from "../commands/registry"
 import { formatCombo } from "../commands/shortcut"
 import type { Destination } from "../workspace/destination"
@@ -45,21 +44,6 @@ export const messageCommandIds = {
   cancel: "message.cancel",
   delete: "message.delete",
 } as const
-
-/** `text` as composer quote lines: "> " before each line, ">" for an empty one, a newline after (Mac `MessageMarkdown.quoteLines`). */
-export const quoteLines = (text: string): string =>
-  `${text
-    .split(/\r?\n/)
-    .map((line) => (line.length === 0 ? ">" : `> ${line}`))
-    .join("\n")}\n`
-
-/** The Mac's names for saving a message's media (`MessageView` menu). A nudge has nothing to save. */
-const SAVE_LABELS: Partial<Record<NonNullable<MessageRow["media"]>["kind"], string>> = {
-  photo: "Save Image",
-  video: "Save Video",
-  voice: "Save Audio",
-  document: "Save File",
-}
 
 /** One message, as actions and hooks see it. */
 export type MessageTarget = {
@@ -82,8 +66,8 @@ export type ActionHooks = {
   readonly copyText?: (text: string, target: MessageTarget) => void
   /** Write a link to the clipboard: `{ kind: "message" }` or `{ kind: "chat" }`. */
   readonly copyLink?: (destination: Destination) => void
-  /** Open the emoji picker for the message; `anchor` is the quick action's rectangle when there is one. */
-  readonly openReactionPicker?: (target: MessageTarget, anchor?: unknown) => void
+  /** Open the emoji picker for the message; `anchor` and `button` are the quick action's rectangle and element when there is one. */
+  readonly openReactionPicker?: (target: MessageTarget, anchor?: unknown, button?: unknown) => void
   /** Show a refusal or an uncertain outcome (a toast). */
   readonly notify?: (notice: ActionNotice) => void
   /** Go somewhere: in the focused pane (a reply thread), or where `intent` says. Without it Reply in Thread is left out. */
@@ -123,7 +107,7 @@ export type ActionHooks = {
 }
 
 /** The icons the message row views draw (`MessageActionIcon` in `web/src/features/message`). */
-export type MessageRowActionIcon = "reply" | "react" | "copy" | "copyLink" | "edit" | "delete" | "resend"
+export type MessageRowActionIcon = "reply" | "replyInThread" | "react" | "copy" | "copyLink" | "edit" | "delete" | "resend"
 
 /**
  * One action of a message row, in the shape the row views take
@@ -140,7 +124,7 @@ export type MessageRowAction = {
   /** Also a hover and focus quick action. */
   readonly quick?: boolean
   readonly group?: string
-  readonly run: (invocation: { readonly rowId: MessageRowId; readonly via: "quick" | "menu"; readonly anchor?: unknown }) => void
+  readonly run: (invocation: { readonly rowId: MessageRowId; readonly via: "quick" | "menu"; readonly anchor?: unknown; readonly button?: unknown }) => void
 }
 
 /** One entry of a sidebar row's menu, in the shape the sidebar takes (`SidebarAction`). */
@@ -159,14 +143,6 @@ export type SidebarRowAction =
   | { readonly kind: "submenu"; readonly id: string; readonly label: string; readonly actions: readonly SidebarRowAction[] }
   | { readonly kind: "separator"; readonly id: string }
 
-/** A dialog's notification modes in the Mac's order and words (`DialogNotificationSettingSelection`); absent is Default. */
-export const SIDEBAR_NOTIFICATION_MODES: readonly { readonly mode: "default" | "all" | "mentions" | "none"; readonly label: string }[] = [
-  { mode: "default", label: "Default" },
-  { mode: "all", label: "All" },
-  { mode: "mentions", label: "Mentions" },
-  { mode: "none", label: "None" },
-]
-
 /** The chat a message row ID belongs to (`${chatId}:...`). */
 export const chatIdOfRowId = (rowId: MessageRowId): ChatID | undefined => {
   const colon = rowId.indexOf(":")
@@ -180,12 +156,25 @@ export type SessionActionsOptions = {
   readonly chat: (chatId: ChatID) => ChatModel | undefined
   readonly intents?: IntentTracker
   /** For the menus' shortcut hints. Without it menus show none. */
-  readonly platform?: Platform
+  readonly platform?: OS
 }
 
 export class SessionActions {
   /** The message holding keyboard focus in a message list, which the message commands act on. */
   readonly focused: ReadSignal<MessageTarget | undefined>
+
+  /** What the menus' lists read (`action-lists.ts`, not in the first download). Reading `hooks` in a computed follows them. */
+  readonly lists: {
+    readonly store: StoreClient["store"]
+    readonly viewerId: UserID
+    readonly hooks: ReadSignal<ActionHooks>
+    /** Whether the chat is in memory: what acts through its model is disabled when it is not. */
+    readonly resident: (chatId: ChatID) => boolean
+    /** Send an intent; a refusal goes to `notify` as "Couldn't <what>". */
+    readonly intent: (intent: Intent, what: string) => ActionHandle
+    /** A command's shortcut as a menu shows it. */
+    readonly shortcut: (commandId: string) => string | undefined
+  }
 
   readonly #options: SessionActionsOptions
   readonly #focusedRowId = signal<MessageRowId | undefined>(undefined)
@@ -196,6 +185,14 @@ export class SessionActions {
   constructor(options: SessionActionsOptions) {
     this.#options = options
     const store = options.client.store
+    this.lists = {
+      store,
+      viewerId: options.viewerId,
+      hooks: this.#hooks,
+      resident: (chatId) => options.chat(chatId) !== undefined,
+      intent: (intent, what) => this.#dialogIntent(intent, what),
+      shortcut: (commandId) => this.#shortcutHint(commandId),
+    }
     this.focused = computed(() => {
       const rowId = this.#focusedRowId.get()
       if (rowId === undefined) return undefined
@@ -255,8 +252,7 @@ export class SessionActions {
         ...common,
         id: ids.reply,
         title: "Reply",
-        // Mac: Cmd+R. A browser owns Cmd/Ctrl+R (reload).
-        shortcuts: { default: "Mod+R", browser: { default: [] } },
+        // No key: the Mac's Cmd+R reloads the page in a browser.
         enabled: can("reply", "reply"),
         run: onFocused((target) => this.reply(target)),
       },
@@ -392,8 +388,8 @@ export class SessionActions {
     this.#hooks.peek().edit?.(target)
   }
 
-  openReactionPicker(target: MessageTarget, anchor?: unknown): void {
-    this.#hooks.peek().openReactionPicker?.(target, anchor)
+  openReactionPicker(target: MessageTarget, anchor?: unknown, button?: unknown): void {
+    this.#hooks.peek().openReactionPicker?.(target, anchor, button)
   }
 
   copyText(target: MessageTarget): void {
@@ -446,208 +442,10 @@ export class SessionActions {
     return this.#report(chat.invokeAction(target.messageId, actionId))
   }
 
-  // MARK: - Action lists
-
   /** The target of a message row ID, when its row is in the store. */
   target(rowId: MessageRowId): MessageTarget | undefined {
     const row = this.#options.client.store.peekRow(rowKey("message", rowId)) as MessageRow | undefined
     return row?.kind === "message" ? targetOf(row) : undefined
-  }
-
-  /**
-   * A message row's actions in menu order, in the shape the row views take
-   * (`MessageActionsController`'s `actionsFor`). Reads the row and the hooks
-   * tracked, so a menu built in a computed follows them.
-   *
-   * Order (Mac `createMessageMenu`): Reply, Edit, Add Reaction…; Copy
-   * Message Link, Copy Text; Resend, then Cancel or Delete. Only what applies
-   * to the row is listed: a message still sending has Copy Text and Cancel; a
-   * failed one Copy Text, Resend and Delete.
-   */
-  actionsFor = (rowId: MessageRowId): readonly MessageRowAction[] => {
-    const store = this.#options.client.store
-    const row = store.row("message", rowId).get()
-    if (!row) return []
-    const target = targetOf(row)
-    const hooks = this.#hooks.get()
-    const abilities = messageAbilities(row, this.#options.viewerId)
-    const resident = this.#options.chat(target.chatId) !== undefined
-    const actions: MessageRowAction[] = []
-    const hint = (id: string) => this.#shortcutHint(id)
-    const add = (action: Omit<MessageRowAction, "shortcut"> & { command?: string }) => {
-      const { command, ...rest } = action
-      const shortcut = command ? hint(command) : undefined
-      actions.push({ ...rest, ...(shortcut ? { shortcut } : {}) })
-    }
-    if (abilities.reply && hooks.reply) {
-      add({ id: "reply", label: "Reply", icon: "reply", group: "reply", enabled: true, command: messageCommandIds.reply, run: () => this.reply(target) })
-    }
-    const quoted = abilities.reply && hooks.quote && target.messageId !== undefined ? hooks.selectedText?.(target) : undefined
-    if (quoted) {
-      add({ id: "quote", label: "Quote", icon: "reply", group: "reply", enabled: true, run: () => hooks.quote?.(target, quoteLines(quoted)) })
-    }
-    if (abilities.reply && hooks.open && target.messageId !== undefined && row.service === undefined) {
-      add({
-        id: "replyThread",
-        label: row.replies ? "Open Thread" : "Reply in Thread",
-        icon: "reply",
-        group: "reply",
-        enabled: true,
-        run: () => void this.replyInThread(target),
-      })
-    }
-    if (abilities.edit && hooks.edit) {
-      add({ id: "edit", label: "Edit", icon: "edit", group: "reply", enabled: true, command: messageCommandIds.edit, run: () => this.editMessage(target) })
-    }
-    if (abilities.react && hooks.openReactionPicker) {
-      add({
-        id: "react",
-        label: "Add Reaction…",
-        icon: "react",
-        group: "reply",
-        quick: true,
-        enabled: resident,
-        run: (invocation) => this.openReactionPicker(target, invocation.anchor),
-      })
-    }
-    if (hooks.forward && target.messageId !== undefined && row.service === undefined && row.state === "sent") {
-      add({ id: "forward", label: "Forward…", group: "copy", enabled: true, run: () => hooks.forward?.(target) })
-    }
-    if (target.messageId !== undefined && row.service === undefined && row.state === "sent") {
-      const pinned = (store.row("chat", target.chatId).get() as ChatRow | undefined)?.pinnedMessageIds?.includes(target.messageId) ?? false
-      const messageId = target.messageId
-      add({
-        id: "pin",
-        label: pinned ? "Unpin" : "Pin",
-        group: "copy",
-        enabled: true,
-        run: () =>
-          void this.#dialogIntent(
-            { kind: "pinMessage", chatId: target.chatId, messageId, unpin: pinned },
-            pinned ? "unpin the message" : "pin the message",
-          ),
-      })
-    }
-    if (abilities.copyLink && hooks.copyLink) {
-      add({ id: "copyLink", label: "Copy Message Link", icon: "copyLink", group: "copy", enabled: true, run: () => this.copyLink(target) })
-    }
-    if (abilities.copyText && hooks.copyText) {
-      add({ id: "copyText", label: "Copy Text", icon: "copy", group: "copy", enabled: true, command: messageCommandIds.copyText, run: () => this.copyText(target) })
-    }
-    const media = target.messageId !== undefined && row.state === "sent" ? row.media : undefined
-    if (media?.kind === "photo" && hooks.copyImage) {
-      add({ id: "copyImage", label: "Copy Image", icon: "copy", group: "copy", enabled: true, run: () => hooks.copyImage?.(target) })
-    }
-    const saveLabel = media ? SAVE_LABELS[media.kind] : undefined
-    if (saveLabel && hooks.saveMedia) {
-      add({ id: "saveMedia", label: saveLabel, group: "copy", enabled: true, run: () => hooks.saveMedia?.(target) })
-    }
-    if (hooks.select && target.messageId !== undefined && row.service === undefined && row.state === "sent") {
-      add({ id: "select", label: "Select", group: "state", enabled: true, run: () => hooks.select?.(target) })
-    }
-    if (abilities.resend) {
-      add({ id: "resend", label: "Resend", icon: "resend", group: "state", enabled: resident, run: () => void this.resend(target) })
-    }
-    if (abilities.cancel) {
-      add({ id: "cancel", label: "Cancel", icon: "delete", group: "state", enabled: resident, command: messageCommandIds.delete, run: () => void this.delete(target) })
-    } else if (abilities.delete) {
-      add({
-        id: "delete",
-        label: "Delete",
-        icon: "delete",
-        group: "state",
-        destructive: true,
-        enabled: resident,
-        command: messageCommandIds.delete,
-        run: () => void this.delete(target),
-      })
-    }
-    return actions
-  }
-
-  /**
-   * A sidebar row's basic menu (Mac `SidebarNativeRowView`): for a temporary
-   * row Close from Sidebar and Keep in Sidebar; otherwise Pin or Unpin, Mark
-   * Read or Mark Unread, Close from Sidebar (when open), Archive or
-   * Unarchive, then the dialog's settings: Notifications ▸ Default, All,
-   * Mentions, None (radio, the current mode checked: `setDialogNotifications`)
-   * and, for a thread, Follow Thread or Unfollow Thread (`setDialogFollow`);
-   * then, each with its hook, Open in New Tab, Copy Link and, for a thread,
-   * Rename Thread. Each maps to the dialog intent of the same name; refusals
-   * go to `notify`.
-   */
-  sidebarActionsFor = (item: SidebarItem): readonly SidebarRowAction[] => {
-    const hooks = this.#hooks.get()
-    const chatId = item.chatId
-    const actions: SidebarRowAction[] = []
-    const intent = (what: string, value: Intent) => () => void this.#dialogIntent(value, what)
-    const close = {
-      id: "close",
-      label: "Close from Sidebar",
-      run: () => {
-        // Leave the chat first when it is on screen (the Mac does): selected, it would stay in the list as a temporary row.
-        if (item.selected) this.#hooks.peek().open?.({ kind: "empty" })
-        if (item.temporary !== true) void this.#dialogIntent({ kind: "setDialogOpen", chatId, open: false }, "close the chat")
-      },
-    }
-    if (item.temporary === true) {
-      actions.push(close)
-      actions.push({ kind: "separator", id: "temporary" })
-      actions.push({ id: "keep", label: "Keep in Sidebar", run: intent("keep the chat", { kind: "setDialogOpen", chatId, open: true }) })
-    } else {
-      actions.push({
-        id: "pin",
-        label: item.pinned ? "Unpin" : "Pin",
-        run: intent(item.pinned ? "unpin the chat" : "pin the chat", { kind: "setDialogPinned", chatId, pinned: !item.pinned }),
-      })
-      actions.push(
-        item.hasUnread
-          ? { id: "read", label: "Mark Read", run: intent("mark the chat read", { kind: "readAll", chatId }) }
-          : { id: "read", label: "Mark Unread", run: intent("mark the chat unread", { kind: "markUnread", chatId }) },
-      )
-      if (item.open !== false) actions.push(close)
-      const archived = item.archived === true
-      actions.push({
-        id: "archive",
-        label: archived ? "Unarchive" : "Archive",
-        run: intent(archived ? "unarchive the chat" : "archive the chat", {
-          kind: "setDialogArchived",
-          chatId,
-          archived: !archived,
-        }),
-      })
-      actions.push({ kind: "separator", id: "settings" })
-      const current = item.notificationMode ?? "default"
-      actions.push({
-        kind: "submenu",
-        id: "notifications",
-        label: "Notifications",
-        actions: SIDEBAR_NOTIFICATION_MODES.map(({ mode, label }) => ({
-          kind: "radio" as const,
-          id: `notifications-${mode}`,
-          label,
-          checked: current === mode,
-          run: intent("change the chat's notifications", { kind: "setDialogNotifications", chatId, mode }),
-        })),
-      })
-      // Threads only: a direct message cannot be followed (the Mac shows Follow for threads).
-      if (item.peerUserId === undefined) {
-        const following = item.followMode === "following"
-        actions.push({
-          id: "follow",
-          label: following ? "Unfollow Thread" : "Follow Thread",
-          run: () => void this.followThread(chatId, !following),
-        })
-      }
-    }
-    const destination = { kind: "chat", chatId } as const
-    const more: SidebarRowAction[] = []
-    if (hooks.open) more.push({ id: "newTab", label: "Open in New Tab", run: () => this.#hooks.peek().open?.(destination, "newTab") })
-    if (hooks.copyLink) more.push({ id: "copyLink", label: "Copy Link", run: () => this.#hooks.peek().copyLink?.(destination) })
-    if (hooks.renameThread && item.peerUserId === undefined) {
-      more.push({ id: "rename", label: "Rename Thread…", run: () => this.renameThread(chatId) })
-    }
-    return more.length > 0 ? [...actions, { kind: "separator", id: "link" }, ...more] : actions
   }
 
   /** Put a chat somewhere else in the sidebar (its row was dragged there). False when it cannot go there. */
@@ -665,6 +463,11 @@ export class SessionActions {
     this.#hooks.peek().renameThread?.(chatId)
   }
 
+  /** Tell the user about an outcome that nothing on screen shows. */
+  notify(notice: ActionNotice): void {
+    this.#hooks.peek().notify?.(notice)
+  }
+
   #dialogIntent(intent: Intent, what: string): ActionHandle {
     const { client, intents } = this.#options
     return this.#report(actionHandle(client.intent(intent), what, { store: client.store, ...(intents ? { tracker: intents } : {}) }))
@@ -674,7 +477,7 @@ export class SessionActions {
   #report(handle: ActionHandle): ActionHandle {
     void handle.then((first) => {
       if (first.status !== "accepted") {
-        this.#hooks.peek().notify?.(first.notice)
+        this.notify(first.notice)
         return
       }
       void handle.outcome.then((outcome) => {
@@ -682,7 +485,7 @@ export class SessionActions {
           if (outcome.answer) this.#hooks.peek().answer?.(outcome.answer)
         } else if (outcome.status === "rejected" || !first.created) {
           // What is here already and still on its way goes out on the next connection: nothing to say.
-          this.#hooks.peek().notify?.(outcome.notice)
+          this.notify(outcome.notice)
         }
       })
     })
@@ -694,11 +497,11 @@ export class SessionActions {
     const command = this.#registry?.get(commandId)
     if (!platform || !command) return undefined
     const combo = command.shortcutsFor(platform)[0]
-    return combo ? formatCombo(combo, platform.os) : undefined
+    return combo ? formatCombo(combo, platform) : undefined
   }
 }
 
-const targetOf = (row: MessageRow): MessageTarget => ({
+export const targetOf = (row: MessageRow): MessageTarget => ({
   chatId: row.chatId,
   rowId: row.id,
   key: rowKey("message", row.id),

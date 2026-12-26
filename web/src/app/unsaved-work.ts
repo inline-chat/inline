@@ -2,8 +2,9 @@
  * What could be lost if this tab reloaded now, and what to save when the
  * page hides. The service worker asks `has()` before it reloads a hidden tab
  * onto a new build (`src/sw/register.ts`); the composer panes register their
- * non-empty state and their draft flush here, and every send is tracked
- * until its first result.
+ * non-empty state and their draft flush here, every send is tracked until its
+ * first result, and every other action (an edit that waits for the
+ * connection) until its last.
  */
 
 export class UnsavedWork {

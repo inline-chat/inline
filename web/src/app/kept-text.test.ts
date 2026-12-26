@@ -190,3 +190,31 @@ describe("the boot snapshot's draft", () => {
     expect(model.draftKnown.peek()).toBe(true)
   })
 })
+
+describe("a sign-in that cannot be read", () => {
+  it("loses nothing: what was typed meanwhile is kept, and the account's data stays", async () => {
+    const auth = signedIn()
+    const first = openTab(auth)
+    await first.settle()
+    answer(first.cores[0]!, account())
+    await first.settle()
+    first.fake.lifecycle.pageHide(false)
+
+    // The next start shows its first frame, and the browser's storage gives up on the sign-in.
+    let giveUp!: () => void
+    const load = () => new Promise<never>((_, reject) => (giveUp = () => reject(new Error("The browser's storage did not answer"))))
+    const next = openTab({ ...auth, tab: () => ({ ...auth.tab(), load }) } as unknown as typeof auth, { local: first.local })
+    next.session()!.openChat(cid(1)).model.saveDraft("typed at the start", undefined, 9)
+    giveUp()
+    await next.settle()
+    expect(next.authStore.getState().status).toBe("storageUnavailable")
+    expect(next.phase()).toBe("signedOut")
+    expect(next.runtime.signedOutReason.peek()).toBe("unreadable")
+    expect(next.erased).toEqual([])
+    expect(first.local.getItem(KEPT_TEXT_KEY)).toContain("typed at the start")
+
+    const again = openTab(auth, { local: first.local })
+    await again.settle()
+    expect(texts(again)).toMatchObject([{ kind: "saveDraft", text: "typed at the start" }])
+  })
+})

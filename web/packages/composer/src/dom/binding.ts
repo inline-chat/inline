@@ -16,21 +16,24 @@ import {
   type Range,
 } from "../model"
 import { INTERNAL_MIME, type ClipboardContent } from "../internal"
+import { contentToHtml } from "../paste"
+import { transferFiles } from "./files"
 import { fillLine, isLineElement, lineMatchesDom, renderLine, type ComposerClassNames } from "./render"
-import { domPointToOffset, readDomText, readSelection, writeSelection } from "./selection"
+import { domPointToOffset, readDomText, readSelection, revealCaret, writeSelection } from "./selection"
 
 /**
  * The DOM binding: imperative code handed one element, which becomes the
  * editable surface for a controller. Framework-free; a view calls it from a
  * ref callback (or `useElement`) and calls the returned function on unmount.
  *
- * Two input paths (see README):
+ * Two input paths:
  * - structural edits (Enter, deleting across an atom or a line, formatting,
  *   paste, drop, undo and redo) are taken in `beforeinput` or `keydown`,
  *   applied to the model, and the affected lines re-rendered;
  * - plain typing and IME composition are left to the browser and read back
- *   from the DOM on `input` and by a mutation observer. Nothing is rendered
- *   and no key is handled while a composition is in progress.
+ *   from the DOM on `input` and by a mutation observer. While a composition
+ *   is in progress nothing is rendered and no key is handled. A change to the
+ *   document that is not its own (Send, a picked suggestion) ends it.
  */
 
 export type AttachOptions = {
@@ -41,6 +44,11 @@ export type AttachOptions = {
   label?: string
   /** Shown by the view's CSS through `attr(data-placeholder)` while `data-empty` is set. */
   placeholder?: string
+  /**
+   * The key a shortcut goes by. The app passes its own rule (`eventKey` in `@inline/view`), which takes a
+   * letter from its place on the keyboard where the layout types no Latin ones. Default: `event.key`.
+   */
+  eventKey?: (event: KeyboardEvent) => string | undefined
   /** Save the draft when the page hides (`visibilitychange`, `pagehide`). Default true. */
   flushOnHide?: boolean
 }
@@ -107,6 +115,9 @@ export const attachComposer = (
   const classNames = options.classNames ?? {}
   let composing = false
   let renderDeferred = false
+  /** The document as the composition in progress left it. */
+  let composed: DocState | null = null
+  let ending = false
   let plainNextPaste = false
   let dragSource: Range | null = null
   let detached = false
@@ -117,7 +128,6 @@ export const attachComposer = (
   root.setAttribute("role", "textbox")
   root.setAttribute("aria-multiline", "true")
   root.setAttribute("spellcheck", options.spellcheck === false ? "false" : "true")
-  root.setAttribute("enterkeyhint", "send")
   if (options.label) root.setAttribute("aria-label", options.label)
   if (options.placeholder) root.setAttribute("data-placeholder", options.placeholder)
   while (root.firstChild) root.removeChild(root.firstChild)
@@ -185,10 +195,26 @@ export const attachComposer = (
     return changed
   }
 
+  /** Take the text from the input method: a new focus is what makes every browser drop what it was composing. */
+  const endComposition = () => {
+    // First, so that the events of the two moves read nothing back.
+    composing = false
+    if (!isFocused()) return
+    ending = true
+    root.blur()
+    root.focus({ preventScroll: true })
+    ending = false
+  }
+
   const render = (state: DocState) => {
     if (composing) {
       renderDeferred = true
-      return
+      const shown = composed ?? rendered
+      if (controller.lastChangeFromDom() || (shown?.text === state.text && shown.entities === state.entities)) {
+        composed = state
+        return
+      }
+      endComposition()
     }
     renderDeferred = false
     const fromDom = controller.lastChangeFromDom()
@@ -204,6 +230,8 @@ export const attachComposer = (
     // Our own mutations are not input.
     observer.takeRecords()
     if ((changed || !fromDom) && isFocused()) writeSelection(root, state.selection)
+    // The browser keeps the caret in sight for what it types itself; a paste, a new line or an undo is ours.
+    if (!fromDom && isFocused()) revealCaret(root, state.selection)
   }
 
   // -------------------------------------------------------------------------
@@ -216,14 +244,18 @@ export const attachComposer = (
 
   const readBack = () => {
     observer.takeRecords()
-    if (composing || detached) return
+    if (detached || ending) return
     const text = readDomText(root)
     const selection = readSelection(root) ?? controller.doc.peek().selection
+    if (composing) {
+      controller.applyDomText(text, selection, true)
+      return
+    }
     const state = controller.doc.peek()
     if (text === state.text) {
-      controller.setSelection(selection)
+      controller.applyDomText(text, selection)
       // Same text, different structure (a browser-made <b>, a split node): fix it.
-      if (reconcile(docLines(state))) {
+      if (reconcile(docLines(controller.doc.peek()))) {
         observer.takeRecords()
         if (isFocused()) writeSelection(root, controller.doc.peek().selection)
       }
@@ -326,16 +358,19 @@ export const attachComposer = (
     return { from: Math.min(from, to), to: Math.max(from, to) }
   }
 
-  const onInput = () => {
-    if (!composing) readBack()
-  }
+  // Also during a composition: the word an input method still holds is part of the message
+  // (keyboards on Android hold every word). Send, the draft and the lists go by the model.
+  const onInput = () => readBack()
 
   const onCompositionStart = () => {
+    syncSelection()
     composing = true
+    composed = null
   }
 
   const onCompositionEnd = () => {
     composing = false
+    if (ending) return
     readBack()
     if (renderDeferred) render(controller.doc.peek())
   }
@@ -343,7 +378,7 @@ export const attachComposer = (
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229 || composing) return
     const input: KeyInput = {
-      key: event.key,
+      key: options.eventKey?.(event) ?? event.key,
       shiftKey: event.shiftKey,
       altKey: event.altKey,
       ctrlKey: event.ctrlKey,
@@ -364,6 +399,21 @@ export const attachComposer = (
     readBack()
   }
 
+  /**
+   * A triple click selects a line. Browsers let that range run into the start of the next one, and
+   * typing over it would join the two: end it where the line ends.
+   */
+  const onMouseUp = (event: MouseEvent) => {
+    if (event.detail < 3) return
+    syncSelection()
+    const { text, selection } = controller.doc.peek()
+    const { from, to } = selectionRange(selection)
+    if (from === to || text[to - 1] !== "\n") return
+    const line = { anchor: from, focus: to - 1 }
+    controller.setSelection(line)
+    writeSelection(root, line)
+  }
+
   const clipboardContent = (data: DataTransfer): ClipboardContent => {
     const content: ClipboardContent = {}
     const html = data.getData("text/html")
@@ -375,7 +425,16 @@ export const attachComposer = (
     return content
   }
 
-  const filesOf = (data: DataTransfer): File[] => Array.from(data.files ?? [])
+  /**
+   * The files, when they are what was copied or dragged. An image from a web page is a file with an HTML
+   * fragment (`<img src=…>`), and its address where a browser adds text. A spreadsheet or document
+   * selection is text with a picture of it: there the text is.
+   */
+  const filesMeant = (data: DataTransfer, content: ClipboardContent): File[] => {
+    const text = content.text?.trim()
+    if (content.internal || (text && text !== data.getData("text/uri-list").trim())) return []
+    return transferFiles(data)
+  }
 
   const onPaste = (event: ClipboardEvent) => {
     const data = event.clipboardData
@@ -385,12 +444,8 @@ export const attachComposer = (
     if (!data) return
     syncSelection()
     const content = clipboardContent(data)
-    const files = filesOf(data)
-    // An image copied from a web page arrives as a file plus an HTML fragment
-    // (`<img src=…>`) and no plain text: the file is what the user copied. A
-    // spreadsheet or document selection arrives as plain text plus HTML plus a
-    // picture of the selection: there the text is what the user copied.
-    if (files.length > 0 && !content.text && !content.internal) {
+    const files = filesMeant(data, content)
+    if (files.length > 0) {
       controller.pasteFiles(files)
       return
     }
@@ -398,14 +453,21 @@ export const attachComposer = (
     controller.paste(content, { plain })
   }
 
+  /** The selection for a clipboard or a drag: text, rich text for other apps, and our own payload, which wins when it comes back. */
+  const writeSelected = (data: DataTransfer) => {
+    const content = controller.selectedContent()
+    data.setData("text/plain", content.text)
+    const html = contentToHtml(content)
+    if (html) data.setData("text/html", html)
+    data.setData(INTERNAL_MIME, controller.clipboardPayload(content))
+  }
+
   const writeClipboard = (event: ClipboardEvent): boolean => {
     syncSelection()
     const state = controller.doc.peek()
     if (state.selection.anchor === state.selection.focus || !event.clipboardData) return false
-    const content = controller.selectedContent()
     event.preventDefault()
-    event.clipboardData.setData("text/plain", content.text)
-    event.clipboardData.setData(INTERNAL_MIME, controller.clipboardPayload(content))
+    writeSelected(event.clipboardData)
     return true
   }
 
@@ -421,11 +483,7 @@ export const attachComposer = (
     syncSelection()
     const state = controller.doc.peek()
     dragSource = state.selection.anchor === state.selection.focus ? null : selectionRange(state.selection)
-    if (dragSource && event.dataTransfer) {
-      const content = controller.selectedContent()
-      event.dataTransfer.setData("text/plain", content.text)
-      event.dataTransfer.setData(INTERNAL_MIME, controller.clipboardPayload(content))
-    }
+    if (dragSource && event.dataTransfer) writeSelected(event.dataTransfer)
   }
 
   const onDragEnd = () => {
@@ -450,15 +508,20 @@ export const attachComposer = (
     const source = dragSource
     dragSource = null
     if (!data) return
-    const files = filesOf(data)
     const content = clipboardContent(data)
-    if (files.length > 0 && !content.text && !content.html) {
+    const files = filesMeant(data, content)
+    if (files.length > 0) {
       controller.pasteFiles(files)
       return
     }
     const at = dropOffset(event) ?? selectionRange(controller.doc.peek().selection).from
     controller.drop(content, at, source ?? undefined)
     root.focus({ preventScroll: true })
+  }
+
+  /** The browser ends a composition before it says the field was left. One that did not: end it here. */
+  const onBlur = () => {
+    if (composing) onCompositionEnd()
   }
 
   const onVisibilityChange = () => {
@@ -470,7 +533,9 @@ export const attachComposer = (
   root.addEventListener("input", onInput)
   root.addEventListener("compositionstart", onCompositionStart)
   root.addEventListener("compositionend", onCompositionEnd)
+  root.addEventListener("blur", onBlur)
   root.addEventListener("keydown", onKeyDown)
+  root.addEventListener("mouseup", onMouseUp)
   root.addEventListener("paste", onPaste)
   root.addEventListener("copy", onCopy)
   root.addEventListener("cut", onCut)
@@ -487,18 +552,23 @@ export const attachComposer = (
     const state = controller.doc.get()
     untracked(() => render(state))
   })
+  // What Return does, on a keyboard that shows it.
+  const stopHint = effect(() => root.setAttribute("enterkeyhint", controller.sendKey.get() === "enter" ? "send" : "enter"))
   observer.observe(root, { childList: true, characterData: true, subtree: true })
 
   return () => {
     if (detached) return
     detached = true
     stopRendering()
+    stopHint()
     observer.disconnect()
     root.removeEventListener("beforeinput", onBeforeInput)
     root.removeEventListener("input", onInput)
     root.removeEventListener("compositionstart", onCompositionStart)
     root.removeEventListener("compositionend", onCompositionEnd)
+    root.removeEventListener("blur", onBlur)
     root.removeEventListener("keydown", onKeyDown)
+    root.removeEventListener("mouseup", onMouseUp)
     root.removeEventListener("paste", onPaste)
     root.removeEventListener("copy", onCopy)
     root.removeEventListener("cut", onCut)
@@ -511,5 +581,5 @@ export const attachComposer = (
   }
 }
 
-/** Focus the surface without scrolling the page (check WebKit; see README). */
+/** Focus the surface without scrolling the page (check WebKit). */
 export const focusComposer = (root: HTMLElement) => root.focus({ preventScroll: true })

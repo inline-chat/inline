@@ -10,8 +10,9 @@
  * and channel names are the demo's own (`demoNames`), never a real
  * account's. Development only: nothing in `main.tsx` reaches this file.
  */
-import { CoreHost, openOpfsHostStorage, type HostStorage } from "@inline/client/host"
+import { CoreHost, eraseOpfsHostStorage, openOpfsHostStorage, type HostStorage } from "@inline/client/host"
 import { createSqliteMemoryPersistenceStore } from "@inline/client/sqlite"
+import type { CoreEndpoint } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { Log } from "@inline/log"
 import { serveCore } from "@inline/link"
@@ -55,7 +56,7 @@ serveCore(self, () => {
       log.warn("channel.post.failed", { error })
     }
   }
-  let host: CoreHost | undefined
+  let core: CoreEndpoint | undefined
   const world = new DemoWorld({
     seed: config.seed,
     scale: config.scale,
@@ -66,17 +67,20 @@ serveCore(self, () => {
     activity: "preset",
     onEvent: post,
     // Back online: the connection retries now instead of after its backoff.
-    onWake: () => host?.post({ kind: "signal", signal: { kind: "wake" } }),
+    onWake: () => core?.post({ kind: "signal", signal: { kind: "wake" } }),
     // As from a socket: what the page asks meanwhile is not kept waiting by a long catch-up.
     turn: nextTurn,
   })
-  host = new CoreHost({
+  const host = new CoreHost({
     buildId: BUILD_ID,
     logger: log.withScope("Core"),
     openStorage: (userId: UserID) =>
       config.storage === "opfs"
         ? openOpfsHostStorage(userId, { namespace: names.namespace })
         : memoryStorage(),
+    ...(config.storage === "opfs"
+      ? { eraseStorage: (userId: UserID) => eraseOpfsHostStorage(userId, { namespace: names.namespace }) }
+      : {}),
     createTransport: () => world.transport,
     media: {
       // The demo's own media directory, never a real account's.
@@ -98,13 +102,13 @@ serveCore(self, () => {
   channel.addEventListener("message", onCommand)
   world.emitStatus()
 
-  const running = host
+  core = host.openContext()
   return {
-    open: () => running.openContext(),
+    open: () => host.openContext(),
     close: async () => {
       channel.removeEventListener("message", onCommand)
       // The core first, so its last requests are answered; then the server.
-      await running.close()
+      await host.shutdown()
       await world.dispose()
       channel.close()
     },

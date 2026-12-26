@@ -20,6 +20,9 @@ export class FakeOpfs {
   /** Thrown when a sync access handle is asked for (the SAH pool) while set; other files still work. */
   refusePool: Error | undefined
   estimate = { usage: 0, quota: 1e12 }
+  /** Whether files have writable streams, and can be moved: a Safari before 26 has no streams. */
+  streams = true
+  moves = false
   /** Writes end short at the end of the file instead of throwing. */
   short = false
   readonly root = new FakeDirectory("", this)
@@ -31,6 +34,10 @@ export class FakeOpfs {
         child instanceof FakeDirectory ? within(child) : Buffer.from(child.bytes).includes(text),
       )
     return within(this.root)
+  }
+
+  directories(from: FakeDirectory = this.root): FakeDirectory[] {
+    return [from, ...Array.from(from.children.values()).flatMap((child) => (child instanceof FakeDirectory ? this.directories(child) : []))]
   }
 
   /** The same files on another disk. */
@@ -73,7 +80,18 @@ export class FakeOpfs {
 class FakeFile {
   readonly kind = "file"
   bytes = new Uint8Array()
-  constructor(readonly name: string, private readonly fs: FakeOpfs) {}
+  move?: (to: FakeDirectory, name: string) => Promise<void>
+  constructor(readonly name: string, private readonly fs: FakeOpfs) {
+    if (!fs.streams) Object.assign(this, { createWritable: undefined })
+    if (fs.moves) {
+      this.move = async (to, next) => {
+        for (const directory of fs.directories()) {
+          for (const [at, child] of directory.children) if (child === this) directory.children.delete(at)
+        }
+        to.children.set(next, this)
+      }
+    }
+  }
 
   async createSyncAccessHandle() {
     if (this.fs.refusePool) throw this.fs.refusePool

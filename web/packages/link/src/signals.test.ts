@@ -38,7 +38,7 @@ describe("browser signals", () => {
     expect(posted).toHaveLength(5)
 
     // The machine slept: the next check runs far later than scheduled.
-    clock.jump(120_000)
+    clock.jump(200_000)
     clock.advance(0)
     expect(signals().at(-1)).toEqual({ kind: "wake" })
 
@@ -46,6 +46,24 @@ describe("browser signals", () => {
     win.dispatchEvent(new Event("offline"))
     expect(clock.pendingTimers).toBe(0)
     expect(signals().at(-1)).toEqual({ kind: "wake" })
+  })
+
+  it("a hidden page, whose timers run once a minute, has not woken each time", () => {
+    const posted: Command[] = []
+    const doc = fakeDocument("hidden")
+    const clock = new VirtualClock()
+    const stop = watchBrowserSignals({ post: (command) => posted.push(command) }, { document: doc, clock })
+    const wakes = () => posted.filter((command) => command.kind === "signal" && command.signal.kind === "wake").length
+    for (let minute = 0; minute < 5; minute += 1) {
+      clock.jump(60_000)
+      clock.advance(0)
+    }
+    expect(wakes()).toBe(0)
+    // Asleep for longer than that is a wake there too.
+    clock.jump(600_000)
+    clock.advance(0)
+    expect(wakes()).toBe(1)
+    stop()
   })
 
   it("does nothing outside a window", () => {

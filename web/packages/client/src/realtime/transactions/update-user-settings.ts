@@ -5,7 +5,9 @@ import { applyAnswer } from "../updates/apply-updates"
 import {
   patchUserSettings,
   protocolUserSettings,
+  readReactionNotifications,
   readUserSettings,
+  setReactionNotifications,
   userSettingsRef,
   type UserSettingsPatch,
 } from "../updates/settings"
@@ -16,6 +18,7 @@ export type UpdateUserSettingsContext = {
   patch: UserSettingsPatch
   /** The stored settings before the optimistic patch, for rollback. */
   previous?: UserSettings | null
+  previousReactions?: boolean
 }
 
 /**
@@ -43,10 +46,14 @@ export class UpdateUserSettingsTransaction
   prepare(db: Db) {
     if (this.context.previous !== undefined) return
     this.context.previous = readUserSettings(db) ?? null
+    const reactions = readReactionNotifications(db)
+    if (reactions !== undefined) this.context.previousReactions = reactions
   }
 
   optimistic(db: Db) {
     this.prepare(db)
+    const reactions = this.context.patch.notifications?.reactions
+    if (reactions !== undefined) setReactionNotifications(db, reactions)
     db.replace(patchUserSettings(readUserSettings(db), this.context.patch))
   }
 
@@ -59,6 +66,7 @@ export class UpdateUserSettingsTransaction
 
   failed(_error: unknown, db: Db) {
     const previous = this.context.previous
+    if (this.context.patch.notifications?.reactions !== undefined) setReactionNotifications(db, this.context.previousReactions)
     if (previous) db.replace(previous)
     else if (previous === null && db.get(userSettingsRef(db))) {
       db.delete(db.ref(DbObjectKind.UserSettings, 0))

@@ -15,19 +15,43 @@ export type DemoUser = {
   /** A generated avatar (`demoAvatarDataUrl`), seeded by the user. */
   avatar: boolean
   bot?: boolean
+  /** A bot of the account's own. */
+  mine?: boolean
+  bio?: string
+  email?: string
+  /** Invited, and not here yet. */
+  pending?: boolean
+  deleted?: boolean
+  /** A photo somebody uploaded, instead of an avatar. */
+  photo?: { fileUniqueId: string; url: string }
 }
 
 /** The bot-like user that streams long answers and posts blocks, buttons and forms. */
 export const AGENT_USER_ID = 9_000n
 
-export type DemoMember = { userId: bigint; role: Member_Role; date: number }
+export type DemoMember = {
+  userId: bigint
+  role: Member_Role
+  date: number
+  /** The membership's own ID, of one that began here; the seeded ones have theirs from the space and the person. */
+  id?: bigint
+  /** Does not see the space's public threads. */
+  limited?: boolean
+}
 
 export type DemoSpace = {
   id: bigint
   name: string
-  /** Every member, the account's user first. */
+  /** Every member, the account's user first (a space it is not in leaves it out). */
   members: DemoMember[]
+  /** A public space: anybody may join by it. */
+  handle?: string
+  /** The token of an invite link that works. */
+  invite?: string
 }
+
+/** Some people of a space under one name, and the private threads they are in as such. */
+export type DemoGroup = { id: bigint; spaceId: bigint; name: string; description?: string; userIds: bigint[]; threads: bigint[] }
 
 type Name = readonly [native: string, roman: string]
 
@@ -91,8 +115,8 @@ export const demoUserName = (user: Pick<DemoUser, "firstName" | "lastName">) =>
 /**
  * Space rosters: everyone in a space's threads, plus a few people in no
  * private thread of it (so a mention can name someone outside a thread).
- * The account's user owns the first space and is a member elsewhere; one
- * other member per space is an admin.
+ * The account's user owns the first space, where one other is an admin, and
+ * is a member of the rest, each of which somebody else owns.
  */
 export const demoSpaces = (options: {
   seed: number
@@ -124,7 +148,7 @@ export const demoSpaces = (options: {
       },
       ...others.map((userId, rank) => ({
         userId,
-        role: rank === 0 ? Member_Role.ADMIN : Member_Role.MEMBER,
+        role: rank > 0 ? Member_Role.MEMBER : index === 0 ? Member_Role.ADMIN : Member_Role.OWNER,
         date: options.anchor - random.int(5, 380) * day,
       })),
     ]

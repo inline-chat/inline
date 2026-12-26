@@ -24,6 +24,7 @@ import {
   sendMessage,
   updateDialogOpen,
 } from "../transactions"
+import { SendComposeActionTransaction } from "../transactions/send-compose-action"
 import { MockTransport } from "../transport/mock-transport"
 import { TransportError } from "../transport/transport"
 
@@ -769,43 +770,16 @@ describe("realtime connection flow", () => {
   })
 
   it("rejects transient mutations immediately while disconnected", async () => {
-    const targetChatId = chatId(10)
-    const targetMessageId = messageId(55)
-    const db = new Db({ autoHydrate: false })
-    db.insert({
-      kind: DbObjectKind.Message,
-      id: messageKey(targetChatId, targetMessageId),
-      messageId: targetMessageId,
-      chatId: targetChatId,
-      fromId: userId(7),
-      date: 1,
-      message: "before",
-    })
     const client = new RealtimeClient({
       auth: new AuthStore(),
-      db,
+      db: new Db({ autoHydrate: false }),
       transport: new MockTransport(),
       sync: false,
     })
     await client.startSession({ token: "token", userId: userId(7) })
-
     await expect(
-      client.execute(
-        editMessage({
-          chatId: targetChatId,
-          messageId: targetMessageId,
-          text: "after",
-        }),
-      ),
+      client.execute(new SendComposeActionTransaction({ peerId: { type: { oneofKind: "chat", chat: { chatId: 10n } } } })),
     ).rejects.toMatchObject({ kind: "not-connected" })
-    expect(
-      db.get(
-        db.ref(
-          DbObjectKind.Message,
-          messageKey(targetChatId, targetMessageId),
-        ),
-      )?.message,
-    ).toBe("before")
     await client.stop()
   })
 

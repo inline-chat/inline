@@ -18,13 +18,18 @@ async function recover(config: CheckoutConfig, order: DbBillingOrder) {
       log.error("checkout recovery metadata mismatch", { order: order.id })
       return
     }
-    if (session.status === "expired") {
-      await db.update(billingOrders).set({ status: "expired", updatedAt: new Date() })
-        .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending")))
+    if (session.status !== "expired" && session.status !== "complete") return
+    if (session.status === "expired" || !paidStatuses.has(session.paymentStatus ?? "")
+      || (findPlan(order.planCode)?.mode === "subscription" && !session.subscriptionId)) {
+      // A completed session can still be settling. Drop its URL without moving
+      // the sweep cursor, so return visits cannot delay payment recovery.
+      if (session.status === "complete" && !order.checkoutUrl) return
+      await db.update(billingOrders).set({
+        checkoutUrl: null,
+        ...(session.status === "expired" ? { status: "expired", updatedAt: new Date() } : {}),
+      }).where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending"), eq(billingOrders.checkoutSessionId, id)))
       return
     }
-    if (session.status !== "complete" || !paidStatuses.has(session.paymentStatus ?? "")) return
-    if (findPlan(order.planCode)?.mode === "subscription" && !session.subscriptionId) return
 
     // Share the same locked, idempotent fulfillment path with the signed webhook.
     const outcome = await applyNotification(config, {

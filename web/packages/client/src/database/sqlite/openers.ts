@@ -17,6 +17,7 @@ import {
 import { sqliteErrorLog } from "./write-errors"
 
 export {
+  isDamaged,
   InlineSqliteUnavailableError,
   isInlineSqliteStartupFallbackSafe,
   type InlineSqliteUnavailableReason,

@@ -1,6 +1,6 @@
 /**
  * The sign-in state machine. Framework-free: state is exposed as signals and
- * changed only through the methods. See README.md for the steps and rules.
+ * changed only through the methods.
  */
 
 import type { UserID } from "@inline/ids"

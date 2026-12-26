@@ -13,12 +13,14 @@
  */
 
 import type {
+  AgentWork,
   ChatMediaFilter,
   ChatMediaResource,
   ChatRow,
   Command,
   ComposeActivity,
   CoreEndpoint,
+  CoreResource,
   DialogRow,
   Intent,
   IntentRejection,
@@ -75,6 +77,8 @@ export class FakeChatCore {
   /** Answer subscriptions as soon as they arrive. False: wait for `answer()`. */
   autoAnswer: boolean
   intentMode: IntentMode = "confirm"
+  /** The ID the next threads have at once, before the server made them. Without one, only the confirmation has it. */
+  threadId: ChatID | undefined
   readonly me: UserID
 
   readonly #users = new Map<UserID, UserRow>()
@@ -84,7 +88,10 @@ export class FakeChatCore {
   readonly #members = new Map<SpaceID, { members: SpaceMemberInput[]; roster: RosterState }>()
   readonly #groups = new Map<string, UserGroupRow>()
   #spaces: readonly SpaceRow[] = []
+  #connection: CoreResource["connection"] | undefined
   #compose: ComposeActivity[] = []
+  #agentWork: readonly AgentWork[] = []
+  #suggestion: string | undefined
   readonly #chatMedia = new Map<string, { rows: MessageRow[]; resource: Omit<ChatMediaResource, "kind"> }>()
   /** `ensure` commands, in order. */
   readonly ensures: { query: QueryDescriptor | undefined; range: Extract<Command, { kind: "ensure" }>["range"] }[] = []
@@ -105,8 +112,7 @@ export class FakeChatCore {
     this.endpoint = {
       // Commands are recorded at once and answered in a microtask, as a core
       // in a worker answers after a hop. (A synchronous answer to a subscribe
-      // posted from an effect at the end of a frame would be stranded: see
-      // the README's "Needs from others".)
+      // posted from an effect at the end of a frame would be stranded.)
       post: (command) => {
         scripted.post(command)
         this.#record(command)
@@ -173,6 +179,12 @@ export class FakeChatCore {
     this.publish()
   }
 
+  /** Until this is set, the core says nothing about itself. */
+  setConnection(connection: CoreResource["connection"]): void {
+    this.#connection = connection
+    this.publish()
+  }
+
   setGroups(rows: readonly UserGroupRow[]): void {
     for (const row of rows) this.#groups.set(row.id, row)
     this.publish()
@@ -197,6 +209,18 @@ export class FakeChatCore {
 
   setCompose(activities: readonly ComposeActivity[]): void {
     this.#compose = [...activities]
+    this.publish()
+  }
+
+  /** A bot's suggested message, whatever the chat. */
+  setSuggestion(text: string | undefined): void {
+    this.#suggestion = text
+    this.publish()
+  }
+
+  /** The agents at work, whatever the chat. */
+  setAgentWork(work: readonly AgentWork[]): void {
+    this.#agentWork = work
     this.publish()
   }
 
@@ -280,6 +304,10 @@ export class FakeChatCore {
         return this.#chatParticipants(query.chatId)
       case "spaceMembers":
         return this.#spaceMembers(query.spaceId)
+      case "core":
+        return this.#connection === undefined
+          ? { keys: [], rows: [] }
+          : { keys: [], rows: [], resource: { kind: "core", phase: "ready", connection: this.#connection, storage: "persistent", buildId: "test" } }
       case "spaces":
         return { keys: this.#spaces.map(rowKeyOf), rows: [...this.#spaces] }
       case "userGroups": {
@@ -309,6 +337,12 @@ export class FakeChatCore {
           if (sender) rows.push(sender)
         }
         return { keys: entry.rows.map(rowKeyOf), rows, resource: { kind: "chatMedia", ...entry.resource } }
+      }
+      case "composeSuggestion":
+        return { keys: [], rows: [], resource: { kind: "composeSuggestion", ...(this.#suggestion ? { text: this.#suggestion } : {}) } }
+      case "agentWork": {
+        const users = this.#agentWork.flatMap(({ botUserId }) => this.#users.get(botUserId) ?? [])
+        return { keys: users.map(rowKeyOf), rows: users, resource: { kind: "agentWork", work: [...this.#agentWork] } }
       }
       case "composeActions": {
         const activities = this.#compose.filter((entry) => !query.chatId || entry.chatId === query.chatId)
@@ -452,7 +486,8 @@ export class FakeChatCore {
       ])
       return
     }
-    this.publish([{ tx, status: "accepted" }])
+    const early = intent.kind === "createThread" && this.threadId !== undefined ? { created: { chatId: this.threadId } } : {}
+    this.publish([{ tx, status: "accepted", ...early }])
     if (mode === "uncertain") {
       this.publish([{ tx, status: "uncertain" }])
       return

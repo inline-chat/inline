@@ -25,7 +25,7 @@ import { effect, StoreDisposedError, type IntentHandle, type ViewStore } from "@
 /** What a view shows for a refused or unknown outcome. Strings are English for now. */
 export type ActionNotice = {
   /**
-   * - `offline`: the action needs a connection and the device has none.
+   * - `offline`: the action needs an answer now and the device has no connection (a bot button, most account actions).
    * - `storageFull`: storage on the device is full.
    * - `refused`: the server refused it (permission, a deleted message).
    * - `unavailable`: the core is not running (starting failed, outdated, stopping, or the session ended).
@@ -56,7 +56,7 @@ export type ActionUncertain = { readonly status: "uncertain"; readonly tx: TxId;
  * - `accepted`: admitted and shown in this session (for edit, delete and
  *   react: the core's overlay shows it; nothing is durable until the server
  *   answers). Wait for `outcome` to know whether it happened.
- * - `rejected`: refused before anything showed (`offline` above all).
+ * - `rejected`: refused before anything showed.
  * - `uncertain`: the core stopped before it reported acceptance.
  */
 export type ActionResult =
@@ -82,6 +82,8 @@ export type ActionOutcome =
       readonly link?: string
       /** A `listSessions`'s devices. */
       readonly sessions?: IntentResult["sessions"]
+      /** A `cachedMedia`'s sizes. */
+      readonly cachedMedia?: IntentResult["cachedMedia"]
       /** A `botCommands`'s commands. */
       readonly commands?: IntentResult["commands"]
       /** An `unreadActivity`'s message IDs, oldest first. */
@@ -185,6 +187,7 @@ export const actionOutcomeOf = (result: IntentResult, what: string): ActionOutco
         ...(result.created ? { created: result.created } : {}),
         ...(result.link ? { link: result.link } : {}),
         ...(result.sessions ? { sessions: result.sessions } : {}),
+        ...(result.cachedMedia ? { cachedMedia: result.cachedMedia } : {}),
         ...(result.commands ? { commands: result.commands } : {}),
         ...(result.messageIds ? { messageIds: result.messageIds } : {}),
         ...(result.bots ? { bots: result.bots } : {}),
@@ -246,7 +249,7 @@ export class IntentTracker {
     this.#arrived = this.#arrived.filter((entry) => entry.result.tx !== tx)
   }
 
-  /** Transactions still followed (tests and diagnostics). */
+  /** Transactions still followed: accepted, or on their way to the core. They go with the window. */
   get size(): number {
     return this.#waiting.size
   }

@@ -2,7 +2,7 @@
  * The media viewer: a modal `<dialog>` in the top layer over the window,
  * showing one photo at fit size (or a video with the browser's controls),
  * with Previous and Next for the media of the loaded window, the position,
- * and Close. A photo the chat already shows is drawn from that image until
+ * More (the same menu as a secondary click) and Close. A photo the chat already shows is drawn from that image until
  * its large size arrives, and can be zoomed (`viewer-zoom.ts`). Left and Right
  * step (mirrored in right to left; on a focused video they seek, on a photo
  * that is zoomed in they move it), and a video the browser cannot play says
@@ -12,7 +12,7 @@
  */
 
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
-import { ChevronIcon, CloseIcon, IconButton, Progress, sx } from "@inline/ui/solid"
+import { ChevronIcon, CloseIcon, IconButton, MenuContent, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -23,6 +23,7 @@ import { createMemo, Show, untrack } from "solid-js"
 import { RevealController } from "../content/reveal"
 import { shownPhotoUrl } from "../content/shown-photos"
 import type { MediaSource } from "../content/sources"
+import { MoreIcon } from "./ChatToolbar"
 import { type MediaViewerModel, VideoPlayback, type ViewerItem } from "./media-viewer"
 import type { ViewerZoom } from "./viewer-zoom"
 
@@ -40,6 +41,7 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
   const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLDialogElement }) => {
     // Shift types "+" on many keyboards.
     if (event.altKey || event.ctrlKey || event.metaKey || (event.shiftKey && event.key !== "+")) return
+    if (event.target instanceof Element && event.target.closest("[role=menu]")) return
     // A focused video's own keys: the arrows seek.
     if (event.target instanceof Element && event.target.localName === "video") return
     if (props.model.key(event.key, directionOf(event.currentTarget))) event.preventDefault()
@@ -66,14 +68,26 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
       >
         <div {...stylex.attrs(styles.bar)}>
           <Position model={props.model} />
-          <IconButton label="Close" icon={<CloseIcon />} onClick={() => props.model.close()} style={styles.button} />
+          <div {...stylex.attrs(styles.barButtons)}>
+            <Show when={props.model.actions.get().length > 0}>
+              <IconButton
+                label="More"
+                icon={<MoreIcon />}
+                aria-haspopup="menu"
+                onClick={(event) => props.model.menu.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
+                style={styles.button}
+              />
+            </Show>
+            <IconButton label="Close" icon={<CloseIcon />} onClick={() => props.model.close()} style={styles.button} />
+          </div>
         </div>
-        <div {...stylex.attrs(styles.stage)}>
+        <div ref={attach(props.model.menu.target)} {...stylex.attrs(styles.stage)}>
           <StepButton model={props.model} step="previous" />
           <Current model={props.model} />
           <StepButton model={props.model} step="next" />
         </div>
       </div>
+      <MenuContent menu={props.model.menu.menu} />
     </dialog>
   )
 }
@@ -93,7 +107,7 @@ function StepButton(props: { model: MediaViewerModel; step: "previous" | "next" 
       <IconButton
         label={props.step === "next" ? "Next" : "Previous"}
         icon={<ChevronIcon style={props.step === "previous" ? styles.back : undefined} />}
-        disabled={!enabled()}
+        busy={!enabled()}
         onClick={() => (props.step === "next" ? props.model.next() : props.model.previous())}
         style={styles.button}
       />
@@ -227,6 +241,8 @@ const styles = stylex.create({
     margin: 0,
     padding: 0,
     borderWidth: 0,
+    // Focus rests on the viewer itself when its menu closes: a ring round the whole window says nothing.
+    outlineStyle: "none",
     backgroundColor: "transparent",
     // Dark in both appearances (the Mac's Quick Look): the kit's tokens resolve to their dark values here.
     colorScheme: "dark",
@@ -251,6 +267,7 @@ const styles = stylex.create({
     paddingBlock: space.sm,
     paddingInline: space.md,
   },
+  barButtons: { display: "flex", gap: space.xs },
   position: {
     margin: 0,
     fontSize: font.sizeCallout,

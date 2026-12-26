@@ -8,6 +8,7 @@ import type { ImagePreparer, PreparedImage } from "./image/prepare-image"
 import { MediaScheduler, type DownloadEvent, type DownloadHandle, type MediaAsset } from "./scheduler"
 import { defaultMediaSettings, type MediaSettings } from "./settings"
 import type { ByteStore } from "./store/byte-store"
+import { makingRoom } from "./store/room-store"
 import { ByteStoreJobStore, type MediaJobStore, type UploadJobRecord } from "./upload/job"
 import { PartWindow } from "./upload/part-window"
 import { UploadEngine, type StartUploadInput, type UploadEvent } from "./upload/upload-engine"
@@ -36,6 +37,7 @@ export type MediaCoreOptions = {
   log?: Log
 }
 
+const SETTINGS_FILE = "settings.json"
 const ACCOUNT_KEY = /^[A-Za-z0-9_-]{1,64}$/
 
 /**
@@ -48,6 +50,8 @@ export class MediaCore {
   readonly root: string
   readonly uploads: UploadEngine
   readonly cache: MediaCache
+  /** For what is sent from here: the cache makes room for it on a full disk. */
+  readonly store: ByteStore
   readonly scheduler: MediaScheduler
   readonly #options: MediaCoreOptions
   readonly #log: Log
@@ -65,10 +69,11 @@ export class MediaCore {
     this.root = `accounts/${options.accountKey}/media/`
     const log = options.log ?? new Log("media")
     this.#log = log
+    this.store = makingRoom(options.store, () => this.cache.makeRoom())
     this.uploads = new UploadEngine({
       rpc: options.rpc,
-      store: options.store,
-      jobs: options.jobs ?? new ByteStoreJobStore(options.store, `${this.root}jobs/`),
+      store: this.store,
+      jobs: options.jobs ?? new ByteStoreJobStore(this.store, `${this.root}jobs/`),
       root: this.root,
       clock: this.#clock,
       random: options.random,
@@ -110,6 +115,7 @@ export class MediaCore {
    */
   static async open(options: MediaCoreOptions): Promise<MediaCore> {
     const core = new MediaCore(options)
+    await core.#readSettings()
     await core.cache.open()
     await core.uploads.open()
     void core.uploads.collectOrphans().catch((error: unknown) => {
@@ -127,10 +133,28 @@ export class MediaCore {
     return this.#settings
   }
 
+  /** The limit is kept on this device, with the account's media. Nobody chooses the others yet: they stay this version's own. */
   async updateSettings(settings: MediaSettings): Promise<void> {
+    const { cacheBudgetBytes } = settings
+    await this.store.write(`${this.root}${SETTINGS_FILE}`, new TextEncoder().encode(JSON.stringify({ cacheBudgetBytes })))
+    await this.#apply(settings)
+  }
+
+  async #apply(settings: MediaSettings): Promise<void> {
     this.#settings = settings
     this.scheduler.setAutoDownload(settings.autoDownload)
     await this.cache.setBudget(settings.cacheBudgetBytes)
+  }
+
+  /** Before the cache is open: the limit has nothing to remove yet. */
+  async #readSettings(): Promise<void> {
+    try {
+      const bytes = await this.store.read(`${this.root}${SETTINGS_FILE}`)
+      const kept = bytes && (JSON.parse(new TextDecoder().decode(bytes)) as Partial<MediaSettings>)
+      if (kept && Number.isFinite(kept.cacheBudgetBytes)) await this.#apply({ ...this.#settings, cacheBudgetBytes: kept.cacheBudgetBytes! })
+    } catch (error) {
+      this.#log.warn("settings.read.failed", { error })
+    }
   }
 
   // Uploads

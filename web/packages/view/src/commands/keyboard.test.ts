@@ -1,15 +1,13 @@
 import { signal } from "@inline/reactive"
 import { describe, expect, test } from "vitest"
 import { canBeTyping, isTextInputTarget, KeyboardDispatcher, isEmptyField } from "./keyboard"
-import type { Platform } from "./platform"
+import type { OS } from "./platform"
 import { CommandRegistry, type CommandSpec } from "./registry"
 import { parseCombo, type KeyEventLike } from "./shortcut"
 
-const mac: Platform = { os: "mac", surface: "desktop" }
-const macBrowser: Platform = { os: "mac", surface: "browser" }
-const windows: Platform = { os: "windows", surface: "desktop" }
-const windowsBrowser: Platform = { os: "windows", surface: "browser" }
-const linux: Platform = { os: "linux", surface: "desktop" }
+const mac: OS = "mac"
+const windows: OS = "windows"
+const linux: OS = "linux"
 
 const textarea = { tagName: "TEXTAREA" }
 const editor = { tagName: "DIV", isContentEditable: true }
@@ -46,7 +44,7 @@ const press = (
   return event
 }
 
-const setup = (platform: Platform, specs: Partial<CommandSpec>[], options: { onTypeToFocus?: () => void } = {}) => {
+const setup = (platform: OS, specs: Partial<CommandSpec>[], options: { onTypeToFocus?: () => void } = {}) => {
   const registry = new CommandRegistry()
   const ran: string[] = []
   for (const spec of specs) {
@@ -61,7 +59,7 @@ describe("resolution per platform", () => {
   const specs: Partial<CommandSpec>[] = [
     { id: "search", shortcuts: { default: "Mod+K" } },
     { id: "prev", shortcuts: { default: "Alt+ArrowUp", mac: ["Alt+ArrowUp", "Ctrl+K"] } },
-    { id: "back", shortcuts: { mac: "Mod+[", default: "Alt+ArrowLeft", browser: { default: [] } } },
+    { id: "back", shortcuts: { mac: "Mod+[", default: "Alt+ArrowLeft", linux: [] } },
   ]
 
   test("Mac: Cmd+K searches, Ctrl+K goes to the previous chat", () => {
@@ -85,18 +83,9 @@ describe("resolution per platform", () => {
   test("Linux matches Windows conventions", () => {
     const { dispatcher, ran } = setup(linux, specs)
     dispatcher.handleKeyDown(press("k", { ctrlKey: true }))
+    // An OS can go without a key the others have.
+    dispatcher.handleKeyDown(press("ArrowLeft", { altKey: true }))
     expect(ran).toEqual(["search"])
-  })
-
-  test("a browser tab drops what the browser owns", () => {
-    for (const platform of [macBrowser, windowsBrowser]) {
-      const { dispatcher, ran } = setup(platform, specs)
-      const backKey = platform.os === "mac" ? press("[", { metaKey: true }) : press("ArrowLeft", { altKey: true })
-      expect(dispatcher.handleKeyDown(backKey).kind).toBe("none")
-      expect(backKey.prevented).toBe(false)
-      dispatcher.handleKeyDown(press("k", platform.os === "mac" ? { metaKey: true } : { ctrlKey: true }))
-      expect(ran).toEqual(["search"])
-    }
   })
 
   test("extra modifiers do not match", () => {

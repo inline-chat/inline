@@ -320,7 +320,7 @@ export async function setGridTranscription(
     }
     if (
       !supportedGridTranscriptionSession(session) ||
-      !(await transcriptionAvailable(tx, room.spaceId)) ||
+      !(await transcriptionAvailable(tx, room.spaceId, context.currentUserId)) ||
       !getLiveKitGridConfig() ||
       !room.connectionStartedAt ||
       room.connectionGeneration !== input.expectedGeneration

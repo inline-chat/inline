@@ -99,11 +99,11 @@ describe("the list window", () => {
 
 describe("shortcut hints", () => {
   it("formats per platform", () => {
-    expect(shortcutHint(findShortcuts.findNext, { os: "mac", surface: "browser" })).toBe("⌘G")
-    expect(shortcutHint(findShortcuts.findPrevious, { os: "mac", surface: "browser" })).toBe("⇧⌘G")
-    expect(shortcutHint(findShortcuts.findNext, { os: "windows", surface: "browser" })).toBe("Ctrl+G")
-    expect(ariaShortcut(findShortcuts.findPrevious, { os: "mac", surface: "desktop" })).toBe("Meta+Shift+G")
-    expect(ariaShortcut(findShortcuts.find, { os: "linux", surface: "browser" })).toBe("Control+F")
+    expect(shortcutHint(findShortcuts.findNext, "mac")).toBe("⌘G")
+    expect(shortcutHint(findShortcuts.findPrevious, "mac")).toBe("⇧⌘G")
+    expect(shortcutHint(findShortcuts.findNext, "windows")).toBe("Ctrl+G")
+    expect(ariaShortcut(findShortcuts.findPrevious, "mac")).toBe("Meta+Shift+G")
+    expect(ariaShortcut(findShortcuts.find, "linux")).toBe("Control+F")
   })
 })
 

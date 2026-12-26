@@ -6,7 +6,6 @@ import {
   protocolId,
   type ChatID,
   type MessageID,
-  type UserID,
 } from "@inline/ids"
 import { Log, type LogLevel } from "@inline/log"
 import { getRealtimeUrl } from "@inline/config"
@@ -215,51 +214,13 @@ const sentUpdates = (result: RpcResult["result"]): Update[] => {
 const movedThread = (transaction: Transaction, result: RpcResult["result"]) =>
   transaction instanceof CreateSubthreadTransaction ? transaction.movedBy(result) : undefined
 
+const newThreadContext = (input: CreateThreadInput) => ({
+  ...input,
+  participants: input.participants.map((userId) => ({ userId: protocolId(userId) })),
+})
+
 const isLocalTransaction = (transaction: Transaction): transaction is LocalTransaction =>
   (transaction as LocalTransaction).localOnly === true
-
-const validateCreateThreadInput = (
-  value: CreateThreadInput,
-): CreateThreadInput => {
-  const input = value as Partial<CreateThreadInput>
-  const participants = Array.isArray(input.participants)
-    ? input.participants.map((participant) =>
-        parseInlineId<"user">(participant, { positive: true }),
-      )
-    : []
-  const spaceId =
-    input.spaceId == null
-      ? undefined
-      : parseInlineId<"space">(input.spaceId, {
-          positive: true,
-        })
-  // A public space thread has no participant list (every member sees it);
-  // a home or private thread names its people (server createChat rules).
-  const publicSpaceThread = input.isPublic === true && input.spaceId != null
-  if (
-    typeof input.isPublic !== "boolean" ||
-    (participants.length === 0 && !publicSpaceThread) ||
-    (participants.length > 0 && publicSpaceThread) ||
-    participants.length > 100 ||
-    participants.some((participant) => participant == null) ||
-    (input.title != null && typeof input.title !== "string") ||
-    (input.emoji != null && typeof input.emoji !== "string") ||
-    (input.spaceId != null && spaceId == null)
-  ) {
-    throw new TypeError("Invalid Inline create-thread input")
-  }
-  return {
-    isPublic: input.isPublic,
-    participants: participants as UserID[],
-    ...(typeof input.title === "string"
-      ? { title: input.title }
-      : {}),
-    ...(typeof input.emoji === "string"
-      ? { emoji: input.emoji }
-      : {}),
-    ...(spaceId ? { spaceId } : {}),
-  }
-}
 
 export class RealtimeClient {
   readonly transport: Transport
@@ -691,34 +652,9 @@ export class RealtimeClient {
 
   /** The thread's ID as soon as it is in the outbox (`threadMade`); without a reserved one, once the server made it. */
   async createThread(input: CreateThreadInput): Promise<ChatID> {
-    const validatedInput = validateCreateThreadInput(input)
-    const context = {
-      title: validatedInput.title,
-      emoji: validatedInput.emoji,
-      isPublic: validatedInput.isPublic,
-      spaceId: validatedInput.spaceId,
-      participants: validatedInput.participants.map((userId) => ({
-        userId: protocolId(userId),
-      })),
-    }
-
-    try {
-      const consumption = await this.reservedChatIDPool.consumeCached(
-        async (reservation) => {
-          const { chatId } = reservation
-          const { answer } = await this.mutateAccepted(createChat({ ...context, reservedChatId: chatId }))
-          this.making(chatId, answer.then(() => chatId))
-          return chatId
-        },
-      )
-      if (consumption.consumed) return consumption.value
-    } catch (error) {
-      this.log.warn("transaction.create.reservation_fallback", {
-        error,
-      })
-    }
-
-    const result = await this.mutate(createChat(context))
+    const made = await this.newThread(input)
+    if (made !== undefined) return made
+    const result = await this.mutate(createChat(newThreadContext(input)))
     if (
       !result ||
       result.oneofKind !== "createChat" ||
@@ -736,6 +672,21 @@ export class RealtimeClient {
       throw new TransactionFailure(TransactionErrors.invalid())
     }
     return exactChatId
+  }
+
+  /** A thread made here under an ID reserved ahead, to open at once, connected or not. Undefined without one. */
+  async newThread(input: CreateThreadInput): Promise<ChatID | undefined> {
+    try {
+      const consumption = await this.reservedChatIDPool.consumeCached(async ({ chatId }) => {
+        const { answer } = await this.mutateAccepted(createChat({ ...newThreadContext(input), reservedChatId: chatId }))
+        this.making(chatId, answer.then(() => chatId))
+        return chatId
+      })
+      return consumption.consumed ? consumption.value : undefined
+    } catch (error) {
+      this.log.warn("transaction.create.reservation_fallback", { error })
+      return undefined
+    }
   }
 
   /** The server is asked to make a thread that is here already. It resolves with the ID the server has it under. */
@@ -778,6 +729,34 @@ export class RealtimeClient {
       }
     }
     return chatId === undefined ? undefined : { chatId, made: this.creations.get(chatId) ?? Promise.resolve(chatId) }
+  }
+
+  /**
+   * Ask again for the thread of a message that the server would not make,
+   * before what was written in it is sent again: it may have been too busy,
+   * no more. Nothing for any other chat.
+   */
+  remakeReplyThread(chatId: ChatID): Promise<void> {
+    // Two resends in one moment ask for it once: a second ask that is refused would call a thread that exists refused.
+    const running = this.remaking.get(chatId)
+    if (running) return running
+    const remake = this.askAgainForReplyThread(chatId).finally(() => this.remaking.delete(chatId))
+    this.remaking.set(chatId, remake)
+    return remake
+  }
+
+  private readonly remaking = new Map<ChatID, Promise<void>>()
+
+  private async askAgainForReplyThread(chatId: ChatID): Promise<void> {
+    const chat = this.db.get(this.db.ref(DbObjectKind.Chat, chatId))
+    if (chat?.createState !== "failed" || chat.parentChatId === undefined || chat.parentMessageId === undefined) return
+    const { parentChatId, parentMessageId, description, emoji } = chat
+    const transaction = new CreateSubthreadTransaction(
+      { parentChatId, parentMessageId, ...(chat.untitled ? {} : { title: chat.title }), description, emoji, reservedChatId: chatId, reservationClaimed: true },
+      { restored: true },
+    )
+    const { answer } = await this.mutateAccepted(transaction)
+    this.making(chatId, answer.then((result) => transaction.createdChatId(result)))
   }
 
   /** The thread this device knows a message to have, made here or not. One the server refused is none. */

@@ -2,8 +2,9 @@ import { ServerProtocolMessage, type ClientMessage } from "@inline-chat/protocol
 import { rowKey, type Command, type MessageRow } from "@inline/core-protocol"
 import { chatId, dialogId, messageId, userId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
-import { coverageModelRanges, HISTORY_TOP } from "../../database/history-coverage"
+import { certifiedRangeAt, coverageModelRanges, HISTORY_TOP, normalizeRanges } from "../../database/history-coverage"
 import { DbObjectKind, messageKey, type DbModel } from "../../database/models"
+import { SeededRandom } from "../../testing/rng"
 import { CoreHost } from "../core-host"
 import { FakeDisk, me, newMessageUpdate, ScriptedTransport, TestContext } from "./fixtures"
 
@@ -80,7 +81,7 @@ const start = async (pageSize = 20, backoffDelayMs?: () => number, rows = seed()
     now: () => 1_000_000,
   })
   hosts.push(host)
-  const ui = new TestContext(host)
+  const ui = new TestContext(host.openContext())
   ui.post({ kind: "session", action: "start", session: { userId: me, token: "token" } })
   ui.subscribeTo(1, { kind: "core" })
   await ui.until(() => ui.core(1)?.phase === "ready", "ready")
@@ -260,7 +261,7 @@ describe("invariant 5: chat windows follow certified history", () => {
       now: () => 1_000_000,
     })
     hosts.push(host)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     ui.post({ kind: "session", action: "start", session: { userId: me, token: "token" } })
     ui.subscribeTo(1, { kind: "core" })
     await ui.until(() => ui.core(1)?.phase === "ready", "ready")
@@ -374,7 +375,7 @@ describe("invariant 5: chat windows follow certified history", () => {
       now: () => 1_000_000,
     })
     hosts.push(host)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     ui.post({ kind: "session", action: "start", session: { userId: me, token: "token" } })
     ui.subscribeTo(1, { kind: "core" })
     await ui.until(() => ui.core(1)?.phase === "ready", "ready")
@@ -536,9 +537,9 @@ describe("invariant 5: chat windows follow certified history", () => {
       const { transport, ui } = await start(20, () => 0, rows, anchor)
       const paged = historyRequest((input) => input.beforeId != null || input.afterId != null)
       await ui.until(() => ui.list(2).length >= 20, "rows from the disk")
-      const shown = ui.list(2).length
       await transport.reply(await transport.rpc("getChatHistory", (message) => !paged(message)), page(first[0], first[1]))
       await ui.until(() => ui.window(2)?.certifiedThrough !== undefined && ui.window(2)?.loading === "none", "proved")
+      const shown = ui.list(2).length
       await transport.disconnect()
       await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
       ui.post({ kind: "ensure", sub: 2, range })
@@ -575,7 +576,7 @@ describe("invariant 5: chat windows follow certified history", () => {
       now: () => 1_000_000,
     })
     hosts.push(host)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     // The rows of the last visit show at once; their reader is at the top before the core has started.
     ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
     ui.post({ kind: "ensure", sub: 2, range: "older" })
@@ -650,7 +651,7 @@ describe("invariant 5: chat windows follow certified history", () => {
       ui.post({ kind: "signal", signal: { kind: "online", online: true } })
       await tick()
       await transport.open()
-      await ui.until(() => transport.sent.slice(sent).some(around), "asked again")
+      await transport.rpc("getChatHistory", (message) => around(message) && transport.sent.indexOf(message) >= sent)
       for (const request of transport.sent.slice(sent).filter(around)) await transport.reply(request as never, page(30, 50))
       await tick()
       await host.idle()
@@ -677,6 +678,123 @@ describe("invariant 5: chat windows follow certified history", () => {
       expect(texts(ui, 2)).toEqual(ids(86, 100).map((id) => `m${id}`))
       expect(ui.window(2)?.atLatest).toBe(true)
     })
+  })
+
+  describe("a stored message far from what is proven", () => {
+    /** 86..100 are proven and stored; 12 is stored alone, as a pin or a quoted message is. */
+    const pinned = () => [
+      ...seed().filter((model) => model.kind !== DbObjectKind.HistoryCoverage && (model.kind !== DbObjectKind.Message || Number(model.messageId) > 79)),
+      { kind: DbObjectKind.HistoryCoverage, id: thread, ranges: coverageModelRanges([[86n, HISTORY_TOP]]) } as DbModel,
+      row(12),
+    ]
+    const around = historyRequest((input) => (input as { anchorId?: bigint }).anchorId === 12n)
+
+    it("invariant 5: a jump to it waits for its neighbors instead of showing it next to the latest", async () => {
+      const { host, transport, ui } = await start(20, () => 0, pinned())
+      await ui.until(() => ui.list(2).length === 15 && ui.window(2)?.loading === "none", "latest")
+      const seen = new Set<string>()
+      const stop = ui.observe(() => seen.add(texts(ui, 2).join(" ")))
+      ui.post({ kind: "ensure", sub: 2, range: { around: messageId(12) } })
+      const request = await transport.rpc("getChatHistory", around)
+      expect(ui.window(2)?.loading).toBe("initial")
+      await transport.reply(request, page(2, 22))
+      await ui.until(() => ui.window(2)?.loading === "none", "arrived")
+      await host.idle()
+      stop()
+      const run = (from: number, to: number) => ids(from, to).map((id) => `m${id}`).join(" ")
+      expect([...seen]).toEqual([run(86, 100), run(2, 22)])
+    })
+
+    it("invariant 5: a chat opened at it shows the latest until its page comes", async () => {
+      const { transport, ui } = await start(20, () => 0, pinned(), { around: messageId(12) })
+      const request = await transport.rpc("getChatHistory", around)
+      await ui.until(() => ui.list(2).length > 0, "the latest")
+      expect(texts(ui, 2).at(0)).toBe("m86")
+      await transport.reply(request, page(2, 22))
+      await ui.until(() => ui.window(2)?.loading === "none", "arrived")
+      expect(texts(ui, 2)).toEqual(ids(2, 22).map((id) => `m${id}`))
+    })
+
+    it("a jump inside proven history takes its rows from the device, and stops at the hole", async () => {
+      const { ui } = await start()
+      await ui.until(() => ui.list(2).length === 15 && ui.window(2)?.loading === "none", "latest")
+      ui.post({ kind: "ensure", sub: 2, range: { around: messageId(75) } })
+      await ui.until(() => texts(ui, 2).at(0) === "m65", "local rows, with nothing answered")
+      expect(texts(ui, 2)).toEqual(ids(65, 79).map((id) => `m${id}`))
+    })
+
+    it("invariant 5: whatever is stored and wherever the reader goes, no list skips a message (random)", async () => {
+      for (let seedNumber = 1; seedNumber <= 25; seedNumber += 1) {
+        const random = new SeededRandom(seedNumber)
+        // Some numbers were never given out or are deleted.
+        const server = ids(1, 200).filter((id) => id === 200 || random.bool(0.85))
+        const ranges: [bigint, bigint][] = [[BigInt(random.int(150, 199)), HISTORY_TOP]]
+        for (let count = random.int(0, 3); count > 0; count -= 1) {
+          const from = random.int(1, 140)
+          ranges.push([BigInt(from), BigInt(Math.min(149, from + random.int(0, 40)))])
+        }
+        const proven = normalizeRanges(ranges)
+        const stored = server.filter((id) => certifiedRangeAt(proven, BigInt(id)) !== undefined || random.bool(0.1))
+        const rows = [
+          ...seed().filter((model) => model.kind !== DbObjectKind.Message && model.kind !== DbObjectKind.HistoryCoverage),
+          { kind: DbObjectKind.HistoryCoverage, id: thread, ranges: coverageModelRanges(proven) } as DbModel,
+          ...stored.map(row),
+        ].map((model) => (model.kind === DbObjectKind.Chat ? { ...model, lastMsgId: messageId(200), date: 1_200 } : model))
+        const { transport, ui, host } = await start(20, () => 0, rows)
+
+        const did: string[] = []
+        const turns = async (count: number) => {
+          for (let turn = 0; turn < count; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+        const check = () => {
+          const shown = texts(ui, 2).map((text) => Number(text.slice(1)))
+          const first = server.indexOf(shown.at(0) ?? 0)
+          expect(shown, `seed ${seedNumber} after ${did.join(", ")}`).toEqual(server.slice(first, first + shown.length))
+        }
+        const answered = new Set<unknown>()
+        const answer = async () => {
+          for (const request of transport.sent.filter(historyRequest(() => true))) {
+            if (answered.has(request) || random.bool(0.3)) continue
+            answered.add(request)
+            const input = request.body.oneofKind === "rpcCall" ? request.body.rpcCall.input : undefined
+            if (input?.oneofKind !== "getChatHistory") continue
+            const { beforeId, afterId, anchorId, limit = 60, beforeLimit = 30, afterLimit = 30 } = input.getChatHistory
+            const messages =
+              beforeId != null
+                ? server.filter((id) => id < beforeId).slice(-limit)
+                : afterId != null
+                  ? server.filter((id) => id > afterId).slice(0, limit)
+                  : anchorId != null
+                    ? [
+                        ...server.filter((id) => id < anchorId).slice(-beforeLimit),
+                        ...server.filter((id) => BigInt(id) === anchorId),
+                        ...server.filter((id) => id > anchorId).slice(0, afterLimit),
+                      ]
+                    : server.slice(-limit)
+            await transport.reply(request, { oneofKind: "getChatHistory", getChatHistory: { messages: messages.map(wire) } } as never)
+          }
+        }
+        for (let step = 0; step < 25; step += 1) {
+          const go = random.weighted({ around: 4, older: 3, newer: 3, latest: 1, answer: 4 })
+          if (go !== "answer") {
+            const range = go === "around" ? { around: messageId(random.pick(server)) } : go
+            did.push(typeof range === "object" ? `around ${range.around}` : range)
+            ui.post({ kind: "ensure", sub: 2, range })
+          }
+          await turns(random.int(0, 20))
+          await answer()
+          // A row being written shows once it is on disk: give it the time.
+          if (random.bool()) {
+            await turns(20)
+            check()
+          }
+        }
+        await turns(20)
+        check()
+        await host.shutdown()
+        hosts.splice(hosts.indexOf(host), 1)
+      }
+    }, 60_000)
   })
 
   it("opens a chat whose read marker is zero at its first message: no message has ID 0, and the server refuses it", async () => {

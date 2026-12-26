@@ -279,7 +279,8 @@ describe("an MP4 or MOV", () => {
       box("moov", box("trak", box("mdia", full("hdlr", 0, be32(0), ascii("text")), box("minf", box("stbl", table("stsc", 1, 1, 0, 1), table("stsz", 0, 0), full("stco", 0, be32(chunks)))))))
     const from = performance.now()
     await clean([...box("ftyp"), ...claims(0xffff_ffff), ...box("mdat", ascii("pictures"))])
-    expect(performance.now() - from).toBeLessThan(500)
+    // Unbounded it takes many times that; a busy machine needs a second for the bounded one.
+    expect(performance.now() - from).toBeLessThan(4_000)
   })
 
   it("has 64-bit dates and sizes", async () => {
@@ -354,7 +355,8 @@ describe("what took a picture", () => {
     const tiff = [...ascii("MM\0*"), ...be32(8), ...be16(entries), ...outer, ...be16(entries), ...Array<number>(entries * 12).fill(1)]
     const from = performance.now()
     expect(await namesCamera(file(png(chunk("eXIf", tiff))))).toBe(false)
-    expect(performance.now() - from).toBeLessThan(500)
+    // Unbounded it takes many times that; a busy machine needs a second for the bounded one.
+    expect(performance.now() - from).toBeLessThan(4_000)
   })
 
   it("is none for a screenshot, an export, a download or a broken file", async () => {

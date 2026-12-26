@@ -46,12 +46,13 @@ import {
   type Clock,
   type Dispose,
   type ReadSignal,
+  type Signal,
   type StoreClient,
   type SubscriptionHandle,
 } from "@inline/reactive"
 import { DraftSaves, type UnfinishedEdit } from "./drafts"
 import { chatAvatar, chatTitle, compareMessageIds, type AvatarInput } from "./helpers"
-import { actionHandle, type ActionHandle, type IntentTracker } from "./intent-outcome"
+import { actionHandle, type ActionHandle, type ActionNotice, type IntentTracker } from "./intent-outcome"
 import { canEditMessage, messageAbilities, type MessageAbilities } from "./message-abilities"
 import { ReadMarker } from "./read-marker"
 
@@ -71,7 +72,7 @@ export type ChatWindowState = {
   readonly replacedBy?: ChatID
   /** The older or newer page last asked for never came: `ensure` that end to try again. */
   readonly failedEdge?: "older" | "newer"
-  /** The read marker captured when the window opened (rule 1). Fixed for the visit. */
+  /** The read marker captured when the window opened. Fixed for the visit. */
   readonly unreadBoundary?: MessageID
   /**
    * The newest message up to which the window's history is known to be
@@ -85,6 +86,12 @@ export type ChatWindowState = {
 /** The inclusive range of message IDs a trimmed window keeps (`trimWindow`). */
 export type WindowKeep = { readonly from: MessageID; readonly to: MessageID }
 
+/** Where a thread lives (the Mac's breadcrumb): its space, and the chat of the message it answers. */
+export type ChatPlace = {
+  readonly space?: { readonly id: SpaceID; readonly name: string }
+  readonly parent?: { readonly chatId: ChatID; readonly messageId: MessageID; readonly title: string }
+}
+
 /** Inputs of the chat header. The subtitle also needs the session's connection display. */
 export type ChatHeader = {
   readonly chatId: ChatID
@@ -96,6 +103,8 @@ export type ChatHeader = {
   readonly peerIsBot: boolean
   readonly spaceId?: SpaceID
   readonly parentChatId?: ChatID
+  /** Absent for a direct chat, and for a thread that is in no space and answers no message. */
+  readonly place?: ChatPlace
 }
 
 /** What the timeline controller's `setReadState` takes. */
@@ -140,6 +149,8 @@ export type SendHandle = Promise<SendResult> & {
 export type SendOptions = {
   /** Without notifying the recipients (`sendText.silent`). */
   silent?: boolean
+  /** A Nudge (`sendText.nudge`). */
+  nudge?: boolean
   /**
    * The composer's document revision being sent. It goes on the intent
    * (`sendText.draftRevision`): the core deletes the chat's draft in the
@@ -201,6 +212,8 @@ export type ChatModelOptions = {
    * one frame.
    */
   readonly intents?: IntentTracker
+  /** Tells the user that an edit saved from the composer was refused, or is uncertain. */
+  readonly notify?: (notice: ActionNotice) => void
   /** Where drafts are saved. The session passes its own, so a refused draft outlives this model. */
   readonly drafts?: DraftSaves
   /**
@@ -232,7 +245,7 @@ export class ChatModel {
   readonly #draftSub: SubscriptionHandle
   readonly #drafts: DraftSaves
   #peerSub: SubscriptionHandle | undefined
-  #rosterSub: SubscriptionHandle | undefined
+  #roster: { readonly sub: Signal<SubscriptionHandle | undefined>; readonly dispose: Dispose } | undefined
   readonly #reads: ReadMarker
   /** A read-all for a hand-set unread mark is on its way (one at a time). */
   #clearingMark = false
@@ -309,11 +322,25 @@ export class ChatModel {
       const id = peerUserId.get()
       return id === undefined ? undefined : store.row("user", id).get()
     })
+    const placeOf = (chat: ChatRow): ChatPlace | undefined => {
+      const space = chat.spaceId === undefined ? undefined : store.row("space", chat.spaceId).get()
+      const { parentChatId: parentId, parentMessageId: messageId } = chat
+      const parent = parentId === undefined || messageId === undefined ? undefined : { chatId: parentId, messageId }
+      if (!space && !parent) return undefined
+      const parentRow = parent && store.row("chat", parent.chatId).get()
+      const parentPeer = parentRow?.peerUserId === undefined ? undefined : store.row("user", parentRow.peerUserId).get()
+      return {
+        ...(space ? { space: { id: space.id, name: space.name } } : {}),
+        // The Mac's word while the parent is not on the device; it opens all the same.
+        ...(parent ? { parent: { ...parent, title: parentRow ? chatTitle(parentRow, parentPeer) : "Thread" } } : {}),
+      }
+    }
     this.header = computed(
       () => {
         const chat = chatRow.get()
         const peerId = peerUserId.get()
         const peer = this.peer.get()
+        const place = chat && peerId === undefined ? placeOf(chat) : undefined
         return {
           chatId,
           title: chatTitle(chat, peer, peerId),
@@ -324,6 +351,7 @@ export class ChatModel {
           peerIsBot: peer?.bot === true,
           ...(chat?.spaceId ? { spaceId: chat.spaceId } : {}),
           ...(chat?.parentChatId ? { parentChatId: chat.parentChatId } : {}),
+          ...(place ? { place } : {}),
         }
       },
       { equals: plainEqual },
@@ -381,13 +409,35 @@ export class ChatModel {
   }
 
   /**
-   * The people with access (`chatParticipants` row keys). Asked for on first
-   * read and kept with the model, so a chat shown again has them at once.
+   * The list of the chat's people, the same one Chat Info shows
+   * (`rosterQuery`). Asked for on first read and kept with the model, so a
+   * chat shown again, and its Chat Info, have them at once. Undefined until
+   * the chat's row says which list that is.
    */
-  get roster(): ReadSignal<readonly RowKey[]> {
-    if (this.#disposed) return { get: () => [], peek: () => [] }
-    this.#rosterSub ??= this.#client.subscribe({ kind: "chatParticipants", chatId: this.chatId })
-    return this.#rosterSub.list
+  get roster(): ReadSignal<SubscriptionHandle | undefined> {
+    if (this.#disposed) return { get: () => undefined, peek: () => undefined }
+    return (this.#roster ??= untracked(() => this.#openRoster())).sub
+  }
+
+  /** `roster` if somebody shows it (what the boot snapshot exports): not asked for by reading this. */
+  get shownRoster(): SubscriptionHandle | undefined {
+    return this.#roster?.sub.peek()
+  }
+
+  #openRoster() {
+    const sub = signal<SubscriptionHandle | undefined>(undefined)
+    const store = this.#client.store
+    const query = computed(() => rosterQuery(this.chatId, (id) => store.row("chat", id).get()), { equals: plainEqual })
+    const dispose = scoped(() => {
+      effect(() => {
+        const wanted = query.get()
+        if (!wanted) return
+        const handle = untracked(() => (this.#options.subscribe ?? this.#client.subscribe)(wanted))
+        sub.set(handle)
+        return () => handle.unsubscribe()
+      })
+    })[1]
+    return { sub, dispose }
   }
 
   // MARK: - Users
@@ -512,19 +562,29 @@ export class ChatModel {
   send(text: string, entities?: readonly Entity[], replyTo?: MessageID, options: SendOptions = {}): SendHandle {
     const uncertainKey = options.draftRevision !== undefined ? `${options.draftRevision}:${text}` : undefined
     const reused = uncertainKey !== undefined ? this.#uncertain.get(uncertainKey) : undefined
-    return this.#send(text, entities, replyTo, reused ?? this.#newClientKey(), uncertainKey, options.draftRevision, options.silent === true)
+    return this.#send(text, entities, replyTo, reused ?? this.#newClientKey(), uncertainKey, options.draftRevision, {
+      ...(options.silent ? { silent: true } : {}),
+      ...(options.nudge ? { nudge: true } : {}),
+    })
   }
 
   /**
    * The composer's `send` option. An edit maps onto `edit`: `accepted` (the
    * edit is shown; the composer leaves edit mode) or a rejection with its
-   * reason (`offline`, `uncertain`, ...), which keeps the text.
+   * reason (`unavailable`, `uncertain`, ...), which keeps the text. What the
+   * server says later, once the composer let go of it, goes to `notify`.
    */
   sendFromComposer = async (request: ComposerSendRequest): Promise<ComposerSendOutcome> => {
     if (request.kind === "edit") {
       if (!request.edit) return { status: "rejected", reason: "invalid" }
-      const result = await this.edit(request.edit.messageId, request.text, request.entities)
-      if (result.status === "accepted") return { status: "accepted" }
+      const handle = this.edit(request.edit.messageId, request.text, request.entities)
+      const result = await handle
+      if (result.status === "accepted") {
+        void handle.outcome.then((outcome) => {
+          if (outcome.status !== "confirmed") this.#options.notify?.(outcome.notice)
+        })
+        return { status: "accepted" }
+      }
       return { status: "rejected", reason: result.status === "uncertain" ? "uncertain" : result.reason }
     }
     const result = await this.send(request.text, request.entities, request.replyTo?.messageId, {
@@ -541,7 +601,7 @@ export class ChatModel {
     clientKey: string,
     uncertainKey: string | undefined,
     draftRevision: number | undefined,
-    silent = false,
+    how: { silent?: true; nudge?: true },
   ): SendHandle {
     const intent: Extract<Intent, { kind: "sendText" }> = {
       kind: "sendText",
@@ -552,7 +612,7 @@ export class ChatModel {
       ...(replyTo ? { replyToMessageId: replyTo } : {}),
       date: Math.floor(this.#now() / 1000),
       ...(draftRevision !== undefined ? { draftRevision } : {}),
-      ...(silent ? { silent: true } : {}),
+      ...how,
     }
     const atLatest = this.window.peek().atLatest
     // A row appended to a window that does not end at latest would sit after
@@ -570,7 +630,7 @@ export class ChatModel {
     const key = rowKeyOf(row)
     this.#client.store.addOverlay(tx, [{ row, ...(atLatest ? { appendTo: [this.#window.sub] } : {}) }])
     const done = handle.then(
-      (result): SendResult => this.#sendResult(result, key, clientKey, uncertainKey, text, entities, replyTo, draftRevision, silent),
+      (result): SendResult => this.#sendResult(result, key, clientKey, uncertainKey, text, entities, replyTo, draftRevision, how),
       (error: unknown): SendResult => {
         if (error instanceof StoreDisposedError) return { status: "rejected", tx, reason: "disposed", retryable: true }
         return { status: "rejected", tx, reason: "unavailable", retryable: true }
@@ -589,7 +649,7 @@ export class ChatModel {
     entities: readonly Entity[] | undefined,
     replyTo: MessageID | undefined,
     draftRevision: number | undefined,
-    silent: boolean,
+    how: { silent?: true; nudge?: true },
   ): SendResult {
     const tx = result.tx
     if (uncertainKey !== undefined) this.#uncertain.delete(uncertainKey)
@@ -608,8 +668,8 @@ export class ChatModel {
           tx,
           rowKey: key,
           clientKey,
-          // The same send again: same client key, still silent if it was.
-          retry: () => this.#send(text, entities, replyTo, clientKey, uncertainKey, draftRevision, silent),
+          // The same send again: same client key, sent the same way.
+          retry: () => this.#send(text, entities, replyTo, clientKey, uncertainKey, draftRevision, how),
         }
     }
   }
@@ -617,16 +677,16 @@ export class ChatModel {
   // MARK: - Message actions
   //
   // Each returns an `ActionHandle`: its first result (`accepted`, or a
-  // refusal such as `offline` before anything showed), and `outcome`, the
-  // final one. What the user sees in between is the core's overlay of open
-  // edits, deletes and reactions (client host README), except where noted:
+  // refusal before anything showed), and `outcome`, the final one, which
+  // waits for the connection as the action does. What the user sees in between is the core's overlay of open
+  // edits, deletes and reactions, except where noted:
   //
   // - Reactions and edits are also predicted in the UI overlay, installed in
   //   the same task as the click or key (reactivity.md: react is a sync-lane
   //   echo), because the core's overlay arrives one worker round trip later,
   //   which can be a frame after the input. The prediction is dropped in the
   //   batch that brings the core's row or settles the transaction, so a
-  //   refusal (`offline`) shows the row as it was.
+  //   refusal shows the row as it was.
   // - Deletes are not predicted: the overlay cannot remove a row (no
   //   tombstones); the row goes with the core's patch.
 
@@ -734,13 +794,15 @@ export class ChatModel {
     return row?.kind === "message" ? messageAbilities(row, this.#options.userId) : undefined
   }
 
-  /** The viewer's newest editable message in the window: Up in an empty composer edits it (rule 10). */
+  /** The viewer's newest editable message in the window: Up in an empty composer edits it. */
   lastEditableMessageId(): MessageID | undefined {
     return this.lastEditableMessage()?.messageId
   }
 
   /**
-   * The viewer's newest editable message row. A send from this device keeps
+   * The viewer's newest editable message row. None while a newer one of theirs
+   * is still being sent: that is the one they mean, and it cannot be edited
+   * yet. A send from this device keeps
    * its client-key row ID after the server accepts it, so callers use the
    * row rather than looking it up again by server ID.
    */
@@ -748,7 +810,9 @@ export class ChatModel {
     const keys = this.#window.list.peek()
     for (let index = keys.length - 1; index >= 0; index--) {
       const row = this.#client.store.peekRow(keys[index]!) as MessageRow | undefined
-      if (row?.kind === "message" && canEditMessage(row, this.#options.userId)) return row
+      if (row?.kind !== "message") continue
+      if (row.state === "sending") return undefined
+      if (canEditMessage(row, this.#options.userId)) return row
     }
     return undefined
   }
@@ -814,8 +878,8 @@ export class ChatModel {
    * Persist the composer's draft. An older revision than the saved one is ignored by the core.
    * Works after disposal too: a message refused late becomes the draft of a chat that left the cache.
    */
-  saveDraft(text: string, entities: readonly Entity[] | undefined, revision: number, unseen?: UnseenDraft): void {
-    this.#drafts.save(this.chatId, text, entities, revision, unseen)
+  saveDraft(text: string, entities: readonly Entity[] | undefined, revision: number, unseen?: UnseenDraft): Promise<void> {
+    return this.#drafts.save(this.chatId, text, entities, revision, unseen)
   }
 
   /** Keep the edit the composer is closing with. It outlives this model, as a draft does, but not the chat. */
@@ -892,8 +956,29 @@ export class ChatModel {
     this.#window.unsubscribe()
     this.#chatSub.unsubscribe()
     this.#draftSub.unsubscribe()
-    this.#rosterSub?.unsubscribe()
+    this.#roster?.dispose()
+    this.#roster = undefined
   }
+}
+
+/**
+ * Whose people a chat shows, by the Mac's rule
+ * (`ChatParticipantsWithMembersViewModel`): a subthread its top-level chat's,
+ * a public thread its space's members, any other thread its own.
+ */
+export const rosterQuery = (chatId: ChatID, chat: (id: ChatID) => ChatRow | undefined): QueryDescriptor | undefined => {
+  const own = chat(chatId)
+  if (!own) return undefined
+  let root = own
+  const seen = new Set([chatId])
+  while (root.parentChatId !== undefined && !seen.has(root.parentChatId)) {
+    seen.add(root.parentChatId)
+    const parent = chat(root.parentChatId)
+    if (!parent) break
+    root = parent
+  }
+  if (root.spaceId !== undefined && root.isPublic === true) return { kind: "spaceMembers", spaceId: root.spaceId }
+  return { kind: "chatParticipants", chatId: root.peerUserId === undefined ? root.id : chatId }
 }
 
 /** Map a send result onto the composer's outcome. Only `accepted` clears the composer. */

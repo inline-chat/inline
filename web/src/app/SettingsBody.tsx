@@ -1,67 +1,66 @@
 /**
- * The `settings` destination's body, in the settings chunk
- * (`settings-chunk.ts`): `SettingsPaneModel` for the pane (stable
- * `onNavigate`, the account, the shortcut reference) and `SettingsView`. The
- * pane around it is `ChunkPane` (title strip, then this once the chunk is
- * there), so none of this is in the shell's chunk.
+ * Settings, in the settings chunk (`settings-chunk.ts`): `SettingsPaneModel`
+ * and `SettingsView`, with the account's own controls. The window around it is
+ * `SettingsPage.tsx`, so none of this is in the shell's chunk.
  */
 
 import { createModel } from "@inline/reactive/solid"
-import type { Destination } from "@inline/view"
-import { detectPlatform } from "@inline/view"
-import { createMemo, Show } from "solid-js"
-import { BotsSection, DeviceSessions, NotificationModePicker, PrivacyControls, ProfileEditor } from "../features/account-panes"
-import { SettingsView, UnsentMessages } from "../features/settings"
-import type { PaneViewProps } from "./PaneArea"
+import { detectOS } from "@inline/view"
+import type { JSX } from "@solidjs/web"
+import { AccountSwitch, BotList, BotsSection, DeviceList, LocalTimeAudience, NotificationModePicker, OtherDevices, PageForms, ProfileEditor } from "../features/account-panes"
+import { CachedMedia, SettingsView, UnsentMessages } from "../features/settings"
+import type { AppServices } from "./services"
 import { SettingsPaneModel } from "./settings-pane"
+import type { ShellModel } from "./shell-model"
 
-/** The shell and the pane are the body's for its life (the pane view stays per pane), so the model is built once. */
-export function SettingsBody(props: Omit<PaneViewProps, "leading">) {
+/** The services and the shell are the body's for its life, so everything is built once. */
+export function SettingsBody(props: { services: AppServices; shell: ShellModel; status: JSX.Element }) {
+  const { services, shell } = props
+  const { session } = shell
   const model = createModel(
     () =>
       new SettingsPaneModel({
-        workspace: props.shell.session.workspace,
-        paneId: props.paneId,
-        me: props.shell.session.me,
-        signOut: () => props.services.runtime.signOut(),
-        deviceName: props.services.deviceName,
-        registry: props.services.runtime.app.registry,
-        platform: detectPlatform({ navigator, desktop: false }),
+        workspace: session.workspace,
+        narrow: shell.narrow,
+        deviceName: services.deviceName,
+        registry: services.runtime.app.registry,
+        platform: detectOS(navigator),
       }),
   )
-  const unsent = createModel(() => new UnsentMessages(props.shell.session.client))
-  const prompt = () => props.services.notificationPrompt.get()
-  const destination = (): Extract<Destination, { kind: "settings" }> | undefined =>
-    props.destination.kind === "settings" ? props.destination : undefined
-  const session = () => props.shell.session
+  const unsent = createModel(() => new UnsentMessages(session.client))
+  const cachedMedia = createModel(() => new CachedMedia(session))
+  const prompt = services.notificationPrompt.peek()
+  // Asked for as Settings opens, so their pages have them at once.
+  const devices = createModel(() => new DeviceList(session))
+  const bots = createModel(() => new BotList(session))
+  const sections = {
+    profile: () => <ProfileEditor session={session} draft={shell.pageForms(() => new PageForms(session)).profile} />,
+    otherDevices: () => <OtherDevices session={session} list={devices} />,
+    bots: () => <BotsSection session={session} list={bots} />,
+    notificationMode: () => <NotificationModePicker session={session} />,
+    reactionNotifications: (ids) => <AccountSwitch session={session} setting="reactionNotifications" ids={ids} />,
+    appearInGlobalSearch: (ids) => <AccountSwitch session={session} setting="appearInGlobalSearch" ids={ids} />,
+    shareTimeZone: () => <LocalTimeAudience session={session} />,
+    transcribeVoiceMessages: (ids) => <AccountSwitch session={session} setting="transcribeVoiceMessages" ids={ids} />,
+  } satisfies Parameters<typeof SettingsView>[0]["account"]["sections"]
   return (
-    <Show when={model.account.get()}>
-      {(account) => {
-        // The account pages' sections, created once with the view (not per read of the prop); the account's data stays live.
-        const sections = {
-          profileEditor: <ProfileEditor session={session()} />,
-          devices: <DeviceSessions session={session()} />,
-          notificationMode: <NotificationModePicker session={session()} />,
-          privacy: <PrivacyControls session={session()} />,
-          bots: <BotsSection session={session()} />,
-        }
-        // One object per account value: reading the prop again creates nothing.
-        const merged = createMemo(() => ({ ...account(), ...sections }))
-        return (
-          <SettingsView
-            page={destination()?.page}
-            onNavigate={model.openPage}
-            appearance={props.services.appearance}
-            platform={props.services.platform}
-            preferences={props.services.preferences}
-            account={merged()}
-            pendingCount={unsent.count.get()}
-            shortcuts={model.shortcuts}
-            {...(prompt() ? { notificationPrompt: prompt()! } : {})}
-            buildId={props.services.buildId}
-          />
-        )
-      }}
-    </Show>
+    <SettingsView
+      page={model.page}
+      narrow={shell.narrow}
+      onNavigate={(page) => model.openPage(page)}
+      onShowList={() => model.showList()}
+      onLeave={() => shell.leavePage()}
+      status={props.status}
+      appearance={services.appearance}
+      platform={services.platform}
+      preferences={services.preferences}
+      account={{ me: session.me, deviceName: model.deviceName, signOut: () => services.runtime.signOut(), sections }}
+      pendingCount={unsent.count}
+      shortcuts={model.shortcuts}
+      {...(prompt ? { notificationPrompt: prompt } : {})}
+      cachedMedia={cachedMedia}
+      buildId={services.buildId}
+      copyDiagnostics={services.copyDiagnostics}
+    />
   )
 }

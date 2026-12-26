@@ -75,7 +75,7 @@ describe("Log", () => {
     expect(buffer.droppedCount).toBeGreaterThan(0)
   })
 
-  it("redacts private fields and safely normalizes hostile values", () => {
+  it("redacts private fields, keeps IDs, and safely normalizes hostile values", () => {
     const circular: Record<string, unknown> = {}
     circular.self = circular
     const fields = sanitizeLogFields({
@@ -107,10 +107,10 @@ describe("Log", () => {
       content: "[redacted]",
       caption: "[redacted]",
       displayName: "[redacted]",
-      userId: "[redacted]",
-      chatId: "[redacted]",
-      messageId: "[redacted]",
-      interactionId: "[redacted]",
+      userId: "123n",
+      chatId: "456n",
+      messageId: "789n",
+      interactionId: "999n",
       apiKey: "[redacted]",
       runId: "run-safe-correlation",
       email: "[redacted]",

@@ -66,6 +66,8 @@ export class ModelHost {
   /** Answer an RPC with this error code instead of applying it. */
   fail: ((input: RpcCall["input"]) => RpcError_Code | undefined) | undefined
   transport!: ScriptedTransport
+  /** The browser says there is a network, or none, whatever is true. */
+  claimNetwork!: (online: boolean) => void
   endpoint!: ModelServerEndpoint
   host!: CoreHost
   ui!: TestContext
@@ -165,7 +167,14 @@ export class ModelHost {
       now: () => this.time.now(),
       ...this.hostOptions,
     })
-    this.ui = new TestContext(this.host)
+    this.ui = new TestContext(this.host.openContext())
+    // The browser's word comes with the network it is about. `claimNetwork` says it alone.
+    const post = this.ui.post.bind(this.ui)
+    this.claimNetwork = (claimed) => post({ kind: "signal", signal: { kind: "online", online: claimed } })
+    this.ui.post = (command) => {
+      if (command.kind === "signal" && command.signal.kind === "online") this.setNetwork(command.signal.online)
+      post(command)
+    }
     if (!online) this.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
     this.ui.post({ kind: "session", action: "start", session: { userId: self, token: "model" } })
     this.ui.subscribeTo(1, { kind: "core" })
@@ -174,6 +183,11 @@ export class ModelHost {
     await this.until(() => this.ui.core(1)?.connection === "connected", "connected")
     await this.synced()
     return this
+  }
+
+  private setNetwork(online: boolean) {
+    this.transport.connectPolicy = online ? "accept" : "refuse"
+    if (!online) void this.transport.disconnect("no network")
   }
 
   /** Stop the host without erasing (a restart keeps the disk). */

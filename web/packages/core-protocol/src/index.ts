@@ -2,13 +2,10 @@
  * The contract between a UI context and the account core.
  *
  * Everything here is plain, structured-cloneable data plus a few pure helpers.
- * Both sides import this package; neither imports the other. See
- * web/docs/architecture.md ("Core protocol", "Local echo").
- *
- * v0: the starting shape. The core host work owns this file and may extend it.
+ * Both sides import this package; neither imports the other.
  */
 
-import type { ChatID, DialogID, MessageID, SpaceID, UserID } from "@inline/ids"
+import type { ChatID, DialogID, InlineID, MessageID, SpaceID, UserID } from "@inline/ids"
 import type {
   ContentBlock,
   ForwardHeader,
@@ -21,12 +18,14 @@ import type {
 } from "./content"
 
 import type {
+  AgentWorkResource,
   AttachmentId,
   AttachmentInfo,
   ChatMediaFilter,
   ChatMediaResource,
   ComposeActionKind,
   ComposeResource,
+  ComposeSuggestionResource,
   CountMessagesRequest,
   FindInChatRequestValue,
   FolderRow,
@@ -50,8 +49,6 @@ import type { UnseenDraft } from "./unseen-draft"
 export * from "./content"
 export * from "./data"
 export * from "./unseen-draft"
-
-export const CORE_PROTOCOL_VERSION = 0
 
 // ---------------------------------------------------------------------------
 // Identity
@@ -107,6 +104,8 @@ export type UserRow = {
   /** Used for the display-name fallback when a user has no name. */
   email?: string
   bot?: boolean
+  /** What they say about themselves. */
+  bio?: string
   photoUrl?: string
   /** Some part of the photo is see-through; unset when the server hasn't checked. */
   photoTransparent?: boolean
@@ -269,6 +268,8 @@ export type MessageRow = {
   entities?: Entity[]
   replyToMessageId?: MessageID
   editDate?: number
+  /** The text is an edit made here that waits for the connection. */
+  editWaiting?: true
   state: MessageState
   reactions?: ReactionSummary[]
   /**
@@ -284,7 +285,7 @@ export type MessageRow = {
   /** The sender chose a silent send: it should not alert. */
   silent?: boolean
 
-  // Content beyond text (all optional; see `content.ts` and the README).
+  // Content beyond text (all optional; see `content.ts`).
 
   /** Photo, video, document, voice or nudge. */
   media?: MediaContent
@@ -362,7 +363,7 @@ export type QueryDescriptor =
   | { kind: "sidebar"; mode: "inbox" | "all" | "archived"; spaceId?: SpaceID }
   /** A contiguous window of message rows, oldest first, with a window resource. */
   | { kind: "chatWindow"; chatId: ChatID; anchor: WindowAnchor }
-  /** The chat row; with it, the chat's dialog row when it is on the device (not in the list). */
+  /** The chat row; with it, the rows of its dialog, its space and its parent chat that are on the device (not in the list). */
   | { kind: "chat"; chatId: ChatID }
   | { kind: "user"; userId: UserID }
   | { kind: "draft"; chatId: ChatID }
@@ -399,6 +400,14 @@ export type QueryDescriptor =
   | { kind: "media"; media: MediaRef; priority?: "visible" | "opened" }
   /** Who is composing in one chat, or in every chat (`ComposeResource`; the list carries their user rows). */
   | { kind: "composeActions"; chatId?: ChatID }
+  /**
+   * The agents at work in a chat (`AgentWorkResource`; the list carries their
+   * user rows). Live only, never written to the replica: the server is asked
+   * when the chat opens and on each connection.
+   */
+  | { kind: "agentWork"; chatId: ChatID }
+  /** A bot's suggested next message (`ComposeSuggestionResource`, no list). Live only, never written to the replica. */
+  | { kind: "composeSuggestion"; chatId: ChatID }
   /** Local message search, request and answer (`SearchResource`, no list). */
   | { kind: "searchMessages"; request: SearchMessagesRequest }
   | { kind: "findInChat"; request: FindInChatRequestValue }
@@ -483,6 +492,11 @@ export type CoreResource = {
   userId?: UserID
   /** Human-readable reason when `phase` is `failed`. Never contains user data. */
   failure?: string
+  /**
+   * On `failed`: the database on this device cannot be read, and trying again
+   * will not help. The session action `resetData` starts over without it.
+   */
+  damaged?: true
   /**
    * Sync scopes that stopped retrying (absent when none). Their data may be
    * behind until the next connection or a `retrySync` intent. Show a quiet
@@ -580,6 +594,8 @@ export type ResourceValue =
   | RosterResource
   | MediaResource
   | ComposeResource
+  | AgentWorkResource
+  | ComposeSuggestionResource
   | SearchResource
   | ChatMediaResource
   | RemoteSearchResource
@@ -610,6 +626,8 @@ export type Intent =
       draftRevision?: number
       /** Send without notifying the recipients (Mac "Send as Silent", `MessageSendMode.MODE_SILENT`). */
       silent?: boolean
+      /** A Nudge: `text` is its emoji (the siren is an Urgent Nudge). Carried as `MessageMedia`'s nudge. */
+      nudge?: boolean
     }
   | { kind: "editText"; chatId: ChatID; messageId: MessageID; text: string; entities?: Entity[] }
   | {
@@ -639,6 +657,12 @@ export type Intent =
    * answered within `ACTION_ANSWER_TIMEOUT_MS`.
    */
   | { kind: "invokeAction"; chatId: ChatID; messageId: MessageID; actionId: string }
+  /**
+   * Stop what an agent is doing in a chat (`CONTROL_AGENT_SESSION`), by the
+   * session ID of `agentWork`. Needs a connection; sent once. `confirmed`
+   * carries the bot's `answer`, as `invokeAction` does.
+   */
+  | { kind: "stopAgent"; chatId: ChatID; sessionId: string }
   /** Submit a form block (`blocks[].kind === "form"`). Like `invokeAction`. */
   | {
       kind: "submitForm"
@@ -650,13 +674,19 @@ export type Intent =
   /**
    * Online account actions (`host/account-actions.ts`). Each needs a
    * connection, is sent once, and is not durable: offline it is `rejected`
-   * with `offline`. `confirmed` carries what it made in `created` (a chat,
+   * with `offline`, but a forward or a pin waits. `confirmed` carries what it made in `created` (a chat,
    * a space) or a `link`.
    */
-  /** A new thread, at home or in a space; `created.chatId`. */
+  /**
+   * A new thread, at home or in a space; `created.chatId`, already with `accepted` when it can open before the
+   * server has made it: also offline, with what is written in it waiting. `confirmed` once the server has it, or
+   * when the connection ends first.
+   */
   | {
       kind: "createThread"
-      title: string
+      title?: string
+      /** Without a `title`: what it is called until the server names it. */
+      placeholderTitle?: string
       emoji?: string
       spaceId?: SpaceID
       participantIds?: UserID[]
@@ -680,6 +710,10 @@ export type Intent =
   | { kind: "revokeSession"; sessionId: string }
   /** A new profile photo for the signed-in user: uploaded, then set (`SET_PROFILE_PHOTO`). */
   | { kind: "setProfilePhoto"; file: Blob; fileName: string; mimeType: string }
+  /** No profile photo any more. */
+  | { kind: "removeProfilePhoto" }
+  /** The photos, videos and files downloaded to this device: `clear` them, or change the most they may take; `cachedMedia`. */
+  | { kind: "cachedMedia"; clear?: boolean; limitBytes?: number }
   /** The signed-in user's name, bio and username. Fields left out are kept. */
   | { kind: "updateProfile"; firstName?: string; lastName?: string; bio?: string; username?: string }
   /** A new space with its first thread; `created.spaceId` and `created.chatId`. */
@@ -747,6 +781,8 @@ export type Intent =
   | { kind: "forwardMessages"; chatId: ChatID; messageIds: MessageID[]; toChatId: ChatID }
   /** Pin or unpin a message for everyone in the chat. */
   | { kind: "pinMessage"; chatId: ChatID; messageId: MessageID; unpin?: boolean }
+  /** Take a link preview off the viewer's own message, for everyone (`attachmentId` is the attachment's `id`). Online. */
+  | { kind: "removeLinkPreview"; chatId: ChatID; messageId: MessageID; attachmentId: InlineID }
   /** The chat's unread mentions (and replies), or the viewer's messages with unseen reactions, oldest first. Online. */
   | { kind: "unreadActivity"; chatId: ChatID; reactions?: boolean }
   /** Mark mentions and reactions seen: these messages, or every one of a kind. Online; the server's update brings the counts. */
@@ -857,6 +893,8 @@ export type Intent =
   | { kind: "mediaHints"; nearby: MediaRef[] }
   /** What the user is doing in a chat's composer; `null` stops it. Ephemeral; `confirmed` at once. */
   | { kind: "composeAction"; chatId: ChatID; action: ComposeActionKind | null }
+  /** The user typed over, took or dismissed the chat's suggestion. `confirmed` at once; nothing is sent. */
+  | { kind: "dismissSuggestion"; chatId: ChatID }
   /**
    * Add people (and user groups) to a private thread (`ADD_CHAT_PARTICIPANT`,
    * once per user or group). Durable: committed with the new `member` rows
@@ -894,7 +932,7 @@ export type ActionAnswer =
   | { kind: "toast"; text: string }
   | { kind: "alert"; title?: string; text: string }
 
-/** How long `confirmed` of an `invokeAction` or `submitForm` waits for the bot's answer. */
+/** How long `confirmed` of an `invokeAction`, `submitForm` or `stopAgent` waits for the bot's answer. */
 export const ACTION_ANSWER_TIMEOUT_MS = 10_000
 
 /**
@@ -914,9 +952,9 @@ export type IntentRejection =
   /** The core is not ready to take intents: starting failed, outdated, or stopping. */
   | "unavailable"
   /**
-   * The intent needs a connection and the core is offline. Only intents that
-   * are not safe to replay (edit, delete, react) are refused this way; the
-   * others wait in the outbox.
+   * The intent needs an answer now and the core is offline (a bot button, a
+   * form, most account actions). What can go later waits instead: in the
+   * outbox, or in memory (edit, delete, react, forward, pin).
    */
   | "offline"
 
@@ -951,13 +989,16 @@ export type DeviceSession = {
   current: boolean
 }
 
+/** What downloaded media takes on this device, and the most it may. */
+export type CachedMediaUsage = { bytes: number; limitBytes: number }
+
 export type IntentResult = {
   tx: TxId
   status: IntentStatus
   reason?: IntentRejection
   /** Row keys this intent's optimistic state is now represented by, if any. */
   rows?: RowKey[]
-  /** For a `confirmed` `invokeAction` or `submitForm`: the bot's answer, if it gave one in time. */
+  /** For a `confirmed` `invokeAction`, `submitForm` or `stopAgent`: the bot's answer, if it gave one in time. */
   answer?: ActionAnswer
   /** For a `confirmed` account action, and an `accepted` `createReplyThread`: what it made or opened. */
   created?: { chatId?: ChatID; spaceId?: SpaceID }
@@ -965,6 +1006,8 @@ export type IntentResult = {
   link?: string
   /** For a `confirmed` `listSessions`. */
   sessions?: DeviceSession[]
+  /** For a `confirmed` `cachedMedia`: what is there after it. */
+  cachedMedia?: CachedMediaUsage
   /** For a `confirmed` `botCommands`. */
   commands?: BotCommandInfo[]
   /** For a `confirmed` `unreadActivity`: message IDs, oldest first. */
@@ -994,9 +1037,10 @@ export type BrowserSignal =
   | { kind: "wake" }
 
 export type Command =
-  | { kind: "hello"; buildId: string; protocol: number }
   | { kind: "session"; action: "start"; session: SessionInfo }
   | { kind: "session"; action: "signOut" }
+  /** Only while the core resource says `damaged`: remove the account's data from this device and start again, still signed in. */
+  | { kind: "session"; action: "resetData" }
   | { kind: "signal"; signal: BrowserSignal }
   | { kind: "subscribe"; sub: SubId; query: QueryDescriptor }
   | { kind: "unsubscribe"; sub: SubId }
@@ -1053,7 +1097,6 @@ export type Snapshot = {
 }
 
 export type CoreMessage =
-  | { kind: "hello"; buildId: string; protocol: number }
   | { kind: "patch"; patch: Patch }
   | { kind: "snapshot"; snapshot: Snapshot }
 
@@ -1106,6 +1149,7 @@ export const optimisticMessageRow = (
   text: intent.text,
   ...(intent.entities && intent.entities.length > 0 ? { entities: intent.entities } : {}),
   ...(intent.replyToMessageId ? { replyToMessageId: intent.replyToMessageId } : {}),
+  ...(intent.nudge ? { media: { kind: "nudge" } } : {}),
   state: "sending",
   ...(tx ? { tx } : {}),
 })

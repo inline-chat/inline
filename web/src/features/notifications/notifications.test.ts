@@ -4,7 +4,6 @@
  */
 
 import { rowKeyOf } from "@inline/core-protocol"
-import { userGesture, type UserGesture } from "@inline/platform"
 import { signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import { PROMPT_DISMISSED_KEY } from "./permission"
@@ -119,6 +118,16 @@ describe("message notifications", () => {
     ])
     expect(sounds).toEqual([{ chatId: cid(5), messageId: mid(51), urgent: false }])
     expect(c.attachment?.controller.openTags()).toEqual([tag(5, 51)])
+  })
+
+  it("shows a notification without a sound while sounds are off", async () => {
+    const c = setup()
+    const sounds: unknown[] = []
+    c.attach({ onSound: (event) => sounds.push(event), settings: { soundEnabled: () => false } })
+    await dmWithAnn(c)
+    await c.arrive(5, message(5, 51))
+    expect(c.fake.notifications.shown).toMatchObject([{ tag: tag(5, 51), silent: true }])
+    expect(sounds).toEqual([])
   })
 
   it("titles a thread message with the thread and its space, and puts the sender in the body", async () => {
@@ -243,6 +252,18 @@ describe("message notifications", () => {
     expect(c.attachment?.controller.openTags()).toEqual([])
   })
 
+  it("a click on another account's notification opens nothing here", async () => {
+    const c = setup()
+    c.attach()
+    await dmWithAnn(c)
+    const before = c.session.workspace.focusedDestination.peek()
+    const { notifications } = c.fake.platform
+    if (!notifications.available) throw new Error("no notifications")
+    notifications.show({ tag: "theirs", title: "Ann", data: { kind: "message", chatId: "5", messageId: "51", userId: uid(77) } })
+    c.fake.notifications.click("theirs")
+    expect(c.session.workspace.focusedDestination.peek()).toEqual(before)
+  })
+
   it("closes notifications the user has read, up to the read frontier", async () => {
     const c = setup()
     c.attach()
@@ -257,6 +278,46 @@ describe("message notifications", () => {
 
     await c.sidebar([ann, chatRow(5, { peerUserId: uid(1) }), dialogRow(5, { peerUserId: uid(1), readMaxId: mid(52) })])
     expect(c.fake.notifications.openTags()).toEqual([])
+  })
+
+  it("closes a deleted message's notification, whether others are left in the chat or none", async () => {
+    const c = setup()
+    c.attach()
+    const chat = (last?: number) => chatRow(5, { peerUserId: uid(1), ...(last ? { lastMessageId: mid(last) } : {}) })
+    const dialog = dialogRow(5, { peerUserId: uid(1) })
+    await c.sidebar([ann, chat(50), dialog])
+    // The chat's own row may say so a moment after the feed: that is no deletion.
+    await c.arrive(5, message(5, 51))
+    expect(c.fake.notifications.openTags()).toEqual([tag(5, 51)])
+    await c.sidebar([ann, chat(51), dialog])
+    expect(c.fake.notifications.openTags()).toEqual([tag(5, 51)])
+    await c.sidebar([ann, chat(50), dialog])
+    expect(c.fake.notifications.openTags()).toEqual([])
+
+    await c.arrive(5, message(5, 52))
+    await c.sidebar([ann, chat(52), dialog])
+    await c.sidebar([ann, chat(), dialog])
+    expect(c.fake.notifications.openTags()).toEqual([])
+  })
+
+  it("leaves nothing on screen when the page goes away", async () => {
+    const c = setup()
+    c.attach()
+    await dmWithAnn(c)
+    await c.arrive(5, message(5, 51))
+    c.fake.lifecycle.pageHide(false)
+    expect(c.fake.notifications.openTags()).toEqual([])
+  })
+
+  it("shows the sender's photo when it is on the device, and does not wait for one that is not", async () => {
+    const c = setup()
+    const asked: string[] = []
+    c.attach({ pictureReady: (url) => asked.push(url) > 1 })
+    await c.sidebar([userRow(1, "Ann", { photoUrl: "https://media.test/ann" }), chatRow(5, { peerUserId: uid(1) }), dialogRow(5, { peerUserId: uid(1) })])
+    await c.arrive(5, message(5, 51))
+    await c.arrive(5, message(5, 52))
+    expect(c.fake.notifications.shown.map((n) => n.icon)).toEqual([undefined, "https://media.test/ann"])
+    expect(asked).toEqual(["https://media.test/ann", "https://media.test/ann"])
   })
 
   it("leaves a shown notification as it is when the message is edited, as the Mac does", async () => {
@@ -418,7 +479,7 @@ describe("message notifications", () => {
 })
 
 describe("permission", () => {
-  it("never asks without a gesture and asks once from a trusted click", async () => {
+  it("never asks by itself, and asks once", async () => {
     const c = setup()
     c.fake.notifications.setPermission("default")
     const { prompt } = c.attach()
@@ -428,13 +489,7 @@ describe("permission", () => {
     expect(c.fake.notifications.shown).toEqual([])
     expect(prompt.showPrompt.peek()).toBe(true)
 
-    expect(await prompt.requestPermission(null)).toBe("default")
-    expect(await prompt.requestPermission({ eventType: "click" } as unknown as UserGesture)).toBe("default")
-    expect(userGesture({ isTrusted: false, type: "click" })).toBeNull()
-    expect(c.fake.notifications.permissionRequests).toBe(0)
-    expect(prompt.showPrompt.peek()).toBe(true)
-
-    expect(await prompt.requestPermission(userGesture({ isTrusted: true, type: "click" }))).toBe("granted")
+    expect(await prompt.requestPermission()).toBe("granted")
     expect(c.fake.notifications.permissionRequests).toBe(1)
     expect(prompt.showPrompt.peek()).toBe(false)
     await c.arrive(5, message(5, 52))

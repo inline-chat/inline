@@ -38,8 +38,6 @@ export type AddPeopleOptions = {
   readonly excluded: ReadSignal<ReadonlySet<UserID>>
   /** Add these people (`MemberActions.add`). */
   readonly onAdd: (userIds: readonly UserID[]) => void
-  /** Rows shown at most. */
-  readonly limit?: number
   /**
    * Inside another form (New Thread): Enter with nothing typed is left to the
    * form, and Escape does not close the picker.
@@ -49,11 +47,8 @@ export type AddPeopleOptions = {
 
 export type AddPeopleModel = ReturnType<typeof createAddPeople>
 
-const LIMIT = 50
-
 export const createAddPeople = (options: AddPeopleOptions) => {
   const store = options.client.store
-  const limit = options.limit ?? LIMIT
   const open = signal(false)
   const query = signal("")
   const picked = signal<readonly UserID[]>([])
@@ -182,8 +177,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     () => {
       const text = normalizeText(query.get().trim().replace(/^@/, ""))
       const all = everyone.get()
-      const found = text === "" ? all : all.filter((c) => normalizeText(c.name).includes(text) || (c.username !== undefined && normalizeText(c.username).startsWith(text)))
-      return found.slice(0, limit)
+      return text === "" ? all : all.filter((c) => normalizeText(c.name).includes(text) || (c.username !== undefined && normalizeText(c.username).startsWith(text)))
     },
     { equals: plainEqual },
   )

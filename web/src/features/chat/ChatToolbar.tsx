@@ -1,86 +1,73 @@
 /**
  * The trailing end of a chat's title strip (Mac `Features/Chat/Toolbar`):
- * for a thread, the first participants' faces and their count, which open
- * Chat Info; and the chat's notifications, a bell that shows the chat's mode
- * (follow the account, all, mentions, none) and changes it from its menu.
+ * for a thread, the first participants' faces, which open Chat Info; and the
+ * chat's notifications, a bell that shows the chat's mode (follow the
+ * account, all, mentions, none) and changes it from its menu.
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import type { DialogRow, MemberRow, UserRow } from "@inline/core-protocol"
-import { computed, untracked, type ReadSignal } from "@inline/reactive"
+import { computed, type ReadSignal } from "@inline/reactive"
 import { createDerivedModel } from "@inline/reactive/solid"
-import { LazyContextMenu } from "@inline/ui"
-import { Avatar, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
+import { ContextMenuController } from "@inline/ui"
+import { Avatar, IconButton, MenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
-import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
+import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { AccountSession, ChatModel } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
-import type { Loadable } from "../../app/views"
-import type { ChatMenuActions, ChatMenus } from "./chat-menus"
-import type { ContentChunk } from "./content-chunk"
-import { menuKitWith } from "./menu-kit"
+import { ChatMenuDialogs, ChatMenus, type ChatMenuActions } from "./chat-menus"
+import { NudgeButton } from "./NudgeButton"
 import { notificationMode, notificationModeLabel, type NotificationMode } from "./notification-modes"
 
 /**
  * The chat's people while its pane is open (a thread's roster; a direct chat has none to show), and the strip's two
- * menus: the bell's and "…". What they offer comes with the content chunk; one asked for sooner waits for it.
+ * menus: the bell's and "…".
  */
 class ToolbarModel {
   readonly people: ReadSignal<{ readonly users: readonly UserRow[]; readonly count: number }>
   readonly dialog: ReadSignal<DialogRow | undefined>
-  readonly notifications: LazyContextMenu
-  readonly more: LazyContextMenu
-  readonly #toolbar: ChatToolbarProps
-  #menus: ChatMenus | undefined
+  readonly menus: ChatMenus
+  readonly notifications: ContextMenuController
+  readonly more: ContextMenuController
   readonly #stopChat: () => void
 
   constructor(session: AccountSession, chat: ChatModel, roster: boolean, toolbar: ChatToolbarProps) {
     const chatId = chat.chatId
-    this.#toolbar = toolbar
     // The `chat` query brings the chat's dialog row and keeps it current, whatever the sidebar shows.
     const chatSub = session.client.subscribe({ kind: "chat", chatId })
     this.#stopChat = () => chatSub.unsubscribe()
     this.dialog = session.dialogFor(chatId)
     const store = session.client.store
-    const kit = menuKitWith(toolbar.content)
-    this.notifications = new LazyContextMenu({ label: "Notifications", kit, items: () => this.menus()?.notifications() ?? [] })
-    this.more = new LazyContextMenu({ label: "Chat actions", kit, items: () => this.menus()?.more() ?? [] })
+    this.menus = new ChatMenus({ session, chat, dialog: this.dialog, actions: toolbar })
+    this.notifications = new ContextMenuController({ label: "Notifications", items: () => this.menus.notifications() })
+    this.more = new ContextMenuController({ label: "Chat actions", items: () => this.menus.more() })
     if (!roster) {
       this.people = computed(() => ({ users: [], count: 0 }))
       return
     }
-    const keys = chat.roster
+    const { roster: list } = chat
     this.people = computed(() => {
-      // People only: the roster also lists the groups with access.
-      const members = keys.get().flatMap((key) => {
-        const row = store.rowByKey(key).get() as MemberRow | undefined
-        return row?.kind === "member" ? [row] : []
-      })
+      // People only: the roster also lists the groups with access. Counted by
+      // key: after a reload only the first few rows are here at first.
+      const members = list.get()?.list.get().filter((key) => key.startsWith("member:")) ?? []
       const users: UserRow[] = []
-      for (const member of members.slice(0, 3)) {
-        const user = store.row("user", member.userId).get() as UserRow | undefined
+      for (const key of members.slice(0, 3)) {
+        const member = store.rowByKey(key).get() as MemberRow | undefined
+        const user = member && store.row("user", member.userId).get()
         if (user) users.push(user)
       }
       return { users, count: members.length }
     })
   }
 
-  /** The menus' lists and dialogs, once their code is here. */
-  menus(): ChatMenus | undefined {
-    const { chat, content, session } = this.#toolbar
-    const chunk = content.value.get()
-    return (this.#menus ??=
-      chunk && untracked(() => new chunk.ChatMenus({ session, chatId: chat.chatId, dialog: this.dialog, actions: this.#toolbar })))
-  }
-
   dispose(): void {
     this.#stopChat()
     this.notifications.dispose()
     this.more.dispose()
-    this.#menus?.dispose()
+    this.menus.dispose()
   }
 }
 
@@ -88,8 +75,6 @@ type ChatToolbarProps = ChatMenuActions & {
   session: AccountSession
   chat: ChatModel
   isDirect: boolean
-  /** The content chunk: what the menus offer is part of it. */
-  content: Loadable<ContentChunk>
 }
 
 export function ChatToolbar(props: ChatToolbarProps) {
@@ -112,6 +97,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
   const model = props.model
   const mode = () => notificationMode(model.dialog.get())
   const people = () => model.people.get()
+  const peer = () => props.toolbar.session.client.store.row("user", props.toolbar.chat.chat.get()?.peerUserId ?? "").get() as UserRow | undefined
   return (
     <div {...stylex.attrs(styles.toolbar)}>
       {/* A thread keeps the faces' place, whatever their number and before they are here, so nothing beside them moves. */}
@@ -128,16 +114,18 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
                 <For each={people().users}>
                   {(user, index) => (
                     <span {...sx(styles.face, index() > 0 && styles.faceOverlap)}>
-                      <Avatar name={userDisplayName(user)} seed={userAvatarSeed(user)} src={user.photoUrl} transparent={user.photoTransparent} size="small" />
+                      <Avatar name={userDisplayName(user)} seed={userAvatarSeed(user)} src={user.photoUrl} transparent={user.photoTransparent} size="medium" />
                     </span>
                   )}
                 </For>
               </span>
-              <span aria-hidden="true" {...stylex.attrs(styles.count)}>
-                {people().count}
-              </span>
             </button>
           </Show>
+        </span>
+      </Show>
+      <Show when={props.toolbar.isDirect && !peer()?.bot}>
+        <span {...stylex.attrs(styles.nudge)}>
+          <NudgeButton menus={model.menus} />
         </span>
       </Show>
       <IconButton
@@ -145,31 +133,25 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         icon={<BellIcon mode={mode()} />}
         size="small"
         aria-haspopup="menu"
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect()
-          model.notifications.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
-        }}
+        onClick={(event) => model.notifications.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
       />
-      <LazyMenuContent menu={model.notifications} />
+      <MenuContent menu={model.notifications.menu} />
       <IconButton
         label="More"
         icon={<MoreIcon />}
         size="small"
         aria-haspopup="menu"
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect()
-          model.more.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
-        }}
+        onPointerEnter={() => model.menus.followRole()}
+        onFocus={() => model.menus.followRole()}
+        onClick={(event) => model.more.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
       />
-      <LazyMenuContent menu={model.more} />
-      <Show when={props.toolbar.content.value.get()} keyed>
-        {(chunk) => <chunk.ChatMenuDialogs menus={model.menus()!} />}
-      </Show>
+      <MenuContent menu={model.more.menu} />
+      <ChatMenuDialogs menus={model.menus} />
     </div>
   )
 }
 
-function MoreIcon() {
+export function MoreIcon() {
   return (
     <svg width={15} height={15} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
       <circle cx="3.5" cy="8" r="1.3" />
@@ -210,6 +192,7 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     gap: space.xs,
+    minBlockSize: size.control,
     paddingBlock: "2px",
     paddingInline: space.xs,
     borderWidth: 0,
@@ -219,9 +202,9 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   faces: { display: "flex", alignItems: "center" },
-  // Three faces and a count of two digits.
-  peoplePlace: { display: "flex", justifyContent: "flex-end", minInlineSize: "76px" },
+  // Three faces.
+  nudge: { display: "flex", minInlineSize: size.controlSmall },
+  peoplePlace: { display: "flex", justifyContent: "flex-end", minInlineSize: "68px" },
   face: { display: "flex", borderRadius: radius.pill, boxShadow: `0 0 0 1.5px ${color.windowBackground}` },
   faceOverlap: { marginInlineStart: "-6px" },
-  count: { fontSize: font.sizeCallout, fontVariantNumeric: "tabular-nums" },
 })

@@ -2,7 +2,7 @@
  * The UI side of media: `MediaSources` for the content views over the core's
  * `media` query (shared, reference-counted subscriptions and object URLs with
  * a grace period), visibility hints for one timeline, and the object URL
- * rules. Framework-free. See README.md.
+ * rules. Framework-free.
  */
 
 export {

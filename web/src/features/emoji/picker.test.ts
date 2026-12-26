@@ -5,10 +5,9 @@
  * button, and the drawability scan.
  */
 
-import { signal } from "@inline/reactive"
+import { effect, signal } from "@inline/reactive"
 import type { Trigger } from "@inline/composer"
 import { describe, expect, it } from "vitest"
-import { createAutocompleteCursor } from "../composer/autocomplete-cursor"
 import { createComposerModel } from "../composer/model"
 import { createEmojiSuggest } from "./composer-source"
 import { ComposerEmojiPicker } from "./composer-picker"
@@ -167,6 +166,16 @@ describe("full picker: search and keys (EmojiPickerPopover2.swift lines 548-567,
     expect(controller.activeTab.peek()).toBeNull()
     expect(controller.handleKey(key("Enter"), "search")).toBe(true)
     expect(chosen).toEqual(["🎉"])
+  })
+
+  it("the name shown follows the search while the first result stays highlighted", () => {
+    const { controller } = picker(makeServices().services)
+    const names: (string | undefined)[] = []
+    const stop = effect(() => void names.push(controller.preview.get()?.info.shortcode))
+    controller.setQuery("r")
+    controller.setQuery("rocket")
+    stop()
+    expect(names.at(-1)).toBe("rocket")
   })
 
   it("an initial query (typed in the reaction row) searches from the start", () => {
@@ -457,8 +466,6 @@ describe("composer `:` source", () => {
       expect(source.rows("x").map((row) => row.emoji)).toEqual(["❌"])
       // Rows keep identity while nothing changes.
       expect(source.rows("wave")[0]).toBe(rows[0])
-      source.recordAccepted("👋🏽")
-      expect(services.usage.frequentlyUsed(1)).toEqual(["👋"])
     })
   })
 
@@ -472,7 +479,6 @@ describe("composer `:` source", () => {
       send: () => ({ status: "accepted" }),
       platform: "mac",
       suggest: source.suggest,
-      autocompleteChunk: { createAutocompleteCursor },
     })
     model.composer.insertText(":tad")
     model.composer.dismissAutocomplete()
@@ -509,21 +515,19 @@ describe("composer emoji button", () => {
 })
 
 describe("loader and support", () => {
-  it("loads once, reports status, and retries after a failure", async () => {
+  it("loads once, and retries after a failure", async () => {
     let calls = 0
     let fail = true
     const loader = createEmojiEngineLoader(() => {
       calls += 1
       return fail ? Promise.reject(new Error("offline")) : Promise.resolve(engine)
     })
-    expect(loader.status.peek()).toBe("idle")
     await expect(loader.load()).rejects.toThrow("offline")
-    expect(loader.status.peek()).toBe("error")
+    expect(loader.engine.peek()).toBeUndefined()
     fail = false
     await loader.load()
     await loader.load()
     expect(calls).toBe(2)
-    expect(loader.status.peek()).toBe("ready")
     expect(loader.engine.peek()).toBe(engine)
   })
 

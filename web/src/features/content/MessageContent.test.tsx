@@ -7,9 +7,9 @@
  */
 import type { ForwardHeader, MessageRow, PhotoInfo } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
-import { countRender, createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { signal } from "@inline/reactive"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { createContentEnv } from "./env"
 import { MessageContent } from "./MessageContent"
 
@@ -21,6 +21,8 @@ const photo: PhotoInfo = {
 }
 
 const forward: ForwardHeader = { fromUserId: "3" as UserID }
+
+const thread = (count: number): MessageRow["replies"] => ({ kind: "reply", chatId: "77" as ChatID, count, hasUnread: false, recentUserIds: [] })
 
 const row = (extra: Partial<MessageRow> = {}): MessageRow => ({
   kind: "message",
@@ -34,32 +36,25 @@ const row = (extra: Partial<MessageRow> = {}): MessageRow => ({
   state: "sent",
   media: { kind: "photo", photo },
   forward,
-  via: { kind: "app", app: "claude-code", name: "Claude Code" },
+  replies: thread(2),
   ...extra,
 })
 
-let counter: RenderCounter
 let mounted: Mounted | undefined
-
-beforeEach(() => {
-  counter = createRenderCounter()
-})
 
 afterEach(() => {
   mounted?.unmount()
   mounted = undefined
-  counter.dispose()
 })
 
 describe("MessageContent", () => {
   const env = createContentEnv({ names: { user: () => ({ name: "Grace" }), forwardTitle: () => "Ada" } })
 
   function View(props: { source: { get(): MessageRow } }) {
-    countRender("view")
     return <MessageContent message={props.source.get()} env={env} />
   }
 
-  it("draws the forward line, the photo and the via line", () => {
+  it("draws the forward line, the photo and the reply thread's summary", () => {
     const source = signal(row())
     mounted = mount(() => <View source={source} />)
     const root = mounted.container.querySelector("[data-message-content]")
@@ -67,16 +62,14 @@ describe("MessageContent", () => {
     expect(mounted.container.querySelector("[data-media-kind='photo']")).not.toBeNull()
     expect(mounted.container.querySelector("img")?.getAttribute("src")).toBe("https://cdn.example/d.jpg")
     expect(mounted.container.textContent).toContain("Ada")
-    expect(mounted.container.textContent).toContain("Claude Code")
+    expect(mounted.container.querySelector("button[aria-label='2 replies']")?.textContent).toContain("2 replies")
   })
 
-  it("a fresh copy of the row runs no component and changes nothing", () => {
+  it("a fresh copy of the row changes nothing", () => {
     const source = signal(row())
     mounted = mount(() => <View source={source} />)
-    counter.reset()
     mounted.mutations()
     update(() => source.set(row({ reactions: [{ emoji: "👍", count: 1, mine: true }] })))
-    expect(counter.total()).toBe(0)
     expect(mounted.mutations()).toBe(0)
   })
 
@@ -84,11 +77,9 @@ describe("MessageContent", () => {
     const source = signal(row())
     mounted = mount(() => <View source={source} />)
     const image = mounted.container.querySelector("img")
-    counter.reset()
     mounted.mutations()
-    update(() => source.set(row({ via: { kind: "app", app: "codex", name: "Codex" } })))
-    expect(counter.total()).toBe(0)
-    expect(mounted.container.textContent).toContain("Codex")
+    update(() => source.set(row({ replies: thread(3) })))
+    expect(mounted.container.textContent).toContain("3 replies")
     expect(mounted.container.querySelector("img")).toBe(image)
     expect(mounted.mutations()).toBeLessThanOrEqual(2)
   })
@@ -99,7 +90,7 @@ describe("MessageContent", () => {
       { kind: "heading", level: 2, text: { offset: 0, length: 17 } },
       { kind: "code", language: "sh", text: { offset: 18, length: 26 } },
     ]
-    const message = row({ text, blocks, media: undefined, forward: undefined, via: undefined })
+    const message = row({ text, blocks, media: undefined, forward: undefined, replies: undefined })
     mounted = mount(() => (
       <MessageContent
         message={message}
@@ -137,7 +128,7 @@ describe("MessageContent", () => {
   })
 
   it("draws nothing for a row without content, and appears when content arrives", () => {
-    const source = signal(row({ media: undefined, forward: undefined, via: undefined }))
+    const source = signal(row({ media: undefined, forward: undefined, replies: undefined }))
     mounted = mount(() => <View source={source} />)
     expect(mounted.container.querySelector("[data-message-content]")).toBeNull()
     update(() => source.set(row()))

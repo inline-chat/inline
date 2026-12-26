@@ -1,18 +1,19 @@
 /**
- * The message composer: renders a `ComposerModel` (see model.ts).
+ * The message composer: renders a `ComposerModel` (see model.ts), laid out as
+ * the Mac's: attach, the field, and the microphone as round buttons beside it.
  *
  * The editing surface is one element handed to the composer package's DOM
  * binding through the model's `surface` part; the view renders no children
  * into it. Everything that changes while typing is read by the small
  * expressions and child components that show it, so typing updates nothing
  * here; the placeholder and the send button change only when emptiness or
- * sendability flips. See README.md.
+ * sendability flips.
  */
 
 import type { ComposerClassNames } from "@inline/composer"
 import { attach, createModel } from "@inline/reactive/solid"
-import { LazyContextMenu } from "@inline/ui"
-import { CloseIcon, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
+import { ContextMenuController } from "@inline/ui"
+import { CloseIcon, IconButton, MenuContent, sx } from "@inline/ui/solid"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -20,13 +21,16 @@ import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { Dynamic, type JSX } from "@solidjs/web"
-import { createUniqueId, Match, Show, Switch } from "solid-js"
-import { AttachButton, AttachmentStrip } from "./AttachmentStrip"
+import type { JSX } from "@solidjs/web"
+import { children, createUniqueId, Show } from "solid-js"
+import { AttachButton } from "./AttachButton"
+import { AttachmentStrip } from "./AttachmentStrip"
 import type { ComposerAttachments } from "./attachments"
+import { AutocompletePopup } from "./AutocompletePopup"
 import { composerSize } from "./composer.stylex"
 import { MicIcon, PendingIcon, SendIcon, SilentIcon } from "./icons"
 import type { ComposerModel } from "./model"
+import { RecordingControls } from "./RecordingControls"
 import { sendShortcut } from "./text"
 
 export type ComposerViewProps = {
@@ -41,15 +45,18 @@ export type ComposerViewProps = {
   /**
    * The chat's attachments (`createComposerAttachments`, wired into the model
    * with `withAttachments`): the strip above the editor and the "Attach
-   * files" button. Without it the composer is text only, as before.
+   * files" button beside the field. Without it the composer is text only.
    */
   attachments?: ComposerAttachments
   /**
-   * Controls at the trailing end of the input row, before the send button
-   * (the emoji button). The caller gives them a fixed size from the first
-   * frame, so nothing moves when their code arrives.
+   * What stands at the end of the field while there is nothing to send (the
+   * emoji button); Send takes its place, as on the Mac.
    */
   trailing?: JSX.Element
+  /** Round buttons between the field and the microphone (the agent's stop button). Out of sight while recording. */
+  beside?: JSX.Element
+  /** What draws `model.suggested` over the empty field, in the placeholder's place. */
+  suggestion?: JSX.Element
 }
 
 type DivMouseEvent = MouseEvent & { currentTarget: HTMLDivElement; target: Element }
@@ -80,60 +87,46 @@ function Composer(props: ComposerViewProps) {
     props.model.focus()
   }
 
+  // While recording, the recording has the whole width.
+  const recording = () => isRecording(props.model)
+
   return (
     <div {...stylex.attrs(styles.region)}>
-      <div onMouseDown={focusFromChrome} {...stylex.attrs(styles.pill)}>
-        <Banner model={props.model} />
-        <Show when={props.attachments}>{(attachments) => <AttachmentStrip attachments={attachments()} />}</Show>
-        <div onMouseDown={focusFromChrome} {...stylex.attrs(styles.row)}>
-          <Show when={props.attachments}>{(attachments) => <AttachControl model={props.model} attachments={attachments()} />}</Show>
-          <div {...stylex.attrs(styles.field)}>
-            <div
-              ref={attach(surface)}
-              aria-label={props.label ?? placeholder()}
-              aria-placeholder={placeholder()}
-              aria-describedby={errorId}
-              spellcheck={props.spellcheck ?? true}
-              {...stylex.attrs(styles.editor)}
-            />
-            <Placeholder model={props.model} text={placeholder()} />
+      <div {...stylex.attrs(styles.bar)}>
+        <Show when={recording() ? undefined : props.attachments}>
+          {(attachments) => <AttachButton attachments={attachments()} style={styles.side} />}
+        </Show>
+        <div onMouseDown={focusFromChrome} {...stylex.attrs(styles.pill)}>
+          <Banner model={props.model} />
+          <Show when={props.attachments}>{(attachments) => <AttachmentStrip attachments={attachments()} />}</Show>
+          <div onMouseDown={focusFromChrome} {...stylex.attrs(styles.row)}>
+            <div {...sx(styles.field, recording() && styles.away)}>
+              <div
+                ref={attach(surface)}
+                aria-label={props.label ?? placeholder()}
+                aria-placeholder={props.model.suggested.get()?.concat(", press Tab to use") ?? placeholder()}
+                aria-describedby={errorId}
+                spellcheck={props.spellcheck ?? true}
+                {...stylex.attrs(styles.editor)}
+              />
+              <Placeholder model={props.model} text={placeholder()} />
+              {props.suggestion}
+            </div>
+            <FieldEnd model={props.model} trailing={props.trailing} />
           </div>
-          {props.trailing}
-          <SendOrVoice model={props.model} />
         </div>
+        <div {...sx(styles.beside, recording() && styles.away)}>{props.beside}</div>
+        <Show when={recording() ? undefined : props.model.voice}>{(voice) => <MicButton model={props.model} voice={voice()} />}</Show>
       </div>
       <ErrorLine model={props.model} id={errorId} />
-      <AutocompleteLayer model={props.model} />
+      <AutocompletePopup model={props.model} />
     </div>
   )
 }
 
-/** The autocomplete popup, once its chunk (cursor and view) is here: loaded on the first trigger. */
-function AutocompleteLayer(props: { model: ComposerModel }) {
-  return (
-    <Show when={props.model.autocomplete.chunk.get()?.AutocompletePopup}>
-      {(Popup) => (
-        // Keyed: the popup attaches the cursor's listbox once.
-        <Show when={props.model.autocomplete.cursor.get()} keyed>
-          {(cursor) => <Dynamic component={Popup()} model={props.model} cursor={cursor} />}
-        </Show>
-      )}
-    </Show>
-  )
-}
-
-/**
- * "Attach files". Enabled while editing a message, as on the Mac (its menu
- * button is enabled while `canMutateDraft`): the files wait in the strip and
- * go with the next message; Save sends only the edit.
- */
-function AttachControl(props: { model: ComposerModel; attachments: ComposerAttachments }) {
-  return <AttachButton attachments={props.attachments} />
-}
-
 function Placeholder(props: { model: ComposerModel; text: string }) {
   return (
-    <Show when={props.model.empty.get()}>
+    <Show when={props.model.empty.get() && props.model.suggested.get() === undefined}>
       <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
         <span {...stylex.attrs(styles.placeholderText)}>{props.text}</span>
       </div>
@@ -144,74 +137,46 @@ function Placeholder(props: { model: ComposerModel; text: string }) {
 const noSilent = { get: () => false, peek: () => false }
 const idleRecorder = { get: () => "idle" as const, peek: () => "idle" as const }
 
-/** Send, or the microphone while the composer is empty (Telegram and the Mac), or the recording's controls. */
-function SendOrVoice(props: { model: ComposerModel }) {
-  const state = () => (props.model.voice?.recorder.state ?? idleRecorder).get()
-  const showMic = () => {
+type Voice = NonNullable<ComposerModel["voice"]>
+
+const recorderState = (model: ComposerModel) => (model.voice?.recorder.state ?? idleRecorder).get()
+const isRecording = (model: ComposerModel) => recorderState(model) !== "idle"
+
+/** The microphone beside the field. It stays while something is being written, and does nothing then (Mac `voiceButton`). */
+function MicButton(props: { model: ComposerModel; voice: Voice }) {
+  const busy = () => {
     const composer = props.model.composer
-    return props.model.empty.get() && !composer.canSend.get() && composer.editing.get() === null
+    return !props.model.empty.get() || composer.canSend.get() || composer.editing.get() !== null
   }
   return (
-    <Switch fallback={<SendButton model={props.model} />}>
-      <Match when={state() !== "idle" ? props.model.voice : undefined}>
-        {(voice) => <RecordingControls voice={voice()} recording={state() === "recording"} onDone={() => void props.model.focus()} />}
-      </Match>
-      <Match when={showMic() ? props.model.voice : undefined}>
-        {(voice) => (
-          <IconButton
-            label="Record Voice Message"
-            icon={<MicIcon />}
-            onClick={() => void voice().start()}
-            style={[styles.send, styles.mic]}
-          />
-        )}
-      </Match>
-    </Switch>
+    <IconButton
+      label="Record Voice Message"
+      icon={<MicIcon />}
+      disabled={busy()}
+      onClick={() => void props.voice.start()}
+      style={[styles.side, busy() && styles.sideIdle]}
+    />
   )
 }
 
-/** While recording: Cancel, the time with a level dot, and Send. Focus moves to Cancel while it shows (Send waits for the microphone), and back to the editor after. */
-function RecordingControls(props: { voice: NonNullable<ComposerModel["voice"]>; recording: boolean; onDone: () => void }) {
-  const focusFirst = (element: HTMLElement) => {
-    // From the microphone button (now gone): keep keyboard focus in the composer.
-    const doc = element.ownerDocument
-    const lost = () => !doc.activeElement || doc.activeElement === doc.body
-    // The microphone button may leave in the same update: look again once it has.
-    queueMicrotask(() => {
-      if (lost() && element.isConnected) element.querySelector("button")?.focus({ preventScroll: true })
-    })
-  }
-  const seconds = () => Math.floor(props.voice.recorder.elapsed.get() / 1000)
-  const time = () => `${Math.floor(seconds() / 60)}:${String(seconds() % 60).padStart(2, "0")}`
+/** The end of the field: `trailing` while there is nothing to send, else Send in its place; or the recording. */
+function FieldEnd(props: { model: ComposerModel; trailing?: JSX.Element }) {
+  // Resolved once: the slot is tested and then placed.
+  const trailing = children(() => props.trailing)
+  const recording = () => isRecording(props.model)
+  const ready = () => props.model.composer.canSend.get() || props.model.composer.sending.get()
   return (
-    <div ref={attach(focusFirst)} role="group" aria-label="Recording a voice message" {...stylex.attrs(styles.recording)}>
-      <IconButton
-        label="Cancel Recording"
-        icon={<CloseIcon />}
-        size="small"
-        onClick={() => {
-          props.voice.cancel()
-          props.onDone()
-        }}
-      />
-      <span
-        aria-hidden="true"
-        {...sx(styles.recordDot, dynamic.levelScale(0.8 + Math.min(props.voice.recorder.level.get(), 1) * 0.6))}
-      />
-      <span role="timer" aria-live="off" {...stylex.attrs(styles.recordTime)}>
-        {time()}
-      </span>
-      <IconButton
-        label="Send Voice Message"
-        icon={<SendIcon />}
-        disabled={!props.recording}
-        onClick={() => {
-          void props.voice.send()
-          props.onDone()
-        }}
-        style={[styles.send, styles.sendReady]}
-      />
-    </div>
+    <>
+      <Show when={trailing()}>
+        <div {...sx(styles.trailing, (ready() || recording()) && styles.trailingAway)}>{trailing()}</div>
+      </Show>
+      <Show when={!recording() && (ready() || !trailing())}>
+        <SendButton model={props.model} />
+      </Show>
+      <Show when={recording() ? props.model.voice : undefined}>
+        {(voice) => <RecordingControls model={props.model} voice={voice()} />}
+      </Show>
+    </>
   )
 }
 
@@ -225,7 +190,7 @@ function SendButton(props: { model: ComposerModel }) {
   const menu = createModel(() => {
     const toggle = props.model.silent
     if (!toggle) return undefined
-    return new LazyContextMenu({
+    return new ContextMenuController({
       label: "Send options",
       items: () => [
         {
@@ -254,12 +219,15 @@ function SendButton(props: { model: ComposerModel }) {
         aria-disabled={canSend() ? "false" : "true"}
         aria-busy={sending() ? "true" : undefined}
         aria-keyshortcuts={sendShortcut(props.model.sendKey.get(), props.model.platform)}
-        onClick={() => {
-          if (canSend()) props.model.send()
+        onClick={(event: ButtonMouseEvent) => {
+          if (!canSend()) return
+          props.model.send()
+          // Pressed with the keyboard: the button leaves with the text, the focus stays in the composer.
+          if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) props.model.focus()
         }}
         style={[styles.send, canSend() || sending() ? styles.sendReady : styles.sendIdle]}
       />
-      {menu ? <LazyMenuContent menu={menu} /> : null}
+      {menu ? <MenuContent menu={menu.menu} /> : null}
     </>
   )
 }
@@ -364,9 +332,31 @@ const styles = stylex.create({
     fontSize: font.sizeBody,
     color: color.label,
   },
+  bar: {
+    display: "flex",
+    alignItems: "flex-end",
+    columnGap: composerSize.sideGap,
+    minInlineSize: 0,
+  },
+  side: {
+    flexShrink: 0,
+    inlineSize: composerSize.sideButton,
+    blockSize: composerSize.sideButton,
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: color.composeOutline,
+    borderRadius: radius.pill,
+    backgroundColor: { default: color.textBackground, ":hover": color.controlHover, ":active": color.controlPressed },
+    color: color.label,
+  },
+  // No box of its own: empty, it leaves no gap.
+  beside: { display: "contents" },
+  // The glyph dims, the circle stays.
+  sideIdle: { opacity: 1, color: color.tertiaryLabel },
   pill: {
     display: "flex",
     flexDirection: "column",
+    flexGrow: 1,
     minInlineSize: 0,
     backgroundColor: color.textBackground,
     borderWidth: "1px",
@@ -385,21 +375,23 @@ const styles = stylex.create({
     flexGrow: 1,
     minInlineSize: 0,
   },
+  away: { display: "none" },
   editor: {
     boxSizing: "border-box",
     minBlockSize: composerSize.minHeight,
     maxBlockSize: composerSize.maxHeight,
     overflowY: "auto",
     overscrollBehavior: "contain",
-    paddingBlock: composerSize.textPaddingBlock,
+    paddingBlockStart: composerSize.textPaddingAbove,
+    paddingBlockEnd: composerSize.textPaddingBelow,
     // Scrolling to the caret keeps the padding: the last line never sits on the edge.
-    scrollPaddingBlock: composerSize.textPaddingBlock,
+    scrollPaddingBlock: composerSize.textPaddingAbove,
     paddingInlineStart: composerSize.textPaddingInline,
     paddingInlineEnd: space.sm,
     // A draft reads like the message it becomes.
     fontFamily: chatText.messageFontFamily,
     fontSize: chatText.messageFontSize,
-    lineHeight: `calc(${composerSize.lineHeight} * ${chatText.messageLineSpacing})`,
+    lineHeight: chatText.messageLineHeight,
     whiteSpace: "pre-wrap",
     overflowWrap: "anywhere",
     textAlign: "start",
@@ -415,12 +407,13 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "baseline",
     gap: space.md,
-    paddingBlock: composerSize.textPaddingBlock,
+    paddingBlockStart: composerSize.textPaddingAbove,
+    paddingBlockEnd: composerSize.textPaddingBelow,
     paddingInlineStart: composerSize.textPaddingInline,
     paddingInlineEnd: space.sm,
     fontFamily: chatText.messageFontFamily,
     fontSize: chatText.messageFontSize,
-    lineHeight: `calc(${composerSize.lineHeight} * ${chatText.messageLineSpacing})`,
+    lineHeight: chatText.messageLineHeight,
     color: color.placeholderText,
     pointerEvents: "none",
     userSelect: "none",
@@ -437,20 +430,9 @@ const styles = stylex.create({
     transitionProperty: "background-color, color",
     transitionDuration: motion.durationFast,
   },
-  mic: {
-    backgroundColor: { default: "transparent", ":hover": color.controlTrack },
-    color: color.secondaryLabel,
-  },
-  recording: { display: "flex", alignItems: "center", gap: space.sm, flexShrink: 0 },
-  recordDot: {
-    inlineSize: "8px",
-    blockSize: "8px",
-    borderRadius: radius.pill,
-    backgroundColor: color.destructive,
-    transitionProperty: "transform",
-    transitionDuration: "80ms",
-  },
-  recordTime: { fontVariantNumeric: "tabular-nums", fontSize: font.sizeCallout, color: color.secondaryLabel, minInlineSize: "2.5em" },
+  trailing: { display: "flex", flexShrink: 0, margin: composerSize.sendInset },
+  // An open picker keeps its button.
+  trailingAway: { display: { default: "none", ":has(:popover-open)": "flex" } },
   sendReady: {
     backgroundColor: { default: color.accent, ":hover": color.accentHover, ":active": color.accentPressed },
     color: color.onAccent,
@@ -509,6 +491,10 @@ const styles = stylex.create({
   },
 })
 
-const dynamic = stylex.create({
-  levelScale: (scale: number) => ({ transform: `scale(${scale})` }),
-})
+/** The look of the round buttons beside the field, for one the caller adds (`beside`). */
+export const composerSideButton = styles.side
+/** The placeholder's place and look, for a suggested message. */
+export const composerPlaceholder = styles.placeholder
+/** Buttons in Send's place at the end of the field: its size, and its look when there is something to send. */
+export const composerSend = styles.send
+export const composerSendReady = styles.sendReady

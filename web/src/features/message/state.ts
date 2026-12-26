@@ -1,15 +1,15 @@
 /**
  * The delivery state glyph beside an own message's time. Mac:
  * `Views/Message/MessageTimeAndState.swift` draws a clock while sending, a
- * checkmark once sent and a warning triangle when it failed, for outgoing
- * messages only.
+ * checkmark once sent, and "Failed" with a warning triangle instead of the
+ * time when it failed, for outgoing messages only.
  *
  * The web adds `uncertain` (the request was in flight when the connection
  * dropped). It must look neither failed nor delivered: a dotted circle, in
  * the muted tone of `sending`, with its own label.
  */
 
-import type { MessageState } from "@inline/core-protocol"
+import type { MessageRow, MessageState } from "@inline/core-protocol"
 
 export type StateGlyph = "clock" | "check" | "warning" | "unknown"
 
@@ -18,13 +18,15 @@ export type StatePresentation = {
   readonly glyph: StateGlyph
   /** Accessible name and tooltip. */
   readonly label: string
+  /** Stands where the time would be. */
+  readonly insteadOfTime?: string
   readonly tone: "muted" | "danger"
 }
 
 const presentations: Record<MessageState, StatePresentation> = {
   sending: { state: "sending", glyph: "clock", label: "Sending", tone: "muted" },
   sent: { state: "sent", glyph: "check", label: "Sent", tone: "muted" },
-  failed: { state: "failed", glyph: "warning", label: "Failed to send", tone: "danger" },
+  failed: { state: "failed", glyph: "warning", label: "Failed to send", insteadOfTime: "Failed", tone: "danger" },
   uncertain: { state: "uncertain", glyph: "unknown", label: "Not confirmed yet", tone: "muted" },
 }
 
@@ -37,3 +39,7 @@ export const statePresentation = (state: MessageState, out: boolean): StatePrese
   if (!out) return undefined
   return presentations[state] ?? presentations.uncertain
 }
+
+/** The state a message shows: one whose edit waits for the connection is on its way again. */
+export const shownState = (message: Pick<MessageRow, "state" | "editWaiting">): MessageState =>
+  message.editWaiting ? "sending" : message.state

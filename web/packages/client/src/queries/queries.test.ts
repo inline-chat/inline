@@ -10,13 +10,12 @@ import { MessageEntity_Type } from "@inline-chat/protocol/core"
 import { chatId, dialogId, messageId, spaceId, userId, type ChatID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { Db } from "../database"
-import { DbObjectKind, messageKey, MessageSendingStatus, type Dialog, type Message } from "../database/models"
+import { DbObjectKind, messageKey, MessageSendingStatus, type Chat, type Dialog, type Message } from "../database/models"
 import { computeQuery, type QueryAccount, type QueryEnv } from "./compute"
 import { QueryContext } from "./context"
 import { diffList, plainEqual } from "./diff"
 import { entitiesFromProtocol, entitiesToProtocol, messageRow } from "./rows"
 import { sortSidebar, type SidebarEntry } from "./sidebar"
-import { isValidQuery } from "./validate"
 import { CommittedView } from "./view"
 
 const dialog = (id: number, extra: Partial<Dialog> = {}): Dialog => ({
@@ -47,6 +46,17 @@ describe("sidebar order (Mac rules)", () => {
       entry(8, { open: false }),
     ]
     expect(order(sortSidebar(entries, "inbox", undefined))).toEqual([6, 5, 7, 2, 1, 4, 3])
+  })
+
+  it("puts a chat just opened where the server will, on top of the open ones, before it answers", () => {
+    const entries = [
+      entry(1, { open: true, order: "V" }),
+      entry(2, { pinned: true, pinnedOrder: "V" }),
+      entry(3, { open: true, order: "~local:4" }),
+      entry(4, { open: true, order: "~local:10" }),
+      entry(5, { pinned: true, pinnedOrder: "~local:pinned:5" }),
+    ]
+    expect(order(sortSidebar(entries, "inbox", undefined))).toEqual([2, 5, 4, 3, 1])
   })
 
   it("orders all and archived by activity, and filters by mode, space and hidden", () => {
@@ -164,16 +174,6 @@ describe("rows", () => {
   })
 })
 
-describe("query validation", () => {
-  it("accepts well-formed descriptors and refuses the rest", () => {
-    expect(isValidQuery({ kind: "chatWindow", chatId: "5", anchor: { around: "3" } })).toBe(true)
-    expect(isValidQuery({ kind: "chatWindow", chatId: "05", anchor: "latest" })).toBe(false)
-    expect(isValidQuery({ kind: "sidebar", mode: "everything" })).toBe(false)
-    expect(isValidQuery({ kind: "user", userId: 5 })).toBe(false)
-    expect(isValidQuery(null)).toBe(false)
-  })
-})
-
 describe("QueryContext", () => {
   const core: CoreResource = {
     kind: "core",
@@ -202,10 +202,11 @@ describe("QueryContext", () => {
     }
     const env: QueryEnv = { core, account }
     const messages: CoreMessage[] = []
-    const context = new QueryContext((message) => messages.push(message))
+    const failures: unknown[] = []
+    const context = new QueryContext((message) => messages.push(message), (error) => failures.push(error))
     /** Changes committed since the last call. */
     const changes = () => collected.splice(0)
-    return { db, env, messages, context, changes }
+    return { db, env, messages, failures, context, changes }
   }
 
   const addDialog = (db: Db, id: ChatID, title: string, date: number) => {
@@ -277,6 +278,30 @@ describe("QueryContext", () => {
     expect(spaces(messages[1])).toEqual([])
   })
 
+  it("brings a chat with its space and the chat it answers, though no sidebar lists them", () => {
+    const { db, env, messages, context } = setup()
+    db.insert({ kind: DbObjectKind.Space, id: spaceId(9), name: "Work", creator: true, date: 1 })
+    db.insert({ kind: DbObjectKind.User, id: userId(7), firstName: "Ana" })
+    db.insert({ kind: DbObjectKind.Chat, id: chatId(1), peerUserId: userId(7) } as Chat)
+    db.insert({
+      kind: DbObjectKind.Chat,
+      id: chatId(2),
+      title: "Reply",
+      spaceId: spaceId(9),
+      parentChatId: chatId(1),
+      parentMessageId: messageId(4),
+    } as Chat)
+    context.subscribe(1, { kind: "chat", chatId: chatId(2) }, {}, true)
+    context.publish(env, [], false)
+    const [first] = messages
+    const rows = first?.kind === "snapshot" ? first.snapshot.rows : []
+    expect(rows.find((row) => row.kind === "space")).toMatchObject({ id: "9", name: "Work" })
+    expect(rows.find((row) => row.kind === "chat" && row.id === chatId(1))).toMatchObject({ peerUserId: "7" })
+    expect(rows.find((row) => row.kind === "user")).toMatchObject({ firstName: "Ana" })
+    const lists = first?.kind === "snapshot" ? first.snapshot.lists : []
+    expect(lists.flatMap((list) => ("keys" in list ? list.keys : []))).toEqual([rowKey("chat", chatId(2))])
+  })
+
   it("builds a row again only when its object changed", () => {
     const { db, env } = setup()
     db.insert({ kind: DbObjectKind.User, id: userId(3), firstName: "Ana" })
@@ -299,6 +324,24 @@ describe("QueryContext", () => {
     const after = compute()
     expect([...after.keys()]).toEqual([...before.keys()])
     expect([...after.keys()].filter((key) => after.get(key) !== before.get(key))).toEqual([rowKey("chat", "1")])
+  })
+
+  it("answers the others when one query cannot be, and leaves that one empty", () => {
+    const { db, env, messages, failures, context } = setup()
+    addDialog(db, chatId(1), "One", 10)
+    env.account!.draftFor = () => {
+      throw new SyntaxError("Cannot convert x to a BigInt")
+    }
+    context.subscribe(1, { kind: "draft", chatId: "x" as ChatID }, {}, true)
+    context.subscribe(2, { kind: "sidebar", mode: "all" }, {}, true)
+    context.publish(env, [], false)
+    const [first] = messages
+    const lists = first?.kind === "snapshot" ? first.snapshot.lists : []
+    expect(lists.map((list) => [list.sub, "keys" in list ? list.keys : undefined])).toEqual([
+      [1, []],
+      [2, [rowKey("dialog", "1")]],
+    ])
+    expect(failures).toHaveLength(1)
   })
 
   it("leaves a subscription out until it is ready, and settles intents in the next patch", () => {

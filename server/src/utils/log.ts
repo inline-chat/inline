@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/bun"
 import { styleText } from "node:util"
-import { redactCredentialPath } from "./httpPrivacy"
+import { isHostedBillingUrl, redactCredentialPath } from "./httpPrivacy"
 
 // cannot depend on env.ts
 const isProd = process.env.NODE_ENV === "production"
@@ -26,7 +26,10 @@ const URL_RE = /\bhttps?:\/\/[^\s<>"']+/gi
 
 export const redactString = (value: string): string => {
   // Avoid leaking tokens in path (e.g. /bot<token>/sendMessage) or in auth headers.
-  return redactCredentialPath(value)
+  // Remove the full billing URL before another sanitizer can split it at a token.
+  return redactCredentialPath(value.replace(URL_RE, (url) => isHostedBillingUrl(url) ? REDACTED : url))
+    .replace(/\bt=\d+,(?:v\d+=[a-f0-9]+,?)+/gi, REDACTED)
+    .replace(/(\breview[_-]?key["']?\s*[:=]\s*["']?)[a-z0-9_-]+/gi, "$1<redacted>")
     // Keep scheme, host and path for diagnostics; drop userinfo and fragments.
     .replace(URL_RE, (url) => url.replace(/^(https?:\/\/)[^/?#@]*@/i, `$1${REDACTED}@`).replace(/#.*$/, ""))
     .replace(/([?&])([^\s=&#]+)=([^&#\s<>"']*)/g, (match, sep: string, key: string) =>
@@ -43,6 +46,8 @@ const shouldRedactKey = (key: string): boolean => {
   const k = key.toLowerCase()
   return (
     k.includes("authorization") ||
+    k.endsWith("signature") ||
+    /review[_-]?key$/.test(k) ||
     k === "token" ||
     k.endsWith("token") ||
     k.includes("email") ||

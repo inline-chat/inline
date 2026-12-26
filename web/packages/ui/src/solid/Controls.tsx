@@ -1,12 +1,11 @@
-/** Views for Toggle (its button; the switch is `Switch.tsx`), SplitView and the toast region. */
+/** Views for SplitView and the toast region. */
 
 import * as stylex from "@stylexjs/stylex"
 import { attach, createModel } from "@inline/reactive/solid"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Show } from "solid-js"
-import type { PaneSpec, SplitViewController } from "../split-view/controller"
+import type { SplitViewController } from "../split-view/controller"
 import type { Toast, ToastQueue } from "../toast/controller"
-import type { ToggleController } from "../toggle/controller"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
 import { layer } from "../tokens/layer.stylex"
@@ -18,20 +17,6 @@ import { space } from "../tokens/space.stylex"
 import { Button } from "./Button"
 import { CloseIcon } from "./icons"
 import { shared, sx } from "./styles"
-
-/** A two-state toolbar or segmented button (`aria-pressed`). */
-export function ToggleButton(props: { controller: ToggleController; children: JSX.Element; label?: string }) {
-  return (
-    <button
-      type="button"
-      aria-label={props.label}
-      ref={attach(props.controller.root)}
-      {...sx(styles.toggle, shared.focusRing, props.controller.pressed.get() && styles.togglePressed)}
-    >
-      {props.children}
-    </button>
-  )
-}
 
 /**
  * Panes side by side (or stacked) with draggable, keyboard-resizable
@@ -144,34 +129,12 @@ function ToastView(props: { toast: Toast; queue: ToastQueue }) {
   )
 }
 
-export type { PaneSpec }
-
 const layerIn = stylex.keyframes({
   from: { opacity: 0, transform: "scale(0.98)" },
   to: { opacity: 1, transform: "scale(1)" },
 })
 
 const styles = stylex.create({
-  toggle: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: space.xs,
-    height: size.control,
-    minWidth: size.control,
-    paddingInline: space.md,
-    borderStyle: "none",
-    borderRadius: radius.control,
-    backgroundColor: { default: "transparent", ":hover": color.controlHover },
-    color: color.controlText,
-    fontFamily: font.familySystem,
-    fontSize: font.sizeBody,
-    cursor: "default",
-  },
-  togglePressed: {
-    backgroundColor: { default: color.controlPressed, ":hover": color.controlPressed },
-    color: color.accent,
-  },
   split: { display: "flex", flexDirection: "row", minWidth: 0, minHeight: 0, height: "100%" },
   splitVertical: { flexDirection: "column" },
   pane: { position: "relative", minWidth: 0, minHeight: 0, overflow: "hidden", flexShrink: 0 },

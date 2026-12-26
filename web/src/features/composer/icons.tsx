@@ -12,10 +12,10 @@ const hide = stylex.keyframes({ from: { opacity: 1 }, to: { opacity: 0 } })
 
 /** The Mac app's `arrow.up` send glyph. Does not mirror: up is up in both directions. */
 export function SendIcon(props: { size?: number }) {
-  const size = () => props.size ?? 14
+  const size = () => props.size ?? 18
   return (
-    <svg width={size()} height={size()} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width={2} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M8 13V3.5M3.75 7.5L8 3.25l4.25 4.25" />
+    <svg width={size()} height={size()} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width={1.8} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M8 13.2V3.2M3.9 7.1L8 2.9l4.1 4.2" />
     </svg>
   )
 }
@@ -26,7 +26,7 @@ export function SendIcon(props: { size?: number }) {
  * sends are over before the arc would show, so the button does not blink.
  */
 export function PendingIcon(props: { size?: number }) {
-  const size = () => props.size ?? 14
+  const size = () => props.size ?? 18
   return (
     <span {...stylex.attrs(styles.pending)}>
       <span {...stylex.attrs(styles.layer, styles.leaving)}>
@@ -56,7 +56,7 @@ const styles = stylex.create({
 
 /** "Attach files": a plus, as the Mac composer's menu button. */
 export function AttachIcon(props: { size?: number }) {
-  const size = () => props.size ?? 16
+  const size = () => props.size ?? 18
   return (
     <svg width={size()} height={size()} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width={1.75} stroke-linecap="round" aria-hidden="true">
       <path d="M8 3v10M3 8h10" />
@@ -74,13 +74,13 @@ export function SilentIcon(props: { size?: number }) {
   )
 }
 
-/** The Mac's `mic`: record a voice message. */
+/** The Mac's `mic.fill`: record a voice message. */
 export function MicIcon(props: { size?: number }) {
-  const size = () => props.size ?? 15
+  const size = () => props.size ?? 18
   return (
-    <svg width={size()} height={size()} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width={1.6} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="5.75" y="1.75" width="4.5" height="8" rx="2.25" />
-      <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.25" />
+    <svg width={size()} height={size()} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width={1.4} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="5.6" y=".9" width="4.8" height="8.6" rx="2.4" fill="currentColor" stroke="none" />
+      <path d="M3.7 7.2v.7a4.3 4.3 0 0 0 8.6 0v-.7M8 12.3v2.5M5.7 14.9h4.6" />
     </svg>
   )
 }

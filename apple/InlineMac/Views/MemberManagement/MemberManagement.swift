@@ -1,6 +1,8 @@
 import AppKit
+import Combine
 import InlineKit
 import InlineUI
+import RealtimeV2
 import SwiftUI
 
 public struct MemberManagementView: View {
@@ -11,6 +13,8 @@ public struct MemberManagementView: View {
   @StateObject private var membershipStatusViewModel: SpaceMembershipStatusViewModel
   @StateObject private var memberActionsViewModel: SpaceMemberActionsViewModel
 
+  @Environment(\.realtimeV2) private var realtimeV2
+  @State private var billing = BillingSettingsModel()
   @State private var errorMessage: String?
   @State private var accessPopoverMemberId: Int64?
   @State private var filterText: String = ""
@@ -75,6 +79,9 @@ public struct MemberManagementView: View {
   public var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       header
+      if membershipStatusViewModel.canManageMembers, let account = billing.pendingSeats(in: spaceId) {
+        PendingTeamSeatsRow(account: account)
+      }
       if let errorMessage {
         Text(errorMessage)
           .foregroundStyle(.red)
@@ -86,6 +93,16 @@ public struct MemberManagementView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .padding(16)
     .navigationTitle("Manage Members")
+    .task(id: membershipStatusViewModel.canManageMembers ? membersViewModel.members.map(SeatRosterChange.init) : nil) {
+      guard membershipStatusViewModel.canManageMembers else { return }
+      try? await Task.sleep(for: .milliseconds(200))
+      guard !Task.isCancelled else { return }
+      await billing.load(realtimeV2)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      guard membershipStatusViewModel.canManageMembers, billing.pendingSeats(in: spaceId) != nil else { return }
+      Task { await billing.load(realtimeV2) }
+    }
     .task {
       await membershipStatusViewModel.refreshIfNeeded()
       await membersViewModel.refetchMembers()

@@ -1,6 +1,6 @@
 /**
  * Find in chat (Mod+F): a model per chat pane, the bar over the chat, and
- * the commands. See README.md for mounting it in the chat pane.
+ * the commands.
  */
 
 export { FindBar, type FindBarProps } from "./FindBar"

@@ -6,33 +6,26 @@
  * timeline view creates every row's content again when it changes), with
  * the row context (and its content source) created once alongside it. A row is
  * created once and follows its item in place.
- *
- * Content (`chat-content.ts`) is a chunk of its own, loaded after the
- * shell's first paint. Each slot reads the chunk itself, so its arrival
- * updates the slots and not the rows; until it is there a photo or video
- * slot keeps its final box, and other slots stay empty.
  */
 
-import { albumGridMosaic, createTimeFormatter, mediaFrame, type TimeFormatter } from "@inline/chat-ui"
+import { createTimeFormatter, serviceRowModel, type TimeFormatter } from "@inline/chat-ui"
 import type { DaySeparatorItem, MessageItem, TimelineItem } from "@inline/timeline"
-import { attach } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
 import { signal, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { receivedMessageRowId, type MessageRow, type MessageRowId, type ReactionSummary, type UserRow } from "@inline/core-protocol"
 import type { MessageID, UserID } from "@inline/ids"
-import { color } from "@inline/ui/tokens/color.stylex"
-import { font } from "@inline/ui/tokens/font.stylex"
-import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
-import * as stylex from "@stylexjs/stylex"
-import { sx } from "@inline/ui/solid"
-import { createMemo, Match, Show, Switch, type Accessor } from "solid-js"
+import { Match, Show, Switch, type Accessor } from "solid-js"
+import { AlbumFiles, AlbumGrid, MessageContent, ServiceRow, type ContentEnv } from "../content"
 import {
+  CONTENT_SLOT_SECTIONS,
   createMessageTimes,
   DaySeparatorRow,
   MessageRowView,
+  planContent,
   presentReply,
   presentSender,
+  presentVia,
   slottedContent,
   UnreadLineRow,
   type ContentRenderOptions,
@@ -41,8 +34,6 @@ import {
   type MessageActionsController,
   type MessageRowContext,
 } from "../message"
-import { displayFileName } from "../content/file-name"
-import type { ChatContent } from "./chat-content"
 import type { ShownTranslation } from "./chat-translation"
 import { opensEntity } from "./open-entity"
 import { noteAlbum } from "./albums"
@@ -94,7 +85,7 @@ export type RenderItemOptions = {
   /** Open the viewer's chat with a person. */
   readonly openPerson: (userId: UserID) => void
   /** The pane's message content (media, blocks, buttons, service rows). Without it rows draw text only. */
-  readonly content?: ChatContent
+  readonly content?: ContentEnv
   /** The reply line was activated: go to the replied message. */
   readonly onReplyClick?: (rowId: MessageRowId, messageId: MessageID) => void
   /** A reaction chip: add or remove the viewer's reaction. */
@@ -103,7 +94,6 @@ export type RenderItemOptions = {
   readonly actions?: MessageActionsController
   /** Find in chat: the active match's ranges per row (`FindHighlights.rangesFor`). */
   readonly highlightRangesFor?: MessageRowContext["highlightRangesFor"]
-  readonly highlightText?: MessageRowContext["highlightText"]
   /** The emoji table once loaded: reaction chips are named by it ("thumbs up, 3, including you"). */
   readonly emojiEngine?: MessageRowContext["emojiEngine"]
   /** The viewer, so a chip's tooltip says "You". */
@@ -149,7 +139,7 @@ export const createDayLabels = (timeZone: string): ((item: TimelineItem) => stri
 
 export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<TimelineItem>) => JSX.Element) => {
   const formatter = formatterFor(options.timeZone)
-  const chatContent = options.content
+  const env = options.content
   const context: MessageRowContext = {
     times: createMessageTimes(formatter),
     isDM: options.isDM,
@@ -179,19 +169,21 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
     },
     ...(options.actions ? { actions: options.actions } : {}),
     ...(options.highlightRangesFor ? { highlightRangesFor: options.highlightRangesFor } : {}),
-    ...(options.highlightText ? { highlightText: options.highlightText } : {}),
     ...(options.emojiEngine ? { emojiEngine: options.emojiEngine } : {}),
     ...(options.viewerId !== undefined ? { viewerId: options.viewerId } : {}),
-    ...(chatContent
+    ...(env
       ? {
-          content: slottedContent((message: () => MessageRow, slot: ContentSlot, slotOptions: ContentRenderOptions) => (
-            <ContentSlotItem
-              message={message()}
-              slot={slot}
-              content={chatContent}
-              {...(slotOptions.highlightRanges ? { highlightRanges: slotOptions.highlightRanges } : {})}
-            />
-          )),
+          content: slottedContent(
+            (message: () => MessageRow, slot: ContentSlot, slotOptions: ContentRenderOptions) => (
+              <ContentSlotItem
+                message={message()}
+                slot={slot}
+                env={env}
+                {...(slotOptions.highlightRanges ? { highlightRanges: slotOptions.highlightRanges } : {})}
+              />
+            ),
+            (row) => planContent(row, albumOfBubble.get(row)),
+          ),
         }
       : {}),
   }
@@ -205,7 +197,7 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
             item={message().album ? albumItem(message()) : message()}
             context={context}
             store={options.store}
-            content={chatContent}
+            env={env}
             messageRow={options.messageRow}
             translation={options.translation}
           />
@@ -225,7 +217,7 @@ const asDay = (item: TimelineItem): DaySeparatorItem | undefined => (item.kind =
 // ---------------------------------------------------------------------------
 // Albums
 
-/** The album an item's bubble row draws (the content slot reads it by the row's identity). */
+/** The album an item's bubble row draws (its content's plan and slots read it by the row's identity). */
 const albumOfBubble = new WeakMap<MessageRow, readonly MessageRow[]>()
 const bubbleItems = new WeakMap<MessageItem, MessageItem>()
 
@@ -233,7 +225,8 @@ const bubbleItems = new WeakMap<MessageItem, MessageItem>()
  * An album as one message item (Mac `MessageAlbum.bubbleMessage`): the
  * caption's message (the first with text, else the oldest) gives the text,
  * reactions and actions; the oldest gives the reply; the newest the time;
- * the state is failed or sending if any item is. The grid draws the media.
+ * the state is failed or sending if any item is. The album's own views draw
+ * the media: its grid, then its files.
  */
 const albumItem = (item: MessageItem): MessageItem => {
   const cached = bubbleItems.get(item)
@@ -243,11 +236,9 @@ const albumItem = (item: MessageItem): MessageItem => {
   const newest = album[album.length - 1]!
   const primary = album.find((row) => row.text.trim().length > 0) ?? lead
   const state = album.some((row) => row.state === "failed") ? "failed" : album.some((row) => row.state === "sending") ? "sending" : newest.state
-  // An album with files draws in a bubble, as a file does (Mac `MessageAlbumFilesView`); a grid alone has none.
-  const file = album.find((row) => row.media?.kind === "document")
   const bubble: MessageRow = {
     ...primary,
-    media: (file ?? lead).media,
+    media: lead.media,
     date: newest.date,
     ...(state ? { state } : {}),
   }
@@ -260,12 +251,12 @@ const albumItem = (item: MessageItem): MessageItem => {
   return result
 }
 
-/** A message with its sender, read from the sender's own user row; a service message once content is there. */
+/** A message with its sender, read from the sender's own user row; a service message as a centered line. */
 function ChatMessageItem(props: {
   item: MessageItem
   context: MessageRowContext
   store: ViewStore
-  content: ChatContent | undefined
+  env: ContentEnv | undefined
   messageRow: ((messageId: MessageID) => MessageRow | undefined) | undefined
   translation: RowTranslation | undefined
 }) {
@@ -273,10 +264,12 @@ function ChatMessageItem(props: {
   const user = () => props.store.row("user", message().fromId).get() as UserRow | undefined
   return (
     <Switch
-      fallback={<MessageItemRow item={props.item} context={props.context} sender={user()} translation={props.translation} />}
+      fallback={
+        <MessageItemRow item={props.item} context={props.context} store={props.store} sender={user()} translation={props.translation} />
+      }
     >
-      <Match when={message().service !== undefined && props.content}>
-        <ServiceItem item={props.item} context={props.context} content={props.content} sender={user()} translation={props.translation} />
+      <Match when={props.env && isServiceRow(message(), props.env) ? props.env : undefined}>
+        {(env) => <ServiceRow message={message()} env={env()} />}
       </Match>
       <Match when={message().replyToMessageId}>
         {(replyTo) => (
@@ -313,12 +306,22 @@ function ReplyingItemRow(props: {
     const repliedSender = props.store.row("user", quoted?.fromId ?? "").get() as UserRow | undefined
     return presentReply(props.replyTo, quoted, quoted && repliedSender ? presentSender(repliedSender) : undefined)
   }
-  return <MessageItemRow item={props.item} context={props.context} sender={props.sender} reply={reply()} translation={props.translation} />
+  return (
+    <MessageItemRow
+      item={props.item}
+      context={props.context}
+      store={props.store}
+      sender={props.sender}
+      reply={reply()}
+      translation={props.translation}
+    />
+  )
 }
 
 function MessageItemRow(props: {
   item: MessageItem
   context: MessageRowContext
+  store: ViewStore
   sender: UserRow | undefined
   reply?: ReturnType<typeof presentReply>
   translation?: RowTranslation | undefined
@@ -332,46 +335,26 @@ function MessageItemRow(props: {
     const translation = shown()
     return translation ? translatedRow(props.item.row, translation) : props.item.row
   }
+  const sender = () => (props.sender ? presentSender(props.sender) : undefined)
+  const via = () => {
+    const { via } = props.item.row
+    if (!via) return undefined
+    const bot = via.kind === "bot" ? (props.store.row("user", via.botUserId).get() as UserRow | undefined) : undefined
+    return presentVia(via, sender(), bot)
+  }
   return (
     <MessageRowView
       message={message()}
       firstInGroup={props.item.firstInGroup}
       lastInGroup={props.item.lastInGroup}
       context={props.context}
-      {...(props.sender ? { sender: presentSender(props.sender) } : {})}
-      {...(props.reply ? { reply: props.reply } : {})}
+      sender={sender()}
+      reply={props.reply}
+      via={via()}
     />
   )
 }
 
-/** A service row draws as a centered line once the content chunk is there; as a message row until then. */
-function ServiceItem(props: {
-  item: MessageItem
-  context: MessageRowContext
-  content: ChatContent | undefined
-  sender: UserRow | undefined
-  translation: RowTranslation | undefined
-}) {
-  const chunk = () => (props.content ? props.content.chunk : noChunk).get()
-  const env = () => (props.content ? props.content.env : noEnv).get()
-  // Keyed on the chunk (one module for the page): the row view is created once it is there.
-  const serviceChunk = () => {
-    const loaded = chunk()
-    const current = env()
-    return loaded && current && loaded.isServiceRow(props.item.row, current) ? loaded : undefined
-  }
-  return (
-    <Show
-      when={serviceChunk()}
-      keyed
-      fallback={<MessageItemRow item={props.item} context={props.context} sender={props.sender} translation={props.translation} />}
-    >
-      {(loaded) => <loaded.ServiceRowView message={props.item.row} env={env()!} />}
-    </Show>
-  )
-}
-
-const noChunk = { get: () => undefined, peek: () => undefined }
 const noVersion = { get: () => 0, peek: () => 0 }
 
 /** The row with its translation as its text: the same object for the same row and translation, so the row view sees no change. */
@@ -386,153 +369,34 @@ const translatedRow = (row: MessageRow, shown: ShownTranslation): MessageRow => 
   if (album) albumOfBubble.set(translated, album)
   return translated
 }
-const noEnv = noChunk
 
-/** One content slot: the content once its chunk is there, else a placeholder of the final size where it is known. */
-function ContentSlotItem(props: { message: MessageRow; slot: ContentSlot; content: ChatContent; highlightRanges?: FindRanges }) {
-  const env = () => props.content.env.get()
-  // The chunk once the environment is there too; keyed below (one module for the page).
-  const ready = () => (env() ? props.content.chunk.get() : undefined)
-  const album = () => (props.slot === "above" ? albumOfBubble.get(props.message) : undefined)
+/** Whether a message draws as a service row (a centered line) rather than a message row. */
+const isServiceRow = (message: MessageRow, env: ContentEnv): boolean => {
+  if (message.service === undefined) return false
+  const sender = env.names.user?.(message.fromId)?.name
+  return serviceRowModel(message, sender ? { sender } : {}) !== undefined
+}
+
+/** One content slot of a message row, or of an album: its photos and videos as one mosaic, its files. */
+function ContentSlotItem(props: { message: MessageRow; slot: ContentSlot; env: ContentEnv; highlightRanges?: FindRanges }) {
+  const album = () => (props.slot === "picture" || props.slot === "file" ? albumOfBubble.get(props.message) : undefined)
   return (
-    <Switch
+    <Show
+      when={album()}
       fallback={
-        <Show when={props.slot === "above"}>
-          <MediaPlaceholder message={props.message} previews={props.content.previews} />
-        </Show>
+        <MessageContent
+          message={props.message}
+          env={props.env}
+          sections={CONTENT_SLOT_SECTIONS[props.slot]}
+          {...(props.highlightRanges ? { highlightRanges: props.highlightRanges } : {})}
+        />
       }
     >
-      <Match when={album()}>
-        {(rows) => (
-          <Show when={ready()} keyed fallback={<AlbumPlaceholder rows={rows()} />}>
-            {(loaded) => <loaded.AlbumGridView rows={rows()} env={env()!} />}
-          </Show>
-        )}
-      </Match>
-      <Match when={ready()} keyed>
-        {(loaded) => (
-          <loaded.ContentSlotView
-            message={props.message}
-            slot={props.slot}
-            env={env()!}
-            {...(props.highlightRanges ? { highlightRanges: props.highlightRanges } : {})}
-          />
-        )}
-      </Match>
-    </Switch>
+      {(rows) => (
+        <Show when={props.slot === "picture"} fallback={<AlbumFiles rows={rows()} env={props.env} />}>
+          <AlbumGrid rows={rows()} env={props.env} />
+        </Show>
+      )}
+    </Show>
   )
 }
-
-/** An album's grid box until the content chunk is here, so the row keeps its final height. */
-function AlbumPlaceholder(props: { rows: readonly MessageRow[] }) {
-  const mosaic = () => albumGridMosaic(props.rows)
-  return (
-    <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
-      <div {...sx(styles.media, styles.rounded, dynamic.box(mosaic().width, mosaic().height))} />
-    </div>
-  )
-}
-
-/**
- * A photo's or video's box with its blurred preview, from the row alone
- * (`mediaFrame`, as the content view sizes and paints it), so the first
- * frame a row is on shows the preview whether or not the content chunk is
- * there yet; the preview's object URL is the one the content view reuses.
- */
-function MediaPlaceholder(props: { message: MessageRow; previews: ChatContent["previews"] }) {
-  const model = createMemo(() => mediaFrame(props.message))
-  const media = () => {
-    const current = model()
-    return current && (current.kind === "photo" || current.kind === "video" || current.kind === "gif") ? current : undefined
-  }
-  const file = () => {
-    const current = model()
-    return current?.kind === "document" ? current : undefined
-  }
-  const voice = () => {
-    const current = model()
-    return current?.kind === "voice" ? current : undefined
-  }
-  return (
-    <>
-      <Show when={voice()}>{(current) => <div {...sx(dynamic.box(current().width, current().height))} />}</Show>
-      {/* A file's name and size are in the row: its card reads before the chunk is here, at the size it keeps (`DocumentRow`). */}
-      <Show when={file()}>
-        {(current) => (
-          <div {...sx(styles.file, dynamic.file(current().height, current().minWidth))}>
-            <span aria-hidden="true" {...sx(styles.fileIcon, current().hasThumbnail && styles.fileThumbnail)} />
-            <span {...stylex.attrs(styles.fileText)}>
-              <span dir="auto" {...stylex.attrs(styles.fileName)}>
-                {displayFileName(current().name)}
-              </span>
-              <span {...stylex.attrs(styles.fileSize)}>{current().sizeText}</span>
-            </span>
-          </div>
-        )}
-      </Show>
-      <Show when={media()}>
-        {(model) => (
-          <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
-            <div {...sx(styles.media, !model().sticker && styles.rounded, dynamic.box(model().box.width, model().box.height))}>
-              {/* Keyed by the preview, so the layer attaches to the preview it shows. */}
-              <Show when={"preview" in model() ? model().preview : undefined} keyed>
-                {(preview) => <span ref={attach<HTMLSpanElement>(props.previews.part(preview))} {...stylex.attrs(styles.preview)} />}
-              </Show>
-            </div>
-          </div>
-        )}
-      </Show>
-    </>
-  )
-}
-
-const styles = stylex.create({
-  // `DocumentRow`'s layout; the trailing space is its Download button's.
-  file: { display: "flex", alignItems: "center", gap: space.md, boxSizing: "border-box", maxInlineSize: "100%", paddingInlineEnd: "30px" },
-  fileIcon: {
-    flexShrink: 0,
-    inlineSize: "36px",
-    blockSize: "36px",
-    borderRadius: "9999px",
-    backgroundColor: "color-mix(in srgb, currentColor 12%, transparent)",
-  },
-  fileThumbnail: { inlineSize: "70px", blockSize: "70px", borderRadius: "8px" },
-  fileText: { display: "flex", flexDirection: "column", minInlineSize: 0, gap: "1px" },
-  fileName: {
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-    fontSize: font.sizeBody,
-    fontWeight: font.weightMedium,
-    lineHeight: "16px",
-  },
-  fileSize: { fontSize: font.sizeCallout, lineHeight: "15px", opacity: 0.6, fontVariantNumeric: "tabular-nums" },
-  placeholder: { display: "flex", flexDirection: "column", alignItems: "flex-start", minInlineSize: 0, maxInlineSize: "100%" },
-  media: {
-    position: "relative",
-    display: "block",
-    flexShrink: 0,
-    maxInlineSize: "100%",
-    overflow: "hidden",
-    isolation: "isolate",
-    backgroundColor: `color-mix(in srgb, ${color.label} 8%, transparent)`,
-  },
-  // The content view's media corner (`mediaMetrics.cornerRadius`).
-  rounded: { borderRadius: "13px" },
-  // The content view's preview layer (`MediaViews.tsx`, `styles.preview`).
-  preview: {
-    position: "absolute",
-    inset: 0,
-    inlineSize: "100%",
-    blockSize: "100%",
-    backgroundSize: "cover",
-    backgroundPosition: "center",
-    filter: "blur(12px)",
-    transform: "scale(1.12)",
-  },
-})
-
-const dynamic = stylex.create({
-  file: (height: number, minWidth: number) => ({ blockSize: `${height}px`, minInlineSize: `${minWidth}px` }),
-  box: (width: number, height: number) => ({ inlineSize: `${width}px`, aspectRatio: `${width} / ${height}` }),
-})

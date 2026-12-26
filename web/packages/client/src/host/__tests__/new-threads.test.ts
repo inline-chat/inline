@@ -66,7 +66,7 @@ describe("a thread the server is still making", () => {
     await mh.until(() => mh.ui.list(6).length === 2, "both messages in the window")
     expect(shown(mh)).toEqual([["Hello", "sending"], ["Second", "sending"]])
     expect(mh.model.chats.has(BigInt(chatId))).toBe(false)
-    expect(mh.results(tx("new"))).toEqual([])
+    expect(mh.results(tx("new"))).toEqual(["accepted"])
 
     expect(await mh.final(tx("new"))).toMatchObject({ status: "confirmed", created: { chatId } })
     expect(mh.model.chats.has(BigInt(chatId))).toBe(true)
@@ -174,5 +174,61 @@ describe("a thread the server is still making", () => {
     await mh.synced()
     expect(refused(mh)).toEqual([])
     expect(onServer(mh, chatId)).toEqual(["Hello", "Second"])
+  })
+})
+
+describe("a thread without a title", () => {
+  it("opens at once, takes its first message, and sends that once when it is there", async () => {
+    const mh = await boot()
+    mh.intent(tx("new"), { kind: "createThread", placeholderTitle: "Hello" })
+    await mh.until(() => mh.ui.result(tx("new")) !== undefined, "an answer")
+    const answer = mh.ui.result(tx("new"))!
+    expect(answer).toMatchObject({ status: "accepted", created: { chatId: expect.any(String) } })
+    const { chatId } = answer.created!
+    open(mh, chatId!)
+    write(mh, chatId!, "101", "Hello")
+    await mh.until(() => shown(mh).length === 1, "the message in the window")
+    expect(mh.model.chats.has(BigInt(chatId!))).toBe(false)
+    expect(await mh.final(tx("new"))).toMatchObject({ status: "confirmed", created: { chatId } })
+    expect(await mh.final(tx("101"))).toMatchObject({ status: "confirmed" })
+    await mh.synced()
+    expect(refused(mh)).toEqual([])
+    expect(onServer(mh, chatId!)).toEqual(["Hello"])
+    expect(mh.model.rpcLog.filter(({ method }) => method === Method.SEND_MESSAGE)).toHaveLength(1)
+  })
+
+  it("opens offline too, and is made and written in when the connection is back", async () => {
+    const mh = await boot()
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+    await mh.until(() => mh.ui.core(1)?.connection === "waitingForNetwork", "offline")
+    mh.intent(tx("new"), { kind: "createThread", placeholderTitle: "Hello" })
+    const chatId = (await mh.final(tx("new"))).created!.chatId!
+    open(mh, chatId)
+    write(mh, chatId, "101", "Hello")
+    await mh.until(() => shown(mh).length === 1, "the message in the window")
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+    expect(await mh.final(tx("101"))).toMatchObject({ status: "confirmed" })
+    await mh.synced()
+    expect(onServer(mh, chatId)).toEqual(["Hello"])
+  })
+
+  it("is untitled for the server, and called what the page says until it has a name", async () => {
+    const mh = await boot()
+    const asked: unknown[] = []
+    const { respond } = mh
+    mh.respond = (method, input) => {
+      if (input.oneofKind === "createChat") asked.push([input.createChat.title, input.createChat.placeholderTitle])
+      return respond?.(method, input)
+    }
+    mh.ui.subscribeTo(4, { kind: "sidebar", mode: "inbox" })
+    mh.intent(tx("named"), { kind: "createThread", placeholderTitle: "Look at this" })
+    const chats = () => [...mh.ui.state.rows.values()].filter((row): row is ChatRow => row.kind === "chat").map((row) => row.title)
+    await mh.until(() => chats().includes("Look at this"), "the thread in the sidebar")
+    expect((await mh.final(tx("named"))).status).toBe("confirmed")
+    mh.intent(tx("bare"), { kind: "createThread" })
+    expect((await mh.final(tx("bare"))).status).toBe("confirmed")
+    mh.intent(tx("titled"), { kind: "createThread", title: "Launch", placeholderTitle: "Look at this" })
+    expect((await mh.final(tx("titled"))).status).toBe("confirmed")
+    expect(asked).toEqual([[undefined, "Look at this"], [undefined, undefined], ["Launch", undefined]])
   })
 })

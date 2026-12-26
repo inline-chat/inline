@@ -23,8 +23,7 @@
  * replaces it when the user continues.
  */
 
-import { attach } from "@inline/reactive/solid"
-import { Button } from "@inline/ui/solid"
+import { attach, Contained } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -32,11 +31,21 @@ import type { AccountSession } from "@inline/view/features"
 import { Dynamic, type JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { Match, Show, Switch } from "solid-js"
+import { Problem } from "./Problem"
 import type { AppServices } from "./services"
 import type { LazySignIn } from "./signin-loader"
-import { eraseIncompleteText } from "./status"
+import { loadAgain } from "./views"
 
+/** The gate, and in its place a way to start again if it, the sidebar or a layer over the panes throws. */
 export function App(props: { services: AppServices }) {
+  return (
+    <Contained fallback={<Problem text="Something went wrong." action="Reload" onAction={() => props.services.reload()} />}>
+      <Gate services={props.services} />
+    </Contained>
+  )
+}
+
+function Gate(props: { services: AppServices }) {
   const phase = () => props.services.runtime.app.phase.get()
   /** The sign-in model on screen: signed out, or a new account's setup step held after it signed in. */
   const signIn = (): LazySignIn | undefined => {
@@ -90,79 +99,26 @@ function SigningOutFrame(props: { services: AppServices }) {
 }
 
 function LoadFailed(props: { services: AppServices; failed: () => boolean; load: () => Promise<unknown> }) {
-  const again = async () => {
-    await props.load()
-    // After a deploy the host has only the new build's files, and nothing here is lost with a reload.
-    if (props.failed() && navigator.onLine) props.services.reload()
-  }
-  return (
-    <div role="alert" {...stylex.attrs(styles.frame, styles.column)}>
-      <p {...stylex.attrs(styles.frameText)}>Inline couldn't load. Check your connection and try again.</p>
-      <Button variant="primary" onClick={() => void again()}>
-        Try Again
-      </Button>
-    </div>
-  )
+  // Nothing is on screen yet that a reload could lose.
+  const again = () => void loadAgain({ failed: props.failed, load: props.load }, { reload: () => props.services.reload() })
+  return <Problem text="Inline couldn't load. Check your connection and try again." action="Try Again" onAction={again} />
 }
 
-/** Google and Apple through the API's web hand-off (`return_to`, server `supportedWebReturnUrl`). */
-const WEB_PROVIDERS = ["google", "apple"] as const
-
 function SignInGate(props: { services: AppServices; signIn: LazySignIn }) {
-  const Screen = () => props.services.views.signIn.value.get()
+  const Page = () => props.services.views.signIn.value.get()
   const model = () => props.signIn.model.get()
   const failed = () => !!props.services.views.signIn.error.get() || !!props.signIn.error.get()
-  const reason = () => props.services.runtime.signedOutReason.get()
-  const eraseIncomplete = () => props.services.runtime.eraseIncomplete.get()
-  const marker = (_element: HTMLElement) => {
-    props.services.runtime.metrics.markAfterPaint("signInPaint")
-    props.services.warmup.painted()
-  }
   const load = () => Promise.all([props.services.views.signIn.load(), props.signIn.retry()])
   return (
     <Show
-      when={Screen() && model() ? { Screen: Screen()!, model: model()! } : undefined}
+      when={Page() && model() ? { Page: Page()!, model: model()! } : undefined}
       fallback={
         <Show when={failed()} fallback={<NeutralFrame label="Opening Inline" />}>
           <LoadFailed services={props.services} failed={failed} load={load} />
         </Show>
       }
     >
-      {(loaded) => (
-        <div ref={attach(marker)} {...stylex.attrs(styles.signIn)}>
-          <Show when={reason() || eraseIncomplete()}>
-            <div role="status" {...stylex.attrs(styles.notice)}>
-              <span>
-                {reason() === "revoked"
-                  ? "This session was ended. Sign in again to continue."
-                  : reason() === "elsewhere"
-                    ? "You were signed out in another tab or window."
-                    : reason() === "unreadable"
-                      ? "Inline couldn't read your saved session. Reload to try again before signing in."
-                      : null}
-                {reason() && eraseIncomplete() ? " " : null}
-                {eraseIncomplete() ? `${eraseIncompleteText.title} ${eraseIncompleteText.body}` : null}
-              </span>
-              <Show when={reason() === "unreadable"}>
-                <Button size="small" onClick={() => props.services.reload()}>
-                  Reload
-                </Button>
-              </Show>
-              <Button variant="plain" size="small" onClick={() => props.services.runtime.dismissSignedOutReason()}>
-                Dismiss
-              </Button>
-            </div>
-          </Show>
-          <div {...stylex.attrs(styles.signInScreen)}>
-            <Dynamic
-              component={loaded().Screen}
-              model={loaded().model}
-              codeLength={props.services.codeLength}
-              enabledProviders={WEB_PROVIDERS}
-            />
-          </div>
-        </div>
-      )}
+      {(loaded) => <Dynamic component={loaded().Page} services={props.services} model={loaded().model} />}
     </Show>
   )
 }
@@ -218,9 +174,6 @@ const styles = stylex.create({
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
   },
-  column: {
-    flexDirection: "column",
-  },
   contents: {
     display: "contents",
   },
@@ -234,28 +187,5 @@ const styles = stylex.create({
     overflow: "hidden",
     clipPath: "inset(50%)",
     whiteSpace: "nowrap",
-  },
-  signIn: {
-    display: "flex",
-    flexDirection: "column",
-    blockSize: "100%",
-    backgroundColor: color.windowBackground,
-  },
-  signInScreen: {
-    flexGrow: 1,
-    minBlockSize: 0,
-    overflowY: "auto",
-  },
-  notice: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: space.md,
-    paddingBlock: space.sm,
-    paddingInline: space.xl,
-    backgroundColor: color.controlHover,
-    color: color.label,
-    fontFamily: font.familySystem,
-    fontSize: font.sizeCallout,
   },
 })

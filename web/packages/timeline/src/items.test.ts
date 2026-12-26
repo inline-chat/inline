@@ -104,7 +104,7 @@ describe("day separators", () => {
   })
 })
 
-describe("the unread line (Mac ChatUnreadOpening, rule 1)", () => {
+describe("the unread line (Mac ChatUnreadOpening)", () => {
   it("sits above the first message after the boundary", () => {
     const rows = [msg(1), msg(2), msg(3)]
     const result = build(rows, { unread: { boundary: mid(1) } })

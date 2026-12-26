@@ -112,6 +112,24 @@ describe("mention suggestions: order (Mac MentionCompletionCandidate.precedes)",
     stop()
   })
 
+  it("puts a pinned direct chat before one written to later", async () => {
+    const direct = (pinned: boolean): DirectPeer[] => [
+      { userId: uid(6), lastMessageDate: 100 },
+      { userId: uid(8), lastMessageDate: 50, pinned },
+    ]
+    for (const [pinned, order] of [
+      [true, ["Yuki 由紀", "Émile Borel"]],
+      [false, ["Émile Borel", "Yuki 由紀"]],
+    ] as const) {
+      const { m, stop, t } = await setup({ direct: direct(pinned) })
+      expect(titles(m.suggest(at(""))).filter((title) => (order as readonly string[]).includes(title))).toEqual(order)
+      stop()
+      m.dispose()
+      participants?.dispose()
+      t.dispose()
+    }
+  })
+
   it("buckets matches the Mac way: exact username, exact name, whole words, prefix, then descriptions", async () => {
     const { m, stop } = await setup()
     expect(titles(m.rows("zoe"))).toEqual(["Zoë"])
@@ -191,7 +209,7 @@ describe("mention suggestions: updating", () => {
   })
 })
 
-describe("mention add policy (rule 14)", () => {
+describe("mention add policy", () => {
   const base = {
     isThread: true,
     isPublic: false,

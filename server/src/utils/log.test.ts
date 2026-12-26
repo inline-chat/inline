@@ -2,6 +2,28 @@ import { describe, expect, it, spyOn } from "bun:test"
 import * as Sentry from "@sentry/bun"
 import { beforeSendLog, Log, LogLevel, redactString, redactValue } from "./log"
 
+describe("billing credentials in diagnostics", () => {
+  it("removes payment links, signed headers and review keys in structured logs and errors", () => {
+    const secret = "unpublished-test-marker"
+    const sig = "t=1700000000,v1=" + "a".repeat(64)
+    for (const host of ["billing", "invoice", "checkout", "buy", "pay"]) {
+      const url = `https://${host}.stripe.com/p/${secret}?id=${secret}#${secret}`
+      const error = redactValue(new Error(`unavailable ${url} retry reviewKey=${secret} ${sig}`)) as Error
+      expect(error.message).not.toContain(secret)
+      expect(error.message).not.toContain(sig)
+      expect(error.message).toContain("retry")
+      const output = JSON.stringify(redactValue({ checkoutUrl: url, review_key: secret, reviewKey: secret,
+        headers: { "Stripe-Signature": sig, "checkout-signature": secret } }))
+      expect(output).not.toContain(secret)
+      expect(output).not.toContain(sig)
+    }
+    for (const prefix of ["cs" + "_test_", "sk" + "_live_", "rk" + "_test_", "wh" + "sec_"]) {
+      expect(redactString("provider error " + prefix + secret)).not.toContain(secret)
+    }
+    expect(redactString("https://docs.stripe.com/api")).toBe("https://docs.stripe.com/api")
+  })
+})
+
 describe("log levels", () => {
   it("constructs the shared logger with the configured default level", () => {
     expect(Reflect.get(Log.shared, "logLevel")).toBe(Reflect.get(Log, "logLevel"))

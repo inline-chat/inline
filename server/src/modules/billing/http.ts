@@ -46,8 +46,7 @@ export const handleBillingWebhook = async (request: Request): Promise<Response> 
     log.error("billing notification failed", {
       event: event.id,
       type: event.type,
-      code: error instanceof CheckoutServiceError ? error.code : undefined,
-      error,
+      code: error instanceof CheckoutServiceError ? error.code : "notification_failed",
     })
     return json({ error: "billing_notification_failed" }, 500)
   }

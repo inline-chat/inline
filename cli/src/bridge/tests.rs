@@ -599,6 +599,39 @@ fn loading_follows_chatgpt_moving_its_bundled_codex() {
     assert_eq!(loaded.providers[0].executable, moved);
 }
 
+#[cfg(unix)]
+#[test]
+fn loading_follows_a_codex_update_that_deleted_the_saved_release() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = fs::canonicalize(directory.path()).expect("root");
+    let bin = root.join("bin");
+    let updated = root.join("releases/0.177.0/bin/codex");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::create_dir_all(updated.parent().expect("release")).expect("release");
+    fs::write(&updated, "").expect("codex");
+    set_file_mode(&updated, 0o755).expect("make executable");
+    std::os::unix::fs::symlink(&updated, bin.join("codex")).expect("command");
+    let deleted = root.join("releases/0.176.0/bin/codex");
+    let (mut account, _) = account_fixture();
+    account.providers[0].executable = deleted.clone();
+    for provider_id in ["dots", "claude"] {
+        account.providers.push(ProviderInstallationConfig {
+            provider_id: provider_id.to_string(),
+            ..account.providers[0].clone()
+        });
+    }
+
+    follow_moved_codex_executables(&mut account, || vec![bin.clone()]);
+
+    // The Dot runs Codex to sign in; no other agent runs it.
+    let command = bin.join("codex");
+    let executables = account.providers.iter().map(|it| it.executable.clone());
+    assert_eq!(
+        executables.collect::<Vec<_>>(),
+        [command.clone(), command, deleted]
+    );
+}
+
 #[test]
 fn interrupted_first_setup_ignores_orphaned_secrets_and_retries_cleanly() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -691,8 +724,6 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
             "new",
             "fork",
             "stop",
-            "pause",
-            "resume",
             "queue",
             "model",
             "reasoning",
@@ -726,8 +757,11 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
         .into_iter()
         .map(|command| command.command)
         .collect::<Vec<_>>();
-    for required in ["sessions", "review", "resume", "stop", "release"] {
+    for required in ["sessions", "review", "stop", "release"] {
         assert!(codex_names.iter().any(|name| name == required));
+    }
+    for gone in ["pause", "resume"] {
+        assert!(!codex_names.iter().any(|name| name == gone));
     }
 }
 

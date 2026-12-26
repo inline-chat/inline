@@ -289,7 +289,7 @@
       ]
     },
     {
-      "name": "pause cancels queued input, kept pending in Inline",
+      "name": "stop can cancel queued input too",
       "op": {
         "op": "interrupt",
         "cancel_queued": true

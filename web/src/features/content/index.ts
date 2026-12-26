@@ -2,7 +2,7 @@
  * Message content views: media, rich blocks, attachments, bot buttons,
  * service rows and the lines around a message. Views render the render
  * models from `@inline/chat-ui`; the framework-free controllers here own
- * loading, playback, forms and timers. See README.md.
+ * loading, playback, forms and timers.
  */
 
 export {
@@ -17,7 +17,6 @@ export {
 } from "./buttons"
 export { type ContentModels, ContentMemo, DisclosureState, hasContent } from "./content-memo"
 export {
-  type ContentDebug,
   type ContentEnv,
   type ContentEnvInput,
   type ContentHandlers,
@@ -53,10 +52,11 @@ export { type VoiceNote, VoicePlayback, type VoicePlaybackOptions, type VoiceSta
 
 export { ExternalTaskCard, Attachments, UrlPreviewCard } from "./AttachmentViews"
 export { BlockView, RichBlocks, StatusBadge } from "./BlockViews"
-export { ActionButton, ButtonRows, CardButtons } from "./ButtonViews"
+export { ButtonRows, CardButtons } from "./ButtonViews"
 export { FormView } from "./FormView"
-export { Album, BlockImage, DocumentRow, PhotoBox, VisualMedia, VoiceRow } from "./MediaViews"
-export { AlbumGrid } from "./AlbumGrid"
+export { Album, BlockImage, DocumentRow, PhotoBox, VisualMedia } from "./MediaViews"
+export { VoiceRow } from "./VoiceRow"
+export { AlbumFiles, AlbumGrid } from "./AlbumGrid"
 export {
   allSections,
   type ContentSection,
@@ -67,4 +67,4 @@ export {
 export { RichTextView } from "./RichText"
 export { downloadFraction, downloadSizeText, MINIMUM_RING_FRACTION, showsUpload, uploadFraction } from "./transfer"
 export { DownloadButton, DownloadOverlay, UploadOverlay } from "./TransferViews"
-export { ForwardLine, RepliesSummary, ServiceRow, type ServiceRowProps, ViaLine } from "./ServiceViews"
+export { ForwardLine, RepliesSummary, ServiceRow, type ServiceRowProps } from "./ServiceViews"

@@ -536,33 +536,51 @@ fn interrupted_turns_close_their_open_work() {
 fn failures_and_retries_are_reported() {
     let mut mapper = mapper();
     mapper.apply(&durable(1, "session.execution.started", json!({})));
-    let retry = mapper.apply(&durable(
-        2,
-        "session.retry.scheduled",
-        json!({
-            "assistantMessageID": "m", "attempt": 2, "at": 1_800_000_000_000i64,
-            "error": {"type": "RateLimitError", "message": "Too many requests", "status": 429}
-        }),
-    ));
-    assert!(matches!(
-        &retry[1],
-        Event::State {
-            state: RunState::Waiting {
-                on: WaitingOn::Limit {
-                    resets_at: Some(1_800_000_000)
-                }
-            }
-        }
-    ));
-    let resumed = mapper.apply(&durable(3, "session.step.started", json!({"assistantMessageID": "m2", "agent": "build", "model": {"providerID": "p", "id": "m"}})));
-    assert_eq!(
-        resumed[0],
-        Event::State {
-            state: RunState::Working
-        }
+    // OpenCode tries again by itself, for a rate limit as for a lost network:
+    // the progress says so, and nothing waits on a usage limit.
+    for (seq, wait, error, shown) in [
+        (
+            2,
+            2_304,
+            json!({"type": "provider.rate-limit", "message": "Too many requests", "status": 429}),
+            "Retrying in 3 s (attempt 2) · Too many requests",
+        ),
+        (
+            3,
+            900_000,
+            json!({"type": "provider.rate-limit", "message": "Too many requests", "status": 429}),
+            "Retrying in 15 min (attempt 3) · Too many requests",
+        ),
+        (
+            4,
+            1_730,
+            json!({"type": "provider.transport", "message": "ECONNREFUSED: Unable to connect."}),
+            "Retrying in 2 s (attempt 4) · ECONNREFUSED: Unable to connect.",
+        ),
+    ] {
+        let retry = mapper.apply(&durable(
+            seq,
+            "session.retry.scheduled",
+            json!({
+                "assistantMessageID": "m", "attempt": seq, "error": error,
+                "at": 1_700_000_000_000u64 + seq * 1000 + wait,
+            }),
+        ));
+        let [Event::Notice(notice)] = retry.as_slice() else {
+            panic!("a retry is only a live status: {retry:?}");
+        };
+        assert_eq!(notice.code, LIVE_STATUS_NOTICE);
+        assert_eq!(notice.message.as_deref(), Some(shown));
+    }
+    // Each attempt starts a step, so that alone says nothing has worked yet.
+    let next = mapper.apply(&durable(5, "session.step.started", json!({"assistantMessageID": "m2", "agent": "build", "model": {"providerID": "p", "id": "m"}})));
+    assert!(
+        !next
+            .iter()
+            .any(|event| matches!(event, Event::Notice(_) | Event::State { .. }))
     );
     let failed = mapper.apply(&durable(
-        4,
+        6,
         "session.execution.failed",
         json!({"error": {"type": "ProviderError", "message": "context too long"}}),
     ));
@@ -684,6 +702,50 @@ fn question_forms_round_trip_typed_answers() {
     assert_eq!(
         form_answer(&form["fields"], &[answer("q0", &["DuckDB"])]).unwrap()["q0"],
         "DuckDB"
+    );
+}
+
+/// OpenCode does not say which session an MCP server asks for, only the folder.
+#[test]
+fn an_mcp_question_shows_where_the_agent_works() {
+    let asked = |id: &str, folder: &str| {
+        json!({"id": "evt_f", "type": "form.created", "location": {"directory": folder},
+            "data": {"form": {"id": id, "sessionID": "global",
+                "title": "lab is requesting input",
+                "metadata": {"kind": "mcp-elicitation", "server": "lab", "message": "Which account?"},
+                "fields": [{"key": "account", "type": "string", "required": true}]}}})
+    };
+    let settled = |kind: &str, id: &str| json!({"id": "evt_g", "type": kind, "data": {"id": id, "sessionID": "global"}});
+    let mut mapper = mapper();
+    assert!(mapper.apply(&asked("frm_idle", "/work/app")).is_empty());
+    mapper.apply(&durable(2, "session.execution.started", json!({})));
+    assert!(mapper.apply(&asked("frm_other", "/work/else")).is_empty());
+    let shown = mapper.apply(&asked("frm_1", "/work/app"));
+    assert!(
+        matches!(&shown[..], [Event::Interaction(Interaction {
+            kind: InteractionKind::Question { form }, turn: Some(_), ..
+        })] if form.title.as_deref() == Some("lab: Which account?")),
+        "{shown:?}"
+    );
+    // Listed again after a reconnect.
+    assert!(mapper.apply(&asked("frm_1", "/work/app")).is_empty());
+    assert!(matches!(
+        &mapper.apply(&settled("form.replied", "frm_1"))[..],
+        [Event::InteractionClosed {
+            by: ClosedBy::External,
+            ..
+        }]
+    ));
+    assert!(
+        mapper
+            .apply(&settled("form.replied", "frm_other"))
+            .is_empty()
+    );
+    mapper.apply(&asked("frm_2", "/work/app"));
+    let ended = mapper.apply(&durable(3, "session.execution.interrupted", json!({})));
+    assert!(
+        matches!(&ended[0], Event::InteractionClosed { id, .. } if id.as_str() == "frm_2"),
+        "{ended:?}"
     );
 }
 

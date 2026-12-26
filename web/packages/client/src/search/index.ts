@@ -1,7 +1,6 @@
 /**
  * Local message search: an FTS5 index in the replica, kept in step with
- * message rows, and the queries Quick Search and find in chat need. See
- * README.md.
+ * message rows, and the queries Quick Search and find in chat need.
  */
 export {
   COUNT_CAP,

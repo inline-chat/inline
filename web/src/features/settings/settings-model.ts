@@ -1,47 +1,33 @@
 /**
- * The settings region's model: which page is listed as current, the search
- * field and its results, revealing a searched row, and which column shows
- * at a narrow width. Framework-free; the view renders it and hands it
+ * Settings' model: which page shows, the search field and its results, and
+ * revealing a searched row. Framework-free; the view renders it and hands it
  * elements through parts.
  *
- * The page itself is not owned here: it comes from the `settings`
- * destination, and choosing a page calls `onNavigate`, so the URL and Back go
- * through the workspace. `destination(page)` is the part the view attaches to
- * keep the page list in step when the destination changes from outside
- * (Back, Forward, a link).
+ * The page is not owned here: it is the `settings` destination's, and choosing
+ * one calls `onNavigate`, so the address and Back go through the workspace.
  */
 
 import { computed, effect, signal, type ReadSignal } from "@inline/reactive"
 import { ListboxController, systemClock, type Clock, type Part, type PlatformKind, type TimerHandle } from "@inline/ui"
 import { isComposingEvent, type SettingsPage } from "@inline/view"
-import {
-  findItem,
-  resolvePage,
-  SETTINGS_ITEMS,
-  visiblePages,
-  type ResolvedPage,
-  type SettingsItemSpec,
-  type SettingsPageId,
-  type SettingsPageSpec,
-} from "./catalog"
+import { DEFAULT_SETTINGS_PAGE, findItem, isSettingsPageId, SETTINGS_ITEMS, SETTINGS_PAGES, type SettingsPageId } from "./catalog"
 import { buildSearchIndex, searchSettings, type SettingsSearchEntry } from "./search"
 
 /** How long a revealed row stays highlighted (the Mac app's 1.2 s). */
 export const REVEAL_HIGHLIGHT_MS = 1200
 
-export type NarrowView = "list" | "page"
-
 export type SettingsModelOptions = {
-  /** The destination's page at creation. */
-  readonly page: SettingsPage | undefined
-  readonly hasAccount: boolean
-  /** Change the destination's page: the shell opens `{ kind: "settings", page }` in this pane. */
-  readonly onNavigate: (page: SettingsPage) => void
+  /** The destination's page: undefined for `/settings`. */
+  readonly page: ReadSignal<SettingsPage | undefined>
+  /** One column (a phone): the list of pages, or one of them. */
+  readonly narrow: ReadSignal<boolean>
+  /** Go to this page's address. */
+  readonly onNavigate: (page: SettingsPageId) => void
+  /** From a page back to the list, in one column. */
+  readonly onShowList: () => void
   readonly clock?: Clock
-  /** For the listboxes' Cmd or Ctrl handling. */
+  /** For the results' Cmd or Ctrl handling. */
   readonly platform?: PlatformKind
-  /** Rows to index. Default: every row in the catalog. */
-  readonly items?: readonly SettingsItemSpec[]
 }
 
 /** The minimal element surface the model touches, so tests can pass plain objects. */
@@ -52,78 +38,51 @@ type RevealTarget = Pick<HTMLElement, "querySelector"> & {
 const FOCUSABLE =
   'input:not([disabled]), button:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
 
+/** On each link of the page list, with its page's ID. */
+export const PAGE_LINK_ATTRIBUTE = "data-settings-page"
+
 export class SettingsModel {
-  readonly pages: readonly SettingsPageSpec[]
-  readonly index: readonly SettingsSearchEntry[]
-  /** The destination's page as last synced (undefined for `/settings`). */
-  readonly destinationPage: ReadSignal<SettingsPage | undefined>
-  readonly resolved: ReadSignal<ResolvedPage>
+  readonly index: readonly SettingsSearchEntry[] = buildSearchIndex(SETTINGS_PAGES, SETTINGS_ITEMS)
+  /** The page on screen; undefined while a phone shows the list. An address the web has no page for opens the default one. */
+  readonly current: ReadSignal<SettingsPageId | undefined>
+  readonly narrow: ReadSignal<boolean>
   readonly query: ReadSignal<string>
   readonly searching: ReadSignal<boolean>
   readonly results: ReadSignal<readonly SettingsSearchEntry[]>
-  /** At a narrow width, which column shows. Ignored when both fit. */
-  readonly narrowView: ReadSignal<NarrowView>
-  /** The page list: arrows move the selection and the destination with it, as in the Mac sidebar. */
-  readonly pageList: ListboxController
   /** Search results, driven from the search field (APG combobox with an always-visible listbox). */
   readonly resultList: ListboxController
-  /**
-   * An element around the page list (the kit `Listbox` attaches
-   * `pageList.root` itself): a click on a page shows it at a narrow width,
-   * where arrow keys only move through the list.
-   */
-  readonly pageListFrame: Part
+  /** Around the page links: arrows, Home and End move through them, and the page with them beside it, as in the Mac sidebar. */
+  readonly pageList: Part
   /** The search `<input>`. */
   readonly searchField: Part
 
   readonly #options: SettingsModelOptions
   readonly #clock: Clock
-  readonly #destination = signal<SettingsPage | undefined>(undefined)
   readonly #query = signal("")
-  readonly #narrowView = signal<NarrowView>("list")
   readonly #highlighted = signal<string | null>(null)
   readonly #highlightSignals = new Map<string, ReadSignal<boolean>>()
   readonly #rows = new Map<string, RevealTarget>()
   readonly #rowParts = new Map<string, Part>()
-  readonly #destinationParts = new Map<string, Part>()
   readonly #timers = new Set<TimerHandle>()
   #highlightTimer: TimerHandle | null = null
   #pending: { readonly id: string; readonly focus: boolean } | null = null
-  #requested: SettingsPage | undefined
-  #syncing = false
-  #pageListFrame: HTMLElement | null = null
+  #list: HTMLElement | null = null
+  /** The page a phone came back to the list from. */
+  #last: SettingsPageId = DEFAULT_SETTINGS_PAGE
   #disposed = false
 
   constructor(options: SettingsModelOptions) {
     this.#options = options
     this.#clock = options.clock ?? systemClock
-    this.pages = visiblePages({ hasAccount: options.hasAccount })
-    this.index = buildSearchIndex(this.pages, options.items ?? SETTINGS_ITEMS)
-    this.#destination.set(options.page)
-    this.#narrowView.set(options.page === undefined ? "list" : "page")
-    this.destinationPage = this.#destination
-    this.resolved = computed(() => resolvePage(this.#destination.get(), this.pages))
+    this.narrow = options.narrow
+    this.current = computed(() => {
+      const page = options.page.get()
+      return isSettingsPageId(page) ? page : options.narrow.get() ? undefined : DEFAULT_SETTINGS_PAGE
+    })
     this.query = this.#query
     this.searching = computed(() => this.#query.get().trim() !== "")
     this.results = computed(() => searchSettings(this.#query.get(), this.index))
-    this.narrowView = this.#narrowView
 
-    const initial = resolvePage(options.page, this.pages)
-    this.pageList = new ListboxController({
-      items: () => this.pages.map((page) => ({ id: page.id, label: page.title })),
-      selectionMode: "single",
-      selected: initial.kind === "page" ? [initial.id] : [],
-      selectionFollowsFocus: true,
-      onSelectionChange: (selected) => {
-        if (this.#syncing) return
-        const [id] = selected
-        if (id !== undefined) this.#navigate(id as SettingsPageId)
-      },
-      onAction: (id) => this.openPage(id as SettingsPageId),
-      label: "Settings pages",
-      ...(options.platform ? { platform: options.platform } : {}),
-      clock: this.#clock,
-    })
     this.resultList = new ListboxController({
       items: () => this.results.get().map((result) => ({ id: result.id, label: result.title })),
       selectionMode: "none",
@@ -135,17 +94,17 @@ export class SettingsModel {
       clock: this.#clock,
     })
 
-    this.pageListFrame = {
+    this.pageList = {
       attach: (element) => {
-        this.#pageListFrame = element
-        const onClick = (event: Event) => {
-          const target = event.target as Element | null
-          if (target?.closest?.('[role="option"]')) this.#narrowView.set("page")
+        this.#list = element
+        const onKeyDown = (event: KeyboardEvent) => {
+          if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          if (this.#step(event)) event.preventDefault()
         }
-        element.addEventListener("click", onClick)
+        element.addEventListener("keydown", onKeyDown)
         return () => {
-          element.removeEventListener("click", onClick)
-          if (this.#pageListFrame === element) this.#pageListFrame = null
+          element.removeEventListener("keydown", onKeyDown)
+          if (this.#list === element) this.#list = null
         }
       },
     }
@@ -182,61 +141,25 @@ export class SettingsModel {
     }
   }
 
-  /** The current page as the view should render it. */
-  current(): ResolvedPage {
-    return this.resolved.peek()
-  }
-
-  /**
-   * The part that keeps the list in step with the destination. The view
-   * makes a page body per destination page and attaches `destination(page)`
-   * to it, so the sync runs once the body is in the document, not during render.
-   */
-  destination(page: SettingsPage | undefined): Part {
-    const key = page ?? ""
-    let part = this.#destinationParts.get(key)
-    if (!part) {
-      part = {
-        attach: () => {
-          this.syncDestination(page)
-          return () => undefined
-        },
-      }
-      this.#destinationParts.set(key, part)
-    }
-    return part
-  }
-
-  /** The destination changed (or is confirmed). Updates the list without navigating again. */
-  syncDestination(page: SettingsPage | undefined): void {
-    if (this.#disposed) return
-    const echo = page !== undefined && page === this.#requested
-    this.#requested = undefined
-    if (page === this.#destination.peek()) return
-    this.#destination.set(page)
-    const resolved = resolvePage(page, this.pages)
-    this.#syncing = true
-    try {
-      this.pageList.selection.set(resolved.kind === "page" ? [resolved.id] : [])
-    } finally {
-      this.#syncing = false
-    }
-    // Move the keyboard cursor only once the list has one: the kit draws the active option outlined.
-    if (resolved.kind === "page" && this.pageList.activeId.peek() !== null) this.pageList.setActive(resolved.id)
-    // Our own navigation keeps the narrow column as it is; one from outside shows what it opened.
-    if (!echo) this.#narrowView.set(page === undefined ? "list" : "page")
-  }
-
-  /** The user chose a page (click, Enter, a search result): show it. */
-  openPage(page: SettingsPageId): void {
-    this.#narrowView.set("page")
-    if (page !== this.#destination.peek()) this.#navigate(page)
-  }
-
-  /** The narrow layout's back control: show the list and focus it. */
+  /** From a page back to the list, in one column. */
   showList(): void {
-    this.#narrowView.set("list")
-    this.#later(() => this.#pageListBox()?.focus({ preventScroll: true }))
+    this.#last = this.current.peek() ?? this.#last
+    this.#options.onShowList()
+    // Once the list shows again.
+    this.#later(() => this.focusList())
+  }
+
+  /** The user chose a page. */
+  openPage(page: SettingsPageId): void {
+    if (page !== this.current.peek()) this.#options.onNavigate(page)
+  }
+
+  /** Focus the page list at the page on screen, or the one a phone came back from. False while the list is not there. */
+  focusList(): boolean {
+    const page = this.current.peek() ?? this.#last
+    const link = this.#links().find((link) => link.getAttribute(PAGE_LINK_ATTRIBUTE) === page)
+    link?.focus({ preventScroll: true })
+    return !!link && link.ownerDocument.activeElement === link
   }
 
   setQuery(text: string): void {
@@ -250,26 +173,18 @@ export class SettingsModel {
    * first), Escape clears. With no query, Down moves focus to the page list.
    */
   handleSearchKey(event: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">): boolean {
-    if (this.searching.peek()) {
-      if (event.key === "Escape") {
-        this.setQuery("")
-        return true
-      }
-      if (event.key === "Enter") {
-        const id = this.resultList.activeId.peek() ?? this.results.peek()[0]?.id
-        if (id === undefined) return true
-        this.reveal(id, { focus: true })
-        return true
-      }
-      if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "PageDown" || event.key === "PageUp") {
-        return this.resultList.handleKeyDown(event, { typeahead: false, homeEnd: false })
-      }
-      return false
-    }
-    const list = event.key === "ArrowDown" ? this.#pageListBox() : null
-    if (list) {
-      list.focus()
+    if (!this.searching.peek()) return event.key === "ArrowDown" && this.focusList()
+    if (event.key === "Escape") {
+      this.setQuery("")
       return true
+    }
+    if (event.key === "Enter") {
+      const id = this.resultList.activeId.peek() ?? this.results.peek()[0]?.id
+      if (id !== undefined) this.reveal(id, { focus: true })
+      return true
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "PageDown" || event.key === "PageUp") {
+      return this.resultList.handleKeyDown(event, { typeahead: false, homeEnd: false })
     }
     return false
   }
@@ -280,12 +195,10 @@ export class SettingsModel {
    */
   reveal(id: string, options: { readonly focus?: boolean } = {}): void {
     const spec = findItem(id)
-    if (!spec || !this.pages.some((page) => page.id === spec.page)) return
+    if (!spec) return
     const focus = options.focus ?? false
-    const resolved = this.resolved.peek()
     const row = this.#rows.get(id)
-    this.#narrowView.set("page")
-    if (row && resolved.kind === "page" && resolved.id === spec.page) {
+    if (row && this.current.peek() === spec.page) {
       this.#later(() => this.#revealRow(id, row, focus))
       return
     }
@@ -335,13 +248,21 @@ export class SettingsModel {
     this.#pending = null
   }
 
-  #pageListBox(): HTMLElement | null {
-    return this.#pageListFrame?.querySelector<HTMLElement>('[role="listbox"]') ?? null
+  #links(): HTMLElement[] {
+    return [...(this.#list?.querySelectorAll<HTMLElement>(`[${PAGE_LINK_ATTRIBUTE}]`) ?? [])]
   }
 
-  #navigate(page: SettingsPageId): void {
-    this.#requested = page
-    this.#options.onNavigate(page)
+  #step({ key, target }: Pick<KeyboardEvent, "key" | "target">): boolean {
+    const links = this.#links()
+    const from = links.indexOf(target as HTMLElement)
+    if (from < 0) return false
+    const to = key === "ArrowDown" ? from + 1 : key === "ArrowUp" ? from - 1 : key === "Home" ? 0 : key === "End" ? links.length - 1 : undefined
+    if (to === undefined) return false
+    const link = links[to]
+    link?.focus()
+    // On a phone the page would take the list's place.
+    if (link && !this.narrow.peek()) this.openPage(link.getAttribute(PAGE_LINK_ATTRIBUTE) as SettingsPageId)
+    return true
   }
 
   /** After the view has rendered what a signal change asked for (a hidden column is not focusable). */
@@ -356,7 +277,8 @@ export class SettingsModel {
 
   #revealRow(id: string, row: RevealTarget, focus: boolean): void {
     row.scrollIntoView?.({ block: "center" })
-    if (focus) row.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true })
+    // In a row of several fields, the one with the item's name.
+    if (focus) (row.querySelector<HTMLElement>(`[name="${id}"]`) ?? row.querySelector<HTMLElement>(FOCUSABLE))?.focus({ preventScroll: true })
     this.#clock.clearTimeout(this.#highlightTimer)
     this.#highlighted.set(id)
     this.#highlightTimer = this.#clock.setTimeout(() => {

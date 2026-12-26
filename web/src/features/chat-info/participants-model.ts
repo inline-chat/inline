@@ -9,11 +9,11 @@
  * - Any other chat lists its own participants: group grants first, then
  *   people (the core's `chatParticipants` order).
  *
- * The core leaves these fallbacks to the UI (`client/src/host/README.md`),
+ * The core leaves these fallbacks to the UI,
  * so this model subscribes to the chain's `chat` rows, then to the right
- * list. It never flashes empty: while the source is being resolved, or while
- * a new source's first answer is on its way, the status is `pending` and the
- * previous list stays; once the core answers, the device's list shows at
+ * list. It never flashes empty: it starts from the list the open chat has
+ * (`resident`), and while the source is being resolved, or while a new
+ * source's first answer is on its way, the previous list stays; once the core answers, the device's list shows at
  * once even while a server fetch is `loading`.
  *
  * `access` is the effective set of people and groups who can read the chat
@@ -36,7 +36,7 @@ import type {
   UserGroupRow,
   UserRow,
 } from "@inline/core-protocol"
-import { rowKey } from "@inline/core-protocol"
+import { memberRowId, rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import {
   batch,
@@ -75,7 +75,7 @@ export type ParticipantItem =
       readonly bot: boolean
       /** The signed-in user ("You"). */
       readonly isViewer: boolean
-      /** Space members only, as the Mac's member list labels them: owners and admins. */
+      /** The space's owners and admins, as the Mac's member list labels them, in its private threads too once its members are here. */
       readonly role?: Exclude<MemberRole, "member">
       /** A space member who sees only the private threads they were added to ("Restricted"). */
       readonly restricted: boolean
@@ -132,11 +132,14 @@ export type ParticipantsModelOptions = {
   readonly viewerId: UserID
   /** For the wait on a parent chat that is not in the store. Default: the browser clock. */
   readonly clock?: Clock
+  /** The list the chat already shows its people from (`ChatModel.roster`): shown until the core answers this model. */
+  readonly resident?: SubscriptionHandle | undefined
   /** How long to wait for a missing chat row before ending the chain where it is (Mac rule). Default 1 s. */
   readonly missingChatWaitMs?: number
 }
 
-type Active = { readonly query: QueryDescriptor; readonly handle: SubscriptionHandle }
+/** `borrowed`: somebody else's subscription, not this model's to end. */
+type Active = { readonly query: QueryDescriptor; readonly handle: SubscriptionHandle; readonly borrowed?: true }
 
 const roster = (handle: SubscriptionHandle | undefined): RosterResource | undefined => {
   const value = handle?.resource.get()
@@ -221,6 +224,17 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
   const previous = signal<Active | undefined>(undefined)
   const ownGrants = signal<SubscriptionHandle | undefined>(undefined)
 
+  const release = (active: Active | undefined) => {
+    if (active && !active.borrowed) active.handle.unsubscribe()
+  }
+
+  /** The chat's own list when it is the one asked for and whole: after a reload it has only its first rows for a moment. */
+  const residentList = (query: QueryDescriptor): Active | undefined => {
+    const handle = options.resident
+    if (!handle || !plainEqual(handle.query, query) || !roster(handle)) return undefined
+    return handle.list.peek().every((key) => store.peekRow(key)) ? { query, handle, borrowed: true } : undefined
+  }
+
   const answered = (active: Active | undefined): boolean => {
     if (!active) return false
     if (active.query.kind === "user") return true
@@ -251,10 +265,10 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
       untracked(() => {
         const now = current.peek()
         if (now && plainEqual(now.query, query)) return
-        previous.peek()?.handle.unsubscribe()
+        release(previous.peek())
         const next = { query, handle: client.subscribe(query) }
         batch(() => {
-          previous.set(now)
+          previous.set(now ?? residentList(query))
           current.set(next)
         })
       })
@@ -263,7 +277,7 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
       const held = previous.get()
       if (!held || !answered(current.get())) return
       untracked(() => {
-        held.handle.unsubscribe()
+        release(held)
         previous.set(undefined)
       })
     })
@@ -367,10 +381,14 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
   )
 
   const members = new Map<RowKey, ReadSignal<ParticipantItem | undefined>>()
-  const userItem = (key: RowKey, user: UserRow | undefined, userId: UserID, member?: MemberRow): ParticipantItem => {
+  const roleInSpace = (userId: UserID): MemberRole | undefined => {
+    const space = spaceId.get()
+    return space === undefined ? undefined : store.row("member", memberRowId({ spaceId: space }, userId)).get()?.role
+  }
+  const userItem = (key: RowKey, user: UserRow | undefined, userId: UserID, member?: MemberRow, spaceRole?: MemberRole): ParticipantItem => {
     const name = userDisplayName(user)
     const username = user?.username?.trim().replace(/^@+/, "")
-    const role = member?.role === "owner" || member?.role === "admin" ? member.role : undefined
+    const role = spaceRole === "owner" || spaceRole === "admin" ? spaceRole : undefined
     return {
       kind: "user",
       key,
@@ -403,7 +421,8 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
               case "user":
                 return userItem(key, row, row.id)
               case "member":
-                return userItem(key, store.row("user", row.userId).get(), row.userId, row)
+                // A thread's own list says who was added, not what they are in the space.
+                return userItem(key, store.row("user", row.userId).get(), row.userId, row, row.spaceId === undefined ? roleInSpace(row.userId) : row.role)
               case "userGroup":
                 return {
                   kind: "group",
@@ -433,8 +452,8 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
       stopScope()
       for (const handle of chatSubs.values()) handle.unsubscribe()
       chatSubs.clear()
-      current.peek()?.handle.unsubscribe()
-      previous.peek()?.handle.unsubscribe()
+      release(current.peek())
+      release(previous.peek())
       ownGrants.peek()?.unsubscribe()
       members.clear()
     },

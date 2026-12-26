@@ -9,6 +9,8 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use inline_agent_bridge::harness::{CatalogScope, HarnessDriver};
+use inline_agent_driver_claude::harness::{ClaudeHarness, ClaudeHarnessConfig};
 use inline_agent_driver_claude::{
     ClaudeClient, InitializeRequest, PermissionDecision, PermissionRequest, Priority, SessionStart,
     UserMessage,
@@ -839,6 +841,55 @@ async fn lab_resume_acp_transcript() {
     let (resumed, history) = resume_and_check(&lab, &session_id).await;
     assert!(resumed);
     assert!(history >= 3, "resume carried the ACP-era turns");
+}
+
+/// The bridge lists models and commands every few minutes while nobody uses the
+/// agent: that must not run the person's hooks or start their MCP servers.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real claude"]
+async fn lab_listing_starts_nothing() {
+    let Some(lab) = Lab::start("listing_starts_nothing").await else {
+        return;
+    };
+    let marks = tempfile::tempdir().expect("marks");
+    let mark = |name: &str| marks.path().join(name);
+    let touch = |name: &str| format!("touch '{}'", mark(name).display());
+    std::fs::write(
+        lab.config_dir.path().join("settings.json"),
+        json!({"hooks": {
+            "SessionStart": [{"hooks": [{"type": "command", "command": touch("hook")}]}],
+            "SessionEnd": [{"hooks": [{"type": "command", "command": touch("hook")}]}],
+        }})
+        .to_string(),
+    )
+    .expect("settings");
+    std::fs::write(
+        lab.config_dir.path().join(".claude.json"),
+        json!({"mcpServers": {"probe": {"command": "sh", "args": ["-c", touch("mcp")]}}})
+            .to_string(),
+    )
+    .expect("user config");
+    let started = || (mark("hook").exists(), mark("mcp").exists());
+
+    let mut config = ClaudeHarnessConfig::new(&lab.bin, "lab");
+    config.env = lab.options(SessionStart::Fresh).env;
+    let scope = CatalogScope {
+        folder: Some(lab.work_dir.path().to_path_buf()),
+        ..CatalogScope::default()
+    };
+    let catalog = ClaudeHarness::new(config)
+        .catalog(scope)
+        .await
+        .expect("listing");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!catalog.models.is_empty() && !catalog.commands.is_empty());
+    assert_eq!(started(), (false, false), "(hook, MCP server)");
+
+    // A session does start both, so the check above can fail.
+    let client = start_bypass(&lab).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    finish(&lab, &client).await;
+    assert_eq!(started(), (true, true), "(hook, MCP server)");
 }
 
 fn sanitize(path: &str) -> String {

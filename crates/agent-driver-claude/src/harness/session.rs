@@ -123,6 +123,19 @@ impl ClaudeHarnessConfig {
         }
     }
 
+    /// A process that only answers what can be picked and used in `cwd`. The
+    /// bridge starts one every few minutes while nobody uses the agent, so it
+    /// runs none of the person's hooks and starts none of their MCP servers.
+    fn listing(&self, cwd: PathBuf) -> LaunchOptions {
+        let mut options = self.launch(cwd, SessionStart::Fresh);
+        options.settings = Some(json!({"disableAllHooks": true}).to_string());
+        options.mcp_config = None;
+        options
+            .extra_args
+            .push(("strict-mcp-config".to_owned(), None));
+        options
+    }
+
     fn launch(&self, cwd: PathBuf, session: SessionStart) -> LaunchOptions {
         let mut options = LaunchOptions::new(&self.executable, cwd);
         options.session = session;
@@ -407,7 +420,10 @@ impl ClaudeHarness {
 
     /// Launch options with the flags this CLI lacks dropped.
     fn launch(&self, cwd: PathBuf, session: SessionStart) -> LaunchOptions {
-        let mut options = self.config.launch(cwd, session);
+        self.supported(self.config.launch(cwd, session))
+    }
+
+    fn supported(&self, mut options: LaunchOptions) -> LaunchOptions {
         let version = self.state().version;
         let dropped = options.retain_supported(&self.help(), version);
         if !dropped.is_empty() {
@@ -641,7 +657,7 @@ impl HarnessDriver for ClaudeHarness {
                 return Ok(self.with_saved_projects(catalog));
             }
             // A short-lived process answers initialize with the folder's catalog.
-            let options = self.launch(folder.clone(), SessionStart::Fresh);
+            let options = self.supported(self.config.listing(folder.clone()));
             let (client, _events, init) = ClaudeClient::connect(
                 &options,
                 ClientConfig::default(),
@@ -2188,7 +2204,21 @@ fn open_error(error: ConnectError, folder: &Path) -> OpenError {
             )),
         };
     }
-    OpenError::Driver(DriverError::Unavailable(error.to_string()))
+    let text = error.to_string();
+    let exit = match &error {
+        ConnectError::Initialize {
+            exit: Some(exit), ..
+        } => exit.describe(),
+        _ => String::new(),
+    };
+    // Its file can still be there, with only a title in it.
+    if [&text, &exit]
+        .iter()
+        .any(|said| said.contains("No conversation found with session ID"))
+    {
+        return OpenError::NotFound;
+    }
+    OpenError::Driver(DriverError::Unavailable(text))
 }
 
 #[cfg(test)]
@@ -2196,6 +2226,29 @@ mod launch_tests {
     use inline_agent_bridge::StdioMcpTool;
 
     use super::*;
+
+    #[test]
+    fn only_a_session_claude_does_not_have_is_gone() {
+        let error = |stderr: &str| ConnectError::Initialize {
+            error: ControlError::Unknown("the process ended".into()),
+            exit: Some(Box::new(crate::client::ExitReport {
+                read_error: Some(stderr.into()),
+                ..Default::default()
+            })),
+        };
+        let folder = Path::new("/tmp");
+        assert_eq!(
+            open_error(
+                error("No conversation found with session ID: 0b6d8144"),
+                folder
+            ),
+            OpenError::NotFound
+        );
+        assert!(matches!(
+            open_error(error("model not found"), folder),
+            OpenError::Driver(_)
+        ));
+    }
 
     #[test]
     fn stdio_servers_and_chrome_reach_the_launch_arguments() {
@@ -2241,6 +2294,27 @@ mod launch_tests {
 #[cfg(test)]
 mod catalog_tests {
     use super::*;
+
+    #[test]
+    fn a_listing_runs_no_hooks_and_starts_no_mcp_servers() {
+        let mut config = ClaudeHarnessConfig::new("claude", "0.0.0");
+        config.stdio_mcp_servers = vec![StdioMcpServer {
+            name: "computer".to_owned(),
+            command: PathBuf::from("inline"),
+            args: Vec::new(),
+            tools: Vec::new(),
+        }];
+        let args = |options: LaunchOptions| options.cli_arguments();
+        let has = |args: &[String], flag: &str| args.iter().any(|arg| arg.starts_with(flag));
+
+        let session = args(config.launch(PathBuf::from("/"), SessionStart::Fresh));
+        assert!(has(&session, "--mcp-config=") && !has(&session, "--settings="));
+
+        let listing = args(config.listing(PathBuf::from("/")));
+        assert!(!has(&listing, "--mcp-config="));
+        assert!(listing.contains(&"--strict-mcp-config".to_owned()));
+        assert!(listing.contains(&r#"--settings={"disableAllHooks":true}"#.to_owned()));
+    }
 
     /// The answers of Claude Code 2.1.356.
     #[test]

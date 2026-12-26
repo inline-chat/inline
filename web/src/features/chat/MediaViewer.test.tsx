@@ -3,9 +3,10 @@ import type { PhotoInfo } from "@inline/core-protocol"
 import type { PhotoID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { listShownPhoto } from "../content/shown-photos"
 import type { MediaSource, MediaSourceState } from "../content/sources"
+import type { MessageAction } from "../message/actions"
 import { MediaViewer } from "./MediaViewer"
 import { MediaViewerModel, type ViewerItem } from "./media-viewer"
 
@@ -66,6 +67,14 @@ describe("MediaViewer", () => {
     expect(model.dialog.isOpen.peek()).toBe(true)
   })
 
+  it("a step button at the first or last photo keeps the focus", () => {
+    const { root } = open({ a: ready("blob:a"), b: ready("blob:b") })
+    const next = root.querySelector<HTMLButtonElement>("button[aria-label=Next]")!
+    expect(next.hasAttribute("aria-disabled")).toBe(false)
+    update(() => next.click())
+    expect([next.disabled, next.getAttribute("aria-disabled")]).toEqual([false, "true"])
+  })
+
   it("draws the chat's loaded photo until the large one has decoded", async () => {
     cleanups.push(listShownPhoto("a" as PhotoID, "blob:chat-a", 300))
     const { images, sources, root } = open({ a: { status: "pending" } })
@@ -84,6 +93,63 @@ describe("MediaViewer", () => {
     update(() => {})
     expect(images()).toEqual(["blob:a"])
     expect(root.querySelector("img[alt=Photo]")!.className).not.toContain("waiting")
+  })
+
+  describe("its menu", () => {
+    const setup = (owner: ViewerItem["owner"], forward?: (rowId: string) => void) => {
+      const calls: string[] = []
+      const action = (id: string): MessageAction => ({ id, label: id, enabled: true, run: ({ rowId }) => void calls.push(`${id} ${rowId}`) })
+      const model = new MediaViewerModel({
+        items: ["a", "b"].map((id) => ({ ...item(id), owner })),
+        index: 0,
+        sources: { photo: () => source, video: () => source, voice: () => source },
+        actions: {
+          actionsFor: () => ["reply", "forward", "copyImage", "saveMedia", "delete"].map(action),
+          showInChat: (rowId) => () => void calls.push(`show ${rowId}`),
+          ...(forward ? { forward } : {}),
+        },
+      })
+      cleanups.push(() => model.dispose())
+      model.open()
+      const run = (id: string) =>
+        model.actions.peek().find((candidate) => candidate.id === id)!.run({ rowId: model.current.peek()!.rowId, via: "menu" })
+      return { model, calls, run, ids: () => model.actions.peek().map((candidate) => candidate.id) }
+    }
+    const source = { state: signal<MediaSourceState>(ready("blob:a")), retry: () => {} } satisfies MediaSource
+    const owner = { chatId: "5", messageId: "1", state: "sent" } as unknown as NonNullable<ViewerItem["owner"]>
+
+    it("acts on the photo shown, and closes the viewer for what goes on in the chat", () => {
+      const { model, calls, run, ids } = setup(owner)
+      expect(ids()).toEqual(["showInChat", "forward", "copyImage", "saveMedia"])
+      model.next()
+      run("saveMedia")
+      run("copyImage")
+      expect(model.dialog.isOpen.peek()).toBe(true)
+      run("forward")
+      expect(model.dialog.isOpen.peek()).toBe(false)
+      model.open()
+      run("showInChat")
+      expect(model.dialog.isOpen.peek()).toBe(false)
+      expect(calls).toEqual(["saveMedia 5:b", "copyImage 5:b", "forward 5:b", "show 5:b"])
+    })
+
+    it("forwards the photo shown, not the album its bubble stands for", () => {
+      const one = vi.fn()
+      const { model, calls, run } = setup(owner, one)
+      run("forward")
+      expect(model.dialog.isOpen.peek()).toBe(false)
+      expect(one).toHaveBeenCalledWith("5:a")
+      expect(calls).toEqual([])
+    })
+
+    it("does not offer the message's own file for a picture inside its text", () => {
+      expect(setup({ ...owner, embedded: true }).ids()).toEqual(["showInChat", "forward"])
+    })
+
+    it("has no button where there is nothing to do", () => {
+      const { root } = open({ a: ready("blob:a") })
+      expect(root.querySelector("button[aria-label=More]")).toBeNull()
+    })
   })
 
   describe("a video", () => {

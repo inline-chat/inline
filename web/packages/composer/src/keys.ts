@@ -94,6 +94,14 @@ export const isPastePlainKey = (input: KeyInput, platform: Platform): boolean =>
   return mod && input.shiftKey && input.key.toLowerCase() === "v"
 }
 
+/**
+ * A phone or a tablet worked by touch. Its keyboard has no Shift+Enter to speak of, so there Return
+ * makes a new line and the button sends, as in the iPhone app; Mod+Enter still sends from a keyboard
+ * on an iPad.
+ */
+export const isTouchFirst = (): boolean =>
+  typeof matchMedia === "function" && matchMedia("(hover: none) and (pointer: coarse)").matches
+
 export const detectPlatform = (): Platform => {
   const nav = (globalThis as { navigator?: { platform?: string; userAgentData?: { platform?: string } } }).navigator
   const name = nav?.userAgentData?.platform ?? nav?.platform ?? ""

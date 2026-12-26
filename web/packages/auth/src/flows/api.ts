@@ -1,7 +1,7 @@
 /**
  * Typed HTTP client for the sign-in routes of the Inline API.
  *
- * Shapes follow the server code (see README.md for file and line). Every call
+ * Shapes follow the server code. Every call
  * is a JSON POST, so codes, tokens and tickets never go into a URL. Nothing
  * here logs, and no error value carries a code, token, ticket or response
  * body: errors are a closed union built from the server's error identifier and

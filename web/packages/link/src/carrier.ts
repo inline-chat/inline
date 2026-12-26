@@ -9,7 +9,6 @@
 
 import type { Command, CoreEndpoint, CoreMessage, CoreMessageListener } from "@inline/core-protocol"
 import { Log } from "@inline/log"
-import { type CoreContexts, isCoreContexts, multiplexEndpoint } from "./multiplex"
 import type { PortLike, PortMessageEvent } from "./platform"
 
 const WIRE = 1
@@ -72,11 +71,14 @@ export interface CoreHandle {
 /** Starts the core for this account. In the browser it creates the dedicated worker. */
 export type StartCore = () => CoreHandle
 
-/** A core factory: one endpoint the multiplexer shares, or a host that opens contexts itself. */
-export type CreateCore = () => CoreEndpoint | CoreContexts
+/** A core: each UI context (tab) gets an endpoint with its own subscriptions and revisions. */
+export interface CoreContexts {
+  open(contextId: string): CoreEndpoint
+  /** Closes every context and the core. */
+  close(): void | Promise<void>
+}
 
-const toContexts = (created: CoreEndpoint | CoreContexts, log: Log): CoreContexts =>
-  isCoreContexts(created) ? created : multiplexEndpoint(created, { log })
+export type CreateCore = () => CoreContexts
 
 // ---------------------------------------------------------------------------
 // Core side
@@ -110,7 +112,7 @@ export const serveCore = (port: PortLike, createCore: CreateCore, options: Serve
   }
 
   try {
-    contexts = toContexts(createCore(), log)
+    contexts = createCore()
   } catch (error) {
     log.error("core failed to start", { error })
     send({ lk: WIRE, t: "failed", reason: error instanceof Error ? error.message : "core failed to start" })
@@ -348,7 +350,7 @@ export type InProcessCore = CoreHandle & {
  */
 export const inProcessCore = (createCore: CreateCore, options: { log?: Log } = {}): InProcessCore => {
   const log = options.log ?? new Log("Link")
-  const contexts = toContexts(createCore(), log)
+  const contexts = createCore()
   const exitListeners = new Set<(reason: string) => void>()
   let state: "running" | "closed" = "running"
   let closing: Promise<void> | undefined

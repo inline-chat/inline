@@ -23,7 +23,7 @@ export type AddReactionContext = {
 
 export class AddReactionTransaction implements Transaction<AddReactionContext> {
   readonly method = Method.ADD_REACTION
-  readonly kind = Mutation({ transient: true })
+  readonly kind = Mutation()
   readonly context: AddReactionContext
 
   constructor(context: AddReactionContext) {

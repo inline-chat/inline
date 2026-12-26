@@ -337,9 +337,8 @@ struct ComposeAgentSettingsSheet: View {
   }
 }
 
-/// Stop while the Agent works, Resume when its work is paused: its own circle
-/// just left of send, never in send's place. Sending stays available; a
-/// message while it works steers.
+/// Stop while the Agent works: its own circle just left of send, never in
+/// send's place. Sending stays available; a message while it works steers.
 struct ComposeAgentStopHost: View {
   @ObservedObject var state: ComposeAgentRowState
 
@@ -372,34 +371,30 @@ struct ComposeAgentStopButton: View {
   @State private var taps = 0
 
   var body: some View {
-    let paused = work.runState == .paused
     let stopping = work.runState == .stopping
     let disabled = model.controlDisabledReason(work) != nil || model.isControlling || stopping
     let name = model.runWorkName(work)
     Button {
       taps += 1
-      model.toggleRun()
+      model.stopRun()
     } label: {
       ZStack {
-        Image(systemName: paused ? "play.fill" : "stop.fill")
+        Image(systemName: "stop.fill")
           .font(.system(size: 11, weight: .bold))
           .foregroundStyle(.primary)
-          .contentTransition(.symbolEffect(.replace))
-        if !paused {
-          Circle()
-            .trim(from: 0, to: reduceMotion ? 1 : 0.28)
-            .stroke(
-              Color.accentColor.opacity(reduceMotion ? 0.35 : 0.9),
-              style: StrokeStyle(lineWidth: 2, lineCap: .round)
-            )
-            .padding(1.5)
-            .rotationEffect(.degrees(turning ? 360 : 0))
-            .animation(
-              reduceMotion ? nil : .linear(duration: 1.1).repeatForever(autoreverses: false),
-              value: turning
-            )
-            .onAppear { turning = true }
-        }
+        Circle()
+          .trim(from: 0, to: reduceMotion ? 1 : 0.28)
+          .stroke(
+            Color.accentColor.opacity(reduceMotion ? 0.35 : 0.9),
+            style: StrokeStyle(lineWidth: 2, lineCap: .round)
+          )
+          .padding(1.5)
+          .rotationEffect(.degrees(turning ? 360 : 0))
+          .animation(
+            reduceMotion ? nil : .linear(duration: 1.1).repeatForever(autoreverses: false),
+            value: turning
+          )
+          .onAppear { turning = true }
       }
       .frame(width: ComposeView.agentStopSize, height: ComposeView.agentStopSize)
       .modifier(ComposeAgentGlassCircle())
@@ -409,7 +404,7 @@ struct ComposeAgentStopButton: View {
     .disabled(disabled)
     .opacity(disabled ? 0.45 : 1)
     .sensoryFeedback(.impact(weight: .medium), trigger: taps)
-    .accessibilityLabel(paused ? "Resume \(name)" : "Stop \(name)")
+    .accessibilityLabel("Stop \(name)")
   }
 }
 

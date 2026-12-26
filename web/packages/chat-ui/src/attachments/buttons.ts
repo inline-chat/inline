@@ -34,6 +34,8 @@ export type ButtonModel = {
   readonly key: string
   readonly actionId: string
   readonly label: string
+  /** The second line, drawn in the message's button rows only, as on the Mac. */
+  readonly subtitle?: string | undefined
   readonly style: MessageActionButton["style"]
   readonly behavior: ButtonBehavior
   /** Ask first: title, optional text, the confirm label and "Cancel". */
@@ -44,10 +46,13 @@ export type ButtonModel = {
 
 export type ButtonRowsModel = {
   readonly rows: readonly (readonly ButtonModel[])[]
-  /** Row height and spacing between rows and buttons; buttons split a row's width equally. */
-  readonly rowHeight: number
+  /** Spacing between rows and buttons; buttons split a row's width equally. */
   readonly spacing: number
 }
+
+/** One line of text, or two for every button of a row that has a second line somewhere (Mac `MessageActionRowsView.rowHeight`). */
+export const buttonRowHeight = (row: readonly Pick<ButtonModel, "subtitle">[]): number =>
+  row.some((button) => button.subtitle !== undefined) ? 42 : 28
 
 export const unavailableActionText = "This action isn’t available"
 export const maxComposeLength = 4000
@@ -81,6 +86,7 @@ export const buttonModel = (button: MessageActionButton, links?: SafeLinkOptions
   key: `action:${button.actionId}`,
   actionId: button.actionId,
   label: button.text,
+  subtitle: button.subtitle,
   style: button.style,
   behavior: behaviorOf(button, links),
   confirm: button.confirm
@@ -102,7 +108,6 @@ export const buttonRowsModel = (
   rows: (actions ?? [])
     .map((row) => row.filter((button) => !claimed.has(button.actionId)).map((button) => buttonModel(button, links)))
     .filter((row) => row.length > 0),
-  rowHeight: 28,
   spacing: 4,
 })
 

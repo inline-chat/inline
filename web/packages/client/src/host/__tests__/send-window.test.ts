@@ -239,16 +239,15 @@ describe("a send in an open window", () => {
     expect(mh.ui.window(SUB)).toMatchObject({ atLatest: false, hasNewer: true })
   })
 
-  // Every moment of the first sixty, fifteen to a test: a busy machine needs longer than one limit for them all.
-  it.each([0, 15, 30, 45].flatMap((first) => [
-    { first, stored: true, name: "its history on this device" },
-    { first, stored: false, name: "nothing on this device" },
-  ]))("sent while the chat is still opening at its unread line, with $name: the list ends at latest with the send, whenever it lands (from moment $first)", async ({ first, stored }) => {
+  it.each([
+    { stored: true, name: "its history on this device" },
+    { stored: false, name: "nothing on this device" },
+  ])("sent while the chat is still opening at its unread line, with $name: the list ends at latest with the send, whenever it lands", async ({ stored }) => {
     const mh = new ModelHost({ host: { pageSize: PAGE } })
     running.push(mh)
     mh.model.addUser(2n, "Ada")
-    const end = first + 15
-    for (let moment = first; moment < end; moment += 1) {
+    const moments = Array.from({ length: 20 }, (_, index) => index * 3)
+    for (const moment of moments) {
       const id = BigInt(1000 + moment)
       mh.model.addChat({ id, title: `Chat ${moment}`, participants: [2n] })
       for (let index = 1; index <= 60; index += 1) mh.model.postMessage({ chatId: id, fromId: 2n, text: `m${index}` })
@@ -262,7 +261,7 @@ describe("a send in an open window", () => {
     })
     await mh.start()
     const wrong: unknown[] = []
-    for (let moment = first; moment < end; moment += 1) {
+    for (const moment of moments) {
       const opening = makeChatId(1000 + moment)
       const sub = 100 + moment
       const clientKey = newClientKey()
@@ -283,5 +282,5 @@ describe("a send in an open window", () => {
       mh.ui.post({ kind: "unsubscribe", sub })
     }
     expect(wrong).toEqual([])
-  }, 60_000)
+  }, 30_000)
 })

@@ -1,7 +1,7 @@
 /**
  * A compose status line ("Ada is typing…") in the accent color with the
  * Mac's animated dots; the dots stand still under reduced motion. Renders
- * nothing for no status. The header decides when it shows (rule 15).
+ * nothing for no status. The header decides when it shows.
  */
 
 import { color } from "@inline/ui/tokens/color.stylex"

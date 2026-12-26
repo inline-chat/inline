@@ -12,7 +12,7 @@
  *    fails the build if the worker pulled in any module outside `src/sw/`;
  * 3. emits it unhashed at the site root (`/sw.js`).
  *
- * It does nothing in dev. Wiring: `web/src/sw/README.md`.
+ * It does nothing in dev.
  */
 
 import { fileURLToPath } from "node:url"
@@ -41,7 +41,7 @@ export interface ServiceWorkerPluginOptions {
   readonly exclude?: (fileName: string) => boolean
   /**
    * Emit a worker that deletes every cache it owns and unregisters, instead of
-   * the normal one. See README, "Kill switch".
+   * the normal one.
    */
   readonly killSwitch?: boolean
   /** Called with the result, for checks and reports. */

@@ -4,7 +4,7 @@
  * Every step shares one frame (mark, title, body, fields, one message region,
  * actions) and a back control above it. All flow logic, pending state, errors
  * and the resend countdown come from the model's signals, read where they are
- * shown; this file only renders them and forwards input. See README.md.
+ * shown; this file only renders them and forwards input.
  */
 
 import {
@@ -41,12 +41,6 @@ import {
 
 export type SignInScreenProps = {
   model: SignInModel
-  /**
-   * Providers whose buttons are active. Default none: the server's provider
-   * route does not accept a web client yet, so Google and Apple render
-   * disabled with a short reason.
-   */
-  enabledProviders?: readonly ProviderName[]
   /** Sends the tab to the provider's start URL. Defaults to `location.assign`. */
   navigate?: (url: string) => void
   /**
@@ -78,7 +72,6 @@ const assignLocation = (url: string) => {
 export function SignInScreen(props: SignInScreenProps) {
   const step = () => props.model.step.get()
   const messageId = createUniqueId()
-  const enabledProviders = () => props.enabledProviders ?? []
   const navigate = (url: string) => (props.navigate ?? assignLocation)(url)
   return (
     <div {...stylex.attrs(styles.screen)}>
@@ -90,7 +83,7 @@ export function SignInScreen(props: SignInScreenProps) {
         {/* Each step is made fresh when the step changes, so its field takes focus. */}
         <Switch>
           <Match when={step() === "welcome"}>
-            <WelcomeStep model={props.model} messageId={messageId} enabledProviders={enabledProviders()} navigate={navigate} />
+            <WelcomeStep model={props.model} messageId={messageId} navigate={navigate} />
           </Match>
           <Match when={step() === "email"}>
             <EmailStep model={props.model} messageId={messageId} />
@@ -105,7 +98,7 @@ export function SignInScreen(props: SignInScreenProps) {
             <CodeStep model={props.model} messageId={messageId} codeLength={props.codeLength} />
           </Match>
           <Match when={step() === "provider"}>
-            <ProviderStep model={props.model} messageId={messageId} enabledProviders={enabledProviders()} navigate={navigate} />
+            <ProviderStep model={props.model} messageId={messageId} navigate={navigate} />
           </Match>
           <Match when={step() === "setup"}>
             <SetupStep model={props.model} messageId={messageId} />
@@ -291,10 +284,8 @@ const errorOf = (error: SignInError | null, method: SignInMethod | null): Messag
 // ---------------------------------------------------------------------------
 // Steps
 
-function WelcomeStep(props: StepProps & { enabledProviders: readonly ProviderName[]; navigate: (url: string) => void }) {
+function WelcomeStep(props: StepProps & { navigate: (url: string) => void }) {
   const pending = () => props.model.pending.get()
-  const reasonId = createUniqueId()
-  const anyDisabled = () => PROVIDERS.some((provider) => !props.enabledProviders.includes(provider))
   const start = async (provider: ProviderName) => {
     const url = await props.model.startProvider(provider)
     if (url) props.navigate(url)
@@ -334,19 +325,13 @@ function WelcomeStep(props: StepProps & { enabledProviders: readonly ProviderNam
                 variant="secondary"
                 size="large"
                 style={styles.wide}
-                disabled={!props.enabledProviders.includes(provider) || pending() !== null}
-                aria-describedby={props.enabledProviders.includes(provider) ? undefined : reasonId}
+                disabled={pending() !== null}
                 onClick={() => void start(provider)}
               >
                 Continue with {providerLabel(provider)}
               </Button>
             )}
           </For>
-          <Show when={anyDisabled()}>
-            <p id={reasonId} {...stylex.attrs(styles.note)}>
-              Google and Apple sign-in aren't available on the web yet.
-            </p>
-          </Show>
         </>
       }
       footer={
@@ -602,7 +587,7 @@ function CodeStep(props: StepProps & { codeLength: number | undefined }) {
   )
 }
 
-function ProviderStep(props: StepProps & { enabledProviders: readonly ProviderName[]; navigate: (url: string) => void }) {
+function ProviderStep(props: StepProps & { navigate: (url: string) => void }) {
   const pending = () => props.model.pending.get()
   const method = () => props.model.method.get()
   const provider = () => {
@@ -612,10 +597,6 @@ function ProviderStep(props: StepProps & { enabledProviders: readonly ProviderNa
   const name = () => {
     const current = provider()
     return current ? providerLabel(current) : null
-  }
-  const canRetry = () => {
-    const current = provider()
-    return current !== null && props.enabledProviders.includes(current)
   }
   const retry = async () => {
     const current = provider()
@@ -655,7 +636,7 @@ function ProviderStep(props: StepProps & { enabledProviders: readonly ProviderNa
           messageId={props.messageId}
           message={{ tone: "error", text: errorMessage(error(), method()) }}
           actions={
-            <Show when={canRetry()}>
+            <Show when={provider()}>
               <Button variant="primary" size="large" style={styles.wide} onClick={() => void retry()}>
                 Try {name()} again
               </Button>
@@ -869,12 +850,6 @@ const styles = stylex.create({
     blockSize: "1px",
     marginBlock: space.xs,
     backgroundColor: color.separator,
-  },
-  note: {
-    margin: 0,
-    fontSize: font.sizeCallout,
-    color: color.secondaryLabel,
-    textAlign: "center",
   },
   footer: {
     margin: 0,

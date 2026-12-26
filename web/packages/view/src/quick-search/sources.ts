@@ -50,8 +50,10 @@ export type ChatCandidate = {
   readonly title: string
   readonly subtitle?: string
   readonly emoji?: string
-  /** The sidebar's avatar for the chat: its colour seed, and the person's photo. */
-  readonly avatar: { readonly seed: string } & PersonPhoto
+  /** A thread that answers a message; its symbol differs. */
+  readonly reply?: true
+  /** The person of a direct chat: their color seed and photo. */
+  readonly avatar?: { readonly seed: string } & PersonPhoto
   /** Set for a direct chat. */
   readonly peerUserId?: UserID
   readonly spaceId?: SpaceID
@@ -144,11 +146,8 @@ export const chatCandidate = (input: ChatCandidateInput): ChatCandidate => {
     title,
     ...(subtitle !== undefined ? { subtitle } : {}),
     ...(chat?.emoji ? { emoji: chat.emoji } : {}),
-    avatar:
-      peerUserId !== undefined
-        ? { seed: userAvatarSeed(peer), ...personPhoto(peer) }
-        : { seed: trimmed(chat?.title) ?? "New thread" },
-    ...(peerUserId !== undefined ? { peerUserId } : {}),
+    ...(chat?.parentMessageId !== undefined ? { reply: true } : {}),
+    ...(peerUserId !== undefined ? { peerUserId, avatar: { seed: userAvatarSeed(peer), ...personPhoto(peer) } } : {}),
     ...(spaceId !== undefined ? { spaceId } : {}),
     ...(chat?.parentChatId !== undefined ? { parentChatId: chat.parentChatId } : {}),
     pinned: dialog?.pinned ?? false,
@@ -296,7 +295,7 @@ export type MessageSearchSort = "newest" | "relevance"
 export type MessageSearchRequest = {
   /** The trimmed query. Every word must prefix a word of the message (FTS5 prefix tokens). */
   readonly query: string
-  /** Only messages in this space's chats. Quick Search passes the selected space, as the Mac does. */
+  /** Only messages in this space's chats. Quick Search searches the whole account. */
   readonly spaceId?: SpaceID
   readonly limit: number
   readonly includeArchived: boolean
@@ -389,7 +388,7 @@ export type RemoteSearchRequest = {
 export type RemoteSearchResult = {
   /** People on the server matching the query (the Mac's `searchContacts`). */
   readonly users: readonly UserRow[]
-  /** Server-side message hits, when the server offers them. Shown under global results. */
+  /** Server-side message hits, when the server offers them. Shown after the local ones. */
   readonly messages?: readonly MessageHit[]
 }
 

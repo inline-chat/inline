@@ -1,14 +1,14 @@
 /**
- * The updater's state holder. On the web the service worker glue (package
- * 2I) reports into it and installs the apply handler; in Electron the preload
- * bridge does. The platform only exposes the read side and `apply`.
+ * The updater's state holder. The service worker glue reports into it and
+ * installs the apply handler. The platform only exposes the read side and
+ * `apply`.
  */
 
 import { signal } from "@inline/reactive"
 import type { Updater, UpdateState } from "./platform"
 
 export interface UpdateFeed {
-  /** The service worker glue (or the bridge) reports what it sees. */
+  /** The service worker glue reports what it sees. */
   report(state: UpdateState): void
   /**
    * What `apply` does once an update is ready: on the web, tell the waiting

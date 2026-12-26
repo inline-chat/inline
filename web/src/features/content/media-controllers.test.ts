@@ -3,7 +3,7 @@ import type { FileID, PhotoID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { GifPlaybackController, type Condition, type PlaybackVideo } from "./gif-playback"
 import { type ObjectUrlApi, PreviewUrls, type PreviewTarget } from "./preview-urls"
-import { LoadedMedia, RevealController, type RevealImage, type RevealStatus } from "./reveal"
+import { LoadedMedia, RevealController, type RevealImage } from "./reveal"
 import { cdnMediaSources, mediaUrl } from "./sources"
 
 // ---------------------------------------------------------------------------
@@ -184,8 +184,7 @@ describe("RevealController", () => {
 
   it("sets the source on attach and reveals only after decode", async () => {
     const loaded = new LoadedMedia()
-    const statuses: RevealStatus[] = []
-    const controller = new RevealController({ url: "https://m/1.jpg", loaded, onStatus: (s) => statuses.push(s) })
+    const controller = new RevealController({ url: "https://m/1.jpg", loaded })
     expect(controller.status.peek()).toBe("loading")
     expect(controller.instant).toBe(false)
     const { image, decodes } = fakeImage()
@@ -195,7 +194,6 @@ describe("RevealController", () => {
     decodes[0]?.resolve()
     await tick()
     expect(controller.status.peek()).toBe("loaded")
-    expect(statuses).toEqual(["loaded"])
     expect(loaded.has("https://m/1.jpg")).toBe(true)
     // Seen before: the next controller for the URL starts revealed.
     const again = new RevealController({ url: "https://m/1.jpg", loaded })

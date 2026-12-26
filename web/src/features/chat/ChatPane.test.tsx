@@ -73,7 +73,7 @@ afterEach(() => {
   expect(reports).toEqual([])
 })
 
-const setup = async (content: unknown = undefined) => {
+const setup = async () => {
   h = testHarness({ me })
   const t = h
   t.core.setUsers(users)
@@ -104,7 +104,7 @@ const setup = async (content: unknown = undefined) => {
       openChats,
       app: { keyboard: { platform: "mac" } },
     },
-    views: { content: { ...idle(), value: signal(content) }, find: idle(), mentions: idle(), attachments: idle(), mediaViewer: idle() },
+    views: { mediaViewer: idle() },
     preferences: {
       spellCheck: signal(true),
       sendKey: signal("enter"),
@@ -148,6 +148,18 @@ describe("ChatPane", () => {
     expect(live(s.h, "chatParticipants")).toEqual([{ kind: "chatParticipants", chatId: thread.id }])
   })
 
+  it("asks for a message by the chat's kind, as the Mac does", async () => {
+    const s = await setup()
+    const field = () => s.container.querySelector("[contenteditable]")?.getAttribute("aria-placeholder")
+    await s.open(thread.id)
+    expect(field()).toBe("Message")
+    await s.open(direct.id)
+    expect(field()).toBe("Message Ada")
+    s.h.core.setChat({ ...thread, parentChatId: direct.id, parentMessageId: "3" as MessageID })
+    await s.open(thread.id)
+    expect(field()).toBe("Reply")
+  })
+
   it("goes to a linked message again when the same link is opened again", async () => {
     const s = await setup()
     await s.open(thread.id)
@@ -166,7 +178,7 @@ describe("ChatPane", () => {
   })
 
   it("shows a chat the account cannot reach as a private thread, until it can", async () => {
-    const s = await setup(await import("./content-chunk"))
+    const s = await setup()
     const text = () => s.container.textContent ?? ""
     const composer = () => s.container.querySelector(".composerInset")
     await s.open(thread.id)

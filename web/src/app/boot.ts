@@ -5,7 +5,7 @@
  * read from IndexedDB (local), the core connects in its worker, and the view
  * chunks load in parallel while the gate shows a neutral frame.
  *
- * Order (README, "Boot sequence"):
+ * Order:
  *  1. mark `inline.boot.start`; the app log with its ring buffer; the boot
  *     snapshot, read synchronously before any await and before a core exists
  *  2. the web platform (with the link allowlist)
@@ -16,7 +16,7 @@
  *     the initial bundle), the sign-in model factory, the sign-out
  *  7. the runtime (`AppModel` and per-session wiring), the window keyboard,
  *     the focus guard, the appearance commands
- *  8. view chunks requested for the phase; work deferred until after the
+ *  8. the views that load on their own, the phase's requested; work deferred until after the
  *     first paint (`warmup.ts`); the services object
  *  9. in development, `globalThis.__inlineApp`
  */
@@ -24,7 +24,6 @@
 import { AuthStore, BrowserAuthSessionPersistence } from "@inline/auth/core"
 import { safeLink } from "@inline/chat-ui"
 import { getApiBaseUrl, getServerUrl } from "@inline/config"
-import { CORE_PROTOCOL_VERSION } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { Log, LogRingBuffer } from "@inline/log"
 import { createWebPlatform, writeClipboardText, type ClipboardDocument } from "@inline/platform"
@@ -32,13 +31,12 @@ import { browserClock, browserScheduler, effect, signal } from "@inline/reactive
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
 import type { AppearanceController } from "@inline/ui/theme"
 import { appearanceCommands } from "@inline/ui/theme"
-import { createBrowserHistory, detectPlatform, encodeDestination, parseLink, toAppUrl } from "@inline/view"
+import { createBrowserHistory, detectOS, encodeDestination, parseLink, toAppUrl } from "@inline/view"
 import type { AccountConnector } from "@inline/view/features"
 import { BUILD_ID } from "../core/build"
 import { connectAccount } from "../core/connect"
 import { createPermissionPrompt, type PermissionPrompt } from "../features/notifications/permission"
-import { broadcastPreferencesChannel, PreferencesStore, webPreferencesStorage } from "../features/settings/preferences"
-import type { ServiceWorkerController } from "../sw/register"
+import { PreferencesStore } from "../features/settings/preferences"
 import { readBootSnapshot } from "./boot-snapshot"
 import { eraseKeptText } from "./kept-text"
 import { buildDiagnostics } from "./diagnostics"
@@ -50,8 +48,8 @@ import { AppRuntime } from "./runtime"
 import type { AppServices, AppViews } from "./services"
 import { createAuthFlows, LazySignIn } from "./signin-loader"
 import { queueAccountStorageSweep } from "./storage-sweep"
-import { chunkImporters, firstPaint, type ChunkName } from "./view-chunks"
 import { loadable } from "./views"
+import { logUncaught } from "./uncaught"
 import { Warmup } from "./warmup"
 import { readDemoParams, rememberedDemoSearch } from "./demo-params"
 import { previewGate } from "./preview-gate"
@@ -65,9 +63,6 @@ export const AUTH_STORAGE_KEY = "inline-web-session"
 
 /** The server's sign-in codes are 6 digits; the screen submits as soon as they are typed. */
 const CODE_LENGTH = 6
-
-/** How long the end of an account waits for the sign-in screen's code before it clears the caches the code is in. */
-const SIGN_IN_WAIT_MS = 5_000
 
 /** Keys the notifications channel by server, as link keys its locks. */
 const notifyOrigin = (): string => {
@@ -96,8 +91,9 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   let providerReturn = takeProviderReturn(window)
   const logs = new LogRingBuffer(500)
   const log = new Log("App", { recordSinks: [logs], sink: import.meta.env.DEV ? undefined : false })
+  logUncaught(window, log)
 
-  // The boot snapshot (boot-snapshot/README.md): read now, synchronously, so
+  // The boot snapshot: read now, synchronously, so
   // the first render can paint the sidebar and the last chat from it. The
   // auth persistence's logout tombstone (a sign-out that did not finish)
   // rules it out before anything is painted.
@@ -117,7 +113,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   })()
   if (signedOut) eraseKeptText(browserStorage)
   const snapshotRead = readBootSnapshot(browserStorage, {
-    buildId: BUILD_ID,
     signedOut: () => signedOut,
     now: () => performance.now(),
   })
@@ -142,11 +137,10 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   let runtimeRef: AppRuntime<LazySignIn> | undefined
   // The service worker registers after the first paint (it is not needed to
   // paint, and registering competes with it). Its module is loaded then too.
-  let serviceWorker: ServiceWorkerController | undefined
   warmup.add(async () => {
-    const { registerServiceWorker } = await chunkImporters.serviceWorker()
-    serviceWorker = registerServiceWorker({
-      enabled: import.meta.env.PROD && platform.info.kind === "web",
+    const { registerServiceWorker } = await import("../sw/register")
+    registerServiceWorker({
+      enabled: import.meta.env.PROD,
       buildId: BUILD_ID,
       feed: platform.updates,
       // A send in flight or a composer with text: never reload this tab on its own.
@@ -154,16 +148,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       onError: (error) => log.warn("service worker", { error }),
     })
   })
-  // Reads the screen for the next start: nothing is saved before the first paint.
-  let snapshotCapture: typeof import("./boot-snapshot/capture") | undefined
-  warmup.add(async () => {
-    snapshotCapture = await chunkImporters.snapshotCapture()
-  })
-  const clearServiceWorkerCaches = async () => {
-    if (serviceWorker) return serviceWorker.clearCaches()
-    const { clearServiceWorkerCaches: clear } = await chunkImporters.serviceWorker()
-    await clear(globalThis.caches)
-  }
 
   // Development only: a seeded demo account against a simulated server, no sign-in.
   let connect: AccountConnector = connectAccount
@@ -203,20 +187,12 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     signOut: () => runtime.signOut(),
   })
 
-  // Device-wide preferences (settings/README.md): created before any view reads them.
-  const preferences = new PreferencesStore({
-    storage: webPreferencesStorage(browserStorage ?? null),
-    ...(typeof BroadcastChannel === "function"
-      ? { channel: broadcastPreferencesChannel(new BroadcastChannel("inline-preferences")) }
-      : {}),
-  })
-
-  // Electron's system spellchecker follows the same setting as the composer's `spellcheck`.
-  const spellcheck = platform.spellcheck
-  if (spellcheck.available) effect(() => spellcheck.setEnabled(preferences.spellCheck.get()))
+  // Device-wide preferences: created before any view reads them.
+  const preferences = new PreferencesStore(browserStorage)
+  window.addEventListener("storage", (event) => preferences.storageChanged(event))
 
   // The sign-in model, the API client and the sign-out flow load on first use.
-  const authFlows = createAuthFlows({ authStore, storage: () => browserStorage ?? null, load: chunkImporters.authFlows })
+  const authFlows = createAuthFlows({ authStore, storage: () => browserStorage ?? null })
   // The account's data is erased by the app model when the auth store reports the end,
   // so the flow's own erase hook is not passed.
   const signOut = demoUserId
@@ -284,12 +260,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     },
     connect,
     platform,
-    keyboardPlatform: detectPlatform({ navigator, desktop: false }),
+    keyboardPlatform: detectOS(navigator),
     clock: browserClock(),
     metrics,
     ...(browserStorage ? { storage: browserStorage } : {}),
     buildId: BUILD_ID,
-    protocol: CORE_PROTOCOL_VERSION,
     history: () => history,
     eraseAccountData: async (userId) => {
       try {
@@ -301,18 +276,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       eraseAccountEmoji(browserStorage, userId)
       // The replica is erased by the core (session signOut); the workspace by the app model;
       // the layout and the boot snapshot by the runtime, before this runs.
-      // The caches hold no account data, but maybe the last copy of this build's sign-in screen: it is loaded first.
-      await Promise.race([
-        Promise.all(firstPaint.signedOut.map((name) => firstPaintLoads[name]?.())),
-        new Promise((resolve) => setTimeout(resolve, SIGN_IN_WAIT_MS)),
-      ])
-      await clearServiceWorkerCaches()
     },
     signOut,
     bootSnapshot: {
       ...(snapshotRead.kind === "snapshot" ? { initial: snapshotRead.snapshot } : {}),
       scheduler,
-      capture: () => snapshotCapture?.captureBootSnapshot,
       elapsed: () => performance.now(),
     },
     opener: (destination) => {
@@ -328,9 +296,9 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
         let ended = false
         let detach: (() => void) | undefined
         warmup.add(async () => {
-          const chunk = await chunkImporters.notifications()
+          const { attachMessageNotifications } = await import("./notifications-chunk")
           if (ended) return
-          detach = chunk.attachMessageNotifications({
+          detach = attachMessageNotifications({
             session,
             platform,
             role: current.role,
@@ -351,35 +319,27 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   runtimeRef = runtime
 
   bindWindowKeyboard(window, runtime.app.keyboard)
-  bindFocusGuard(window, () => runtime.restoreFocus())
+  bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
   for (const spec of appearanceCommands(appearance)) runtime.app.registry.register(spec)
 
-  // The chunks (view-chunks.ts, which the bundle measurement reads too).
   const views: AppViews = {
-    signIn: loadable(() => chunkImporters.signIn().then((module) => module.SignInScreen)),
-    shell: loadable(() => chunkImporters.shell().then((module) => module.Shell)),
-    quickSearch: loadable(chunkImporters.quickSearch),
-    settings: loadable(chunkImporters.settings),
-    accountPanes: loadable(chunkImporters.accountPanes),
-    content: loadable(chunkImporters.content),
-    find: loadable(chunkImporters.find),
-    mentions: loadable(chunkImporters.mentions),
-    attachments: loadable(chunkImporters.attachments),
-    chatInfo: loadable(chunkImporters.chatInfo),
-    mediaViewer: loadable(chunkImporters.mediaViewer),
-    layers: loadable(chunkImporters.layers),
+    signIn: loadable(() => import("./signin-chunk").then((module) => module.SignInPage)),
+    shell: loadable(() => import("./Shell").then((module) => module.Shell)),
+    quickSearch: loadable(() => import("./quick-search-chunk")),
+    settings: loadable(() => import("./settings-chunk")),
+    accountPanes: loadable(() => import("./account-panes-chunk")),
+    chatInfo: loadable(() => import("./chat-info-chunk")),
+    mediaViewer: loadable(() => import("../features/chat/media-viewer-chunk")),
   }
-  // What each phase needs before its first paint (`firstPaint`): the shell, or the sign-in
-  // screen and the flows (which `LazySignIn` also starts; the same load).
-  const firstPaintLoads: Partial<Record<ChunkName, () => Promise<unknown>>> = {
-    shell: () => views.shell.load(),
-    signIn: () => views.signIn.load(),
-    authFlows: () => authFlows().catch(() => undefined),
-  }
+  // The sign-in screen, and the flows (which `LazySignIn` also starts; the same load).
+  const loadSignIn = () => Promise.all([views.signIn.load(), authFlows().catch(() => undefined)])
   effect(() => {
-    const phase = runtime.app.phase.get()
-    if (phase.kind !== "signedIn" && phase.kind !== "signedOut") return
-    for (const name of firstPaint[phase.kind]) void firstPaintLoads[name]?.()
+    const { kind } = runtime.app.phase.get()
+    if (kind === "signedIn") {
+      void views.shell.load()
+      // Opened at Settings: its page comes with the shell, not after it.
+      if (location.pathname.startsWith("/settings")) void views.settings.load()
+    } else if (kind === "signedOut") void loadSignIn()
   })
 
   const services: AppServices = {
@@ -431,15 +391,10 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     frames: browserFrames,
     nextFrame: (fn) => void requestAnimationFrame(() => fn()),
     codeLength: CODE_LENGTH,
-    emoji: { services: chunkImporters.emoji, pickers: chunkImporters.emojiPickers },
   }
 
   if (import.meta.env.DEV || __INLINE_DEMO__) {
-    // Read now: the history binding rewrites the address once a session starts.
-    const search = `${location.search}&${rememberedDemoSearch()}`
-    void import("./dev-snapshot").then((module) =>
-      module.exposeAppSnapshot(runtime, { renderCounts: new URLSearchParams(search).get("renderCounts") === "1" }),
-    )
+    void import("./dev-snapshot").then((module) => module.exposeAppSnapshot(runtime))
   }
   return services
 }

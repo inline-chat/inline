@@ -1,4 +1,4 @@
-/** Views for Popover and Dialog (and Sheet). */
+/** Views for Popover and Dialog. */
 
 import * as stylex from "@stylexjs/stylex"
 import { attach } from "@inline/reactive/solid"
@@ -14,19 +14,16 @@ import { shadow } from "../tokens/shadow.stylex"
 import { space } from "../tokens/space.stylex"
 import { IconButton } from "./Button"
 import { CloseIcon } from "./icons"
-import { shared, sx } from "./styles"
+import { shared } from "./styles"
 
 /**
  * Popover content. Rendered always (hidden as a popover until open) so focus
  * can move into it the moment it opens. Attach `controller.trigger` to the
- * button that opens it. Pass `arrow` to draw an arrow toward the anchor.
+ * button that opens it.
  */
-export function PopoverContent(props: { controller: PopoverController; children: JSX.Element; arrow?: boolean; style?: stylex.StyleXStyles }) {
+export function PopoverContent(props: { controller: PopoverController; children: JSX.Element; style?: stylex.StyleXStyles }) {
   return (
     <div ref={attach(props.controller.content)} popover="manual" {...stylex.attrs(shared.layerReset, styles.popover, props.style)}>
-      <Show when={props.arrow}>
-        <span aria-hidden="true" {...stylex.attrs(styles.arrow)} />
-      </Show>
       {props.children}
     </div>
   )
@@ -39,28 +36,31 @@ export type DialogProps = {
   children?: JSX.Element
   /** Buttons, end aligned. */
   footer?: JSX.Element
-  /** Show a close button in the header. Default true for dialogs, false for sheets. */
+  /** Show a close button in the header. Default true. */
   closeButton?: boolean
 }
 
 /**
- * A modal dialog or sheet on `<dialog>`. Rendered always (a closed dialog is
+ * A modal dialog on `<dialog>`. Rendered always (a closed dialog is
  * not displayed); mount it conditionally if its content is expensive.
  */
 export function Dialog(props: DialogProps) {
-  const sheet = () => props.controller.presentation === "sheet"
   // Resolved once each, so testing for content does not create it twice; lazily, on the first read
   // (in the JSX below), because resolving in the body reads the children's own conditions untracked.
-  const body = createMemo(() => children(() => props.children)(), { lazy: true })
-  const footer = createMemo(() => children(() => props.footer)(), { lazy: true })
+  // The memo holds the resolved children without reading them: it must not run again, and make them
+  // all anew without their focus, when a part of them comes or goes.
+  const bodyParts = createMemo(() => children(() => props.children), { lazy: true })
+  const footerParts = createMemo(() => children(() => props.footer), { lazy: true })
+  const body = () => bodyParts()()
+  const footer = () => footerParts()()
   return (
-    <dialog ref={attach(props.controller.content)} {...sx(shared.layerReset, styles.dialog, sheet() && styles.sheetPlacement)}>
-      <div ref={attach(props.controller.surface)} {...sx(styles.surface, sheet() && styles.sheetSurface)}>
+    <dialog ref={attach(props.controller.content)} {...stylex.attrs(shared.layerReset, styles.dialog)}>
+      <div ref={attach(props.controller.surface)} {...stylex.attrs(styles.surface)}>
         <header {...stylex.attrs(styles.header)}>
           <h2 ref={attach(props.controller.title)} {...stylex.attrs(styles.title)}>
             {props.title}
           </h2>
-          <Show when={props.closeButton ?? !sheet()}>
+          <Show when={props.closeButton ?? true}>
             <IconButton label="Close" size="small" icon={<CloseIcon size={14} />} onClick={() => props.controller.close("button")} />
           </Show>
         </header>
@@ -83,11 +83,6 @@ export function Dialog(props: DialogProps) {
 /** Whether resolved children render anything: nothing, false and empty strings get no wrapper. */
 const hasContent = (value: unknown): boolean =>
   Array.isArray(value) ? value.some(hasContent) : value !== undefined && value !== null && value !== false && value !== ""
-
-const sheetIn = stylex.keyframes({
-  from: { transform: "translateY(-12px)", opacity: 0 },
-  to: { transform: "translateY(0)", opacity: 1 },
-})
 
 const fadeIn = stylex.keyframes({
   from: { opacity: 0 },
@@ -115,17 +110,6 @@ const styles = stylex.create({
     animationDuration: motion.durationFast,
     animationTimingFunction: motion.easeOut,
   },
-  arrow: {
-    position: "absolute",
-    width: "10px",
-    height: "10px",
-    // The arrow offset comes from the positioning function in physical pixels.
-    left: "var(--ui-arrow-x, 50%)",
-    top: "-5px",
-    transform: "rotate(45deg)",
-    backgroundColor: color.popoverBackground,
-    boxShadow: `-0.5px -0.5px 0 ${color.layerBorder}`,
-  },
   dialog: {
     // A modal `<dialog>` is centered by the browser's own `margin: auto`,
     // which the shared layer reset (written for positioned popovers) removes.
@@ -137,15 +121,13 @@ const styles = stylex.create({
     maxBlockSize: "calc(100dvh - 32px)",
     // Not the `background` shorthand: it loses to the browser's own `<dialog>` color in the build.
     backgroundColor: "transparent",
+    // It may hold the focus when nothing in it can.
+    outline: "none",
     "::backdrop": {
       backgroundColor: color.backdrop,
       animationName: fadeIn,
       animationDuration: motion.durationNormal,
     },
-  },
-  sheetPlacement: {
-    // A sheet hangs from the top edge (the window's title area on the Mac).
-    marginBlockStart: 0,
   },
   surface: {
     display: "flex",
@@ -162,14 +144,10 @@ const styles = stylex.create({
     animationDuration: motion.durationNormal,
     animationTimingFunction: motion.easeOut,
   },
-  sheetSurface: {
-    borderStartStartRadius: 0,
-    borderStartEndRadius: 0,
-    animationName: sheetIn,
-  },
   header: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: space.md, flexShrink: 0 },
-  title: { margin: 0, minInlineSize: 0, overflowWrap: "anywhere", fontSize: font.sizeTitle3, fontWeight: font.weightSemibold },
-  description: { margin: 0, flexShrink: 0, overflowWrap: "anywhere", color: color.secondaryLabel },
+  // The words of a question are not selected by the second press of the double click that asked it, nor by any other.
+  title: { margin: 0, minInlineSize: 0, overflowWrap: "anywhere", userSelect: "none", fontSize: font.sizeTitle3, fontWeight: font.weightSemibold },
+  description: { margin: 0, flexShrink: 0, overflowWrap: "anywhere", userSelect: "none", color: color.secondaryLabel },
   body: {
     display: "flex",
     flexDirection: "column",

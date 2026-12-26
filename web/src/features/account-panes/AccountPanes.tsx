@@ -1,9 +1,9 @@
 /**
- * The account panes: New Thread, Create a Space, an invitation (`/invite/<token>`),
+ * The account panes: Create a Space, an invitation (`/invite/<token>`),
  * a space's members and invitations, and a person's profile. Each pane's
  * logic is in `form-model.ts`; these views read signals and forward input.
  * Form values are read from the form on submit (no controlled inputs), except
- * New Thread's and Create a Space's: those are the session's (`page-forms.ts`).
+ * Create a Space's: those are the session's (`page-forms.ts`).
  *
  * Models: the session is fixed for the signed-in shell's life, and the pane
  * area makes a new pane view per space, user, invite or handle, so those
@@ -13,33 +13,39 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import { rowKey, type ChatRow, type MemberRow, type UserRow } from "@inline/core-protocol"
+import { rowKey, type ChatRow, type DeviceSession, type MemberRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDocument } from "@inline/platform"
 import { computed, effect, untracked, type ReadSignal, type Signal } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
-import { LazyContextMenu } from "@inline/ui"
-import { Avatar, Button, IconButton, LazyMenuContent, sx, TextField } from "@inline/ui/solid"
+import { ContextMenuController, type MenuEntry } from "@inline/ui"
+import { Avatar, Button, ChevronDownIcon, holdWhileBusy, IconButton, MenuContent, sx, TextArea, TextField, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
+import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import type { Destination } from "@inline/view"
+import { type Destination, isValidInviteToken } from "@inline/view"
 import type { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { AddPeopleBody } from "../chat-info"
-import { ActionForm, BotList, DeviceList, SpaceGroups, SpaceInvites, ThreadPlacement, UserProfile } from "./form-model"
-import type { CreateSpaceForm, NewThreadForm } from "./page-forms"
+import { canDeleteChat } from "../chat/chat-exit"
+import type { EmojiServices } from "../emoji"
+import { ComposerEmojiPopover } from "../emoji/ComposerEmojiButton"
+import { ComposerEmojiPicker } from "../emoji/composer-picker"
+import { ChatExitLauncher } from "../chat/ChatExitDialog"
+import { ConfirmDialog } from "./ConfirmDialog"
+import { KEPT_FORM_ATTRIBUTE } from "../../app/focus"
+import { ActionForm, type BotList, Confirmation, type DeviceList, type ProfileDraft, type ProfileField, type ServerList, SpaceGroups, SpaceInvites, type ThreadDraft, ThreadPlacement, UserProfile } from "./form-model"
+import { type FormSubmitEvent, InlineForm, InlineForms, submitKeepingFocus } from "./InlineForm"
+import type { CreateSpaceForm } from "./page-forms"
 
 type Common = {
   readonly session: AccountSession
   /** Write text to the clipboard. */
   readonly copyText?: (text: string) => void
 }
-
-type FormSubmitEvent = SubmitEvent & { currentTarget: HTMLFormElement }
 
 const value = (form: HTMLFormElement, name: string): string => {
   const element = form.elements.namedItem(name)
@@ -51,29 +57,41 @@ const focusOnMount = (element: HTMLInputElement) => {
   queueMicrotask(() => element.focus({ preventScroll: true }))
 }
 
-/**
- * After a form was not sent (an empty field, a refusal) typing continues in
- * `field`: the button that had focus was disabled while it ran. Focus the
- * user moved meanwhile stays.
- */
-const refocusAfterFailure = (form: HTMLFormElement, field: string) => {
-  const active = document.activeElement
-  if (active && active !== document.body && !form.contains(active)) return
-  const input = form.elements.namedItem(field)
-  if (input instanceof HTMLInputElement) input.focus()
-}
-
-function Page(props: { title: string; description?: JSX.Element; children: JSX.Element }) {
+/** `title`: only where it says more than the pane's own bar. */
+function Page(props: { title?: string; description?: JSX.Element; children: JSX.Element }) {
   return (
     <div {...stylex.attrs(styles.page)}>
       <div {...stylex.attrs(styles.column)}>
-        <h1 {...stylex.attrs(styles.title)}>{props.title}</h1>
+        <Show when={props.title}>
+          <h1 {...stylex.attrs(styles.title)}>{props.title}</h1>
+        </Show>
         <Show when={props.description}>
           <p {...stylex.attrs(styles.description)}>{props.description}</p>
         </Show>
         {props.children}
       </div>
     </div>
+  )
+}
+
+/** Said in the middle, as chat info does for a chat. */
+function Missing(props: { children: string }) {
+  return (
+    <p role="status" {...stylex.attrs(styles.missing)}>
+      {props.children}
+    </p>
+  )
+}
+
+/** The platform's own menu, drawn as the kit's text field (`styles.select` on the select). */
+function SelectFrame(props: { children: JSX.Element }) {
+  return (
+    <span {...stylex.attrs(styles.selectFrame)}>
+      {props.children}
+      <span aria-hidden="true" {...stylex.attrs(styles.selectArrow)}>
+        <ChevronDownIcon size={12} />
+      </span>
+    </span>
   )
 }
 
@@ -86,8 +104,25 @@ function ErrorText(props: { form: ActionForm }) {
   )
 }
 
-// ---------------------------------------------------------------------------
-// New thread
+/** What a server's list says until its rows are here: that it loads, or why it cannot and Try Again. */
+function ServerListStatus<T>(props: { list: ServerList<T>; loading: string }) {
+  const failed = () => props.list.load.error.get() !== undefined
+  return (
+    <div {...stylex.attrs(styles.listRow, styles.form)}>
+      <Show
+        when={failed()}
+        fallback={<p {...stylex.attrs(styles.description)}>{props.list.offline.get() ? "You're offline." : props.loading}</p>}
+      >
+        <ErrorText form={props.list.load} />
+        <div {...stylex.attrs(styles.actions, styles.start)}>
+          <Button size="small" onClick={() => void props.list.refresh()}>
+            Try Again
+          </Button>
+        </div>
+      </Show>
+    </div>
+  )
+}
 
 /** False once the pane is gone: an answer that comes later must not move the user. */
 const createPresence = () =>
@@ -95,84 +130,6 @@ const createPresence = () =>
     const presence = { here: true, dispose: () => void (presence.here = false) }
     return presence
   })
-
-/**
- * `form` is the session's, so it is here again after the pane was left.
- * `onChatOpened`: the page gave way to the chat it made, which takes typing at once.
- */
-export function NewThreadPane(props: Common & { form: NewThreadForm; spaceId?: SpaceID | undefined; onChatOpened?: () => void }) {
-  const presence = createPresence()
-  // The pane area makes a new pane per space, and the form is the same for all of them.
-  createModel(() => {
-    props.form.opened(props.spaceId)
-    return {}
-  })
-  const form = () => props.form.form
-  const busy = () => form().busy.get()
-  const submit = async (event: FormSubmitEvent) => {
-    event.preventDefault()
-    const { workspace } = props.session
-    const element = event.currentTarget
-    const chatId = await props.form.submit()
-    if (!presence.here) return
-    if (chatId === undefined) return refocusAfterFailure(element, "title")
-    const { onChatOpened } = props
-    workspace.replace({ kind: "chat", chatId })
-    onChatOpened?.()
-  }
-  return (
-    <Page title="New Thread">
-      <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form)}>
-        <TextField
-          ref={attach(focusOnMount)}
-          label="Title"
-          name="title"
-          maxlength={200}
-          autocomplete="off"
-          disabled={busy()}
-          value={props.form.title.get()}
-          onInput={(event) => {
-            props.form.title.set(event.currentTarget.value)
-            form().clearError()
-          }}
-        />
-        <label {...stylex.attrs(styles.field)}>
-          <span {...stylex.attrs(styles.label)}>Where</span>
-          <select
-            name="space"
-            disabled={busy()}
-            onChange={(event) => props.form.choose(event.currentTarget.value === "home" ? undefined : (event.currentTarget.value as SpaceID))}
-            {...stylex.attrs(styles.select)}
-          >
-            <option value="home" selected={props.form.where.get() === undefined}>
-              Home (only people you add)
-            </option>
-            {/* The form's space is selected once its option arrives with the list. */}
-            <For each={props.form.spaces.spaces.get()}>
-              {(row) => (
-                <option value={String(row.id)} selected={row.id === props.form.where.get()}>
-                  {row.name} (everyone in the space)
-                </option>
-              )}
-            </For>
-          </select>
-        </label>
-        <Show when={props.form.where.get() === undefined}>
-          <div {...stylex.attrs(styles.field)}>
-            <span {...stylex.attrs(styles.label)}>People (optional)</span>
-            <AddPeopleBody model={props.form.people} embedded />
-          </div>
-        </Show>
-        <ErrorText form={form()} />
-        <div {...stylex.attrs(styles.actions)}>
-          <Button type="submit" variant="primary" disabled={busy()}>
-            {busy() ? "Creating…" : "Create Thread"}
-          </Button>
-        </div>
-      </form>
-    </Page>
-  )
-}
 
 // ---------------------------------------------------------------------------
 // Create a space
@@ -186,26 +143,26 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
     event.preventDefault()
     const { workspace } = props.session
     const element = event.currentTarget
-    const spaceId = await props.form.create()
-    if (!presence.here) return
-    if (spaceId === undefined) return refocusAfterFailure(element, "name")
+    const spaceId = await submitKeepingFocus(element, () => props.form.create())
+    if (!presence.here || spaceId === undefined) return
     workspace.replace({ kind: "space", spaceId, page: "members" })
   }
   const join = async () => {
     const { workspace } = props.session
     const joined = await props.form.join()
     if (joined && presence.here) workspace.replace(joinedDestination(joined.spaceId))
+    return joined
   }
   return (
-    <Page title="Create a Space" description="A space is where your team's threads live. Invite people once it's made.">
+    <Page description="A space is where your team's threads live. Invite people once it's made.">
       <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form)}>
         <TextField
           ref={attach(focusOnMount)}
-          label="Space name"
+          label="Space Name"
           name="name"
           maxlength={100}
           autocomplete="organization"
-          disabled={busy()}
+          busy={busy()}
           value={props.form.name.get()}
           onInput={(event) => {
             props.form.name.set(event.currentTarget.value)
@@ -214,19 +171,19 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
         />
         <ErrorText form={form()} />
         <div {...stylex.attrs(styles.actions)}>
-          <Button type="submit" variant="primary" disabled={busy()}>
+          <Button type="submit" variant="primary" busy={busy()}>
             {busy() ? "Creating…" : "Create Space"}
           </Button>
         </div>
       </form>
-      <JoinForm form={props.form.joinForm} onSubmit={() => void join()}>
+      <JoinForm form={props.form.joinForm} onSubmit={join}>
         <h2 {...stylex.attrs(styles.subtitle)}>Have an invite link?</h2>
         <TextField
-          label="Invite link"
+          label="Invite Link"
           name="link"
           placeholder="https://inline.chat/invite/…"
           autocomplete="off"
-          disabled={props.form.joinForm.busy.get()}
+          busy={props.form.joinForm.busy.get()}
           value={props.form.link.get()}
           onInput={(event) => {
             props.form.link.set(event.currentTarget.value)
@@ -240,10 +197,10 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
 
 /** Where joining a space leads: the space, or the chats when the answer does not name it. */
 const joinedDestination = (spaceId: SpaceID | undefined): Destination =>
-  spaceId !== undefined ? { kind: "space", spaceId, page: "members" } : { kind: "allChats" }
+  spaceId !== undefined ? { kind: "space", spaceId, page: "members" } : { kind: "empty" }
 
 /** Join Space with its error; `children` (the link's field) comes first on Create a Space. */
-function JoinForm(props: { form: ActionForm; onSubmit: () => void; children?: JSX.Element }) {
+function JoinForm(props: { form: ActionForm; onSubmit: () => Promise<unknown>; children?: JSX.Element }) {
   const busy = () => props.form.busy.get()
   // Resolved once: tested and then placed.
   const fields = children(() => props.children)
@@ -251,14 +208,14 @@ function JoinForm(props: { form: ActionForm; onSubmit: () => void; children?: JS
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        props.onSubmit()
+        void submitKeepingFocus(event.currentTarget, () => props.onSubmit())
       }}
       {...sx(styles.form, !!fields() && styles.secondaryForm)}
     >
       {fields()}
       <ErrorText form={props.form} />
       <div {...stylex.attrs(styles.actions)}>
-        <Button type="submit" variant={fields() ? "secondary" : "primary"} disabled={busy()}>
+        <Button type="submit" variant={fields() ? "secondary" : "primary"} busy={busy()}>
           {busy() ? "Joining…" : "Join Space"}
         </Button>
       </div>
@@ -275,11 +232,18 @@ export function InvitePane(props: Common & { token: string }) {
     const { workspace } = props.session
     const outcome = await form.run({ kind: "joinSpaceByInvite", token: props.token }, "join the space")
     if (outcome) workspace.replace(joinedDestination(outcome.created?.spaceId))
+    return outcome
   }
   return (
-    <Page title="You're invited" description="Join the space to see its threads and chat with its members.">
-      <JoinForm form={form} onSubmit={() => void join()} />
-    </Page>
+    <Show
+      when={isValidInviteToken(props.token)}
+      // The Mac's words for one the server refuses.
+      fallback={<Page description="This invite is invalid, expired, or unavailable.">{null}</Page>}
+    >
+      <Page title="You're invited" description="Join the space to see its threads and chat with its members.">
+        <JoinForm form={form} onSubmit={join} />
+      </Page>
+    </Show>
   )
 }
 
@@ -299,7 +263,7 @@ export function JoinPublicSpacePane(props: Common & { handle: string }) {
     <Page title={`Join @${props.handle}`} description="This space is public: join to see its threads and chat with its members.">
       <ErrorText form={form} />
       <div {...stylex.attrs(styles.actions, styles.start)}>
-        <Button variant="primary" onClick={() => void join()} disabled={busy()}>
+        <Button variant="primary" onClick={() => void join()} busy={busy()}>
           {busy() ? "Joining…" : "Join Space"}
         </Button>
       </div>
@@ -317,59 +281,81 @@ const roleLabel = (member: MemberRow): string =>
 const roleOf = (member: MemberRow): "admin" | "member" | "guest" =>
   member.role === "admin" ? "admin" : member.canAccessPublicChats === false ? "guest" : "member"
 
+/** A row's ⋯ button and its menu. `items` gets the button, for an item that opens an alert: the alert gives the focus back to it. */
+function ActionsMenu(props: {
+  name: string
+  busy: boolean
+  /** No button for now: what it opened has its place. */
+  hidden?: boolean
+  /** Gets the button each time it is drawn (`InlineForms.opener`). */
+  onDrawn?: (element: HTMLElement) => void
+  items: (button: HTMLElement) => readonly MenuEntry[]
+}) {
+  let button: HTMLElement | undefined
+  // Rebuilt when the name (its label) changes, not on every change to the row (a memo); the items are read when the menu opens.
+  const name = createMemo(() => props.name)
+  const menu = createDerivedModel(() => new ContextMenuController({ label: `${name()} actions`, items: () => (button ? props.items(button) : []) }))
+  return (
+    <>
+      <Show when={!props.hidden}>
+        <IconButton
+          ref={attach(props.onDrawn)}
+          label={`Actions for ${props.name}`}
+          icon={<MoreIcon />}
+          size="small"
+          busy={props.busy}
+          aria-haspopup="menu"
+          onClick={(event) => {
+            button = event.currentTarget
+            menu().toggleFrom(button, { keyboard: event.detail === 0 })
+          }}
+        />
+      </Show>
+      <Show when={menu()} keyed>
+        {(current) => <MenuContent menu={current.menu} />}
+      </Show>
+    </>
+  )
+}
+
 /** A member's actions for admins and the owner (Mac Member Management): role, Remove, Block and Remove. */
 function MemberMenu(props: {
   member: MemberRow
   name: string
-  disabled: boolean
+  busy: boolean
+  /** A public space lets nobody it removed back in through its link: Block and Remove would be the same. */
+  publicSpace: boolean
   setRole: (role: "admin" | "member" | "guest") => void
   remove: (block: boolean) => void
 }) {
-  // Rebuilt when the name (its label) changes, not on every change to the member's row (a memo);
-  // the items read the member when the menu opens.
-  const name = createMemo(() => props.name)
-  const menu = createDerivedModel(() => {
-    const label = `${name()} actions`
-    return new LazyContextMenu({
+  const items = (button: HTMLElement): readonly MenuEntry[] => {
+    const current = roleOf(props.member)
+    const role = (value: "admin" | "member" | "guest", label: string) => ({
+      type: "radio" as const,
+      id: value,
       label,
-      items: () => {
-        const current = roleOf(props.member)
-        const role = (value: "admin" | "member" | "guest", label: string) => ({
-          type: "radio" as const,
-          id: value,
-          label,
-          checked: current === value,
-          onSelect: () => {
-            if (current !== value) props.setRole(value)
-          },
-        })
-        return [
-          role("admin", "Admin"),
-          role("member", "Member"),
-          role("guest", "Guest"),
-          { type: "separator" as const, id: "danger" },
-          { type: "item" as const, id: "remove", label: "Remove from Space…", destructive: true, onSelect: () => props.remove(false) },
-          { type: "item" as const, id: "block", label: "Block and Remove…", destructive: true, onSelect: () => props.remove(true) },
-        ]
+      checked: current === value,
+      onSelect: () => {
+        if (current !== value) props.setRole(value)
       },
     })
-  })
-  return (
-    <>
-      <IconButton
-        label={`Actions for ${props.name}`}
-        icon={<MoreIcon />}
-        size="small"
-        disabled={props.disabled}
-        aria-haspopup="menu"
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect()
-          menu().openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
-        }}
-      />
-      <LazyMenuContent menu={menu()} />
-    </>
-  )
+    const remove = (block: boolean) => {
+      // A mouse press on ⋯ leaves the focus alone, and the closing menu may still have it: the alert gives it back to ⋯.
+      button.focus()
+      props.remove(block)
+    }
+    return [
+      role("admin", "Admin"),
+      role("member", "Member"),
+      role("guest", "Guest"),
+      { type: "separator", id: "danger" },
+      { type: "item", id: "remove", label: "Remove from Space…", destructive: true, onSelect: () => remove(false) },
+      ...(props.publicSpace
+        ? []
+        : [{ type: "item" as const, id: "block", label: "Block and Remove…", destructive: true, onSelect: () => remove(true) }]),
+    ]
+  }
+  return <ActionsMenu name={props.name} busy={props.busy} items={items} />
 }
 
 function MoreIcon() {
@@ -392,25 +378,27 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const model = createModel(() => new SpaceInvites(props.session, props.spaceId))
   const busy = () => model.form.busy.get()
   const sending = () => model.emailForm.busy.get()
-  const leaving = () => model.leaveForm.busy.get()
   const managing = () => model.memberForm.busy.get()
   const members = () => model.members.get()
-  // View-local: Leave asks once, and not within a double click.
-  const [confirmLeave, setConfirmLeave] = createSignal(false)
-  const [armedAt, setArmedAt] = createSignal(0)
+  const leaving = createModel(() => new Confirmation(props.session))
+  // The Mac asks for the word before a space is deleted for everyone.
+  const deleting = createModel(() => new Confirmation(props.session, "DELETE"))
   const isOwner = () => members().some(({ member }) => member.userId === props.session.userId && member.role === "owner")
   const canManage = () =>
     members().some(({ member }) => member.userId === props.session.userId && (member.role === "owner" || member.role === "admin"))
-  // View-local: a removal waiting for its confirmation.
+  // View-local: whose removal the alert asks about.
   const [removing, setRemoving] = createSignal<{ userId: UserID; name: string; block: boolean } | undefined>(undefined)
-  const leave = async () => {
-    if (!confirmLeave()) {
-      setConfirmLeave(true)
-      setArmedAt(Date.now())
-      return
-    }
-    // The second click of a double click is not a confirmation.
-    if (Date.now() - armedAt() < CONFIRM_DELAY_MS) return
+  const removal = createModel(() => new Confirmation(props.session))
+  const remove = () => {
+    const target = removing()
+    if (!target) return
+    const { spaceId } = props
+    void removal.confirm((form) =>
+      form.run({ kind: "removeMember", spaceId, userId: target.userId, ...(target.block ? { block: true } : {}) }, "remove them"),
+    )
+  }
+  const leave = async (kind: "leaveSpace" | "deleteSpace") => {
+    const { spaceId } = props
     // The panes on this space's chats, found before its chats leave the device.
     const workspace = props.session.workspace
     const store = props.session.client.store
@@ -422,170 +410,172 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
       const chat = store.peekRow(rowKey("chat", destination.chatId)) as ChatRow | undefined
       return chat?.spaceId === props.spaceId
     })
-    if (await model.leave(isOwner())) for (const pane of affected) workspace.replace({ kind: "empty" }, pane.id)
-    setConfirmLeave(false)
+    const left = await (kind === "deleteSpace" ? deleting : leaving).confirm((form) =>
+      form.run({ kind, spaceId }, kind === "deleteSpace" ? "delete the space" : "leave the space"),
+    )
+    if (left) for (const pane of affected) workspace.replace({ kind: "empty" }, pane.id)
   }
   const submit = async (event: FormSubmitEvent) => {
     event.preventDefault()
     const element = event.currentTarget
-    if (await model.inviteEmail(value(element, "email"))) element.reset()
+    if (await submitKeepingFocus(element, () => model.inviteEmail(value(element, "email")))) element.reset()
   }
   return (
-    <Page title={model.space.get()?.name ?? "Space"} description="Invite people with a link or by email.">
-      <section {...stylex.attrs(styles.form)}>
-        <h2 {...stylex.attrs(styles.subtitle)}>Invite link</h2>
-        <Show
-          when={model.link.get()}
-          fallback={
-            <div {...stylex.attrs(styles.actions, styles.start)}>
+    <Show
+      when={model.space.get()}
+      fallback={
+        // An old link, or a space the viewer is no longer in.
+        <Show when={model.known.get()}>
+          <Missing>This space isn't available.</Missing>
+        </Show>
+      }
+    >
+      {(space) => (
+        <Page title={space().name} description={canManage() ? "Invite people with a link or by email." : undefined}>
+          {/* The server gives a link and takes invitations from admins only. */}
+          <Show when={canManage()}>
+            <section {...stylex.attrs(styles.form)}>
+              <h2 {...stylex.attrs(styles.subtitle)}>Invite Link</h2>
               <Show
-                when={model.noLink.get()}
+                when={model.link.get()}
                 fallback={
-                  <Button onClick={() => void model.loadLink()} disabled={busy()}>
-                    {busy() ? "Getting Link…" : "Show Invite Link"}
-                  </Button>
+                  <div {...stylex.attrs(styles.actions, styles.start)}>
+                    <Show
+                      when={model.noLink.get()}
+                      fallback={
+                        <Button onClick={() => void model.loadLink()} busy={busy()}>
+                          {busy() ? "Getting Link…" : "Show Invite Link"}
+                        </Button>
+                      }
+                    >
+                      <span {...stylex.attrs(styles.description)}>This space has no invite link.</span>
+                      <Button onClick={() => void model.loadLink(true)} busy={busy()}>
+                        {busy() ? "Creating Link…" : "Create Link"}
+                      </Button>
+                    </Show>
+                  </div>
                 }
               >
-                <span {...stylex.attrs(styles.description)}>This space has no invite link.</span>
-                <Button onClick={() => void model.loadLink(true)} disabled={busy()}>
-                  {busy() ? "Creating Link…" : "Create Link"}
-                </Button>
-              </Show>
-            </div>
-          }
-        >
-          {(link) => (
-            <div {...stylex.attrs(styles.linkRow)}>
-              <code dir="ltr" {...stylex.attrs(styles.link)}>
-                {link()}
-              </code>
-              <Show when={props.copyText}>
-                <Button onClick={() => props.copyText?.(link())}>Copy</Button>
-              </Show>
-            </div>
-          )}
-        </Show>
-        <ErrorText form={model.form} />
-      </section>
-      <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
-        <h2 {...stylex.attrs(styles.subtitle)}>Invite by email</h2>
-        <TextField label="Email" name="email" type="email" autocomplete="off" readonly={sending()} onInput={() => model.emailForm.clearError()} />
-        <ErrorText form={model.emailForm} />
-        <Show when={model.invited.get().length > 0}>
-          <p {...stylex.attrs(styles.description)}>Invited: {model.invited.get().join(", ")}</p>
-        </Show>
-        <div {...stylex.attrs(styles.actions)}>
-          <Button type="submit" variant="primary" disabled={sending()}>
-            {sending() ? "Sending…" : "Send Invitation"}
-          </Button>
-        </div>
-      </form>
-      <div {...stylex.attrs(styles.actions, styles.start, styles.secondaryForm)}>
-        <Button onClick={() => props.session.workspace.open({ kind: "newThread", spaceId: props.spaceId })}>New Thread in This Space</Button>
-      </div>
-      <Show when={members().length > 0}>
-        <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
-          <h2 {...stylex.attrs(styles.subtitle)}>Members ({members().length})</h2>
-          <ul {...stylex.attrs(styles.memberList)}>
-            <For each={members()} keyed={memberKey}>
-              {(entry) => {
-                const member = () => entry().member
-                const user = () => entry().user
-                const name = () => {
-                  const row = user()
-                  return row ? userDisplayName(row) : "Member"
-                }
-                return (
-                  <li {...stylex.attrs(styles.memberItem)}>
-                    <button
-                      type="button"
-                      onClick={() => props.session.workspace.open({ kind: "user", userId: member().userId })}
-                      {...stylex.attrs(styles.memberRow)}
-                    >
-                      <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="small" />
-                      <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                        {name()}
-                      </span>
-                      <span {...stylex.attrs(styles.description)}>{roleLabel(member())}</span>
-                    </button>
-                    <Show when={canManage() && member().userId !== props.session.userId && member().role !== "owner"}>
-                      <MemberMenu
-                        member={member()}
-                        name={name()}
-                        disabled={managing()}
-                        setRole={(role) =>
-                          void model.memberForm.run(
-                            { kind: "setMemberRole", spaceId: props.spaceId, userId: member().userId, role },
-                            "change their role",
-                          )
-                        }
-                        remove={(block) => setRemoving({ userId: member().userId, name: name(), block })}
-                      />
+                {(link) => (
+                  <div {...stylex.attrs(styles.linkRow)}>
+                    <code dir="ltr" {...stylex.attrs(styles.link)}>
+                      {link()}
+                    </code>
+                    <Show when={props.copyText}>
+                      <Button onClick={() => props.copyText?.(link())}>Copy</Button>
                     </Show>
-                  </li>
-                )
-              }}
-            </For>
-          </ul>
-          <ErrorText form={model.memberForm} />
-          <Show when={removing()}>
-            {(removing) => (
-              <div role="alertdialog" aria-label="Remove member" {...stylex.attrs(styles.actions, styles.start)}>
-                <p dir="auto" {...stylex.attrs(styles.description)}>
-                  {removing().block
-                    ? `Remove ${removing().name} and keep them from joining again through a link?`
-                    : `Remove ${removing().name} from this space? They lose its threads.`}
-                </p>
-                <Button
-                  variant="destructive"
-                  disabled={managing()}
-                  onClick={() => {
-                    const target = removing()
-                    setRemoving(undefined)
-                    void model.memberForm.run(
-                      { kind: "removeMember", spaceId: props.spaceId, userId: target.userId, ...(target.block ? { block: true } : {}) },
-                      "remove them",
+                  </div>
+                )}
+              </Show>
+              <ErrorText form={model.form} />
+            </section>
+            <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
+              <h2 {...stylex.attrs(styles.subtitle)}>Invite by Email</h2>
+              <TextField label="Email" name="email" type="email" autocomplete="off" readonly={sending()} onInput={() => model.emailForm.clearError()} />
+              <ErrorText form={model.emailForm} />
+              <Show when={model.invited.get().length > 0}>
+                <p {...stylex.attrs(styles.description)}>Invited: {model.invited.get().join(", ")}</p>
+              </Show>
+              <div {...stylex.attrs(styles.actions)}>
+                <Button type="submit" variant="primary" busy={sending()}>
+                  {sending() ? "Sending…" : "Send Invitation"}
+                </Button>
+              </div>
+            </form>
+          </Show>
+          <div {...stylex.attrs(styles.actions, styles.start, styles.secondaryForm)}>
+            <Button onClick={() => props.session.workspace.open({ kind: "newThread", spaceId: props.spaceId })}>New Thread in This Space</Button>
+          </div>
+          <Show when={members().length > 0}>
+            <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
+              <h2 {...stylex.attrs(styles.subtitle)}>Members ({members().length})</h2>
+              <ul {...stylex.attrs(styles.memberList)}>
+                <For each={members()} keyed={memberKey}>
+                  {(entry) => {
+                    const member = () => entry().member
+                    const user = () => entry().user
+                    const name = () => {
+                      const row = user()
+                      return row ? userDisplayName(row) : "Member"
+                    }
+                    return (
+                      <li {...stylex.attrs(styles.memberItem)}>
+                        <button
+                          type="button"
+                          onClick={() => props.session.workspace.open({ kind: "user", userId: member().userId })}
+                          {...stylex.attrs(styles.memberRow)}
+                        >
+                          <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="small" />
+                          <span dir="auto" {...stylex.attrs(styles.memberName)}>
+                            {name()}
+                          </span>
+                          <span {...stylex.attrs(styles.description)}>{roleLabel(member())}</span>
+                        </button>
+                        <Show when={canManage() && member().userId !== props.session.userId && member().role !== "owner"}>
+                          <MemberMenu
+                            member={member()}
+                            name={name()}
+                            busy={managing()}
+                            publicSpace={space().isPublic === true}
+                            setRole={(role) =>
+                              void model.memberForm.run(
+                                { kind: "setMemberRole", spaceId: props.spaceId, userId: member().userId, role },
+                                "change their role",
+                              )
+                            }
+                            remove={(block) => {
+                              setRemoving({ userId: member().userId, name: name(), block })
+                              removal.ask()
+                            }}
+                          />
+                        </Show>
+                      </li>
                     )
                   }}
-                >
-                  {removing().block ? "Block and Remove" : "Remove"}
+                </For>
+              </ul>
+              <ErrorText form={model.memberForm} />
+              <ConfirmDialog
+                confirmation={removal}
+                title={`Remove ${removing()?.name ?? ""}?`}
+                description={
+                  removing()?.block || space().isPublic
+                    ? "They lose access to this space and won’t be able to rejoin from a link."
+                    : "They lose access to this space. They can rejoin with an active invite link."
+                }
+                action={removing()?.block ? "Block and Remove" : "Remove"}
+                busyAction="Removing…"
+                onConfirm={remove}
+              />
+            </section>
+            <GroupsSection session={props.session} spaceId={props.spaceId} members={members()} canManage={canManage()} />
+            <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
+              <div {...stylex.attrs(styles.actions, styles.start)}>
+                <Button variant="destructive" onClick={() => (isOwner() ? deleting : leaving).ask()}>
+                  {isOwner() ? "Delete Space…" : "Leave Space…"}
                 </Button>
-                <Button onClick={() => setRemoving(undefined)}>Cancel</Button>
               </div>
-            )}
+              <ConfirmDialog
+                confirmation={leaving}
+                title="Leave Space?"
+                description={`You will lose access to ${space().name} and its chats.`}
+                action="Leave"
+                busyAction="Leaving…"
+                onConfirm={() => void leave("leaveSpace")}
+              />
+              <ConfirmDialog
+                confirmation={deleting}
+                title={`Delete ${space().name}?`}
+                description="This permanently deletes the space for every member. This action cannot be undone."
+                action="Delete Space"
+                busyAction="Deleting…"
+                onConfirm={() => void leave("deleteSpace")}
+              />
+            </div>
           </Show>
-        </section>
-        <GroupsSection session={props.session} spaceId={props.spaceId} members={members()} canManage={canManage()} />
-        <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
-          <ErrorText form={model.leaveForm} />
-          <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button variant="destructive" onClick={() => void leave()} disabled={leaving()}>
-              {isOwner()
-                ? leaving()
-                  ? "Deleting…"
-                  : confirmLeave()
-                    ? "Delete for Everyone"
-                    : "Delete Space…"
-                : leaving()
-                  ? "Leaving…"
-                  : confirmLeave()
-                    ? "Leave for Good"
-                    : "Leave Space…"}
-            </Button>
-            <Show when={confirmLeave() && !leaving()}>
-              <Button onClick={() => setConfirmLeave(false)}>Cancel</Button>
-            </Show>
-          </div>
-          <Show when={confirmLeave()}>
-            <p {...stylex.attrs(styles.description)}>
-              {isOwner()
-                ? "The space and all its threads are deleted for everyone in it. This can't be undone."
-                : "You lose its threads until someone invites you again."}
-            </p>
-          </Show>
-        </div>
-      </Show>
-    </Page>
+        </Page>
+      )}
+    </Show>
   )
 }
 
@@ -612,32 +602,39 @@ export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => 
     onChatOpened?.()
   }
   return (
-    <Page title="">
-      <div {...stylex.attrs(styles.profile)}>
-        <Show when={user()}>
-          {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="large" label={`${name()}'s photo`} />}
-        </Show>
-        <h1 dir="auto" {...stylex.attrs(styles.title)}>
-          {name()}
-        </h1>
-        <Show when={user()?.username}>
-          <p dir="auto" {...stylex.attrs(styles.description)}>
-            @{user()?.username}
-          </p>
-        </Show>
-        <ErrorText form={form} />
-        <Show when={props.userId !== props.session.userId}>
-          <Button variant="primary" onClick={() => void message()} disabled={busy()}>
-            {busy() ? "Opening…" : "Send Message"}
-          </Button>
-        </Show>
-      </div>
-    </Page>
+    <Show when={user() || !profile.known.get()} fallback={<Missing>This person isn't available.</Missing>}>
+      <Page title="">
+        <div {...stylex.attrs(styles.profile)}>
+          <Show when={user()}>
+            {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="large" label={`${name()}'s photo`} />}
+          </Show>
+          <h1 dir="auto" {...stylex.attrs(styles.title)}>
+            {name()}
+          </h1>
+          <Show when={user()?.username}>
+            <p dir="auto" {...stylex.attrs(styles.description)}>
+              @{user()?.username}
+            </p>
+          </Show>
+          <Show when={user()?.bio}>
+            <p dir="auto" {...stylex.attrs(styles.bio)}>
+              {user()?.bio}
+            </p>
+          </Show>
+          <ErrorText form={form} />
+          <Show when={user() && props.userId !== props.session.userId}>
+            <Button variant="primary" onClick={() => void message()} busy={busy()}>
+              {busy() ? "Opening…" : "Send Message"}
+            </Button>
+          </Show>
+        </div>
+      </Page>
+    </Show>
   )
 }
 
 // ---------------------------------------------------------------------------
-// Signed-in devices (Settings > Account)
+// Signed-in devices (Settings > Active Sessions)
 
 const clientLabel = (clientType: string): string => {
   switch (clientType) {
@@ -658,87 +655,138 @@ const clientLabel = (clientType: string): string => {
   }
 }
 
-export function DeviceSessions(props: Common) {
-  const list = createModel(() => new DeviceList(props.session))
-  const revoking = () => list.revoking.get()
+const SYSTEMS: Record<string, string> = { macos: "macOS", ios: "iOS", android: "Android", windows: "Windows", linux: "Linux" }
+
+const systemLabel = ({ clientType, osVersion }: DeviceSession): string => {
+  const system = SYSTEMS[clientType]
+  return system && osVersion ? `${system} ${osVersion}` : clientLabel(clientType)
+}
+
+const opened = (list: { shown(): void }) => {
+  list.shown()
+  return { dispose: () => {} }
+}
+
+/** What runs there, then where and when it was last used. */
+const deviceDetails = (device: DeviceSession): string[] =>
+  [
+    [systemLabel(device), device.clientVersion && `Inline ${device.clientVersion}`],
+    [
+      [device.city, device.country].filter(Boolean).join(", "),
+      `Last active ${new Date(device.lastActiveAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`,
+    ],
+  ].map((parts) => parts.filter(Boolean).join(" · "))
+
+function DeviceIcon(props: { clientType: string }) {
   return (
-    <div {...stylex.attrs(styles.form)}>
-      <ErrorText form={list.form} />
-      <Show
-        when={list.sessions.get()}
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+      <Switch
         fallback={
-          <Show
-            when={list.form.busy.get()}
-            fallback={
-              <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Button size="small" onClick={() => void list.load()}>
-                  Show Devices
-                </Button>
-              </div>
-            }
-          >
-            <p {...stylex.attrs(styles.description)}>Loading devices…</p>
-          </Show>
+          <>
+            <rect x="3.5" y="4" width="13" height="8.5" rx="1.5" />
+            <path d="M1.5 15.5h17" />
+          </>
         }
       >
-        {(sessions) => (
-          <ul {...stylex.attrs(styles.memberList)}>
-            <For each={sessions()} keyed={(device) => device.id}>
-              {(device) => {
-                const place = () => [device().city, device().country].filter(Boolean).join(", ")
-                const when = () =>
-                  new Date(device().lastActiveAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-                return (
-                  <li {...stylex.attrs(styles.deviceRow)}>
-                    <span {...stylex.attrs(styles.memberName)}>
-                      <span dir="auto">{device().deviceName ?? clientLabel(device().clientType)}</span>
-                      <span {...stylex.attrs(styles.description)}>
-                        {" · "}
-                        {device().current ? "This device" : `${clientLabel(device().clientType)}${place() ? `, ${place()}` : ""} · ${when()}`}
+        <Match when={props.clientType === "ios" || props.clientType === "android"}>
+          <rect x="6" y="2" width="8" height="16" rx="2" />
+          <path d="M9 15.5h2" />
+        </Match>
+        <Match when={props.clientType === "web"}>
+          <circle cx="10" cy="10" r="7" />
+          <path d="M3 10h14M10 3c2 2 2.8 4.4 2.8 7S12 15 10 17c-2-2-2.8-4.4-2.8-7S8 5 10 3z" />
+        </Match>
+      </Switch>
+    </svg>
+  )
+}
+
+/** The account's devices but this one, which Settings has above them. */
+export function OtherDevices(props: Common & { list: DeviceList }) {
+  // Settings has the list for as long as it is open: the page shows at once.
+  const { list } = props
+  createModel(() => opened(list))
+  const signingOut = createModel(() => new Confirmation(props.session))
+  // View-local: the device the alert asks about.
+  const [asked, setAsked] = createSignal<{ id: string; name: string } | undefined>(undefined)
+  return (
+    <>
+      <Show when={list.others.get()} fallback={<ServerListStatus list={list.list} loading="Loading your other devices…" />}>
+        {(devices) => (
+          <Show
+            when={devices().length > 0}
+            fallback={<p {...stylex.attrs(styles.listRow, styles.description)}>You're signed in only here.</p>}
+          >
+            <ul {...stylex.attrs(styles.memberList, styles.firstRow)}>
+              <For each={devices()} keyed={(device) => device.id}>
+                {(device) => {
+                  const name = () => device().deviceName ?? clientLabel(device().clientType)
+                  return (
+                    <li {...stylex.attrs(styles.listRow, styles.listItem)}>
+                      <span {...stylex.attrs(styles.deviceIcon)}>
+                        <DeviceIcon clientType={device().clientType} />
                       </span>
-                    </span>
-                    <Show when={!device().current}>
+                      <span {...stylex.attrs(styles.listText)}>
+                        <span dir="auto">{name()}</span>
+                        <For each={deviceDetails(device())}>{(line) => <span {...stylex.attrs(styles.description)}>{line}</span>}</For>
+                      </span>
                       <Button
-                        size="small"
-                        variant="destructive"
-                        disabled={revoking() !== undefined}
-                        onClick={() => void list.signOut(device().id)}
+                        onClick={() => {
+                          setAsked({ id: device().id, name: name() })
+                          signingOut.ask()
+                        }}
                       >
-                        {revoking() === device().id ? "Signing Out…" : "Sign Out"}
+                        Sign Out…
                       </Button>
-                    </Show>
-                  </li>
-                )
-              }}
-            </For>
-          </ul>
+                    </li>
+                  )
+                }}
+              </For>
+            </ul>
+          </Show>
         )}
       </Show>
-    </div>
+      <ConfirmDialog
+        confirmation={signingOut}
+        title={`Sign Out ${asked()?.name ?? ""}?`}
+        description="This signs that device or client out of your account."
+        action="Sign Out"
+        busyAction="Signing Out…"
+        onConfirm={() => {
+          const device = asked()
+          if (device) void signingOut.confirm((form) => list.signOut(form, device.id))
+        }}
+      />
+    </>
   )
 }
 
 // ---------------------------------------------------------------------------
 // Thread settings (chat info): rename, emoji, delete
 
-/** `renaming`: the thread Rename Thread was picked for. Its title field takes focus, its text selected. */
+/**
+ * `draft`: chat info's, so it is here again after another tab.
+ * `renaming`: the thread Rename Thread was picked for. Its title field takes
+ * focus, its text selected. `emoji`: the session's, for the icon's picker.
+ */
 export function ThreadSettings(
-  props: Common & { chatId: ChatID; title: string; emoji?: string | undefined; renaming: Signal<ChatID | undefined> },
+  props: Common & {
+    chatId: ChatID
+    draft: ThreadDraft
+    emoji: EmojiServices
+    renaming: Signal<ChatID | undefined>
+    /** The thread is deleted, and this pane with it: "Chat deleted". */
+    onDeleted: (text: string) => void
+  },
 ) {
-  const form = createModel(() => new ActionForm(props.session))
-  const remove = createModel(() => new ActionForm(props.session))
-  const busy = () => form.busy.get()
-  const deleting = () => remove.busy.get()
-  // View-local: the delete button asks once before it deletes.
-  const [confirming, setConfirming] = createSignal(false)
-  const submit = async (event: FormSubmitEvent) => {
-    event.preventDefault()
-    const element = event.currentTarget
-    const title = value(element, "title").trim()
-    if (!title) return form.fail("Give the thread a title.")
-    const emoji = value(element, "emoji").trim()
-    await form.run({ kind: "updateChatInfo", chatId: props.chatId, title, emoji }, "rename the thread")
-  }
+  const draft = () => props.draft
+  const busy = () => draft().form.busy.get()
+  // Chat info can move to another chat while this stays: a new chat builds a new model.
+  const chatId = createMemo(() => props.chatId)
+  const placement = createDerivedModel(() => new ThreadPlacement(props.session, chatId()))
+  const deletable = () => canDeleteChat(placement().chat.get(), props.session.userId, placement().role.get())
+  // View-local: Delete Chat's alert, a fresh one each time it is asked for.
+  const [deleting, setDeleting] = createSignal<object | undefined>(undefined)
   const titleField = (input: HTMLInputElement) => {
     const { chatId, renaming } = props
     return effect(() => {
@@ -750,87 +798,122 @@ export function ThreadSettings(
       })
     })
   }
-  const destroy = async () => {
-    if (!confirming()) {
-      setConfirming(true)
-      return
-    }
-    const { session, chatId } = props
-    const what = "delete the thread"
-    // The session closes the thread's panes, this one with them.
-    if (!(await remove.follow(() => session.exitChat(chatId, "delete", what), what))) setConfirming(false)
-  }
   return (
     <>
-      {/* A new title or emoji from anywhere makes a new form, so the fields show it. */}
-      <Show when={`${props.title}:${props.emoji ?? ""}`} keyed>
-        <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
-          <h3 {...stylex.attrs(styles.subtitle)}>Thread</h3>
-          <TextField
-            ref={attach(titleField)}
-            label="Title"
-            name="title"
-            defaultValue={props.title}
-            maxlength={200}
-            autocomplete="off"
-            disabled={busy()}
-            onInput={() => form.clearError()}
+      <form
+        onSubmit={(event: FormSubmitEvent) => {
+          event.preventDefault()
+          void submitKeepingFocus(event.currentTarget, () => draft().save())
+        }}
+        {...stylex.attrs(styles.form, styles.secondaryForm)}
+      >
+        <h3 {...stylex.attrs(styles.subtitle)}>Thread</h3>
+        <div {...stylex.attrs(styles.actions, styles.start, styles.threadIconRow)}>
+          <ThreadIconButton
+            emoji={props.emoji}
+            icon={draft().emoji.get()}
+            reply={placement().chat.get()?.parentMessageId !== undefined}
+            busy={busy()}
+            onChoose={(value) => draft().setEmoji(value)}
           />
-          <TextField label="Emoji" name="emoji" defaultValue={props.emoji ?? ""} maxlength={8} autocomplete="off" disabled={busy()} style={styles.short} />
-          <ErrorText form={form} />
-          <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button type="submit" disabled={busy()}>
-              {busy() ? "Saving…" : "Save"}
+          <Show when={draft().emoji.get()}>
+            <Button size="small" busy={busy()} onClick={() => draft().setEmoji("")}>
+              Remove Icon
             </Button>
-            <Show when={form.done.get()}>
-              <span role="status" {...stylex.attrs(styles.description)}>
-                Saved
-              </span>
-            </Show>
-          </div>
-        </form>
-      </Show>
-      <ThreadPlacementForm session={props.session} chatId={props.chatId} />
-      <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
-        <ErrorText form={remove} />
-        <div {...stylex.attrs(styles.actions, styles.start)}>
-          <Button variant="destructive" onClick={() => void destroy()} disabled={deleting()}>
-            {deleting() ? "Deleting…" : confirming() ? "Delete for Everyone" : "Delete Thread…"}
-          </Button>
-          <Show when={confirming() && !deleting()}>
-            <Button onClick={() => setConfirming(false)}>Cancel</Button>
           </Show>
         </div>
-        <Show when={confirming()}>
-          <p {...stylex.attrs(styles.description)}>The thread and its messages are deleted for everyone. This can't be undone.</p>
-        </Show>
-      </div>
+        <TextField
+          ref={attach(titleField)}
+          label="Title"
+          name="title"
+          // What the text is compared with before Escape may leave the page.
+          defaultValue={draft().saved.get().title}
+          value={draft().title.get()}
+          maxlength={200}
+          autocomplete="off"
+          busy={busy()}
+          onInput={(event) => draft().setTitle(event.currentTarget.value)}
+        />
+        <ErrorText form={draft().form} />
+        <div {...stylex.attrs(styles.actions, styles.start)}>
+          <Button type="submit" busy={busy()} disabled={!busy() && !draft().savable.get()}>
+            {busy() ? "Saving…" : "Save"}
+          </Button>
+          <Show when={draft().form.done.get()}>
+            <span role="status" {...stylex.attrs(styles.description)}>
+              Saved
+            </span>
+          </Show>
+        </div>
+      </form>
+      <ThreadPlacementForm session={props.session} model={placement()} />
+      <Show when={deletable()}>
+        <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
+          <div {...stylex.attrs(styles.actions, styles.start)}>
+            <Button variant="destructive" onClick={() => setDeleting({})}>
+              Delete Chat…
+            </Button>
+          </div>
+        </div>
+      </Show>
+      <Show when={deleting()} keyed>
+        {(_asked) => (
+          <ChatExitLauncher
+            session={props.session}
+            chatId={props.chatId}
+            exit="delete"
+            chatTitle={draft().saved.get().title.trim() || "New thread"}
+            onDone={(text) => props.onDeleted(text)}
+          />
+        )}
+      </Show>
     </>
   )
 }
 
 /** Public or private, and which space (or Home): the Mac's thread visibility and Move Thread. */
-function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
-  // Chat info can move to another chat while this stays: a new chat builds a new model.
-  const chatId = createMemo(() => props.chatId)
-  const model = createDerivedModel(() => new ThreadPlacement(props.session, chatId()))
+/** The thread's icon, which opens the emoji picker (Mac `EmojiTextFieldPicker`). */
+function ThreadIconButton(props: {
+  emoji: EmojiServices
+  icon: string
+  reply: boolean
+  busy: boolean
+  onChoose: (emoji: string) => void
+}) {
+  // The session's emoji is fixed for the signed-in shell's life.
+  const picker = createModel(() => new ComposerEmojiPicker({ services: props.emoji, onInsert: (value) => props.onChoose(value), placement: "bottom-start" }))
+  return (
+    <>
+      <button
+        type="button"
+        // Held first: the picker's own click comes after.
+        ref={[attach(holdWhileBusy), attach(picker.trigger)]}
+        aria-label="Thread icon"
+        title="Choose an emoji for this thread"
+        aria-disabled={props.busy ? "true" : undefined}
+        {...stylex.attrs(styles.threadIcon, props.busy && styles.busy)}
+      >
+        <ThreadAvatar size={56} emoji={props.icon} reply={props.reply} />
+      </button>
+      <ComposerEmojiPopover controller={picker} />
+    </>
+  )
+}
+
+function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
+  const model = () => props.model
   const chat = () => model().chat.get()
   const spaces = () => model().spaces.spaces.get()
   const busy = () => model().form.busy.get()
-  const spaceMembers = () => {
-    const spaceId = chat()?.spaceId
-    return spaceId !== undefined ? model().spaceMembers(spaceId).get() : noMembers
-  }
-  // View-local: choosing who keeps a thread made private; Make Public asking once.
-  const [choosing, setChoosing] = createSignal(false)
-  const [confirmPublic, setConfirmPublic] = createSignal(false)
+  // Choosing who keeps a thread made private.
+  const forms = createDerivedModel(() => new InlineForms(props.model.form))
+  const publishing = createModel(() => new Confirmation(props.session))
   // The server lets the thread's creator or the space's admins change these; DMs have none.
   const editable = () => {
     const row = chat()
     if (!row || row.peerUserId !== undefined) return undefined
-    const me = props.session.userId
-    const role = spaceMembers().find(({ member }) => member.userId === me)?.member.role
-    if (row.createdBy !== me && role !== "owner" && role !== "admin") return undefined
+    const role = model().role.get()
+    if (row.createdBy !== props.session.userId && role !== "owner" && role !== "admin") return undefined
     return row
   }
   const current = () => chat()?.spaceId
@@ -840,92 +923,94 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
   return (
     <Show when={editable()}>
       {(chat) => (
-        <Switch>
-          <Match when={choosing() ? current() : undefined}>
-            {(spaceId) => (
-              <PrivateMembersForm model={model()} spaceId={spaceId()} me={props.session.userId} onDone={() => setChoosing(false)} />
-            )}
-          </Match>
-          {/* A move or a new list of spaces makes a new form, so the select shows where the thread is. */}
-          <Match when={`${current() ?? "home"}:${spaces().length}`} keyed>
-            <form
-              onSubmit={(event: FormSubmitEvent) => {
-                event.preventDefault()
-                const target = value(event.currentTarget, "space")
-                void model().move(target === "home" ? undefined : (target as SpaceID))
-              }}
-              {...stylex.attrs(styles.form, styles.secondaryForm)}
-            >
-              <h3 {...stylex.attrs(styles.subtitle)}>Visibility and Place</h3>
-              <Show when={current() !== undefined} fallback={<p {...stylex.attrs(styles.description)}>In Home: only the people in it can see it.</p>}>
-                <div {...stylex.attrs(styles.actions, styles.start)}>
-                  <p {...stylex.attrs(styles.description)}>
-                    {chat().isPublic ? `Public: everyone in ${space()?.name ?? "the space"} can see it.` : "Private: only the people in it can see it."}
-                  </p>
-                  <Show
-                    when={chat().isPublic}
-                    fallback={
-                      <Button
-                        disabled={busy()}
-                        onClick={() => {
-                          // Asks once: a public thread drops guests and people outside the space.
-                          if (!confirmPublic()) {
-                            setConfirmPublic(true)
-                            return
-                          }
-                          setConfirmPublic(false)
-                          void model().makePublic()
-                        }}
-                      >
-                        {confirmPublic() ? "Make Public for the Space" : "Make Public…"}
-                      </Button>
-                    }
-                  >
-                    <Button disabled={busy()} onClick={() => setChoosing(true)}>
-                      Make Private…
-                    </Button>
-                  </Show>
-                </div>
-              </Show>
-              <Show
-                when={!chat().isPublic}
-                // The server moves private threads only.
-                fallback={<p {...stylex.attrs(styles.description)}>Make it private to move it to Home.</p>}
+        <>
+          <Switch>
+            <Match when={forms().current.get() ? current() : undefined}>
+              {(spaceId) => (
+                <PrivateMembersForm model={model()} spaceId={spaceId()} me={props.session.userId} forms={forms()} />
+              )}
+            </Match>
+            {/* A move or a new list of spaces makes a new form, so the select shows where the thread is. */}
+            <Match when={`${current() ?? "home"}:${spaces().length}`} keyed>
+              <form
+                onSubmit={(event: FormSubmitEvent) => {
+                  event.preventDefault()
+                  const target = value(event.currentTarget, "space")
+                  void model().move(target === "home" ? undefined : (target as SpaceID))
+                }}
+                {...stylex.attrs(styles.form, styles.secondaryForm)}
               >
-                <label {...stylex.attrs(styles.description)}>
-                  Move to{" "}
-                  <select name="space" disabled={busy()}>
-                    <option value="home" defaultSelected={current() === undefined}>
-                      Home
-                    </option>
-                    <For each={targets()}>
-                      {(row) => (
-                        <option value={row.id} defaultSelected={row.id === current()}>
-                          {row.name}
+                <h3 {...stylex.attrs(styles.subtitle)}>Visibility and Place</h3>
+                <Show when={current() !== undefined} fallback={<p {...stylex.attrs(styles.description)}>In Home: only the people in it can see it.</p>}>
+                  <div {...stylex.attrs(styles.actions, styles.start)}>
+                    <p {...stylex.attrs(styles.description)}>
+                      {chat().isPublic ? `Public: everyone in ${space()?.name ?? "the space"} can see it.` : "Private: only the people in it can see it."}
+                    </p>
+                    <Show
+                      when={chat().isPublic}
+                      fallback={
+                        <Button busy={busy()} onClick={() => publishing.ask()}>
+                          Make Public…
+                        </Button>
+                      }
+                    >
+                      <Button busy={busy()} ref={attach(forms().opener("private"))} onClick={() => forms().open("private")}>
+                        Make Private…
+                      </Button>
+                    </Show>
+                  </div>
+                </Show>
+                <Show
+                  when={!chat().isPublic}
+                  // The server moves private threads only.
+                  fallback={<p {...stylex.attrs(styles.description)}>Make it private to move it to Home.</p>}
+                >
+                  <label {...stylex.attrs(styles.field)}>
+                    <span {...stylex.attrs(styles.label)}>Move to</span>
+                    <SelectFrame>
+                      <select
+                        ref={attach(holdWhileBusy)}
+                        name="space"
+                        aria-disabled={busy() ? "true" : undefined}
+                        {...sx(styles.select, busy() && styles.busy)}
+                      >
+                        <option value="home" defaultSelected={current() === undefined}>
+                          Home
                         </option>
-                      )}
-                    </For>
-                  </select>
-                </label>
-                <div {...stylex.attrs(styles.actions, styles.start)}>
-                  <Button type="submit" disabled={busy()}>
-                    {busy() ? "Saving…" : "Move"}
-                  </Button>
-                </div>
-              </Show>
-              <ErrorText form={model().form} />
-            </form>
-          </Match>
-        </Switch>
+                        <For each={targets()}>
+                          {(row) => (
+                            <option value={row.id} defaultSelected={row.id === current()}>
+                              {row.name}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                    </SelectFrame>
+                  </label>
+                  <div {...stylex.attrs(styles.actions, styles.start)}>
+                    <Button type="submit" busy={busy()}>
+                      {busy() ? "Saving…" : "Move"}
+                    </Button>
+                  </div>
+                </Show>
+                <ErrorText form={model().form} />
+              </form>
+            </Match>
+          </Switch>
+          <ConfirmDialog
+            confirmation={publishing}
+            title="Make this thread public?"
+            description="Everyone in this space will be able to read and join it."
+            action="Make Public"
+            busyAction="Saving…"
+            destructive={false}
+            onConfirm={() => void publishing.confirm((form) => model().makePublic(form))}
+          />
+        </>
       )}
     </Show>
   )
 }
-
-/** A destructive button's second click counts only after this long (not the same double click). */
-const CONFIRM_DELAY_MS = 400
-
-const noMembers: readonly SpaceMemberEntry[] = []
 
 /** The space's user groups: everyone sees them; admins and the owner create, edit and delete them. */
 function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly SpaceMemberEntry[]; canManage: boolean }) {
@@ -933,160 +1018,146 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
   const model = createModel(() => new SpaceGroups(props.session, props.spaceId))
   const groups = () => model.groups.get()
   const busy = () => model.form.busy.get()
-  // View-local: the group being edited ("new" for a new one), and which group's delete waits for its
-  // second click (and since when: a double click must not count as both).
-  const [editing, setEditing] = createSignal<string | undefined>(undefined)
-  const [armed, setArmed] = createSignal<{ groupId: string; at: number } | undefined>(undefined)
+  // The group being edited, or "new".
+  const forms = createModel(() => new InlineForms(model.form))
+  const deletion = createModel(() => new Confirmation(props.session))
+  const remove = async () => {
+    const groupId = forms.current.peek()
+    if (!groupId || groupId === "new") return
+    if (await deletion.confirm((form) => form.run({ kind: "deleteUserGroup", groupId }, "delete the group"))) forms.close()
+  }
   return (
-    <Switch>
-      <Match when={groups().length === 0 && !props.canManage}>{null}</Match>
-      {/* A new group to edit is a new form. */}
-      <Match when={props.canManage ? editing() : undefined} keyed>
-        {(editingId) => {
-          const group = () => (editingId !== "new" ? groups().find((row) => row.id === editingId) : undefined)
-          return (
-            <form
-              onSubmit={(event: FormSubmitEvent) => {
-                event.preventDefault()
-                const data = new FormData(event.currentTarget)
-                const name = String(data.get("name") ?? "")
-                const editingGroup = group()
-                // People in the group the list does not show (not loaded) stay in it.
-                const shown = new Set(props.members.map(({ member }) => member.userId))
-                const hidden = (editingGroup?.userIds ?? []).filter((userId) => !shown.has(userId))
-                const userIds = [...hidden, ...(data.getAll("member").map(String) as UserID[])]
-                void model.save(editingGroup?.id, name, userIds).then((saved) => {
-                  if (saved) setEditing(undefined)
-                })
-              }}
-              {...stylex.attrs(styles.form, styles.secondaryForm)}
-            >
-              <h2 {...stylex.attrs(styles.subtitle)}>{group() ? "Edit Group" : "New Group"}</h2>
-              <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={100} autocomplete="off" disabled={busy()} />
-              <ul {...stylex.attrs(styles.memberList)}>
-                <For each={props.members} keyed={memberKey}>
-                  {(entry) => {
-                    const name = () => {
-                      const user = entry().user
-                      return user ? userDisplayName(user) : "Member"
-                    }
-                    return (
-                      <li>
-                        <label {...stylex.attrs(styles.memberRow)}>
-                          <input
-                            type="checkbox"
-                            name="member"
-                            value={entry().member.userId}
-                            defaultChecked={group()?.userIds.includes(entry().member.userId) ?? false}
-                          />
-                          <Avatar
-                            name={name()}
-                            seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
-                            src={entry().user?.photoUrl}
-                            transparent={entry().user?.photoTransparent}
-                            size="small"
-                          />
-                          <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                            {name()}
-                          </span>
-                        </label>
-                      </li>
-                    )
-                  }}
-                </For>
-              </ul>
-              <ErrorText form={model.form} />
-              <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Button type="submit" variant="primary" disabled={busy()}>
-                  {busy() ? "Saving…" : group() ? "Save" : "Create Group"}
-                </Button>
-                <Button
-                  onClick={() => {
-                    setArmed(undefined)
-                    setEditing(undefined)
-                  }}
-                  disabled={busy()}
-                >
-                  Cancel
-                </Button>
-                <Show when={group()}>
-                  {(group) => (
-                    <Button
-                      variant="destructive"
-                      disabled={busy()}
-                      onClick={() => {
-                        const id = group().id
-                        const pending = armed()
-                        if (pending?.groupId !== id) {
-                          setArmed({ groupId: id, at: Date.now() })
-                          return
-                        }
-                        if (Date.now() - pending.at < CONFIRM_DELAY_MS) return
-                        setArmed(undefined)
-                        void model.remove(id).then((removed) => {
-                          if (removed) setEditing(undefined)
-                        })
-                      }}
-                    >
-                      {armed()?.groupId === group().id ? "Delete for Everyone" : "Delete Group…"}
-                    </Button>
-                  )}
-                </Show>
-              </div>
-            </form>
-          )
-        }}
-      </Match>
-      <Match when={true}>
-        <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
-          <h2 {...stylex.attrs(styles.subtitle)}>Groups ({groups().length})</h2>
-          <p {...stylex.attrs(styles.description)}>Mention a group to reach everyone in it, or add it to a thread.</p>
-          <ul {...stylex.attrs(styles.memberList)}>
-            <For each={groups()} keyed={(row) => row.id}>
-              {(row) => (
-                <li {...stylex.attrs(styles.memberItem)}>
-                  <span {...stylex.attrs(styles.memberRow)}>
-                    <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                      @{row().name}
-                    </span>
-                    <span {...stylex.attrs(styles.description)}>
-                      {row().memberCount === 1 ? "1 person" : `${row().memberCount} people`}
-                    </span>
-                  </span>
-                  <Show when={props.canManage}>
-                    <Button size="small" onClick={() => setEditing(row().id)}>
-                      Edit
+    <>
+      <Switch>
+        <Match when={groups().length === 0 && !props.canManage}>{null}</Match>
+        {/* A new group to edit is a new form. */}
+        <Match when={props.canManage ? forms.current.get() : undefined} keyed>
+          {(editingId) => {
+            const group = () => (editingId !== "new" ? groups().find((row) => row.id === editingId) : undefined)
+            return (
+              <InlineForm
+                forms={forms}
+                onSubmit={(form) => {
+                  const data = new FormData(form)
+                  const name = String(data.get("name") ?? "")
+                  const editingGroup = group()
+                  // People in the group the list does not show (not loaded) stay in it.
+                  const shown = new Set(props.members.map(({ member }) => member.userId))
+                  const hidden = (editingGroup?.userIds ?? []).filter((userId) => !shown.has(userId))
+                  return model.save(editingGroup?.id, name, [...hidden, ...(data.getAll("member").map(String) as UserID[])])
+                }}
+                separated
+              >
+                <h2 {...stylex.attrs(styles.subtitle)}>{group() ? "Edit Group" : "New Group"}</h2>
+                <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={80} autocomplete="off" busy={busy()} />
+                <ul {...stylex.attrs(styles.memberList)}>
+                  <For each={props.members} keyed={memberKey}>
+                    {(entry) => {
+                      const name = () => {
+                        const user = entry().user
+                        return user ? userDisplayName(user) : "Member"
+                      }
+                      return (
+                        <li>
+                          <label {...stylex.attrs(styles.memberRow)}>
+                            <input
+                              type="checkbox"
+                              name="member"
+                              value={entry().member.userId}
+                              defaultChecked={group()?.userIds.includes(entry().member.userId) ?? false}
+                            />
+                            <Avatar
+                              name={name()}
+                              seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
+                              src={entry().user?.photoUrl}
+                              transparent={entry().user?.photoTransparent}
+                              size="small"
+                            />
+                            <span dir="auto" {...stylex.attrs(styles.memberName)}>
+                              {name()}
+                            </span>
+                          </label>
+                        </li>
+                      )
+                    }}
+                  </For>
+                </ul>
+                <ErrorText form={model.form} />
+                <div {...stylex.attrs(styles.actions, styles.start)}>
+                  <Button type="submit" variant="primary" busy={busy()}>
+                    {busy() ? "Saving…" : group() ? "Save" : "Create Group"}
+                  </Button>
+                  <Button onClick={() => forms.close()} busy={busy()}>
+                    Cancel
+                  </Button>
+                  <Show when={group()}>
+                    <Button variant="destructive" busy={busy()} onClick={() => deletion.ask()}>
+                      Delete Group…
                     </Button>
                   </Show>
-                </li>
-              )}
-            </For>
-          </ul>
-          <Show when={props.canManage}>
-            <div {...stylex.attrs(styles.actions, styles.start)}>
-              <Button onClick={() => setEditing("new")}>New Group…</Button>
-            </div>
-          </Show>
-        </section>
-      </Match>
-    </Switch>
+                </div>
+              </InlineForm>
+            )
+          }}
+        </Match>
+        <Match when={true}>
+          <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
+            <h2 {...stylex.attrs(styles.subtitle)}>Groups ({groups().length})</h2>
+            <p {...stylex.attrs(styles.description)}>Mention a group to reach everyone in it, or add it to a thread.</p>
+            <ul {...stylex.attrs(styles.memberList)}>
+              <For each={groups()} keyed={(row) => row.id}>
+                {(row) => (
+                  <li {...stylex.attrs(styles.memberItem)}>
+                    <span {...stylex.attrs(styles.memberRow)}>
+                      <span dir="auto" {...stylex.attrs(styles.memberName)}>
+                        @{row().name}
+                      </span>
+                      <span {...stylex.attrs(styles.description)}>
+                        {row().memberCount === 1 ? "1 person" : `${row().memberCount} people`}
+                      </span>
+                    </span>
+                    <Show when={props.canManage}>
+                      <Button size="small" ref={attach(forms.opener(row().id))} onClick={() => forms.open(row().id)}>
+                        Edit
+                      </Button>
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={props.canManage}>
+              <div {...stylex.attrs(styles.actions, styles.start)}>
+                <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>
+                  New Group…
+                </Button>
+              </div>
+            </Show>
+          </section>
+        </Match>
+      </Switch>
+      <ConfirmDialog
+        confirmation={deletion}
+        title="Delete User Group?"
+        description="Deletion is only allowed when no private thread grants access through this group. If a thread uses it, nothing changes and Inline will show an error."
+        action="Delete"
+        busyAction="Deleting…"
+        onConfirm={() => void remove()}
+      />
+    </>
   )
 }
 
 /** Who keeps a thread made private (Mac `ChatVisibilityParticipantsSheet`): the space's members, the viewer always in. */
-function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; me: UserID; onDone: () => void }) {
+function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; me: UserID; forms: InlineForms }) {
   const busy = () => props.model.form.busy.get()
   return (
-    <form
-      onSubmit={(event: FormSubmitEvent) => {
-        event.preventDefault()
-        const data = new FormData(event.currentTarget)
-        const picked = data.getAll("member").map(String) as UserID[]
-        void props.model.makePrivate([...new Set([props.me, ...picked])]).then((outcome) => {
-          if (outcome) props.onDone()
-        })
+    <InlineForm
+      forms={props.forms}
+      onSubmit={async (form) => {
+        const picked = new FormData(form).getAll("member").map(String) as UserID[]
+        return (await props.model.makePrivate([...new Set([props.me, ...picked])])) !== undefined
       }}
-      {...stylex.attrs(styles.form, styles.secondaryForm)}
+      separated
     >
       <h3 {...stylex.attrs(styles.subtitle)}>Who keeps this thread?</h3>
       <p {...stylex.attrs(styles.description)}>Only the people you choose see a private thread.</p>
@@ -1127,63 +1198,72 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
       </ul>
       <ErrorText form={props.model.form} />
       <div {...stylex.attrs(styles.actions, styles.start)}>
-        <Button type="submit" variant="primary" disabled={busy()}>
+        <Button type="submit" variant="primary" busy={busy()}>
           {busy() ? "Saving…" : "Make Private"}
         </Button>
-        <Button onClick={() => props.onDone()} disabled={busy()}>
+        <Button onClick={() => props.forms.close()} busy={busy()}>
           Cancel
         </Button>
       </div>
-    </form>
+    </InlineForm>
   )
 }
 
 // ---------------------------------------------------------------------------
-// Bots (Settings > Account)
+// Bots (Settings > Bots)
 
 /** Your bots (Mac Settings > Bots): New Bot, and per bot Show Token, Replace Token and Delete. */
-export function BotsSection(props: Common) {
-  const model = createModel(() => new BotList(props.session))
+export function BotsSection(props: Common & { list: BotList }) {
+  const model = props.list
+  createModel(() => opened(model))
   const bots = () => model.bots.get()
   const token = () => model.token.get()
   const busy = () => model.form.busy.get()
-  // View-local: the new-bot form open, and a destructive action waiting for its second click.
-  const [creating, setCreating] = createSignal(false)
-  // The bot whose name and username are being edited.
-  const [editing, setEditing] = createSignal<UserID | undefined>(undefined)
-  const [armed, setArmed] = createSignal<{ id: string; at: number } | undefined>(undefined)
-  const confirm = (id: string, run: () => void) => {
-    const pending = armed()
-    if (pending?.id !== id) {
-      setArmed({ id, at: Date.now() })
-      return
-    }
-    if (Date.now() - pending.at < CONFIRM_DELAY_MS) return
-    setArmed(undefined)
-    run()
-  }
+  // The bot whose name and username are being edited, or "new".
+  const forms = createModel(() => new InlineForms(model.form))
+  const editing = () => forms.current.get()
+  // View-local: the bot an alert asks about.
+  const [asked, setAsked] = createSignal<{ userId: UserID; name: string } | undefined>(undefined)
+  const replacement = createModel(() => new Confirmation(props.session))
+  const deletion = createModel(() => new Confirmation(props.session))
   return (
-    <div {...stylex.attrs(styles.form)}>
+    <div {...stylex.attrs(styles.bots)}>
       <Show when={bots() === undefined}>
-        <p {...stylex.attrs(styles.description)}>Loading your bots…</p>
-      </Show>
-      <Show when={bots()?.length === 0}>
-        <p {...stylex.attrs(styles.description)}>You have no bots yet.</p>
+        <ServerListStatus list={model.list} loading="Loading your bots…" />
       </Show>
       <ul {...stylex.attrs(styles.memberList)}>
         <For each={bots() ?? []} keyed={(bot) => bot.userId}>
           {(bot) => (
-            <li {...stylex.attrs(styles.botItem)}>
-              <div {...stylex.attrs(styles.memberItem)}>
-                <span {...stylex.attrs(styles.memberRow)}>
-                  <BotAvatar session={props.session} userId={bot().userId} name={bot().name} />
-                  <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                    {bot().name}
-                  </span>
+            <li {...stylex.attrs(styles.listRow, styles.form)}>
+              <div {...stylex.attrs(styles.listItem)}>
+                <BotAvatar session={props.session} userId={bot().userId} name={bot().name} />
+                <span {...stylex.attrs(styles.listText)}>
+                  <span dir="auto">{bot().name}</span>
                   <Show when={bot().username}>
                     <span {...stylex.attrs(styles.description)}>@{bot().username}</span>
                   </Show>
                 </span>
+                <ActionsMenu
+                  name={bot().name}
+                  busy={busy()}
+                  hidden={editing() === bot().userId}
+                  onDrawn={(element) => forms.opener(bot().userId)(element)}
+                  items={(button) => {
+                    const ask = (confirmation: Confirmation) => {
+                      // As for a member: the alert gives the focus back to ⋯.
+                      button.focus()
+                      setAsked({ userId: bot().userId, name: bot().name })
+                      confirmation.ask()
+                    }
+                    return [
+                      { type: "item", id: "edit", label: "Edit…", onSelect: () => forms.open(bot().userId) },
+                      { type: "item", id: "token", label: "Show Token", onSelect: () => void model.reveal(bot().userId) },
+                      { type: "item", id: "replace", label: "Replace Token…", onSelect: () => ask(replacement) },
+                      { type: "separator", id: "danger" },
+                      { type: "item", id: "delete", label: "Delete…", destructive: true, onSelect: () => ask(deletion) },
+                    ]
+                  }}
+                />
               </div>
               <Show when={token()?.botUserId === bot().userId ? token() : undefined}>
                 {(token) => (
@@ -1204,25 +1284,19 @@ export function BotsSection(props: Common) {
                 )}
               </Show>
               <Show when={editing() === bot().userId}>
-                <form
-                  onSubmit={(event: FormSubmitEvent) => {
-                    event.preventDefault()
-                    const element = event.currentTarget
-                    const userId = bot().userId
-                    void model.update(userId, value(element, "name"), value(element, "username")).then((saved) => {
-                      if (saved) setEditing(undefined)
-                    })
-                  }}
-                  {...stylex.attrs(styles.form)}
+                <InlineForm
+                  forms={forms}
+                  onSubmit={(form) => model.update(bot().userId, value(form, "name"), value(form, "username"))}
                 >
-                  <TextField label="Bot Name" name="name" defaultValue={bot().name} maxlength={64} autocomplete="off" disabled={busy()} />
-                  <TextField label="Username" name="username" defaultValue={bot().username ?? ""} maxlength={40} autocomplete="off" disabled={busy()} />
+                  <TextField label="Bot Name" name="name" defaultValue={bot().name} maxlength={64} autocomplete="off" busy={busy()} />
+                  <TextField label="Username" name="username" defaultValue={bot().username ?? ""} maxlength={64} autocomplete="off" busy={busy()} />
+                  <ErrorText form={model.form} />
                   <div {...stylex.attrs(styles.actions, styles.start)}>
-                    <Button type="submit" variant="primary" disabled={busy()}>
+                    <Button type="submit" variant="primary" busy={busy()}>
                       {busy() ? "Saving…" : "Save"}
                     </Button>
                     <Button
-                      disabled={busy()}
+                      busy={busy()}
                       onClick={() => {
                         const userId = bot().userId
                         void pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png" }).then(([file]) =>
@@ -1232,90 +1306,76 @@ export function BotsSection(props: Common) {
                     >
                       Change Photo…
                     </Button>
-                    <Button disabled={busy()} onClick={() => setEditing(undefined)}>
+                    <Button busy={busy()} onClick={() => forms.close()}>
                       Cancel
                     </Button>
                   </div>
-                </form>
-              </Show>
-              <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Show when={editing() !== bot().userId}>
-                  <Button size="small" disabled={busy()} onClick={() => setEditing(bot().userId)}>
-                    Edit…
-                  </Button>
-                </Show>
-                <Button size="small" disabled={busy()} onClick={() => void model.reveal(bot().userId)}>
-                  Show Token
-                </Button>
-                <Button
-                  size="small"
-                  disabled={busy()}
-                  onClick={() => {
-                    const userId = bot().userId
-                    confirm(`rotate:${userId}`, () => void model.reveal(userId, true))
-                  }}
-                >
-                  {armed()?.id === `rotate:${bot().userId}` ? "Replace for Good" : "Replace Token…"}
-                </Button>
-                <Button
-                  size="small"
-                  variant="destructive"
-                  disabled={busy()}
-                  onClick={() => {
-                    const userId = bot().userId
-                    confirm(`delete:${userId}`, () => void model.remove(userId))
-                  }}
-                >
-                  {armed()?.id === `delete:${bot().userId}` ? "Delete for Good" : "Delete…"}
-                </Button>
-              </div>
-              <Show when={armed()?.id === `rotate:${bot().userId}`}>
-                <p {...stylex.attrs(styles.description)}>The old token stops working; anything using it needs the new one.</p>
-              </Show>
-              <Show when={armed()?.id === `delete:${bot().userId}`}>
-                <p {...stylex.attrs(styles.description)}>Its token is revoked; its messages stay in their chats.</p>
+                </InlineForm>
               </Show>
             </li>
           )}
         </For>
       </ul>
-      <Show
-        when={creating()}
-        fallback={
-          <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button onClick={() => setCreating(true)}>New Bot…</Button>
-          </div>
-        }
-      >
-        <form
-          onSubmit={(event: FormSubmitEvent) => {
-            event.preventDefault()
-            const element = event.currentTarget
-            void model.create(value(element, "name"), value(element, "username")).then((made) => {
-              if (made) setCreating(false)
-            })
-          }}
-          {...stylex.attrs(styles.form)}
+      <div {...stylex.attrs(styles.listRow, styles.form)}>
+        <Show when={bots()?.length === 0}>
+          <p {...stylex.attrs(styles.description)}>You have no bots yet.</p>
+        </Show>
+        <Show
+          when={editing() === "new"}
+          fallback={
+            <div {...stylex.attrs(styles.actions, styles.start)}>
+              <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>
+                New Bot…
+              </Button>
+            </div>
+          }
         >
-          <TextField label="Bot Name" name="name" maxlength={64} autocomplete="off" disabled={busy()} />
-          <TextField label="Username" name="username" placeholder="username_bot" maxlength={40} autocomplete="off" disabled={busy()} />
-          <p {...stylex.attrs(styles.description)}>Usernames end with “bot” and are not case-sensitive.</p>
-          <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button type="submit" variant="primary" disabled={busy()}>
-              {busy() ? "Creating…" : "Create Bot"}
-            </Button>
-            <Button onClick={() => setCreating(false)} disabled={busy()}>
-              Cancel
-            </Button>
-          </div>
-        </form>
-      </Show>
-      <ErrorText form={model.form} />
+          <InlineForm forms={forms} onSubmit={(form) => model.create(value(form, "name"), value(form, "username"))}>
+            <TextField label="Bot Name" name="name" maxlength={64} autocomplete="off" busy={busy()} />
+            <TextField label="Username" name="username" placeholder="username_bot" maxlength={64} autocomplete="off" busy={busy()} />
+            <p {...stylex.attrs(styles.description)}>Usernames end with “bot” and are not case-sensitive.</p>
+            <ErrorText form={model.form} />
+            <div {...stylex.attrs(styles.actions, styles.start)}>
+              <Button type="submit" variant="primary" busy={busy()}>
+                {busy() ? "Creating…" : "Create Bot"}
+              </Button>
+              <Button onClick={() => forms.close()} busy={busy()}>
+                Cancel
+              </Button>
+            </div>
+          </InlineForm>
+        </Show>
+        <Show when={editing() === undefined && model.form.error.get()}>
+          <ErrorText form={model.form} />
+        </Show>
+      </div>
+      <ConfirmDialog
+        confirmation={replacement}
+        title="Replace Token?"
+        description="This will revoke the existing token. Any integrations using the old token will stop working until updated."
+        action="Replace Token"
+        busyAction="Replacing…"
+        onConfirm={() => {
+          const bot = asked()
+          if (bot) void replacement.confirm((form) => model.rotate(form, bot.userId))
+        }}
+      />
+      <ConfirmDialog
+        confirmation={deletion}
+        title="Delete Bot?"
+        description={`This will delete ${asked()?.name ?? ""}, revoke its token, and hide it from your bot list. Existing messages stay in history.`}
+        action="Delete Bot"
+        busyAction="Deleting…"
+        onConfirm={() => {
+          const bot = asked()
+          if (bot) void deletion.confirm((form) => model.remove(form, bot.userId))
+        }}
+      />
     </div>
   )
 }
 
-/** A bot's picture: its user row's photo (asked for while shown), else initials. */
+/** A bot's picture: its user row's photo (asked for while shown), else its letter. */
 function BotAvatar(props: { session: AccountSession; userId: UserID; name: string }) {
   // Bot rows are keyed by user ID, so the bot is fixed for this avatar's life.
   const user = createModel(() => new SubscribedUser(props.session, props.userId))
@@ -1345,81 +1405,89 @@ class SubscribedUser {
 // ---------------------------------------------------------------------------
 // Profile editor (Settings > Account)
 
-export function ProfileEditor(props: Common) {
-  const form = createModel(() => new ActionForm(props.session))
-  const photo = createModel(() => new ActionForm(props.session))
+/** `draft`: the session's, so it is here again after Settings was left. */
+export function ProfileEditor(props: Common & { draft: ProfileDraft }) {
+  createModel(() => opened(props.draft))
+  const draft = () => props.draft
   const me = () => props.session.me.get()
-  const busy = () => form.busy.get()
-  const uploading = () => photo.busy.get()
-  const changePhoto = async () => {
-    const [file] = await pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png" })
-    if (!file) return
-    await photo.run({ kind: "setProfilePhoto", file, fileName: file.name, mimeType: file.type || "image/jpeg" }, "change your photo")
-  }
-  const submit = async (event: FormSubmitEvent) => {
-    event.preventDefault()
-    const element = event.currentTarget
-    const firstName = value(element, "firstName").trim()
-    if (!firstName) return form.fail("Enter a first name.")
-    const lastName = value(element, "lastName").trim()
-    const username = value(element, "username").trim().replace(/^@/, "")
-    const current = props.session.me.peek()
-    const outcome = await form.run(
-      {
-        kind: "updateProfile",
-        firstName,
-        lastName,
-        ...(username && username !== (current?.username ?? "") ? { username } : {}),
-      },
-      "save your profile",
-    )
-    void outcome
-  }
+  const busy = () => draft().form.busy.get()
+  const typed = (event: InputEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) =>
+    draft().set(event.currentTarget.name as ProfileField, event.currentTarget.value)
   return (
-    // One form per account; an edit saved elsewhere moves fields the user has not touched.
-    <Show when={me() ? String(me()!.id) : undefined} keyed>
-      <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form)}>
-        <div {...stylex.attrs(styles.actions, styles.start)}>
-          <Button onClick={() => void changePhoto()} disabled={uploading()}>
-            {uploading() ? "Uploading Photo…" : "Change Photo…"}
-          </Button>
+    <form
+      {...{ [KEPT_FORM_ATTRIBUTE]: "" }}
+      onSubmit={(event: FormSubmitEvent) => {
+        event.preventDefault()
+        void submitKeepingFocus(event.currentTarget, () => draft().save())
+      }}
+      {...stylex.attrs(styles.profileForm)}
+    >
+      <ProfilePhoto me={me()} draft={draft()} />
+      <div {...stylex.attrs(styles.profileFields)}>
+        <div {...stylex.attrs(styles.names)}>
+          <TextField label="First Name" maxlength={64} autocomplete="given-name" name="firstName" value={draft().value("firstName")} busy={busy()} onInput={typed} />
+          <TextField label="Last Name" maxlength={64} autocomplete="family-name" name="lastName" value={draft().value("lastName")} busy={busy()} onInput={typed} />
         </div>
-        <ErrorText form={photo} />
-        <TextField
-          label="First name"
-          name="firstName"
-          defaultValue={me()?.firstName ?? ""}
-          maxlength={64}
-          autocomplete="given-name"
-          disabled={busy()}
-          onInput={() => form.clearError()}
-        />
-        <TextField label="Last name" name="lastName" defaultValue={me()?.lastName ?? ""} maxlength={64} autocomplete="family-name" disabled={busy()} />
-        <TextField
-          label="Username"
-          name="username"
-          defaultValue={me()?.username ?? ""}
-          maxlength={64}
-          autocomplete="username"
-          autocapitalize="off"
-          spellcheck="false"
-          dir="ltr"
-          disabled={busy()}
-          onInput={() => form.clearError()}
-        />
-        <ErrorText form={form} />
-        <div {...stylex.attrs(styles.actions)}>
-          <Show when={form.done.get()}>
+        <TextField label="Username" maxlength={64} autocomplete="username" autocapitalize="off" spellcheck="false" name="username" value={draft().value("username")} busy={busy()} onInput={typed} dir="ltr" />
+        <TextArea label="Bio" rows={3} name="bio" value={draft().value("bio")} busy={busy()} onInput={typed} />
+        <div {...stylex.attrs(styles.saveRow)}>
+          <ErrorText form={draft().form} />
+          <Show when={draft().form.done.get() && !draft().changed.get()}>
             <span role="status" {...stylex.attrs(styles.description)}>
               Saved
             </span>
           </Show>
-          <Button type="submit" variant="primary" disabled={busy()}>
+          <Button type="submit" variant="primary" busy={busy() || !draft().changed.get()}>
             {busy() ? "Saving…" : "Save"}
           </Button>
         </div>
-      </form>
-    </Show>
+      </div>
+    </form>
+  )
+}
+
+/** The photo is the button that changes it. */
+function ProfilePhoto(props: { me: UserRow | undefined; draft: ProfileDraft }) {
+  const busy = () => props.draft.photo.busy.get()
+  const name = () => userDisplayName(props.me)
+  const pick = async () => {
+    const [file] = await pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png" })
+    if (file) await props.draft.setPhoto(file)
+  }
+  const menu = createModel(
+    () =>
+      new ContextMenuController({
+        label: "Photo",
+        items: () => [
+          { type: "item", id: "change", label: "Change Photo…", onSelect: () => void pick() },
+          { type: "item", id: "remove", label: "Remove Photo", destructive: true, onSelect: () => void props.draft.removePhoto() },
+        ],
+      }),
+  )
+  return (
+    <div {...stylex.attrs(styles.photo)}>
+      <button
+        type="button"
+        aria-label={props.me?.photoUrl ? "Change or Remove Photo" : "Add Photo"}
+        aria-haspopup={props.me?.photoUrl ? "menu" : undefined}
+        aria-disabled={busy() ? "true" : undefined}
+        onClick={(event) => {
+          if (busy()) return
+          if (props.me?.photoUrl) menu.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })
+          else void pick()
+        }}
+        {...sx(styles.photoButton, busy() && styles.busy)}
+      >
+        <Avatar name={name()} seed={props.me && userAvatarSeed(props.me)} src={props.me?.photoUrl} transparent={props.me?.photoTransparent} size="hero" />
+        <span aria-hidden="true" {...stylex.attrs(styles.photoCaption)}>
+          {busy() ? "Saving…" : props.me?.photoUrl ? "Edit" : "Add Photo"}
+        </span>
+      </button>
+      <MenuContent menu={menu.menu} />
+      <Show when={props.draft.photo.error.get()}>
+        <ErrorText form={props.draft.photo} />
+      </Show>
+    </div>
   )
 }
 
@@ -1428,6 +1496,16 @@ const styles = stylex.create({
     blockSize: "100%",
     overflow: "auto",
     backgroundColor: color.windowBackground,
+  },
+  missing: {
+    display: "grid",
+    placeItems: "center",
+    boxSizing: "border-box",
+    blockSize: "100%",
+    margin: 0,
+    padding: space.xxl,
+    color: color.secondaryLabel,
+    fontSize: font.sizeBody,
   },
   column: {
     display: "flex",
@@ -1450,20 +1528,52 @@ const styles = stylex.create({
     borderBlockStartStyle: "solid",
     borderBlockStartColor: color.separator,
   },
-  short: { maxInlineSize: 160 },
+  // Room for the icon's focus ring.
+  threadIconRow: { gap: space.lg },
+  threadIcon: {
+    display: "flex",
+    padding: 0,
+    borderWidth: 0,
+    borderStyle: "none",
+    borderRadius: radius.pill,
+    backgroundColor: "transparent",
+    cursor: "default",
+    opacity: { default: 1, ":hover": 0.8 },
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: "2px",
+  },
   field: { display: "flex", flexDirection: "column", gap: space.xs },
-  label: { fontSize: font.sizeCallout, fontWeight: font.weightMedium, color: color.label },
+  // As the kit's text field labels itself.
+  label: { fontSize: font.sizeCallout, fontWeight: font.weightMedium, color: color.secondaryLabel },
+  selectFrame: { position: "relative", display: "flex" },
   select: {
-    blockSize: 30,
-    paddingInline: space.sm,
+    boxSizing: "border-box",
+    appearance: "none",
+    flexGrow: 1,
+    minInlineSize: 0,
+    blockSize: size.control,
+    paddingInlineStart: space.md,
+    paddingInlineEnd: space.xxxl,
     borderRadius: radius.control,
     borderWidth: 1,
     borderStyle: "solid",
     borderColor: color.controlBorder,
-    backgroundColor: color.control,
+    backgroundColor: color.textBackground,
     color: color.label,
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
+    textOverflow: "ellipsis",
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+  },
+  busy: { opacity: 0.5 },
+  selectArrow: {
+    position: "absolute",
+    insetBlock: 0,
+    insetInlineEnd: space.md,
+    display: "inline-flex",
+    alignItems: "center",
+    color: color.secondaryLabel,
+    pointerEvents: "none",
   },
   actions: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: space.sm },
   start: { justifyContent: "flex-start" },
@@ -1482,10 +1592,22 @@ const styles = stylex.create({
     backgroundColor: color.control,
     fontSize: font.sizeCallout,
   },
-  deviceRow: { display: "flex", alignItems: "center", gap: space.sm, paddingBlock: space.xs },
+  // As the rows of the settings pages, which these are among.
+  listRow: {
+    paddingBlock: space.md,
+    paddingInline: space.lg,
+    borderBlockStartWidth: 1,
+    borderBlockStartStyle: "solid",
+    borderBlockStartColor: color.separator,
+  },
+  // The first row's line lies under the card's edge.
+  bots: { marginBlockStart: -1 },
+  firstRow: { marginBlockStart: -1 },
+  deviceIcon: { display: "inline-flex", flexShrink: 0, color: color.secondaryLabel },
+  listItem: { display: "flex", alignItems: "center", gap: space.md },
+  listText: { display: "flex", flexDirection: "column", flexGrow: 1, minInlineSize: 0, gap: space.xxs, fontSize: font.sizeBody, overflowWrap: "anywhere" },
   memberList: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" },
   memberItem: { display: "flex", alignItems: "center", gap: space.xs },
-  botItem: { display: "flex", flexDirection: "column", gap: space.xs, paddingBlock: space.xs },
   token: {
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     fontSize: font.sizeCallout,
@@ -1523,4 +1645,28 @@ const styles = stylex.create({
     textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
   },
   profile: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.md, textAlign: "center" },
+  bio: { margin: 0, fontSize: font.sizeBody, whiteSpace: "pre-line", overflowWrap: "anywhere" },
+  profileForm: { display: "flex", flexWrap: "wrap", gap: space.xxl, padding: space.xl },
+  profileFields: { display: "flex", flexDirection: "column", gap: space.lg, flexGrow: 1, flexBasis: "280px", minInlineSize: 0 },
+  names: { display: "flex", flexWrap: "wrap", gap: space.lg },
+  saveRow: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: space.md },
+  // Centered on its own line where the fields go under it.
+  photo: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.sm, maxInlineSize: "120px", marginInline: "auto", textAlign: "center" },
+  photoButton: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.sm,
+    margin: 0,
+    padding: space.xs,
+    borderWidth: 0,
+    borderStyle: "none",
+    borderRadius: radius.content,
+    backgroundColor: { default: "transparent", ":hover": color.controlHover },
+    color: color.link,
+    fontFamily: "inherit",
+    cursor: "default",
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+  },
+  photoCaption: { fontSize: font.sizeCallout },
 })

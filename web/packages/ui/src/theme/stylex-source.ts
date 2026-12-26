@@ -21,7 +21,7 @@ export function readStylexDeclarations(path: string): Record<string, Declared> {
     .replace(/^import[^\n]*\n/gm, "")
     .replace(/export const (\w+) = stylex\./g, "out.$1 = stylex.")
   const out: Record<string, Declared> = {}
-  const groups = ["color", "themeColor", "font", "chatText", "density"]
+  const groups = ["color", "themeColor", "font", "chatText"]
   const stylex = {
     defineVars: (values: Record<string, DeclaredValue>) => ({ kind: "defineVars", values }),
     createTheme: (group: { __group: string }, values: Record<string, DeclaredValue>) => ({
@@ -42,10 +42,9 @@ export const defaultValue = (value: DeclaredValue | undefined): string | undefin
 /**
  * The style objects a view file declares with `const <name> = stylex.create({...})`,
  * evaluated without the compiler. Token references read as `var(--<group>-<key>)`,
- * keyframes as `keyframes(<name>)`, the file's one-line `const LIMIT = ...` as
- * their values. Dynamic styles (functions) come back as functions. For tests
- * that pin a view's layout rules (a dialog's centering, a toast's placement)
- * where no layout engine is available.
+ * the file's one-line `const LIMIT = ...` as their values. Dynamic styles
+ * (functions) come back as functions. For the test that a message's whole block
+ * follows the text size setting (`features/message/text-settings.test.ts`).
  */
 export function readStylexStyles(path: string, name = "styles"): Record<string, Record<string, unknown>> {
   const source = readFileSync(path, "utf8")
@@ -75,25 +74,3 @@ export function readStylexStyles(path: string, name = "styles"): Record<string, 
   const constants = [...source.matchAll(/^const [A-Z][A-Z0-9_]* = .+$/gm)].map((match) => match[0]).join("\n")
   return new Function(...names, `${constants}\nreturn (${body})`)(...values) as Record<string, Record<string, unknown>>
 }
-
-/** Physical properties a view must not use (logical properties only). */
-export const PHYSICAL_PROPERTIES: readonly string[] = [
-  "width",
-  "height",
-  "minWidth",
-  "minHeight",
-  "maxWidth",
-  "maxHeight",
-  "left",
-  "right",
-  "top",
-  "bottom",
-  "marginTop",
-  "marginBottom",
-  "marginLeft",
-  "marginRight",
-  "paddingTop",
-  "paddingBottom",
-  "paddingLeft",
-  "paddingRight",
-]

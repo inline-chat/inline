@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { resolvePage, SETTINGS_ITEMS, SETTINGS_PAGES, visiblePages } from "./catalog"
+import { SETTINGS_ITEMS, SETTINGS_PAGES } from "./catalog"
 import { buildSearchIndex, foldText, pagesWithResults, searchSettings, searchWords } from "./search"
 
 const index = buildSearchIndex(SETTINGS_PAGES, SETTINGS_ITEMS)
@@ -15,34 +15,20 @@ describe("catalog", () => {
     }
   })
 
-  it("resolves the destination's page", () => {
-    const pages = visiblePages({ hasAccount: true })
-    expect(resolvePage(undefined, pages)).toEqual({ kind: "page", id: "general" })
-    expect(resolvePage("appearance", pages)).toEqual({ kind: "page", id: "appearance" })
-    // Privacy, bots and sessions live on Account on the web; a page the web lacks says so.
-    expect(resolvePage("privacy", pages)).toEqual({ kind: "page", id: "account" })
-    expect(resolvePage("bots", pages)).toEqual({ kind: "page", id: "account" })
-    expect(resolvePage("connectors", pages)).toEqual({ kind: "unavailable", page: "connectors", title: "Connectors" })
-    // Signed out, an alias to Account is unavailable like Account itself.
-    expect(resolvePage("privacy", visiblePages({ hasAccount: false })).kind).toBe("unavailable")
-    expect(resolvePage("account", visiblePages({ hasAccount: false }))).toEqual({
-      kind: "unavailable",
-      page: "account",
-      title: "Account",
-    })
-  })
-
-  it("lists Account only with an account, in Mac order", () => {
-    expect(visiblePages({ hasAccount: true }).map((page) => page.id)).toEqual([
+  it("lists the pages in Mac order, each with something to find", () => {
+    expect(SETTINGS_PAGES.map((page) => page.id)).toEqual([
       "account",
       "general",
       "appearance",
       "notifications",
+      "privacy",
       "data",
+      "sessions",
+      "bots",
       "hotkeys",
       "updates",
     ])
-    expect(visiblePages({ hasAccount: false })[0]?.id).toBe("general")
+    for (const page of SETTINGS_PAGES) expect(SETTINGS_ITEMS.some((item) => item.page === page.id), page.id).toBe(true)
   })
 })
 
@@ -78,20 +64,25 @@ describe("search", () => {
   it("prefix-matches words and ignores case and accents", () => {
     expect(ids("SPELL")).toEqual(["checkSpelling"])
     expect(ids("thème")).toEqual(["theme"])
-    expect(ids("log")).toContain("thisDevice")
+    expect(ids("log")).toContain("signOut")
   })
 
   it("keeps index order for ties", () => {
-    // Both are matched only through the "Storage" context.
-    const storage = ids("storage")
-    expect(storage[0]).toBe("storageUsage")
-    expect(storage.slice(1)).toEqual(["persistentStorage", "clearCachedMedia"])
+    // The last two are matched only through the page's title.
+    expect(ids("storage")).toEqual(["storageUsage", "downloadedMedia", "maximumSize"])
   })
 
-  it("never matches rows of pages that are not listed", () => {
-    const withoutAccount = buildSearchIndex(visiblePages({ hasAccount: false }), SETTINGS_ITEMS)
-    expect(ids("sign out", withoutAccount)).toEqual([])
-    expect(ids("sign out")).toEqual(["thisDevice"])
+  it("finds the account's own controls by their titles and by the Mac's words", () => {
+    expect(ids("bots")).toEqual(["bots"])
+    expect(ids("token")).toEqual(["bots"])
+    expect(ids("devices")[0]).toBe("otherDevices")
+    expect(ids("sign out")).toEqual(["signOut", "otherDevices"])
+    expect(ids("clear cache")).toEqual(["downloadedMedia"])
+    expect(ids("timezone")).toEqual(["shareTimeZone"])
+    expect(ids("privacy")).toEqual(expect.arrayContaining(["appearInGlobalSearch", "transcribeVoiceMessages"]))
+    expect(ids("discoverable")).toEqual(["appearInGlobalSearch"])
+    expect(ids("transcript")).toEqual(["transcribeVoiceMessages"])
+    expect(ids("mentions")).toEqual(["notificationMode"])
   })
 
   it("names the pages that have results, in list order", () => {

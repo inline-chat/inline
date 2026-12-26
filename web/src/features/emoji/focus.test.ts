@@ -9,7 +9,7 @@
  * `EmojiPicker.tsx` and `ComposerEmojiButton.tsx`. Frames are injected.
  */
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { ComposerEmojiPicker } from "./composer-picker"
 import { createEmojiEngine } from "./engine"
 import type { FrameScheduler } from "./frame"
@@ -275,10 +275,8 @@ describe("composer emoji button focus", () => {
     expect(document.activeElement).toBe(content)
 
     // The data arrives and the view draws the picker: the search field takes focus.
-    await Promise.resolve()
-    await Promise.resolve()
+    await vi.waitFor(() => expect(composer.picker.peek()).toBeDefined())
     const picker = composer.picker.peek()
-    expect(picker).toBeDefined()
     const { search } = renderFullPicker(content, picker as EmojiPickerController)
     expect(document.activeElement).toBe(search)
 

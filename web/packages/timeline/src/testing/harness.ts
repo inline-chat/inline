@@ -39,6 +39,7 @@ export const createHarness = (options: HarnessOptions = {}) => {
   const places: (SavedPlace | null)[] = []
   /** The rows rendered when the controller said it had cut its range down. */
   const trims: (readonly TimelineItem[])[] = []
+  const gone: MessageID[] = []
   const controller = createTimelineController({
     viewerId: ME,
     clock: fake.clock,
@@ -49,6 +50,7 @@ export const createHarness = (options: HarnessOptions = {}) => {
     },
     markRead: (decision) => reads.push(decision),
     savePlace: (place) => places.push(place),
+    messageGone: (messageId) => gone.push(messageId),
     trimmed: () => trims.push(controller.rendered.peek()),
   })
   controller.attach(fake.host)
@@ -89,6 +91,7 @@ export const createHarness = (options: HarnessOptions = {}) => {
     reads,
     places,
     trims,
+    gone,
     get items() {
       return items
     },

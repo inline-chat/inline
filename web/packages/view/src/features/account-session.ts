@@ -35,11 +35,11 @@ import {
   type SubscriptionHandle,
 } from "@inline/reactive"
 import { registerNavigationCommands, type FocusRegion } from "../commands/navigation"
-import type { Platform } from "../commands/platform"
+import type { OS } from "../commands/platform"
 import { CommandRegistry } from "../commands/registry"
 import type { HistoryBinding } from "../workspace/history-binding"
 import { createWorkspaceStore, restoreWorkspace, type StorageLike, type WorkspaceStore } from "../workspace/persistence"
-import type { ExternalOpener, Workspace } from "../workspace/workspace"
+import type { EntryId, ExternalOpener, Workspace } from "../workspace/workspace"
 import { ChatCache, defaultResidentChats, type ChatLease } from "./chat-cache"
 import { ChatModel } from "./chat-model"
 import { DraftSaves } from "./drafts"
@@ -91,10 +91,6 @@ export type AccountSessionOptions = {
   readonly userId: UserID
   readonly token: string
   readonly connect: AccountConnector
-  /** Sent in `hello`. Without it no `hello` is posted (tests). */
-  readonly buildId?: string
-  /** Protocol version for `hello`. */
-  readonly protocol?: number
   readonly clock: Clock
   /** Wall clock in milliseconds since the epoch. Default `Date.now`. */
   readonly now?: () => number
@@ -109,7 +105,7 @@ export type AccountSessionOptions = {
   readonly sidebarHooks?: SidebarHooks
   readonly residentChats?: number
   /** For shortcut hints in action menus. `AppModel` passes its own. */
-  readonly platform?: Platform
+  readonly platform?: OS
   /**
    * How long `end` keeps the connection open for the core to report the
    * replica erased. Default `SIGN_OUT_WAIT_MS`.
@@ -152,9 +148,9 @@ export type ProvisionalExportOptions = {
 
 /**
  * The rows a row needs to be drawn that are not in a list, for the boot
- * snapshot: a dialog its chat, peer and draft; a chat its peer and last
- * message; a message its sender, and its chat and draft (the header and
- * composer of the chat the window belongs to).
+ * snapshot: a dialog its chat, peer and draft; a chat its peer, space, parent
+ * chat and last message; a message its sender, and its chat and draft (the
+ * header and composer of the chat the window belongs to); a member its user.
  */
 export const relatedRowKeys = (row: Row): RowKey[] => {
   switch (row.kind) {
@@ -167,11 +163,15 @@ export const relatedRowKeys = (row: Row): RowKey[] => {
     case "chat":
       return [
         ...(row.peerUserId ? [rowKey("user", row.peerUserId)] : []),
+        ...(row.spaceId ? [rowKey("space", row.spaceId)] : []),
+        ...(row.parentChatId ? [rowKey("chat", row.parentChatId)] : []),
         ...(row.lastMessageId ? [rowKey("message", receivedMessageRowId(row.id, row.lastMessageId))] : []),
         ...(row.lastMessageRowId ? [rowKey("message", row.lastMessageRowId)] : []),
       ]
     case "message":
       return [rowKey("user", row.fromId), rowKey("chat", row.chatId), rowKey("draft", row.chatId)]
+    case "member":
+      return [rowKey("user", row.userId)]
     default:
       return []
   }
@@ -201,6 +201,9 @@ const withLastDrafts = (data: ClientSnapshotData, items: readonly KeptText[]): C
   return { ...data, store: { ...data.store, rows: [...rows.values()] } }
 }
 
+/** What the boot snapshot restores for the open chat, taken when its pane mounts. */
+const OF_OPEN_CHAT: ReadonlySet<QueryDescriptor["kind"]> = new Set(["chatWindow", "chatParticipants", "spaceMembers"])
+
 /** Whether a subscription restored from the boot snapshot can stand in for one a model asks for. */
 const adopts = (restored: QueryDescriptor, wanted: QueryDescriptor): boolean => {
   if (wanted.kind === "chatWindow") {
@@ -225,7 +228,7 @@ export class AccountSession {
   readonly core: CoreEndpoint
   /** The core's phase, connection and storage, as the core reports them. */
   readonly coreResource: ReadSignal<CoreResource | undefined>
-  /** The connection state worth showing now (rule 15). */
+  /** The connection state worth showing now. */
   readonly connection: ReadSignal<DisplayedConnection | undefined>
   readonly status: ReadSignal<SessionStatus>
   /**
@@ -242,8 +245,10 @@ export class AccountSession {
   readonly workspace: Workspace
   readonly registry: CommandRegistry
   readonly sidebar: SidebarModel
-  /** Prominent unread chats across every non-archived chat, for the badge (rule 9). */
+  /** Prominent unread chats across every non-archived chat, for the badge. */
   readonly badgeCount: ReadSignal<number>
+  /** The account's chats are here and there is none, in no list the sidebar shows. */
+  readonly hasNoChats: ReadSignal<boolean>
   readonly chats: ChatCache
   /** True when the session started from a boot snapshot (`AccountConnection.provisional`). */
   readonly restoredFromSnapshot: boolean
@@ -286,9 +291,6 @@ export class AccountSession {
     this.intents = new IntentTracker({ core: this.core, store: this.client.store })
     this.drafts = new DraftSaves(this.client)
 
-    if (options.buildId !== undefined) {
-      this.core.post({ kind: "hello", buildId: options.buildId, protocol: options.protocol ?? 0 })
-    }
     this.core.post({ kind: "session", action: "start", session: { userId: options.userId, token: options.token } })
 
     // After the session start (the core answers a subscription made before it
@@ -354,6 +356,8 @@ export class AccountSession {
       ...(options.sidebarHooks ? { hooks: options.sidebarHooks } : {}),
     })
     this.badgeCount = this.#badgeSidebar.prominentUnreadCount
+    const all = this.#badgeSidebar
+    this.hasNoChats = computed(() => all.ready.get() && all.items.get().length === 0 && this.sidebar.items.get().length === 0)
 
     this.chats = new ChatCache({
       capacity: options.residentChats ?? defaultResidentChats,
@@ -384,7 +388,13 @@ export class AccountSession {
         selectAdjacentChat: (direction) => {
           this.sidebar.selectAdjacent(direction)
         },
-        canSelectAdjacentChat: this.sidebar.canSelectAdjacent,
+        selectAdjacentUnreadChat: (direction) => {
+          this.sidebar.selectAdjacentUnread(direction)
+        },
+        // Settings shows no list of chats to step through.
+        canSelectAdjacentChat: computed(
+          () => this.workspace.focusedDestination.get().kind !== "settings" && this.sidebar.canSelectAdjacent.get(),
+        ),
         focusRegion: (region) => this.#view.focusRegion(region),
         openQuickSearch: () => this.#view.openQuickSearch(),
         toggleSidebar: () => this.#view.toggleSidebar(),
@@ -395,10 +405,10 @@ export class AccountSession {
       }),
     )
 
-    // A restored chat window waits for its chat's pane (the shell mounts after
+    // A restored chat window, with the chat's people, waits for its chat's pane (the shell mounts after
     // this); everything else restored is taken above or not needed. What is
     // still unclaimed when the core is ready is released.
-    this.#releaseRestored((handle) => handle.query.kind !== "chatWindow")
+    this.#releaseRestored((handle) => !OF_OPEN_CHAT.has(handle.query.kind))
     if (this.#restored.length > 0) {
       this.#disposers.push(
         effect(() => {
@@ -492,6 +502,12 @@ export class AccountSession {
     this.#history = history
   }
 
+  /** Take the focused pane back to one of its entries, over those between, with the browser's Back in step. */
+  backTo(entryId: EntryId): boolean {
+    const { workspace } = this
+    return this.#history ? this.#history.backTo(entryId) : workspace.goToEntry(workspace.focusedPaneId.peek(), entryId)
+  }
+
   /** Connect the view callbacks. Returns a function that disconnects them. */
   attachView(hooks: SessionViewHooks): () => void {
     this.#view = hooks
@@ -503,7 +519,7 @@ export class AccountSession {
   /**
    * The state to paint the next start from (the boot snapshot): the
    * signed-in user, the visible sidebar list and, with `chatId`, that chat's
-   * window, each with the rows it needs (`relatedRowKeys`). Rows only the
+   * window and people, each with the rows it needs (`relatedRowKeys`). Rows only the
    * overlay predicts are not exported; a draft on its way to the core is, as
    * it was typed. Undefined once disposed.
    */
@@ -511,7 +527,12 @@ export class AccountSession {
     if (this.#disposed) return undefined
     const handles = [this.#meSub, this.sidebar.subscription]
     const chat = options.chatId !== undefined ? this.chats.peek(options.chatId) : undefined
-    if (chat && !chat.disposed) handles.push(chat.windowSubscription)
+    if (chat && !chat.disposed) {
+      handles.push(chat.windowSubscription)
+      // Only once it is asked for and answered: a direct chat shows no faces.
+      const roster = chat.shownRoster
+      if (roster?.resource.peek()) handles.push(roster)
+    }
     const queries = new Map(handles.map((handle) => [handle.sub, handle.query]))
     const select = options.select
     const data = this.client.exportSubscriptions(handles, {
@@ -669,6 +690,7 @@ export class AccountSession {
       ...(options.newClientKey ? { newClientKey: options.newClientKey } : {}),
       dialog: this.dialogFor(chatId),
       intents: this.intents,
+      notify: (notice) => this.actions.notify(notice),
       drafts: this.drafts,
       post: (command) => {
         if (!this.#disposed) this.core.post(command)

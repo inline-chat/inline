@@ -4,62 +4,75 @@
  * views) and the composer (`ComposerView` over a composer model fed by the
  * chat). One `ChatPaneModel` per pane follows the pane's destination; a
  * switch to another chat swaps the chat inside the same pane. The pane's
- * message content (`ChatContent`, its own chunk) lives as long as the pane.
+ * message content (`ChatContent`) lives as long as the pane.
  *
  * Per chat shown (all disposed on a switch): find in chat (`ChatFind`, the
- * bar over the message area once Mod+F loaded it), `@` suggestions
- * (`ChatMentions`), this user's typing (`createComposeReporter`, inside the
- * composer), the chat's attachments (`LazyAttachments`) and the drop target
- * over the pane.
+ * bar over the message area), `@` suggestions (`ChatMentions`), this user's
+ * typing (`createComposeReporter`, inside the composer) and the drop target
+ * over the pane. The chat's attachments are the session's.
  */
 
 import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { personPhoto, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { browserClock, computed, effect, signal, untracked, type Dispose, type ReadSignal, type ViewStore } from "@inline/reactive"
+import { browserClock, computed, effect, signal, untracked, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
-import { LazyContextMenu } from "@inline/ui"
+import { MenuContent, sx } from "@inline/ui/solid"
+import { ContextMenuController } from "@inline/ui"
 import { navigationCommandIds, type PaneId } from "@inline/view"
-import { actionHandle, advancePinnedBar, emptyPinnedBar, pinnedBarTitle, updatePinnedBar, type PinnedBarState } from "@inline/view/features"
+import {
+  actionHandle,
+  advancePinnedBar,
+  emptyPinnedBar,
+  messageRowActions,
+  pinnedBarTitle,
+  updatePinnedBar,
+  type PinnedBarState,
+} from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo, Show, untrack } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "../../app/focus"
-import { combinedSuggest } from "../../app/emoji-session"
+import { openPerson } from "../../app/open-person"
 import type { AppServices } from "../../app/services"
-import type { Loadable } from "../../app/views"
 import type { ShellModel } from "../../app/shell-model"
 import { storageFullComposerNote } from "../../app/status"
 import { TitleStrip } from "../../app/TitleStrip"
-import { DropOverlay } from "../composer/AttachmentStrip"
+import { DropOverlay } from "../composer/AttachButton"
+import { DropTarget } from "../composer/drop-target"
 import { ComposerView } from "../composer/ComposerView"
+import { ComposerEmojiPicker } from "../emoji/composer-picker"
+import { ComposerEmojiButton } from "../emoji/ComposerEmojiButton"
+import { FindBar } from "../find/FindBar"
 import type { FindSender } from "../find/find-bar-controller"
 import { DayPill, MessageActionsController, MessageActionsRegion } from "../message"
 import { createTimelineSurface, TimelineView } from "../timeline"
 import { createComposeReporter } from "../typing/outgoing"
-import { EmojiIcon } from "../../app/icons"
-import { chatDropTarget } from "./chat-attachments"
+import { ActivityButtons } from "./ActivityButtons"
+import { AgentRunButton } from "./AgentRunButton"
 import { createChatComposer } from "./chat-composer"
-import { ComposerEmojiSlot } from "./composer-emoji"
 import { ChatContent } from "./chat-content"
 import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
-import { LazyThreadLinks } from "./thread-links-lazy"
-import { LazyChatTranslation } from "./chat-translation-lazy"
-import type { ContentChunk } from "./content-chunk"
-import { menuKitWith } from "./menu-kit"
+import { pinnedEntries } from "./chat-menus"
+import { ChatTranslation } from "./chat-translation"
 import type { ConfirmRequest } from "./message-actions"
+import { attachMessageReader } from "./message-reader"
 import type { MessageSelection } from "./message-selection"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
 import { ChatHeader, PeerLocalTime } from "./ChatHeader"
 import { ChatToolbar } from "./ChatToolbar"
 import { createDayLabels, createRenderItem } from "./ChatMessages"
+import { NoAccess } from "./NoAccess"
+import { attachSelection, SelectionBar } from "./SelectionBar"
+import { SuggestedMessage } from "./SuggestedMessage"
+import { ThreadLinks } from "./thread-links"
+import { sharedLanguageCheck, targetLanguage } from "./translation-language"
 
 export type ChatPaneProps = {
   readonly services: AppServices
@@ -67,6 +80,8 @@ export type ChatPaneProps = {
   readonly paneId: PaneId
   /** Controls at the leading edge of the title strip. */
   readonly leading?: JSX.Element
+  /** Controls at its trailing edge, after the chat's own. */
+  readonly trailing?: JSX.Element
 }
 
 /** The rows of a chat's loaded window, oldest first (the media viewer steps through their media). */
@@ -86,7 +101,6 @@ export function ChatPane(props: ChatPaneProps) {
   const services = props.services
   const shell = props.shell
   const paneId = untrack(() => props.paneId)
-  const openPerson = (userId: UserID) => void services.views.content.load().then((chunk) => chunk?.openPerson(shell.session, userId))
   const pane = createModel(() => {
     const { metrics } = services.runtime
     const model = new ChatPaneModel({
@@ -96,6 +110,7 @@ export function ChatPane(props: ChatPaneProps) {
       timeZone: services.timeZone,
       clock: services.timelineClock,
       frames: services.frames,
+      entry: () => shell.session.workspace.currentEntry(paneId),
       hooks: {
         onSwitch: () => metrics.chatSwitchStarted(),
         onRowsShown: () => {
@@ -107,6 +122,8 @@ export function ChatPane(props: ChatPaneProps) {
           if (chat) services.runtime.openChats.set(paneId, chat)
           else services.runtime.openChats.delete(paneId)
         },
+        // The words of the iOS app, whose lists say it too.
+        onMessageGone: () => void shell.toasts.show({ id: "message-gone", title: "Message unavailable", tone: "neutral", duration: 3000 }),
         onReplaced: (from, to) => shell.attachments?.move(from, to),
       },
     })
@@ -118,18 +135,17 @@ export function ChatPane(props: ChatPaneProps) {
   const content = createModel(() => {
     const session = shell.session
     return new ChatContent({
-      chunk: services.views.content,
       peekRow: (key) => session.client.store.peekRow(key),
       userId: session.userId,
       currentChatId: () => pane.current.peek()?.chatId,
       open: (destination, intent) => void session.workspace.open(destination, intent ? { intent } : {}),
-      openPerson,
+      openPerson: (userId) => void openPerson(session, userId),
       threadsInSidePane: () => services.preferences.replyThreadsInSidePane.peek(),
       parseAppLink: services.parseAppLink,
       openExternal: services.openExternal,
       copyText: (text) => void services.copyText(text),
       compose: (text) => void shell.composeInPane(paneId, text),
-      mediaSources: (chunk) => shell.mediaSources(() => chunk.createCoreMediaSources({ client: session.client })),
+      mediaSources: shell.mediaSources,
       invokeAction: (rowId, actionId) => {
         const target = session.actions.target(rowId)
         return target ? session.actions.invokeAction(target, actionId) : undefined
@@ -142,7 +158,7 @@ export function ChatPane(props: ChatPaneProps) {
       },
       confirm: (request) => shell.messageActions.ask(request),
       toast: (toast) => void shell.toasts.show({ duration: 4000, ...toast }),
-      downloads: (chunk) => shell.fileDownloads(chunk.FileDownloads),
+      downloads: shell.downloads,
       ...(shell.mediaViewer
         ? {
             openMedia: (input, sources) =>
@@ -158,22 +174,20 @@ export function ChatPane(props: ChatPaneProps) {
   })
   // Keyed by the chat: a switch disposes every per-chat model with the old view and builds the new chat's.
   return (
-    <Show when={pane.current.get()} keyed fallback={<TitleStrip leading={props.leading} />}>
+    <Show when={pane.current.get()} keyed fallback={<TitleStrip leading={props.leading} trailing={props.trailing} />}>
       {(chat) => (
         <Show
           when={chat.model.window.get().noAccess}
-          fallback={<ChatView services={services} shell={shell} paneId={paneId} leading={props.leading} chat={chat} content={content} openPerson={openPerson} />}
+          fallback={<ChatView services={services} shell={shell} paneId={paneId} leading={props.leading} trailing={props.trailing} chat={chat} content={content} />}
         >
-          <Show when={content.chunk.get()} keyed fallback={<TitleStrip leading={props.leading} />}>
-            {(chunk) => <chunk.NoAccess chat={chat.model} leading={props.leading} />}
-          </Show>
+          <NoAccess chat={chat.model} leading={props.leading} trailing={props.trailing} />
         </Show>
       )}
     </Show>
   )
 }
 
-function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent; openPerson: (userId: UserID) => void }) {
+function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent }) {
   // One view per chat (keyed above) in one pane: these are fixed for its life.
   const chat = props.chat
   const services = props.services
@@ -197,7 +211,6 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
         viewerId: session.userId,
         client: session.client,
         chat: chat.model,
-        chunk: services.views.mentions,
         notify: (notice) =>
           void shell.toasts.show({
             duration: 6000,
@@ -225,34 +238,47 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
         ask: (request) => shell.messageActions.ask(request),
       }),
   )
-  const attachments = createModel(() => shell.attachments?.forChat(chat.chatId))
+  // The session's, not the pane's: not a model of this view.
+  const attachments = shell.attachments.forChat(chat.chatId)
   const commands = createModel(() => new ChatCommands(session, chat.chatId))
-  const threadLinks = createModel(() => new LazyThreadLinks({ client: session.client, chatId: chat.chatId }))
+  const threadLinks = createModel(() => new ThreadLinks({ client: session.client, chatId: chat.chatId }))
   const translation = createModel(
     () =>
-      new LazyChatTranslation({
+      new ChatTranslation({
         session,
         chatId: chat.chatId,
         dialog: session.dialogFor(chat.chatId),
         rowKeys: chat.model.rowKeys,
         row: (key) => chat.model.row(key),
+        language: () => targetLanguage(navigator.languages),
+        differs: sharedLanguageCheck(),
       }),
   )
-  const composer = createModel(() => {
-    const listed = combinedSuggest(mentions.suggest, shell.emoji)
-    return createChatComposer({
+  const composer = createModel(() =>
+    createChatComposer({
       chat,
       paneId,
       safeUrl: services.safeUrl,
       shell,
       unsaved: services.runtime.unsavedWork,
       focusTimeline: () => void surface.focus(),
+      pageTimeline: (direction) => chat.timeline.scrollPage(direction),
       sendKey: services.preferences.sendKey,
       actions: shell.messageActions,
       peekRow: (key) => session.client.store.peekRow(key),
       // One `suggest` for every list: `@` people, `:` emoji, `/` bot commands and `[[` threads.
-      suggest: (trigger) =>
-        trigger.kind === "command" ? commands.suggest(trigger) : trigger.kind === "thread" || trigger.kind === "threadNumber" ? threadLinks.suggest(trigger) : listed(trigger),
+      suggest: (trigger) => {
+        switch (trigger.kind) {
+          case "mention":
+            return mentions.suggest(trigger)
+          case "emoji":
+            return shell.emoji.suggest(trigger)
+          case "command":
+            return commands.suggest(trigger)
+          default:
+            return threadLinks.suggest(trigger)
+        }
+      },
       onAccepted: (request) => void mentions.afterSend(request.entities),
       reporter: createComposeReporter({ chatId: chat.chatId, clock: browserClock(), client: session.client }),
       // Voice messages; the row joins the window's end while it shows the latest messages.
@@ -260,28 +286,25 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
         client: session.client,
         userId: session.userId,
         placeRow: (row) => (chat.model.window.peek().atLatest ? { row, appendTo: [chat.model.windowSub] } : { row }),
-        onStart: () => content.env.peek()?.playback.pauseAll(),
+        onStart: () => content.env.playback.pauseAll(),
       },
-      ...(attachments && shell.attachments ? { attachments: { model: attachments, session: shell.attachments } } : {}),
-    })
-  })
-  // The emoji button beside send: a stand-in of the same size until the pickers' code is here.
-  const emojiSlot = createModel(() => {
-    const emoji = shell.emoji
-    if (!emoji) return undefined
-    return new ComposerEmojiSlot({
-      emoji,
-      insert: (value) => {
-        composer.model.composer.insertText(value)
-        composer.model.focus()
-      },
-    })
-  })
+      attachments: { model: attachments, session: shell.attachments },
+    }),
+  )
+  const emojiPicker = createModel(
+    () =>
+      new ComposerEmojiPicker({
+        services: shell.emoji.services,
+        onInsert: (value) => {
+          composer.model.composer.insertText(value)
+          composer.model.focus()
+        },
+      }),
+  )
   const find = createModel(
     () =>
       new ChatFind({
         chatId: chat.chatId,
-        chunk: services.views.find,
         client: session.client,
         clock: browserClock(),
         jumpTo: (messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true }),
@@ -296,15 +319,13 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
             else composer.model.focus()
           }
         },
-        holdTyping: (onCancel) => shell.holdTyping(onCancel),
-        onUnavailable: () => shell.toasts.show({ id: "find", title: "Find couldn't load", tone: "neutral", duration: 3000 }),
       }),
   )
   createModel(() => ({ dispose: shell.registerFind(paneId, find, () => surface.element()) }))
-  // Selecting messages (Select in a message's menu) comes with the content chunk, as the keys that move between them do.
-  const selecting = signal<{ readonly chunk: ContentChunk; readonly selection: MessageSelection } | undefined>(undefined)
+  // Selecting messages (Select in a message's menu), over the message area below.
+  const selecting = signal<MessageSelection | undefined>(undefined)
   // Files dragged over the pane go to this chat's attachments, also while editing (the Mac's rule).
-  const drop = createModel(() => chatDropTarget(attachments))
+  const drop = createModel(() => new DropTarget({ onFiles: (files) => attachments.add(files) }))
   // The message area: the media layer's visibility hints watch the timeline's scroll container, and the
   // toasts sit in its inline-end, block-end corner, above the composer. Parts attach parent first, so
   // the scroll container may not be attached yet: it is in the subtree (and in the document) by now.
@@ -313,34 +334,23 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
     const detachScroller = content.scroller(scroller)
     const detachToasts = shell.toasts.container.attach(element)
     // Selecting messages, keys that move between them, and new ones said to a screen reader.
-    const attachLate = (chunk: ContentChunk): Dispose => {
-      const { selection, detach } = chunk.attachSelection(element, shell, chat.chatId, paneId)
-      const detachReader = chunk.attachMessageReader(element, scroller, {
-        surface,
-        chat: chat.model,
-        store: session.client.store,
-        timeZone: services.timeZone,
-        clock: services.timelineClock,
-        actions: rowActions.controller,
-        selection,
-        translation,
-        emojiEngine: shell.emojiEngine,
-        focusComposer: () => composer.model.focus(),
-      })
-      selecting.set({ chunk, selection })
-      return () => {
-        detachReader()
-        detach()
-      }
-    }
-    let detachLate: Dispose | undefined
-    const stopLate = effect(() => {
-      const chunk = content.chunk.get()
-      if (chunk) untracked(() => void (detachLate ??= attachLate(chunk)))
+    const { selection, detach: detachSelection } = attachSelection(element, shell, chat.model, paneId, rowActions.controller)
+    const detachReader = attachMessageReader(element, scroller, {
+      surface,
+      chat: chat.model,
+      store: session.client.store,
+      timeZone: services.timeZone,
+      clock: services.timelineClock,
+      actions: rowActions.controller,
+      selection,
+      translation,
+      emojiEngine: shell.emojiEngine,
+      focusComposer: () => composer.model.focus(),
     })
+    selecting.set(selection)
     return () => {
-      stopLate()
-      detachLate?.()
+      detachReader()
+      detachSelection()
       detachScroller()
       if (typeof detachToasts === "function") detachToasts()
     }
@@ -348,14 +358,14 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
   // Hover quick actions and the context menu of this chat's rows; keyboard focus on a row
   // is the target of the message commands (Mod+E, Mod+Backspace, ...).
   const rowActions = createModel(() => {
-    const controller = new MessageActionsController({ actionsFor: shell.messageActions.actionsFor })
     const actions = session.actions
+    const controller = new MessageActionsController({ actionsFor: (rowId) => messageRowActions(actions, rowId) })
     const stopFocus = effect(() => {
       const rowId = controller.focusedRowId.get()
       untracked(() => actions.setFocused(rowId ?? undefined))
     })
     // The reaction picker points at this list's rows and keeps its row active while open.
-    const detachAnchors = shell.messageActions.registerPickerAnchors(chat.chatId, controller)
+    const detachAnchors = shell.messageActions.registerPickerAnchors(chat.chatId, controller, paneId)
     return {
       controller,
       dispose: () => {
@@ -380,13 +390,15 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
       isDM: isDM(),
       parseAppLink: services.parseAppLink,
       openDestination: (destination) => session.workspace.open(destination),
-      openPerson: (userId) => props.openPerson(userId),
-      content,
-      onReplyClick: (_rowId, messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true }),
+      openPerson: (userId) => void openPerson(session, userId),
+      content: content.env,
+      onReplyClick: (rowId, messageId) => {
+        const from = (session.client.store.peekRow(rowKey("message", rowId)) as MessageRow | undefined)?.messageId
+        chat.timeline.jumpToMessage(messageId, { highlight: true, ...(from ? { from } : {}) })
+      },
       onReactionClick: (rowId, reaction) => shell.messageActions.toggleReaction(rowId, reaction.emoji),
       actions: rowActions.controller,
       highlightRangesFor: (rowId) => find.highlights.rangesFor(rowId),
-      highlightText: () => find.chunk.get()?.highlightTextDocument,
       // Reaction chips: "thumbs up, 3, including you" once the emoji table is here; "You" in tooltips.
       emojiEngine: shell.emojiEngine,
       viewerId: session.userId,
@@ -394,8 +406,9 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
       translation,
     }),
   )
-  // "Message Dena" in a direct chat, as on the Mac.
+  // "Message Dena" in a direct chat and "Reply" in a reply thread, as on the Mac.
   const placeholder = () => {
+    if (chat.model.chat.get()?.parentMessageId !== undefined) return "Reply"
     const peer = isDM() ? (session.client.store.row("user", peerUserId() ?? "").get() as UserRow | undefined) : undefined
     return peer?.firstName ? `Message ${peer.firstName}` : "Message"
   }
@@ -404,42 +417,48 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
     const surfaceState = shell.surface.get()
     return surfaceState.kind === "banner" && surfaceState.banner === "storageFull"
   }
+  const openMessage = (chatId: ChatID, messageId: MessageID) =>
+    void session.workspace.openInPane(paneId, { kind: "message", chatId, messageId })
   return (
     <div ref={attach(drop)} {...stylex.attrs(styles.pane)}>
       <TitleStrip
         leading={props.leading}
         trailing={
-          <ChatToolbar
-            session={session}
-            chat={chat.model}
-            isDirect={isDM()}
-            content={services.views.content}
-            onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
-            copy={(text, what) =>
-              void services.copyText(text).then((copied) => {
-                if (copied) void shell.toasts.show({ duration: 3000, title: what })
-              })
-            }
-            toast={(title) => void shell.toasts.show({ duration: 3000, title })}
-            translation={translation}
-          />
+          <>
+            <ChatToolbar
+              session={session}
+              chat={chat.model}
+              isDirect={isDM()}
+              onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
+              copy={(text, what) =>
+                void services.copyText(text).then((copied) => {
+                  if (copied) void shell.toasts.show({ duration: 3000, title: what })
+                })
+              }
+              toast={(toast) => void shell.toasts.show({ duration: 3000, ...toast })}
+              ask={(request) => shell.messageActions.ask(request)}
+              translation={translation}
+            />
+            {props.trailing}
+          </>
         }
       >
         <ChatHeader
           chat={chat}
           localTime={localTime().text}
           onOpenInfo={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
+          onOpenSpace={(spaceId) => void session.workspace.openInPane(paneId, { kind: "space", spaceId, page: "members" })}
+          onOpenParent={openMessage}
         />
       </TitleStrip>
       <ThreadAnchorBar
         store={session.client.store}
         chatId={chat.chatId}
-        onOpen={(parentChatId, messageId) => void session.workspace.openInPane(paneId, { kind: "message", chatId: parentChatId, messageId })}
+        onOpen={openMessage}
       />
       <PinnedBar
         store={session.client.store}
         chatId={chat.chatId}
-        content={services.views.content}
         onOpen={(messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true })}
         unpin={(messageIds) => {
           for (const messageId of messageIds) {
@@ -459,11 +478,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
             centered={services.appearance.centeredChats.get()}
             onRetry={(range) => chat.model.request(range)}
             stickyHeader={(section) => <DayPill floating label={dayLabel(section())} />}
-            floating={
-              <Show when={content.chunk.get()} keyed>
-                {(chunk) => <chunk.ActivityButtons session={session} chat={chat} />}
-              </Show>
-            }
+            floating={<ActivityButtons session={session} chat={chat} />}
           />
         </MessageActionsRegion>
         <FindLayer find={find} services={services} shell={shell} />
@@ -476,7 +491,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
         </Show>
         {/* While messages are selected, a bar with the count, Forward and Delete takes the composer's place. */}
         <Show
-          when={selecting.get()?.selection.active.get() ? selecting.get() : undefined}
+          when={selecting.get()?.active.get() ? selecting.get() : undefined}
           keyed
           fallback={
             <div {...sx(styles.composerInset, services.appearance.centeredChats.get() && styles.composerCentered)}>
@@ -484,51 +499,27 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
                 model={composer.model}
                 spellcheck={services.preferences.spellCheck.get()}
                 placeholder={placeholder()}
-                {...(attachments ? { attachments } : {})}
-                trailing={emojiSlot ? <ComposerEmojiControl slot={emojiSlot} /> : undefined}
+                attachments={attachments}
+                trailing={<ComposerEmojiButton controller={emojiPicker} style={styles.emojiButton} />}
+                suggestion={<SuggestedMessage session={session} chatId={chat.chatId} model={composer.model} />}
+                beside={
+                  <AgentRunButton
+                    session={session}
+                    chatId={chat.chatId}
+                    composer={composer.model.composer}
+                    focusComposer={() => composer.model.focus()}
+                    toast={(toast) => void shell.toasts.show({ duration: 4000, ...toast })}
+                  />
+                }
               />
             </div>
           }
         >
-          {({ chunk, selection }) => <chunk.SelectionBar selection={selection} shell={shell} />}
+          {(selection) => <SelectionBar selection={selection} shell={shell} />}
         </Show>
       </div>
-      <Show when={attachments}>
-        <DropOverlay target={drop} />
-      </Show>
+      <DropOverlay target={drop} />
     </div>
-  )
-}
-
-/**
- * The composer's emoji button: the emoji feature's once its pickers' code and
- * services are there, before that a stand-in with the same name and box that
- * loads them and opens the picker when it can.
- */
-function ComposerEmojiControl(props: { slot: ComposerEmojiSlot }) {
-  const chunk = () => (props.slot.picker.get() ? props.slot.chunk.get() : undefined)
-  return (
-    <Show
-      when={chunk()}
-      keyed
-      fallback={
-        <IconButton
-          label="Emoji"
-          icon={<EmojiIcon />}
-          // Keep the caret in the editor when pressed with a pointer.
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => props.slot.request()}
-          style={styles.emojiButton}
-        />
-      }
-    >
-      {(loaded) => (
-        // The button's parts attach to one controller: keyed, so another picker is another button.
-        <Show when={props.slot.picker.get()} keyed>
-          {(picker) => <loaded.ComposerEmojiButton controller={picker} style={styles.emojiButton} />}
-        </Show>
-      )}
-    </Show>
   )
 }
 
@@ -610,8 +601,6 @@ class PinnedBarModel {
 function PinnedBar(props: {
   store: ViewStore
   chatId: ChatID
-  /** The content chunk: what the bar's menu offers is part of it. */
-  content: Loadable<ContentChunk>
   onOpen: (messageId: MessageID) => void
   unpin: (messageIds: readonly MessageID[]) => void
   ask: (request: ConfirmRequest) => void
@@ -625,15 +614,14 @@ function PinnedBar(props: {
   }
   const menu = createModel(
     () =>
-      new LazyContextMenu({
+      new ContextMenuController({
         label: "Pinned messages",
-        kit: menuKitWith(props.content),
         items: () =>
-          props.content.value.get()?.pinnedEntries(model.state.get(), {
+          pinnedEntries(model.state.get(), {
             onOpen: (messageId) => props.onOpen(messageId),
             unpin: (messageIds) => props.unpin(messageIds),
             ask: (request) => props.ask(request),
-          }) ?? [],
+          }),
       }),
   )
   const count = () => state().messageIds.length
@@ -666,14 +654,14 @@ function PinnedBar(props: {
               </span>
             </span>
           </button>
-          <LazyMenuContent menu={menu} />
+          <MenuContent menu={menu.menu} />
         </>
       )}
     </Show>
   )
 }
 
-/** The find bar over the message area, once Mod+F loaded it for this chat. */
+/** The find bar over the message area, while it is open. */
 function FindLayer(props: { find: ChatFind; services: AppServices; shell: ShellModel }) {
   const sender = (fromId: UserID, out: boolean): FindSender => {
     if (out) return { name: "You" }
@@ -681,16 +669,7 @@ function FindLayer(props: { find: ChatFind; services: AppServices; shell: ShellM
     if (!user) return { name: "Unknown" }
     return { name: userDisplayName(user), seed: userAvatarSeed(user), ...personPhoto(user) }
   }
-  // Keyed on the bar's model and code: a new find model gets a new bar.
-  return (
-    <Show when={props.find.model.get()} keyed>
-      {(model) => (
-        <Show when={props.find.chunk.get()} keyed>
-          {(chunk) => <chunk.FindBar model={model} platform={props.services.runtime.app.keyboard.platform} sender={sender} />}
-        </Show>
-      )}
-    </Show>
-  )
+  return <FindBar model={props.find.model} platform={props.services.runtime.app.keyboard.platform} sender={sender} />
 }
 
 const styles = stylex.create({
@@ -746,7 +725,7 @@ const styles = stylex.create({
     whiteSpace: "nowrap",
   },
   timeline: {
-    // The find bar is an overlay positioned in the message area (find/README.md, "Overlay, not an inset").
+    // The find bar is an overlay positioned in the message area.
     position: "relative",
     display: "flex",
     flexDirection: "column",
@@ -789,7 +768,6 @@ const styles = stylex.create({
     flexShrink: 0,
     inlineSize: "28px",
     blockSize: "28px",
-    marginBlock: "3px",
     borderRadius: radius.pill,
     color: color.secondaryLabel,
   },

@@ -91,15 +91,17 @@ public struct CreateBillingPortalTransaction: Transaction2 {
 
   public struct Context: Sendable, Codable {
     public var spaceID: Int64?
+    public var seatReviewKey: String?
   }
 
-  public init(spaceID: Int64?) {
-    context = Context(spaceID: spaceID)
+  public init(spaceID: Int64?, seatReviewKey: String? = nil) {
+    context = Context(spaceID: spaceID, seatReviewKey: seatReviewKey)
   }
 
   public func input(from context: Context) -> InlineProtocol.RpcCall.OneOf_Input? {
     .createBillingPortal(.with {
       if let spaceID = context.spaceID { $0.spaceID = spaceID }
+      if let reviewKey = context.seatReviewKey { $0.seatReviewKey = reviewKey }
     })
   }
 
@@ -131,7 +133,7 @@ public extension Transaction2 where Self == CreateBillingCheckoutTransaction {
 }
 
 public extension Transaction2 where Self == CreateBillingPortalTransaction {
-  static func createBillingPortal(spaceID: Int64? = nil) -> CreateBillingPortalTransaction {
-    CreateBillingPortalTransaction(spaceID: spaceID)
+  static func createBillingPortal(spaceID: Int64? = nil, seatReviewKey: String? = nil) -> CreateBillingPortalTransaction {
+    CreateBillingPortalTransaction(spaceID: spaceID, seatReviewKey: seatReviewKey)
   }
 }

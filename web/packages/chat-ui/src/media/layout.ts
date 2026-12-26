@@ -25,14 +25,12 @@ import { bestPhotoSize } from "./variants"
 export type Box = { readonly width: number; readonly height: number }
 
 export const mediaMetrics = {
-  /** Bubble style: the longest side of a photo or video. */
+  /** The longest side of a photo or video. */
   maxSide: 320,
   stickerMaxSide: 120,
   minSide: 40,
-  /** The message column's maximum width in bubble style (`messageMaxWidth`). */
+  /** The message column's maximum width (`messageMaxWidth`). */
   messageMaxWidth: 420,
-  minimalMaxWidth: 350,
-  minimalMaxHeight: 300,
   richImageMaxSide: 420,
   richImageUnknown: { width: 240, height: 180 },
   albumHeight: 126,
@@ -44,7 +42,7 @@ export const mediaMetrics = {
   albumMinRatio: 0.2,
   albumMaxRatio: 5,
   /** Corner radius of a media bubble (`messageBubbleCornerRadius - 1`). */
-  cornerRadius: 13,
+  cornerRadius: 14,
 } as const
 
 export type MediaFitOptions = {
@@ -100,11 +98,8 @@ export const mediaDimensions = (media: MediaContent | undefined): Box | undefine
   return undefined
 }
 
-export type TimelineStyle = "bubble" | "minimal"
-
 export type SingleMediaLayoutOptions = {
   readonly availableWidth?: number
-  readonly style?: TimelineStyle
   /** The message has text under the media. */
   readonly hasCaption?: boolean
 }
@@ -117,13 +112,6 @@ export const singleMediaBox = (media: MediaContent | undefined, options: SingleM
     return fitMedia(source.width, source.height, {
       ...(options.availableWidth !== undefined ? { availableWidth: options.availableWidth } : {}),
       maxSide: mediaMetrics.stickerMaxSide,
-    })
-  }
-  if (options.style === "minimal") {
-    return fitMedia(source.width, source.height, {
-      ...(options.availableWidth !== undefined ? { availableWidth: options.availableWidth } : {}),
-      maxSide: mediaMetrics.minimalMaxWidth,
-      maxHeight: mediaMetrics.minimalMaxHeight,
     })
   }
   return fitMedia(source.width, source.height, {

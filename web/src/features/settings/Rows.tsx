@@ -22,17 +22,20 @@ import { itemSpec, type SettingsItemId } from "./catalog"
 import { BoundToggle } from "./controls"
 import type { SettingsModel } from "./settings-model"
 
-export function Section(props: { title: string; description?: string; children: JSX.Element }) {
+/** `title`: only where it says more than the page's own title and the rows. `note`: a line under the group. */
+export function Section(props: { title?: string; note?: string; children: JSX.Element }) {
   const id = createUniqueId()
   return (
-    <section aria-labelledby={id} {...stylex.attrs(styles.section)}>
-      <h2 id={id} {...stylex.attrs(styles.sectionTitle)}>
-        {props.title}
-      </h2>
-      <Show when={props.description}>
-        <p {...stylex.attrs(styles.sectionDescription)}>{props.description}</p>
+    <section aria-labelledby={props.title ? id : undefined} {...stylex.attrs(styles.section)}>
+      <Show when={props.title}>
+        <h2 id={id} {...stylex.attrs(styles.sectionTitle)}>
+          {props.title}
+        </h2>
       </Show>
       <div {...stylex.attrs(styles.group)}>{props.children}</div>
+      <Show when={props.note}>
+        <p {...stylex.attrs(styles.sectionNote)}>{props.note}</p>
+      </Show>
     </section>
   )
 }
@@ -92,6 +95,19 @@ export function Row(props: {
   )
 }
 
+/** What search reveals when the account's own controls take a row's place (Bots, Other Devices). */
+export function RowAnchor(props: { model: SettingsModel; item: SettingsItemId; children: JSX.Element }) {
+  return (
+    <div
+      ref={attach(props.model.row(props.item))}
+      data-settings-item={props.item}
+      {...sx(styles.anchor, props.model.isHighlighted(props.item).get() && styles.rowHighlighted)}
+    >
+      {props.children}
+    </div>
+  )
+}
+
 /** An on/off switch over a setting's signal (kit `ToggleController`, `role="switch"`). */
 export function SettingSwitch(props: {
   value: ReadSignal<boolean>
@@ -135,12 +151,7 @@ const styles = stylex.create({
     fontWeight: font.weightSemibold,
     color: color.secondaryLabel,
   },
-  sectionDescription: {
-    margin: 0,
-    paddingInline: space.md,
-    fontSize: font.sizeCallout,
-    color: color.secondaryLabel,
-  },
+  sectionNote: { margin: 0, paddingInline: space.md, fontSize: font.sizeCallout, color: color.secondaryLabel },
   group: {
     display: "flex",
     flexDirection: "column",
@@ -164,6 +175,12 @@ const styles = stylex.create({
     borderBlockStartStyle: "solid",
     borderBlockStartColor: color.separator,
     backgroundColor: "transparent",
+    transitionProperty: "background-color",
+    transitionDuration: motion.durationSlow,
+    scrollMarginBlock: space.huge,
+  },
+  anchor: {
+    borderRadius: radius.control,
     transitionProperty: "background-color",
     transitionDuration: motion.durationSlow,
     scrollMarginBlock: space.huge,
@@ -198,6 +215,8 @@ const styles = stylex.create({
     transitionDuration: motion.durationFast,
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: "1px",
+    // A finger may land anywhere in the row's height.
+    "::before": { content: { default: null, "@media (pointer: coarse)": "''" }, position: "absolute", inset: "-13px" },
   },
   trackOn: { backgroundColor: color.accent, borderColor: color.accent },
   disabled: { opacity: 0.5 },

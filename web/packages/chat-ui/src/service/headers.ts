@@ -1,15 +1,10 @@
 /**
- * The small lines above a message's content: the forward header and "Sent
- * via". Mac wording (`MessageView.swift` forward header,
- * `InlineKit/Models/MessageViaPresentation.swift`). Names are resolved by the
- * caller.
+ * The small line above a forwarded message's content. Mac wording
+ * (`MessageView.swift` forward header). Names are resolved by the caller.
  */
 
-import type { ForwardHeader, ViaInfo } from "@inline/core-protocol"
+import type { ForwardHeader } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-
-// ---------------------------------------------------------------------------
-// Forward
 
 export type ForwardHeaderModel = {
   /** "Forwarded from: Ada", or "Forwarded from a private chat" when the source is not known here. */
@@ -40,44 +35,4 @@ export const forwardHeaderModel = (forward: ForwardHeader, names: ForwardNames =
   const sender = forward.fromUserId
   const user = sender && sender !== names.me ? sender : peer?.kind === "user" ? peer.userId : sender
   return { text, target: user ? { kind: "user", userId: user, messageId: forward.fromMessageId } : undefined }
-}
-
-// ---------------------------------------------------------------------------
-// Via
-
-export type ViaModel = {
-  /** "Sent via Claude Code". */
-  readonly label: string
-  /** "Ada sent this using Claude Code, an AI agent." */
-  readonly tooltip: string
-  readonly name: string
-  /** The bot's avatar, or the agent's badge (`app` is the known agent ID). */
-  readonly badge: { readonly kind: "bot"; readonly userId: UserID } | { readonly kind: "app"; readonly app: string }
-}
-
-/**
- * `botName` is the bot's current short name when known (it wins over the
- * name the message was sent with); `sender` defaults to "The sender".
- */
-export const viaModel = (via: ViaInfo, names: { botName?: string; sender?: string } = {}): ViaModel => {
-  const sender = names.sender?.trim() || "The sender"
-  if (via.kind === "bot") {
-    const name = names.botName?.trim() || via.name?.trim() || "a bot"
-    return {
-      label: `Sent via ${name}`,
-      tooltip: `${sender} sent this using their bot ${name}.`,
-      name,
-      badge: { kind: "bot", userId: via.botUserId },
-    }
-  }
-  const app = via.app.trim() || "agent"
-  const sentName = via.name?.trim()
-  const unnamed = app === "agent" && !sentName
-  const name = unnamed ? "an AI agent" : (sentName ?? app)
-  return {
-    label: `Sent via ${name}`,
-    tooltip: unnamed ? `${sender} sent this using an AI agent.` : `${sender} sent this using ${name}, an AI agent.`,
-    name,
-    badge: { kind: "app", app },
-  }
 }

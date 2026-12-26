@@ -96,8 +96,8 @@ for a parked provider, with the reason it needs setup.
 - Bridge v2 reads access from Inline's agent grants (`listAgentGrants`,
   `Access` in `bridge/v2/runtime.rs`; `Grants`/`Operation` in
   `crates/agent-bridge/src/group/permissions.rs`): invoke (start work), steer
-  (steer, queue, stop, pause, resume), approve, configure. Space and group
-  grants are resolved by the server. Unknown grants admit only the owner.
+  (steer, queue, stop), approve, configure. Space and group grants are resolved
+  by the server. Unknown grants admit only the owner.
 - The owner manages access with `/share @name` / `/unshare @name` (alias
   `/allowlist`), setup sharing flags, or Inline's agent settings.
 - A bot sender acts for its owner and inherits what that owner may delegate
@@ -152,9 +152,9 @@ names are forwarded as typed.
 |---|---|
 | `/status`, `/help` | State, model, folder; command list |
 | `/model`, `/reasoning`, `/permissions` | Show or set for this thread (configure grant) |
-| `/stop`, `/pause`, `/resume` | Stop the turn (in the DM also stops running tasks); pause and resume |
+| `/stop` | Stop the turn (in the DM also stops running tasks); the next message goes on in the same session |
 | `/queue <message>` | Run after the current turn |
-| `/compact`, `/clear` | Shrink or reset the session context, when the provider supports it |
+| `/compact`, `/clear` | Shrink or reset the session context, when the provider supports it. With Claude, `/clear` lets the session go and the next message starts one that remembers nothing |
 | `/new <task>`, `/fork [message]` | New thread with a fresh session; continue this conversation in a new thread |
 | `/sessions [words]` | Codex and Claude: open a local session in a new thread; words narrow the list (Claude: title, prompts, branch, folder; Codex: its own search) |
 | `/release` (alias `/close`), `/terminal` | Let the session go; continue it in a terminal (not ACP) |
@@ -166,6 +166,9 @@ Mid-turn direct input steers the running turn when the provider supports it.
 
 `/stop` and `/release` stop the agent before Inline hears of it
 (`Actor::stop`, `Actor::hand_back`), so a slow Inline does not keep it working.
+One stop also ends the command a Codex turn started and left running
+(`SessionInner::stop_terminals_since`); one from an earlier turn goes on until
+the next stop.
 A control or a button press enters its chat's queue in order; its answer is
 told beside the run loop (`Runtime::tell`), so other chats go on meanwhile.
 
@@ -187,6 +190,10 @@ told beside the run loop (`Runtime::tell`), so other chats go on meanwhile.
   order; it never moves by itself. A turn or background work that already runs
   there goes on until the pick, which stops background work and refuses while a
   turn runs. After a restart the question is asked again.
+- A thread whose session is gone (Claude Code deletes old ones) goes on in a new
+  one with its next message (`Actor::open_anew`): the agent first gets the
+  thread's last messages as context, and the chat says so in one line. If Inline
+  doesn't give those messages, the chat says that and the message waits.
 - An opened session is saved in the ledger (`v2_imports`) before Inline is asked
   to record it, so a dropped connection or a restart only delays it: the pass
   that brings in the conversation connects it first and is retried until done.

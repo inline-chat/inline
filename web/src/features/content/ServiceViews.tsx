@@ -1,20 +1,17 @@
 /**
- * Service rows and the small lines around a message: the forward header,
- * "Sent via" and the reply thread summary. Wording and targets come from
- * `@inline/chat-ui` (`service/`); names from `ContentEnv.names`.
+ * Service rows, the forward line above a message and the reply thread's
+ * summary in it. Wording and targets come from `@inline/chat-ui`
+ * (`service/`); names from `ContentEnv.names`.
  */
 
 import * as stylex from "@stylexjs/stylex"
-import { type ForwardHeaderModel, type RepliesSummaryModel, serviceRowModel, type ViaModel } from "@inline/chat-ui"
+import { type ForwardHeaderModel, type RepliesSummaryModel, serviceRowModel } from "@inline/chat-ui"
 import type { MessageRow } from "@inline/core-protocol"
 import { Avatar, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
-import { radius } from "@inline/ui/tokens/radius.stylex"
-import { space } from "@inline/ui/tokens/space.stylex"
 import { createMemo, For, Show } from "solid-js"
 import type { ContentEnv } from "./env"
-import { ChevronIcon } from "./icons"
 import type { RowContent } from "./row-content"
 
 // ---------------------------------------------------------------------------
@@ -76,7 +73,7 @@ export function ServiceRow(props: ServiceRowProps) {
 }
 
 // ---------------------------------------------------------------------------
-// Forward header, "Sent via"
+// Forward header
 
 export function ForwardLine(props: { model: ForwardHeaderModel; ctx: RowContent }) {
   const tone = () => (props.ctx.tone === "outgoing" ? styles.lineOutgoing : styles.lineIncoming)
@@ -98,29 +95,19 @@ export function ForwardLine(props: { model: ForwardHeaderModel; ctx: RowContent 
   )
 }
 
-export function ViaLine(props: { model: ViaModel; ctx: RowContent }) {
-  return (
-    <span
-      title={props.model.tooltip}
-      {...stylex.attrs(styles.via, props.ctx.tone === "outgoing" ? styles.lineOutgoing : styles.subtle)}
-    >
-      {props.model.label}
-    </span>
-  )
-}
-
 // ---------------------------------------------------------------------------
 // Reply thread summary (Mac `ReplyThreadSummaryView`)
 
 export function RepliesSummary(props: { model: RepliesSummaryModel; ctx: RowContent }) {
   const label = () => (props.model.title ? `${props.model.title}, ${props.model.label}` : props.model.label)
+  const outgoing = () => props.ctx.tone === "outgoing"
   return (
     <button
       type="button"
       aria-label={props.model.hasUnread ? `${label()}, unread` : label()}
       disabled={!props.ctx.env.handlers.onOpenReplies}
       onClick={() => props.ctx.env.handlers.onOpenReplies?.({ rowId: props.ctx.rowId, chatId: props.model.chatId })}
-      {...stylex.attrs(styles.summary, props.model.title ? styles.summaryTitled : styles.summaryPlain)}
+      {...sx(styles.summary, outgoing() && styles.summaryOutgoing)}
     >
       {props.model.title && (
         <span dir="auto" {...stylex.attrs(styles.summaryTitle)}>
@@ -140,7 +127,7 @@ export function RepliesSummary(props: { model: RepliesSummaryModel; ctx: RowCont
                       seed={person()?.seed}
                       src={person()?.photoUrl}
                       transparent={person()?.photoTransparent}
-                      size="small"
+                      size="mini"
                     />
                   </span>
                 )
@@ -148,11 +135,8 @@ export function RepliesSummary(props: { model: RepliesSummaryModel; ctx: RowCont
             </For>
           </span>
         )}
-        <span {...stylex.attrs(styles.count, props.model.title !== undefined && styles.countSmall)}>{props.model.label}</span>
+        <span {...sx(styles.count, props.model.title !== undefined && styles.countUnderTitle)}>{props.model.label}</span>
         {props.model.hasUnread && <span aria-hidden="true" {...stylex.attrs(styles.unread)} />}
-        <span aria-hidden="true" {...stylex.attrs(styles.chevron)}>
-          <ChevronIcon />
-        </span>
       </span>
     </button>
   )
@@ -223,61 +207,59 @@ const styles = stylex.create({
   },
   lineIncoming: { color: color.accent },
   lineOutgoing: { color: `color-mix(in srgb, ${color.onAccent} 85%, transparent)` },
-  via: {
-    display: "block",
-    fontSize: font.sizeFootnote,
-    lineHeight: "14px",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-    cursor: "default",
-  },
-  subtle: { color: color.secondaryLabel },
+  // 260px wide where there is room for it. Its colors are shares of the text's around it, which is right in
+  // either bubble and under a sticker, which has none.
   summary: {
-    display: "inline-flex",
-    flexDirection: "column",
-    justifyContent: "center",
-    minInlineSize: "200px",
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 244px)",
+    rowGap: "2px",
     maxInlineSize: "100%",
-    paddingInline: space.md,
+    paddingBlock: "7px",
+    paddingInline: "8px",
     boxSizing: "border-box",
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: color.separator,
+    borderStyle: "none",
     borderRadius: "8px",
-    backgroundColor: { default: color.windowBackground, ":hover": color.controlHover },
-    color: color.label,
+    backgroundColor: {
+      default: "color-mix(in srgb, currentColor 5.5%, transparent)",
+      ":hover": "color-mix(in srgb, currentColor 8%, transparent)",
+      ":active": "color-mix(in srgb, currentColor 11%, transparent)",
+    },
+    color: "inherit",
     fontFamily: "inherit",
+    fontSize: font.sizeBody,
+    lineHeight: "16px",
     textAlign: "start",
     cursor: { default: "pointer", ":disabled": "default" },
-    outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
+    userSelect: "none",
+    outline: { default: "1px solid transparent", ":focus-visible": `2px solid ${color.focusRing}` },
+    outlineOffset: { default: "-1px", ":focus-visible": 0 },
   },
-  summaryPlain: { blockSize: "30px" },
-  summaryTitled: { blockSize: "46px", gap: "1px" },
+  summaryOutgoing: {
+    backgroundColor: {
+      default: "color-mix(in srgb, currentColor 10%, transparent)",
+      ":hover": "color-mix(in srgb, currentColor 14%, transparent)",
+      ":active": "color-mix(in srgb, currentColor 18%, transparent)",
+    },
+  },
   summaryTitle: {
-    fontSize: font.sizeBody,
+    fontSize: font.sizeSubheadline,
     fontWeight: font.weightSemibold,
-    lineHeight: "16px",
+    lineHeight: "14px",
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
   summaryLine: { display: "flex", alignItems: "center", gap: "6px", minInlineSize: 0 },
   avatars: { display: "inline-flex", flexShrink: 0 },
-  avatar: {
-    display: "inline-flex",
-    marginInlineStart: { default: "-6px", ":first-child": 0 },
-    borderRadius: radius.pill,
-    boxShadow: `0 0 0 1.5px ${color.windowBackground}`,
-  },
-  count: { fontSize: font.sizeBody, fontWeight: font.weightMedium, color: color.accent, whiteSpace: "nowrap" },
-  countSmall: { fontSize: font.sizeSubheadline },
-  unread: { flexShrink: 0, inlineSize: "6px", blockSize: "6px", borderRadius: radius.pill, backgroundColor: color.accent },
-  chevron: {
-    display: "inline-flex",
-    marginInlineStart: "auto",
-    color: color.tertiaryLabel,
-    transform: { default: null, ":dir(rtl)": "scaleX(-1)" },
+  avatar: { display: "inline-flex", marginInlineStart: { default: "-6px", ":first-child": 0 } },
+  count: { minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  countUnderTitle: { fontSize: font.sizeSubheadline, color: "color-mix(in srgb, currentColor 65%, transparent)" },
+  unread: {
+    flexShrink: 0,
+    inlineSize: "6px",
+    blockSize: "6px",
+    borderRadius: "50%",
+    backgroundColor: "color-mix(in srgb, currentColor 60%, transparent)",
   },
 })
 

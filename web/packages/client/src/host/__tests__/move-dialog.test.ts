@@ -103,6 +103,37 @@ describe("moving a chat in the sidebar", () => {
     expect(chats(mh)).toEqual([13, 11, 12])
   })
 
+  it("goes back to where the server has it when two moves in a row are refused, also over a restart", async () => {
+    for (const restart of [false, true]) {
+      const { mh } = await boot({ 11: { order: "B" }, 12: { order: "D" }, 13: { order: "F" } })
+      mh.fail = (input) => (input.oneofKind === "updateDialogOrder" ? RpcError_Code.BAD_REQUEST : undefined)
+      if (restart) await offline(mh)
+      mh.intent("one", { kind: "moveDialog", chatId: id(13), pinned: false, after: id(11), before: id(12) })
+      mh.intent("two", { kind: "moveDialog", chatId: id(13), pinned: false, before: id(11) })
+      if (restart) {
+        await mh.until(() => chats(mh)[0] === 13, "the second place")
+        await mh.stop()
+        await mh.start()
+        mh.ui.subscribeTo(2, { kind: "sidebar", mode: "inbox" })
+        await mh.until(() => mh.ui.list(2).length === 3, "sidebar")
+        await mh.synced()
+      } else {
+        expect(await mh.final("two")).toMatchObject({ status: "rejected", reason: "server" })
+      }
+      expect(chats(mh)).toEqual([11, 12, 13])
+    }
+  })
+
+  it("stays at the first place when only the second move is refused", async () => {
+    const { mh } = await boot({ 11: { order: "B" }, 12: { order: "D" }, 13: { order: "F" } })
+    let asked = 0
+    mh.fail = (input) => (input.oneofKind === "updateDialogOrder" && ++asked === 2 ? RpcError_Code.BAD_REQUEST : undefined)
+    mh.intent("one", { kind: "moveDialog", chatId: id(13), pinned: false, after: id(11), before: id(12) })
+    mh.intent("two", { kind: "moveDialog", chatId: id(13), pinned: false, before: id(11) })
+    expect(await mh.final("two")).toMatchObject({ status: "rejected", reason: "server" })
+    expect(chats(mh)).toEqual([11, 13, 12])
+  })
+
   it("is refused where the place is not there any more", async () => {
     const { mh, sent } = await boot({ 11: { order: "B" }, 12: { order: "D" } })
     mh.intent("m", { kind: "moveDialog", chatId: id(12), pinned: true, before: id(11) })

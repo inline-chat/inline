@@ -86,14 +86,12 @@ describe("searchServerMessages", () => {
     ])
   })
 
-  it("fails at once offline or malformed, without a request", async () => {
+  it("fails at once offline or with too little to look for, without a request", async () => {
     const mh = await boot()
     const calls = () => mh.model.rpcLog.filter((entry) => entry.method === Method.SEARCH_MESSAGES).length
     mh.ui.subscribeTo(5, { kind: "searchServerMessages", request: { chatId: chat, query: "a" } })
-    mh.ui.subscribeTo(6, { kind: "searchServerMessages", request: { chatId: "x" as never, query: "deploy" } })
-    await mh.until(() => done(mh, 5) && done(mh, 6), "answers")
+    await mh.until(() => done(mh, 5), "answer")
     expect(answer(mh, 5)).toEqual({ kind: "remoteSearch", status: "failed", reason: "invalid" })
-    expect(answer(mh, 6)).toEqual({ kind: "remoteSearch", status: "failed", reason: "invalid" })
     mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
     await mh.until(() => mh.ui.core(1)?.connection === "waitingForNetwork", "offline")
     mh.ui.subscribeTo(7, { kind: "searchServerMessages", request: { chatId: chat, query: "deploy" } })

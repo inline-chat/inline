@@ -67,27 +67,27 @@ const settleUntil = async <T>(promise: Promise<T>): Promise<T> => {
 }
 
 const start = async (
-  options: { disk?: FakeDisk; store?: DemoWorldStore; scale?: "small" | "medium" } = {},
+  options: { disk?: FakeDisk; store?: DemoWorldStore; scale?: "small" | "medium" | "team" } = {},
 ): Promise<Running> => {
   const time = clock()
   const disk = options.disk ?? new FakeDisk()
-  let host: CoreHost | undefined
+  let ui: TestContext | undefined
   const world = new DemoWorld({
     seed: 7,
     scale: options.scale ?? "small",
     storage: "memory",
     ...(options.store ? { store: options.store } : {}),
-    onWake: () => host?.post({ kind: "signal", signal: { kind: "wake" } }),
+    onWake: () => ui?.post({ kind: "signal", signal: { kind: "wake" } }),
     logger: quiet(),
   })
-  host = new CoreHost({
+  const host = new CoreHost({
     buildId: "2026-11-17T00:00:00Z-demo-test",
     openStorage: () => disk.storage(),
     createTransport: () => world.transport,
     realtime: { connection: { backoffDelayMs: () => 500 } },
     logger: quiet(),
   })
-  const ui = new TestContext(host)
+  ui = new TestContext(host.openContext())
   ui.post({ kind: "session", action: "start", session: { userId: me, token: "demo" } })
   ui.subscribeTo(1, { kind: "core" })
   ui.subscribeTo(2, { kind: "sidebar", mode: "inbox" })
@@ -196,6 +196,23 @@ describe("demo core", () => {
     const sent = world.server!.messagesWithRandomId(777000111n)
     expect(sent).toHaveLength(1)
     expect(ui.state.rows.get(key)).toMatchObject({ messageId: sent[0]!.id.toString(), text: intent.text })
+  })
+
+  it("puts a thread the account makes on top of the list, and keeps it there", async () => {
+    const entry = await start({ scale: "team" })
+    const { ui } = entry
+    await synced(entry)
+    ui.post({ kind: "intent", tx: "new", intent: { kind: "createThread", title: "Fresh thread" } })
+    await until(() => ui.result("new", "confirmed") != null, "made")
+    await synced(entry)
+    const server = entry.world.server!
+    const made = Array.from(server.chats.values()).find((chat) => server.encodeDemoChat(chat).title === "Fresh thread")!
+    const place = () => sidebarRows(ui).filter((row) => !row.pinned).findIndex((row) => row.chatId === String(made.id))
+    expect(place()).toBe(0)
+    ui.post({ kind: "intent", tx: "send", intent: { kind: "sendText", chatId: String(made.id) as ChatID, clientKey: "777000333", text: "Hi" } })
+    await until(() => ui.result("send", "confirmed") != null, "sent")
+    await synced(entry)
+    expect(place()).toBe(0)
   })
 
   it("receives a simulated incoming message in the open chat and the sidebar", async () => {
@@ -364,6 +381,30 @@ describe("demo core", () => {
     const afterKey = rowKey("message", `${chat.chatId}:${after.detail!.messageId}`)
     await until(() => second.ui.list(3).includes(afterKey), "delivered after reload")
     expect(second.ui.list(3)).toContain(beforeKey)
+  })
+
+  it("saves what the account did before it answers, so a reload right after keeps it", async () => {
+    const store = memoryWorldStore()
+    const { ui, world } = await start({ store }).then(async (entry) => {
+      await synced(entry)
+      return entry
+    })
+    const chatId = world.demoAccount!.chats.find((candidate) => candidate.open && candidate.count > 0)!.id.toString() as ChatID
+    // The disk is slow: until it is done there is no answer.
+    let finish: (() => void) | undefined
+    const save = store.save
+    store.save = async (state) => {
+      await new Promise<void>((resolve) => (finish = resolve))
+      await save(state)
+    }
+    ui.post({ kind: "intent", tx: "send-1", intent: { kind: "sendText", chatId, clientKey: "777000222", text: "Kept" } })
+    await until(() => finish != null, "saving")
+    await clock().advance(3_000)
+    expect(ui.result("send-1", "confirmed")).toBeUndefined()
+    store.save = save
+    finish!()
+    await until(() => ui.result("send-1", "confirmed") != null, "confirmed")
+    expect(store.saved?.chats.find((entry) => entry.id === chatId)?.messages.map((message) => message.text)).toContain("Kept")
   })
 
   it("survives a crash between saves: events after the last save are never reused", async () => {

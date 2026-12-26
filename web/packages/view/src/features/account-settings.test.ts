@@ -12,7 +12,7 @@ const setup = async () => {
     token: "t",
     clock: h.time,
     residentChats: 1,
-    platform: { os: "mac", surface: "desktop" },
+    platform: "mac",
     connect: () => h.connection(),
   })
   const coreSub = h.sub((query) => query.kind === "core")
@@ -51,6 +51,15 @@ describe("AccountSettings", () => {
     })
   })
 
+  it("reads and sets whether reactions notify, on until the server says otherwise", async () => {
+    const s = await setup()
+    expect(s.settings.reactionNotifications.peek()).toBe(true)
+    await s.show({ kind: "settings", id: "account", notifications: { mode: "all", reactions: false } })
+    expect(s.settings.reactionNotifications.peek()).toBe(false)
+    s.settings.setReactionNotifications(true)
+    expect(s.endpoint.commands("intent").at(-1)!.intent).toEqual({ kind: "updateUserSettings", patch: { notifications: { reactions: true } } })
+  })
+
   it("reads and sets the privacy switches, both on until the server says otherwise", async () => {
     const s = await setup()
     expect(s.settings.appearInGlobalSearch.peek()).toBe(true)
@@ -68,5 +77,10 @@ describe("AccountSettings", () => {
       kind: "updateUserSettings",
       patch: { privacy: { appearInGlobalSearch: true } },
     })
+    expect(s.settings.shareTimeZone.peek()).toBe(true)
+    await s.show({ kind: "settings", id: "account", privacy: { appearInGlobalSearch: true, transcribeVoiceMessages: true, shareTimeZone: false } })
+    expect(s.settings.shareTimeZone.peek()).toBe(false)
+    s.settings.setShareTimeZone(true)
+    expect(s.endpoint.commands("intent").at(-1)!.intent).toEqual({ kind: "updateUserSettings", patch: { privacy: { shareTimeZone: true } } })
   })
 })

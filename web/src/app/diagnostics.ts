@@ -1,6 +1,6 @@
 /**
  * The diagnostics a user can copy from the failure screen. Redacted by
- * construction (`web/docs/security.md`, "Session and storage"): IDs, states,
+ * construction: IDs, states,
  * counters, timings and the app's log ring buffer, whose fields `@inline/log`
  * already sanitizes. Never message text, tokens or keys.
  */

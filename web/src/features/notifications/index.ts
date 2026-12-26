@@ -1,6 +1,6 @@
 /**
  * Message notifications, the unread badge and the notification permission
- * affordance for a signed-in session. Framework-free; see README.md.
+ * affordance for a signed-in session. Framework-free.
  */
 export { attachNotifications, type AttachNotificationsOptions, type NotificationsAttachment } from "./attach"
 export { attachBadge, type BadgeControllerOptions, type BadgeTarget } from "./badge"

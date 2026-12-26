@@ -26,7 +26,6 @@ import { MessageSendMode, type InputMedia, type UploadComplete } from "@inline-c
 import {
   ATTACHMENT_PREVIEW_MAX_BYTES,
   ATTACHMENT_THUMBNAIL_MAX_BYTES,
-  isClientKey,
   rowKey,
   sentMessageRowId,
   type AttachmentInfo,
@@ -44,11 +43,12 @@ import type { Db } from "../database"
 import { readBeforeRemoval, removeLocalMessage } from "../database/local-message"
 import { DbObjectKind, messageKey, MessageSendingStatus, type Message, type PendingTransaction } from "../database/models"
 import { decodeRecord, encodeRecord } from "../media/bytes"
+import { isUnfinishedWrite } from "../media/store/opfs-write"
 import type { ByteStore } from "../media/store/byte-store"
 import type { ImagePreparer } from "../media/image/prepare-image"
 import { withoutMetadata } from "../media/metadata"
 import type { MediaCore } from "../media"
-import { entitiesToProtocol, isValidEntityList } from "../queries/rows"
+import { entitiesToProtocol } from "../queries/rows"
 import type { RealtimeClient } from "../realtime/realtime"
 import { TransactionFailure } from "../realtime/transactions"
 import { generateTempId } from "../realtime/transactions/helpers"
@@ -169,6 +169,10 @@ export class AttachmentCoordinator implements MediaSendIntents {
   async resume() {
     const { store, media, now } = this.options
     for (const item of await store.list(this.root)) {
+      if (isUnfinishedWrite(item.path)) {
+        await store.remove(item.path).catch(() => undefined)
+        continue
+      }
       const bytes = await store.read(item.path)
       if (!bytes) continue
       try {
@@ -260,10 +264,6 @@ export class AttachmentCoordinator implements MediaSendIntents {
       case "attachFile":
         return await this.attach(tx, intent, report, now)
       case "discardAttachment":
-        if (!isAttachmentId(intent.attachmentId)) {
-          report(result(tx, "rejected", { reason: "invalid" }))
-          return
-        }
         if (Array.from(this.sends.values()).some((send) => send.context.attachmentId === intent.attachmentId)) {
           // A send owns it now; cancel the message instead.
           report(result(tx, "rejected", { reason: "invalid" }))
@@ -278,25 +278,14 @@ export class AttachmentCoordinator implements MediaSendIntents {
   }
 
   private async attach(tx: TxId, intent: Extract<Intent, { kind: "attachFile" }>, report: IntentReport, now: number) {
-    const file = intent.file as unknown
-    const dimension = (value: unknown) =>
-      value === undefined || (typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 100_000)
+    const { file } = intent
+    // They come from the file, which may lie.
+    const dimension = (value: number | undefined) => value === undefined || (Number.isFinite(value) && value > 0 && value <= 100_000)
     if (
-      !isAttachmentId(intent.attachmentId) ||
-      !(file instanceof Blob) ||
       file.size === 0 ||
-      typeof intent.fileName !== "string" ||
-      intent.fileName.length === 0 ||
-      intent.fileName.length > 255 ||
-      typeof intent.mimeType !== "string" ||
-      intent.mimeType.length > 255 ||
-      (intent.as !== undefined && !["photo", "video", "document", "voice"].includes(intent.as)) ||
-      (intent.waveform !== undefined && (!(intent.waveform instanceof Uint8Array) || intent.waveform.length > 256)) ||
       !dimension(intent.width) ||
       !dimension(intent.height) ||
-      !dimension(intent.duration) ||
-      (intent.preview !== undefined && !(intent.preview instanceof Uint8Array)) ||
-      (intent.thumbnail !== undefined && !(intent.thumbnail instanceof Blob))
+      !dimension(intent.duration)
     ) {
       report(result(tx, "rejected", { reason: "invalid" }))
       return
@@ -313,6 +302,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
     let source: Blob = file
     let uploadType = mimeType
     let { width, height, preview } = intent
+    let transparent: boolean | undefined
     // Pictures and videos never tell where, when or with what they were taken; a file that cannot be read does not go.
     try {
       if (kind === "photo" && this.options.imagePreparer) {
@@ -323,6 +313,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
           width = prepared.width
           height = prepared.height
           preview = prepared.tinyPreview ?? preview
+          transparent = prepared.transparent
         } else {
           kind = "document"
           width = height = preview = undefined
@@ -349,6 +340,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(intent.duration ? { duration: Math.round(intent.duration) } : {}),
       ...(kind === "voice" && intent.waveform?.length ? { waveform: intent.waveform.slice() } : {}),
       ...(preview ? { preview } : {}),
+      ...(transparent !== undefined ? { transparent } : {}),
     }
     const stored: StoredAttachment = { id: intent.attachmentId, info, createdAt: now }
     try {
@@ -412,18 +404,6 @@ export class AttachmentCoordinator implements MediaSendIntents {
 
   private async send(tx: TxId, intent: Extract<Intent, { kind: "sendMedia" }>, report: IntentReport, now: number) {
     const { db, auth, realtime, userId } = this.options
-    if (
-      !isClientKey(intent.clientKey) ||
-      !isAttachmentId(intent.attachmentId) ||
-      (intent.text != null && (typeof intent.text !== "string" || intent.text.length > 4096)) ||
-      (intent.entities != null && !isValidEntityList(intent.entities)) ||
-      (intent.date != null && (!Number.isSafeInteger(intent.date) || intent.date < 0)) ||
-      (intent.draftRevision != null && !Number.isSafeInteger(intent.draftRevision)) ||
-      (intent.groupedId != null && (typeof intent.groupedId !== "string" || !/^[1-9]\d{0,18}$/.test(intent.groupedId)))
-    ) {
-      report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
     const rows: RowKey[] = [rowKey("message", sentMessageRowId(intent.chatId, intent.clientKey))]
     const existing = this.recordFor(intent.chatId, intent.clientKey)
     if (existing) {

@@ -112,6 +112,27 @@ describe("chat info: who may add and remove (ChatParticipantPolicy)", () => {
   })
 })
 
+describe("chat info: the list's order", () => {
+  it("is the Mac's: groups, you, the space's owners and admins, people, then bots, each by name", async () => {
+    const { h, model } = await setup()
+    h.core.setUsers([
+      { kind: "user", id: uid(6), firstName: "beacon", bot: true },
+      { kind: "user", id: uid(7), firstName: "élise" },
+    ])
+    h.core.setGroups([{ kind: "userGroup", id: "g1", spaceId: space, name: "Writers", userIds: [], memberCount: 3, currentUserIsMember: false }])
+    // Ada and Linus have a part in the space; this is a private thread, whose own list does not say so.
+    h.core.setSpaceMembers(space, [{ userId: me }, { userId: uid(2) }, { userId: uid(3) }, { userId: uid(4), role: "admin" }, { userId: uid(5), role: "owner" }])
+    h.core.setParticipants(toChatId("10"), [uid(3), uid(6), uid(7), uid(2), me, uid(4), uid(5)], { groupIds: ["g1"] })
+    await h.flush()
+    expect(names(model)).toEqual(["Writers", "Mo", "Linus", "Grace", "Ada", "Alan", "élise", "beacon"])
+    const roleOf = (name: string) => {
+      const item = model.participants.member(keyOf(model, name)).peek()
+      return item?.kind === "user" ? item.role : undefined
+    }
+    expect([roleOf("Linus"), roleOf("Grace"), roleOf("Ada")]).toEqual(["owner", "admin", undefined])
+  })
+})
+
 describe("chat info: adding people", () => {
   it("offers the space's members who are not in the chat, filters as typed, and adds the picks with Enter", async () => {
     const { h, model, notices } = await setup()
@@ -136,7 +157,7 @@ describe("chat info: adding people", () => {
     expect(picker.isOpen.peek()).toBe(false)
     expect(h.core.intentsOf("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: "10", userIds: [uid(4), uid(5)] }])
     // In the list in the same task, before the core answers.
-    expect(names(model)).toEqual(["Ada", "Alan", "Mo", "Grace", "Linus"])
+    expect(names(model)).toEqual(["Mo", "Ada", "Alan", "Grace", "Linus"])
     await h.flush()
     expect(names(model)).toContain("Grace")
     h.core.settleHeld("confirmed")
@@ -166,18 +187,18 @@ describe("chat info: removing", () => {
     const { h, model, notices } = await setup({ role: "owner" })
     const ada = keyOf(model, "Ada")
     model.members.requestRemove(ada)
-    expect(model.members.question.peek()).toEqual({ key: ada, title: "Remove participant?", text: "Remove Ada from this chat?", confirm: "Remove" })
+    expect(model.members.question.peek()).toEqual({ key: ada, title: "Remove from this thread?", text: "Ada will lose access unless a group still gives it.", confirm: "Remove" })
     model.members.cancelRemove()
     expect(h.core.intentsOf("removeChatParticipant")).toEqual([])
     h.core.intentMode = "hold"
     model.members.requestRemove(ada)
     model.members.confirmRemove()
     expect(h.core.intentsOf("removeChatParticipant")).toEqual([{ kind: "removeChatParticipant", chatId: "10", userId: uid(2) }])
-    expect(names(model)).toEqual(["Alan", "Mo"])
+    expect(names(model)).toEqual(["Mo", "Alan"])
     await h.flush()
     h.core.settleHeld("confirmed")
     await h.flush()
-    expect(names(model)).toEqual(["Alan", "Mo"])
+    expect(names(model)).toEqual(["Mo", "Alan"])
     expect(notices.at(-1)).toMatchObject({ kind: "done", text: "Removed Ada." })
   })
 
@@ -186,14 +207,14 @@ describe("chat info: removing", () => {
     h.core.intentMode = "reject"
     model.members.requestRemove(keyOf(model, "Ada"))
     model.members.confirmRemove()
-    expect(names(model)).toEqual(["Alan", "Mo"])
+    expect(names(model)).toEqual(["Mo", "Alan"])
     await h.flush()
     // The core refetches the roster after a refusal.
     h.core.setParticipants("10" as never, [me, uid(2), uid(3)], { loading: true })
     await h.flush()
     h.core.setParticipants("10" as never, [me, uid(2), uid(3)], { loading: false })
     await h.flush()
-    expect(names(model)).toEqual(["Ada", "Alan", "Mo"])
+    expect(names(model)).toEqual(["Mo", "Ada", "Alan"])
     expect(model.members.state.peek().kind).toBe("failed")
     expect(notices.at(-1)).toMatchObject({ kind: "refused" })
   })
@@ -209,7 +230,7 @@ describe("chat info: removing", () => {
     await h.flush()
     h.core.setParticipants("10" as never, [me, uid(3)])
     await h.flush()
-    expect(names(model)).toEqual(["Alan", "Mo"])
+    expect(names(model)).toEqual(["Mo", "Alan"])
     expect(model.members.state.peek()).toEqual({ kind: "done", text: "Removed." })
     expect(notices.some((notice) => notice.kind === "refused")).toBe(false)
   })
@@ -222,17 +243,17 @@ describe("chat info: removing", () => {
     await h.flush()
     h.time.advance(8_000)
     await h.flush()
-    expect(names(model)).toEqual(["Ada", "Alan", "Mo"])
+    expect(names(model)).toEqual(["Mo", "Ada", "Alan"])
     expect(model.members.state.peek().kind).toBe("failed")
   })
 
   it("offers Remove in the row's context menu only where it may", async () => {
     const { model } = await setup({ role: "admin" })
     const ada = keyOf(model, "Ada")
-    expect(model.participantActions(ada)).toMatchObject([{ type: "item", id: "remove", label: "Remove Participant", destructive: true }])
+    expect(model.participantActions(ada)).toMatchObject([{ type: "item", id: "remove", label: "Remove from Thread", destructive: true }])
     expect(model.participantActions(keyOf(model, "Mo"))).toEqual([])
     const remove = model.participantActions(ada)[0]
     if (remove?.type === "item") remove.onSelect?.()
-    expect(model.members.question.peek()?.title).toBe("Remove participant?")
+    expect(model.members.question.peek()?.title).toBe("Remove from this thread?")
   })
 })

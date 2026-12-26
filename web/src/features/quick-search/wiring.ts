@@ -21,8 +21,8 @@ import { personPhoto, type PersonPhoto } from "@inline/chat-ui"
 import { rowKey, type ChatRow, type DialogRow, type RowKey, type SpaceRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, untracked, type Clock, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
-import { detectPlatform, type CommandRegistry, type Destination, type OpenIntent, type Platform, type ScopeId } from "@inline/view"
-import { destinationChatId, type AccountSession } from "@inline/view/features"
+import { detectOS, type CommandRegistry, type Destination, type OpenIntent, type OS, type ScopeId } from "@inline/view"
+import { destinationChatId, threadPicture, type AccountSession, type ThreadPicture } from "@inline/view/features"
 import {
   QuickSearchModel,
   UsageStore,
@@ -59,7 +59,7 @@ export type QuickSearchWiringOptions = {
   /** Where usage is kept (`localStorage`). Without it, usage lives in memory. */
   readonly storage?: StorageLike
   /** For shortcut labels and the platform modifier. Default: detected from `navigator`. */
-  readonly platform?: Platform
+  readonly platform?: OS
   /**
    * The app's keyboard dispatcher. While the palette is open a modal
    * `dialog` layer is pushed, so global shortcuts do not fire under it.
@@ -92,12 +92,12 @@ export type QuickSearchWiringOptions = {
 export interface QuickSearchWiring {
   readonly model: QuickSearchModel
   readonly usage: UsageStore
-  readonly platform: Platform
+  readonly platform: OS
   /** The session's command registry (titles and shortcuts of command rows). */
   readonly commands: CommandRegistry
   /** The local candidates, for tests and labs. */
   readonly local: QuickSearchLocalSource
-  /** The space results are scoped to (from the focused pane). */
+  /** The space results are scoped to and the chat on screen (from the focused pane). */
   readonly context: ReadSignal<QuickSearchContext>
   readonly isOpen: ReadSignal<boolean>
   /** Open with an empty query. Already open: nothing changes. */
@@ -114,6 +114,8 @@ export interface QuickSearchWiring {
   perform(outcome: QuickSearchOutcome): boolean
   /** A photo URL for a person, from the rows in memory. */
   photo(userId: UserID): PersonPhoto
+  /** A thread's emoji or symbol, from the rows in memory. */
+  thread(chatId: ChatID): ThreadPicture
   /** Forget all usage (sign-out). */
   clearUsage(): void
   dispose(): void
@@ -187,7 +189,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
   const disposers: Dispose[] = []
   const store = session.client.store
   const now = options.now ?? Date.now
-  const platform = options.platform ?? detectPlatform({ ...(typeof navigator !== "undefined" ? { navigator } : {}), desktop: false })
+  const platform = options.platform ?? detectOS(typeof navigator !== "undefined" ? navigator : undefined)
 
   // Lists: the visible sidebar always; the spaces, `all` and `archived` for the session's life.
   const spaces = session.client.subscribe({ kind: "spaces" })
@@ -208,10 +210,13 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
   const chatRow = (chatId: ChatID) => store.rowByKey(rowKey("chat", chatId)).get() as ChatRow | undefined
   const context = computed<QuickSearchContext>(
     () => {
-      const spaceId = spaceOfDestination(session.workspace.focusedDestination.get(), (chatId) => chatRow(chatId)?.spaceId)
-      return spaceId !== undefined ? { spaceId } : {}
+      const destination = session.workspace.focusedDestination.get()
+      const spaceId = spaceOfDestination(destination, (chatId) => chatRow(chatId)?.spaceId)
+      // From Chat Info the chat itself is a place to go back to.
+      const chatId = destination.kind === "chatInfo" ? undefined : destinationChatId(destination)
+      return { ...(spaceId !== undefined ? { spaceId } : {}), ...(chatId !== undefined ? { chatId } : {}) }
     },
-    { equals: (a, b) => a.spaceId === b.spaceId },
+    { equals: (a, b) => a.spaceId === b.spaceId && a.chatId === b.chatId },
   )
 
   const usage = new UsageStore({
@@ -333,6 +338,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     },
     perform,
     photo: (userId) => personPhoto(store.peekRow(rowKey("user", userId)) as UserRow | undefined),
+    thread: (chatId) => threadPicture(store.peekRow(rowKey("chat", chatId)) as ChatRow | undefined),
     clearUsage: () => usage.clear(),
     dispose: () => {
       if (disposed) return

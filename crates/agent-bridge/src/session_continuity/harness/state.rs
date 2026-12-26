@@ -19,8 +19,6 @@ pub enum RunState {
     },
     /// An interrupt was sent and the turn has not ended yet.
     Stopping,
-    /// Stopped by Inline's pause; only a direct mention, reply or Resume restarts it.
-    Paused,
     /// This bridge let the session go and the harness has not confirmed yet
     /// (Codex keeps an unsubscribed thread loaded until its grace period ends).
     Releasing,
@@ -147,26 +145,20 @@ impl RunStateTracker {
         let before = self.state.clone();
         match event {
             Event::State { state } => {
-                // A harness reporting idle after Inline's pause does not end the pause.
-                if !(matches!(self.state, RunState::Paused) && matches!(state, RunState::Idle)) {
-                    self.state = state.clone();
-                }
+                self.state = state.clone();
                 if !matches!(state, RunState::Waiting { .. }) {
                     self.open_interactions.clear();
                 }
             }
             Event::Turn { phase, .. } => match phase {
                 TurnPhase::Started { .. } => {
-                    // Resume (or another client) starting a turn ends the pause.
                     self.stopping = false;
                     self.state = RunState::Working;
                 }
                 TurnPhase::Completed { .. } => {
                     self.stopping = false;
                     self.open_interactions.clear();
-                    if !matches!(self.state, RunState::Paused) {
-                        self.state = RunState::Idle;
-                    }
+                    self.state = RunState::Idle;
                 }
             },
             Event::Interaction(interaction) => {
@@ -181,7 +173,7 @@ impl RunStateTracker {
                 };
                 self.open_interactions
                     .push((interaction.id.clone(), on.clone()));
-                if !self.stopping && !matches!(self.state, RunState::Paused) {
+                if !self.stopping {
                     self.state = RunState::Waiting { on };
                 }
             }
@@ -291,31 +283,20 @@ mod tests {
     }
 
     #[test]
-    fn a_new_turn_ends_the_pause_but_harness_idle_does_not() {
-        let mut tracker = RunStateTracker::new(RunState::Paused);
-        tracker.apply(&Event::State {
-            state: RunState::Idle,
-        });
-        assert_eq!(tracker.state(), &RunState::Paused);
-        assert_eq!(tracker.apply(&turn_started()), Some(RunState::Working));
-    }
-
-    #[test]
-    fn pause_survives_turn_end_and_interrupts_show_stopping() {
+    fn an_interrupt_shows_stopping_until_the_turn_ends() {
         let mut tracker = RunStateTracker::new(RunState::Working);
         assert_eq!(tracker.stopping(), &RunState::Stopping);
-        tracker.apply(&Event::State {
-            state: RunState::Paused,
-        });
-        tracker.apply(&Event::Turn {
-            turn: crate::TurnId::new("t1").expect("turn"),
-            phase: TurnPhase::Completed {
-                outcome: TurnOutcome::Interrupted,
-                inputs_consumed: vec![],
-                error: None,
-                duration_ms: None,
-            },
-        });
-        assert_eq!(tracker.state(), &RunState::Paused);
+        assert_eq!(
+            tracker.apply(&Event::Turn {
+                turn: crate::TurnId::new("t1").expect("turn"),
+                phase: TurnPhase::Completed {
+                    outcome: TurnOutcome::Interrupted,
+                    inputs_consumed: vec![],
+                    error: None,
+                    duration_ms: None,
+                },
+            }),
+            Some(RunState::Idle)
+        );
     }
 }

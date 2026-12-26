@@ -518,8 +518,8 @@ class GlassComposeAppKit: NSView {
   private var agentChainHeightConstraint: NSLayoutConstraint?
   private var isAgentChainShown = false
   private static let agentChainRowHeight: CGFloat = 28
-  // The stop or resume circle right of the Compose pill, beside send, while
-  // an Agent's turn runs in this chat.
+  // The stop circle right of the Compose pill, beside send, while an Agent's
+  // turn runs in this chat.
   private var agentRunHost: NSView?
   private var agentRunWidthConstraint: NSLayoutConstraint?
   private var agentRunLeadingConstraint: NSLayoutConstraint?

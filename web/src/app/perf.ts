@@ -1,6 +1,5 @@
 /**
- * Boot and chat timing marks under stable names (`web/docs/performance.md`,
- * "Measuring"). Performance tests and the developer overlay read these.
+ * Boot and chat timing marks under stable names. Performance tests and the developer overlay read these.
  *
  * Every moment is a mark `inline.<moment>` and a measure of the same name
  * from the page's time origin (navigation start) to that mark, so a measure
@@ -25,7 +24,7 @@ export const perfNames = {
   sidebarRows: "inline.boot.sidebar-rows",
   /** The first chat rows painted. */
   chatRows: "inline.boot.chat-rows",
-  /** The shell painted from the boot snapshot, before the core answered (boot-snapshot/README.md). */
+  /** The shell painted from the boot snapshot, before the core answered. */
   snapshotPaint: "inline.boot.snapshot-paint",
   /** Every list restored from the boot snapshot was answered by the core; painted. */
   snapshotReconciled: "inline.boot.snapshot-reconciled",

@@ -11933,6 +11933,71 @@
         }
       }
     },
+    "A Better Share Sheet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "صفحة مشاركة أفضل"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Besseres Teilen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una mejor hoja para compartir"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "برگه اشتراک‌گذاری بهتر"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une meilleure feuille de partage"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "より便利になった共有シート"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "더 좋아진 공유 시트"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uma Folha de Compartilhamento Melhor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更好用的共享表单"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更好用的分享表單"
+          }
+        }
+      }
+    },
     "A Faster Message List" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12252,6 +12317,136 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有名稱的技能代理程式也有效。這些欄位留空時，執行框架會收到最簡短的身分指示。"
+          }
+        }
+      }
+    },
+    "A New Message List" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "قائمة رسائل جديدة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine neue Nachrichtenliste"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una nueva lista de mensajes"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فهرست پیام جدید"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une nouvelle liste de messages"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいメッセージリスト"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새로운 메시지 목록"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uma Nova Lista de Mensagens"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全新的消息列表"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全新的訊息列表"
+          }
+        }
+      }
+    },
+    "A New Message Menu" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "قائمة خيارات جديدة للرسائل"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein neues Nachrichtenmenü"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un nuevo menú de mensajes"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "منوی جدید پیام"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un nouveau menu des messages"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいメッセージメニュー"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새로운 메시지 메뉴"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um Novo Menu de Mensagens"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全新的消息菜单"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全新的訊息選單"
           }
         }
       }
@@ -13934,6 +14129,71 @@
         }
       }
     },
+    "Acks on Each Message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إقرار لكل رسالة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bestätigungen für jede Nachricht"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acuse de recibo en cada mensaje"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تأیید دریافت برای هر پیام"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un « Bien reçu » pour chaque message"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メッセージごとの了解"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "메시지마다 남기는 확인"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ciente em Cada Mensagem"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每条消息都有“收到”"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每則訊息都有「收到」"
+          }
+        }
+      }
+    },
     "Action failed" : {
       "localizations" : {
         "ar" : {
@@ -15509,6 +15769,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新增並傳送"
+          }
+        }
+      }
+    },
+    "Add Inbox, New Thread or Chat to your Home Screen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أضف «البريد الوارد» أو «سلسلة جديدة» أو «دردشة» إلى الشاشة الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Füge „Eingang“, „Neuer Thread“ oder „Chat“ zu deinem Home-Bildschirm hinzu."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añade Bandeja de entrada, Nuevo hilo o Chat a tu pantalla de inicio."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«صندوق ورودی»، «رشته جدید» یا «گفتگو» را به صفحه اصلی خود اضافه کنید."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajoutez Boîte de réception, Nouveau fil ou Discussion à votre écran d’accueil."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“受信”、“新規スレッド”、“チャット”をホーム画面に追加できます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "받은 메시지, 새로운 스레드 또는 채팅을 홈 화면에 추가하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicione Caixa de Entrada, Novo Tópico ou Chat à sua Tela de Início."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将“收件箱”“新建话题”或“聊天”添加到主屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將「收件匣」、「新增討論串」或「聊天」加入主畫面。"
           }
         }
       }
@@ -27132,6 +27457,71 @@
         }
       }
     },
+    "Chats scroll more smoothly and open faster, and agent replies grow line by line." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تمرير أكثر سلاسة في الدردشات وفتح أسرع، وردود الوكلاء تظهر سطرًا بسطر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chats scrollen flüssiger und öffnen sich schneller, und Antworten von Agenten erscheinen Zeile für Zeile."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los chats se desplazan con más fluidez y se abren más rápido, y las respuestas de los agentes aparecen línea por línea."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "گفتگوها روان‌تر پیمایش می‌شوند و سریع‌تر باز می‌شوند، و پاسخ عامل‌ها خط‌به‌خط نمایش داده می‌شود."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les discussions défilent plus fluidement et s’ouvrent plus vite, et les réponses des agents s’affichent ligne par ligne."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "チャットのスクロールがよりスムーズになり、より速く開くようになりました。エージェントの返信は1行ずつ表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "채팅이 더 부드럽게 스크롤되고 더 빨리 열리며, 에이전트의 답장이 한 줄씩 나타나요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os chats rolam com mais fluidez e abrem mais rápido, e as respostas dos agentes aparecem linha por linha."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聊天滚动更流畅、打开更快，智能体的回复会逐行展开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聊天捲動更流暢、打開更快，代理程式的回覆會逐行展開。"
+          }
+        }
+      }
+    },
     "Chats scroll more smoothly and open faster, with new animations for sending, reactions and new messages." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28612,6 +29002,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選擇團隊"
+          }
+        }
+      }
+    },
+    "Choose the languages you read, and the translate button appears in chats that are mostly in another one." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "اختر اللغات التي تقرؤها، وسيظهر زر الترجمة في الدردشات التي تغلب عليها لغة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle die Sprachen, die du liest – die Übersetzen-Taste erscheint dann in Chats, die überwiegend in einer anderen Sprache sind."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige los idiomas que lees, y el botón de traducir aparece en los chats que están sobre todo en otro idioma."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "زبان‌هایی را که می‌خوانید انتخاب کنید تا دکمه ترجمه در گفتگوهایی که بیشتر به زبان دیگری هستند نمایش داده شود."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez les langues que vous lisez, et le bouton de traduction apparaît dans les discussions majoritairement rédigées dans une autre langue."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読める言語を選ぶと、ほかの言語が中心のチャットに翻訳ボタンが表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "읽을 수 있는 언어를 선택하면, 주로 다른 언어로 된 채팅에 번역 버튼이 표시돼요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolha os idiomas que você lê, e o botão de traduzir aparece nos chats que estão principalmente em outro idioma."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择你能阅读的语言，在主要使用其他语言的聊天中会出现翻译按钮。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇你看得懂的語言，在主要使用其他語言的聊天中就會出現翻譯按鈕。"
           }
         }
       }
@@ -51146,6 +51601,71 @@
     "Error Clearing Data" : {
       "shouldTranslate" : false
     },
+    "Every message has its own Ack now, and you can take yours back." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أصبح لكل رسالة إقرارها الخاص، ويمكنك التراجع عن إقرارك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jede Nachricht hat jetzt ihre eigene Bestätigung, und du kannst deine wieder zurücknehmen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahora cada mensaje tiene su propio acuse de recibo, y puedes retirar el tuyo."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "اکنون هر پیام تأیید دریافت خودش را دارد و می‌توانید تأیید خود را پس بگیرید."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chaque message a désormais son propre « Bien reçu », et vous pouvez retirer le vôtre."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "各メッセージに個別の了解を付けられるようになりました。自分の了解は取り消せます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 메시지마다 따로 확인을 남길 수 있고, 내 확인은 취소할 수 있어요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agora cada mensagem tem seu próprio Ciente, e você pode retirar o seu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现在每条消息都有自己的“收到”，你也可以撤回自己的。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在每則訊息都有自己的「收到」，你也可以收回自己的。"
+          }
+        }
+      }
+    },
     "Every step the agent takes, with tool calls you can expand." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -62036,6 +62556,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac 版 Inline"
+          }
+        }
+      }
+    },
+    "Inline in Your Language" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inline بلغتك"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inline in deiner Sprache"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inline en tu idioma"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inline به زبان شما"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inline dans votre langue"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "あなたの言語でInlineを"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "내 언어로 만나는 Inline"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inline no Seu Idioma"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inline 支持你的语言"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inline 支援你的語言"
           }
         }
       }
@@ -80641,6 +81226,71 @@
         }
       }
     },
+    "Now in Chinese, Japanese, Korean, Spanish, French, German, Portuguese, Arabic and Persian." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "متوفر الآن بالصينية واليابانية والكورية والإسبانية والفرنسية والألمانية والبرتغالية والعربية والفارسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jetzt auf Chinesisch, Japanisch, Koreanisch, Spanisch, Französisch, Deutsch, Portugiesisch, Arabisch und Persisch."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahora en chino, japonés, coreano, español, francés, alemán, portugués, árabe y persa."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "اکنون به زبان‌های چینی، ژاپنی، کره‌ای، اسپانیایی، فرانسوی، آلمانی، پرتغالی، عربی و فارسی."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Désormais en chinois, japonais, coréen, espagnol, français, allemand, portugais, arabe et persan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中国語、日本語、韓国語、スペイン語、フランス語、ドイツ語、ポルトガル語、アラビア語、ペルシア語に対応しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 중국어, 일본어, 한국어, 스페인어, 프랑스어, 독일어, 포르투갈어, 아랍어, 페르시아어를 지원해요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agora em chinês, japonês, coreano, espanhol, francês, alemão, português, árabe e persa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现已支持中文、日语、韩语、西班牙语、法语、德语、葡萄牙语、阿拉伯语和波斯语。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現已支援中文、日文、韓文、西班牙文、法文、德文、葡萄牙文、阿拉伯文和波斯文。"
+          }
+        }
+      }
+    },
     "Now in Open Chats" : {
       "localizations" : {
         "ar" : {
@@ -80701,6 +81351,70 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已加入開啟中的聊天"
+          }
+        }
+      }
+    },
+    "Nudge" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نكزة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stupser"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toque"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تلنگر"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relance"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "呼びかけ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "콕 찌르기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cutucada"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提醒"
           }
         }
       }
@@ -85466,6 +86180,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打開語音房間"
+          }
+        }
+      }
+    },
+    "Open Your Claude and Codex Sessions" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "افتح جلساتك في Claude وCodex"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Claude- und Codex-Sitzungen öffnen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre tus sesiones de Claude y Codex"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نشست‌های Claude و Codex خود را باز کنید"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir vos sessions Claude et Codex"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ClaudeとCodexのセッションを開く"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude 및 Codex 세션 열기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abra Suas Sessões do Claude e do Codex"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开你的 Claude 和 Codex 会话"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開你的 Claude 和 Codex 工作階段"
           }
         }
       }
@@ -96089,6 +96868,71 @@
         }
       }
     },
+    "Reply From a Notification" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الرد من الإشعار"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus einer Mitteilung antworten"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Responde desde una notificación"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "پاسخ از داخل اعلان"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Répondre depuis une notification"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知から返信"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "알림에서 답장"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Responda pela Notificação"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在通知中回复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在通知中回覆"
+          }
+        }
+      }
+    },
     "Reply in Thread" : {
       "localizations" : {
         "ar" : {
@@ -97254,70 +98098,6 @@
         }
       }
     },
-    "Resume %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "استئناف %@"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ fortsetzen"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reanudar %@"
-          }
-        },
-        "fa" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ادامه %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reprendre %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@を再開"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 재개"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Retomar %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "继续 %@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "恢復 %@"
-          }
-        }
-      }
-    },
     "Resume Grid in %@" : {
       "localizations" : {
         "ar" : {
@@ -98299,6 +99079,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "右"
+          }
+        }
+      }
+    },
+    "Right-click a message for quick reactions above the menu." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "انقر بزر الفأرة الأيمن على رسالة لتظهر تفاعلات سريعة فوق القائمة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Rechtsklick auf eine Nachricht zeigt schnelle Reaktionen über dem Menü."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haz clic derecho en un mensaje para ver reacciones rápidas encima del menú."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "روی یک پیام راست‌کلیک کنید تا واکنش‌های سریع بالای منو نمایش داده شوند."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faites un clic droit sur un message pour afficher des réactions rapides au-dessus du menu."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メッセージを右クリックすると、メニューの上にクイックリアクションが表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "메시지를 오른쪽 클릭하면 메뉴 위에 빠른 반응이 표시돼요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clique com o botão direito em uma mensagem para ver reações rápidas acima do menu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右键点按消息，菜单上方会显示快捷回应。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以右鍵按一下訊息，選單上方會顯示快速表情回應。"
           }
         }
       }
@@ -99974,6 +100819,71 @@
         }
       }
     },
+    "Search and Select Messages" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "البحث في الرسائل وتحديدها"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nachrichten suchen und auswählen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busca y selecciona mensajes"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جستجو و انتخاب پیام‌ها"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher et sélectionner des messages"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メッセージの検索と選択"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "메시지 검색 및 선택"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busque e Selecione Mensagens"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索和选择消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋和選取訊息"
+          }
+        }
+      }
+    },
     "Search by name or username." : {
       "localizations" : {
         "ar" : {
@@ -100807,6 +101717,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜尋 Inline，或透過電子郵件或電話邀請他人。你接著可以選擇他們要加入的地方。"
+          }
+        }
+      }
+    },
+    "Search inside a chat from Chat Info, and select several messages to copy, forward or delete them together." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ابحث داخل الدردشة من «معلومات الدردشة»، وحدّد عدة رسائل لنسخها أو إعادة توجيهها أو حذفها معًا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Durchsuche einen Chat über die Chatinfo und wähle mehrere Nachrichten aus, um sie zusammen zu kopieren, weiterzuleiten oder zu löschen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busca dentro de un chat desde Información del chat y selecciona varios mensajes para copiarlos, reenviarlos o eliminarlos juntos."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "از «اطلاعات گفتگو» درون گفتگو جستجو کنید و چند پیام را انتخاب کنید تا آن‌ها را با هم کپی، هدایت یا حذف کنید."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherchez dans une discussion depuis Infos de la discussion, et sélectionnez plusieurs messages pour les copier, les transférer ou les supprimer ensemble."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“チャット情報”からチャット内を検索できます。複数のメッセージを選択して、まとめてコピー、転送、削除することもできます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "채팅 정보에서 채팅 내용을 검색하고, 여러 메시지를 선택해 한꺼번에 복사, 전달 또는 삭제할 수 있어요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busque dentro de um chat em Informações do Chat e selecione várias mensagens para copiar, encaminhar ou apagar todas juntas."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在“聊天信息”中搜索聊天内容，还可以选择多条消息一起拷贝、转发或删除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "從「聊天資訊」搜尋聊天內容，還能選取多則訊息一起拷貝、轉寄或刪除。"
           }
         }
       }
@@ -102870,6 +103845,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "傳送"
+          }
+        }
+      }
+    },
+    "Send /sessions in your chat with Claude or Codex to continue a session from your computer in its own thread." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أرسل /sessions في دردشتك مع Claude أو Codex لمتابعة جلسة من الكمبيوتر الخاص بك في سلسلة خاصة بها."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sende /sessions in deinem Chat mit Claude oder Codex, um eine Sitzung von deinem Computer in einem eigenen Thread fortzusetzen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envía /sessions en tu chat con Claude o Codex para continuar una sesión de tu computadora en su propio hilo."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "در گفتگوی خود با Claude یا Codex، /sessions را بفرستید تا نشستی از رایانه خود را در رشته‌ای جداگانه ادامه دهید."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyez /sessions dans votre discussion avec Claude ou Codex pour poursuivre une session de votre ordinateur dans son propre fil."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ClaudeまたはCodexとのチャットで /sessions を送信すると、コンピュータのセッションを専用のスレッドで続けられます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude 또는 Codex와의 채팅에서 /sessions를 보내면 컴퓨터의 세션을 별도의 스레드에서 이어갈 수 있어요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envie /sessions no seu chat com o Claude ou o Codex para continuar uma sessão do seu computador em um tópico próprio."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在与 Claude 或 Codex 的聊天中发送 /sessions，即可在单独的话题中继续电脑上的会话。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在與 Claude 或 Codex 的聊天中傳送 /sessions，即可在獨立的討論串中繼續電腦上的工作階段。"
           }
         }
       }
@@ -106354,6 +107394,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "分享這些邀請"
+          }
+        }
+      }
+    },
+    "Share up to 30 photos, videos and files at once, with a preview before you send." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "شارك حتى 30 صورة وفيديو وملفًا دفعة واحدة، مع معاينة قبل الإرسال."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Teile bis zu 30 Fotos, Videos und Dateien auf einmal – mit einer Vorschau vor dem Senden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comparte hasta 30 fotos, videos y archivos a la vez, con una vista previa antes de enviar."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تا ۳۰ عکس، ویدیو و فایل را یک‌جا به اشتراک بگذارید و پیش از ارسال، پیش‌نمایش آن را ببینید."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partagez jusqu’à 30 photos, vidéos et fichiers à la fois, avec un aperçu avant l’envoi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最大30件の写真、ビデオ、ファイルを一度に共有でき、送信前にプレビューできます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진, 비디오, 파일을 한 번에 최대 30개까지 공유하고, 보내기 전에 미리 볼 수 있어요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compartilhe até 30 fotos, vídeos e arquivos de uma vez, com uma prévia antes de enviar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一次最多共享 30 张照片、视频和文件，发送前可以预览。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一次最多可分享 30 張照片、影片和檔案，傳送前還能預覽。"
           }
         }
       }
@@ -123617,6 +124722,71 @@
         }
       }
     },
+    "Translation That Knows What You Read" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ترجمة تعرف ما تقرؤه"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Übersetzung, die weiß, was du liest"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Traducción que sabe qué idiomas lees"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ترجمه‌ای که می‌داند چه می‌خوانید"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une traduction qui sait ce que vous lisez"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読める言語に合わせた翻訳"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "내가 읽는 언어를 아는 번역"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tradução que Sabe o que Você Lê"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "了解你阅读习惯的翻译"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "懂你閱讀習慣的翻譯"
+          }
+        }
+      }
+    },
     "Try again" : {
       "localizations" : {
         "ar" : {
@@ -124191,6 +125361,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "輸入文字以尋找現有的聊天，或搜尋人員以開始新對話"
+          }
+        }
+      }
+    },
+    "Type your answer or press a bot's button right in the notification." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "اكتب ردك أو اضغط على زر البوت مباشرةً في الإشعار."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schreib deine Antwort oder drück die Taste eines Bots direkt in der Mitteilung."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe tu respuesta o pulsa el botón de un bot directamente en la notificación."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "پاسخ خود را بنویسید یا دکمه ربات را مستقیماً در اعلان فشار دهید."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saisissez votre réponse ou appuyez sur le bouton d’un bot directement dans la notification."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知の中で直接返信を入力したり、ボットのボタンを押したりできます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "알림에서 바로 답장을 입력하거나 봇의 버튼을 누를 수 있어요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Digite sua resposta ou pressione o botão de um bot direto na notificação."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直接在通知中输入回复，或点按机器人的按钮。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直接在通知中輸入回覆，或按下機器人的按鈕。"
           }
         }
       }
@@ -128043,6 +129278,134 @@
         }
       }
     },
+    "Urgent Nudge…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نكزة عاجلة…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dringender Stupser …"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toque urgente…"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تلنگر فوری…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relance urgente…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "緊急の呼びかけ…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "긴급 콕 찌르기…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cutucada Urgente…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧急提醒…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "緊急提醒…"
+          }
+        }
+      }
+    },
+    "Urgent…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "عاجلة…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dringend …"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Urgente…"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فوری…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Urgente…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "緊急…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "긴급…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Urgente…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧急…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "緊急…"
+          }
+        }
+      }
+    },
     "URL Previews" : {
       "localizations" : {
         "ar" : {
@@ -130270,6 +131633,136 @@
         }
       }
     },
+    "Videos and Audio Play in the Chat" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تشغيل الفيديو والصوت داخل الدردشة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Videos und Audio direkt im Chat"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los videos y el audio se reproducen en el chat"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "پخش ویدیو و صدا در گفتگو"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les vidéos et l’audio se lisent dans la discussion"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "チャット内でビデオとオーディオを再生"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "채팅에서 재생되는 비디오와 오디오"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vídeos e Áudios Tocam no Chat"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "视频和音频可在聊天中播放"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "影片和音訊可在聊天中播放"
+          }
+        }
+      }
+    },
+    "Videos play silently in the message list, and long ones remember where you left off." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تُشغَّل الفيديوهات بلا صوت في قائمة الرسائل، والطويلة منها تتذكر أين توقفت."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Videos laufen stumm in der Nachrichtenliste, und lange Videos merken sich, wo du aufgehört hast."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los videos se reproducen en silencio en la lista de mensajes, y los largos recuerdan dónde te quedaste."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ویدیوها در فهرست پیام بی‌صدا پخش می‌شوند و ویدیوهای طولانی از همان‌جا که مانده بودید ادامه می‌یابند."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les vidéos sont lues sans le son dans la liste des messages, et les plus longues reprennent là où vous vous étiez arrêté."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ビデオはメッセージリスト内では音なしで再生され、長いビデオは前回の再生位置を記憶します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "비디오는 메시지 목록에서 소리 없이 재생되고, 긴 비디오는 마지막으로 본 위치를 기억해요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os vídeos tocam sem som na lista de mensagens, e os mais longos lembram onde você parou."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "视频会在消息列表中静音播放，较长的视频会记住上次的播放位置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "影片會在訊息列表中靜音播放，較長的影片會記住上次的播放位置。"
+          }
+        }
+      }
+    },
     "View" : {
       "localizations" : {
         "ar" : {
@@ -132256,6 +133749,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "誰可以看到我的當地時間"
+          }
+        }
+      }
+    },
+    "Widgets" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الأدوات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Widgets"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Widgets"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ویجت‌ها"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Widgets"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ウィジェット"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "위젯"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Widgets"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "小组件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "小工具"
           }
         }
       }

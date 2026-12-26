@@ -13,10 +13,6 @@
       "types": "./src/solid/index.tsx",
       "default": "./src/solid/index.tsx"
     },
-    "./menu-kit": {
-      "types": "./src/solid/menu-kit.tsx",
-      "default": "./src/solid/menu-kit.tsx"
-    },
     "./theme": {
       "types": "./src/theme/index.ts",
       "default": "./src/theme/index.ts"

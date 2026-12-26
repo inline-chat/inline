@@ -1,14 +1,13 @@
 /**
- * What only the finished file and voice rows draw. In a module of its own,
- * so it loads with the content chunk and not before the first paint
- * (`frame.ts` has what the first frame needs).
+ * What the file and voice rows draw beyond their `frame.ts` models.
  *
  * Mac parity:
- * - Waveform: 48 bars, bucket maximum, relative scale, `pow(0.72)`, at least
- *   0.12; an empty waveform draws flat bars at 0.12 (`AudioWaveformView.swift`).
+ * - Waveform: `VoiceWaveformLayer.swift`.
  * - Document icons: by MIME type, then extension (`DocumentIconResolver.swift`),
  *   reduced to the categories a web icon set needs.
  */
+
+import { voiceMetrics, type VoiceFrame } from "./frame"
 
 export type FileIcon =
   | "pdf"
@@ -105,28 +104,48 @@ export const fileIcon = (mimeType: string, fileName: string): FileIcon => {
   return "document"
 }
 
-export const waveformBarCount = 48
-export const waveformMinLevel = 0.12
+/** How many bars fit between a voice note's button and its time. */
+export const voiceBarCount = ({ width, durationText }: Pick<VoiceFrame, "width" | "durationText">): number => {
+  const { button, gap, bar, barGap } = voiceMetrics
+  // At 11px with digits of one width: about 6.8px a digit, 3.2px a colon.
+  const time = [...durationText].reduce((sum, character) => sum + (character === ":" ? 3.2 : 6.8), 0)
+  return Math.max(1, Math.floor((width - button - gap * 2 - Math.ceil(time) + barGap) / (bar + barGap)))
+}
+
+/** Levels closer together than this share of full scale draw nearly even, so steady noise doesn't look like speech. */
+const MINIMUM_SPREAD = 0.2
+/** Below this peak the recording is close to silence and its bars stay low. */
+const QUIET_PEAK = 0.15
 
 /**
- * Bar heights in [0.12, 1] from waveform samples (0 to 255): the maximum of
- * each bucket, scaled relative to the waveform's range, then `pow(0.72)`.
+ * `count` bar heights, 0 to 1, from waveform samples (0 to 255). Mac:
+ * `VoiceWaveformBars.heights`. Recorders keep the loudest level of each
+ * moment, so a long note's samples all sit near the top: the range it really
+ * uses is stretched, from its tenth percentile (one pause must not flatten the
+ * rest) to its peak.
  */
-export const waveformBars = (samples: Uint8Array | undefined, count = waveformBarCount): number[] => {
-  const bars = Math.max(1, Math.floor(count))
-  if (!samples || samples.length === 0) return Array.from({ length: bars }, () => waveformMinLevel)
-  const buckets: number[] = []
-  for (let bar = 0; bar < bars; bar += 1) {
-    const from = Math.floor((bar * samples.length) / bars)
-    const to = Math.max(from + 1, Math.floor(((bar + 1) * samples.length) / bars))
-    let max = 0
-    for (let index = from; index < to && index < samples.length; index += 1) max = Math.max(max, samples[index] ?? 0)
-    buckets.push(max / 255)
-  }
-  const min = Math.min(...buckets)
-  const spread = Math.max(...buckets) - min
-  return buckets.map((value) => {
-    const relative = spread > 0 ? Math.max(value, (value - min) / spread) : value
-    return Math.max(waveformMinLevel, Math.min(1, relative ** 0.72))
-  })
+export const waveformBars = (samples: Uint8Array | undefined, count: number): number[] => {
+  const levels = resample(samples ?? new Uint8Array(), count)
+  const sorted = levels.toSorted((a, b) => a - b)
+  const peak = sorted.at(-1) ?? 0
+  if (peak <= 0) return levels.map(() => 0)
+  const quiet = sorted[Math.floor((sorted.length - 1) / 10)]!
+  const floor = Math.max(0, Math.min(quiet, peak - MINIMUM_SPREAD))
+  const loudness = Math.min(1, peak / QUIET_PEAK)
+  return levels.map((level) => (0.12 + (0.88 * Math.max(0, level - floor)) / (peak - floor)) * loudness)
 }
+
+/** `count` levels from 0 to 1: the average of each stretch, or points between the samples when there are fewer. */
+const resample = (samples: Uint8Array, count: number): number[] =>
+  Array.from({ length: count }, (_, index) => {
+    if (samples.length === 0) return 0
+    if (samples.length < count) {
+      const position = count > 1 ? (index * (samples.length - 1)) / (count - 1) : 0
+      const before = Math.floor(position)
+      const from = samples[before]!
+      return (from + ((samples[before + 1] ?? from) - from) * (position - before)) / 255
+    }
+    const start = Math.floor((index * samples.length) / count)
+    const end = Math.max(start + 1, Math.floor(((index + 1) * samples.length) / count))
+    return samples.subarray(start, end).reduce((sum, sample) => sum + sample, 0) / (end - start) / 255
+  })

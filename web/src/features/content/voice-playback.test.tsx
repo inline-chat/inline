@@ -285,4 +285,20 @@ describe("a voice note's row", () => {
     update(() => button().click())
     expect(audios[0]!.paused).toBe(true)
   })
+
+  it("says how much of a note is here while it comes, once it was asked for, and that it could not be had", () => {
+    const { playback } = setup()
+    const { state, source } = file({ status: "pending", progress: 0.2 })
+    const env = createContentEnv({ sources: { photo: () => source, video: () => source, voice: () => source }, playback })
+    mounted = mount(() => <MessageContent message={message} env={env} />)
+    const says = () => mounted!.container.textContent
+    expect(says()).toBe("0:12")
+    update(() => button().click())
+    expect(says()).toBe("20%")
+    update(() => state.set({ status: "pending", progress: 0.999 }))
+    expect(says()).toBe("99%")
+    update(() => state.set({ status: "failed" }))
+    expect(says()).toBe("Failed")
+    expect(mounted.container.querySelector("button")!.getAttribute("aria-label")).toBe("Couldn’t play. Try again")
+  })
 })

@@ -87,6 +87,48 @@ class TestBroadcastChannel {
   }
 }
 
+describe("a session database the browser gets in the way of", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  const session = { token: "token", userId: userId(7) }
+
+  it("is opened again when the browser closed the connection", async () => {
+    installBrowserStorage()
+    const opened: IDBDatabase[] = []
+    const open = indexedDB.open.bind(indexedDB)
+    vi.spyOn(indexedDB, "open").mockImplementation((...args) => {
+      const request = open(...args)
+      request.addEventListener("success", () => void opened.push(request.result))
+      return request
+    })
+    const persistence = new BrowserAuthSessionPersistence("inline-auth")
+    await persistence.save(session)
+    opened.at(-1)!.close()
+    expect(await persistence.load()).toEqual({ status: "ready", session })
+    opened.at(-1)!.close()
+    await persistence.save({ ...session, token: "next" })
+    opened.at(-1)!.close()
+    await persistence.clear()
+    expect(await persistence.load()).toEqual({ status: "ready", session: null })
+    expect(opened).toHaveLength(4)
+  })
+
+  it("is given up on when it never opens, and asked again the next time", async () => {
+    installBrowserStorage()
+    const persistence = new BrowserAuthSessionPersistence("inline-auth")
+    const open = vi.spyOn(indexedDB, "open").mockImplementation(() => ({}) as IDBOpenDBRequest)
+    vi.useFakeTimers()
+    const loading = persistence.load()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await loading).toEqual({ status: "unavailable" })
+    vi.useRealTimers()
+    open.mockRestore()
+    expect(await persistence.load()).toEqual({ status: "ready", session: null })
+  })
+})
+
 describe("AuthStore persistence boundary", () => {
   afterEach(() => {
     TestBroadcastChannel.instances.clear()

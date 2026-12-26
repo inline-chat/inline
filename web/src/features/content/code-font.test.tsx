@@ -7,7 +7,6 @@ import type { ContentBlock, MessageRow } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { mount, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, expect, it } from "vitest"
-import { readStylexStyles } from "../../../packages/ui/src/theme/stylex-source"
 import { MessageRowView } from "../message"
 import { createContentEnv } from "./env"
 import { MessageContent } from "./MessageContent"
@@ -55,7 +54,4 @@ it("code has the font of the block it is in: in a message, an agent's code and a
     />
   ))
   expect(fontsOfCode()).toEqual(["blockFont"])
-
-  const { blockFont } = readStylexStyles("src/features/message/code-font.ts")
-  expect(blockFont).toEqual({ fontFamily: "inherit" })
 })

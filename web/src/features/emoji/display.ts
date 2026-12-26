@@ -1,6 +1,6 @@
 /**
  * Helpers for drawing reactions on a message, for the message feature to
- * use (it owns the chips; see README "Reaction display").
+ * use (it owns the chips).
  */
 
 import type { EmojiEngine } from "./engine"

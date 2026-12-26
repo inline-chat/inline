@@ -1,9 +1,9 @@
 /**
  * A small fake of the account core, and a recording UI.
  *
- * `FakeCore` implements one `CoreEndpoint` the way the core host does: it
- * keeps subscriptions, emits patches with contiguous revisions, answers
- * `resync` with a snapshot and treats intents as idempotent by `tx` against a
+ * `FakeCore` opens contexts the way the core host does: each keeps its own
+ * subscriptions, gets patches with contiguous revisions and is answered
+ * `resync` with a snapshot. Intents are idempotent by `tx` against a
  * `FakeDurable` store that outlives any one core (the stand-in for SQLite on
  * OPFS, which a new leader reopens).
  */
@@ -29,6 +29,7 @@ import {
   optimisticMessageRow,
   rowKey,
 } from "@inline/core-protocol"
+import type { CoreContexts } from "../carrier"
 
 type ChatId = Extract<QueryDescriptor, { kind: "chatWindow" }>["chatId"]
 type UserId = MessageRow["fromId"]
@@ -47,19 +48,15 @@ export type FakeCoreOptions = {
   userId?: string
 }
 
-export class FakeCore implements CoreEndpoint {
+export class FakeCore implements CoreContexts {
+  /** What every context posted, in order. */
   readonly received: Command[] = []
-  readonly subs = new Map<SubId, QueryDescriptor>()
-  revision = 0
   closed = false
   killed = false
-  private readonly listeners = new Set<CoreMessageListener>()
-  /** Latest result per tx this core reported, for snapshots. */
-  readonly results = new Map<TxId, IntentResult>()
-  private skipNext = false
-  private muted = false
-  private readonly buildId: string
-  private readonly userId: UserId
+  muted = false
+  readonly buildId: string
+  readonly userId: UserId
+  private readonly contexts = new Set<FakeContext>()
 
   constructor(
     readonly durable: FakeDurable,
@@ -74,9 +71,57 @@ export class FakeCore implements CoreEndpoint {
     return !this.closed && !this.killed
   }
 
+  /** What the open contexts are subscribed to. */
+  get queries(): QueryDescriptor[] {
+    return [...this.contexts].flatMap((context) => [...context.subs.values()])
+  }
+
+  open(): CoreEndpoint {
+    const context = new FakeContext(this, () => this.contexts.delete(context))
+    this.contexts.add(context)
+    return context
+  }
+
+  close() {
+    this.closed = true
+    for (const context of this.contexts) context.close()
+  }
+
+  /** The core dies without closing. */
+  kill() {
+    this.killed = true
+  }
+
+  /** Keeps working but delivers nothing: results are lost on the way out. */
+  mute() {
+    this.muted = true
+  }
+
+  commandsOf<K extends Command["kind"]>(kind: K): Extract<Command, { kind: K }>[] {
+    return this.received.filter((command): command is Extract<Command, { kind: K }> => command.kind === kind)
+  }
+
+  /** A message was added: every window on its chat shows it. */
+  show(row: MessageRow, sender: FakeContext, result: IntentResult) {
+    for (const context of this.contexts) context.show(row, context === sender ? [result] : [])
+  }
+}
+
+class FakeContext implements CoreEndpoint {
+  readonly subs = new Map<SubId, QueryDescriptor>()
+  private revision = 0
+  private readonly listeners = new Set<CoreMessageListener>()
+  /** Latest result per tx of this context, for snapshots. */
+  private readonly results = new Map<TxId, IntentResult>()
+
+  constructor(
+    private readonly core: FakeCore,
+    private readonly onClose: () => void,
+  ) {}
+
   post(command: Command) {
-    if (!this.alive) return
-    this.received.push(command)
+    if (!this.core.alive) return
+    this.core.received.push(command)
     queueMicrotask(() => this.handle(command))
   }
 
@@ -88,55 +133,24 @@ export class FakeCore implements CoreEndpoint {
   }
 
   close() {
-    this.closed = true
     this.listeners.clear()
+    this.onClose()
   }
 
-  /** The core dies without closing. */
-  kill() {
-    this.killed = true
-    this.listeners.clear()
-  }
-
-  /** Keeps working but delivers nothing: results are lost on the way out. */
-  mute() {
-    this.muted = true
-  }
-
-  /** The next patch skips a revision, as if one were lost. */
-  skipRevision() {
-    this.skipNext = true
-  }
-
-  /** Reports a server acknowledgement. */
-  confirm(tx: TxId) {
-    this.emitPatch({ rows: [], lists: [], resources: [], settled: [{ tx, status: "confirmed" }] })
-  }
-
-  /** A row change from the server, delivered to every chat window showing it. */
-  receiveMessage(row: MessageRow) {
-    this.durable.messages.push(row)
-    this.emitPatch({
-      rows: [{ op: "upsert", row }],
-      lists: this.chatLists(row.chatId),
-      resources: [],
-      settled: [],
-    })
-  }
-
-  commandsOf<K extends Command["kind"]>(kind: K): Extract<Command, { kind: K }>[] {
-    return this.received.filter((command): command is Extract<Command, { kind: K }> => command.kind === kind)
+  show(row: MessageRow, settled: IntentResult[]) {
+    const lists: ListChange[] = []
+    for (const [sub, query] of this.subs) {
+      if (query.kind === "chatWindow" && query.chatId === row.chatId) lists.push({ sub, op: "replace", keys: this.messageKeys(row.chatId) })
+    }
+    if (lists.length + settled.length > 0) this.emitPatch({ rows: [{ op: "upsert", row }], lists, resources: [], settled })
   }
 
   private handle(command: Command) {
-    if (!this.alive) return
+    if (!this.core.alive) return
     switch (command.kind) {
-      case "hello":
-        this.emit({ kind: "hello", buildId: this.buildId, protocol: command.protocol })
-        return
       case "subscribe": {
         this.subs.set(command.sub, command.query)
-        const view = this.view(command.sub, command.query)
+        const view = this.view(command.query)
         this.emitPatch({
           rows: view.rows.map((row) => ({ op: "upsert", row })),
           lists: view.keys ? [{ sub: command.sub, op: "replace", keys: view.keys }] : [],
@@ -160,42 +174,26 @@ export class FakeCore implements CoreEndpoint {
   }
 
   private intent(tx: TxId, intent: Intent) {
-    if (this.durable.intents.has(tx)) {
+    const { durable, userId } = this.core
+    const known = durable.intents.has(tx)
+    if (!known) {
+      durable.intents.set(tx, intent)
+      durable.applied.push(tx)
+    }
+    if (known || intent.kind !== "sendText") {
       this.emitPatch({ rows: [], lists: [], resources: [], settled: [{ tx, status: "accepted" }] })
       return
     }
-    this.durable.intents.set(tx, intent)
-    this.durable.applied.push(tx)
-    if (intent.kind !== "sendText") {
-      this.emitPatch({ rows: [], lists: [], resources: [], settled: [{ tx, status: "accepted" }] })
-      return
-    }
-    const row = optimisticMessageRow(intent, this.userId, 1_700_000_000)
-    this.durable.messages.push(row)
-    const settled: IntentResult = { tx, status: "accepted", rows: [rowKey("message", row.id)] }
-    this.emitPatch({
-      rows: [{ op: "upsert", row }],
-      lists: this.chatLists(intent.chatId),
-      resources: [],
-      settled: [settled],
-    })
-  }
-
-  private chatLists(chatId: ChatId): ListChange[] {
-    const lists: ListChange[] = []
-    for (const [sub, query] of this.subs) {
-      if (query.kind === "chatWindow" && query.chatId === chatId) {
-        lists.push({ sub, op: "replace", keys: this.messageKeys(chatId) })
-      }
-    }
-    return lists
+    const row = optimisticMessageRow(intent, userId, 1_700_000_000)
+    durable.messages.push(row)
+    this.core.show(row, this, { tx, status: "accepted", rows: [rowKey("message", row.id)] })
   }
 
   private messageKeys(chatId: ChatId): RowKey[] {
-    return this.durable.messages.filter((m) => m.chatId === chatId).map((m) => rowKey("message", m.id))
+    return this.core.durable.messages.filter((m) => m.chatId === chatId).map((m) => rowKey("message", m.id))
   }
 
-  private view(_sub: SubId, query: QueryDescriptor): { rows: Row[]; keys?: RowKey[]; resource?: CoreResource } {
+  private view(query: QueryDescriptor): { rows: Row[]; keys?: RowKey[]; resource?: CoreResource } {
     switch (query.kind) {
       case "core":
         return {
@@ -205,13 +203,13 @@ export class FakeCore implements CoreEndpoint {
             phase: "ready",
             connection: "connected",
             storage: "persistent",
-            buildId: this.buildId,
-            userId: this.userId,
+            buildId: this.core.buildId,
+            userId: this.core.userId,
           },
         }
       case "chatWindow":
         return {
-          rows: this.durable.messages.filter((m) => m.chatId === query.chatId),
+          rows: this.core.durable.messages.filter((m) => m.chatId === query.chatId),
           keys: this.messageKeys(query.chatId),
         }
       default:
@@ -224,7 +222,7 @@ export class FakeCore implements CoreEndpoint {
     const lists: Snapshot["lists"] = []
     const resources: ResourceChange[] = []
     for (const [sub, query] of this.subs) {
-      const view = this.view(sub, query)
+      const view = this.view(query)
       for (const row of view.rows) rows.set(rowKey(row.kind, row.id), row)
       if (view.keys) lists.push({ sub, keys: view.keys })
       if (view.resource) resources.push({ sub, value: view.resource })
@@ -233,19 +231,15 @@ export class FakeCore implements CoreEndpoint {
   }
 
   private emitPatch(body: Omit<Patch, "base" | "revision">) {
-    if (!this.alive) return
+    if (!this.core.alive) return
     for (const result of body.settled) this.results.set(result.tx, result)
-    if (this.skipNext) {
-      this.skipNext = false
-      this.revision += 1
-    }
     const base = this.revision
     this.revision += 1
     this.emit({ kind: "patch", patch: { base, revision: this.revision, ...body } })
   }
 
   private emit(message: CoreMessage) {
-    if (!this.alive || this.muted) return
+    if (!this.core.alive || this.core.muted) return
     for (const listener of Array.from(this.listeners)) listener(message)
   }
 }

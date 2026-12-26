@@ -12,19 +12,13 @@
 import type { PhotoInfo, UrlPreviewAttachment, VideoInfo } from "@inline/core-protocol"
 import { safeLink, type WebLink } from "../links"
 import { formatDuration } from "../media/files"
-import { photoDimensions, type Box, type TimelineStyle } from "../media/layout"
+import { photoDimensions, type Box } from "../media/layout"
 import { strippedJpeg } from "../media/stripped"
 
 export const urlPreviewMetrics = {
-  compactHeight: 40,
-  compactAccentWidth: 3,
-  compactThumbnail: 32,
-  maxLargeMediaHeight: 300,
-  bubbleMaxWidth: 260,
-  minimalMaxWidth: 350,
+  width: 260,
   compactDescriptionLimit: 110,
   largeDescriptionLimit: 420,
-  largeTitleLines: 2,
 } as const
 
 const providerNames: Readonly<Record<string, string>> = {
@@ -46,34 +40,41 @@ const providerNames: Readonly<Record<string, string>> = {
 
 export type UrlPreviewModel = {
   readonly key: string
+  /** Large: a picture or a video across the top, words under it, or a post's words alone. */
   readonly layout: "compact" | "large"
-  /** X posts that are not articles: no title, the description is the body. */
-  readonly style: "default" | "x"
   /** The link the card opens; undefined when the URL is not a safe web link. */
   readonly link: WebLink | undefined
+  /** Undefined in the large card of a post on X, which has a `body`. */
   readonly title: string | undefined
   /** "youtube.com" or the provider's name. */
   readonly source: string | undefined
-  /** Source (when it differs from the title), duration and description, joined with " • ". */
+  /** Source (unless the title or the author's line says it), duration and description, joined with " • ". */
   readonly subtitle: string | undefined
-  readonly description: string | undefined
-  readonly author: { readonly name: string; readonly photo: PhotoInfo | undefined } | undefined
+  /** What a post on X says, in its large card. */
+  readonly body: string | undefined
+  /** The line under a large card's words: a video's channel or a post's author, over the source. */
+  readonly author: UrlPreviewAuthorModel | undefined
   readonly iconEmoji: string | undefined
   readonly media: UrlPreviewMediaModel | undefined
-  /** Card width cap. */
-  readonly maxWidth: number
+  /** The width the card asks for; in a wider bubble it fills the bubble. */
+  readonly width: number
+}
+
+export type UrlPreviewAuthorModel = {
+  readonly name: string | undefined
+  readonly photo: PhotoInfo | undefined
+  readonly preview: Uint8Array | undefined
 }
 
 export type UrlPreviewMediaModel = {
   readonly kind: "image" | "video"
-  /** For large cards: width / height. */
+  /** Width / height, more than 0. */
   readonly aspect: number
   readonly photo: PhotoInfo | undefined
   readonly video: VideoInfo | undefined
   /** A remote stream to play in a `<video>` (web link only). */
   readonly stream: WebLink | undefined
   readonly preview: Uint8Array | undefined
-  readonly durationText: string | undefined
 }
 
 const webOnly = (url: string | undefined): WebLink | undefined => {
@@ -94,7 +95,7 @@ const clip = (value: string | undefined, limit: number): string | undefined => {
   if (trimmed.length === 0) return undefined
   if (trimmed.length <= limit) return trimmed
   // Cut on a code point boundary.
-  let end = limit
+  let end = limit - 3
   const unit = trimmed.charCodeAt(end - 1)
   if (unit >= 0xd800 && unit <= 0xdbff) end -= 1
   return `${trimmed.slice(0, end)}...`
@@ -103,6 +104,16 @@ const clip = (value: string | undefined, limit: number): string | undefined => {
 const nonBlank = (value: string | undefined): string | undefined => {
   const trimmed = value?.trim()
   return trimmed && trimmed.length > 0 ? trimmed : undefined
+}
+
+const sameWords = (left: string | undefined, right: string | undefined): boolean =>
+  left?.trim().replace(/\s+/g, " ").toLowerCase() === right?.trim().replace(/\s+/g, " ").toLowerCase()
+
+/** The stream's own length first, then what the page says. */
+const durationOf = (preview: UrlPreviewAttachment): number | undefined => {
+  if (!isVideo(preview)) return undefined
+  const media = preview.media
+  return (media?.kind === "externalVideo" || media?.kind === "embed" ? media.duration : undefined) || preview.duration || undefined
 }
 
 const isVideo = (preview: UrlPreviewAttachment): boolean =>
@@ -135,61 +146,55 @@ const aspectOf = (preview: UrlPreviewAttachment): number => {
   return 16 / 9
 }
 
-export type UrlPreviewOptions = {
-  readonly style?: TimelineStyle
-}
-
-export const urlPreviewModel = (preview: UrlPreviewAttachment, options: UrlPreviewOptions = {}): UrlPreviewModel => {
-  const link = webOnly(preview.url)
+export const urlPreviewModel = (preview: UrlPreviewAttachment): UrlPreviewModel => {
   const provider = preview.provider?.toLowerCase()
   const providerName = provider ? providerNames[provider] : undefined
   const source = providerName ?? hostOf(preview.displayUrl) ?? hostOf(preview.url) ?? nonBlank(preview.siteName)
+  const onX = provider === "x" || provider === "twitter"
   const large = prefersLargeMedia(preview)
-  const xStyle = (provider === "x" || provider === "twitter") && preview.mediaType !== "article"
-  const title = xStyle ? undefined : (nonBlank(preview.title) ?? source ?? nonBlank(preview.url))
+  const post = large && onX && preview.mediaType !== "article"
+  const title = post ? undefined : (nonBlank(preview.title) ?? source ?? nonBlank(preview.url))
   const description = clip(
     preview.description,
     large ? urlPreviewMetrics.largeDescriptionLimit : urlPreviewMetrics.compactDescriptionLimit,
   )
-  const duration = isVideo(preview) && preview.duration ? formatDuration(preview.duration) : undefined
-  const subtitleParts = [source !== title ? source : undefined, duration, large || xStyle ? undefined : description]
-  const subtitle = subtitleParts.filter((part): part is string => part !== undefined).join(" • ")
-  const photo = primaryPhoto(preview)
-  const video = preview.media?.kind === "video" ? preview.media.video : undefined
-  const stream = preview.media?.kind === "externalVideo" ? webOnly(preview.media.url) : undefined
-  const showMedia = large ? photo !== undefined || stream !== undefined : photo !== undefined && preview.media?.kind !== "document"
-  const media: UrlPreviewMediaModel | undefined =
-    showMedia
-        ? {
-            kind: isVideo(preview) ? "video" : "image",
-            aspect: aspectOf(preview),
-            photo,
-            video,
-            stream,
-            preview: strippedJpeg(photo?.stripped),
-            durationText: duration,
-          }
-        : undefined
   const authorName = nonBlank(preview.author)
+  const author: UrlPreviewAuthorModel | undefined =
+    large && (provider === "youtube" || onX) && (authorName !== undefined || preview.authorPhoto !== undefined)
+      ? { name: authorName, photo: preview.authorPhoto, preview: strippedJpeg(preview.authorPhoto?.stripped) }
+      : undefined
+  const seconds = durationOf(preview)
+  const subtitle = [
+    author?.name === undefined && !sameWords(source, title) ? source : undefined,
+    seconds !== undefined ? formatDuration(seconds) : undefined,
+    description,
+  ]
+    .filter((part): part is string => part !== undefined)
+    .join(" • ")
+  const photo = primaryPhoto(preview)
+  const video = isVideo(preview)
+  const media: UrlPreviewMediaModel | undefined =
+    video || (photo !== undefined && (large || preview.media?.kind !== "document"))
+      ? {
+          kind: video ? "video" : "image",
+          aspect: aspectOf(preview),
+          photo,
+          video: preview.media?.kind === "video" ? preview.media.video : undefined,
+          stream: preview.media?.kind === "externalVideo" ? webOnly(preview.media.url) : undefined,
+          preview: strippedJpeg(photo?.stripped),
+        }
+      : undefined
   return {
     key: `preview:${preview.id}`,
-    layout: large && media ? "large" : "compact",
-    style: xStyle ? "x" : "default",
-    link,
+    layout: large ? "large" : "compact",
+    link: webOnly(preview.url),
     title,
     source,
-    subtitle: subtitle.length > 0 ? subtitle : undefined,
-    description,
-    author:
-      authorName && (provider === "youtube" || provider === "x" || provider === "twitter")
-        ? { name: authorName, photo: preview.authorPhoto }
-        : undefined,
+    subtitle: post || subtitle.length === 0 ? undefined : subtitle,
+    body: post ? description : undefined,
+    author,
     iconEmoji: nonBlank(preview.iconEmoji),
     media,
-    maxWidth: options.style === "minimal" ? urlPreviewMetrics.minimalMaxWidth : urlPreviewMetrics.bubbleMaxWidth,
+    width: urlPreviewMetrics.width,
   }
 }
-
-/** Height of a large card's media at a card width: `min(width / aspect, 300)`. */
-export const largePreviewMediaHeight = (media: UrlPreviewMediaModel, cardWidth: number): number =>
-  Math.min(Math.round(cardWidth / (media.aspect > 0 ? media.aspect : 16 / 9)), urlPreviewMetrics.maxLargeMediaHeight)

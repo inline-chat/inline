@@ -1,11 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest"
-import { userGesture, type UserGesture } from "../gesture"
 import type { NotificationClick, Notifications } from "../platform"
-import { createWebNotifications, SHOWN_TAG_MEMORY } from "./notifications"
+import { BURST_MS, createWebNotifications, SHOWN_TAG_MEMORY } from "./notifications"
 import { flush, makeTestEnv } from "./web-env.fixture"
-
-const click = () => userGesture({ isTrusted: true, type: "click" }) as UserGesture
 
 const setup = (permission = "granted") => {
   const t = makeTestEnv({ notificationPermission: permission })
@@ -27,25 +24,18 @@ describe("web notifications", () => {
     expect(createWebNotifications(t.env).capability).toEqual({ available: false, reason: "no-notification-api" })
   })
 
-  it("never prompts without a user gesture", async () => {
-    const { t, n } = setup("default")
-    const forged = { eventType: "click" } as unknown as UserGesture
-    expect(await n.requestPermission(forged)).toBe("default")
-    expect(t.notifications.state.requests).toBe(0)
-  })
-
-  it("prompts from a gesture and publishes the answer", async () => {
+  it("prompts and publishes the answer", async () => {
     const { t, n } = setup("default")
     expect(n.permission.get()).toBe("default")
     t.notifications.state.answer = "denied"
-    expect(await n.requestPermission(click())).toBe("denied")
+    expect(await n.requestPermission()).toBe("denied")
     expect(n.permission.get()).toBe("denied")
     expect(t.notifications.state.requests).toBe(1)
   })
 
   it("does not prompt again once decided", async () => {
     const { t, n } = setup("denied")
-    expect(await n.requestPermission(click())).toBe("denied")
+    expect(await n.requestPermission()).toBe("denied")
     expect(t.notifications.state.requests).toBe(0)
   })
 
@@ -114,6 +104,74 @@ describe("web notifications", () => {
     expect(t.notifications.instances.map((i) => i.closed)).toEqual([true, true, true])
   })
 
+  describe("a group", () => {
+    const lunch = (id: number) => ({ ...message(`m${id}`), group: "chat_1", body: `line ${id}` })
+
+    it("has one notification: a burst changes it in place, counts, and sounds once", () => {
+      const { t, n } = setup()
+      for (let id = 1; id <= 4; id++) {
+        n.show(lunch(id))
+        t.clock.advance(1_000)
+      }
+      const { instances } = t.notifications
+      expect(instances.map((x) => [x.title, x.options?.body, x.options?.tag, x.options?.silent === true])).toEqual([
+        ["Mo", "line 1", "chat_1", false],
+        ["Mo · 2 new", "line 2", "chat_1", true],
+        ["Mo · 3 new", "line 3", "chat_1", true],
+        ["Mo · 4 new", "line 4", "chat_1", true],
+      ])
+      // The browser replaces it by its tag: closing it would make it flash.
+      expect(instances.every((x) => !x.closed)).toBe(true)
+      // Another conversation has its own.
+      n.show({ ...message("other", "2"), group: "chat_2" })
+      expect(instances.at(-1)?.options).toMatchObject({ tag: "chat_2" })
+      expect(instances.at(-1)?.options?.silent).toBeUndefined()
+    })
+
+    it("announces a message that comes later, and starts over once it was dismissed or read", () => {
+      const { t, n } = setup()
+      const { instances } = t.notifications
+      n.show(lunch(1))
+      t.clock.advance(BURST_MS)
+      n.show(lunch(2))
+      expect(instances[0]?.closed).toBe(true)
+      expect(instances[1]).toMatchObject({ title: "Mo · 2 new", closed: false })
+      expect(instances[1]?.options?.silent).toBeUndefined()
+      instances[1]!.close()
+      n.show(lunch(3))
+      expect(instances[2]?.title).toBe("Mo")
+    })
+
+    it("closes with its newest message, not with an earlier one", () => {
+      const { t, n } = setup()
+      n.show(lunch(1))
+      n.show(lunch(2))
+      const shown = t.notifications.instances.at(-1)!
+      n.close("m1")
+      expect(shown.closed).toBe(false)
+      n.close("m2")
+      expect(shown.closed).toBe(true)
+    })
+
+    it("shows the others again, without a sound, when its newest message is deleted", () => {
+      const { t, n } = setup()
+      const { instances } = t.notifications
+      for (const id of [1, 2, 3]) n.show(lunch(id))
+      n.withdraw("m2")
+      expect(instances).toHaveLength(3)
+      n.withdraw("m3")
+      expect(instances.at(-1)).toMatchObject({ title: "Mo", closed: false, options: { body: "line 1", tag: "chat_1", silent: true } })
+      const clicks: NotificationClick[] = []
+      n.onClick((event) => clicks.push(event))
+      instances.at(-1)?.onclick?.({})
+      expect(clicks.map(({ tag }) => tag)).toEqual(["m1"])
+      n.show(lunch(4))
+      expect(instances.at(-1)?.title).toBe("Mo")
+      n.withdraw("m4")
+      expect(instances.at(-1)?.closed).toBe(true)
+    })
+  })
+
   it("forgets a notification the user dismissed", () => {
     const { t, n } = setup()
     n.show(message("a"))
@@ -128,13 +186,6 @@ describe("web notifications", () => {
     expect(n.show(message("a"))).toBe(false)
     t.notifications.state.throwOnCreate = false
     expect(n.show(message("a"))).toBe(true)
-  })
-
-  it("has no actions or inline reply on the web", () => {
-    const { n } = setup()
-    expect(n.supportsActions).toBe(false)
-    expect(n.supportsInlineReply).toBe(false)
-    expect(typeof n.onAction(() => {})).toBe("function")
   })
 
   it("shows nothing after dispose", () => {

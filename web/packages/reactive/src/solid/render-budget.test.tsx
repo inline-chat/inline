@@ -1,8 +1,5 @@
 // @vitest-environment happy-dom
-/**
- * Render budgets against a synthetic list on the real view store. A budget
- * that fails is a bug in the data flow, not a number to raise.
- */
+/** What a change to the real view store touches on the page. A failure is a bug in the data flow, not a number to raise. */
 import type { RowKey } from "@inline/core-protocol"
 import { For } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
@@ -10,18 +7,16 @@ import { signal } from "../signals"
 import { ViewStore } from "../store/view-store"
 import { echoRow, message, sendText } from "../testing/rows"
 import { keyOf, makePatch } from "../testing/scripted-endpoint"
-import { countRender, createRenderCounter, mount, update, type Mounted, type RenderCounter } from "./testing"
+import { mount, update, type Mounted } from "./testing"
 
 const SUB = 1
 
 function Row(props: { store: ViewStore; rowKey: RowKey }) {
-  countRender(`row:${props.rowKey}`)
   const row = () => props.store.rowByKey(props.rowKey).get()
   return <li>{row()?.kind === "message" ? (row() as { text: string }).text : ""}</li>
 }
 
 function List(props: { store: ViewStore }) {
-  countRender("list")
   return (
     <ul>
       <For each={props.store.list(SUB).get()}>{(key) => <Row store={props.store} rowKey={key} />}</For>
@@ -32,7 +27,6 @@ function List(props: { store: ViewStore }) {
 const rows = Array.from({ length: 50 }, (_, i) => message(1, i + 1))
 
 let store: ViewStore
-let counter: RenderCounter
 let mounted: Mounted
 
 beforeEach(() => {
@@ -44,26 +38,22 @@ beforeEach(() => {
       lists: [{ sub: SUB, op: "replace", keys: rows.map(keyOf) }],
     }),
   )
-  counter = createRenderCounter()
   mounted = mount(() => <List store={store} />)
-  expect(counter.countPrefix("row:")).toBe(50)
-  counter.reset()
+  expect(mounted.container.querySelectorAll("li")).toHaveLength(50)
   mounted.mutations()
 })
 
 afterEach(() => {
   mounted.unmount()
-  counter.dispose()
 })
 
-describe("render budgets", () => {
-  it("updating one row changes that row's text and runs no component", () => {
+describe("what a change touches", () => {
+  it("updating one row changes that row's text alone", () => {
     const target = rows[17]!
     update(() => {
       store.applyPatch(makePatch(store.revision.peek(), { rows: [{ op: "upsert", row: { ...target, text: "edited" } }] }))
     })
     expect(mounted.container.textContent).toContain("edited")
-    expect(counter.total()).toBe(0)
     expect(mounted.mutations()).toBe(1)
   })
 
@@ -77,7 +67,6 @@ describe("render budgets", () => {
         }),
       )
     })
-    expect(counter.counts()).toEqual({ [`row:${keyOf(added)}`]: 1 })
     expect(mounted.mutations()).toBe(1)
   })
 
@@ -91,7 +80,6 @@ describe("render budgets", () => {
         }),
       )
     })
-    expect(counter.total()).toBe(0)
     expect(mounted.mutations()).toBe(0)
   })
 
@@ -99,9 +87,7 @@ describe("render budgets", () => {
     const intent = sendText(1, "9", "sent")
     const echo = echoRow(intent)
     update(() => store.addOverlay("tx", [{ row: echo, appendTo: [SUB] }]))
-    expect(counter.counts()).toEqual({ [`row:${keyOf(echo)}`]: 1 })
-    counter.reset()
-    mounted.mutations()
+    expect(mounted.mutations()).toBe(1)
     update(() => {
       store.applyPatch(
         makePatch(store.revision.peek(), {
@@ -111,14 +97,12 @@ describe("render budgets", () => {
         }),
       )
     })
-    expect(counter.total()).toBe(0)
     expect(mounted.mutations()).toBe(0)
   })
 
   it("an unrelated signal write changes nothing", () => {
     const unrelated = signal(0)
     update(() => unrelated.set(1))
-    expect(counter.total()).toBe(0)
     expect(mounted.mutations()).toBe(0)
   })
 })

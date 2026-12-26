@@ -27,9 +27,9 @@ describe("attachment probe", () => {
         }),
       )
     })
-    const a = serial(new File([], "a"), "image")
-    const b = serial(new File([], "b"), "image")
-    const c = serial(new File([], "c"), "video")
+    const a = serial(new File([], "a"))
+    const b = serial(new File([], "b"))
+    const c = serial(new File([], "c"))
     await Promise.resolve()
     expect(log).toEqual(["start a"])
     resolvers.shift()!()

@@ -342,23 +342,23 @@ describe("server people in the Quick Search model", () => {
     expect(endpoint.commands("unsubscribe")).toContainEqual({ kind: "unsubscribe", sub: first })
     // The core answers the cancelled request anyway: nothing shows.
     await answer(first, remoteDone([person(20, "Adalbert")]))
-    expect(model.sections.peek().some((section) => section.kind === "global")).toBe(false)
+    expect(model.sections.peek().some((section) => section.kind === "otherUsers")).toBe(false)
     time.advance(250)
     const second = searchUsers()[1]!.sub
     expect([...live().keys()]).toContain(second)
     await answer(second, remoteDone([person(30, "Grace", "grace")]))
-    const global = model.sections.peek().find((section) => section.kind === "global")
-    expect(global?.items.map((item) => item.id)).toEqual(["user:30"])
+    const others = model.sections.peek().find((section) => section.kind === "otherUsers")
+    expect(others?.items.map((item) => item.id)).toEqual(["user:30"])
   })
 
-  it("lists server people below the local results, without the people already shown", async () => {
+  it("lists server people right below the chats, without the people already shown", async () => {
     const { model, time, searchUsers, answer } = harness()
     model.open()
     model.setQuery("ada")
     time.advance(250)
     await answer(searchUsers()[0]!.sub, remoteDone([person(10, "Ada", "ada"), person(40, "Adaline")]))
     const sections = model.sections.peek()
-    expect(sections[sections.length - 1]?.kind).toBe("global")
+    expect(sections[sections.length - 1]?.kind).toBe("otherUsers")
     expect(sections.slice(0, -1).flatMap((section) => section.items.map((item) => item.id))).toContain("user:10")
     expect(sections[sections.length - 1]?.items.map((item) => item.id)).toEqual(["user:40"])
   })

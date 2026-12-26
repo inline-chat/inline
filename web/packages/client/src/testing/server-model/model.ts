@@ -141,6 +141,13 @@ const rpcError = (code: RpcError_Code, message: string): RpcOutcome => ({
   error: { code, message },
 })
 
+/** How far the sending device's clock may be from the server's and still date the message, in seconds. */
+const SEND_DATE_WINDOW = 120
+
+/** The device dates its own message; a date too far from the server's clock is replaced by it (`resolveMessageDate`). */
+const sentDate = (sendDate: bigint | undefined, now: number) =>
+  sendDate && Math.abs(Number(sendDate) - now) <= SEND_DATE_WINDOW ? Number(sendDate) : now
+
 export class ServerModel {
   readonly selfUserId: bigint
   readonly users = new Map<bigint, ModelUser>()
@@ -392,13 +399,17 @@ export class ServerModel {
   editMessage(chatId: bigint, messageId: bigint, text: string) {
     const message = this.requireMessage(chatId, messageId)
     message.text = text
-    message.editDate = BigInt(this.now())
+    this.markEdited(message)
     message.rev = (message.rev ?? 0n) + 1n
     const live = this.journalChat(chatId, (seq, date) =>
       this.messageUpdate("editMessage", chatId, messageId, seq, date),
     )
     this.publish(chatId, { updates: [live], kind: "durable" })
     return live
+  }
+
+  protected markEdited(message: ModelMessage) {
+    message.editDate = BigInt(this.now())
   }
 
   deleteMessages(chatId: bigint, messageIds: bigint[]) {
@@ -1035,11 +1046,11 @@ export class ServerModel {
         }
       }
       case "createChat": {
-        const { title, spaceId, participants, reservedChatId } = input.createChat
+        const { title, placeholderTitle, spaceId, participants, reservedChatId } = input.createChat
         if (reservedChatId != null && !this.reservedChatIds.delete(reservedChatId)) return rpcError(RpcError_Code.BAD_REQUEST, "reservation")
         const chat = this.startChat({
           id: reservedChatId ?? this.nextReservedChatId++,
-          ...(title != null ? { title } : {}),
+          ...((title ?? placeholderTitle) != null ? { title: title ?? placeholderTitle } : {}),
           ...(spaceId != null ? { spaceId } : {}),
           participants: participants.flatMap((entry) => entry.userId ?? []),
         }, sessionId)
@@ -1461,7 +1472,7 @@ export class ServerModel {
       chatId,
       fromId: this.selfUserId,
       text: input.message ?? "",
-      date: BigInt(this.now()),
+      date: BigInt(sentDate(input.temporarySendDate, this.now())),
       ...(randomId != null ? { randomId } : {}),
       ...(input.replyToMsgId != null ? { replyToMsgId: input.replyToMsgId } : {}),
       reactions: [],

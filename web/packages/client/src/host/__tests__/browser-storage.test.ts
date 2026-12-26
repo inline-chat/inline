@@ -47,12 +47,13 @@ afterEach(async () => {
 })
 
 const start = async () => {
-  const { CoreHost, openOpfsHostStorage } = await import("../index")
+  const { CoreHost, eraseOpfsHostStorage, openOpfsHostStorage } = await import("../index")
   const { TestContext, ScriptedTransport } = await import("./fixtures")
   const { DbObjectKind } = await import("../../database/models")
   const host = new CoreHost({
     buildId: "test",
     sessionCatalog: false,
+    eraseStorage: eraseOpfsHostStorage,
     openStorage: async (id) => {
       const storage = await openOpfsHostStorage(id)
       await storage.store.write([
@@ -65,7 +66,7 @@ const start = async () => {
     createTransport: () => new ScriptedTransport(),
     logger: new Log("Test", { sink: false }),
   })
-  stops.push(() => host.close())
+  stops.push(() => host.shutdown())
   const ui = new TestContext(host.openContext())
   ui.subscribeTo(1, { kind: "core" })
   ui.post({ kind: "session", action: "start", session: { userId: self, token: "1:token" } } as never)
@@ -206,6 +207,62 @@ describe("OPFS answers the marker check, then refuses the pool", () => {
     expect(await signOut(ui)).toBe("failed")
     expect(fs.holds("long long long")).toBe(true)
     expect(await marked()).toBe(true)
+  })
+})
+
+describe("a replica that cannot be read", () => {
+  it("says so, and starts over still signed in when asked to", async () => {
+    const { send } = await start()
+    expect((await send("kept"))?.status).toBe("accepted")
+    await nextWorker()
+    // The first 4096 bytes of a pool file are the pool's own.
+    for (const directory of fs.directories()) {
+      for (const file of directory.children.values()) {
+        if ("bytes" in file) file.bytes.fill(7, 4096)
+      }
+    }
+    const { ui } = await start()
+    expect(ui.core(1)).toMatchObject({ phase: "failed", damaged: true, failure: "The local database could not be opened" })
+    ui.post({ kind: "session", action: "resetData" })
+    await ui.until(() => ui.core(1)?.phase === "ready", "ready again")
+    expect(ui.core(1)).toMatchObject({ storage: "persistent", userId: self })
+    expect(ui.core(1)?.damaged).toBeUndefined()
+    expect(fs.holds("long long long")).toBe(false)
+  })
+
+  it("starts over on a full disk too, where the erase cannot be marked first", async () => {
+    const { send } = await start()
+    expect((await send("kept"))?.status).toBe("accepted")
+    await nextWorker()
+    for (const directory of fs.directories()) {
+      for (const file of directory.children.values()) {
+        if ("bytes" in file) file.bytes.fill(7, 4096)
+      }
+    }
+    const { ui } = await start()
+    expect(ui.core(1)).toMatchObject({ phase: "failed", damaged: true })
+    // This worker's own copy of the module (`nextWorker`).
+    const { OpfsByteStore } = await import("../../media/store/opfs-byte-store")
+    const full = vi.spyOn(OpfsByteStore.prototype, "write").mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"))
+    ui.post({ kind: "session", action: "resetData" })
+    await ui.until(() => ui.core(1)?.phase === "ready", "ready again")
+    expect(full).toHaveBeenCalled()
+    expect(fs.holds("long long long")).toBe(false)
+    full.mockRestore()
+  })
+
+  it("a pool that does not open is not called damaged, and nothing is erased then", async () => {
+    const { send } = await start()
+    expect((await send("kept"))?.status).toBe("accepted")
+    await nextWorker()
+    fs.refusePool = refusal("UnknownError")
+    const { ui } = await start()
+    expect(ui.core(1)?.damaged).toBeUndefined()
+    fs.refusePool = undefined
+    ui.post({ kind: "session", action: "resetData" })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(ui.core(1)?.phase).toBe("failed")
+    expect(fs.holds("long long long")).toBe(true)
   })
 })
 

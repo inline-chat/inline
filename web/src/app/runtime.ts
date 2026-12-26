@@ -10,7 +10,7 @@
  * sidebar rows". It also remembers why the last account ended, so the
  * sign-in screen can say "You were signed out" when it happened elsewhere.
  *
- * With a boot snapshot (`boot-snapshot/README.md`) the first session starts
+ * With a boot snapshot the first session starts
  * from it before the auth store has answered: the app model sees the
  * snapshot's user through `hintedAuthStore`, the session gets a store client
  * over a `DeferredEndpoint` with the snapshot restored, and the real
@@ -37,7 +37,7 @@ import {
   type ExternalOpener,
   type FocusRegion,
   type HistoryAdapter,
-  type Platform as KeyboardPlatform,
+  type OS,
   type StorageLike,
 } from "@inline/view"
 import {
@@ -56,7 +56,6 @@ import {
   provisionalData,
   type BootSnapshot,
   type BootSnapshotSaver,
-  type captureBootSnapshot,
   type SaveResult,
 } from "./boot-snapshot"
 import type { BootMetrics } from "./perf"
@@ -94,8 +93,6 @@ export type BootSnapshotOptions = {
   readonly initial?: BootSnapshot
   /** For the provisional session's store client (the frame lane) and for idle saves. */
   readonly scheduler: Scheduler
-  /** The code that reads the screen, once it has loaded (`SaverOptions.capture`). */
-  readonly capture: () => typeof captureBootSnapshot | undefined
   /** Wall clock in milliseconds. Default `Date.now`. */
   readonly now?: () => number
   /** A precise clock for the cost of a save (`performance.now`). */
@@ -121,8 +118,8 @@ export type ShellHooks = {
   readonly focusRegion: (region: FocusRegion) => void
   /** A character was typed outside any field: focus the composer of the focused pane. */
   readonly typeToFocus: () => void
-  /** Focus left a removed element (a closed layer, a swapped chat): put it somewhere useful. */
-  readonly restoreFocus: () => void
+  /** Focus left an element that went (a closed layer, a swapped chat): put it somewhere useful, without a ring after a press (`byPointer`). */
+  readonly restoreFocus: (byPointer?: boolean) => void
   /** Whether a form the shell holds has something only this window has. */
   readonly unsaved?: () => boolean
 }
@@ -133,20 +130,19 @@ export type AppRuntimeOptions<S extends SignInModelLike> = {
   readonly createSignIn: (deps: { readonly signOut: () => Promise<unknown> }) => S
   readonly connect: AccountConnector
   readonly platform: RuntimePlatform
-  readonly keyboardPlatform: KeyboardPlatform
+  readonly keyboardPlatform: OS
   readonly clock: Clock
   readonly metrics: BootMetrics
   /** `localStorage`: workspaces and layouts, keyed by account. */
   readonly storage?: StorageLike
   readonly buildId?: string
-  readonly protocol?: number
   /**
    * The session history to bind each workspace to (the browser's, wrapped by
    * `createSessionHistory`, whose `endSession` the runtime calls when an
    * account ends). Without it, nothing is bound.
    */
   readonly history?: () => HistoryAdapter & { endSession?(): void }
-  /** Erase what the app keeps for an account outside the replica (service worker caches, layout). */
+  /** Erase what the app keeps for an account outside the replica (layout, emoji recents). */
   readonly eraseAccountData?: (userId: UserID) => Promise<void>
   /** Sign out here: revoke on the server, then clear the auth store. Default `authStore.logout()`. */
   readonly signOut?: () => Promise<unknown>
@@ -163,7 +159,7 @@ export type AppRuntimeOptions<S extends SignInModelLike> = {
   }
   /**
    * The boot snapshot: paint the first session from `initial`, save while
-   * signed in, erase on every end. Needs `storage` and `buildId`.
+   * signed in, erase on every end. Needs `storage`.
    */
   readonly bootSnapshot?: BootSnapshotOptions
   /**
@@ -220,6 +216,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   readonly #role = signal<CoreRole | undefined>(undefined)
   readonly #signedOutReason = signal<SignedOutReason | undefined>(undefined)
   readonly #eraseIncomplete = signal(false)
+  /** Saves what only this page has of the session. */
+  #saveAll: (() => void) | undefined
   readonly #bootSnapshot = signal<BootSnapshotState>("none")
   /** The last sign-in the app model showed, while it may still be held. */
   readonly #lastSignIn = signal<S | undefined>(undefined)
@@ -243,7 +241,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     this.bootSnapshot = { get: () => this.#bootSnapshot.get(), peek: () => this.#bootSnapshot.peek() }
 
     // A snapshot for a user the auth store already ruled out is erased unused.
-    const initial = options.bootSnapshot && options.buildId !== undefined ? options.bootSnapshot.initial : undefined
+    const initial = options.bootSnapshot?.initial
     const known = options.authStore.getState()
     if (initial && known.hasHydrated && !(known.token && known.currentUserId === initial.user)) {
       eraseBootSnapshot(options.storage)
@@ -263,12 +261,11 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       session: {
         connect: (userId) => this.#connect(userId),
         clock: options.clock,
-        ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
-        ...(options.protocol !== undefined ? { protocol: options.protocol } : {}),
         ...(options.storage ? { storage: options.storage } : {}),
         ...(options.opener ? { opener: options.opener } : {}),
       },
       eraseAccountData: (userId) => this.#erase(userId),
+      keepAccount: () => this.#saveAll?.(),
       ...(options.signOut ? { signOut: options.signOut } : {}),
       platform: options.keyboardPlatform,
       onTypeToFocus: () => this.#shell?.typeToFocus(),
@@ -355,9 +352,9 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     }
   }
 
-  /** Focus left a removed element; the shell decides where it goes. */
-  restoreFocus(): void {
-    this.#shell?.restoreFocus()
+  /** Focus left an element that went; the shell decides where it goes. */
+  restoreFocus(byPointer?: boolean): void {
+    this.#shell?.restoreFocus(byPointer)
   }
 
   dismissSignedOutReason(): void {
@@ -518,7 +515,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
 
   #wireSession(session: AccountSession): Dispose {
     const { platform, metrics, log } = { platform: this.#options.platform, metrics: this.metrics, log: this.#options.log }
-    const disposers: (() => void)[] = [this.unsavedWork.register(() => session.drafts.unsaved)]
+    const disposers: (() => void)[] = [this.unsavedWork.register(() => session.drafts.unsaved || session.intents.size > 0)]
     log?.info("session started")
 
     const provisional = this.#provisional
@@ -576,7 +573,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       session.flush()
       keptText.keep()
     }
-    disposers.push(platform.lifecycle.onPageHide(saveAll))
+    this.#saveAll = saveAll
+    disposers.push(platform.lifecycle.onPageHide(saveAll), () => (this.#saveAll = undefined))
     const visible = platform.lifecycle.visible
     if (visible) {
       disposers.push(
@@ -587,13 +585,10 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     }
 
     const boot = this.#options.bootSnapshot
-    const buildId = this.#options.buildId
-    if (boot && buildId !== undefined) {
+    if (boot) {
       const saver = attachBootSnapshotSaver({
         session,
         storage: this.#options.storage,
-        capture: boot.capture,
-        buildId,
         clock: this.#options.clock,
         idle: (task) => boot.scheduler.idle(task),
         onPageHide: (listener) => platform.lifecycle.onPageHide(() => listener()),

@@ -1,8 +1,4 @@
 /**
- * Part of the autocomplete chunk (`autocomplete-chunk.ts`), loaded on the
- * first trigger; `ComposerView` renders it once the chunk and the cursor
- * are here.
- *
  * The autocomplete popup: a `popover="manual"` layer placed at the trigger
  * character (`popup.ts`), holding the UI kit listbox in its
  * passive form (focus stays in the editor, which points at the active row
@@ -11,6 +7,7 @@
  */
 
 import { attach, createModel } from "@inline/reactive/solid"
+import type { ListboxController } from "@inline/ui"
 import { Avatar, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -19,17 +16,17 @@ import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
-import type { AutocompleteCursor, ComposerSuggestion } from "./autocomplete"
+import type { ComposerSuggestion } from "./autocomplete"
 import { composerSize } from "./composer.stylex"
 import type { ComposerModel } from "./model"
 import { popupPart } from "./popup"
 
 const listLabels = { mention: "People", emoji: "Emoji", command: "Commands", thread: "Threads", threadNumber: "Threads" } as const
 
-/** `cursor` is read once: the caller keys this view on it. */
-export function AutocompletePopup(props: { model: ComposerModel; cursor: AutocompleteCursor }) {
+/** `model` is read once: the caller keys this view on it. */
+export function AutocompletePopup(props: { model: ComposerModel }) {
   const autocomplete = () => props.model.autocomplete
-  const listbox = createModel(() => props.cursor.listbox.passiveRoot)
+  const listbox = createModel(() => props.model.autocomplete.listbox.passiveRoot)
   const popup = createModel(() => popupPart(props.model))
   return (
     <div ref={attach(popup)} popover="manual" {...stylex.attrs(styles.popup)}>
@@ -39,17 +36,17 @@ export function AutocompletePopup(props: { model: ComposerModel; cursor: Autocom
         {...stylex.attrs(styles.list)}
       >
         <For each={autocomplete().suggestions.get()} keyed={(row) => row.id}>
-          {(row) => <SuggestionRow cursor={props.cursor} row={row()} />}
+          {(row) => <SuggestionRow listbox={autocomplete().listbox} row={row()} />}
         </For>
       </div>
     </div>
   )
 }
 
-function SuggestionRow(props: { cursor: AutocompleteCursor; row: ComposerSuggestion }) {
+function SuggestionRow(props: { listbox: ListboxController; row: ComposerSuggestion }) {
   // Rows are keyed by id, so the id (and its option part) is fixed for this row.
-  const option = createModel(() => props.cursor.listbox.option(props.row.id))
-  const active = () => props.cursor.listbox.isActive(props.row.id).get()
+  const option = createModel(() => props.listbox.option(props.row.id))
+  const active = () => props.listbox.isActive(props.row.id).get()
   return (
     <div ref={attach(option)} {...sx(styles.row, active() && styles.rowActive)}>
       <Show
@@ -89,7 +86,7 @@ const styles = stylex.create({
     borderStyle: "none",
     boxSizing: "border-box",
     inlineSize: `min(${composerSize.suggestionsWidth}, var(--ui-available-width, 100vw))`,
-    maxBlockSize: `min(${composerSize.suggestionsMaxHeight}, var(--ui-available-height, 50vh))`,
+    maxBlockSize: "var(--ui-available-height, 50vh)",
     overflowY: "auto",
     overscrollBehavior: "contain",
     color: color.label,

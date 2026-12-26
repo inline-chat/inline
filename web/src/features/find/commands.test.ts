@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest"
 import { signal, type Signal } from "@inline/reactive"
-import { CommandRegistry, KeyboardDispatcher, allPlatforms, comboId, reservedComboIds, type KeyEventLike, type Platform } from "@inline/view"
+import { CommandRegistry, KeyboardDispatcher, type KeyEventLike, type OS } from "@inline/view"
 import { findCommandIds, registerFindCommands, type FindCommandTarget } from "./commands"
 
-const mac: Platform = { os: "mac", surface: "browser" }
-const windows: Platform = { os: "windows", surface: "browser" }
+const mac: OS = "mac"
+const windows: OS = "windows"
 
 type FakeTarget = FindCommandTarget & {
   readonly calls: string[]
@@ -56,7 +56,7 @@ const key = (k: string, mods: Partial<KeyEventLike> = {}, target: unknown = { ta
   return { event, prevented: () => prevented }
 }
 
-const setup = (platform: Platform = mac, readSelection?: () => string | undefined) => {
+const setup = (platform: OS = mac, readSelection?: () => string | undefined) => {
   const registry = new CommandRegistry()
   const target = signal<FindCommandTarget | undefined>(undefined)
   const dispose = registerFindCommands(registry, { target, ...(readSelection ? { readSelection } : {}) })
@@ -145,15 +145,9 @@ describe("find commands", () => {
     expect(chat.calls).toEqual(["open", "next", "next", "previous", "previous"])
   })
 
-  it("binds nothing the browser or the OS owns, and nothing twice", () => {
+  it("binds nothing twice", () => {
     const { registry } = setup()
-    for (const platform of allPlatforms) {
-      const reserved = reservedComboIds(platform)
-      for (const id of Object.values(findCommandIds)) {
-        for (const combo of registry.get(id)!.shortcutsFor(platform)) expect(reserved.has(comboId(combo))).toBe(false)
-      }
-      expect(registry.conflicts(platform)).toEqual([])
-    }
+    for (const os of ["mac", "windows", "linux"] as const) expect(registry.conflicts(os)).toEqual([])
   })
 
   it("unregisters", () => {

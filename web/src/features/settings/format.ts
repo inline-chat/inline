@@ -5,9 +5,10 @@
  * them later.
  */
 
-import type { OperatingSystem, PlatformKind, UpdateState } from "@inline/platform"
+import type { OperatingSystem, UpdateState } from "@inline/platform"
 import type { OS, ShortcutReference, ShortcutReferenceCategory } from "@inline/view"
 import type { PermissionState } from "../notifications"
+import type { CachedMediaState } from "./cached-media"
 import type { SendKey } from "./preferences"
 import { foldText, searchWords } from "./search"
 
@@ -36,10 +37,11 @@ export const formatBytes = (bytes: number, locale?: string): string => {
   }).format(scaled)
 }
 
-/** "1.2 MB of 2 GB available to Inline", or just the usage when the quota is unknown. */
-export const formatUsage = (estimate: { readonly usage: number; readonly quota: number }, locale?: string): string => {
-  const used = formatBytes(estimate.usage, locale)
-  return estimate.quota > 0 ? `${used} of ${formatBytes(estimate.quota, locale)} this browser allows` : used
+/** What the downloads take, or what is happening to them. */
+export const cachedMediaText = (state: CachedMediaState, bytes: number): string => {
+  if (state === "clearing") return "Clearing…"
+  if (state === "failed") return "Couldn't clear them. Try again."
+  return bytes === 0 ? "None" : formatBytes(bytes)
 }
 
 // ---------------------------------------------------------------------------
@@ -144,15 +146,12 @@ export type PermissionCopy = {
   readonly canAsk: boolean
 }
 
-export const permissionCopy = (state: PermissionState, kind: PlatformKind): PermissionCopy => {
+export const permissionCopy = (state: PermissionState): PermissionCopy => {
   switch (state) {
     case "granted":
       return {
         status: "On",
-        detail:
-          kind === "electron"
-            ? "Inline shows a notification for new messages."
-            : "Inline shows a notification for new messages while it is open in a tab.",
+        detail: "Inline shows a notification for new messages while it is open in a tab.",
         canAsk: false,
       }
     case "default":
@@ -165,33 +164,12 @@ export const permissionCopy = (state: PermissionState, kind: PlatformKind): Perm
       return {
         status: "Blocked",
         detail:
-          kind === "electron"
-            ? "Notifications for Inline are turned off in your system settings. Turn them on there."
-            : "This browser blocks notifications from Inline. To allow them, open the site settings for this page (the icon at the start of the address bar), allow notifications, then reload.",
+          "This browser blocks notifications from Inline. To allow them, open the site settings for this page (the icon at the start of the address bar), allow notifications, then reload.",
         canAsk: false,
       }
     case "unavailable":
       return { status: "Not available", detail: "This browser cannot show notifications.", canAsk: false }
   }
-}
-
-// ---------------------------------------------------------------------------
-// Storage
-
-export const persistenceCopy = (persisted: boolean | null): { readonly status: string; readonly detail: string } => {
-  if (persisted === true) {
-    return {
-      status: "Persistent",
-      detail: "The browser keeps Inline's data on this device until you sign out or clear the site's data.",
-    }
-  }
-  if (persisted === false) {
-    return {
-      status: "Not persistent",
-      detail: "The browser may clear Inline's data on this device when space runs low; messages not yet sent could be lost.",
-    }
-  }
-  return { status: "Unknown", detail: "This browser does not say whether it keeps Inline's data." }
 }
 
 // ---------------------------------------------------------------------------

@@ -24,7 +24,6 @@ const setup = (extra: Partial<AccountSessionOptions> = {}) => {
   const session = new AccountSession({
     userId: uid(1),
     token: "secret",
-    buildId: "b1",
     clock: h.time,
     storage,
     residentChats: 1,
@@ -42,13 +41,10 @@ const setup = (extra: Partial<AccountSessionOptions> = {}) => {
 }
 
 describe("AccountSession", () => {
-  it("connects for the user, says hello, starts the session and subscribes", () => {
+  it("connects for the user, starts the session and subscribes", () => {
     const s = setup()
     expect(s.connected).toEqual([uid(1)])
-    expect(s.endpoint.posted.slice(0, 2)).toEqual([
-      { kind: "hello", buildId: "b1", protocol: 0 },
-      { kind: "session", action: "start", session: { userId: uid(1), token: "secret" } },
-    ])
+    expect(s.endpoint.posted[0]).toEqual({ kind: "session", action: "start", session: { userId: uid(1), token: "secret" } })
     expect(s.openSubs()).toEqual([
       { kind: "core" },
       { kind: "me" },
@@ -147,6 +143,7 @@ describe("AccountSession", () => {
     // Not open, so not in the inbox, but still counted.
     expect(s.session.sidebar.items.peek()).toEqual([])
     expect(s.session.badgeCount.peek()).toBe(1)
+    expect(s.session.hasNoChats.peek()).toBe(false)
     const lease = s.session.openChat(cid(1))
     expect(lease.model.readState.peek()).toEqual({ unreadCount: 3, readMaxId: mid(4) })
     lease.release()

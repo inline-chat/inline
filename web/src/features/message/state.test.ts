@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest"
-import { statePresentation } from "./state"
+import { shownState, statePresentation } from "./state"
 
 describe("statePresentation", () => {
   it("maps each state of an own message to the Mac glyph", () => {
     expect(statePresentation("sending", true)).toMatchObject({ glyph: "clock", tone: "muted" })
     expect(statePresentation("sent", true)).toMatchObject({ glyph: "check", tone: "muted" })
-    expect(statePresentation("failed", true)).toMatchObject({ glyph: "warning", tone: "danger" })
+    expect(statePresentation("failed", true)).toMatchObject({ glyph: "warning", tone: "danger", insteadOfTime: "Failed" })
   })
 
   it("never shows uncertain as failed or delivered", () => {
@@ -16,6 +16,10 @@ describe("statePresentation", () => {
     expect(uncertain?.glyph).not.toBe(statePresentation("failed", true)?.glyph)
     expect(uncertain?.glyph).not.toBe(statePresentation("sending", true)?.glyph)
     expect(uncertain?.label).not.toBe(statePresentation("sent", true)?.label)
+  })
+
+  it("shows a sent message whose edit waits for the connection as on its way", () => {
+    expect([shownState({ state: "sent", editWaiting: true }), shownState({ state: "sent" })]).toEqual(["sending", "sent"])
   })
 
   it("shows nothing for messages from others", () => {

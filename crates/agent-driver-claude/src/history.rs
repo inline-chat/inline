@@ -56,8 +56,11 @@ pub fn turns(entries: &[TranscriptEntry]) -> Vec<HistoryTurn> {
     // Inline's note arrived since the agent last spoke: the next words are
     // Inline's delivery.
     let mut inline_note = false;
+    // The open turn holds only what Claude Code put in itself.
+    let mut injected = false;
     for entry in entries {
         if entry.assistant {
+            injected = false;
             let turn = match turns.last_mut() {
                 Some(turn) => turn,
                 None => {
@@ -80,7 +83,7 @@ pub fn turns(entries: &[TranscriptEntry]) -> Vec<HistoryTurn> {
                 } else if let Some(turn) = turns.last_mut() {
                     turn.from_inline = true;
                 }
-                inline_note = false;
+                (inline_note, injected) = (false, false);
             }
             UserInput::Injected => {
                 // Claude Code's own input (a finished task, a hook) starts
@@ -89,6 +92,7 @@ pub fn turns(entries: &[TranscriptEntry]) -> Vec<HistoryTurn> {
                 let inherited = turns.last().is_some_and(|turn| turn.from_inline);
                 if turns.last().is_none_or(Turn::has_replies) {
                     turns.push(Turn::new(entry, inherited));
+                    injected = true;
                 }
             }
             UserInput::Words(text) => {
@@ -98,9 +102,12 @@ pub fn turns(entries: &[TranscriptEntry]) -> Vec<HistoryTurn> {
                 let open = turns.last().is_some_and(|turn| !turn.has_replies());
                 if !open {
                     turns.push(Turn::new(entry, from_inline));
-                } else if from_inline && let Some(turn) = turns.last_mut() {
-                    turn.from_inline = true;
+                } else if let Some(turn) = turns.last_mut() {
+                    // With only Claude Code's own input before them, the words
+                    // say whose turn it is.
+                    turn.from_inline = from_inline || (turn.from_inline && !injected);
                 }
+                injected = false;
                 let turn = turns.last_mut().expect("a turn is open");
                 turn.touch(entry);
                 turn.entries.push(HistoryEntry {
@@ -357,7 +364,13 @@ fn classify(entry: &TranscriptEntry) -> UserInput {
         return UserInput::Ignored;
     }
     let mut words = if trimmed.starts_with("<command-name>") {
-        slash_command(trimmed)
+        let command = slash_command(trimmed);
+        // Inline sends it too, and nothing here says who did. The thread
+        // shows its own already.
+        if command.split(' ').next() == Some("/compact") {
+            return UserInput::Ignored;
+        }
+        command
     } else if let Some(command) = tag(trimmed, "bash-input") {
         format!("! {}", command.trim())
     } else {
@@ -678,6 +691,34 @@ mod tests {
         assert_eq!(turns[1].entries.len(), 1);
     }
 
+    /// Stopping a command from Inline leaves Claude Code's note about it before
+    /// the next prompt, which can be one typed in a terminal.
+    #[test]
+    fn words_after_claude_codes_own_input_are_their_authors() {
+        let stopped = |id| {
+            let text = "<task-notification><status>stopped</status></task-notification>";
+            user(id, json!(text))
+        };
+        let reply =
+            |id, text: &str| assistant(id, json!([{"type": "text", "text": text}]), "end_turn");
+        let note = "<inline-message from_user_id=\"1\" role=\"owner\"/>";
+        let turns = turns(&[
+            meta("n1", note),
+            user("u1", json!("run it")),
+            reply("a1", "started"),
+            stopped("t1"),
+            user("u2", json!("typed in a terminal")),
+            reply("a2", "sure"),
+            stopped("t2"),
+            meta("n3", note),
+            user("u3", json!("from Inline again")),
+            reply("a3", "done"),
+        ]);
+        let from_inline: Vec<bool> = turns.iter().map(|turn| turn.from_inline).collect();
+        assert_eq!(from_inline, [true, false, true]);
+        assert_eq!(turns[1].entries[0].text, "typed in a terminal");
+    }
+
     #[test]
     fn reminders_commands_and_interruptions_read_as_the_app_shows_them() {
         let turns = turns(&[
@@ -706,6 +747,33 @@ mod tests {
         assert_eq!(turns[0].entries[0].text, "ship it");
         assert_eq!(turns[1].entries[0].text, "/model opus");
         assert!(!turns[1].complete, "the last turn has not ended");
+    }
+
+    /// Sent from Inline, it would stand in the thread a second time.
+    #[test]
+    fn compacting_is_not_a_turn_of_its_own() {
+        let typed = |id, text: &str| user(id, json!(text));
+        let turns = turns(&[
+            typed("u1", "ship it"),
+            assistant("a1", json!([{"type": "text", "text": "ok"}]), "end_turn"),
+            typed(
+                "u2",
+                "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args>keep the plan</command-args>",
+            ),
+            typed(
+                "o2",
+                "<local-command-stdout>Compacted </local-command-stdout>",
+            ),
+            typed("u3", "go on"),
+            assistant("a3", json!([{"type": "text", "text": "sure"}]), "end_turn"),
+        ]);
+        let said: Vec<&str> = turns
+            .iter()
+            .flat_map(|turn| &turn.entries)
+            .map(|entry| entry.text.as_str())
+            .collect();
+        assert_eq!(said, ["ship it", "ok", "go on", "sure"]);
+        assert!(turns.iter().all(|turn| !turn.from_inline));
     }
 
     #[test]

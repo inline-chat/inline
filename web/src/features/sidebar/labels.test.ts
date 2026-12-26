@@ -11,7 +11,7 @@ const item = (extra: Partial<SidebarItem> = {}): SidebarItem => ({
   dialogId: "1" as DialogID,
   chatId: "1" as ChatID,
   title: "Launch",
-  avatar: { kind: "chat", chatId: "1" as ChatID, seed: "Launch" },
+  avatar: { kind: "chat", chatId: "1" as ChatID },
   preview: { kind: "none" },
   unreadCount: 0,
   unreadMark: false,
@@ -39,6 +39,9 @@ describe("labels", () => {
     expect(rowLabel(item({ unreadMark: true, hasUnread: true, preview: { kind: "message", text: "hi", outgoing: true } }))).toBe(
       "Launch, marked unread, You: hi",
     )
+    // Being named comes before a reaction: a row has one such badge.
+    expect(rowLabel(item({ unreadMentionCount: 1, unreadReactionCount: 2, unreadCount: 3, hasUnread: true }))).toBe("Launch, unread mention, 3 unread")
+    expect(rowLabel(item({ unreadReactionCount: 2 }))).toBe("Launch, unread reaction")
     // Someone composing replaces the preview in the name, as it does on screen.
     expect(rowLabel(item({ unreadCount: 2, hasUnread: true, preview: { kind: "draft", text: "half" } }), "Ada is typing")).toBe(
       "Launch, 2 unread, Ada is typing",
@@ -84,7 +87,7 @@ describe("actions", () => {
     const unread = basicActions(item({ hasUnread: true, pinned: true }), handlers)
     expect(unread.map((a) => (a.kind === "separator" ? "—" : a.label))).toEqual([
       "Unpin",
-      "Mark Read",
+      "Mark as Read",
       "Close from Sidebar",
       "Archive",
       "—",
@@ -93,7 +96,7 @@ describe("actions", () => {
     const read = basicActions(item(), { ...handlers, isArchived: () => true })
     expect(read.map((a) => (a.kind === "separator" ? "—" : a.label))).toEqual([
       "Pin",
-      "Mark Unread",
+      "Mark as Unread",
       "Close from Sidebar",
       "Unarchive",
       "—",
@@ -168,12 +171,12 @@ describe("actions", () => {
 })
 
 describe("avatarFace", () => {
-  it("caches initials and colors per name and seed", () => {
+  it("caches the letter and colors per name and seed", () => {
     const before = avatarCacheSize()
     const a = avatarFace("Ada Lovelace", "Ada Lovelace")
-    expect(a.initials).toBe("AL")
+    expect(a.letter).toBe("A")
     expect(avatarFace("Ada Lovelace", "Ada Lovelace")).toBe(a)
     expect(avatarCacheSize()).toBe(before + 1)
-    expect(avatarFace("ليلى حسن", "ليلى حسن").initials).toBe("لح")
+    expect(avatarFace("ليلى حسن", "ليلى حسن").letter).toBe("ل")
   })
 })

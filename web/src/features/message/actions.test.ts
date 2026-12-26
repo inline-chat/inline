@@ -1,4 +1,3 @@
-import { ContextMenuController, Lazy, type MenuKitCore } from "@inline/ui"
 import { describe, expect, it } from "vitest"
 import { MessageActionsController, menuEntries, quickActions, type MessageAction } from "./actions"
 
@@ -59,7 +58,7 @@ describe("row actions", () => {
   })
 })
 
-describe("row menu, loaded on first use", () => {
+describe("row menu", () => {
   const actions = (): MessageAction[] => [
     { id: "edit", label: "Edit", shortcut: "⌘E", enabled: true, run: () => {} },
     { id: "delete", label: "Delete", shortcut: "⌘⌫", keyshortcuts: "Meta+Backspace", enabled: true, destructive: true, run: () => {} },
@@ -72,37 +71,26 @@ describe("row menu, loaded on first use", () => {
     expect(entries[1]).toMatchObject({ label: "Delete", shortcut: "⌘⌫", keyshortcuts: "Meta+Backspace" })
   })
 
-  it("loads no menu code until asked; More Actions before the code arrives opens once it does", async () => {
-    let arrive: () => void = () => {}
-    let loads = 0
-    const kit = new Lazy<MenuKitCore>(() => {
-      loads++
-      return new Promise((resolve) => (arrive = () => resolve({ ContextMenuController })))
-    })
-    const controller = new MessageActionsController({ actionsFor: actions, menuKit: kit })
-    expect(loads).toBe(0)
-    expect(controller.contextMenu.controller.peek()).toBeUndefined()
+  it("More Actions opens the row's actions, and the row stays active until the menu closes", () => {
+    const controller = new MessageActionsController({ actionsFor: actions })
+    const { menu } = controller.contextMenu
     controller.openMenu("7:1", { x: 10, y: 20, width: 24, height: 24 })
-    expect(loads).toBe(1)
     expect(controller.menuRowId.peek()).toBe("7:1")
     expect(controller.isActive("7:1").peek()).toBe(true)
-    arrive()
-    await kit.load()
-    await Promise.resolve()
-    const menu = controller.contextMenu.controller.peek()?.menu
-    expect(menu?.isOpen.peek()).toBe(true)
-    expect(menu?.entries.peek().map((entry) => entry.id)).toEqual(["edit", "delete"])
-    menu?.close()
+    expect(menu.isOpen.peek()).toBe(true)
+    expect(menu.entries.peek().map((entry) => entry.id)).toEqual(["edit", "delete"])
+    menu.close()
     expect(controller.menuRowId.peek()).toBeNull()
     controller.dispose()
   })
 
-  it("warmMenu loads the code ahead of the first request", async () => {
-    const kit = new Lazy<MenuKitCore>(async () => ({ ContextMenuController }))
-    const controller = new MessageActionsController({ actionsFor: actions, menuKit: kit })
-    await controller.warmMenu()
-    expect(controller.contextMenu.controller.peek()).toBeDefined()
-    controller.dispose()
+  it("shows no row's buttons while messages are being selected", () => {
+    const controller = new MessageActionsController({ actionsFor: () => [] })
+    controller.setHovered("7:1")
+    controller.setSelecting(true)
+    expect(controller.isActive("7:1").peek()).toBe(false)
+    controller.setSelecting(false)
+    expect(controller.isActive("7:1").peek()).toBe(true)
   })
 })
 

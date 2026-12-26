@@ -1,12 +1,14 @@
 /**
- * An album's grid (Mac `MessageAlbumGridView`): one tile per photo or video
- * sent together, placed by `albumMosaic` (Telegram's arrangement). Each tile
- * is its message's own media view (`VisualMedia` with the message's own row
- * content), so loading, opening in the viewer and upload progress work per
- * item; the grid rounds only its outer corners.
+ * What was sent together: an album's grid (Mac `MessageAlbumGridView`) and
+ * its files, each for its own slot of the row.
  *
- * The grid is at most `mediaMetrics.maxSide` wide and keeps its shape in a
- * narrower column: tiles are placed in percentages of the grid.
+ * The grid has one tile per photo or video, placed by `albumMosaic`
+ * (Telegram's arrangement). Each tile is its message's own media view
+ * (`VisualMedia` with the message's own row content), so loading, opening in
+ * the viewer and upload progress work per item. The grid fills the place the
+ * row gives it at the bubble's edges, with the row's corners; it asks for
+ * `mediaMetrics.maxSide` and keeps its shape in a narrower column, as tiles
+ * are placed in percentages of it.
  */
 
 import { albumGridMosaic, isAlbumMedia, mediaModel } from "@inline/chat-ui"
@@ -19,15 +21,42 @@ import type { ContentEnv } from "./env"
 import { DocumentRow, VisualMedia } from "./MediaViews"
 import { RowContent } from "./row-content"
 
+/** The album's photos and videos as one grid. */
 export function AlbumGrid(props: { rows: readonly MessageRow[]; env: ContentEnv }) {
   const media = createMemo(() => props.rows.filter(isAlbumMedia))
-  const files = createMemo(() => props.rows.filter((row) => !isAlbumMedia(row)))
   const mosaic = createMemo(() => albumGridMosaic(media()))
   return (
-    <div role="group" aria-label={`Album, ${props.rows.length} items`} {...stylex.attrs(styles.album)}>
-      <Show when={mosaic().tiles.length > 0}>
-        <Mosaic rows={media()} mosaic={mosaic()} env={props.env} />
-      </Show>
+    <div role="group" aria-label={`Album, ${media().length} items`} {...sx(styles.grid, dynamic.size(mosaic().width, mosaic().height))}>
+      <For each={media()} keyed={(row) => row.id}>
+        {(row, index) => (
+          <Show when={mosaic().tiles[index()]}>
+            {(tile) => (
+              <div
+                {...sx(
+                  styles.tile,
+                  dynamic.place(
+                    tile().x / mosaic().width,
+                    tile().y / mosaic().height,
+                    tile().width / mosaic().width,
+                    tile().height / mosaic().height,
+                  ),
+                )}
+              >
+                <AlbumTile row={row()} env={props.env} width={tile().width} height={tile().height} />
+              </div>
+            )}
+          </Show>
+        )}
+      </For>
+    </div>
+  )
+}
+
+/** The album's files, one under the other. */
+export function AlbumFiles(props: { rows: readonly MessageRow[]; env: ContentEnv }) {
+  const files = createMemo(() => props.rows.filter((row) => !isAlbumMedia(row)))
+  return (
+    <div role="group" aria-label={`${files().length} files`} {...stylex.attrs(styles.files)}>
       <For each={files()} keyed={(row) => row.id}>
         {(row) => <AlbumFile row={row()} env={props.env} />}
       </For>
@@ -66,34 +95,6 @@ function AlbumFile(props: { row: MessageRow; env: ContentEnv }) {
   )
 }
 
-function Mosaic(props: { rows: readonly MessageRow[]; mosaic: ReturnType<typeof albumGridMosaic>; env: ContentEnv }) {
-  return (
-    <div {...sx(styles.grid, dynamic.size(props.mosaic.width, props.mosaic.height))}>
-      <For each={props.rows} keyed={(row) => row.id}>
-        {(row, index) => (
-          <Show when={props.mosaic.tiles[index()]}>
-            {(tile) => (
-              <div
-                {...sx(
-                  styles.tile,
-                  dynamic.place(
-                    tile().x / props.mosaic.width,
-                    tile().y / props.mosaic.height,
-                    tile().width / props.mosaic.width,
-                    tile().height / props.mosaic.height,
-                  ),
-                )}
-              >
-                <AlbumTile row={row()} env={props.env} width={tile().width} height={tile().height} />
-              </div>
-            )}
-          </Show>
-        )}
-      </For>
-    </div>
-  )
-}
-
 /** One item's media, filling its tile. */
 function AlbumTile(props: { row: MessageRow; env: ContentEnv; width: number; height: number }) {
   const ctx = createItemContent(
@@ -123,20 +124,24 @@ function AlbumTile(props: { row: MessageRow; env: ContentEnv; width: number; hei
 }
 
 const styles = stylex.create({
-  album: { display: "flex", flexDirection: "column", gap: "6px", maxInlineSize: "100%" },
+  files: { display: "flex", flexDirection: "column", gap: "6px", maxInlineSize: "100%" },
   grid: {
     position: "relative",
-    maxInlineSize: "100%",
+    display: "grid",
+    inlineSize: "100%",
     overflow: "hidden",
-    // `mediaMetrics.cornerRadius` (StyleX needs the literal here).
-    borderRadius: "13px",
+    borderRadius: "inherit",
     isolation: "isolate",
   },
   tile: { position: "absolute", overflow: "hidden" },
 })
 
 const dynamic = stylex.create({
-  size: (width: number, height: number) => ({ inlineSize: `${width}px`, aspectRatio: `${width} / ${height}` }),
+  /** As a photo's box in `MediaViews.tsx` (`dynamic.framed`). */
+  size: (width: number, height: number) => ({
+    gridTemplateColumns: `minmax(0, ${width}px)`,
+    aspectRatio: `${width} / ${height}`,
+  }),
   place: (left: number, top: number, width: number, height: number) => ({
     insetInlineStart: `${left * 100}%`,
     insetBlockStart: `${top * 100}%`,

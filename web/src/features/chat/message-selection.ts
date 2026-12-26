@@ -2,8 +2,9 @@
  * Selecting several messages to forward or delete them together (the Mac's
  * Select, `MessageSelectionCoordinator`): Select in a message's menu starts
  * a selection with that message; while it is on, a click on a row adds or
- * removes it (and does nothing else: no link, no media), Escape or Cancel
- * ends it, and a bar takes the composer's place with Forward and Delete.
+ * removes it (and does nothing else: no link, no media), a Shift-click selects
+ * from the last clicked row to it, Escape or Cancel ends it, and a bar takes
+ * the composer's place with Forward and Delete.
  *
  * Rows never update for it: the controller marks the mounted rows
  * (`data-selected`, a tint and an accent edge through the CSSOM, which the
@@ -13,7 +14,21 @@
  */
 
 import type { MessageRowId } from "@inline/core-protocol"
+import { compareInlineIds, type MessageID } from "@inline/ids"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+
+/** The loaded part of a chat, for telling a deleted message from one that is only not loaded. */
+export type LoadedRange = { readonly messageIds: readonly MessageID[]; readonly hasOlder: boolean; readonly hasNewer: boolean }
+
+/** Whether a message that is not in the loaded range belongs in it: then it was deleted. Farther up or down it is only not loaded. */
+export const isDeleted = (messageId: MessageID, loaded: LoadedRange): boolean => {
+  const { messageIds, hasOlder, hasNewer } = loaded
+  return (
+    !messageIds.includes(messageId) &&
+    (!hasOlder || messageIds.some((id) => compareInlineIds(id, messageId) < 0)) &&
+    (!hasNewer || messageIds.some((id) => compareInlineIds(id, messageId) > 0))
+  )
+}
 
 export type MessageSelectionOptions = {
   /** Only sent messages, not service rows, can be selected. */
@@ -24,6 +39,8 @@ export type MessageSelectionOptions = {
    * bubble would stay selected, unseen, and Delete would remove them.
    */
   readonly group?: (rowId: MessageRowId) => readonly MessageRowId[] | undefined
+  /** The loaded rows in the timeline's order, for a Shift-click (the page holds only the rows near the screen). */
+  readonly order?: () => readonly MessageRowId[]
   /** Paint for a selected row (CSS values; tokens are `var(...)`). */
   readonly paint?: { readonly background: string; readonly edge: string }
 }
@@ -37,6 +54,8 @@ export class MessageSelection {
   readonly #options: MessageSelectionOptions
   readonly #active = signal(false)
   readonly #selected = signal<ReadonlySet<MessageRowId>>(new Set())
+  /** Where a Shift-click's range starts. */
+  #anchor: MessageRowId | undefined
   /** A selection is on (the bar shows instead of the composer). */
   readonly active: ReadSignal<boolean> = this.#active
   /** The selected rows, in the order they were picked. */
@@ -52,6 +71,7 @@ export class MessageSelection {
     if (!this.#options.selectable(rowId)) return
     const next = new Set(this.#selected.peek())
     next.add(rowId)
+    this.#anchor = rowId
     this.#selected.set(next)
     this.#active.set(true)
   }
@@ -66,8 +86,34 @@ export class MessageSelection {
       if (!on) next.delete(member)
       else if (member === rowId || this.#options.selectable(member)) next.add(member)
     }
+    // Picked: the next range starts here. Taken back: from the last row still picked, if it was the start.
+    if (on) this.#anchor = rowId
+    else if (this.#anchor === undefined || !next.has(this.#anchor)) this.#anchor = [...next].at(-1)
     this.#selected.set(next)
     if (next.size === 0) this.#active.set(false)
+  }
+
+  /**
+   * Select from the anchor (the row Select or a plain click last picked) to this one (a Shift-click), and only that, as
+   * on the Mac: a Shift-click back shortens the range.
+   */
+  selectTo(rowId: MessageRowId): void {
+    if (!this.#active.peek() || !this.#options.selectable(rowId)) return
+    const rows = this.#options.order?.() ?? []
+    const to = rows.indexOf(rowId)
+    const from = this.#anchor === undefined ? -1 : rows.indexOf(this.#anchor)
+    if (from < 0 || to < 0) {
+      // The anchor is no longer loaded: nothing says what lies between, so this row alone joins and is the next anchor.
+      this.#anchor = rowId
+      this.#selected.set(new Set([...this.#selected.peek(), ...this.#members(rowId)]))
+      return
+    }
+    this.#selected.set(new Set([...rows.slice(Math.min(from, to), Math.max(from, to) + 1), rowId].flatMap((row) => this.#members(row))))
+  }
+
+  /** The row and those drawn as one with it, as far as they can be selected. */
+  #members(rowId: MessageRowId): MessageRowId[] {
+    return [rowId, ...(this.#options.group?.(rowId) ?? [])].filter((member) => this.#options.selectable(member))
   }
 
   #touchedAt = 0
@@ -75,6 +121,14 @@ export class MessageSelection {
   /** When a pointer, a right click or focus last landed in this pane's messages (a page-wide counter; 0: never). */
   get touchedAt(): number {
     return this.#touchedAt
+  }
+
+  /** Take out rows that are gone (deleted, by anyone). With none left the selection ends: the composer comes back. */
+  drop(rowIds: readonly MessageRowId[]): void {
+    const next = new Set(this.#selected.peek())
+    if (!rowIds.map((rowId) => next.delete(rowId)).includes(true)) return
+    this.#selected.set(next)
+    if (next.size === 0) this.#active.set(false)
   }
 
   /** End the selection. */
@@ -137,7 +191,13 @@ export class MessageSelection {
       if (!row || !root.contains(row)) return
       event.preventDefault()
       event.stopPropagation()
-      this.toggle(row.dataset["messageRow"] as MessageRowId)
+      const rowId = row.dataset["messageRow"] as MessageRowId
+      if (event.shiftKey) this.selectTo(rowId)
+      else this.toggle(rowId)
+    }
+    // A press with Shift would select the text between, too.
+    const onPress = (event: MouseEvent) => {
+      if (this.#active.peek() && event.shiftKey) event.preventDefault()
     }
     const onKey = (event: KeyboardEvent) => {
       if (!this.#active.peek() || event.key !== "Escape" || event.defaultPrevented) return
@@ -163,6 +223,7 @@ export class MessageSelection {
       })
     })
     root.addEventListener("click", onClick, true)
+    root.addEventListener("mousedown", onPress, true)
     root.addEventListener("pointerdown", touched, true)
     root.addEventListener("contextmenu", touched, true)
     root.addEventListener("focusin", touched, true)
@@ -171,6 +232,7 @@ export class MessageSelection {
       stop()
       observer?.disconnect()
       root.removeEventListener("click", onClick, true)
+      root.removeEventListener("mousedown", onPress, true)
       root.removeEventListener("pointerdown", touched, true)
       root.removeEventListener("contextmenu", touched, true)
       root.removeEventListener("focusin", touched, true)

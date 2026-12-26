@@ -1,7 +1,7 @@
 /**
  * Message views: timeline rows (messages, day separators, the unread line,
  * the loading row), row actions, and the pure helpers that prepare their
- * data. See README.md for the rules a caller keeps.
+ * data.
  */
 
 export {
@@ -23,6 +23,7 @@ export {
   createMessageTimes,
   presentReply,
   presentSender,
+  presentVia,
   type MessageTimes,
   type ReplyPresentation,
   type SenderPresentation,
@@ -37,7 +38,7 @@ export {
   type MessageRowHandlers,
   type MessageRowViewProps,
 } from "./MessageRowView"
-export { MessageActionsMenu, MessageActionsRegion, QuickActions } from "./RowActions"
+export { MessageActionsMenu, MessageActionsRegion } from "./RowActions"
 export {
   FindHighlights,
   findOccurrences,
@@ -48,7 +49,6 @@ export {
 } from "./find"
 export {
   CONTENT_SLOT_SECTIONS,
-  CONTENT_SLOTS,
   planContent,
   slottedContent,
   type ContentPlan,

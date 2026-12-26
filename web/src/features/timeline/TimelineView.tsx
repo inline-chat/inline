@@ -2,7 +2,7 @@
  * The message list: one scroll container holding a bounded window of real
  * rows in normal document flow. All scroll logic is the timeline
  * controller's (`@inline/timeline`); `TimelineSurface` binds it to the
- * elements rendered here. This file only renders. See README.md.
+ * elements rendered here. This file only renders.
  *
  * - The list reads keys; each row reads its own item, so a change to one
  *   row's content updates that row in place (no component runs), and
@@ -10,9 +10,7 @@
  * - Nothing here writes the scroll offset or measures layout.
  */
 
-import { signal } from "@inline/reactive"
-import { attach } from "@inline/reactive/solid"
-import { countRender } from "@inline/reactive/solid/testing"
+import { attach, Contained } from "@inline/reactive/solid"
 import type { ItemKey, TimelineItem } from "@inline/timeline"
 import { Badge, Button, ChevronDownIcon, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -22,11 +20,12 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { Dynamic, type JSX } from "@solidjs/web"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, For, Match, Show, Switch, type Accessor } from "solid-js"
 import type { NewerEdge as NewerEdgeState, OlderEdge as OlderEdgeState } from "./chrome"
 import { formatLatestCount, latestButtonLabel } from "./format"
+import { StickyLayer } from "./sticky"
 import type { TimelineSurface } from "./surface"
 
 /**
@@ -66,16 +65,12 @@ export type TimelineViewProps = {
 }
 
 export function TimelineView(props: TimelineViewProps) {
-  countRender("timeline:view")
-  loadSticky()
   // Resolved once: reading `props.floating` again would create its elements again.
   const floating = children(() => props.floating)
   return (
     <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.centered ? styles.centered : null, props.style)}>
       <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} onRetry={props.onRetry} />
-      <Show when={stickyModule.get()}>
-        {(sticky) => <Dynamic component={sticky().StickyLayer} surface={props.surface} render={props.stickyHeader} />}
-      </Show>
+      <StickyLayer surface={props.surface} render={props.stickyHeader} />
       <TimelineStatus surface={props.surface} empty={props.empty} onRetry={props.onRetry} />
       <LatestButton surface={props.surface} />
       <Show when={floating()}>
@@ -94,7 +89,6 @@ function TimelineScroller(props: {
   label: string
   onRetry: TimelineViewProps["onRetry"]
 }) {
-  countRender("timeline:scroller")
   const hidden = () => props.surface.controller.hidden.get()
   return (
     <div
@@ -118,29 +112,11 @@ function TimelineScroller(props: {
   )
 }
 
-/**
- * The sticky chrome (`sticky.tsx`) loads with the first list, after the
- * first paint: nothing in the first frame needs it, and the entry bundle has
- * no room for it. One load for the page; a failed load leaves lists without it.
- */
-const stickyModule = signal<typeof import("./sticky") | null>(null)
-let stickyRequested = false
-const loadSticky = () => {
-  if (stickyRequested) return
-  stickyRequested = true
-  void import("./sticky").then(
-    (module) => stickyModule.set(module),
-    () => {},
-  )
-}
-
 function TimelineRows(props: { surface: TimelineSurface; renderItem: RenderTimelineItem }) {
-  countRender("timeline:list")
   return <For each={props.surface.keys.get()}>{(key) => <TimelineRow surface={props.surface} itemKey={key} renderItem={props.renderItem} />}</For>
 }
 
 function TimelineRow(props: { surface: TimelineSurface; itemKey: ItemKey; renderItem: RenderTimelineItem }) {
-  countRender("timeline:row")
   const item = () => props.surface.item(props.itemKey).get()
   const flash = () => props.surface.flash(props.itemKey).get()
   return (
@@ -149,10 +125,13 @@ function TimelineRow(props: { surface: TimelineSurface; itemKey: ItemKey; render
       <Show when={flash() || undefined} keyed>
         {(_flash) => <span aria-hidden="true" data-timeline-flash="" {...stylex.attrs(styles.flash)} />}
       </Show>
-      {/* Keyed by the function: a new `renderItem` creates the row's content again (the row's element stays). */}
-      <Show when={props.renderItem} keyed>
-        {(renderItem) => <Show when={item()}>{(current) => renderItem(current)}</Show>}
-      </Show>
+      {/* One message that cannot be drawn keeps its place and says so; the rest of the app goes on. An edit tries it again. */}
+      <Contained retryOn={item()} fallback={<p {...stylex.attrs(styles.broken)}>This message can't be shown.</p>}>
+        {/* Keyed by the function: a new `renderItem` creates the row's content again (the row's element stays). */}
+        <Show when={props.renderItem} keyed>
+          {(renderItem) => <Show when={item()}>{(current) => renderItem(current)}</Show>}
+        </Show>
+      </Contained>
     </div>
   )
 }
@@ -237,7 +216,7 @@ function TimelineStatus(props: { surface: TimelineSurface; empty: JSX.Element | 
 const keepFocus = (event: MouseEvent) => event.preventDefault()
 
 /**
- * "Jump to latest", placed like the Mac's: a 34 px circle centered 32 px from
+ * "Jump to latest" (first back to a reply the reader jumped from), placed like the Mac's: a 34 px circle centered 32 px from
  * the trailing edge, 10 px above the bottom inset. Always mounted and
  * absolutely positioned, so showing it shifts nothing.
  */
@@ -253,7 +232,7 @@ function LatestButton(props: { surface: TimelineSurface }) {
         onClick={(event) => {
           // Reached by keyboard: it hides on the way down, so the list takes the focus it has.
           if (event.currentTarget.matches(":focus")) props.surface.focus()
-          props.surface.controller.jumpToLatest()
+          props.surface.controller.jumpDown()
         }}
         style={styles.latestButton}
       />
@@ -299,6 +278,8 @@ const styles = stylex.create({
     position: "relative",
     isolation: "isolate",
     overflow: "hidden",
+    // What a row shows beside its bubble goes by the list's width (`message/RowActions.tsx`).
+    containerType: "inline-size",
     minWidth: 0,
     minHeight: 0,
     blockSize: "100%",
@@ -348,6 +329,13 @@ const styles = stylex.create({
     display: "flow-root",
     flexShrink: 0,
     isolation: "isolate",
+  },
+  // Quiet, and in line with the text of a message beside an avatar.
+  broken: {
+    margin: 0,
+    paddingBlock: space.xs,
+    paddingInlineStart: 64,
+    color: color.secondaryLabel,
   },
   flash: {
     position: "absolute",

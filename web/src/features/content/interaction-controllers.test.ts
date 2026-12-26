@@ -275,15 +275,15 @@ describe("ContentMemo", () => {
         },
         attachments: [{ kind: "externalTask", id: "9" as never, taskId: "T-1", application: "linear", title: "Fix" }],
         actions: [[{ actionId: "x", text: "Do", style: "default", action: { kind: "callback" } }]],
-        via: { kind: "app", app: "claude-code", name: "Claude Code" },
+        replies: { kind: "reply", chatId: "77" as never, count: 2, hasUnread: false, recentUserIds: ["2" as never] },
       })
     const first = memo.read(base(), env)
     const second = memo.read({ ...base(), reactions: [{ emoji: "👍", count: 1, mine: true }] }, env)
     expect(second).toBe(first)
-    expect(first.via?.tooltip).toBe("Ada sent this using Claude Code, an AI agent.")
     expect(hasContent(first)).toBe(true)
-    const third = memo.read({ ...base(), via: { kind: "app", app: "codex", name: "Codex" } }, env)
+    const third = memo.read({ ...base(), replies: { ...base().replies!, count: 3 } }, env)
     expect(third).not.toBe(first)
+    expect(third.replies?.label).toBe("3 replies")
     expect(third.attachments).toBe(first.attachments)
     expect(third.buttons).toBe(first.buttons)
   })

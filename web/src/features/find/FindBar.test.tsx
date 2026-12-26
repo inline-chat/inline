@@ -8,7 +8,7 @@
 import type { FindInChatHit } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { manualTime } from "@inline/reactive"
-import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { FindBar } from "./FindBar"
 import { FindInChatModel } from "./find-model"
@@ -32,7 +32,6 @@ const microtasks = async (rounds = 10) => {
 
 let mounted: Mounted | undefined
 let model: FindInChatModel | undefined
-let counter: RenderCounter | undefined
 let reports: string[] = []
 
 beforeEach(() => {
@@ -47,7 +46,6 @@ afterEach(() => {
   mounted = undefined
   model?.dispose()
   model = undefined
-  counter?.dispose()
   vi.restoreAllMocks()
   expect(reports).toEqual([])
 })
@@ -78,7 +76,7 @@ describe("FindBar", () => {
     expect(input()).toBeNull()
   })
 
-  it("searches what is typed, lists the matches, and steps through them updating two rows", async () => {
+  it("searches what is typed, lists the matches, and steps through them in place", async () => {
     const { find, time } = setup()
     update(() => find.open())
     const field = input()!
@@ -96,16 +94,33 @@ describe("FindBar", () => {
     expect(selected()).toEqual([options()[0]])
 
     const rows = options()
-    counter = createRenderCounter()
     // The arrows move through the list while it shows (the field's key handling).
     update(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })))
     expect(selected()).toEqual([rows[1]])
     expect(options()).toEqual(rows)
-    expect(counter.countPrefix("find:row")).toBe(0)
 
     // Next hides the list and shows the match in the chat.
     update(() => find.next())
     expect(options()).toHaveLength(0)
+  })
+
+  it("Next Match keeps the focus at the last match, so the keyboard is not thrown out of the bar", async () => {
+    const { find, time } = setup()
+    update(() => find.open())
+    const next = () => mounted!.container.querySelector<HTMLButtonElement>('button[aria-label^="Next Match"]')!
+    // With nothing to search for it is no stop for Tab.
+    expect(next().disabled).toBe(true)
+    update(() => {
+      input()!.value = "deploy"
+      input()!.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    update(() => time.advance(120))
+    await microtasks()
+    update(() => {})
+    expect([next().disabled, next().getAttribute("aria-disabled")]).toEqual([false, null])
+    for (let press = 0; press < 4; press++) update(() => next().click())
+    expect(find.canGoOlder.peek()).toBe(false)
+    expect([next().disabled, next().getAttribute("aria-disabled")]).toEqual([false, "true"])
   })
 
   it("closes on Escape from a bar button", () => {
@@ -114,6 +129,24 @@ describe("FindBar", () => {
     const button = mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Close Search (Esc)"]')!
     update(() => button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))
     expect(find.isOpen.peek()).toBe(false)
+  })
+
+  it("waits for an input method's word: no search for half of it, and its keys do nothing here", () => {
+    const { find } = setup()
+    update(() => find.open())
+    const field = input()!
+    const fire = (event: Event) => update(() => field.dispatchEvent(event))
+    fire(new CompositionEvent("compositionstart", { bubbles: true }))
+    field.value = "ni"
+    fire(new InputEvent("input", { bubbles: true }))
+    expect(find.query.peek()).toBe("")
+    // Some browsers say nothing of the composition on the key itself.
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    fire(enter)
+    expect(enter.defaultPrevented).toBe(false)
+    field.value = "\u4f60"
+    fire(new CompositionEvent("compositionend", { bubbles: true }))
+    expect(find.query.peek()).toBe("\u4f60")
   })
 
   it("stays open when Escape cancels an input method's word, also in Safari, where the key comes after it", () => {

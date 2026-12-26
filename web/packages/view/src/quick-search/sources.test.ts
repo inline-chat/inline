@@ -64,20 +64,23 @@ describe("createRowLocalSource", () => {
     expect(chats[1]).toMatchObject({ pinned: true, spaceId: design.id })
   })
 
-  it("carries the sidebar's avatar: a person's colour and photo, a thread's title", () => {
+  it("carries the sidebar's picture: a person's colour and photo, a thread's emoji or symbol", () => {
     const ada = { ...user(7, "Ada", "Lovelace"), photoUrl: "https://cdn.example/a.jpg" } as UserRow
     const source = createRowLocalSource(
       signal(
         rowsOf({
-          chats: [chat(1, { title: " Plans " }), chat(2), chat(3, { peerUserId: userId(7) }), chat(4, { peerUserId: userId(8) })],
+          chats: [chat(1, { title: " Plans ", emoji: "🗓️" }), chat(2, { parentMessageId: "9" as never }), chat(3, { peerUserId: userId(7) }), chat(4, { peerUserId: userId(8) })],
           dialogs: [dialog(1), dialog(2), dialog(3, { peerUserId: userId(7) }), dialog(4, { peerUserId: userId(8) })],
           users: [ada, user(8, "Bo")],
         }),
       ),
     )
-    const avatars = Object.fromEntries(source.chats.get().map((candidate) => [candidate.chatId, candidate.avatar]))
-    expect(avatars["1"]).toEqual({ seed: "Plans" })
-    expect(avatars["2"]).toEqual({ seed: "New thread" })
+    const chats = source.chats.get()
+    expect(chats[0]).toMatchObject({ emoji: "🗓️" })
+    expect(chats[1]).toMatchObject({ reply: true })
+    const avatars = Object.fromEntries(chats.map((candidate) => [candidate.chatId, candidate.avatar]))
+    expect(avatars["1"]).toBeUndefined()
+    expect(avatars["2"]).toBeUndefined()
     expect(avatars["3"]).toEqual({ seed: userAvatarSeed(ada), photoUrl: "https://cdn.example/a.jpg" })
     expect(avatars["4"]).toEqual({ seed: userAvatarSeed(user(8, "Bo")) })
   })

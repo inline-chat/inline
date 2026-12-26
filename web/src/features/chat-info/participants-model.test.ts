@@ -1,5 +1,6 @@
-import type { ChatRow, UserGroupRow, UserRow } from "@inline/core-protocol"
+import type { ChatRow, QueryDescriptor, RowKey, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { memberRowId, rowKey } from "@inline/core-protocol"
+import type { ChatID } from "@inline/ids"
 import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId } from "@inline/ids"
 import { effect } from "@inline/reactive"
 import { afterEach, describe, expect, it } from "vitest"
@@ -68,6 +69,47 @@ const observe = (m: ParticipantsModel) =>
     m.status.get()
     m.access.get()
   })
+
+describe("participants: the first frame", () => {
+  const open = async (chatId: ChatID, query: QueryDescriptor, answered = true) => {
+    const t = await setup()
+    const chat = t.client.subscribe({ kind: "chat", chatId })
+    const resident = t.client.subscribe(query)
+    if (answered) await t.flush()
+    model = createParticipantsModel({ client: t.client, chatId, viewerId: me, clock: t.time, resident })
+    return { t, chat, resident }
+  }
+
+  it("has the people the open chat already shows, and keeps its rows when its own answer comes", async () => {
+    const { t, resident } = await open(cid(10), { kind: "chatParticipants", chatId: cid(10) })
+    const lists: (readonly RowKey[])[] = []
+    const stop = effect(() => void lists.push(model!.ids.get()))
+    expect(lists[0]).toHaveLength(4)
+    expect(model!.status.peek()).toBe("ready")
+    expect(model!.counts.peek()).toEqual({ people: 3, groups: 1 })
+    await t.flush()
+    expect(lists).toHaveLength(1)
+    // The chat's subscription is the chat's: it lives on without this model, and this model without it.
+    resident.unsubscribe()
+    t.core.setParticipants(cid(10), [me])
+    await t.flush()
+    expect(model!.ids.peek()).toHaveLength(2)
+    stop()
+  })
+
+  it("has a public thread's members too, and leaves the chat's subscription alone when it closes", async () => {
+    const { t } = await open(cid(20), { kind: "spaceMembers", spaceId: space })
+    expect(model!.ids.peek()).toHaveLength(4)
+    model!.dispose()
+    expect(t.core.subsOf("spaceMembers")).toHaveLength(1)
+  })
+
+  it("does not show a list of somebody else, nor one not answered yet", async () => {
+    await open(cid(20), { kind: "chatParticipants", chatId: cid(10) })
+    expect(model!.status.peek()).toBe("pending")
+    expect(model!.ids.peek()).toEqual([])
+  })
+})
 
 describe("participants: the Mac's fallbacks", () => {
   it("lists a private thread's own participants, groups first, then people by name", async () => {

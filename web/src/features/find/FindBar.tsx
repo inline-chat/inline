@@ -16,7 +16,6 @@
 
 import type { MessageID } from "@inline/ids"
 import { attach, createModel } from "@inline/reactive/solid"
-import { countRender } from "@inline/reactive/solid/testing"
 import { Avatar, Button, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -26,7 +25,7 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import type { Platform } from "@inline/view"
+import type { OS } from "@inline/view"
 import * as stylex from "@stylexjs/stylex"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
@@ -38,7 +37,7 @@ import { ariaShortcut, listHeight, shortcutHint } from "./present"
 export type FindBarProps = {
   /** The chat pane's `FindInChatModel`. */
   readonly model: FindInChatModel
-  readonly platform: Platform
+  readonly platform: OS
   /** The sender of a match, for its preview (see `FindBarControllerOptions.sender`). */
   readonly sender?: FindBarControllerOptions["sender"]
   /** Wall clock in milliseconds. */
@@ -47,7 +46,6 @@ export type FindBarProps = {
 }
 
 export function FindBar(props: FindBarProps) {
-  countRender("find:bar")
   // Keyed on the model: the bar's controller is built for one model.
   return (
     <Show when={props.model.isOpen.get() ? props.model : undefined} keyed>
@@ -89,9 +87,9 @@ function OpenFindBar(props: FindBarProps) {
 // The field row
 
 function Field(props: { controller: FindBarController; placeholder: string }) {
-  countRender("find:field")
   const model = () => props.controller.model
   const showsResults = () => model().showsResults.get()
+  const empty = () => model().query.get().length === 0
   const nextHint = () => shortcutHint(findShortcuts.findNext, props.controller.platform)
   const previousHint = () => shortcutHint(findShortcuts.findPrevious, props.controller.platform)
   return (
@@ -119,7 +117,8 @@ function Field(props: { controller: FindBarController; placeholder: string }) {
           label={nextHint() ? `Next Match (${nextHint()})` : "Next Match"}
           aria-keyshortcuts={ariaShortcut(findShortcuts.findNext, props.controller.platform)}
           icon={<ChevronUpGlyph />}
-          disabled={!model().canGoOlder.get()}
+          disabled={empty()}
+          busy={!model().canGoOlder.get()}
           onPointerDown={keepFocus}
           onClick={() => model().next()}
         />
@@ -128,7 +127,8 @@ function Field(props: { controller: FindBarController; placeholder: string }) {
           label={previousHint() ? `Previous Match (${previousHint()})` : "Previous Match"}
           aria-keyshortcuts={ariaShortcut(findShortcuts.findPrevious, props.controller.platform)}
           icon={<ChevronDownGlyph />}
-          disabled={!model().canGoNewer.get()}
+          disabled={empty()}
+          busy={!model().canGoNewer.get()}
           onPointerDown={keepFocus}
           onClick={() => model().previous()}
         />
@@ -136,7 +136,7 @@ function Field(props: { controller: FindBarController; placeholder: string }) {
           size="small"
           label={showsResults() ? "Show in Chat" : "Show as List"}
           icon={showsResults() ? <BubbleGlyph /> : <ListGlyph />}
-          disabled={model().query.get().length === 0}
+          disabled={empty()}
           onPointerDown={keepFocus}
           onClick={() => model().toggleResults()}
         />
@@ -155,7 +155,6 @@ const keepFocus = (event: { preventDefault(): void; button: number }) => {
 // The previews panel
 
 function Panel(props: { controller: FindBarController }) {
-  countRender("find:panel")
   const model = () => props.controller.model
   const hits = () => model().hits.get()
   const footer = () => model().loadingMore.get() || model().pagingFailed.get() || !model().indexComplete.get()
@@ -211,7 +210,6 @@ function EmptyState(props: { state: string; onRetry: () => void }) {
 }
 
 function Rows(props: { controller: FindBarController; hits: readonly FindHit[]; stale: boolean; height: number }) {
-  countRender("find:rows")
   const range = () => props.controller.window.get()
   const setSize = () => (props.controller.model.hasOlder.get() ? -1 : props.hits.length)
   // The hits in the window, with their places in the whole list.
@@ -236,7 +234,6 @@ function Rows(props: { controller: FindBarController; hits: readonly FindHit[]; 
 }
 
 function Row(props: { controller: FindBarController; hit: FindHit; index: number; setSize: number }) {
-  countRender("find:row")
   const active = () => props.controller.isActive(props.hit.messageId as MessageID).get()
   // Cached per hit object by the controller.
   const presentation = () => props.controller.present(props.hit)

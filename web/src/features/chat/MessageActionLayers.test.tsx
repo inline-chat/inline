@@ -3,7 +3,8 @@ import { signal } from "@inline/reactive"
 import { mount, type Mounted } from "@inline/reactive/solid/testing"
 import { DialogController } from "@inline/ui"
 import { afterEach, expect, it, vi } from "vitest"
-import type { MessageActions, MessageLayers } from "./message-actions"
+import { createEmojiServices } from "../emoji"
+import type { MessageLayers } from "./message-layers"
 import { MessageActionLayers } from "./MessageActionLayers"
 
 const avatars = vi.hoisted(() => [] as { name: string; seed?: string; src?: string }[])
@@ -30,8 +31,10 @@ afterEach(() => mounted?.unmount())
 
 it("Forward draws each chat with the sidebar's colour seed and photo", () => {
   const none = signal(undefined)
-  const actions = { forwardTargets: none, pendingConfirm: none, pickerTarget: none } as unknown as MessageActions
   const layers = {
+    forwardTargets: none,
+    pendingConfirm: none,
+    pickerTarget: none,
     picker: { trigger: {}, content: { attach: () => () => {} } },
     confirm: new DialogController(),
     forward: new DialogController(),
@@ -40,7 +43,7 @@ it("Forward draws each chat with the sidebar's colour seed and photo", () => {
     { chatId: "1012", title: "Release notes", archived: false, avatar: { seed: "Release notes" } },
     { chatId: "1013", title: "Ada L", archived: false, avatar: { seed: "Ada Lovelace", photoUrl: "https://cdn.example/a.jpg" } },
   ] as never[])
-  mounted = mount(() => <MessageActionLayers actions={actions} layers={layers} chats={chats} />)
+  mounted = mount(() => <MessageActionLayers layers={layers} emoji={createEmojiServices()} chats={chats} />)
   expect(avatars.map(({ seed, src }) => ({ seed, src }))).toEqual([
     { seed: "Release notes", src: undefined },
     { seed: "Ada Lovelace", src: "https://cdn.example/a.jpg" },

@@ -1,6 +1,6 @@
 /**
  * Keeps the platform badge equal to the session's count of prominent unread
- * chats (feature-map rule 9, the Mac `DockBadgeService`). The platform's
+ * chats (the Mac `DockBadgeService`). The platform's
  * badge applies the Mac debounce: decreases at once, increases after 500 ms.
  *
  * The first value after sign-in is applied at once, as is the value after the

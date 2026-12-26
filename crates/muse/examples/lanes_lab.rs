@@ -231,7 +231,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let inline = Arc::new(Recorder::default());
     let store = Arc::new(RelayStore::open_in_memory()?);
-    let relay = Arc::new(Relay::new(
+    let relay = Relay::new(
         connector,
         inline.clone(),
         store,
@@ -242,7 +242,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             request_salt: format!("muse-lanes-lab-{}", std::process::id()),
             mirror_owner_default: true,
         },
-    ));
+    );
+    let relay = Arc::new(relay.with_other_chats());
     relay.recover().await?;
     let (stop, stopped) = watch::channel(false);
     let runner = {

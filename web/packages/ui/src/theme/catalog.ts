@@ -60,15 +60,5 @@ export const REPLY_PANE_TINT_FRACTION = 0.025
 /** `Theme.resolvedSecondaryBubbleLinkColor`: light caps brightness; dark keeps 48% saturation and lifts brightness. */
 export const BUBBLE_LINK = { lightMaxBrightness: 0.88, darkSaturation: 0.48, darkMinBrightness: 0.9, darkLift: 0.15 }
 
-/**
- * `AppThemePreset(migratingLegacyIOSIdentifier:)`: older iOS theme names map
- * to Pastel, anything else unknown to System.
- */
-export const LEGACY_THEME_IDS: Record<string, ThemeId> = {
-  CatppuccinMocha: "pastel",
-  PeonyPink: "pastel",
-  Orchid: "pastel",
-}
-
 export const isThemeId = (value: unknown): value is ThemeId =>
   typeof value === "string" && (THEME_IDS as readonly string[]).includes(value)

@@ -2,62 +2,68 @@ extension WhatsNewAnnouncement {
   /// Shown once after updating to a build that carries it. Set to nil for releases
   /// that don't need one, and give each new announcement a new id.
   public static let current: WhatsNewAnnouncement? = WhatsNewAnnouncement(
-    id: "2026-11-24-highlights",
+    id: "2026-12-25-highlights",
     items: [
       WhatsNewItem(
         systemImage: "list.bullet.rectangle",
-        title: String(localized: "A Faster Message List"),
-        detail: String(localized: "Chats scroll more smoothly and open faster, with new animations for sending, reactions and new messages."),
-        platforms: .iOS
+        title: String(localized: "A New Message List"),
+        detail: String(localized: "Chats scroll more smoothly and open faster, and agent replies grow line by line."),
+        platforms: .macOS
       ),
       WhatsNewItem(
-        systemImage: "magnifyingglass",
-        title: String(localized: "Search All Your Messages"),
-        detail: String(localized: "Quick Search finds messages from every chat, and Command-F searches the one you're in."),
+        systemImage: "checkmark.circle",
+        title: String(localized: "Acks on Each Message"),
+        detail: String(localized: "Every message has its own Ack now, and you can take yours back.")
+      ),
+      WhatsNewItem(
+        systemImage: "bell.badge",
+        title: String(localized: "Reply From a Notification"),
+        detail: String(localized: "Type your answer or press a bot's button right in the notification."),
+        platforms: .macOS
+      ),
+      WhatsNewItem(
+        systemImage: "face.smiling",
+        title: String(localized: "A New Message Menu"),
+        detail: String(localized: "Right-click a message for quick reactions above the menu."),
         platforms: .macOS
       ),
       WhatsNewItem(
         systemImage: "magnifyingglass",
-        title: String(localized: "Search All Your Messages"),
-        detail: String(localized: "Search finds messages from every chat, even ones this device never loaded."),
+        title: String(localized: "Search and Select Messages"),
+        detail: String(localized: "Search inside a chat from Chat Info, and select several messages to copy, forward or delete them together."),
         platforms: .iOS
       ),
       WhatsNewItem(
-        systemImage: "text.quote",
-        title: String(localized: "Quote Replies"),
-        detail: String(localized: "Select part of a message and choose Quote to reply to just those words.")
+        systemImage: "square.and.arrow.up",
+        title: String(localized: "A Better Share Sheet"),
+        detail: String(localized: "Share up to 30 photos, videos and files at once, with a preview before you send."),
+        platforms: .iOS
       ),
       WhatsNewItem(
-        systemImage: "at",
-        title: String(localized: "Unread Mentions and Reactions"),
-        detail: String(localized: "Badges and jump buttons take you to them, and chats open at your first unread message.")
+        systemImage: "square.grid.2x2",
+        title: String(localized: "Widgets"),
+        detail: String(localized: "Add Inbox, New Thread or Chat to your Home Screen."),
+        platforms: .iOS
       ),
       WhatsNewItem(
-        systemImage: "photo.stack",
-        title: String(localized: "Albums"),
-        detail: String(localized: "Photos, videos and files you send together arrive as one album.")
+        systemImage: "terminal",
+        title: String(localized: "Open Your Claude and Codex Sessions"),
+        detail: String(localized: "Send /sessions in your chat with Claude or Codex to continue a session from your computer in its own thread.")
       ),
       WhatsNewItem(
-        systemImage: "character.cursor.ibeam",
-        title: String(localized: "Select and Copy Across Messages"),
-        detail: String(localized: "Drag to select text across messages, and paste it elsewhere with its formatting intact."),
-        platforms: .macOS
+        systemImage: "globe",
+        title: String(localized: "Inline in Your Language"),
+        detail: String(localized: "Now in Chinese, Japanese, Korean, Spanish, French, German, Portuguese, Arabic and Persian.")
       ),
       WhatsNewItem(
-        systemImage: "textformat.size",
-        title: String(localized: "Text Size and Fonts"),
-        detail: String(localized: "Use View › Make Text Bigger or Smaller, and pick fonts and line spacing in Appearance settings."),
-        platforms: .macOS
+        systemImage: "translate",
+        title: String(localized: "Translation That Knows What You Read"),
+        detail: String(localized: "Choose the languages you read, and the translate button appears in chats that are mostly in another one.")
       ),
       WhatsNewItem(
-        systemImage: "checklist",
-        title: String(localized: "Agents You Can Act On"),
-        detail: String(localized: "Approve plans and answer agents from cards, and choose per bot how much of their work you see.")
-      ),
-      WhatsNewItem(
-        systemImage: "location.slash",
-        title: String(localized: "Photos Without Hidden Details"),
-        detail: String(localized: "Photos and videos are sent without location or camera details. Turn on Original to send the untouched file.")
+        systemImage: "play.rectangle",
+        title: String(localized: "Videos and Audio Play in the Chat"),
+        detail: String(localized: "Videos play silently in the message list, and long ones remember where you left off.")
       ),
     ]
   )

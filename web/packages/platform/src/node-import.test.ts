@@ -12,7 +12,6 @@ const BROWSER_GLOBALS = [
   "indexedDB",
   "matchMedia",
   "requestAnimationFrame",
-  "showSaveFilePicker",
   "history",
   "screen",
   "self",

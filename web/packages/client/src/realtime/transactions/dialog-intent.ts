@@ -8,11 +8,19 @@ export type DialogIntentId = number
 export type DialogIntentField = DialogStateField
 export type DialogIntentSnapshot = DialogState
 
+/**
+ * One field of a dialog that was changed here: what it was before, as far as
+ * the server is known to agree, and the changes it has not answered, oldest
+ * first. A refused change gives way to the one before it, and the last one to
+ * what the server has.
+ */
+type PendingField = {
+  agreed: unknown
+  changes: { id: DialogIntentId; value: unknown }[]
+}
+
 let nextIntentId = Date.now()
-const latestIntentByDatabase = new WeakMap<
-  Db,
-  Map<string, Map<DialogIntentField, DialogIntentId>>
->()
+const pendingByDatabase = new WeakMap<Db, Map<string, Map<DialogIntentField, PendingField>>>()
 
 const peerIdentity = (peer: InputPeer) => {
   if (peer.type.oneofKind === "user") return `user:${peer.type.user.userId}`
@@ -21,13 +29,15 @@ const peerIdentity = (peer: InputPeer) => {
 }
 
 const intentsFor = (db: Db) => {
-  let intents = latestIntentByDatabase.get(db)
+  let intents = pendingByDatabase.get(db)
   if (!intents) {
     intents = new Map()
-    latestIntentByDatabase.set(db, intents)
+    pendingByDatabase.set(db, intents)
   }
   return intents
 }
+
+const ownerOf = (pending: PendingField) => pending.changes.at(-1)!
 
 /** The dialog changes here, or the server's answer to that is in: a copy asked for before is older (`upsertDialog`). */
 const noteDialog = (db: Db, peer: InputPeer, fields: readonly DialogIntentField[]) => {
@@ -38,17 +48,27 @@ const noteDialog = (db: Db, peer: InputPeer, fields: readonly DialogIntentField[
 /** Orders every full-dialog mutation, even when the RPC methods differ. */
 export const nextDialogIntentId = (): DialogIntentId => ++nextIntentId
 
+/** `previous` and `optimistic`: the fields before the change and after it, when the dialog is here. */
 export const registerDialogIntent = (
   db: Db,
   peer: InputPeer,
   intentId: DialogIntentId,
   fields: readonly DialogIntentField[],
+  previous: DialogIntentSnapshot | null | undefined,
+  optimistic: DialogIntentSnapshot | undefined,
 ) => {
   noteDialog(db, peer, fields)
   const intents = intentsFor(db)
   const identity = peerIdentity(peer)
-  const fieldIntents = intents.get(identity) ?? new Map()
-  for (const field of fields) fieldIntents.set(field, intentId)
+  const fieldIntents: Map<DialogIntentField, PendingField> = intents.get(identity) ?? new Map()
+  for (const field of fields) {
+    const change = { id: intentId, value: optimistic?.[field] }
+    const pending = fieldIntents.get(field)
+    if (pending && ownerOf(pending).id === intentId) continue
+    // Not what the last change here made it: somebody else changed it since, and that is what the server has.
+    if (pending && (!previous || previous[field] === ownerOf(pending).value)) pending.changes.push(change)
+    else fieldIntents.set(field, { agreed: previous?.[field], changes: [...(pending?.changes ?? []).map(({ id }) => ({ id, value: previous?.[field] })), change] })
+  }
   intents.set(identity, fieldIntents)
 }
 
@@ -64,7 +84,7 @@ export const hasOtherDialogIntent = (
   intentId: DialogIntentId,
 ) => {
   const fields = intentsFor(db).get(peerIdentity(peer))
-  return fields != null && Array.from(fields.values()).some((id) => id !== intentId)
+  return fields != null && Array.from(fields.values()).some((pending) => ownerOf(pending).id !== intentId)
 }
 
 /**
@@ -79,18 +99,25 @@ export const unansweredDialogState = (db: Db, dialog: Dialog): DialogIntentSnaps
   return fields ? snapshotDialogIntent(dialog, Array.from(fields.keys())) : {}
 }
 
+/** `accepted`: the server has the change, and with it what came before; a refused one is taken out alone. */
 const completeFields = (
   db: Db,
   peer: InputPeer,
   intentId: DialogIntentId,
   fields: readonly DialogIntentField[],
+  accepted: boolean,
 ) => {
   const intents = intentsFor(db)
   const identity = peerIdentity(peer)
   const fieldIntents = intents.get(identity)
   if (!fieldIntents) return
   for (const field of fields) {
-    if (fieldIntents.get(field) === intentId) fieldIntents.delete(field)
+    const pending = fieldIntents.get(field)
+    const index = pending?.changes.findIndex(({ id }) => id === intentId) ?? -1
+    if (!pending || index < 0) continue
+    if (accepted) pending.agreed = pending.changes[index]!.value
+    pending.changes.splice(accepted ? 0 : index, accepted ? index + 1 : 1)
+    if (pending.changes.length === 0) fieldIntents.delete(field)
   }
   if (fieldIntents.size === 0) intents.delete(identity)
 }
@@ -103,7 +130,7 @@ export const leaveDialogIntentResult = (
   fields: readonly DialogIntentField[],
 ) => {
   noteDialog(db, peer, fields)
-  completeFields(db, peer, intentId, fields)
+  completeFields(db, peer, intentId, fields, true)
 }
 
 /** Applies a full server dialog without erasing another pending optimistic intent. */
@@ -115,15 +142,15 @@ export const applyDialogIntentResult = (
   apply: () => void,
 ) => {
   const before = dialogForPeer(db, peer)
-  completeFields(db, peer, intentId, fields)
+  completeFields(db, peer, intentId, fields, true)
   apply()
   noteDialog(db, peer, fields)
   const after = dialogForPeer(db, peer)
   const fieldIntents = intentsFor(db).get(peerIdentity(peer))
   if (before && after && fieldIntents) {
     const protectedState: DialogIntentSnapshot = {}
-    for (const [field, owner] of fieldIntents) {
-      if (owner !== intentId) {
+    for (const [field, pending] of fieldIntents) {
+      if (ownerOf(pending).id !== intentId) {
         Object.assign(protectedState, { [field]: before[field] })
       }
     }
@@ -133,32 +160,30 @@ export const applyDialogIntentResult = (
   }
 }
 
-/** Rolls back only fields still showing this exact optimistic recipe. */
+/**
+ * Takes a refused change back where the dialog still shows it: a later change
+ * or notice wins. What shows then is the change before it that is still to be
+ * answered, or what the server has.
+ */
 export const failDialogIntent = (
   db: Db,
   peer: InputPeer,
   intentId: DialogIntentId,
   fields: readonly DialogIntentField[],
-  previous: DialogIntentSnapshot | null | undefined,
-  optimistic: DialogIntentSnapshot | undefined,
 ) => {
   const dialog = dialogForPeer(db, peer)
-  const fieldIntents = intentsFor(db).get(peerIdentity(peer))
-  if (!dialog || !fieldIntents || previous == null || !optimistic) {
-    completeFields(db, peer, intentId, fields)
-    return
-  }
-  const rollback: DialogIntentSnapshot = {}
-  for (const field of fields) {
-    if (
-      fieldIntents.get(field) === intentId &&
-      dialog[field] === optimistic[field]
-    ) {
-      Object.assign(rollback, { [field]: previous[field] })
-    }
-  }
-  if (Object.keys(rollback).length > 0) {
-    db.replace({ ...dialog, ...rollback })
-  }
-  completeFields(db, peer, intentId, fields)
+  const before = new Map(intentsFor(db).get(peerIdentity(peer)))
+  const shown = fields.filter((field) => {
+    const pending = before.get(field)
+    return pending && ownerOf(pending).id === intentId && dialog?.[field] === ownerOf(pending).value
+  })
+  completeFields(db, peer, intentId, fields, false)
+  if (!dialog || shown.length === 0) return
+  const rollback = Object.fromEntries(
+    shown.map((field) => {
+      const pending = before.get(field)!
+      return [field, pending.changes.length > 0 ? ownerOf(pending).value : pending.agreed]
+    }),
+  )
+  db.replace({ ...dialog, ...rollback })
 }

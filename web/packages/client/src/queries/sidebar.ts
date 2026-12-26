@@ -11,6 +11,8 @@
  * - Pinned first, ordered by `pinnedOrder` (present before absent, then
  *   lexical). Then `inbox` orders by `order` the same way (the Mac's default
  *   "opened order"), and `all` and `archived` by last activity, newest first.
+ * - A chat being opened has no order from the server yet (`~local:…`): it
+ *   stands on top of the open ones, where the server puts it.
  * - Every tie falls back to dialog ID, descending.
  */
 import { compareInlineIds, type SpaceID } from "@inline/ids"
@@ -61,6 +63,8 @@ const byOrderKey = (
   return tie()
 }
 
+const isOpening = (entry: SidebarEntry) => entry.dialog.order?.startsWith("~local:") === true
+
 export const compareSidebarEntries =
   (mode: SidebarMode) =>
   (left: SidebarEntry, right: SidebarEntry): number => {
@@ -72,6 +76,9 @@ export const compareSidebarEntries =
       return byOrderKey(left.dialog.pinnedOrder, right.dialog.pinnedOrder, tie)
     }
     if (mode === "inbox") {
+      const leftOpening = isOpening(left)
+      if (leftOpening !== isOpening(right)) return leftOpening ? -1 : 1
+      if (leftOpening) return tie()
       return byOrderKey(left.dialog.order, right.dialog.order, tie)
     }
     if (left.activity !== right.activity) return right.activity - left.activity

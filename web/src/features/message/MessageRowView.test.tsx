@@ -1,15 +1,15 @@
 // @vitest-environment happy-dom
 import type { MessageRow, ReactionSummary } from "@inline/core-protocol"
-import { highlightTextDocument } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { PIN_ATTRIBUTE } from "../timeline/sticky-attributes"
 import { slottedContent, type ContentPlan } from "./content-slots"
+import { MessageActionsController } from "./actions"
 import type { FindRanges } from "./find"
 import { type MessageRowContext, MessageRowSignalView } from "./MessageRowView"
-import type { MessageTimes } from "./presentation"
+import { type MessageTimes, presentVia } from "./presentation"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
 
@@ -27,6 +27,7 @@ const message = (text: string, extra: Partial<MessageRow> = {}): MessageRow => (
   ...extra,
 })
 const reaction = (emoji: string, count: number, mine = false): ReactionSummary => ({ emoji, count, mine })
+const noContent: ContentPlan = { forward: false, picture: false, file: false, blocks: false, below: false, outside: false, sticker: false, noBubble: false }
 const times: MessageTimes = { time: () => "12:00", tooltip: () => "" }
 
 let mounted: Mounted | undefined
@@ -82,6 +83,16 @@ describe("MessageRowSignalView", () => {
     expect(chip?.textContent).toBe("👍3")
   })
 
+  it("says Failed where the time stands when a message was not sent, and the time again once it is", () => {
+    const row = signal<MessageRow | undefined>(message("Hello", { out: true, state: "failed" }))
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {} }} />)
+    const said = () => rowElement()!.textContent!.replace("Hello", "")
+    const state = () => mounted!.container.querySelector("[data-glyph]")?.getAttribute("aria-label")
+    expect([said(), state()]).toEqual(["Failed", "Failed to send"])
+    update(() => row.set(message("Hello", { out: true, state: "sent" })))
+    expect([said(), state()]).toEqual(["12:00", "Sent"])
+  })
+
   it("opens the sender from their name, a button, and from their avatar", () => {
     const sender = { userId: "2" as UserID, name: "Dena", fullName: "Dena Lee", seed: "2", color: "#c00" }
     const opened: string[] = []
@@ -100,6 +111,27 @@ describe("MessageRowSignalView", () => {
     expect(name()?.disabled).toBe(true)
   })
 
+  it("shows the hover buttons beside the bubble, on its inner side, while the row is active", () => {
+    const actions = new MessageActionsController({ actionsFor: () => [{ id: "react", label: "Add Reaction", icon: "react", quick: true, enabled: true, run: () => {} }] })
+    const place = (row: Partial<MessageRow>, isDM: boolean) => {
+      mounted?.unmount()
+      mounted = mount(() => <MessageRowSignalView row={signal<MessageRow | undefined>(message("Hello", row))} firstInGroup lastInGroup context={{ times, isDM, handlers: {}, actions }} />)
+      const bar = () => mounted!.container.querySelector("[data-message-bubble] [role=toolbar]")
+      expect(bar()).toBeNull()
+      update(() => actions.setHovered("7:1"))
+      expect([...bar()!.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual(["Add Reaction", "More Actions"])
+      const side = [...bar()!.parentElement!.classList].at(-1)
+      update(() => actions.setHovered(null))
+      expect(bar()).toBeNull()
+      return side
+    }
+    expect(place({}, true)).toBe("afterBubble")
+    // An avatar stands before the bubble.
+    expect(place({}, false)).toBe("afterBubbleInset")
+    expect(place({ out: true }, false)).toBe("beforeBubble")
+    actions.dispose()
+  })
+
   it("an equal row changes nothing in the DOM", () => {
     const row = signal<MessageRow | undefined>(message("Hello", { reactions: [reaction("👍", 1)] }))
     const context: MessageRowContext = { times, isDM: true, handlers: {} }
@@ -112,7 +144,7 @@ describe("MessageRowSignalView", () => {
   it("marks find ranges from the row's signal and drops them again", () => {
     const row = signal<MessageRow | undefined>(message("Hello world"))
     const ranges = signal<FindRanges | undefined>(undefined)
-    const context: MessageRowContext = { times, isDM: true, handlers: {}, highlightRangesFor: () => ranges, highlightText: () => highlightTextDocument }
+    const context: MessageRowContext = { times, isDM: true, handlers: {}, highlightRangesFor: () => ranges }
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
     const element = rowElement()
     expect(mounted.container.querySelector("mark")).toBeNull()
@@ -124,7 +156,7 @@ describe("MessageRowSignalView", () => {
   })
 
   it("renders content slots, and rebuilds a slot only when its input changes", () => {
-    const plan: ContentPlan = { above: true, below: true, outside: false, replacesText: false, noBubble: false }
+    const plan: ContentPlan = { ...noContent, file: true, below: true }
     const renders: string[] = []
     const content = slottedContent(
       (_message, slot) => {
@@ -135,33 +167,89 @@ describe("MessageRowSignalView", () => {
     )
     const row = signal<MessageRow | undefined>(message("Hello"))
     const ranges = signal<FindRanges | undefined>(undefined)
-    const context: MessageRowContext = { times, isDM: true, handlers: {}, content, highlightRangesFor: () => ranges, highlightText: () => highlightTextDocument }
+    const context: MessageRowContext = { times, isDM: true, handlers: {}, content, highlightRangesFor: () => ranges }
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
-    expect(mounted.container.querySelector("[data-slot=above]")).not.toBeNull()
+    expect(mounted.container.querySelector("[data-slot=file]")).not.toBeNull()
     expect(mounted.container.querySelector("[data-slot=below]")).not.toBeNull()
-    expect(renders.sort()).toEqual(["above", "below"])
+    expect(renders.sort()).toEqual(["below", "file"])
     renders.length = 0
     // Find ranges go to the row's text here (the content does not replace it): no slot is rebuilt.
     update(() => ranges.set([[0, 5]] as unknown as FindRanges))
     expect(renders).toEqual([])
     // A new copy of the message (a reaction) keeps the slots; their content reads the current message.
-    const slot = mounted.container.querySelector("[data-slot=above]")
+    const slot = mounted.container.querySelector("[data-slot=file]")
     update(() => row.set(message("Hello", { reactions: [reaction("🎉", 1)] })))
     expect(renders).toEqual([])
-    expect(mounted.container.querySelector("[data-slot=above]")).toBe(slot)
+    expect(mounted.container.querySelector("[data-slot=file]")).toBe(slot)
+  })
+
+  it("a picture alone has the time on it and its reactions under the bubble; words bring both into the bubble", () => {
+    const plan: ContentPlan = { ...noContent, picture: true }
+    const content = slottedContent((_message, slot) => <span data-slot={slot} />, () => plan)
+    const reactions = [reaction("🎉", 1)]
+    const row = signal<MessageRow | undefined>(message("", { reactions }))
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {}, content }} />)
+    const { container } = mounted
+    const picture = container.querySelector("[data-slot=picture]")!
+    const where = () => {
+      const time = [...container.querySelectorAll("span")].filter((span) => span.childElementCount === 0 && span.textContent === "12:00")
+      const chips = container.querySelector("[aria-label=Reactions]")!
+      return {
+        times: time.length,
+        timeOnPicture: picture.parentElement!.contains(time[0]!),
+        timeByReactions: chips.parentElement!.contains(time[0]!),
+        reactionsInBubble: container.querySelector("[data-message-bubble]")!.contains(chips),
+      }
+    }
+    expect(where()).toEqual({ times: 1, timeOnPicture: true, timeByReactions: false, reactionsInBubble: false })
+    update(() => row.set(message("From the offsite", { reactions })))
+    expect(container.querySelector("[data-slot=picture]")).toBe(picture)
+    expect(where()).toEqual({ times: 1, timeOnPicture: false, timeByReactions: true, reactionsInBubble: true })
+  })
+
+  it("has the time beside one line of words, and under anything longer", () => {
+    const timeIsUnder = (text: string, plan: ContentPlan | null = null) => {
+      const content = slottedContent((_message, slot) => <span data-slot={slot} />, () => plan)
+      const row = signal<MessageRow | undefined>(message(text))
+      mounted?.unmount()
+      mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {}, content }} />)
+      return mounted.container.querySelector(".body")!.classList.contains("bodyStacked")
+    }
+    expect(timeIsUnder("Hello")).toBe(false)
+    expect(timeIsUnder("Hello\nthere")).toBe(true)
+    // A link's preview, and a file without words.
+    expect(timeIsUnder("https://inline.chat", { ...noContent, below: true })).toBe(true)
+    expect(timeIsUnder("", { ...noContent, file: true })).toBe(true)
+  })
+
+  it("says before the time of a run's last message what sent it for its sender", () => {
+    const via = presentVia({ kind: "app", app: "codex", name: "Codex" }, undefined, undefined)
+    const said = (extra: Partial<MessageRow>, lastInGroup: boolean) => {
+      const row = signal<MessageRow | undefined>(message("Done", extra))
+      mounted?.unmount()
+      mounted = mount(() => (
+        <MessageRowSignalView row={row} firstInGroup={false} lastInGroup={lastInGroup} context={{ times, isDM: true, handlers: {} }} via={via} />
+      ))
+      return mounted.container.querySelector(".meta")!.textContent
+    }
+    expect(said({}, true)).toBe("Sent via Codex·12:00")
+    expect(mounted!.container.querySelector(".meta .via")!.getAttribute("title")).toBe("The sender sent this using Codex, an AI agent.")
+    expect(said({}, false)).toBe("12:00")
+    // It was not sent at all.
+    expect(said({ out: true, state: "failed" }, true)).toBe("Failed")
   })
 
   it("hands a slot the current message", () => {
-    const plan: ContentPlan = { above: true, below: false, outside: false, replacesText: false, noBubble: false }
+    const plan: ContentPlan = { ...noContent, file: true }
     const content = slottedContent(
-      (current) => <span data-slot="above">{current().text}</span>,
+      (current) => <span data-slot="file">{current().text}</span>,
       () => plan,
     )
     const row = signal<MessageRow | undefined>(message("Hello"))
     const context: MessageRowContext = { times, isDM: true, handlers: {}, content }
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
     update(() => row.set(message("Hello again")))
-    expect(mounted.container.querySelector("[data-slot=above]")!.textContent).toBe("Hello again")
+    expect(mounted.container.querySelector("[data-slot=file]")!.textContent).toBe("Hello again")
   })
 
   it("calls the reply and reaction handlers with the row's current values", () => {

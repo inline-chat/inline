@@ -716,7 +716,7 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
             ("help", "What this bridge does"),
             ("status", "Show the ChatGPT connection"),
             ("mirror", "Show messages you type in ChatGPT here (on/off)"),
-            ("share", "Let someone else use your Dot (/unshare to stop)"),
+            ("share", "Share your Dot; for now it only answers you"),
         ]
         .into_iter()
         .enumerate()
@@ -751,8 +751,6 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
     }
     commands.extend([
         ("stop", "Stop the current turn"),
-        ("pause", "Pause until you resume"),
-        ("resume", "Go on after a pause"),
         ("queue", "Run a message after the current turn"),
         ("model", "Show or choose the model"),
         ("reasoning", "Show or choose reasoning effort"),

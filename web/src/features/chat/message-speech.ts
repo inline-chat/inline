@@ -2,12 +2,12 @@
  * A message in words, for a screen reader: when it takes focus
  * (`message-keys.ts`) and when it arrives (`message-announcer.ts`). What the
  * row draws beyond text (a photo, a file, the state, reactions) is said.
- * Framework-free; loaded with the content chunk.
+ * Framework-free.
  */
 
 import { previewText, serviceFallbackText, type TimeFormatter } from "@inline/chat-ui"
 import type { MediaContent, MessageRow, ReactionSummary } from "@inline/core-protocol"
-import { statePresentation } from "../message/state"
+import { shownState, statePresentation } from "../message/state"
 
 /** A long answer is cut here; the message itself has the rest. */
 const SPOKEN_GRAPHEMES = 2000
@@ -77,7 +77,7 @@ export const spokenMessage = (input: SpokenMessageInput): string => {
     day.kind === "today" ? time : `${day.text} ${time}`,
     message.editDate === undefined ? undefined : "edited",
     // "Sent" goes without saying; what is still on its way or failed does not.
-    message.state === "sent" ? undefined : statePresentation(message.state, message.out)?.label,
+    shownState(message) === "sent" ? undefined : statePresentation(shownState(message), message.out)?.label,
     spokenReactions(message.reactions, input.emojiName ?? ((emoji) => emoji)),
   ]
   return parts.filter(Boolean).join(", ")

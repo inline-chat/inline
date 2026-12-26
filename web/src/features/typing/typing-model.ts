@@ -31,7 +31,7 @@ export const isDirectChat = (client: StoreClient, chatId: ChatID): ReadSignal<bo
   computed(() => (client.store.row("chat", chatId).get() as ChatRow | undefined)?.peerUserId !== undefined)
 
 export type ChatTypingModel = {
-  /** The header's status line (rule 15: below the connection state, above bot status and local time). */
+  /** The header's status line (below the connection state, above bot status and local time). */
   readonly status: ReadSignal<ComposeStatus | undefined>
   /** Someone is typing (not another activity). */
   readonly typing: ReadSignal<boolean>

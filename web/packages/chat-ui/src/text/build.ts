@@ -125,8 +125,34 @@ const normalizeEntities = (text: string, entities: unknown): Span[] => {
   return spans
 }
 
-const overlaps = (a: { start: number; end: number }, b: { start: number; end: number }): boolean =>
-  a.start < b.end && b.start < a.end
+/** Index of the first span of `sorted` (disjoint, by start) that ends after `offset`. */
+const firstEndingAfter = (sorted: readonly { end: number }[], offset: number): number => {
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (sorted[middle]!.end <= offset) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+/** Whether `span` overlaps one of `sorted` (disjoint, by start). */
+const hits = (sorted: readonly { start: number; end: number }[], span: { start: number; end: number }): boolean => {
+  const at = sorted[firstEndingAfter(sorted, span.start)]
+  return at !== undefined && at.start < span.end
+}
+
+/** The union of `spans` as disjoint ranges in order. */
+const union = (spans: readonly { start: number; end: number }[]): { start: number; end: number }[] => {
+  const merged: { start: number; end: number }[] = []
+  for (const span of [...spans].sort((a, b) => a.start - b.start)) {
+    const last = merged[merged.length - 1]
+    if (last && span.start < last.end) last.end = Math.max(last.end, span.end)
+    else merged.push({ start: span.start, end: span.end })
+  }
+  return merged
+}
 
 // MARK: - Lines
 
@@ -349,7 +375,37 @@ const finishContainer = (container: MutableContainer, text: string): InlineNode 
   }
 }
 
-type MarkSpan = { readonly start: number; readonly end: number; readonly bit: number }
+/** Text under one set of marks. */
+type MarkSpan = { readonly start: number; readonly end: number; readonly bits: number }
+
+/**
+ * The marks as disjoint ranges in order, found once per message in one sweep
+ * over their edges: a long message with a style on every word has thousands.
+ */
+const markRuns = (spans: readonly { start: number; end: number; bit: number }[]): MarkSpan[] => {
+  const edges = spans
+    .flatMap((s) => [
+      { at: s.start, bit: s.bit, by: 1 },
+      { at: s.end, bit: s.bit, by: -1 },
+    ])
+    .sort((a, b) => a.at - b.at)
+  const open = new Map<number, number>()
+  const runs: MarkSpan[] = []
+  let bits = 0
+  let from = 0
+  for (let i = 0; i < edges.length; ) {
+    const at = edges[i]!.at
+    if (bits !== 0 && at > from) runs.push({ start: from, end: at, bits })
+    for (; i < edges.length && edges[i]!.at === at; i += 1) {
+      const { bit, by } = edges[i]!
+      const count = (open.get(bit) ?? 0) + by
+      open.set(bit, count)
+      bits = count > 0 ? bits | bit : bits & ~bit
+    }
+    from = at
+  }
+  return runs
+}
 
 const buildInlines = (
   text: string,
@@ -358,9 +414,14 @@ const buildInlines = (
   marks: readonly MarkSpan[],
   containers: readonly Placed[],
 ): InlineNode[] => {
-  const localMarks = marks.filter((m) => m.start < end && m.end > start)
-  const localContainers = containers
-    .filter((c) => c.start < end && c.end > start)
+  // Only what touches this paragraph: both lists are disjoint and in order.
+  const within = <T extends { start: number; end: number }>(sorted: readonly T[]): T[] => {
+    const found: T[] = []
+    for (let i = firstEndingAfter(sorted, start); i < sorted.length && sorted[i]!.start < end; i += 1) found.push(sorted[i]!)
+    return found
+  }
+  const localMarks = within(marks)
+  const localContainers = within(containers)
     .map((c) => ({ ...c, start: Math.max(c.start, start), end: Math.min(c.end, end) }))
 
   if (localMarks.length === 0 && localContainers.length === 0) {
@@ -381,6 +442,7 @@ const buildInlines = (
   const nodes: InlineNode[] = []
   let open: MutableContainer | undefined
   let containerIndex = 0
+  let markIndex = 0
   const close = (): void => {
     if (open) nodes.push(finishContainer(open, text))
     open = undefined
@@ -401,8 +463,9 @@ const buildInlines = (
       continue
     }
 
-    let bits = 0
-    for (const m of localMarks) if (m.start <= from && to <= m.end) bits |= m.bit
+    while (markIndex < localMarks.length && localMarks[markIndex]!.end <= from) markIndex += 1
+    const mark = localMarks[markIndex]
+    const bits = mark !== undefined && mark.start <= from ? mark.bits : 0
     const run: MutableRun = { kind: "text", key: `t${from}`, start: from, end: to, text: text.slice(from, to), marks: marksFor(bits) }
 
     if (inside) {
@@ -461,9 +524,11 @@ export const buildTextDocument = (text: unknown, entities?: unknown, options: Te
   // Code blocks.
   const allPre = spans.filter((s) => s.type === "pre")
   const codeSpans = spans.filter((s) => s.type === "code" || s.type === "pre")
+  const preUnion = union(allPre)
+  const codeUnion = union(codeSpans)
   const pres: Span[] = []
   for (const span of [...allPre].sort(byOrder)) {
-    if (!pres.some((p) => overlaps(p, span))) pres.push(span)
+    if (span.start >= (pres[pres.length - 1]?.end ?? 0)) pres.push(span)
   }
 
   // Quotes: whole lines, not blank, clear of code blocks. Earliest, then shortest.
@@ -475,7 +540,7 @@ export const buildTextDocument = (text: unknown, entities?: unknown, options: Te
         lineStart(source, s.start) === s.start &&
         lineEnd(source, s.end) === s.end &&
         !isBlank(source, s.start, s.end) &&
-        !allPre.some((p) => overlaps(p, s)),
+        !hits(preUnion, s),
     )
     .sort((a, b) => a.start - b.start || a.end - b.end || a.index - b.index)
   for (const span of quoteCandidates) {
@@ -484,45 +549,48 @@ export const buildTextDocument = (text: unknown, entities?: unknown, options: Te
   }
 
   // Math: display on its own line becomes a block; the rest is inline. Never inside code.
-  const mathSpans = spans.filter((s) => s.type === "math" && !codeSpans.some((c) => overlaps(c, s)))
+  const mathSpans = spans.filter((s) => s.type === "math" && !hits(codeUnion, s))
   const displayMath: Span[] = []
   for (const span of [...mathSpans].sort(byOrder)) {
     if (span.entity.display !== true) continue
     const prefix = source.slice(lineStart(source, span.start), span.start)
     const suffixEnd = lineEnd(source, span.end)
     if (prefix.length > 3 || !/^ *$/.test(prefix) || !isBlank(source, span.end, suffixEnd)) continue
-    if (quotes.some((q) => overlaps(q, span)) || pres.some((p) => overlaps(p, span))) continue
-    if (displayMath.some((d) => overlaps(d, span))) continue
+    if (hits(quotes, span) || hits(pres, span) || span.start < (displayMath[displayMath.length - 1]?.end ?? 0)) continue
     displayMath.push(span)
   }
 
   // Containers: inline math first, then the rest in order; no overlaps.
+  // `placed` stays disjoint and in order: what is accepted goes to its place.
+  const display = new Set(displayMath)
   const placed: Placed[] = []
+  const place = (item: Placed): void => void placed.splice(firstEndingAfter(placed, item.start), 0, item)
   for (const span of mathSpans) {
-    if (displayMath.includes(span) || placed.some((p) => overlaps(p, span))) continue
-    placed.push({ start: span.start, end: span.end, index: span.index, spec: { kind: "math" } })
+    if (display.has(span) || hits(placed, span)) continue
+    place({ start: span.start, end: span.end, index: span.index, spec: { kind: "math" } })
   }
   for (const span of [...spans].sort(byOrder)) {
     if (span.type === "math" || markForType[span.type] || span.type === "pre" || span.type === "blockquote") continue
-    if (placed.some((p) => overlaps(p, span))) continue
+    if (hits(placed, span)) continue
     const spec = containerSpec(span, source, options)
-    if (spec) placed.push({ start: span.start, end: span.end, index: span.index, spec })
+    if (spec) place({ start: span.start, end: span.end, index: span.index, spec })
   }
   // URLs nothing marks. Not over any other entity that is not a style, a refused one included:
   // what the sender marked is not reinterpreted.
-  const marked = spans.filter((s) => s.type === "code" || (!markForType[s.type] && s.type !== "blockquote"))
+  const marked = union(spans.filter((s) => s.type === "code" || (!markForType[s.type] && s.type !== "blockquote")))
   for (const found of detectLinks(source)) {
-    if (marked.some((s) => overlaps(s, found))) continue
+    if (hits(marked, found)) continue
     const link = safeLink(source.slice(found.start, found.end), { ...options.links, bareDomain: true })
-    if (link) placed.push({ start: found.start, end: found.end, index: spans.length, spec: { kind: "link", source: "url", link } })
+    if (link) place({ start: found.start, end: found.end, index: spans.length, spec: { kind: "link", source: "url", link } })
   }
-  placed.sort((a, b) => a.start - b.start)
 
-  const markSpans: MarkSpan[] = []
+  const markSpans: { start: number; end: number; bit: number }[] = []
   for (const span of spans) {
     const mark = markForType[span.type]
     if (mark) markSpans.push({ start: span.start, end: span.end, bit: markBit[mark] })
   }
+
+  const marks = markRuns(markSpans)
 
   const sections: Section[] = [
     ...pres.map((s): Section => {
@@ -554,7 +622,7 @@ export const buildTextDocument = (text: unknown, entities?: unknown, options: Te
         start,
         end,
         blankLinesBefore,
-        children: buildInlines(source, start, end, markSpans, placed),
+        children: buildInlines(source, start, end, marks, placed),
         tally: tallyDirection(source, start, end),
       }
     })

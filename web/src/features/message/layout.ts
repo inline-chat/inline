@@ -10,7 +10,7 @@
  * - The bubble's tail shows on the last message of a run.
  * - A message that is only one to many emoji, with no reply or other content,
  *   has no bubble and renders the emoji large. Content can also ask for no
- *   bubble (stickers, PNG photos without a caption).
+ *   bubble (stickers, see-through photos without a caption).
  *
  * Direction: the side a row sits on depends only on who sent it, read in the
  * interface direction (incoming at the inline start, outgoing at the inline
@@ -31,7 +31,7 @@ export type RowLayoutInput = {
   readonly emoji: EmojiSize
   /** A reply line, media, blocks, a link preview or unsupported content. */
   readonly hasExtras: boolean
-  /** The content asks for no bubble (stickers, PNG photos without a caption). */
+  /** The content asks for no bubble (stickers, see-through photos without a caption). */
   readonly noBubble?: boolean
   /** The message text's direction (`TextDocument.dir`), undefined when it has no letters. */
   readonly textDir?: Direction | undefined

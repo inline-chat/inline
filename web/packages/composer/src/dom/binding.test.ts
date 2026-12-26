@@ -1,13 +1,12 @@
 // @vitest-environment happy-dom
 import type { UserID } from "@inline/ids"
-import { manualTime } from "@inline/reactive"
-import { afterEach, describe, expect, it } from "vitest"
+import { manualTime, signal } from "@inline/reactive"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createComposerController, type ComposerOptions, type SendRequest } from "../controller"
 import { collapsed, docLines, type ComposerEntity } from "../model"
-import { loadPasteModule, type PasteModule } from "../clipboard"
 import { INTERNAL_MIME } from "../internal"
 import { attachComposer } from "./binding"
-import { domPointToOffset, offsetToDomPoint, readDomText } from "./selection"
+import { domPointToOffset, offsetToDomPoint, readDomText, writeSelection } from "./selection"
 
 const safeUrl = (url: string) => (/^https?:\/\//.test(url) ? url : null)
 const user = "42" as UserID
@@ -15,6 +14,7 @@ const user = "42" as UserID
 const cleanups: (() => void)[] = []
 afterEach(() => {
   while (cleanups.length) cleanups.pop()!()
+  vi.restoreAllMocks()
   document.body.replaceChildren()
 })
 
@@ -186,6 +186,64 @@ describe("selection mapping", () => {
   })
 })
 
+describe("triple click", () => {
+  it("selects the line without its line break; a drag keeps what it selected", () => {
+    const { root, controller } = mount({ text: "first line\nsecond line" })
+    const [first, second] = lines(root)
+    // What a browser selects: up to the start of the next line.
+    const select = () => document.getSelection()!.setBaseAndExtent(first!.firstChild!, 0, second!, 0)
+    const up = (detail: number) => fire(root, new MouseEvent("mouseup", { detail, bubbles: true }))
+    select()
+    up(1)
+    fire(document, new Event("selectionchange"))
+    expect(controller.doc.peek().selection).toEqual({ anchor: 0, focus: 11 })
+    up(3)
+    expect(controller.doc.peek().selection).toEqual({ anchor: 0, focus: 10 })
+    controller.insertText("X")
+    expect(controller.doc.peek().text).toBe("X\nsecond line")
+  })
+})
+
+describe("the caret in a long text", () => {
+  const box = (top: number) => ({ top, bottom: top + 20, height: 20 }) as DOMRect
+
+  /** Lines of 20 px in a surface of 100 px, with 10 px of padding. */
+  const layOut = (root: HTMLElement) => {
+    root.style.padding = "10px"
+    const place = (node: Node) => {
+      const line = lines(root).findIndex((candidate) => candidate === node || candidate.contains(node))
+      return box(10 + line * 20 - root.scrollTop)
+    }
+    vi.spyOn(root, "clientHeight", "get").mockReturnValue(100)
+    vi.spyOn(root, "scrollHeight", "get").mockImplementation(() => lines(root).length * 20 + 20)
+    vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+      // An empty line has no caret box.
+      return (this.startContainer.nodeType === 3 ? [place(this.startContainer)] : []) as unknown as DOMRectList
+    })
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this === root ? box(0) : place(this)
+    })
+  }
+
+  it("stays in sight after a paste, a new line, undo and redo", () => {
+    const { root, controller } = mount()
+    layOut(root)
+    controller.paste({ text: Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n") })
+    expect(root.scrollTop).toBe(20 * 20 + 20 - 100)
+    controller.insertLineBreak()
+    expect(root.scrollTop).toBe(21 * 20 + 20 - 100)
+    controller.setSelection(collapsed(0))
+    controller.paste({ text: "top " })
+    expect(root.scrollTop).toBe(0)
+    controller.undo()
+    controller.undo()
+    controller.undo()
+    root.scrollTop = 0
+    controller.redo()
+    expect(root.scrollTop).toBe(20 * 20 + 20 - 100)
+  })
+})
+
 describe("read-back of browser typing", () => {
   it("reads typed text back into the model without touching the DOM", () => {
     const { root, controller } = mount({ text: "abcd", entities: [{ type: "bold", offset: 1, length: 2 }] })
@@ -225,21 +283,126 @@ describe("read-back of browser typing", () => {
     expect([...root.childNodes].every((n) => (n as Element).hasAttribute?.("data-line"))).toBe(true)
   })
 
-  it("leaves a composition alone until it ends", () => {
+  /** The browser's own change during a composition: the text it shows now, the caret, and `input`. */
+  const compose = (root: HTMLElement, node: Text, text: string, caret = text.length) => {
+    node.data = text
+    setCaret(node, caret)
+    fire(root, new Event("input", { bubbles: true }))
+  }
+
+  it("reads a composition into the model as it is typed, and renders nothing until it ends", () => {
     const { root, controller } = mount({ text: "a" })
     const text = lines(root)[0]!.firstChild as Text
+    setCaret(text, 1)
     fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
-    text.data = "aにほ"
-    setCaret(text, 3)
-    fire(root, new Event("input", { bubbles: true }))
-    expect(controller.doc.peek().text).toBe("a")
-    // A model change during the composition is not rendered yet.
+    compose(root, text, "aにほ")
+    expect(controller.doc.peek().text).toBe("aにほ")
     expect(fire(root, key("Enter", { isComposing: true }))).toBe(false)
-    text.data = "a日本"
-    setCaret(text, 3)
+    compose(root, text, "a日本")
     fire(root, new CompositionEvent("compositionend", { bubbles: true, data: "日本" }))
     expect(controller.doc.peek().text).toBe("a日本")
     expect(controller.doc.peek().selection).toEqual(collapsed(3))
+    expect(lines(root)[0]!.firstChild).toBe(text)
+    // The whole word is one step, however many times the input method changed it.
+    controller.undo()
+    expect(controller.doc.peek().text).toBe("a")
+    expect(controller.canUndo.peek()).toBe(false)
+  })
+
+  it("sends, saves and suggests with the word being composed", async () => {
+    const { root, controller, sent, saves } = mount({ text: "" })
+    const line = lines(root)[0]!
+    const text = document.createTextNode("")
+    line.prepend(text)
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "@mo")
+    expect(controller.canSend.peek()).toBe(true)
+    expect(controller.autocomplete.peek()).toMatchObject({ kind: "mention", query: "mo" })
+    fire(window, new Event("pagehide"))
+    expect(saves).toEqual(["@mo"])
+    await controller.send()
+    expect(sent.map((s) => s.text)).toEqual(["@mo"])
+  })
+
+  it("Send during a composition ends it: the sent text is not read back", async () => {
+    const { root, controller, sent } = mount({ text: "hello " })
+    const text = lines(root)[0]!.firstChild as Text
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "hello world")
+    const sending = controller.send()
+    expect(readDomText(root)).toBe("")
+    expect(document.activeElement).toBe(root)
+    // What the browser says late about the old composition.
+    fire(root, new Event("input", { bubbles: true }))
+    fire(root, new CompositionEvent("compositionend", { bubbles: true, data: "world" }))
+    await sending
+    expect(sent.map((s) => s.text)).toEqual(["hello world"])
+    expect(controller.doc.peek().text).toBe("")
+    expect(readDomText(root)).toBe("")
+    // The next word composes as usual.
+    const next = document.createTextNode("")
+    lines(root)[0]!.prepend(next)
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, next, "次")
+    expect(controller.doc.peek().text).toBe("次")
+  })
+
+  it("a change made elsewhere during a composition is kept, not typed over", () => {
+    const { root, controller } = mount({ text: "" })
+    const text = document.createTextNode("")
+    lines(root)[0]!.prepend(text)
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "に")
+    controller.putBack({ ...controller.doc.peek(), text: "refused", entities: [] })
+    expect(readDomText(root)).toBe("refused\nに")
+    fire(root, new CompositionEvent("compositionend", { bubbles: true, data: "に" }))
+    expect(controller.doc.peek().text).toBe("refused\nに")
+  })
+
+  it("keeps a pending format through a composition, and a cancelled one leaves no step", () => {
+    const { root, controller } = mount({ text: "ab" })
+    const text = lines(root)[0]!.firstChild as Text
+    setCaret(text, 2)
+    fire(document, new Event("selectionchange"))
+    controller.toggleMark("bold")
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "abに")
+    compose(root, text, "ab日本")
+    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 2, length: 2 }])
+    fire(root, new CompositionEvent("compositionend", { bubbles: true }))
+    expect(root.querySelector("[data-marks]")?.textContent).toBe("日本")
+
+    const other = mount({ text: "x" })
+    const node = lines(other.root)[0]!.firstChild as Text
+    setCaret(node, 1)
+    fire(other.root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(other.root, node, "xに")
+    compose(other.root, node, "x")
+    fire(other.root, new CompositionEvent("compositionend", { bubbles: true }))
+    expect(other.controller.doc.peek().text).toBe("x")
+    expect(other.controller.canUndo.peek()).toBe(false)
+  })
+
+  it("the bold shortcut waits for the end of the composition", () => {
+    const { root, controller } = mount({ text: "**b*" })
+    const text = lines(root)[0]!.firstChild as Text
+    setCaret(text, 4)
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "**b**")
+    expect(controller.doc.peek().text).toBe("**b**")
+    fire(root, new CompositionEvent("compositionend", { bubbles: true }))
+    expect(controller.doc.peek().text).toBe("b")
+    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 0, length: 1 }])
+  })
+
+  it("leaving the field ends a composition the browser did not end", () => {
+    const { root, controller } = mount({ text: "a" })
+    const text = lines(root)[0]!.firstChild as Text
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "ab")
+    root.blur()
+    controller.insertText("c")
+    expect(readDomText(root)).toBe("abc")
   })
 })
 
@@ -317,6 +480,14 @@ describe("keys", () => {
     expect(fire(root, key("a"))).toBe(false)
   })
 
+  it("names Return by what it does", () => {
+    const sendKey = signal<"enter" | "modEnter">("enter")
+    const { root } = mount({ text: "" }, { sendKey })
+    expect(root.getAttribute("enterkeyhint")).toBe("send")
+    sendKey.set("modEnter")
+    expect(root.getAttribute("enterkeyhint")).toBe("enter")
+  })
+
   it("stops handling events after detach", () => {
     const { root, controller, detach } = mount({ text: "x" })
     detach()
@@ -333,8 +504,41 @@ describe("clipboard", () => {
     return new ClipboardEvent(type, { clipboardData: transfer, bubbles: true, cancelable: true })
   }
 
-  it("pastes sanitized HTML at the caret", async () => {
-    await loadPasteModule()
+  it("attaches an image dragged or copied from a web page, whatever comes with it", () => {
+    const { root, controller, files } = mount({ text: "ab" })
+    const image = new File(["x"], "photo.png", { type: "image/png" })
+    const url = "https://example.com/photo.png"
+    const page = { "text/html": `<img src="${url}">`, "text/uri-list": url }
+    const drop = (data: Record<string, string>) => {
+      const event = new Event("drop", { bubbles: true, cancelable: true })
+      Object.defineProperty(event, "dataTransfer", { value: clipboard("copy", data, [image]).clipboardData })
+      return fire(root, event)
+    }
+    expect(drop(page)).toBe(true)
+    // Firefox adds the address as text.
+    drop({ ...page, "text/plain": url })
+    fire(root, clipboard("paste", { ...page, "text/plain": url }, [image]))
+    expect(files.map((list) => list.map((file) => file.name))).toEqual([["photo.png"], ["photo.png"], ["photo.png"]])
+    expect(controller.doc.peek().text).toBe("ab")
+    // A selection from a document, with a picture of it: the text.
+    drop({ "text/html": "<b>c</b>", "text/plain": "c" })
+    expect(files).toHaveLength(3)
+  })
+
+  it("copies rich text for other apps, and pastes its own payload back first", () => {
+    const { root, controller } = mount(rich())
+    controller.selectAll()
+    writeSelection(root, controller.doc.peek().selection)
+    const copy = clipboard("copy", {})
+    expect(fire(root, copy)).toBe(true)
+    const data = copy.clipboardData!
+    expect(data.getData("text/html")).toBe("hello <b>bold</b> @Mo<br><br>end")
+    controller.deleteSelection()
+    fire(root, clipboard("paste", Object.fromEntries([...data.types].map((type) => [type, data.getData(type)]))))
+    expect(controller.doc.peek().entities.map((entity) => entity.type)).toEqual(["bold", "mention"])
+  })
+
+  it("pastes sanitized HTML at the caret", () => {
     const { root, controller } = mount({ text: "ab" })
     setCaret(lines(root)[0]!.firstChild!, 1)
     const event = clipboard("paste", { "text/html": "<b>X</b><script>1</script>", "text/plain": "X" })
@@ -344,30 +548,12 @@ describe("clipboard", () => {
     expect(root.querySelector("script")).toBeNull()
   })
 
-  it("reads an HTML paste inside the event and inserts it when the paste module arrives, before what was typed meanwhile", async () => {
-    let arrive!: (module: PasteModule) => void
-    const loadPaste = () => new Promise<PasteModule>((resolve) => (arrive = resolve))
-    const { root, controller } = mount({ text: "ab" }, { loadPaste })
-    setCaret(lines(root)[0]!.firstChild!, 1)
-    const event = clipboard("paste", { "text/html": "<b>X</b>", "text/plain": "X" })
-    expect(fire(root, event)).toBe(true)
-    // The event is over; its DataTransfer is gone. Nothing was inserted yet.
-    event.clipboardData!.clearData()
-    expect(controller.doc.peek().text).toBe("ab")
-    expect(controller.hasLatePaste()).toBe(true)
-    // The user types at the caret, through the browser (read back from the DOM).
-    const text = lines(root)[0]!.firstChild!
-    text.nodeValue = "ayzb"
-    setCaret(text, 3)
-    fire(root, new InputEvent("input", { inputType: "insertText", data: "z", bubbles: true }))
-    expect(controller.doc.peek().text).toBe("ayzb")
-    arrive(await import("../paste"))
-    await controller.latePastes()
-    expect(controller.doc.peek().text).toBe("aXyzb")
-    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 1, length: 1 }])
-    // The caret stays after what was typed.
-    expect(controller.doc.peek().selection).toEqual({ anchor: 4, focus: 4 })
-    expect(readDomText(root)).toBe("aXyzb")
+  it("keeps the formatting of a long paste", () => {
+    const { root, controller } = mount({ text: "" })
+    const words = "word ".repeat(150_000)
+    fire(root, clipboard("paste", { "text/html": `<b>bold</b> ${words}`, "text/plain": `bold ${words}` }))
+    expect(controller.doc.peek().text.length).toBeGreaterThan(700_000)
+    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 0, length: 4 }])
   })
 
   it("round-trips a copy with a mention through paste", () => {

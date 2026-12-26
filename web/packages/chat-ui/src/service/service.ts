@@ -37,6 +37,17 @@ export type ServiceNames = {
   readonly sender?: string
 }
 
+const DAY = 86_400
+
+/** "1 day", "1 week", "1 month", "3 weeks", "45 days" (Mac `ChatAutoDelete.label`). */
+const autoDeletePeriod = (seconds: number): string => {
+  const days = Math.max(1, Math.floor(seconds / DAY))
+  if (days === 1) return "1 day"
+  if (days === 7) return "1 week"
+  if (days === 30) return "1 month"
+  return days % 7 === 0 && days < 30 ? `${days / 7} weeks` : `${days} days`
+}
+
 const transcriptPrefix = "Transcript · "
 
 const actorSegment = (row: Pick<MessageRow, "out" | "fromId">, names: ServiceNames): ServiceSegment => {
@@ -92,6 +103,14 @@ export const serviceRowModel = (
         [actorSegment(row, names), { text: " pinned a message", tone: "secondary" }],
         service.messageId ? { kind: "message", messageId: service.messageId } : undefined,
       )
+    case "autoDelete":
+      return finish([
+        actorSegment(row, names),
+        {
+          text: service.period > 0 ? ` set messages to auto-delete after ${autoDeletePeriod(service.period)}` : " turned off auto-delete",
+          tone: "secondary",
+        },
+      ])
     case "gridTranscript": {
       if (service.event === "turn") {
         const body = row.text.startsWith(transcriptPrefix) ? row.text.slice(transcriptPrefix.length) : row.text
@@ -143,6 +162,8 @@ export const serviceFallbackText = (row: Pick<MessageRow, "service" | "text">): 
     }
     case "pinnedMessage":
       return "Pinned a message"
+    case "autoDelete":
+      return service.period > 0 ? `Set messages to auto-delete after ${autoDeletePeriod(service.period)}` : "Turned off auto-delete"
     case "gridTranscript":
     case "unknown":
       return row.text

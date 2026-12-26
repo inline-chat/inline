@@ -17,7 +17,6 @@
  */
 import {
   UpdateComposeAction_ComposeAction as Action,
-  type Peer,
   type Update,
 } from "@inline-chat/protocol/core"
 import {
@@ -26,6 +25,7 @@ import {
   type ComposeActivity,
 } from "@inline/core-protocol"
 import { chatId as makeChatId, userId as makeUserId, type ChatID, type UserID } from "@inline/ids"
+import { chatOfPeer, type PeerContext } from "./peers"
 
 const toProtocol: Record<ComposeActionKind, Action> = {
   typing: Action.TYPING,
@@ -39,12 +39,9 @@ const toProtocol: Record<ComposeActionKind, Action> = {
 const fromProtocol = (action: Action): ComposeActionKind | undefined =>
   (Object.entries(toProtocol) as [ComposeActionKind, Action][]).find(([, value]) => value === action)?.[0]
 
-export type ComposeOptions = {
-  userId: UserID
+export type ComposeOptions = PeerContext & {
   /** Send one action (undefined: stop). Best effort; failures are ignored. */
   send: (chatId: ChatID, action: Action | undefined) => Promise<unknown>
-  /** The chat of a direct-message peer user, from the replica. */
-  chatForUser: (userId: UserID) => ChatID | undefined
   now: () => number
   /** Incoming activity changed for this chat. */
   onChange: (chatId: ChatID) => void
@@ -121,7 +118,7 @@ export class ComposeActivityStore {
       if (body.oneofKind === "updateComposeAction") {
         const userId = makeUserId(body.updateComposeAction.userId)
         if (userId === this.options.userId) continue
-        const chatId = this.chatOf(body.updateComposeAction.peerId, userId)
+        const chatId = chatOfPeer(body.updateComposeAction.peerId, userId, this.options)
         if (!chatId) continue
         const action = fromProtocol(body.updateComposeAction.action)
         if (action) this.add(chatId, userId, action)
@@ -135,17 +132,6 @@ export class ComposeActivityStore {
         if (entry && entry.action !== "working") this.remove(chatId, userId)
       }
     }
-  }
-
-  private chatOf(peer: Peer | undefined, sender: UserID): ChatID | undefined {
-    const type = peer?.type
-    if (type?.oneofKind === "chat") return makeChatId(type.chat.chatId)
-    if (type?.oneofKind === "user") {
-      // In a direct chat the peer is the other side: the sender, as seen from here.
-      const other = makeUserId(type.user.userId)
-      return this.options.chatForUser(other === this.options.userId ? sender : other)
-    }
-    return undefined
   }
 
   private add(chatId: ChatID, userId: UserID, action: ComposeActionKind) {

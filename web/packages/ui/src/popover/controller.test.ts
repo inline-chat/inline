@@ -54,6 +54,21 @@ describe("popover", () => {
     expect(popover.isOpen.peek()).toBe(false)
   })
 
+  test("opened from a button that is not its trigger: a press there is left to the button, one elsewhere closes", () => {
+    const { popover, trigger, outside } = setup()
+    popover.open({ button: outside })
+    expect(popover.isOpenFrom(outside)).toBe(true)
+    expect(popover.isOpenFrom(trigger)).toBe(false)
+    pointer(outside, "pointerdown")
+    expect(popover.isOpen.peek()).toBe(true)
+    popover.close()
+    expect(popover.isOpenFrom(outside)).toBe(false)
+    // The next open is not that button's.
+    popover.open()
+    pointer(outside, "pointerdown")
+    expect(popover.isOpen.peek()).toBe(false)
+  })
+
   test("focus leaving closes without pulling focus back", () => {
     const { popover, trigger, outside } = setup()
     click(trigger)
@@ -62,15 +77,14 @@ describe("popover", () => {
     expect(document.activeElement).toBe(outside)
   })
 
-  test("initialFocus none keeps focus on the trigger; the arrow offset is published", () => {
-    const { popover, trigger, content } = setup({ initialFocus: "none", arrowSize: 10, placement: "bottom" })
+  test("initialFocus none keeps focus on the trigger", () => {
+    const { popover, trigger, content } = setup({ initialFocus: "none", placement: "bottom" })
     setRect(trigger, 100, 100, 40, 20)
     setRect(content, 0, 0, 200, 80)
     trigger.focus()
     click(trigger)
     expect(document.activeElement).toBe(trigger)
     expect(content.getAttribute("data-side")).toBe("bottom")
-    expect(content.style.getPropertyValue("--ui-arrow-x")).toBe("95px")
     keydown(trigger, "Escape")
     expect(popover.isOpen.peek()).toBe(false)
   })

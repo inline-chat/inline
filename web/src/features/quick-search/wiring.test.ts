@@ -93,7 +93,7 @@ const setup = (options: Partial<QuickSearchWiringOptions> = {}, before?: (sessio
     clock: time,
     now: () => NOW,
     storage,
-    platform: { os: "mac", surface: "browser" },
+    platform: "mac",
     keyboard: {
       pushLayer: (scope, layerOptions) => {
         const entry = `${scope}${layerOptions?.modal ? " modal" : ""}`
@@ -197,6 +197,19 @@ describe("wireQuickSearch", () => {
     s.quickSearch.open()
     s.quickSearch.model.setQuery("quiet")
     expect(titles(s)[0]).toBe("spaces:Quiet corner")
+  })
+
+  it("knows a thread's picture: its emoji, else whether it answers a message", async () => {
+    const s = setup()
+    const data = standardData()
+    data.rows.push(
+      chat(13, { title: "Party", emoji: "🎉" }),
+      chat(14, { title: "Cake", parentChatId: cid(13), parentMessageId: "1" as MessageID }),
+    )
+    await s.seed(data)
+    expect(s.quickSearch.thread(cid(13))).toEqual({ emoji: "🎉" })
+    expect(s.quickSearch.thread(cid(14))).toEqual({ reply: true })
+    expect(s.quickSearch.thread(cid(11))).toEqual({})
   })
 
   it("skips the extra lists when asked, searching the visible sidebar only", async () => {
@@ -313,7 +326,7 @@ describe("wireQuickSearch", () => {
 
     // Focused chat in Platform: Create "zzqx" there.
     s.session.workspace.open({ kind: "chat", chatId: cid(11) })
-    expect(s.quickSearch.context.peek()).toEqual({ spaceId: data.platform.id })
+    expect(s.quickSearch.context.peek()).toEqual({ spaceId: data.platform.id, chatId: cid(11) })
     s.quickSearch.open()
     s.quickSearch.model.setQuery("zzqx")
     expect(titles(s)).toEqual(['commands:Create "zzqx"'])
@@ -366,6 +379,37 @@ describe("wireQuickSearch", () => {
     expect(s.session.registry.get("chat.rename")).toBeUndefined()
   })
 
+  it("does for the chat on screen what its sidebar menu does, and finds Sign Out from anywhere", async () => {
+    const s = setup()
+    s.session.attachActions({ open: (destination) => void s.session.workspace.open(destination) })
+    await s.seed(standardData())
+    const find = (query: string) => {
+      s.quickSearch.open()
+      s.quickSearch.model.setQuery(query)
+      return titles(s).filter((title) => title.startsWith("commands:"))
+    }
+    const pick = (query: string, title: string) => {
+      find(query)
+      s.quickSearch.activate(s.quickSearch.model.items.peek().find((item) => item.title === title))
+      return s.endpoint.commands("intent").at(-1)?.intent
+    }
+    expect(find("archive")).not.toContain("commands:Archive")
+    expect(find("log out")).toEqual(["commands:Sign Out…"])
+
+    s.session.workspace.open({ kind: "chat", chatId: cid(10) })
+    expect(find("arch")[0]).toBe("commands:Archive")
+    expect(find("arch")).not.toContain("commands:Unarchive")
+    expect(pick("arch", "Archive")).toEqual({ kind: "setDialogArchived", chatId: cid(10), archived: true })
+    // The setting it has is not offered.
+    expect(find("notif").sort()).toEqual(["commands:Notifications: All", "commands:Notifications: Mentions", "commands:Notifications: None"])
+    expect(pick("mute", "Notifications: None")).toEqual({ kind: "setDialogNotifications", chatId: cid(10), mode: "none" })
+    expect(pick("close", "Close from Sidebar")).toEqual({ kind: "setDialogOpen", chatId: cid(10), open: false })
+    expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "empty" })
+
+    pick("sign out", "Sign Out…")
+    expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "settings", page: "account" })
+  })
+
   it("records a switch whenever the visible chat changes, not the chat restored at start", async () => {
     const s = setup()
     await s.seed(standardData())
@@ -380,6 +424,18 @@ describe("wireQuickSearch", () => {
     expect(s.quickSearch.model.sections.peek()[0]?.kind).toBe("suggestions")
   })
 
+  it("goes back to the chat before with Return on an empty query", async () => {
+    const s = setup()
+    await s.seed(standardData())
+    s.session.workspace.open({ kind: "chat", chatId: cid(11) })
+    s.session.workspace.open({ kind: "chat", chatId: cid(10) })
+    for (const id of [11, 10]) {
+      s.quickSearch.open()
+      s.quickSearch.activate()
+      expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "chat", chatId: cid(id) })
+    }
+  })
+
   it("does not record the chat already visible when it is wired (a restored workspace)", async () => {
     const s = setup({}, (session) => session.workspace.open({ kind: "chat", chatId: cid(11) }))
     await s.seed(standardData())
@@ -390,7 +446,7 @@ describe("wireQuickSearch", () => {
     expect(s.quickSearch.usage.signals("").size).toBe(1)
   })
 
-  it("searches messages in the context space after the debounce and drops everything on dispose", async () => {
+  it("searches messages in the whole account after the debounce and drops everything on dispose", async () => {
     const messages = scriptedMessages()
     const s = setup({ messages: messages.source })
     const data = standardData()
@@ -402,7 +458,7 @@ describe("wireQuickSearch", () => {
     expect(messages.calls).toHaveLength(0)
     s.time.advance(120)
     expect(messages.calls).toHaveLength(1)
-    expect(messages.calls[0]?.request).toMatchObject({ query: "rollout", spaceId: data.platform.id, sort: "newest" })
+    expect(messages.calls[0]?.request).toEqual({ query: "rollout", limit: 20, includeArchived: true, sort: "newest" })
     messages.calls[0]?.resolve([
       { chatId: cid(11), messageId: "77" as MessageID, chatTitle: "Design review", date: NOW / 1000, snippet: "the rollout is done", snippetRanges: [[4, 11]] },
     ])

@@ -1,13 +1,44 @@
 import { describe, expect, test } from "bun:test"
 import { NotificationSettings_Mode, UserSettings } from "@inline-chat/protocol/core"
-import { UserSettingsGeneralSchema } from "@in/server/db/models/userSettings/types"
+import {
+  REACTION_NOTIFICATIONS_DEFAULT,
+  reactionNotificationsEnabled,
+  UserSettingsGeneralSchema,
+} from "@in/server/db/models/userSettings/types"
 import { decodeUserSettings } from "./decodeUserSettings"
 import { encodeUserSettings } from "../encoders/encodeUserSettings"
 
 describe("reaction notification setting", () => {
-  test("is off by default", () => {
-    const stored = UserSettingsGeneralSchema.parse({})
-    expect(stored.notifications.reactions).toBe(false)
+  test("is on by default, also for accounts that never saved a setting", () => {
+    expect(REACTION_NOTIFICATIONS_DEFAULT).toBe(true)
+    expect(encodeUserSettings({ general: null }).notificationSettings).toEqual({
+      mode: NotificationSettings_Mode.ALL,
+      silent: false,
+      disableDmNotifications: false,
+      reactions: true,
+    })
+    expect(encodeUserSettings({ general: UserSettingsGeneralSchema.parse({}) }).notificationSettings?.reactions).toBe(true)
+  })
+
+  test("saving another setting does not save the default as a choice", () => {
+    const decoded = decodeUserSettings({ notificationSettings: { mode: NotificationSettings_Mode.ALL, silent: true } })
+    const stored = JSON.parse(JSON.stringify(UserSettingsGeneralSchema.parse(decoded)))
+    expect("reactions" in stored.notifications).toBe(false)
+    expect("reactionsChoice" in stored.notifications).toBe(false)
+  })
+
+  test("the false that earlier servers filled in is not a choice, their true is", () => {
+    const filledIn = UserSettingsGeneralSchema.parse({ notifications: { reactions: false } })
+    expect(reactionNotificationsEnabled(filledIn)).toBe(REACTION_NOTIFICATIONS_DEFAULT)
+    expect(reactionNotificationsEnabled(UserSettingsGeneralSchema.parse({ notifications: { reactions: true } }))).toBe(true)
+  })
+
+  test("turning it off stays off", () => {
+    const decoded = decodeUserSettings({
+      notificationSettings: { mode: NotificationSettings_Mode.ALL, silent: false, reactions: false },
+    })
+    const stored = UserSettingsGeneralSchema.parse(JSON.parse(JSON.stringify(UserSettingsGeneralSchema.parse(decoded))))
+    expect(reactionNotificationsEnabled(stored)).toBe(false)
     expect(encodeUserSettings({ general: stored }).notificationSettings?.reactions).toBe(false)
   })
 
@@ -15,7 +46,7 @@ describe("reaction notification setting", () => {
     const settings = { notificationSettings: { mode: NotificationSettings_Mode.ALL, silent: false, reactions: true } }
     const decoded = decodeUserSettings(UserSettings.fromBinary(UserSettings.toBinary(settings)))
     const stored = UserSettingsGeneralSchema.parse(decoded)
-    expect(stored.notifications.reactions).toBe(true)
+    expect(stored.notifications.reactionsChoice).toBe(true)
     expect(encodeUserSettings({ general: stored }).notificationSettings?.reactions).toBe(true)
   })
 
@@ -23,9 +54,9 @@ describe("reaction notification setting", () => {
     const decoded = decodeUserSettings({ notificationSettings: { mode: NotificationSettings_Mode.NONE, silent: true } })
     expect(decoded?.notifications).toBeDefined()
     expect("reactions" in (decoded?.notifications ?? {})).toBe(false)
-    const current = UserSettingsGeneralSchema.parse({ notifications: { reactions: true } })
+    const current = UserSettingsGeneralSchema.parse({ notifications: { reactionsChoice: false } })
     const merged = UserSettingsGeneralSchema.parse({ notifications: { ...current.notifications, ...decoded?.notifications } })
-    expect(merged.notifications.reactions).toBe(true)
+    expect(reactionNotificationsEnabled(merged)).toBe(false)
     expect(merged.notifications.mode).toBe(UserSettingsGeneralSchema.parse({ notifications: { mode: "2" } }).notifications.mode)
   })
 })

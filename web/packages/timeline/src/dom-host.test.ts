@@ -5,7 +5,7 @@
  * the geometry queries given element rectangles. happy-dom has no layout
  * (every rectangle is zero, its ResizeObserver never fires), so rectangles are
  * stubbed here and real layout, resize observation, clamping and drift are
- * left to browser tests (see the README).
+ * left to browser tests.
  */
 import { afterEach, describe, expect, it } from "vitest"
 import { createDomHost, DEFAULT_KEY_ATTRIBUTE, type DomHost } from "./dom-host"
@@ -300,6 +300,38 @@ describe("dom host: scrolling and time", () => {
     time.advance(500)
     expect(container.scrollTop).toBe(stopped)
     expect(done).toBe(1)
+  })
+
+  it("is there at once for someone who asked for less motion, in both steps of a far jump", () => {
+    const { container, host } = setup()
+    const { matchMedia } = window
+    window.matchMedia = ((query: string) => ({ matches: query.includes("reduce") })) as typeof window.matchMedia
+    try {
+      host.animateScroll(300, { duration: 300, easing: "easeIn" }, () =>
+        host.animateScroll(400, { duration: 400, easing: "easeOut" }, () => {}),
+      )
+      expect(container.scrollTop).toBe(400)
+    } finally {
+      window.matchMedia = matchMedia
+    }
+  })
+
+  it("knows when text in its rows is selected", () => {
+    const { container, host } = setup(["a"])
+    container.firstElementChild!.textContent = "Hello"
+    const outside = document.body.appendChild(document.createElement("p"))
+    outside.textContent = "Elsewhere"
+    const select = (node: Node) => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      document.getSelection()!.removeAllRanges()
+      document.getSelection()!.addRange(range)
+    }
+    expect(host.holdsSelection?.()).toBe(false)
+    select(container.firstElementChild!)
+    expect(host.holdsSelection?.()).toBe(true)
+    select(outside)
+    expect(host.holdsSelection?.()).toBe(false)
   })
 
   it("reports activity from visibility and focus", () => {

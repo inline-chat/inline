@@ -12,7 +12,7 @@ pub use process::{
 };
 pub use runtime_discovery::{
     CodexRuntime, CodexRuntimeAttempt, CodexRuntimeDiscoveryConfig, CodexRuntimeDiscoveryError,
-    CodexRuntimeFailure, CodexRuntimeSource, chatgpt_codex_executables_in,
+    CodexRuntimeFailure, CodexRuntimeSource, chatgpt_codex_executables_in, codex_command_for,
     discover_codex_turn_runtime, discover_codex_turn_runtime_in_paths,
     moved_chatgpt_codex_executable,
 };

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { detectOS, detectPlatform } from "./platform"
+import { detectOS } from "./platform"
 import {
   comboId,
   eventCombo,
@@ -8,7 +8,6 @@ import {
   parseCombo,
   parseShortcut,
   ShortcutParseError,
-  toAccelerator,
   type KeyEventLike,
 } from "./shortcut"
 
@@ -63,7 +62,27 @@ describe("events", () => {
     expect(eventCombo(key({ key: "Dead", code: "KeyE", altKey: true }))?.key).toBe("e")
   })
 
-  test("digits and punctuation match the physical key, so Shift does not change them", () => {
+  test.each([
+    ["AZERTY", ",", "KeyM", ","],
+    ["AZERTY", ";", "Comma", ";"],
+    ["AZERTY", "m", "Semicolon", "m"],
+    ["AZERTY", "à", "Digit0", "0"],
+    ["AZERTY", "-", "Digit6", "6"],
+    ["AZERTY", "=", "Equal", "="],
+    ["Dvorak", ",", "KeyW", ","],
+    ["Dvorak", "w", "Comma", "w"],
+    ["Dvorak", "/", "BracketLeft", "/"],
+    ["Dvorak", "[", "Minus", "["],
+    ["Dvorak", "]", "Equal", "]"],
+    ["QWERTZ", "-", "Slash", "-"],
+    ["Russian", "б", "Comma", ","],
+    ["Hebrew", "'", "KeyW", "w"],
+    ["Hebrew", "ת", "Comma", ","],
+  ])("%s: %s typed with %s is %s", (_layout, typed, code, expected) => {
+    expect(eventCombo(key({ key: typed, code, metaKey: true }))?.key).toBe(expected)
+  })
+
+  test("digits, and punctuation with Shift, match the physical key, so Shift does not change them", () => {
     expect(eventCombo(key({ key: "!", code: "Digit1", shiftKey: true }))?.key).toBe("1")
     expect(eventCombo(key({ key: "{", code: "BracketLeft", shiftKey: true, metaKey: true }))?.key).toBe("[")
     expect(eventCombo(key({ key: "<", code: "Comma", shiftKey: true }))?.key).toBe(",")
@@ -118,11 +137,6 @@ describe("display", () => {
   ] as const)("%s on %s is %s", (text, os, display) => {
     expect(formatCombo(parseCombo(text, os), os)).toBe(display)
   })
-
-  test("Electron accelerators", () => {
-    expect(toAccelerator(parseCombo("Mod+Shift+E", "mac"))).toBe("Cmd+Shift+E")
-    expect(toAccelerator(parseCombo("Alt+ArrowUp", "windows"))).toBe("Alt+Up")
-  })
 })
 
 describe("platform detection", () => {
@@ -138,10 +152,5 @@ describe("platform detection", () => {
     [undefined, "windows"],
   ] as const)("%j is %s", (navigator, os) => {
     expect(detectOS(navigator)).toBe(os)
-  })
-
-  test("the surface comes from the host", () => {
-    expect(detectPlatform({ navigator: { platform: "MacIntel" }, desktop: true })).toEqual({ os: "mac", surface: "desktop" })
-    expect(detectPlatform({ navigator: { platform: "Win32" } })).toEqual({ os: "windows", surface: "browser" })
   })
 })

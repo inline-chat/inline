@@ -145,7 +145,7 @@ describe("connectCore", () => {
       expect(durable.cores).toHaveLength(2)
       expect(durable.cores[0]!.alive).toBe(false)
       const next = durable.cores[1]!
-      expect([...next.subs.values()].map((query) => query.kind).sort()).toEqual(["chatWindow", "core", "core"])
+      expect(next.queries.map((query) => query.kind).sort()).toEqual(["chatWindow", "core", "core"])
       expect(b.ui.snapshots).toBe(1)
       expect(b.ui.list(1)).toHaveLength(1)
       expect(b.ui.phase(2)).toBe("ready")
@@ -257,11 +257,11 @@ describe("connectCore", () => {
     a.linked.post({ kind: "subscribe", sub: 1, query: { kind: "core" } })
     b.linked.post({ kind: "subscribe", sub: 1, query: windowQuery })
     await world.settle()
-    expect(durable.cores[0]!.subs.size).toBe(2)
+    expect(durable.cores[0]!.queries).toHaveLength(2)
 
     b.tab.kill()
     await world.settle()
-    expect([...durable.cores[0]!.subs.values()].map((query) => query.kind)).toEqual(["core"])
+    expect(durable.cores[0]!.queries.map((query) => query.kind)).toEqual(["core"])
     expect(a.linked.role).toBe("leader")
   })
 
@@ -472,7 +472,7 @@ describe("connectCore", () => {
 
     b.linked.close()
     await world.settle()
-    expect(durable.cores[0]!.subs.size).toBe(1)
+    expect(durable.cores[0]!.queries).toHaveLength(1)
     a.linked.close()
     await world.settle()
 

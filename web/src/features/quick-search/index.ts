@@ -1,6 +1,6 @@
 /**
  * Quick Search (Cmd/Ctrl+K). Wire it to a session with `wireQuickSearch`,
- * mount `QuickSearchPalette` once in the signed-in shell. See README.md.
+ * mount `QuickSearchPalette` once in the signed-in shell.
  */
 
 export { QuickSearchPalette, type QuickSearchPaletteProps } from "./QuickSearchPalette"

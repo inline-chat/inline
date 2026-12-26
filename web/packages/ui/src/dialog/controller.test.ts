@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "vitest"
 import { openLayerCount } from "../foundations/dismiss"
 import { h, keydown, mount, pointer, press } from "../testing/dom"
-import { createSheet, type DialogCloseReason, DialogController } from "./controller"
+import { type DialogCloseReason, DialogController } from "./controller"
 
 const setup = (controller: DialogController) => {
   const opener = mount(h("button", {}, "Open"))
@@ -96,7 +96,7 @@ describe("dialog", () => {
     expect(seen).toEqual(["mousedown", "click"])
   })
 
-  test("a backdrop press closes a dialog but not a sheet or an alert dialog", () => {
+  test("a backdrop press closes a dialog but not an alert dialog", () => {
     const dialog = new DialogController()
     const first = setup(dialog)
     dialog.open()
@@ -106,21 +106,12 @@ describe("dialog", () => {
     expect(dialog.isOpen.peek()).toBe(false)
 
     document.body.replaceChildren()
-    const sheet = createSheet()
-    const second = setup(sheet)
-    sheet.open()
-    expect(second.dialog.getAttribute("data-presentation")).toBe("sheet")
-    pointer(second.dialog, "pointerdown")
-    expect(sheet.isOpen.peek()).toBe(true)
-    sheet.dispose()
-
-    document.body.replaceChildren()
     const alert = new DialogController({ role: "alertdialog" })
-    const third = setup(alert)
+    const second = setup(alert)
     alert.open()
-    pointer(third.dialog, "pointerdown")
+    pointer(second.dialog, "pointerdown")
     expect(alert.isOpen.peek()).toBe(true)
-    expect(third.dialog.getAttribute("role")).toBe("alertdialog")
+    expect(second.dialog.getAttribute("role")).toBe("alertdialog")
     alert.dispose()
     expect(openLayerCount(document)).toBe(0)
   })

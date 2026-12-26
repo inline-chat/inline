@@ -66,6 +66,20 @@ describe("sync health", () => {
     await mh.until(() => windowTexts(mh).includes("missed"), "caught up")
   })
 
+  it("a browser that wrongly says there is no network neither closes the connection nor keeps it closed", async () => {
+    const mh = await boot()
+    mh.ui.subscribeTo(2, { kind: "chatWindow", chatId: design, anchor: "latest" })
+    mh.claimNetwork(false)
+    await mh.time.advance(60_000)
+    expect(mh.ui.core(1)?.connection).toBe("connected")
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "still here" })
+    await mh.until(() => windowTexts(mh).includes("still here"), "a push")
+
+    await mh.settleUntil(mh.transport.disconnect("network blip"))
+    await mh.until(() => mh.ui.core(1)?.connection !== "connected", "lost")
+    await mh.until(() => mh.ui.core(1)?.connection === "connected", "back", 60_000)
+  })
+
   it("asking what changed, refused every time, is a stalled account that retrySync starts again", async () => {
     const mh = await boot()
     mh.fail = (input) => (input.oneofKind === "getUpdatesState" ? RpcError_Code.INTERNAL_ERROR : undefined)

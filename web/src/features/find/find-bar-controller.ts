@@ -18,7 +18,7 @@
 import type { PersonPhoto } from "@inline/chat-ui"
 import type { MessageID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
-import { isComposingEvent, type Platform } from "@inline/view"
+import { isComposingEvent, type OS } from "@inline/view"
 import type { FindHit, FindInChatModel } from "./find-model"
 import { findKeyAction, findListMetrics, formatFindDate, listWindow, revealRow, snippetRuns, type ListWindow, type TextRun } from "./present"
 
@@ -30,7 +30,7 @@ export type FindSender = {
 
 export type FindBarControllerOptions = {
   readonly model: FindInChatModel
-  readonly platform: Platform
+  readonly platform: OS
   /**
    * The sender of a match, for its preview. TODO(contract): `findInChat`
    * hits carry `fromId` only, and the sender's user row may not be on the
@@ -57,7 +57,7 @@ const defaultSender = (_fromId: UserID, out: boolean): FindSender => ({ name: ou
 
 export class FindBarController {
   readonly model: FindInChatModel
-  readonly platform: Platform
+  readonly platform: OS
   readonly listId: string
   readonly #sender: (fromId: UserID, out: boolean) => FindSender
   readonly #now: () => number
@@ -220,8 +220,7 @@ export class FindBarController {
         model.focusRequest.get()
         untracked(() => {
           if (element.ownerDocument.activeElement !== element) element.focus({ preventScroll: true })
-          if (model.focusSelectsText) element.select()
-          else element.setSelectionRange(element.value.length, element.value.length)
+          element.select()
           model.setFieldFocused(element.ownerDocument.activeElement === element)
         })
       }),

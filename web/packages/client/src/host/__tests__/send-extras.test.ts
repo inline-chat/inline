@@ -51,6 +51,30 @@ const saveDraft = async (mh: ModelHost, text: string, revision: number) => {
   await mh.until(() => draft(mh)?.revision === revision, "draft shown")
 }
 
+describe("a full disk", () => {
+  it("gives up downloaded media before a message, and says it is full only when that does not help", async () => {
+    const mh = await boot(() => new MediaModelHost())
+    await mh.stop()
+    const cached = `accounts/u${mh.model.selfUserId}/media/cache/${"f".repeat(24)}~file`
+    await mh.bytes.write(cached, testBytes(1_000))
+    await mh.start()
+    subscribe(mh)
+    mh.ui.subscribeTo(9, { kind: "core" })
+    await mh.until(() => mh.ui.list(2).length === 1, "window")
+
+    const full = Object.assign(new Error("full"), { name: "QuotaExceededError" })
+    mh.disk.failNextWrite = full
+    mh.intent("one", { kind: "sendText", chatId: chat, clientKey: newClientKey(), text: "kept" })
+    expect((await mh.final("one")).status).toBe("confirmed")
+    expect(await mh.bytes.stat(cached)).toBeUndefined()
+    expect(mh.ui.core(9)?.storage).not.toBe("full")
+
+    mh.disk.failNextWrite = full
+    mh.intent("two", { kind: "sendText", chatId: chat, clientKey: newClientKey(), text: "lost" })
+    expect(await mh.final("two")).toMatchObject({ status: "rejected", reason: "storageFull" })
+  })
+})
+
 describe("sendText consumes its draft", () => {
   it("deletes the draft in the send's commit: durable together, and a failed commit keeps both as they were", async () => {
     const mh = await boot(() => new ModelHost())

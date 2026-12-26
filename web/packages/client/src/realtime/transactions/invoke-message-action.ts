@@ -23,14 +23,6 @@ export class InvokeMessageActionTransaction
   readonly context: InvokeMessageActionContext
 
   constructor(context: InvokeMessageActionContext) {
-    if (
-      BigInt(context.chatId) <= 0n ||
-      BigInt(context.messageId) <= 0n ||
-      !context.actionId.trim() ||
-      context.actionId.length > 256
-    ) {
-      throw new TypeError("Invalid Inline message action")
-    }
     this.context = { ...context, actionId: context.actionId.trim() }
   }
 

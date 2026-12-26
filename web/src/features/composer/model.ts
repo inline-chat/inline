@@ -14,6 +14,7 @@ import {
   attachComposer,
   createComposerController,
   detectPlatform,
+  isTouchFirst,
   writeSelection,
   type ComposerClassNames,
   type ComposerController,
@@ -22,17 +23,17 @@ import {
   type SendKey,
 } from "@inline/composer"
 import type { MessageID } from "@inline/ids"
-import { computed, effect, scoped, signal, type ReadSignal } from "@inline/reactive"
+import { computed, effect, scoped, signal, type ReadSignal, type Signal } from "@inline/reactive"
 import type { Part } from "@inline/ui"
+import { eventKey } from "@inline/view"
 import {
   createComposerAutocomplete,
   type ComposerAutocomplete,
-  type ComposerAutocompleteOptions,
   type SuggestFn,
 } from "./autocomplete"
 import type { ComposerAttachments } from "./attachments"
 import { appClipboard } from "./clipboard-key"
-import { escapeLeavesComposer, isPlainEscape, sendErrorText } from "./text"
+import { escapeLeavesComposer, isPlainEscape, pageKey, sendErrorText } from "./text"
 
 /** What a banner shows about the message being replied to or edited. */
 export type MessagePreview = {
@@ -50,7 +51,7 @@ export type ComposerBanner = {
 }
 
 export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "sendKey" | "platform"> & {
-  /** The send key preference; a signal follows the setting live. Default `enter`. */
+  /** The send key preference; a signal follows the setting live. Default `enter`. On a touch device Return is a new line whatever it says. */
   sendKey?: SendKey | ReadSignal<SendKey>
   /** Default: detected from the browser. */
   platform?: Platform
@@ -60,10 +61,10 @@ export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "
   describeMessage?: (messageId: MessageID) => MessagePreview | null
   /** Escape in an empty composer: move focus to the message list. */
   onEscapeEmpty?: () => void
+  /** Page Up or Page Down with nothing to scroll in the field itself: move the message list. */
+  onPageKey?: (direction: "up" | "down") => void
   /** Words for a rejected send's reason. Default `sendErrorText`. */
-  errorText?: (reason: string) => string
-  /** The autocomplete chunk, already loaded (tests, labs), or its loader. Default: loaded on the first trigger. */
-  autocompleteChunk?: ComposerAutocompleteOptions["chunk"]
+  errorText?: (reason: string, editing: boolean) => string
   /** "Send as Silent" for this composer (Mac compose menu); the host adds it to each send. */
   silent?: SilentToggle
   /** Voice messages: the microphone where Send is while the composer is empty. */
@@ -108,9 +109,11 @@ export type ComposerModel = {
   readonly autocomplete: ComposerAutocomplete
   readonly platform: Platform
   readonly sendKey: ReadSignal<SendKey>
-  /** No text in the model and no composition in progress: show the placeholder. */
+  /** No text, also none an input method still holds: show the placeholder. */
   readonly empty: ReadSignal<boolean>
   readonly focused: ReadSignal<boolean>
+  /** A suggested message in the placeholder's place, set by what draws it (`ComposerView`'s `suggestion`). */
+  readonly suggested: Signal<string | undefined>
   readonly banner: ReadSignal<ComposerBanner | null>
   /** The rejected send's reason in words, or null. Cleared by the next edit. */
   readonly errorText: ReadSignal<string | null>
@@ -163,17 +166,21 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     suggest,
     describeMessage,
     onEscapeEmpty,
+    onPageKey,
     errorText: errorTextOption,
-    autocompleteChunk,
     silent,
     voice,
     ...rest
   } = options
   const platform = platformOption ?? detectPlatform()
-  const sendKey: ReadSignal<SendKey> = isSignal<SendKey>(sendKeyOption) ? sendKeyOption : signal<SendKey>(sendKeyOption ?? "enter")
+  const sendKey: ReadSignal<SendKey> = isTouchFirst()
+    ? signal<SendKey>("modEnter")
+    : isSignal<SendKey>(sendKeyOption)
+      ? sendKeyOption
+      : signal<SendKey>(sendKeyOption ?? "enter")
 
   const focused = signal(false)
-  const composing = signal(false)
+  const suggested = signal<string | undefined>(undefined)
   let surfaceElement: HTMLElement | null = null
 
   // The autocomplete is created after the controller it reads; the key hook reaches it lazily.
@@ -191,11 +198,10 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     focused,
     accept: (item) => composer.acceptAutocomplete(item),
     ...(suggest ? { suggest } : {}),
-    ...(autocompleteChunk ? { chunk: autocompleteChunk } : {}),
   })
   const list = autocomplete
 
-  const empty = computed(() => composer.doc.get().text.length === 0 && !composing.get())
+  const empty = computed(() => composer.doc.get().text.length === 0)
 
   const banner = computed<ComposerBanner | null>(
     () => {
@@ -217,7 +223,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
   const describeError = errorTextOption ?? sendErrorText
   const errorText = computed(() => {
     const reason = composer.error.get()
-    return reason === null ? null : describeError(reason)
+    return reason === null ? null : describeError(reason, composer.editing.get() !== null)
   })
 
   // -------------------------------------------------------------------------
@@ -229,8 +235,10 @@ const build = (options: ComposerModelOptions): ComposerModel => {
       const detach = attachComposer(element, composer, {
         ...(surfaceOptions.classNames ? { classNames: surfaceOptions.classNames } : {}),
         spellcheck: surfaceOptions.spellcheck ?? true,
+        eventKey,
       })
       element.setAttribute("aria-autocomplete", "list")
+      element.setAttribute("aria-controls", list.listbox.id)
 
       // A press in the editor: the browser puts the caret where it landed.
       let pressed = false
@@ -252,10 +260,14 @@ const build = (options: ComposerModelOptions): ComposerModel => {
         focused.set(false)
         pressed = false
       }
-      const onCompositionStart = () => composing.set(true)
-      const onCompositionEnd = () => composing.set(false)
       // Registered after the binding's own keydown, so it sees what the binding took.
       const onKeyDown = (event: KeyboardEvent) => {
+        const page = pageKey(event)
+        if (page && onPageKey && !composer.autocomplete.peek() && element.scrollHeight <= element.clientHeight) {
+          event.preventDefault()
+          onPageKey(page)
+          return
+        }
         if (!onEscapeEmpty) return
         if (!escapeLeavesComposer(event, { empty: composer.doc.peek().text.length === 0 })) return
         event.preventDefault()
@@ -289,15 +301,10 @@ const build = (options: ComposerModelOptions): ComposerModel => {
       element.addEventListener("mousedown", onMouseDown)
       element.addEventListener("focus", onFocus)
       element.addEventListener("blur", onBlur)
-      element.addEventListener("compositionstart", onCompositionStart)
-      element.addEventListener("compositionend", onCompositionEnd)
       element.addEventListener("keydown", onKeyDown)
       focused.set(element.ownerDocument.activeElement === element)
 
       const stopAria = effect(() => {
-        // The list exists once the autocomplete chunk is here (the first trigger).
-        const cursor = list.cursor.get()
-        if (cursor) element.setAttribute("aria-controls", cursor.listbox.id)
         const active = list.activeDescendant.get()
         if (active === null) element.removeAttribute("aria-activedescendant")
         else element.setAttribute("aria-activedescendant", active)
@@ -310,13 +317,10 @@ const build = (options: ComposerModelOptions): ComposerModel => {
         element.removeEventListener("mousedown", onMouseDown)
         element.removeEventListener("focus", onFocus)
         element.removeEventListener("blur", onBlur)
-        element.removeEventListener("compositionstart", onCompositionStart)
-        element.removeEventListener("compositionend", onCompositionEnd)
         element.removeEventListener("keydown", onKeyDown)
         detach()
         if (surfaceElement === element) surfaceElement = null
         focused.set(false)
-        composing.set(false)
       }
     },
   })
@@ -355,6 +359,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     sendKey,
     empty,
     focused,
+    suggested,
     banner,
     errorText,
     surface,

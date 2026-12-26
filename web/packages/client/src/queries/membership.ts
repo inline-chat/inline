@@ -85,13 +85,13 @@ const privacyRule = (rule: PrivacyRule | undefined): PrivacyRuleValue | undefine
 const defined = <T extends object>(value: T): T =>
   Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as T
 
-export const settingsRow = (settings: UserSettings): SettingsRow => {
+export const settingsRow = (settings: UserSettings, reactions?: boolean): SettingsRow => {
   const timeZone = privacyRule(settings.privacy?.timeZone)
   const focusStatus = privacyRule(settings.privacy?.focusStatus)
   return {
     kind: "settings",
     id: "account",
-    ...(settings.notifications ? { notifications: defined({ ...settings.notifications }) } : {}),
+    ...(settings.notifications || reactions !== undefined ? { notifications: defined({ ...settings.notifications, reactions }) } : {}),
     ...(settings.privacy
       ? {
           privacy: defined({

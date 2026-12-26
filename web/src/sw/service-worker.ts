@@ -303,7 +303,7 @@ export const installServiceWorker = (
       if (checked) return checked
       await discard(event)
     } else {
-      // This build's cache is gone (cleared at sign-out) or incomplete.
+      // This build's cache is gone or incomplete.
       heal(event)
     }
     // No other build's shell stands in: this worker cannot check those bytes,

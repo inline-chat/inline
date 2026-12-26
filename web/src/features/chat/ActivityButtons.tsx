@@ -1,13 +1,11 @@
 /**
  * "@" and "♥" above jump-to-latest (Mac `ActivityJumpButton`): how many
- * unread mentions and reactions a chat has, over its `ChatActivity`. In the
- * content chunk: hardly any chat opens with one, and they float over the
- * messages, so nothing moves when they come after the first frame.
+ * unread mentions and reactions a chat has, over its `ChatActivity`.
  */
 
 import { attach, createModel } from "@inline/reactive/solid"
-import { LazyContextMenu } from "@inline/ui"
-import { Badge, IconButton, LazyMenuContent } from "@inline/ui/solid"
+import { ContextMenuController } from "@inline/ui"
+import { Badge, IconButton, MenuContent } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
@@ -48,7 +46,7 @@ function ActivityButton(props: { activity: ChatActivity; kind: ActivityKind }) {
   // A button lives for one kind of one chat's activity.
   const menu = createModel(
     () =>
-      new LazyContextMenu({
+      new ContextMenuController({
         label: props.kind === "mention" ? "Mentions" : "Reactions",
         items: () => [{ type: "item", id: "readAll", label: "Mark All as Read", onSelect: () => props.activity.markAllRead(props.kind) }],
       }),
@@ -83,7 +81,7 @@ function ActivityButton(props: { activity: ChatActivity; kind: ActivityKind }) {
         <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
           <Badge tone="accent">{count() > 99 ? "99+" : String(count())}</Badge>
         </span>
-        <LazyMenuContent menu={menu} />
+        <MenuContent menu={menu.menu} />
       </div>
     </Show>
   )

@@ -73,10 +73,7 @@ describe("boot snapshot: the gate", () => {
     expect(tab.cores).toHaveLength(1)
     expect(itemsAtConnect).toBe(data.dialogs.length)
     const core = tab.cores[0]!
-    expect(core.endpoint.posted.slice(0, 2)).toEqual([
-      { kind: "hello", buildId: expect.any(String), protocol: 0 },
-      { kind: "session", action: "start", session: { userId: uid(7), token: "t7" } },
-    ])
+    expect(core.endpoint.posted[0]).toEqual({ kind: "session", action: "start", session: { userId: uid(7), token: "t7" } })
     expect(JSON.stringify(core.endpoint.posted)).not.toContain(PENDING_TOKEN)
     expect(core.openSubs().filter((query) => query.kind === "chatWindow")).toEqual([
       { kind: "chatWindow", chatId: cid(1), anchor: "unread" },
@@ -226,23 +223,6 @@ describe("boot snapshot: saving", () => {
     tab.time.advance(SNAPSHOT_IDLE_INTERVAL_MS)
     tab.time.idle()
     expect(tab.saves).toHaveLength(1)
-  })
-
-  it("saves nothing until the code that reads the screen is here, and keeps what is stored", async () => {
-    const before = await ranBefore(account())
-    const stored = before.local.getItem(BOOT_SNAPSHOT_KEY)
-    let loaded = false
-    const tab = openTab(before.auth, { local: before.local, captureLoaded: () => loaded })
-    await tab.settle()
-    answer(tab.cores[0]!, account())
-    await tab.settle()
-    tab.fake.lifecycle.setVisible(false)
-    expect(tab.saves).toEqual([])
-    expect(tab.local.getItem(BOOT_SNAPSHOT_KEY)).toBe(stored)
-    // Here by the time the page goes: this hide still has its save.
-    loaded = true
-    tab.fake.lifecycle.pageHide(false)
-    expect(tab.saves).toMatchObject([{ reason: "pagehide", written: true }])
   })
 
   it("does not save before the core is ready", async () => {

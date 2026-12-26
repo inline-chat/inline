@@ -1,14 +1,13 @@
 /**
  * The sidebar region: header slot, the chat list, footer slot.
- * The list is windowed (see README.md, "Scale"); its controller owns
+ * The list is windowed; its controller owns
  * keyboard, focus, positioning and the "unread below" state, and this file
- * only renders. See README.md for the props and the rules a caller keeps.
+ * only renders.
  */
 
 import type { ReadSignal } from "@inline/reactive"
 import { attach, createDerivedModel } from "@inline/reactive/solid"
-import { countRender } from "@inline/reactive/solid/testing"
-import { Button, LazyMenuContent, sx } from "@inline/ui/solid"
+import { Button, MenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -21,13 +20,13 @@ import * as stylex from "@stylexjs/stylex"
 import { children, createMemo, For, Repeat, Show, untrack } from "solid-js"
 import type { SidebarActions } from "./actions"
 import type { SidebarTypingSource } from "./activity"
-import type { SidebarDensity } from "./geometry"
+import { touchFirst, type SidebarDensity } from "./geometry"
 import type { SidebarHandle } from "./handle"
 import { ArrowDownIcon } from "./icons"
 import type { OpenIntentMap } from "./keyboard"
 import { badgeText, emptyText, LOADING_LABEL, unreadBelowLabel, unreadBelowValue } from "./labels"
 import { SidebarController, type SidebarCallbacks, type SidebarOpenEvent } from "./sidebar-controller"
-import { SidebarRow, type UnreadStyle } from "./SidebarRow"
+import { NewThreadRow, SidebarRow, type UnreadStyle } from "./SidebarRow"
 
 export type SidebarViewProps = {
   /** The session's sidebar model (`session.sidebar`). */
@@ -52,6 +51,8 @@ export type SidebarViewProps = {
    * `createComposeActivityIndex`. A change updates that row alone.
    */
   typingFor?: SidebarTypingSource
+  /** Start a thread: the "New thread" row above the open chats, or above all chats. Without it there is none. */
+  onNewThread?: () => void
   /** After a row opened its chat. Focus stays in the list unless this moves it. */
   onOpened?: (event: SidebarOpenEvent) => void
   /** Put a chat somewhere else: its row was dragged there. False when refused. Without it rows cannot be dragged. */
@@ -91,11 +92,14 @@ export function SidebarView(props: SidebarViewProps) {
   }
   // A memo: the app reads it from one of our signals, which the factory below does not track.
   const density = createMemo(() => props.density ?? "standard")
-  // Rebuilt when the model, density, ready, handle, os or label change (read here, tracked).
+  const newThread = createMemo(() => props.onNewThread !== undefined)
+  // Rebuilt when the model, density, pointer, ready, handle, os or label change (read here, tracked).
   const controller = createDerivedModel(() => {
     const built = new SidebarController({
       model: props.model,
       density: density(),
+      touch: touchFirst.get(),
+      newThread: newThread(),
       ...(props.ready ? { ready: props.ready } : {}),
       ...(props.failed ? { failed: props.failed } : {}),
       ...(props.handle ? { handle: props.handle } : {}),
@@ -115,7 +119,12 @@ export function SidebarView(props: SidebarViewProps) {
       {/* Keyed: a new controller is a new list (its parts hold the old one's elements). */}
       <Show when={controller()} keyed>
         {(current) => (
-          <SidebarBody controller={current} unreadStyle={props.unreadStyle ?? "count"} onRetry={props.onRetry} />
+          <SidebarBody
+            controller={current}
+            unreadStyle={props.unreadStyle ?? "count"}
+            onNewThread={props.onNewThread}
+            onRetry={props.onRetry}
+          />
         )}
       </Show>
       <Show when={footer()}>
@@ -125,11 +134,23 @@ export function SidebarView(props: SidebarViewProps) {
   )
 }
 
-function SidebarBody(props: { controller: SidebarController; unreadStyle: UnreadStyle; onRetry: (() => void) | undefined }) {
+function SidebarBody(props: {
+  controller: SidebarController
+  unreadStyle: UnreadStyle
+  onNewThread: (() => void) | undefined
+  onRetry: (() => void) | undefined
+}) {
   const status = () => props.controller.status.get()
+  const gap = () => props.controller.gap.get()
   return (
     <div {...stylex.attrs(styles.body)}>
       <div ref={attach(props.controller.scroller)} {...stylex.attrs(styles.scroller)}>
+        <Show when={gap().line > 0}>
+          <div ref={attach(props.controller.line)} aria-hidden="true" {...stylex.attrs(styles.separator)} />
+        </Show>
+        <Show when={gap().size > gap().line}>
+          <NewThreadRow controller={props.controller} onPress={() => props.onNewThread?.()} />
+        </Show>
         <SidebarList controller={props.controller} unreadStyle={props.unreadStyle} />
         <Show when={status() === "loading"}>
           <FirstLoad controller={props.controller} />
@@ -145,7 +166,7 @@ function SidebarBody(props: { controller: SidebarController; unreadStyle: Unread
         </Show>
       </div>
       <UnreadBelowButton controller={props.controller} />
-      <LazyMenuContent menu={props.controller.contextMenu} />
+      <MenuContent menu={props.controller.contextMenu.menu} />
     </div>
   )
 }
@@ -157,7 +178,6 @@ function SidebarBody(props: { controller: SidebarController; unreadStyle: Unread
  * this component nor a row runs again after it is created.
  */
 function SidebarList(props: { controller: SidebarController; unreadStyle: UnreadStyle }) {
-  countRender("sidebar:list")
   return (
     <div
       ref={attach(props.controller.listbox)}
@@ -183,7 +203,7 @@ function FirstLoad(props: { controller: SidebarController }) {
       </span>
       <For each={GHOST_ROWS}>
         {(index) => (
-          <div aria-hidden="true" {...sx(styles.ghostRow, compact() ? styles.ghostCompact : styles.ghostStandard)}>
+          <div aria-hidden="true" {...sx(styles.ghostRow, dynamic.height(`${props.controller.metrics.rowHeight}px`))}>
             <span {...sx(styles.ghostAvatar, compact() ? styles.ghostAvatarCompact : styles.ghostAvatarStandard)} />
             <span {...stylex.attrs(styles.ghostLines)}>
               <span {...sx(styles.ghostBar, dynamic.width(`${55 + ((index * 37) % 35)}%`))} />
@@ -201,7 +221,7 @@ function FirstLoad(props: { controller: SidebarController }) {
 function EmptyState(props: { controller: SidebarController }) {
   const text = () => emptyText(props.controller.mode.get())
   return (
-    <div role="status" {...stylex.attrs(styles.empty)}>
+    <div role="status" {...sx(styles.empty, dynamic.below(`${40 + props.controller.gap.get().size}px`))}>
       <p {...stylex.attrs(styles.emptyTitle)}>{text().title}</p>
       <p {...stylex.attrs(styles.emptyBody)}>{text().body}</p>
     </div>
@@ -283,6 +303,18 @@ const styles = stylex.create({
     },
     outlineOffset: "-2px",
   },
+  // Mac `SidebarCollectionOpenSeparatorView`: the system's separator, a little lighter, across the rows' content.
+  separator: {
+    position: "absolute",
+    insetBlockStart: "7px",
+    insetInlineStart: "19px",
+    insetInlineEnd: "7px",
+    borderBlockStartWidth: "1px",
+    borderBlockStartStyle: "solid",
+    borderBlockStartColor: color.separator,
+    opacity: 0.7,
+    pointerEvents: "none",
+  },
   placeholder: {
     position: "absolute",
     insetBlockStart: "6px",
@@ -295,8 +327,6 @@ const styles = stylex.create({
     paddingInlineStart: "19px",
     paddingInlineEnd: "14px",
   },
-  ghostStandard: { height: "40px" },
-  ghostCompact: { height: "30px" },
   ghostAvatar: { flexShrink: 0, borderRadius: radius.pill, backgroundColor: color.quaternaryLabel },
   ghostAvatarStandard: { width: "30px", height: "30px" },
   ghostAvatarCompact: { width: "22px", height: "22px" },
@@ -391,5 +421,7 @@ const styles = stylex.create({
 })
 
 const dynamic = stylex.create({
+  below: (value: string) => ({ insetBlockStart: value }),
+  height: (value: string) => ({ height: value }),
   width: (value: string) => ({ width: value }),
 })

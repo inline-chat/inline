@@ -101,9 +101,14 @@ export type MenuOpenOptions = {
   anchor?: Rect
   /**
    * Where focus returns on close, when known better than "what has focus
-   * now" (a context menu whose code loaded after the request).
+   * now".
    */
   returnFocus?: HTMLElement | null
+  /**
+   * The button that opens the menu, when it is not the `trigger` part. A press
+   * on it is left to it, as with the trigger, so its click can close the menu.
+   */
+  button?: Element | null
 }
 
 export type CloseOptions = { restoreFocus?: boolean }
@@ -146,6 +151,8 @@ export class MenuController {
   readonly #itemParts = new Map<string, Part>()
   readonly #highlightSignals = new Map<string, ReadSignal<boolean>>()
   #triggerElement: HTMLElement | null = null
+  /** The button this open came from (`open({ button })`); null while closed. */
+  #button: Element | null = null
   #contentElement: HTMLElement | null = null
   #layer: DismissLayer | null = null
   #restoreTarget: HTMLElement | null = null
@@ -241,6 +248,11 @@ export class MenuController {
 
   // MARK: Open and close
 
+  /** True while the menu is open from `button` (`open({ button })`): its click closes the menu. */
+  isOpenFrom(button: Element): boolean {
+    return this.#isOpen.peek() && this.#button === button
+  }
+
   open(options: MenuOpenOptions = {}): void {
     if (this.#isOpen.peek()) {
       if (options.highlight === "first" || options.highlight === "last") this.#highlightEdge(options.highlight)
@@ -252,11 +264,12 @@ export class MenuController {
       this.#restoreTarget = active instanceof HTMLElement && active !== doc.body ? active : this.#triggerElement
     }
     this.#anchor = options.anchor ?? null
+    this.#button = options.button ?? null
     this.#focusOnShow = options.focus ?? true
     if (doc) {
       this.#layer = pushDismissLayer(doc, {
         elements: () => [this.#contentElement],
-        ignore: () => [this.#triggerElement],
+        ignore: () => [this.#triggerElement, this.#button],
         parent: this.parent ? this.parent.#layer : null,
         focusOutside: !this.parent,
         onDismiss: (reason) => this.#onDismiss(reason),
@@ -285,6 +298,7 @@ export class MenuController {
     this.#pendingHover = null
     this.#layer?.dispose()
     this.#layer = null
+    this.#button = null
     batch(() => {
       this.#isOpen.set(false)
       this.#highlighted.set(null)
@@ -714,5 +728,3 @@ export class MenuController {
     this.#submenus.clear()
   }
 }
-
-export const createMenu = (options: MenuOptions): MenuController => new MenuController(options)

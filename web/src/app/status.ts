@@ -8,7 +8,7 @@
  *   reports `signingOut` while it erases: nothing in the shell may act).
  * - `banner`: a line above the sidebar's buttons: storage not kept, storage full.
  * - `header`: connecting, updating, waiting for network. The same line, or the
- *   chat header's subtitle while the sidebar is hidden (rule 15).
+ *   chat header's subtitle while the sidebar is hidden.
  * - `starting`: the shell renders as usual; the sidebar says it is starting.
  * - `none`: ready.
  */
@@ -49,16 +49,6 @@ export const statusSurface = (status: SessionStatus, core?: { readonly signingOu
 }
 
 
-/**
- * Said on the sign-in screen when the last sign-out could not confirm the
- * erase (`AccountSession.end` resolved `eraseFailed` or `timedOut`). The boot
- * sweep and the account's next start remove what is left.
- */
-export const eraseIncompleteText = {
-  title: "Some data from your last session may still be on this device.",
-  body: "It will be removed the next time Inline starts.",
-} as const
-
 /** Words for each storage state, and the whole story for its tooltip. */
 const storageText: Record<StatusBannerKind, SidebarNotice> = {
   storageNotKept: {
@@ -74,7 +64,7 @@ const storageText: Record<StatusBannerKind, SidebarNotice> = {
 /** The composer's note while storage is full (the composer keeps any rejected text). */
 export const storageFullComposerNote = "Storage is full: messages can't be sent until space is freed."
 
-/** Words for the connection states (rule 15). */
+/** Words for the connection states. */
 export const connectionText = {
   connecting: "Connecting…",
   updating: "Updating…",

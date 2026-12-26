@@ -7,9 +7,8 @@
  *
  * The media tabs use the session's media layer (`ShellModel.mediaSources`,
  * the same one the message lists use, so a thumbnail held by both is
- * fetched once; this chunk imports its factory, which the bundler shares
- * with the content chunk), open photos and videos in the app's viewer, and
- * save files through the downloads the message lists use.
+ * fetched once), open photos and videos in the app's viewer, and save files
+ * through the downloads the message lists use.
  */
 
 import type { ChatID } from "@inline/ids"
@@ -17,11 +16,9 @@ import { effect, untracked } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
 import type { ChatInfoTab, PaneId } from "@inline/view"
 import { ChatInfoMissing, ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
-import { ThreadSettings } from "../features/account-panes"
+import { ThreadDraft, ThreadSettings } from "../features/account-panes"
 import type { ChatRow } from "@inline/core-protocol"
 import { createMemo, Show } from "solid-js"
-import { FileDownloads } from "../features/chat/download"
-import { createCoreMediaSources } from "../features/media/sources"
 import { chatInfoOptions } from "./chat-info-pane"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
@@ -48,9 +45,9 @@ export function ChatInfoBody(props: {
         toast,
         model: () => made,
         media: {
-          sources: () => shell.mediaSources(() => createCoreMediaSources({ client: session.client })),
+          sources: () => shell.mediaSources,
           ...(shell.mediaViewer ? { openMedia: (input, rows, sources) => void shell.mediaViewer?.open({ input, rows, sources }) } : {}),
-          downloads: shell.fileDownloads(FileDownloads),
+          downloads: shell.downloads,
           // App links open in the app, as in messages; others in a new tab through the platform's allowlist.
           openLink: (url) => {
             const destination = services.parseAppLink(url)
@@ -71,6 +68,9 @@ export function ChatInfoBody(props: {
       }),
     }
   })
+  // Here, not in the Settings tab, which is gone while another tab shows.
+  const draft = createModel(() => new ThreadDraft(props.shell.session, props.chatId))
+  createModel(() => ({ dispose: props.shell.holdPage(props.paneId, () => draft.unsaved) }))
   const session = () => props.shell.session
   const chat = () => session().client.store.row("chat", props.chatId).get() as ChatRow | undefined
   // A memo: the slot changes only when the chat becomes or stops being a thread, not on every chat row change.
@@ -89,9 +89,10 @@ export function ChatInfoBody(props: {
             <ThreadSettings
               session={session()}
               chatId={props.chatId}
-              title={chat()?.title ?? ""}
-              emoji={chat()?.emoji}
+              draft={draft}
+              emoji={props.shell.emoji.services}
               renaming={props.shell.renaming}
+              onDeleted={(title) => void props.shell.toasts.show({ duration: 4000, title })}
             />
           </Show>
         }

@@ -4,8 +4,9 @@
  * props and signals only where they render (no untracked-read reports).
  */
 import { signal } from "@inline/reactive"
+import { attach } from "@inline/reactive/solid"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
-import { createSignal, flush } from "solid-js"
+import { createSignal, flush, Show } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { DialogController } from "../dialog/controller"
 import { createManualClock } from "../foundations/clock"
@@ -14,27 +15,25 @@ import { MenuController, type MenuEntry } from "../menu/controller"
 import { SplitViewController } from "../split-view/controller"
 import { TabsController } from "../tabs/controller"
 import { ToastQueue } from "../toast/controller"
-import { ComboboxController } from "../combobox/controller"
-import { LazyContextMenu } from "../context-menu/lazy"
+import { ContextMenuController } from "../context-menu/controller"
 import { PopoverController } from "../popover/controller"
 import { AppearanceController } from "../theme/controller"
 import { memoryAppearanceStorage } from "../theme/storage"
 import { fakeBinding, fakeMatchMedia } from "../theme/testing"
 import { ToggleController } from "../toggle/controller"
 import {
-  AppearanceScope,
   AppearanceSwitch,
   LineSpacingControl,
   SegmentedControl,
   TextSizeStepper,
   ThemeSwatchGrid,
 } from "./Appearance"
-import { IconButton } from "./Button"
-import { Combobox, Listbox, Tabs } from "./Collections"
-import { SplitView, ToastRegion, ToggleButton } from "./Controls"
-import { Avatar, Badge, Progress, ScrollArea, Separator } from "./Display"
+import { holdWhileBusy } from "./busy"
+import { Button, IconButton } from "./Button"
+import { Listbox, Tabs } from "./Collections"
+import { SplitView, ToastRegion } from "./Controls"
+import { Avatar, Badge, Progress } from "./Display"
 import { Kbd } from "./Kbd"
-import { LazyMenuContent } from "./LazyMenu"
 import { MenuContent } from "./Menu"
 import { Dialog, PopoverContent } from "./Overlays"
 import { Switch } from "./Switch"
@@ -81,6 +80,113 @@ const show = (view: Parameters<typeof mount>[0]): HTMLElement => {
   mounted = mount(view)
   return mounted.container
 }
+
+describe("a busy form", () => {
+  it("keeps the focus, and neither a press nor Return does anything until it is done", () => {
+    const [busy, setBusy] = createSignal(false)
+    let sent = 0
+    let pressed = 0
+    mounted = mount(() => (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          sent += 1
+        }}
+      >
+        <TextField label="Name" name="name" busy={busy()} />
+        <Button type="submit" busy={busy()}>
+          Save
+        </Button>
+        <Button busy={busy()} onClick={() => (pressed += 1)}>
+          Cancel
+        </Button>
+      </form>
+    ))
+    const input = document.querySelector("input")!
+    const [save, cancel] = document.querySelectorAll("button")
+    const send = () => (save!.click(), cancel!.click())
+    input.focus()
+    send()
+    expect([sent, pressed]).toEqual([1, 1])
+    setBusy(true)
+    flush()
+    expect(document.activeElement).toBe(input)
+    expect([input.readOnly, input.disabled, input.getAttribute("aria-disabled")]).toEqual([true, false, "true"])
+    expect([save!.disabled, save!.getAttribute("aria-disabled")]).toEqual([false, "true"])
+    send()
+    expect([sent, pressed]).toEqual([1, 1])
+    setBusy(false)
+    flush()
+    send()
+    expect([sent, pressed]).toEqual([2, 2])
+    expect([input.readOnly, input.hasAttribute("aria-disabled")]).toEqual([false, false])
+  })
+})
+
+describe("Dialog", () => {
+  it("keeps what it shows, and the focus in it, when a part of its body or footer comes or goes", () => {
+    const [more, setMore] = createSignal(false)
+    const controller = new DialogController({ label: "Ask" })
+    mounted = mount(() => (
+      <Dialog controller={controller} title="Ask" footer={<>{more() ? <i /> : null}<button type="button">Go</button></>}>
+        <input name="first" />
+        <Show when={more()}>
+          <input name="second" />
+        </Show>
+      </Dialog>
+    ))
+    update(() => controller.open())
+    const first = document.querySelector("input")!
+    const go = [...document.querySelectorAll("button")].at(-1)!
+    first.focus()
+    for (const on of [true, false]) {
+      setMore(on)
+      flush()
+      expect(document.querySelectorAll("input")).toHaveLength(on ? 2 : 1)
+      expect(document.querySelector("input")).toBe(first)
+      expect([...document.querySelectorAll("button")].at(-1)).toBe(go)
+      expect(document.activeElement).toBe(first)
+    }
+    update(() => controller.dispose())
+  })
+})
+
+describe("a busy select, radio or checkbox", () => {
+  it("keeps the focus and its value: presses, Return and the arrows wait until it is done, Tab and shortcuts do not", () => {
+    const [busy, setBusy] = createSignal(false)
+    const chosen: string[] = []
+    mounted = mount(() => (
+      <>
+        <select ref={attach(holdWhileBusy)} aria-disabled={busy() ? "true" : undefined}>
+          <option>Home</option>
+        </select>
+        <input type="radio" ref={attach(holdWhileBusy)} aria-disabled={busy() ? "true" : undefined} onChange={() => chosen.push("radio")} />
+        <input type="checkbox" ref={attach(holdWhileBusy)} aria-disabled={busy() ? "true" : undefined} onChange={() => chosen.push("checkbox")} />
+      </>
+    ))
+    const select = document.querySelector("select")!
+    const [radio, checkbox] = document.querySelectorAll("input")
+    /** Whether the browser would go on with it. */
+    const goesOn = (event: Event) => select.dispatchEvent(event)
+    const press = () => goesOn(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    const key = (key: string, init: KeyboardEventInit = {}) => goesOn(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }))
+    expect([press(), key("ArrowDown"), key("Enter")]).toEqual([true, true, true])
+    select.focus()
+    setBusy(true)
+    flush()
+    expect(document.activeElement).toBe(select)
+    expect([press(), key("ArrowDown"), key("h"), key("Enter")]).toEqual([false, false, false, false])
+    expect([key("Tab"), key("Escape"), key("k", { metaKey: true })]).toEqual([true, true, true])
+    radio!.click()
+    checkbox!.click()
+    expect([radio!.checked, checkbox!.checked, chosen]).toEqual([false, false, []])
+    setBusy(false)
+    flush()
+    radio!.click()
+    checkbox!.click()
+    expect(chosen).toEqual(["radio", "checkbox"])
+  })
+})
 
 describe("IconButton", () => {
   it("leaves focus where it is when the mouse presses it", () => {
@@ -275,12 +381,12 @@ describe("Appearance", () => {
   it("renders the controller's settings and follows them", () => {
     const controller = new AppearanceController({ storage: memoryAppearanceStorage({}), binding: fakeBinding, matchMedia: fakeMatchMedia(false) })
     const root = show(() => (
-      <AppearanceScope controller={controller}>
+      <>
         <AppearanceSwitch controller={controller} />
         <ThemeSwatchGrid controller={controller} />
         <TextSizeStepper controller={controller} />
         <LineSpacingControl controller={controller} />
-      </AppearanceScope>
+      </>
     ))
     const checked = (label: string) =>
       root.querySelector(`[aria-label="${label}"]`)?.querySelector<HTMLInputElement>("input:checked")?.parentElement?.textContent
@@ -298,35 +404,38 @@ describe("Appearance", () => {
   })
 })
 
-describe("Toggle, Combobox, Popover, lazy menu and display", () => {
+describe("TextSizeStepper", () => {
+  it("keeps the focus at the smallest and largest size: a button with nothing left to do is not disabled", () => {
+    const controller = new AppearanceController({ storage: memoryAppearanceStorage({}), binding: fakeBinding, matchMedia: fakeMatchMedia(false) })
+    const root = show(() => <TextSizeStepper controller={controller} />)
+    const bigger = root.querySelector<HTMLButtonElement>('[aria-label="Make Text Bigger"]')!
+    for (let press = 0; press < 30; press++) update(() => bigger.click())
+    expect(controller.canIncreaseTextSize.peek()).toBe(false)
+    expect([bigger.disabled, bigger.getAttribute("aria-disabled")]).toEqual([false, "true"])
+  })
+})
+
+describe("Switch, Popover, context menu and display", () => {
   it("render without untracked reads and follow their controllers", () => {
-    const toggle = new ToggleController({ kind: "switch" })
-    const combobox = new ComboboxController({ items: () => [{ id: "a", label: "Alpha" }] })
+    const toggle = new ToggleController()
     const popover = new PopoverController()
-    const lazy = new LazyContextMenu({ items: [] })
+    const context = new ContextMenuController({ items: [] })
     const [src, setSrc] = createSignal<string | undefined>(undefined)
     const root = show(() => (
       <>
-        <ToggleButton controller={toggle}>Bold</ToggleButton>
         <Switch controller={toggle} label="Wrap" />
-        <Combobox controller={combobox} label="Find" />
-        <PopoverContent controller={popover} arrow>
-          Hi
-        </PopoverContent>
-        <LazyMenuContent menu={lazy} />
+        <PopoverContent controller={popover}>Hi</PopoverContent>
+        <MenuContent menu={context.menu} />
         <Avatar name="Ada Lovelace" src={src()} />
-        <Separator orientation="vertical" />
-        <ScrollArea label="List">Rows</ScrollArea>
       </>
     ))
-    expect(root.textContent).toContain("AL")
+    expect(root.querySelector('[role="img"]')?.textContent).toBe("A")
     setSrc("https://example.com/a.png")
     flush()
     expect(root.querySelector("img")?.getAttribute("src")).toBe("https://example.com/a.png")
     update(() => toggle.toggle())
     expect(root.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("true")
-    lazy.dispose()
-    combobox.dispose()
+    context.dispose()
   })
 
   it("an avatar reads a photo's pixels only when it isn't told whether the photo is transparent", () => {
@@ -345,5 +454,27 @@ describe("Toggle, Combobox, Popover, lazy menu and display", () => {
     for (const image of root.querySelectorAll("img")) image.dispatchEvent(new Event("load"))
     expect(read).toEqual(["https://example.com/unknown.png"])
     decode.mockRestore()
+  })
+
+  it("an avatar whose photo cannot be shown is the letter, until there is another photo", () => {
+    const [src, setSrc] = createSignal("https://example.com/gone.png")
+    const root = show(() => (
+      <>
+        <Avatar name="Ada" src={src()} />
+        <Avatar name="Bo" src="https://example.com/gone.png" transparent={false} />
+      </>
+    ))
+    const [ada, bo] = root.querySelectorAll('[role="img"]')
+    const fail = (avatar: Element) => update(() => avatar.querySelector("img")!.dispatchEvent(new Event("error")))
+    fail(bo!)
+    expect(bo!.textContent).toBe("B")
+    // First without the pixels, which need a server that lets them be read.
+    fail(ada!)
+    expect(ada!.querySelector("img")?.hasAttribute("crossorigin")).toBe(false)
+    fail(ada!)
+    expect(ada!.textContent).toBe("A")
+    setSrc("https://example.com/new.png")
+    flush()
+    expect(ada!.querySelector("img")?.getAttribute("src")).toBe("https://example.com/new.png")
   })
 })

@@ -1,8 +1,7 @@
 /**
  * The browser's key for the composer's clipboard payloads, so a message copied
  * with mentions in one tab of the app pastes with its mentions in another
- * (`@inline/composer` `createInternalClipboard`, `packages/composer/README.md`
- * "Paste").
+ * (`@inline/composer` `createInternalClipboard`).
  *
  * - One random 32-byte key per browser profile, in the app origin's
  *   `localStorage` (`CLIPBOARD_KEY_STORAGE`), which only this origin can read.
@@ -14,7 +13,7 @@
  *   rich paste then works inside the tab only, as before.
  * - Not account data: it authenticates clipboard payloads and nothing else,
  *   and a script on the origin can read it, but such a script owns the
- *   session anyway (`docs/security.md`). Sign-out need not remove it.
+ *   session anyway. Sign-out need not remove it.
  */
 
 import { createInternalClipboard, randomClipboardKey, type InternalClipboard } from "@inline/composer"

@@ -203,6 +203,8 @@ export class VirtualClock implements TestClock {
   }
 }
 
+let fakeTimes = 0
+
 export type FakeTime = TestClock & {
   /** Restore real timers. Call in `afterEach` or a `finally`. */
   dispose(): void
@@ -228,18 +230,26 @@ export const useFakeTime = (
     ],
   })
   let disposed = false
+  // A test that ran out of time goes on in the background, under the next test's clock.
+  const mine = ++fakeTimes
+  const check = () => {
+    if (!disposed && mine === fakeTimes) return
+    throw new Error("This clock belongs to a test that is over (it may have run out of time); what fails next to it is not at fault")
+  }
   const clock: FakeTime = {
     now: () => Date.now(),
     nowSeconds: () => Math.floor(Date.now() / 1_000),
     async advance(ms: number) {
       if (ms < 0) throw new RangeError("Time does not go backwards")
       await realTurn()
+      check()
       await vi.advanceTimersByTimeAsync(ms)
       await realTurn()
     },
     async settle(settleOptions?: SettleOptions) {
       await settleLoop(async () => {
         await realTurn()
+        check()
         await vi.advanceTimersByTimeAsync(0)
       }, settleOptions)
     },
@@ -250,7 +260,8 @@ export const useFakeTime = (
     dispose() {
       if (disposed) return
       disposed = true
-      vi.useRealTimers()
+      // The next test may have its own by now.
+      if (mine === fakeTimes) vi.useRealTimers()
     },
   }
   return clock

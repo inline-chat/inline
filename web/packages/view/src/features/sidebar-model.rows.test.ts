@@ -123,13 +123,36 @@ describe("SidebarModel on full sidebar rows", () => {
     const [k1, k2] = keys(d1, d2)
     expect(s.sidebar.item(k1!).peek()!).toMatchObject({ unreadMentionCount: 1, unreadReactionCount: 0, open: true, archived: false, temporary: false })
     expect(s.sidebar.item(k2!).peek()!).toMatchObject({ unreadReactionCount: 2, notificationMode: "mentions" })
-    // The selected chat shown though it is not open (rule 7).
+    // The selected chat shown though it is not open.
     s.endpoint.patch({ rows: upserts({ ...d2, open: false }) })
     await s.flush()
     expect(s.sidebar.item(k2!).peek()!).toMatchObject({ open: false, temporary: true })
     s.endpoint.patch({ rows: upserts({ ...d2, open: false, pinned: true }) })
     await s.flush()
     expect(s.sidebar.item(k2!).peek()!.temporary).toBe(false)
+  })
+
+  it("shows the chat on screen that is not open below the pinned ones, above the open ones", async () => {
+    const s = setup()
+    const looked = dialogRow(4, { open: false })
+    s.endpoint.patch({
+      rows: upserts(ada, grace, { ...d1, pinned: true }, c1, d2, c2, d3, c3, looked, chatRow(4, { title: "Archive", dialogId: looked.id })),
+      lists: [{ sub: s.listSub(), op: "replace", keys: keys(d1, d2, d3) }],
+    })
+    await s.flush()
+    expect(s.sidebar.pinnedCount.peek()).toBe(1)
+    s.workspace.open({ kind: "chat", chatId: cid(4) })
+    expect(s.sidebar.items.peek()).toEqual(keys(d1, looked, d2, d3))
+    expect(s.sidebar.pinnedCount.peek()).toBe(1)
+    // Among all chats it has its own place. Until that list is here, the open chats stay as they were.
+    s.sidebar.setMode("all")
+    expect(s.sidebar.listMode.peek()).toBe("inbox")
+    expect(s.sidebar.items.peek()).toEqual(keys(d1, looked, d2, d3))
+    const all = s.sub((query) => query.kind === "sidebar" && query.mode === "all")
+    s.endpoint.patch({ lists: [{ sub: all, op: "replace", keys: keys(d1, d2, looked, d3) }] })
+    await s.flush()
+    expect(s.sidebar.listMode.peek()).toBe("all")
+    expect(s.sidebar.items.peek()).toEqual(keys(d1, d2, looked, d3))
   })
 
   it("the prominent unread list does not depend on the selection", async () => {

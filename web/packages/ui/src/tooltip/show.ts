@@ -1,7 +1,6 @@
 /**
  * A tooltip on screen: over everything, beside its trigger, and hidden by
- * Escape. Part of the menu kit chunk, which has the same needs: a tooltip
- * shows after a hover or with keyboard focus, never on the first frame.
+ * Escape.
  */
 
 import { pushDismissLayer } from "../foundations/dismiss"

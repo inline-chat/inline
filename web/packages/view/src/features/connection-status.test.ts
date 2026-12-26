@@ -11,7 +11,7 @@ const setup = () => {
   return { time, connection, display, shown: () => display.displayed.peek() }
 }
 
-describe("connection display (rule 15)", () => {
+describe("connection display", () => {
   it("shows connecting at once on a cold start, and hides on connected", () => {
     const s = setup()
     expect(s.shown()).toBeUndefined()

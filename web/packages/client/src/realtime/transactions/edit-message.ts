@@ -17,9 +17,9 @@ export type EditMessageContext = {
 
 export class EditMessageTransaction implements Transaction<EditMessageContext> {
   readonly method = Method.EDIT_MESSAGE
-  // EDIT_MESSAGE has no operation identity in the current protocol. It must
-  // not be crash-replayed or retried after an ambiguous transport handoff.
-  readonly kind = Mutation({ transient: true })
+  // EDIT_MESSAGE has no operation identity in the current protocol: it waits
+  // for the connection, and once it went out it is never sent again.
+  readonly kind = Mutation()
   readonly context: EditMessageContext
 
   constructor(context: EditMessageContext) {

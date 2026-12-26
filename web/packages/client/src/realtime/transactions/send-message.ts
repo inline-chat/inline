@@ -22,6 +22,8 @@ export type SendMessageContext = {
   temporarySendDate?: number
   /** Without notifying the recipients (`MessageSendMode.MODE_SILENT`). */
   silent?: boolean
+  /** A Nudge: the text is its emoji. */
+  nudge?: boolean
 }
 
 export class SendMessageTransaction implements Transaction<SendMessageContext> {
@@ -64,6 +66,7 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
       isSticker: context.isSticker,
       entities: context.entities,
       ...(context.silent ? { sendMode: MessageSendMode.MODE_SILENT } : {}),
+      ...(context.nudge ? { media: { media: { oneofKind: "nudge", nudge: {} } } } : {}),
     }
 
     const input: RpcCall["input"] = { oneofKind: "sendMessage", sendMessage: payload }
@@ -96,6 +99,7 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
       isSticker: this.context.isSticker,
       entities: this.context.entities,
       ...(this.context.silent ? { sendMode: MessageSendMode.MODE_SILENT } : {}),
+      ...(this.context.nudge ? { media: { media: { oneofKind: "nudge", nudge: {} } } } : {}),
       status: MessageSendingStatus.Sending,
     })
 

@@ -10,17 +10,23 @@
  * `offline` before anything is sent), is sent once, and settles `confirmed`
  * after its result is committed, carrying what it made (`created`) or a
  * `link`. A refusal the server names (a taken username, a bad invite)
- * carries a short readable `message`. A thread is the exception: it is in the
- * outbox, and made on the next connection when this one ends first.
+ * carries a short readable `message`. There are two exceptions: a thread is
+ * in the outbox, and made on the next connection when this one ends first,
+ * and a forward or a pin waits for the connection in memory.
  */
 import {
+  AgentRuntimeStatus,
+  AgentSessionControl,
   Method,
   RpcError_Code,
+  type AgentSession,
   type InputPeer,
+  type MessageActionResponseUi,
   type RpcCall,
   type RpcResult,
 } from "@inline-chat/protocol/core"
-import type { BotCommandInfo, BotSummary, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
+import { ACTION_ANSWER_TIMEOUT_MS } from "@inline/core-protocol"
+import type { ActionAnswer, BotCommandInfo, BotSummary, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
 import {
   chatId as toChatId,
   inlineId,
@@ -36,8 +42,8 @@ import {
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
 import { entitiesFromProtocol } from "../queries/rows"
-import { isPositiveId } from "../queries/validate"
 import type { RealtimeClient } from "../realtime/realtime"
+import type { CreateThreadInput } from "../realtime/realtime-service"
 import {
   TransactionFailure,
   type Transaction,
@@ -62,6 +68,7 @@ export type AccountActionIntent = Extract<
       | "createReplyThread"
       | "updateProfile"
       | "setProfilePhoto"
+      | "removeProfilePhoto"
       | "listSessions"
       | "botCommands"
       | "revokeSession"
@@ -76,6 +83,7 @@ export type AccountActionIntent = Extract<
       | "clearChatHistory"
       | "forwardMessages"
       | "pinMessage"
+      | "removeLinkPreview"
       | "unreadActivity"
       | "translateMessages"
       | "readActivity"
@@ -93,47 +101,9 @@ export type AccountActionIntent = Extract<
       | "rotateBotToken"
       | "deleteBot"
       | "updateBot"
+      | "stopAgent"
   }
 >
-
-export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
-  "createThread",
-  "openDirectChat",
-  "createReplyThread",
-  "updateProfile",
-  "setProfilePhoto",
-  "listSessions",
-  "botCommands",
-  "revokeSession",
-  "createSpace",
-  "joinSpaceByInvite",
-  "joinPublicSpace",
-  "spaceInviteLink",
-  "inviteToSpace",
-  "leaveSpace",
-  "updateChatInfo",
-  "deleteChat",
-  "clearChatHistory",
-  "forwardMessages",
-  "pinMessage",
-  "unreadActivity",
-  "translateMessages",
-  "readActivity",
-  "setMemberRole",
-  "removeMember",
-  "setChatVisibility",
-  "moveThread",
-  "deleteSpace",
-  "createUserGroup",
-  "updateUserGroup",
-  "deleteUserGroup",
-  "listBots",
-  "createBot",
-  "revealBotToken",
-  "rotateBotToken",
-  "deleteBot",
-  "updateBot",
-])
 
 export type AccountActionsAccount = {
   readonly userId: UserID
@@ -173,16 +143,6 @@ class RpcQueryTransaction extends RpcActionTransaction {
   override readonly kind = Query()
 }
 
-const MAX_TITLE = 1_024
-const MAX_EMOJI = 64
-
-const text = (value: unknown, max: number): value is string =>
-  typeof value === "string" && value.length <= max
-
-const optionalText = (value: unknown, max: number) => value === undefined || text(value, max)
-
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
 /** What a person reads when the server refuses an action for a reason it names. */
 const refusalMessage = (code: number | undefined, message: string | undefined): string | undefined => {
   switch (code) {
@@ -205,6 +165,8 @@ const refusalMessage = (code: number | undefined, message: string | undefined): 
     case RpcError_Code.PEER_ID_INVALID:
     case RpcError_Code.CHAT_ID_INVALID:
       return "This chat isn't available."
+    case RpcError_Code.AGENT_GRANT_REQUIRED:
+      return "You don't have access to this agent."
     case RpcError_Code.RATE_LIMIT:
       return "Too many attempts. Wait a minute and try again."
     case RpcError_Code.BAD_REQUEST:
@@ -227,8 +189,7 @@ const failure = (tx: TxId, error: unknown): IntentResult => {
       const message = refusalMessage(error.errorCode, error.rpcMessage)
       return { tx, status: "rejected", reason: "server", ...(message ? { message } : {}) }
     }
-    // Intents are validated before sending: an `invalid` here is a result
-    // that could not be applied after the server answered, so it may have happened.
+    // The server answered and its result could not be applied: it may have happened.
     if (error.kind === "invalid") return { tx, status: "uncertain" }
   }
   return { tx, status: "rejected", reason: "server" }
@@ -256,166 +217,53 @@ const keepOpen = (account: AccountActionsAccount, chatId: ChatID) => {
     })
 }
 
-/** Validates an intent; undefined when it is malformed. */
-const valid = (intent: AccountActionIntent): boolean => {
-  switch (intent.kind) {
-    case "createThread":
-      return (
-        text(intent.title, MAX_TITLE) &&
-        intent.title.trim().length > 0 &&
-        optionalText(intent.emoji, MAX_EMOJI) &&
-        (intent.spaceId === undefined || isPositiveId(intent.spaceId)) &&
-        (intent.participantIds ?? []).every(isPositiveId) &&
-        (intent.participantIds ?? []).length <= 100
-      )
-    case "openDirectChat":
-      return isPositiveId(intent.userId)
-    case "createReplyThread":
-      return isPositiveId(intent.chatId) && isPositiveId(intent.messageId) && optionalText(intent.title, MAX_TITLE)
-    case "updateProfile":
-      return (
-        optionalText(intent.firstName, 64) &&
-        optionalText(intent.lastName, 64) &&
-        optionalText(intent.bio, 1_000) &&
-        optionalText(intent.username, 64) &&
-        (intent.firstName === undefined || intent.firstName.trim().length > 0)
-      )
-    case "listSessions":
-      return true
-    case "botCommands":
-      return isPositiveId(intent.chatId)
-    case "revokeSession":
-      return typeof intent.sessionId === "string" && /^[1-9]\d{0,18}$/.test(intent.sessionId)
-    case "setProfilePhoto":
-      return (
-        typeof Blob !== "undefined" &&
-        intent.file instanceof Blob &&
-        intent.file.size > 0 &&
-        intent.file.size <= 20 * 1024 * 1024 &&
-        /^image\/(jpeg|png|webp|heic|heif|gif)$/.test(intent.mimeType) &&
-        text(intent.fileName, 255)
-      )
-    case "createSpace":
-      return text(intent.name, 256) && intent.name.trim().length > 0
-    case "joinSpaceByInvite":
-      return text(intent.token, 512) && intent.token.trim().length > 0
-    case "joinPublicSpace":
-      return text(intent.handle, 64) && /^[A-Za-z0-9_-]{2,64}$/.test(intent.handle.trim())
-    case "spaceInviteLink":
-    case "leaveSpace":
-      return isPositiveId(intent.spaceId)
-    case "inviteToSpace":
-      return (
-        isPositiveId(intent.spaceId) &&
-        (intent.userId !== undefined
-          ? isPositiveId(intent.userId)
-          : typeof intent.email === "string" && EMAIL.test(intent.email.trim()))
-      )
-    case "updateChatInfo":
-      return (
-        isPositiveId(intent.chatId) &&
-        optionalText(intent.title, MAX_TITLE) &&
-        optionalText(intent.emoji, MAX_EMOJI) &&
-        (intent.title === undefined || intent.title.trim().length > 0)
-      )
-    case "deleteChat":
-      return isPositiveId(intent.chatId)
-    case "clearChatHistory":
-      return (
-        isPositiveId(intent.chatId) &&
-        Number.isInteger(intent.keepLastDays) &&
-        intent.keepLastDays >= 0 &&
-        intent.keepLastDays <= 36_500 &&
-        (intent.deleteReplyThreads === undefined || typeof intent.deleteReplyThreads === "boolean")
-      )
-    case "forwardMessages":
-      return (
-        isPositiveId(intent.chatId) &&
-        isPositiveId(intent.toChatId) &&
-        Array.isArray(intent.messageIds) &&
-        intent.messageIds.length > 0 &&
-        intent.messageIds.length <= 100 &&
-        intent.messageIds.every(isPositiveId)
-      )
-    case "pinMessage":
-      return isPositiveId(intent.chatId) && isPositiveId(intent.messageId)
-    case "setMemberRole":
-      return isPositiveId(intent.spaceId) && isPositiveId(intent.userId) && ["admin", "member", "guest"].includes(intent.role)
-    case "removeMember":
-      return isPositiveId(intent.spaceId) && isPositiveId(intent.userId)
-    case "deleteSpace":
-      return isPositiveId(intent.spaceId)
-    case "createUserGroup":
-    case "updateUserGroup":
-      return (
-        (intent.kind === "createUserGroup" ? isPositiveId(intent.spaceId) : isPositiveId(intent.groupId)) &&
-        typeof intent.name === "string" &&
-        intent.name.trim().length > 0 &&
-        intent.name.length <= 100 &&
-        optionalText(intent.description, 500) &&
-        Array.isArray(intent.userIds) &&
-        intent.userIds.length <= 1000 &&
-        intent.userIds.every(isPositiveId)
-      )
-    case "deleteUserGroup":
-      return isPositiveId(intent.groupId)
-    case "listBots":
-      return true
-    case "createBot":
-      return (
-        typeof intent.name === "string" &&
-        intent.name.trim().length > 0 &&
-        intent.name.length <= 64 &&
-        typeof intent.username === "string" &&
-        /^[A-Za-z0-9_]{2,32}bot$/i.test(intent.username.trim())
-      )
-    case "revealBotToken":
-    case "rotateBotToken":
-    case "deleteBot":
-      return isPositiveId(intent.botUserId)
-    case "updateBot":
-      return (
-        isPositiveId(intent.botUserId) &&
-        (intent.name === undefined || (typeof intent.name === "string" && intent.name.trim().length > 0 && intent.name.length <= 64)) &&
-        (intent.username === undefined || (typeof intent.username === "string" && /^[A-Za-z0-9_]{2,32}bot$/i.test(intent.username.trim()))) &&
-        (intent.photo === undefined ||
-          (typeof Blob !== "undefined" &&
-            intent.photo.file instanceof Blob &&
-            intent.photo.file.size > 0 &&
-            intent.photo.file.size <= 20 * 1024 * 1024 &&
-            /^image\/(jpeg|png|webp|heic|heif|gif)$/.test(intent.photo.mimeType) &&
-            text(intent.photo.fileName, 255))) &&
-        (intent.name !== undefined || intent.username !== undefined || intent.photo !== undefined)
-      )
-    case "setChatVisibility":
-      return (
-        isPositiveId(intent.chatId) &&
-        typeof intent.isPublic === "boolean" &&
-        (intent.participantIds ?? []).length <= 500 &&
-        (intent.participantIds ?? []).every(isPositiveId)
-      )
-    case "moveThread":
-      return isPositiveId(intent.chatId) && (intent.spaceId === undefined || isPositiveId(intent.spaceId))
-    case "unreadActivity":
-      return isPositiveId(intent.chatId)
-    case "translateMessages":
-      return (
-        isPositiveId(intent.chatId) &&
-        Array.isArray(intent.messageIds) &&
-        intent.messageIds.length > 0 &&
-        intent.messageIds.length <= 100 &&
-        intent.messageIds.every(isPositiveId) &&
-        typeof intent.language === "string" &&
-        /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(intent.language)
-      )
-    case "readActivity":
-      return (
-        isPositiveId(intent.chatId) &&
-        (intent.messageIds ?? []).length <= 500 &&
-        (intent.messageIds ?? []).every(isPositiveId) &&
-        ((intent.messageIds ?? []).length > 0 || intent.allMentions === true || intent.allReactions === true)
-      )
+/** What a bot answers to a button, a form or a stop. */
+export const actionAnswer = (ui: MessageActionResponseUi | undefined): ActionAnswer | undefined => {
+  const kind = ui?.kind
+  if (kind?.oneofKind === "toast") return { kind: "toast", text: kind.toast.text }
+  if (kind?.oneofKind === "alert") {
+    return {
+      kind: "alert",
+      text: kind.alert.text,
+      ...(kind.alert.title ? { title: kind.alert.title } : {}),
+    }
   }
+  return undefined
+}
+
+/** A chat's agent sessions, with what each is doing. */
+export const agentSessions = async (realtime: RealtimeClient, db: Db, chatId: ChatID): Promise<AgentSession[]> => {
+  let sessions: AgentSession[] = []
+  await realtime.execute(
+    new RpcQueryTransaction(
+      Method.GET_AGENT_SESSION_STATES,
+      { oneofKind: "getAgentSessionStates", getAgentSessionStates: { peerId: inputPeerForChat(db, chatId) } },
+      (result) => {
+        if (result?.oneofKind !== "getAgentSessionStates") throw new Error("invalid")
+        sessions = result.getAgentSessionStates.sessions
+      },
+      { chatId },
+    ),
+  )
+  return sessions
+}
+
+/** Whether an agent's bridge is offline; undefined for one that never reported (an older bridge, another bot). */
+export const agentOffline = async (realtime: RealtimeClient, botUserId: UserID): Promise<boolean | undefined> => {
+  let offline: boolean | undefined
+  await realtime.execute(
+    new RpcQueryTransaction(
+      Method.GET_AGENT_RUNTIME,
+      { oneofKind: "getAgentRuntime", getAgentRuntime: { botUserId: BigInt(botUserId) } },
+      (result) => {
+        if (result?.oneofKind !== "getAgentRuntime") throw new Error("invalid")
+        const { runtime } = result.getAgentRuntime
+        offline = runtime && runtime.status === AgentRuntimeStatus.OFFLINE
+      },
+      {},
+    ),
+  )
+  return offline
 }
 
 const botSummary = (user: { id: bigint; firstName?: string; lastName?: string; username?: string }): BotSummary => ({
@@ -430,10 +278,6 @@ export const runAccountAction = async (
   intent: AccountActionIntent,
   report: Report,
 ): Promise<void> => {
-  if (!valid(intent)) {
-    report({ tx, status: "rejected", reason: "invalid" })
-    return
-  }
   // A chat with this person that the device has opens at once, connected or not: only a new one asks the server.
   const known = intent.kind === "openDirectChat" ? directChatWith(account.db, intent.userId) : undefined
   if (known !== undefined) {
@@ -441,7 +285,9 @@ export const runAccountAction = async (
     report({ tx, status: "confirmed", created: { chatId: known } })
     return
   }
+  if (intent.kind === "createThread" && (await openNewThread(account, tx, intent, report))) return
   if (intent.kind === "createReplyThread" && (await openReplyThread(account, tx, intent, report))) return
+  if (intent.kind === "forwardMessages" || intent.kind === "pinMessage") return await sendWhenConnected(account, tx, intent, report)
   if (account.realtime.connectionState !== "connected") {
     report({ tx, status: "rejected", reason: "offline" })
     return
@@ -462,6 +308,40 @@ export const runAccountAction = async (
   }
 }
 
+/** The outcome of something that was accepted. Stopped before the server answered, nobody knows. */
+const failureAfterAccepted = (tx: TxId, error: unknown): IntentResult =>
+  error instanceof TransactionFailure && error.kind === "stopped" ? { tx, status: "uncertain" } : failure(tx, error)
+
+type WaitingIntent = Extract<AccountActionIntent, { kind: "forwardMessages" | "pinMessage" }>
+
+const sendWhenConnected = async (
+  { db, realtime }: AccountActionsAccount,
+  tx: TxId,
+  intent: WaitingIntent,
+  report: Report,
+): Promise<void> => {
+  const transaction =
+    intent.kind === "pinMessage"
+      ? pinMessage({
+          peerId: inputPeerForChat(db, intent.chatId),
+          messageId: intent.messageId,
+          unpin: intent.unpin === true,
+        })
+      : new ForwardMessagesTransaction({
+          fromChatId: intent.chatId,
+          fromPeerId: inputPeerForChat(db, intent.chatId),
+          toPeerId: inputPeerForChat(db, intent.toChatId),
+          messageIds: intent.messageIds,
+          shareForwardHeader: true,
+        })
+  try {
+    await realtime.execute(transaction, { onAccepted: () => report({ tx, status: "accepted" }) })
+    report({ tx, status: "confirmed" })
+  } catch (error) {
+    report(failureAfterAccepted(tx, error))
+  }
+}
+
 /**
  * The thread of a message opens at once, connected or not, and is made
  * meanwhile. False when this device has no ID for it: the server makes it first then.
@@ -478,9 +358,41 @@ const openReplyThread = async (
   try {
     report({ tx, status: "confirmed", created: { chatId: await thread.made } })
   } catch (error) {
-    // Stopped before the server answered: it is still to be made, and goes out at the next start.
-    const stopped = error instanceof TransactionFailure && error.kind === "stopped"
-    report(stopped ? { tx, status: "uncertain" } : failure(tx, error))
+    // Stopped: it is still to be made, and goes out at the next start.
+    report(failureAfterAccepted(tx, error))
+  }
+  return true
+}
+
+const newThread = (account: AccountActionsAccount, intent: Extract<AccountActionIntent, { kind: "createThread" }>): CreateThreadInput => {
+  const isPublic = intent.spaceId !== undefined && (intent.isPublic ?? true)
+  return {
+    title: intent.title,
+    placeholderTitle: intent.placeholderTitle,
+    ...(intent.emoji?.trim() ? { emoji: intent.emoji.trim() } : {}),
+    isPublic,
+    ...(intent.spaceId !== undefined ? { spaceId: intent.spaceId } : {}),
+    // Home and private threads list their people, the creator included; public space threads list none.
+    participants: isPublic ? [] : [...new Set([account.userId, ...(intent.participantIds ?? [])])],
+  }
+}
+
+/** The same for a new thread. */
+const openNewThread = async (
+  account: AccountActionsAccount,
+  tx: TxId,
+  intent: Extract<AccountActionIntent, { kind: "createThread" }>,
+  report: Report,
+): Promise<boolean> => {
+  const chatId = await account.realtime.newThread(newThread(account, intent))
+  if (chatId === undefined) return false
+  keepOpen(account, chatId)
+  report({ tx, status: "accepted", created: { chatId } })
+  try {
+    await account.realtime.threadMade(chatId)
+    report({ tx, status: "confirmed", created: { chatId } })
+  } catch (error) {
+    report(failure(tx, error))
   }
   return true
 }
@@ -493,27 +405,15 @@ export const UPLOAD_DEADLINE_MS = 180_000
 const perform = async (
   account: AccountActionsAccount,
   tx: TxId,
-  intent: AccountActionIntent,
+  intent: Exclude<AccountActionIntent, WaitingIntent>,
 ): Promise<IntentResult> => {
   const { realtime, db } = account
   const confirmed = (extra: Partial<IntentResult> = {}): IntentResult => ({ tx, status: "confirmed", ...extra })
 
   switch (intent.kind) {
     case "createThread": {
-      const isPublic = intent.spaceId !== undefined && (intent.isPublic ?? true)
-      // Home and private threads list their people, the creator included; public space threads list none.
-      const participants = isPublic
-        ? []
-        : [...new Set([account.userId, ...(intent.participantIds ?? [])])]
-      const created = await realtime.createThread({
-        title: intent.title.trim(),
-        ...(intent.emoji?.trim() ? { emoji: intent.emoji.trim() } : {}),
-        isPublic,
-        ...(intent.spaceId !== undefined ? { spaceId: intent.spaceId } : {}),
-        participants,
-      })
+      const created = await realtime.createThread(newThread(account, intent))
       keepOpen(account, created)
-      await realtime.threadMade(created)
       return confirmed({ created: { chatId: created } })
     }
 
@@ -634,6 +534,24 @@ const perform = async (
       return confirmed({ commands })
     }
 
+    case "stopAgent": {
+      const result = await realtime.execute(
+        new RpcActionTransaction(
+          Method.CONTROL_AGENT_SESSION,
+          {
+            oneofKind: "controlAgentSession",
+            controlAgentSession: { agentSessionId: BigInt(intent.sessionId), op: AgentSessionControl.STOP },
+          },
+          undefined,
+          { chatId: intent.chatId },
+        ),
+      )
+      const interactionId = result?.oneofKind === "controlAgentSession" ? result.controlAgentSession.interactionId : 0n
+      const answered = await realtime.waitForMessageActionAnswer(interactionId, { timeoutMs: ACTION_ANSWER_TIMEOUT_MS })
+      const answer = actionAnswer(answered?.ui)
+      return confirmed(answer ? { answer } : {})
+    }
+
     case "revokeSession": {
       await realtime.execute(
         new RpcActionTransaction(Method.REVOKE_SESSION, {
@@ -644,8 +562,10 @@ const perform = async (
       return confirmed()
     }
 
-    case "setProfilePhoto": {
-      const fileUniqueId = await account.uploadPhoto?.(intent.file, intent.fileName, intent.mimeType)
+    case "setProfilePhoto":
+    case "removeProfilePhoto": {
+      const fileUniqueId =
+        intent.kind === "removeProfilePhoto" ? "" : await account.uploadPhoto?.(intent.file, intent.fileName, intent.mimeType)
       if (fileUniqueId === undefined) return { tx, status: "rejected", reason: "unsupported" }
       await realtime.execute(
         new RpcActionTransaction(
@@ -1104,26 +1024,24 @@ const perform = async (
       return confirmed()
     }
 
-    case "forwardMessages": {
+    case "removeLinkPreview": {
       await realtime.execute(
-        new ForwardMessagesTransaction({
-          fromChatId: intent.chatId,
-          fromPeerId: inputPeerForChat(db, intent.chatId),
-          toPeerId: inputPeerForChat(db, intent.toChatId),
-          messageIds: intent.messageIds,
-          shareForwardHeader: true,
-        }),
-      )
-      return confirmed({ created: { chatId: intent.toChatId } })
-    }
-
-    case "pinMessage": {
-      await realtime.execute(
-        pinMessage({
-          peerId: inputPeerForChat(db, intent.chatId),
-          messageId: intent.messageId,
-          unpin: intent.unpin === true,
-        }),
+        new RpcActionTransaction(
+          Method.DELETE_MESSAGE_ATTACHMENT,
+          {
+            oneofKind: "deleteMessageAttachment",
+            deleteMessageAttachment: {
+              peerId: inputPeerForChat(db, intent.chatId),
+              messageId: BigInt(intent.messageId),
+              attachmentId: BigInt(intent.attachmentId),
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "deleteMessageAttachment") throw new Error("invalid")
+            applyAnswer(writer, result.deleteMessageAttachment.updates)
+          },
+          { chatId: intent.chatId },
+        ),
       )
       return confirmed()
     }
@@ -1190,7 +1108,7 @@ const perform = async (
               messageIds: (intent.messageIds ?? []).map((id) => BigInt(id)),
               allMentions: intent.allMentions === true,
               allReactions: intent.allReactions === true,
-              ...(isPositiveId(newest) ? { maxId: BigInt(newest) } : {}),
+              ...(newest !== undefined && BigInt(newest) > 0n ? { maxId: BigInt(newest) } : {}),
             },
           },
           undefined,

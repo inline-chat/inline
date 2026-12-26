@@ -29,6 +29,7 @@ describe("FileDownloads", () => {
     const asked: { query: unknown; resource: ReturnType<typeof signal<unknown>>; open: boolean }[] = []
     const saved: string[] = []
     const toasts: unknown[] = []
+    const later: (() => void)[] = []
     const downloads = new FileDownloads({
       client: {
         subscribe: (query: unknown) => {
@@ -40,13 +41,14 @@ describe("FileDownloads", () => {
       target: (rowId) => (rowId === row ? { chatId: "5" as ChatID, messageId: "1" as MessageID } : undefined),
       save: (blob, name) => void saved.push(`${name}:${blob.size}`),
       toast: (toast) => void toasts.push(toast),
+      later: (fn) => void later.push(fn),
     })
     const says = (resource: Partial<MediaResource>) => asked.at(-1)!.resource.set({ kind: "media", ...resource })
-    return { downloads, asked, saved, toasts, says }
+    return { downloads, asked, saved, toasts, says, later }
   }
 
   it("asks the core for the file, shows how far it is, and saves it once under a safe name", async () => {
-    const { downloads, asked, saved, says } = setup()
+    const { downloads, asked, saved, says, later } = setup()
     downloads.start(row, doc("invoice\u202Efdp.exe/../x"))
     expect(asked[0]?.query).toEqual({ kind: "media", media: { kind: "message", chatId: "5", messageId: "1" }, priority: "opened" })
     expect(downloads.progress(row)).toBeUndefined()
@@ -61,6 +63,10 @@ describe("FileDownloads", () => {
     // Bidi controls gone, path separators replaced.
     expect(saved).toEqual(["invoicefdp.exe_.._x:3"])
     expect(downloads.progress(row)).toBeUndefined()
+    // Held while the browser copies it: the core may remove what nobody holds.
+    expect(asked.map((file) => file.open)).toEqual([true])
+    later[0]!()
+    await settle()
     expect(asked.map((file) => file.open)).toEqual([false])
   })
 

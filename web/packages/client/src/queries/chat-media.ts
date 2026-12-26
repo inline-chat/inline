@@ -6,15 +6,6 @@ import { MessageEntity_Type } from "@inline-chat/protocol/core"
 import type { ChatMediaFilter } from "@inline/core-protocol"
 import type { Message } from "../database/models"
 
-export const CHAT_MEDIA_FILTERS: readonly ChatMediaFilter[] = [
-  "photosVideos",
-  "photos",
-  "videos",
-  "files",
-  "voice",
-  "links",
-]
-
 /** Whether a stored message belongs in a `chatMedia` list (the server's filter rules). */
 export const chatMediaMatches = (message: Message, filter: ChatMediaFilter): boolean => {
   const media = message.media?.media.oneofKind

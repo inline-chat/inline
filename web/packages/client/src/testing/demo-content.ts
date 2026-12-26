@@ -4,16 +4,19 @@ import {
   BlockFormText_Kind,
   BlockList_Kind,
   MessageAction_Style,
+  MessageAttachments,
   MessageActions,
   MessageEntities,
   MessageEntity_Type,
   MessageFwdHeader,
   MessageMedia,
   Photo_Format,
+  UrlPreview_MediaType,
   type Block,
   type BlockImage,
   type BlockText,
   type Message,
+  type MessageAction,
   type MessageEntity,
   type Photo,
   type PhotoSize,
@@ -56,6 +59,7 @@ export type DemoExtras = {
   fwdFrom?: MessageFwdHeader
   actions?: MessageActions
   blockContent?: BlockContent
+  attachments?: MessageAttachments
 }
 
 /** A model message with its demo content. */
@@ -138,6 +142,31 @@ const PHOTO_BOXES = [
   ["c", 320],
   ["d", 800],
 ] as const
+
+/** What the server shows for a link in a message, with a picture. */
+export const linkPreview = (id: bigint, date: bigint, link: { url: string; siteName: string; title: string; description: string }): MessageAttachments => {
+  const [w, h] = SHAPES.wide
+  const photo = photoWire(id + 1n, date, Number(id % 1_000_003n), w, h, PHOTO_BOXES)
+  return {
+    attachments: [
+      {
+        id,
+        attachment: {
+          oneofKind: "urlPreview",
+          urlPreview: {
+            id,
+            ...link,
+            displayUrl: link.url.replace("https://", ""),
+            photo,
+            media: { media: { oneofKind: "photo", photo } },
+            mediaType: UrlPreview_MediaType.ARTICLE,
+            layout: { hasLargeMedia: true, showLargeMedia: true },
+          },
+        },
+      },
+    ],
+  }
+}
 
 const memo = new Map<string, MessageMedia>()
 const MEMO_LIMIT = 2_000
@@ -369,7 +398,7 @@ export const emojiOnly = (random: SeededRandom) =>
 
 // ---- Bot content ----------------------------------------------------------------
 
-export type DemoBotTemplate = "summary" | "buttons" | "form" | "images"
+export type DemoBotTemplate = "summary" | "buttons" | "form" | "images" | "changes" | "pullRequest"
 
 class RangeText {
   text = ""
@@ -404,15 +433,7 @@ export const botMessage = (
       const blocks: Block[] = [
         { kind: { oneofKind: "heading", heading: { text: heading, level: 2 } } },
         { kind: { oneofKind: "paragraph", paragraph } },
-        {
-          kind: {
-            oneofKind: "list",
-            list: {
-              kind: BlockList_Kind.UNORDERED,
-              items: items.map((item) => ({ children: [{ kind: { oneofKind: "paragraph", paragraph: item } }] })),
-            },
-          },
-        },
+        bullets(items),
         { kind: { oneofKind: "code", code: { text: code, language: "sh" } } },
       ]
       return { text: text.text, extras: { blockContent: { blocks } } }
@@ -437,33 +458,37 @@ export const botMessage = (
         text: text.text,
         extras: {
           blockContent: { blocks: [{ kind: { oneofKind: "paragraph", paragraph } }] },
-          actions: {
-            rows: [
-              {
-                actions: [
-                  callback("approve", "Approve", MessageAction_Style.PRIMARY),
-                  callback("reject", "Reject", MessageAction_Style.DESTRUCTIVE),
-                ],
-              },
-              {
-                actions: [
-                  {
-                    actionId: "dashboard",
-                    text: "Open dashboard",
-                    action: { oneofKind: "openUrl", openUrl: { url: "https://inline.chat" } },
-                    style: MessageAction_Style.DEFAULT,
-                    requiredGrant: AgentGrantRequirement.NONE,
-                  },
-                  {
-                    actionId: "copy-build",
-                    text: "Copy build ID",
-                    action: { oneofKind: "copyText", copyText: { text: String(build) } },
-                    style: MessageAction_Style.DEFAULT,
-                    requiredGrant: AgentGrantRequirement.NONE,
-                  },
-                ],
-              },
-            ],
+          actions: approval([{ ...openUrl("dashboard", "Open dashboard"), subtitle: "Canary at 5 % for an hour" }, copyText("copy-build", "Copy build ID", String(build))]),
+        },
+      }
+    }
+    // The next two are written for the team account.
+    case "pullRequest": {
+      const opened = text.line("The pull request is open: sort the price list once, when it loads. All 214 tests pass.")
+      const question = text.line("Shall I merge it and release the fix today?")
+      return {
+        text: text.text,
+        extras: {
+          blockContent: { blocks: [opened, question].map((paragraph) => ({ kind: { oneofKind: "paragraph", paragraph } })) },
+          actions: approval([openUrl("pull-request", "Open pull request"), copyText("copy-branch", "Copy branch name", "fix/checkout-sorting")]),
+        },
+      }
+    }
+    case "changes": {
+      const heading = text.line("What changed since 2.3")
+      const items = [
+        "Shared calendars can be printed, one page per week",
+        "Bookings show the guest's own time zone next to yours",
+        "Invoices say \"per person\" instead of \"per seat\"",
+        "Search finds guests by phone number",
+        "Fixed: a booking made without a connection was sometimes sent twice",
+      ].map((item) => text.line(item))
+      const paragraph = text.line("Two smaller fixes are only visible to admins, so I left them out.")
+      return {
+        text: text.text,
+        extras: {
+          blockContent: {
+            blocks: [{ kind: { oneofKind: "heading", heading: { text: heading, level: 2 } } }, bullets(items), { kind: { oneofKind: "paragraph", paragraph } }],
           },
         },
       }
@@ -548,6 +573,41 @@ const callback = (actionId: string, text: string, style: MessageAction_Style) =>
   requiredGrant: AgentGrantRequirement.NONE,
 })
 
+const plainAction = (actionId: string, text: string, action: MessageAction["action"]): MessageAction => ({
+  actionId,
+  text,
+  action,
+  style: MessageAction_Style.DEFAULT,
+  requiredGrant: AgentGrantRequirement.NONE,
+})
+
+const openUrl = (actionId: string, text: string) => plainAction(actionId, text, { oneofKind: "openUrl", openUrl: { url: "https://inline.chat" } })
+
+const copyText = (actionId: string, text: string, value: string) => plainAction(actionId, text, { oneofKind: "copyText", copyText: { text: value } })
+
+/** Approve and Reject, and something to look at first. */
+const approval = (more: MessageAction[]): MessageActions => ({
+  rows: [
+    {
+      actions: [
+        callback("approve", "Approve", MessageAction_Style.PRIMARY),
+        callback("reject", "Reject", MessageAction_Style.DESTRUCTIVE),
+      ],
+    },
+    { actions: more },
+  ],
+})
+
+const bullets = (items: BlockText[]): Block => ({
+  kind: {
+    oneofKind: "list",
+    list: {
+      kind: BlockList_Kind.UNORDERED,
+      items: items.map((item) => ({ children: [{ kind: { oneofKind: "paragraph", paragraph: item } }] })),
+    },
+  },
+})
+
 /** The form of a bot message, closed (answered), or undefined when it has none. */
 export const closeForm = (extras: DemoExtras | undefined, formId: string): DemoExtras | undefined => {
   const blocks = extras?.blockContent?.blocks
@@ -561,6 +621,18 @@ export const closeForm = (extras: DemoExtras | undefined, formId: string): DemoE
           : block,
       ),
     },
+  }
+}
+
+/** A bot's question once it is answered: without its buttons, and with what was chosen under it. */
+export const decided = (message: DemoModelMessage, line: string): { text: string; extras: DemoExtras } => {
+  const { actions: _actions, ...extras } = extrasOf(message) ?? {}
+  const text = `${message.text}\n${line}`
+  const paragraph: BlockText = { offset: BigInt(message.text.length + 1), length: BigInt(line.length) }
+  const blocks = extras.blockContent?.blocks
+  return {
+    text,
+    extras: blocks ? { ...extras, blockContent: { blocks: [...blocks, { kind: { oneofKind: "paragraph", paragraph } }] } } : extras,
   }
 }
 
@@ -645,6 +717,7 @@ export const encodeExtras = (
   ...(extras.fwdFrom ? { fwdFrom: extras.fwdFrom } : {}),
   ...(extras.actions ? { actions: extras.actions } : {}),
   ...(extras.blockContent ? { blockContent: extras.blockContent } : {}),
+  ...(extras.attachments ? { attachments: extras.attachments } : {}),
 })
 
 /** Extras as JSON for the saved state (bytes as base64, IDs as strings). */
@@ -661,6 +734,7 @@ export const extrasToJson = (extras: DemoExtras): unknown => ({
   ...(extras.fwdFrom ? { fwdFrom: MessageFwdHeader.toJson(extras.fwdFrom) } : {}),
   ...(extras.actions ? { actions: MessageActions.toJson(extras.actions) } : {}),
   ...(extras.blockContent ? { blockContent: BlockContent.toJson(extras.blockContent) } : {}),
+  ...(extras.attachments ? { attachments: MessageAttachments.toJson(extras.attachments) } : {}),
 })
 
 /** The inverse of `extrasToJson`; undefined for anything it does not recognize. */
@@ -680,6 +754,7 @@ export const extrasFromJson = (value: unknown): DemoExtras | undefined => {
     if (json.entities) extras.entities = MessageEntities.fromJson(json.entities as never).entities
     if (json.fwdFrom) extras.fwdFrom = MessageFwdHeader.fromJson(json.fwdFrom as never)
     if (json.actions) extras.actions = MessageActions.fromJson(json.actions as never)
+    if (json.attachments) extras.attachments = MessageAttachments.fromJson(json.attachments as never)
     if (json.blockContent) extras.blockContent = BlockContent.fromJson(json.blockContent as never)
     return extras
   } catch {

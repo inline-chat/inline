@@ -4,19 +4,17 @@
  * when `createWebPlatform` is called, never at import.
  */
 
-import { DESKTOP_ONLY, unavailable } from "../capability"
 import type { Platform } from "../platform"
 import { createUpdateFeed, type UpdateFeed } from "../update-feed"
 import { createWebTitleAndBadge } from "./badge"
 import { webEnvFromGlobals, type WebEnv } from "./env"
-import { createWebFiles } from "./files"
 import { webPlatformInfo } from "./info"
-import { createWebLifecycle, type WebLifecycleOptions } from "./lifecycle"
+import { createWebLifecycle } from "./lifecycle"
 import { createWebLinks, type ExternalUrlCheck } from "./links"
 import { createWebNotifications } from "./notifications"
 import { createWebStorage } from "./storage"
 
-export interface WebPlatformOptions extends WebLifecycleOptions {
+export interface WebPlatformOptions {
   /** Required: the link-scheme allowlist from `chat-ui`. */
   readonly isSafeExternalUrl: ExternalUrlCheck
   /** Defaults to `webEnvFromGlobals()`. */
@@ -34,7 +32,7 @@ export const createWebPlatform = (options: WebPlatformOptions): WebPlatform => {
   const env = options.env ?? webEnvFromGlobals()
   const titleAndBadge = createWebTitleAndBadge(env)
   const notifications = createWebNotifications(env)
-  const lifecycle = createWebLifecycle(env, options)
+  const lifecycle = createWebLifecycle(env)
   const { updater, feed } = createUpdateFeed()
 
   return {
@@ -42,22 +40,11 @@ export const createWebPlatform = (options: WebPlatformOptions): WebPlatform => {
     notifications: notifications.capability,
     badge: titleAndBadge.badge,
     links: createWebLinks(env, options.isSafeExternalUrl),
-    files: createWebFiles(env),
     storage: createWebStorage(env),
     lifecycle: lifecycle.lifecycle,
-    window: {
-      setTitle: titleAndBadge.setTitle,
-      title: titleAndBadge.title,
-      newWindow: unavailable(DESKTOP_ONLY),
-      alwaysOnTop: unavailable(DESKTOP_ONLY),
-      titleBarOverlay: unavailable(DESKTOP_ONLY),
-    },
+    window: { setTitle: titleAndBadge.setTitle, title: titleAndBadge.title },
     updater,
     updates: feed,
-    spellcheck: unavailable(DESKTOP_ONLY),
-    tray: unavailable(DESKTOP_ONLY),
-    launchAtLogin: unavailable(DESKTOP_ONLY),
-    globalShortcut: unavailable(DESKTOP_ONLY),
     dispose() {
       titleAndBadge.dispose()
       notifications.dispose()

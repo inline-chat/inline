@@ -8,7 +8,9 @@ type ElementLike = {
   contains(node: unknown): boolean
   closest?(selector: string): unknown
 }
+type RangeLike = { cloneRange(): RangeLike; setStartAfter(node: never): void; toString(): string }
 type SelectionLike = {
+  getRangeAt?(index: number): RangeLike
   readonly isCollapsed: boolean
   readonly rangeCount: number
   readonly anchorNode: unknown
@@ -27,6 +29,18 @@ const insideEditable = (node: unknown): boolean => {
 }
 
 /**
+ * A triple click takes a whole paragraph, and the browser then puts the end
+ * of the selection at the start of what comes next: outside `root`, with
+ * nothing of it selected.
+ */
+const endsRightAfter = (selection: SelectionLike, root: ElementLike): boolean => {
+  const rest = selection.getRangeAt?.(0).cloneRange()
+  if (!rest) return false
+  rest.setStartAfter(root as never)
+  return rest.toString().trim() === ""
+}
+
+/**
  * The selected text when the whole selection lies inside `root` (the chat's
  * message list) and not in an editable field (the composer has its own
  * selection, and Mod+F there should not seed with a draft). Undefined
@@ -37,7 +51,7 @@ export const chatSelectionText = (doc: DocumentLike | undefined, root: ElementLi
   if (!doc || !root) return undefined
   const selection = doc.getSelection()
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return undefined
-  if (!root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return undefined
+  if (!root.contains(selection.anchorNode) || !(root.contains(selection.focusNode) || endsRightAfter(selection, root))) return undefined
   if (insideEditable(selection.anchorNode) || insideEditable(selection.focusNode)) return undefined
   const text = selection.toString()
   return text.trim().length > 0 ? text : undefined

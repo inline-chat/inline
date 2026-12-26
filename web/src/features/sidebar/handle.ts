@@ -6,8 +6,10 @@
  * the view mounts, or after it unmounts, do nothing and return false.
  */
 
+import type { RowKey } from "@inline/core-protocol"
+
 export type SidebarHandleTarget = {
-  focus(): boolean
+  focus(quiet?: boolean): boolean
   revealSelected(): boolean
   /** Plain data about the list (window, focus, unread below), for labs and tests. */
   snapshot(): SidebarSnapshot
@@ -26,17 +28,18 @@ export type SidebarSnapshot = {
   readonly typeahead: string
   /** Recycled row elements, including empty spares. */
   readonly slots: number
-  /** Rows drawn lite (fast scroll), not yet filled in. */
-  readonly lite: number
-  readonly fast: boolean
 }
 
+/** Where the list was when its view went (Settings, a chat on a phone): the next view is there again. */
+export type SidebarPlace = { readonly scrollTop: number; readonly selected: RowKey | undefined }
+
 export class SidebarHandle {
+  place: SidebarPlace | undefined
   #target: SidebarHandleTarget | undefined
 
-  /** Move keyboard focus into the list: the selected chat, else the last focused or the first row. */
-  focus(): boolean {
-    return this.#target?.focus() ?? false
+  /** Move keyboard focus into the list: the selected chat, else the last focused or the first row. `quiet`: without its ring. */
+  focus(quiet?: boolean): boolean {
+    return this.#target?.focus(quiet) ?? false
   }
 
   /** Scroll the selected chat into view. */

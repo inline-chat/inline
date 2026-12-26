@@ -12,8 +12,10 @@ export const defaultNotificationSettings = {
   mode: UserSettingsNotificationsMode.All,
   silent: false,
   disableDmNotifications: false,
-  reactions: false,
 } as const
+
+/** Reaction notifications for everyone who never used the switch. Changing it changes them all; choices stay. */
+export const REACTION_NOTIFICATIONS_DEFAULT: boolean = true
 
 export const defaultPrivacySettings = {
   shareTimeZone: true,
@@ -64,8 +66,14 @@ export const UserSettingsGeneralSchema = z.object({
       /** If true, direct message notifications are disabled */
       disableDmNotifications: z.boolean().optional().default(defaultNotificationSettings.disableDmNotifications),
 
-      /** If true, the user is notified when someone reacts to their message */
-      reactions: z.boolean().optional().default(defaultNotificationSettings.reactions),
+      /**
+       * Saved with false filled in for everyone until 2026-12-25, so only true counts as a choice here.
+       * Read it through `reactionNotificationsEnabled`.
+       */
+      reactions: z.boolean().optional(),
+
+      /** What the user picked for reaction notifications. Absent means they never used the switch. */
+      reactionsChoice: z.boolean().optional(),
     })
     .optional()
     .default(defaultNotificationSettings),
@@ -97,3 +105,10 @@ export const UserSettingsGeneralSchema = z.object({
 
 export type UserSettingsGeneralInput = z.input<typeof UserSettingsGeneralSchema>
 export type UserSettingsGeneral = z.output<typeof UserSettingsGeneralSchema>
+
+/** Whether the user is notified when someone reacts to their message: their choice, or the default. */
+export const reactionNotificationsEnabled = (general: UserSettingsGeneral | null | undefined): boolean => {
+  const notifications = general?.notifications
+  if (notifications?.reactionsChoice !== undefined) return notifications.reactionsChoice
+  return notifications?.reactions === true || REACTION_NOTIFICATIONS_DEFAULT
+}

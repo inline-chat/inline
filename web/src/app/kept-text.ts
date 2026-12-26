@@ -6,7 +6,7 @@
  *
  * Apart from the boot snapshot, which another build discards. Like it, this
  * is message text in plain form: one account's at a time, erased with the
- * account (`docs/security.md`).
+ * account.
  */
 
 import type { UserID } from "@inline/ids"

@@ -6,16 +6,14 @@
  * One controller serves a whole list. It tracks which row is hovered or holds
  * focus by delegated events on the list element, exposes a per-row "active"
  * signal (so a hover change re-renders the two rows involved and nothing
- * else), and owns the single context menu, the UI kit's `LazyContextMenu`:
- * rows bind "open a menu here" through its small trigger, and the menu's code
- * (the kit's menu chunk) loads on the first request or when the app warms it.
+ * else), and owns the single context menu.
  * Mac: `MessageQuickActionsView` is one list-owned accessory;
  * `MessageView.createMessageMenu` builds the menu per message.
  */
 
 import type { MessageRowId } from "@inline/core-protocol"
 import { computed, type ReadSignal, signal } from "@inline/reactive"
-import { detectPlatform, LazyContextMenu, type MenuEntry, type MenuKitSource, type Part, type Rect } from "@inline/ui"
+import { ContextMenuController, detectPlatform, type MenuEntry, type Part, type Rect } from "@inline/ui"
 
 /** Icons the row views know how to draw. */
 export type MessageActionIcon =
@@ -38,6 +36,8 @@ export type MessageActionInvocation = {
   readonly via: "quick" | "menu"
   /** The control's rectangle, for anchoring a picker (quick actions only). */
   readonly anchor?: Rect
+  /** The control itself, so its next click can close what it opened (quick actions only). */
+  readonly button?: Element
 }
 
 export type MessageAction = {
@@ -97,8 +97,6 @@ export type MessageActionsOptions = {
   /** Accessible name of the context menu. Default "Message actions". */
   readonly label?: string
   readonly document?: Document
-  /** Where the menu's code comes from. Default the kit's shared menu chunk; tests pass their own. */
-  readonly menuKit?: MenuKitSource
 }
 
 /** The attribute a quick action button carries, naming its action ID. */
@@ -140,6 +138,7 @@ export class MessageActionsController {
   readonly #focused = signal<MessageRowId | null>(null)
   readonly #menuRow = signal<MessageRowId | null>(null)
   readonly #picker = signal<ReactionPickerAnchor | null>(null)
+  readonly #selecting = signal(false)
   readonly #active = new Map<MessageRowId, ReadSignal<boolean>>()
   #listElement: HTMLElement | null = null
 
@@ -151,15 +150,14 @@ export class MessageActionsController {
   readonly focusedRowId: ReadSignal<MessageRowId | null> = this.#focused
   /** The reaction picker's anchor while one is open for a row (`setPickerAnchor`). */
   readonly pickerAnchor: ReadSignal<ReactionPickerAnchor | null> = this.#picker
-  /** The shared row menu. Its code loads on the first request (or `warmMenu()`); a request made meanwhile waits. */
-  readonly contextMenu: LazyContextMenu
+  /** The shared row menu. */
+  readonly contextMenu: ContextMenuController
 
   constructor(options: MessageActionsOptions) {
     this.#options = options
-    this.contextMenu = new LazyContextMenu({
+    this.contextMenu = new ContextMenuController({
       label: options.label ?? "Message actions",
       ...(options.document ? { document: options.document } : {}),
-      ...(options.menuKit ? { kit: options.menuKit } : {}),
       items: () => {
         const rowId = this.#menuRow.get()
         return rowId === null ? [] : menuEntries(options.actionsFor(rowId), rowId)
@@ -176,14 +174,7 @@ export class MessageActionsController {
       onOpenChange: (open) => {
         if (!open) this.#menuRow.set(null)
       },
-      // The menu's code did not load: the request is dropped, so the row lets go.
-      onLoadError: () => this.#menuRow.set(null),
     })
-  }
-
-  /** Load the menu's code now (the idle lane), so the first secondary click opens synchronously. */
-  warmMenu(): Promise<void> {
-    return this.contextMenu.warm()
   }
 
   /** The actions for a row. */
@@ -192,7 +183,8 @@ export class MessageActionsController {
   }
 
   /**
-   * True while the row is hovered, holds focus, or has its menu open. Cached
+   * True while the row is hovered, holds focus, or has its menu open, but not
+   * while messages are being selected: a click only selects then. Cached
    * per row; the cache is dropped wholesale past a bound, and rows simply get
    * a fresh signal on their next render.
    */
@@ -202,14 +194,20 @@ export class MessageActionsController {
       if (this.#active.size >= ACTIVE_CACHE_LIMIT) this.#active.clear()
       active = computed(
         () =>
-          this.#hovered.get() === rowId ||
-          this.#focused.get() === rowId ||
-          this.#menuRow.get() === rowId ||
-          this.#picker.get()?.rowId === rowId,
+          !this.#selecting.get() &&
+          (this.#hovered.get() === rowId ||
+            this.#focused.get() === rowId ||
+            this.#menuRow.get() === rowId ||
+            this.#picker.get()?.rowId === rowId),
       )
       this.#active.set(rowId, active)
     }
     return active
+  }
+
+  /** Messages are being selected in this list (`MessageSelection`). */
+  setSelecting(selecting: boolean): void {
+    this.#selecting.set(selecting)
   }
 
   setHovered(rowId: MessageRowId | null): void {
@@ -220,12 +218,14 @@ export class MessageActionsController {
     this.#focused.set(rowId)
   }
 
-  /** Open the row's menu at a rectangle (the "more" quick action). */
-  openMenu(rowId: MessageRowId, anchor: Rect, options: { keyboard?: boolean } = {}): void {
+  /** Open the row's menu at a rectangle. From a `button` (the "more" quick action), its next click closes it. */
+  openMenu(rowId: MessageRowId, anchor: Rect, options: { keyboard?: boolean; button?: Element } = {}): void {
+    const { menu } = this.contextMenu
+    if (options.button && menu.isOpenFrom(options.button)) return menu.close()
     if (this.#options.actionsFor(rowId).length === 0) return
-    this.contextMenu.close({ restoreFocus: false })
+    menu.close({ restoreFocus: false })
     this.#menuRow.set(rowId)
-    this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false })
+    this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false, button: options.button ?? null })
   }
 
   /**
@@ -245,26 +245,28 @@ export class MessageActionsController {
    * command (a quick action passes its own rectangle in `run`).
    */
   reactionAnchor(rowId: MessageRowId, actionId = "react"): Rect | null {
-    const list = this.#listElement
-    if (!list) return null
-    const row = Array.from(list.querySelectorAll(`[${MESSAGE_ROW_ATTRIBUTE}]`)).find(
-      (element) => element.getAttribute(MESSAGE_ROW_ATTRIBUTE) === rowId,
-    )
+    const row = this.#rowElement(rowId)
     if (!row) return null
-    const target =
-      Array.from(row.querySelectorAll(`[${QUICK_ACTION_ATTRIBUTE}]`)).find(
-        (element) => element.getAttribute(QUICK_ACTION_ATTRIBUTE) === actionId,
-      ) ??
-      row.querySelector("[data-message-bubble]") ??
-      row
+    const target = this.reactionButton(rowId, actionId) ?? row.querySelector("[data-message-bubble]") ?? row
     const rect = target.getBoundingClientRect()
     return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
   }
 
-  /** Run a quick action with the control's rectangle as its anchor. */
-  runQuick(rowId: MessageRowId, action: MessageAction, anchor?: Rect): void {
+  /** The row's Add Reaction quick action while it is on screen: a picker standing at it is closed by its click. */
+  reactionButton(rowId: MessageRowId, actionId = "react"): Element | null {
+    const buttons = this.#rowElement(rowId)?.querySelectorAll(`[${QUICK_ACTION_ATTRIBUTE}]`) ?? []
+    return Array.from(buttons).find((element) => element.getAttribute(QUICK_ACTION_ATTRIBUTE) === actionId) ?? null
+  }
+
+  #rowElement(rowId: MessageRowId): Element | undefined {
+    const rows = this.#listElement?.querySelectorAll(`[${MESSAGE_ROW_ATTRIBUTE}]`) ?? []
+    return Array.from(rows).find((element) => element.getAttribute(MESSAGE_ROW_ATTRIBUTE) === rowId)
+  }
+
+  /** Run a quick action with the control's rectangle as its anchor, and the control. */
+  runQuick(rowId: MessageRowId, action: MessageAction, anchor?: Rect, button?: Element): void {
     if (!action.enabled) return
-    action.run({ rowId, via: "quick", ...(anchor ? { anchor } : {}) })
+    action.run({ rowId, via: "quick", ...(anchor ? { anchor } : {}), ...(button ? { button } : {}) })
   }
 
   /**

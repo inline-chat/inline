@@ -2,10 +2,12 @@ import { randomBytes } from "node:crypto"
 import { db } from "@in/server/db"
 import {
   billingEvents,
+  billingTeamSeats,
   billingOrders,
   billingSubscriptions,
   billingWalletEntries,
   members,
+  spaces,
   users,
   type DbBillingOrder,
   type DbBillingSubscription,
@@ -13,14 +15,15 @@ import {
 import type { Transaction } from "@in/server/db/types"
 import { isProd } from "@in/server/env"
 import { Log } from "@in/server/utils/log"
-import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm"
+import { and, desc, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm"
 import { findPlan, prepaidEnd, type CatalogPlan } from "./catalog"
 import {
   checkoutService,
   CheckoutServiceError,
-  loadCheckoutConfig,
+  checkoutConfig,
   type CheckoutConfig,
   type CheckoutSubscriptionInfo,
+  type CheckoutInvoice,
 } from "./checkoutClient"
 import {
   CREDIT_RENEWAL_GRACE_MS,
@@ -30,6 +33,7 @@ import {
   grantsAccess,
   liveGrantsAccess,
   liveSubscription,
+  privateBillingSpace,
   refreshProFlag,
   subjectKey,
   subjectOf,
@@ -37,32 +41,27 @@ import {
 } from "./entitlements"
 import { dueCreditPlanIds, prefetchRates, renewCreditPlan } from "./credit"
 import { runProPushes, type ProPush } from "./notify"
+import { countSeats, hasSpaceAuthority, isAnnualTeam, refreshTeamSeats, reviewsEnabled, seatReviewFor, unusedPortalLifetime } from "./teamSeats"
+import { isCheckoutInvoice, paidCapacity, recordInvoice, refundPayment } from "./invoices"
+
+export { countSeats } from "./teamSeats"
 
 const log = new Log("billing")
 
-let cachedConfig: CheckoutConfig | null | undefined
-export const checkoutConfig = (): CheckoutConfig | null => {
-  if (cachedConfig === undefined) cachedConfig = loadCheckoutConfig()
-  return cachedConfig
-}
-/** Tests only. */
-export const setCheckoutConfigForTests = (config: CheckoutConfig | null | undefined) => {
-  cachedConfig = config
-}
+export { checkoutConfig, setCheckoutConfigForTests } from "./checkoutClient"
 
 /**
- * Whether anyone can buy new plans. Production sells once checkout is live;
- * INLINE_BILLING_OPEN=false pauses new sales. Outside production sales are always open.
+ * Production requires a live seller and an explicit opt-in. Non-production cannot sell live plans.
  * A pause leaves existing payers' portal, signed webhooks, credit plans, the sweeper,
  * seat sync and admin running.
  */
 export const salesOpen = (input: { isProd: boolean; flag: string | undefined; live: boolean }) =>
-  !input.isProd || (input.live && input.flag !== "false")
+  input.isProd ? input.live && input.flag === "true" : !input.live && input.flag !== "false"
 
 let billingOpenOverride: boolean | undefined
 export const billingOpen = () => billingOpenOverride
   ?? salesOpen({ isProd, flag: process.env["INLINE_BILLING_OPEN"], live: checkoutConfig()?.live === true })
-/** Tests only: true opens billing to everyone, false limits it to the Inline team. */
+/** Tests only. Closed sandbox billing still allows staff previews. */
 export const setBillingOpenForTests = (open: boolean | undefined) => {
   billingOpenOverride = open
 }
@@ -71,6 +70,7 @@ export const isStaffEmail = (email: string | null | undefined) => !!email && ema
 
 export const billingOpenFor = async (userId: number) => {
   if (billingOpen()) return true
+  if (isProd || checkoutConfig()?.live) return false
   const [user] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1)
   return isStaffEmail(user?.email)
 }
@@ -83,6 +83,8 @@ export class BillingError extends Error {
     | "already_subscribed"
     | "no_subscription"
     | "not_payer"
+    | "no_billable_members"
+    | "seat_review_changed"
     | "checkout_in_progress"
     | "checkout_failed") {
     super(code)
@@ -107,6 +109,7 @@ export interface CheckoutNotification {
   readonly status?: string | null
   readonly paymentStatus?: string | null
   readonly amountRefunded?: number | null
+  readonly invoice?: CheckoutInvoice
   /** False for a partial refund. Absent from older service builds, treated as full. */
   readonly fullyRefunded?: boolean | null
 }
@@ -123,6 +126,8 @@ export const parseNotification = (body: string): CheckoutNotification | null => 
   const isString = (key: string) => typeof event[key] === "string" && (event[key] as string).length > 0
   if (!isString("id") || !isString("type") || !isString("appId") || !isString("orderId") || !isString("plan")) return null
   if (typeof event["livemode"] !== "boolean") return null
+  if (event["invoice"] !== undefined && !isCheckoutInvoice(event["invoice"])) return null
+  if (event["fullyRefunded"] != null && typeof event["fullyRefunded"] !== "boolean") return null
   return event as unknown as CheckoutNotification
 }
 
@@ -138,10 +143,31 @@ export const paidStatuses = new Set(["paid", "no_payment_required"])
 export const applyNotification = async (config: CheckoutConfig, event: CheckoutNotification): Promise<NotificationOutcome> => {
   if (event.appId !== config.appId || event.livemode !== config.live) return "ignored"
 
-  // Read current Stripe state before the transaction; never hold a row lock across the network.
-  const subscriptionId = event.subscriptionId ?? null
-  const remote = subscriptionId ? await checkoutService.getSubscription(config, subscriptionId) : null
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      return await applyCurrentNotification(config, event)
+    } catch (error) {
+      if (!(error instanceof StaleSubscriptionRead)) throw error
+    }
+  }
+  // Ask the sender to retry instead of acknowledging a stale state.
+  throw new StaleSubscriptionRead()
+}
 
+class StaleSubscriptionRead extends Error {}
+
+async function applyCurrentNotification(config: CheckoutConfig, event: CheckoutNotification): Promise<NotificationOutcome> {
+  const [before] = await db.select({
+    revision: billingOrders.revision, stripeId: billingOrders.stripeSubscriptionId, receipt: billingEvents.id,
+  }).from(billingOrders).leftJoin(billingEvents, eq(billingEvents.id, event.id))
+    .where(eq(billingOrders.id, event.orderId))
+  if (!before) return "ignored"
+  // Fast path for retries after a callback timeout. The transactional insert still handles races.
+  if (before.receipt) return "duplicate"
+  const subscriptionId = event.subscriptionId ?? (event.type === "charge.refunded" && (event.invoice || event.paymentIntentId) ? before.stripeId : null)
+  // Never hold database locks while reading the provider. A changed revision rolls back
+  // the event receipt and retries the entire read, including across different API workers.
+  const remote = subscriptionId ? await checkoutService.getSubscription(config, subscriptionId) : null
   const pushes: ProPush[] = []
   const outcome = await db.transaction(async (tx) => {
     const inserted = await tx.insert(billingEvents)
@@ -151,6 +177,7 @@ export const applyNotification = async (config: CheckoutConfig, event: CheckoutN
     if (inserted.length === 0) return "duplicate" as const
 
     const [order] = await tx.select().from(billingOrders).where(eq(billingOrders.id, event.orderId)).for("update")
+    if (order && order.revision !== before.revision) throw new StaleSubscriptionRead()
     const plan = findPlan(event.plan)
     if (!order || !plan || order.planCode !== event.plan || order.livemode !== config.live
       || (event.checkoutSessionId && order.checkoutSessionId && event.checkoutSessionId !== order.checkoutSessionId)
@@ -160,15 +187,45 @@ export const applyNotification = async (config: CheckoutConfig, event: CheckoutN
       log.warn("billing notification does not match order", { event: event.id, type: event.type })
       return "ignored" as const
     }
+    await tx.update(billingOrders).set({ revision: order.revision + 1 }).where(eq(billingOrders.id, order.id))
     const subject = subjectOf(order)
     const now = new Date()
+    const isFullRefund = event.type === "charge.refunded" && event.fullyRefunded !== false
+    if (event.invoice) {
+      if (!remote || (event.type.startsWith("invoice.") && event.objectId !== event.invoice.id)
+        || (isFullRefund && (!event.paymentIntentId || event.paymentIntentId !== event.invoice.paymentIntentId))) {
+        throw new Error("Unmatched invoice notification")
+      }
+      await recordInvoice(tx, order.id, event.invoice, isFullRefund ? now : undefined)
+    }
+    if (remote?.latestInvoice?.status === "paid") await recordInvoice(tx, order.id, remote.latestInvoice)
 
     // Stripe can mark a subscription active while the first payment is processing.
     // Keep the order pending until either the session or its first invoice confirms payment.
-    const paid = (event.type === "invoice.paid" && !!remote)
+    const paid = (event.type === "invoice.paid" && !!remote && (!event.invoice
+      ? plan.code !== "team-yearly" || !reviewsEnabled(config) || (!remote.latestInvoice && order.status === "pending")
+      : event.invoice.status === "paid" && !!event.invoice.paidAt
+        && ["subscription_create", "subscription_cycle", "subscription"].includes(event.invoice.reason)))
       || (["checkout.session.completed", "checkout.session.async_payment_succeeded"].includes(event.type)
         && paidStatuses.has(event.paymentStatus ?? "") && (plan.mode === "payment" || !!remote))
     if (order.status === "refunded" && plan.mode === "payment") return "ignored" as const
+    // A previously issued Checkout URL can settle after a visibility change or a
+    // negotiated plan grant. Preserve the payment for manual review, never grant
+    // or overwrite a plan, even if a later webhook arrives after the space reopens.
+    if (order.status === "reconcile") return "ignored" as const
+    if (paid && order.spaceId !== null && order.subscriptionId === null && order.status !== "paid") {
+      const current = await liveSubscription(tx, subject, true)
+      if (protectedSpacePlan(current) || !await privateBillingSpace(tx, order.spaceId)) {
+        await tx.update(billingOrders).set({
+          status: "reconcile", checkoutUrl: null, updatedAt: now,
+          checkoutSessionId: event.checkoutSessionId ?? order.checkoutSessionId,
+          stripeSubscriptionId: subscriptionId ?? order.stripeSubscriptionId,
+          paymentIntentId: order.paymentIntentId ?? event.paymentIntentId,
+        }).where(eq(billingOrders.id, order.id))
+        log.warn("space payment requires manual reconciliation", { order: order.id })
+        return "applied" as const
+      }
+    }
     switch (event.type) {
       case "invoice.paid":
       case "checkout.session.completed":
@@ -182,45 +239,52 @@ export const applyNotification = async (config: CheckoutConfig, event: CheckoutN
           break
         }
         await tx.update(billingOrders).set({
-          status: "paid",
+          status: "paid", checkoutUrl: null,
           checkoutSessionId: event.checkoutSessionId ?? order.checkoutSessionId,
           stripeSubscriptionId: subscriptionId ?? order.stripeSubscriptionId,
-          paymentIntentId: event.paymentIntentId ?? order.paymentIntentId,
+          paymentIntentId: order.paymentIntentId ?? event.paymentIntentId,
           updatedAt: now,
         }).where(eq(billingOrders.id, order.id))
         if (plan.mode === "payment" && order.status !== "paid") await grantPrepaid(tx, order, plan, now)
         break
       }
       case "checkout.session.async_payment_failed":
-        await tx.update(billingOrders).set({ status: "failed", updatedAt: now })
-          .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending")))
-        break
       case "checkout.session.expired":
-        await tx.update(billingOrders).set({ status: "expired", updatedAt: now })
-          .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending")))
+        await tx.update(billingOrders).set({
+          status: event.type === "checkout.session.expired" ? "expired" : "failed", checkoutUrl: null, updatedAt: now,
+        }).where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending")))
         break
       case "charge.refunded":
         // A partial refund (a prorated credit, a goodwill amount) keeps the plan.
         if (event.fullyRefunded === false) break
         if (plan.mode === "subscription") {
-          // A fully refunded subscription payment ends the plan now, whether or not the
-          // subscription was also canceled. Only a later paid period brings it back.
+          // Rich notifications are applied from the paid invoice ledger below. Never
+          // revoke the base plan from an ambiguous annual adjustment or older period.
+          if (event.invoice) break
+          const payment = event.paymentIntentId ? await refundPayment(tx, order.id, event.paymentIntentId, now) : null
+          if (payment?.reason === "subscription_update" || (plan.code === "team-yearly" && !payment)) break
+          if (payment) {
+            const [sub] = await tx.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, order.subscriptionId ?? -1))
+            if (sub?.paidThrough?.getTime() !== payment.periodEnd.getTime()) break
+          }
           await revokeStripeSubscription(tx, order, subscriptionId, now)
           break
         }
-        await tx.update(billingOrders).set({ status: "refunded", updatedAt: now }).where(eq(billingOrders.id, order.id))
+        await tx.update(billingOrders).set({ status: "refunded", checkoutUrl: null, updatedAt: now }).where(eq(billingOrders.id, order.id))
         await revokePrepaid(tx, order, now)
         break
     }
 
     if (remote) {
       if (paid || order.status === "paid") {
-        await reconcileStripeSubscription(tx, order, plan, remote, now)
+        const initialOrLegacyPayment = paid && ((!event.invoice && event.type === "invoice.paid")
+          || (event.type.startsWith("checkout.") && order.status !== "paid"))
+        await reconcileStripeSubscription(tx, order, plan, remote, now, initialOrLegacyPayment, reviewsEnabled(config))
       } else if (order.status === "pending") {
         // A submitted checkout can settle after the browser closes or the session URL expires.
         await tx.update(billingOrders).set({
           stripeSubscriptionId: remote.id,
-          ...(endedStripeStatuses.has(remote.status) ? { status: "failed" } : {}),
+          ...(endedStripeStatuses.has(remote.status) ? { status: "failed", checkoutUrl: null } : {}),
           updatedAt: now,
         }).where(eq(billingOrders.id, order.id))
       }
@@ -290,19 +354,22 @@ const reconcileStripeSubscription = async (
   plan: CatalogPlan,
   remote: CheckoutSubscriptionInfo,
   now: Date,
+  initialOrLegacyPayment: boolean,
+  allowReviews: boolean,
 ) => {
   const subject = subjectOf(order)
-  const ended = endedStripeStatuses.has(remote.status)
+  const [existing] = await tx.select().from(billingSubscriptions)
+    .where(eq(billingSubscriptions.stripeSubscriptionId, remote.id)).for("update")
+  const capacity = await paidCapacity(tx, order, existing, remote, initialOrLegacyPayment)
+  if (!capacity.paidThrough) return
+  const ended = endedStripeStatuses.has(remote.status) || capacity.refunded
   const values = {
-    status: remote.status,
-    seats: remote.quantity ?? order.quantity,
-    paidThrough: remote.currentPeriodEnd ? new Date(remote.currentPeriodEnd * 1000) : null,
+    status: capacity.refunded ? "refunded" : remote.status,
+    seats: capacity.seats,
+    paidThrough: capacity.paidThrough,
     cancelAtPeriodEnd: remote.cancelAtPeriodEnd,
     updatedAt: now,
   }
-
-  const [existing] = await tx.select().from(billingSubscriptions)
-    .where(eq(billingSubscriptions.stripeSubscriptionId, remote.id)).for("update")
 
   if (existing) {
     // A slow earlier fetch must never revive a canceled or replaced subscription.
@@ -316,10 +383,15 @@ const reconcileStripeSubscription = async (
     const revive = !ended && existing.endedAt !== null
       && grantsAccess({ ...existing, ...values, endedAt: null })
     if (revive) await endOtherLive(tx, subject, existing.id, now)
-    await tx.update(billingSubscriptions).set({
+    const [updated] = await tx.update(billingSubscriptions).set({
       ...values,
       endedAt: ended ? (existing.endedAt ?? now) : revive ? null : existing.endedAt,
-    }).where(eq(billingSubscriptions.id, existing.id))
+    }).where(eq(billingSubscriptions.id, existing.id)).returning()
+    if (allowReviews && updated && isAnnualTeam(updated)) {
+      await refreshTeamSeats(tx, updated, now, remote, updated.seats > existing.seats,
+        capacity.refundedIncrease === true && (updated.seats < existing.seats || remote.quantity !== updated.seats),
+        capacity.awaitingQuantity)
+    }
     await linkOrder(tx, order, existing.id, remote.id)
     return
   }
@@ -341,8 +413,11 @@ const reconcileStripeSubscription = async (
     livemode: order.livemode,
     ...values,
     endedAt: !access && otherLive ? now : null,
-  }).returning({ id: billingSubscriptions.id })
+  }).returning()
   await linkOrder(tx, order, created!.id, remote.id)
+  if (allowReviews && created && isAnnualTeam(created)) {
+    await refreshTeamSeats(tx, created, now, remote, false, false, capacity.awaitingQuantity)
+  }
 }
 
 /** A paid Stripe plan replaces a comp or prepaid period; a second Stripe plan is logged for a refund. */
@@ -360,22 +435,16 @@ const linkOrder = (tx: Transaction, order: DbBillingOrder, subscriptionId: numbe
 
 // MARK: - Checkout
 
-export const isSpaceAdmin = async (userId: number, spaceId: number) => {
-  const [member] = await db.select({ role: members.role }).from(members)
-    .where(and(eq(members.userId, userId), eq(members.spaceId, spaceId))).limit(1)
-  return member?.role === "owner" || member?.role === "admin"
-}
+export const isSpaceAdmin = (userId: number, spaceId: number) => hasSpaceAuthority(db, userId, spaceId)
 
-/** Billable seats: human members who haven't deleted their account. */
-export const countSeats = async (spaceId: number) => {
-  const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(members)
-    .innerJoin(users, eq(users.id, members.userId))
-    .where(and(eq(members.spaceId, spaceId), sql`${users.bot} is not true`, sql`${users.deleted} is not true`))
-  return Math.max(1, row?.count ?? 1)
-}
+const liveOffers = new Set(["pro-monthly", "pro-yearly", "team-monthly", "team-yearly"])
 
 export const availablePlans = (config: CheckoutConfig | null = checkoutConfig()) =>
-  config ? config.plans.map(findPlan).filter((plan): plan is CatalogPlan => !!plan && (!plan.testOnly || !config.live)) : []
+  config ? config.plans.map(findPlan).filter((plan): plan is CatalogPlan =>
+    !!plan && (!config.live || (liveOffers.has(plan.code) && (plan.code !== "team-yearly" || reviewsEnabled(config))))) : []
+
+const protectedSpacePlan = (live: DbBillingSubscription | null) =>
+  !!live && (live.plan === "business" || live.plan === "enterprise" || live.funding === "wallet")
 
 const newOrderId = () => `ord_${randomBytes(12).toString("base64url")}`
 const reusableOrderMs = 20 * 60 * 60 * 1000
@@ -391,20 +460,25 @@ export const createCheckout = async (input: { userId: number; planCode: string; 
   if (input.spaceId !== undefined && !(await isSpaceAdmin(input.userId, input.spaceId))) throw new BillingError("not_space_admin")
 
   const subject: Subject = input.spaceId !== undefined ? { spaceId: input.spaceId } : { userId: input.userId }
-  const quantity = plan.perSeat && input.spaceId !== undefined ? await countSeats(input.spaceId) : 1
   const [buyer] = await db.select({ email: users.email }).from(users).where(eq(users.id, input.userId)).limit(1)
 
   // Serialize the decision across API processes, including when no order exists yet.
   // Close a previous session outside the lock, then recheck payment and ownership.
   const reserve = () => db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('billing_orders'), hashtext(${subjectKey(subject)}))`)
+    if (input.spaceId !== undefined && !await hasSpaceAuthority(tx, input.userId, input.spaceId)) throw new BillingError("not_space_admin")
+    if (input.spaceId !== undefined && !await privateBillingSpace(tx, input.spaceId)) throw new BillingError("billing_unavailable")
+    const quantity = plan.perSeat && input.spaceId !== undefined ? await countSeats(input.spaceId, tx) : 1
+    if (!quantity) throw new BillingError("no_billable_members")
     const pending = await tx.select().from(billingOrders).where(and(
-      eq(billingOrders.status, "pending"),
+      or(eq(billingOrders.status, "pending"), eq(billingOrders.status, "reconcile")),
       eq(billingOrders.livemode, config.live),
       input.spaceId !== undefined ? eq(billingOrders.spaceId, input.spaceId) : eq(billingOrders.userId, input.userId),
-      or(gt(billingOrders.createdAt, new Date(Date.now() - openSessionMs)), isNotNull(billingOrders.stripeSubscriptionId)),
+      or(eq(billingOrders.status, "reconcile"), gt(billingOrders.createdAt, new Date(Date.now() - openSessionMs)), isNotNull(billingOrders.stripeSubscriptionId)),
     )).orderBy(desc(billingOrders.createdAt)).for("update")
     const live = await liveSubscription(tx, subject)
+    if (pending.some((order) => order.status === "reconcile")) throw new BillingError("checkout_in_progress")
+    if (subject.spaceId !== undefined && protectedSpacePlan(live)) throw new BillingError("already_subscribed")
     if (live?.funding === "stripe" && grantsAccess(live)) throw new BillingError("already_subscribed")
     const firstPaymentUnderway = live?.funding === "stripe" && live.status === "incomplete"
 
@@ -443,14 +517,14 @@ export const createCheckout = async (input: { userId: number; planCode: string; 
       id, buyerUserId: input.userId, userId: subject.userId, spaceId: subject.spaceId,
       planCode: plan.code, quantity, status: "pending", livemode: config.live,
     })
-    return { kind: "create", id } as const
+    return { kind: "create", id, quantity } as const
   })
 
   let attempt = await reserve()
   if (attempt.kind === "close") {
     const closed = await checkoutService.expireSession(config, attempt.sessionId).catch(() => null)
     if (closed?.status !== "expired" || closed.id !== attempt.sessionId) throw new BillingError("checkout_in_progress")
-    await db.update(billingOrders).set({ status: "expired", updatedAt: new Date() })
+    await db.update(billingOrders).set({ status: "expired", checkoutUrl: null, updatedAt: new Date() })
       .where(and(eq(billingOrders.id, attempt.id), eq(billingOrders.status, "pending")))
     attempt = await reserve()
     if (attempt.kind === "close") throw new BillingError("checkout_in_progress")
@@ -462,7 +536,7 @@ export const createCheckout = async (input: { userId: number; planCode: string; 
     const session = await checkoutService.createSession(config, {
       orderId,
       plan: plan.code,
-      quantity,
+      quantity: attempt.quantity,
       ...(buyer?.email ? { customerEmail: buyer.email } : {}),
     })
     if (!session.url || session.status !== "open" || session.orderId !== orderId || session.plan !== plan.code) {
@@ -472,6 +546,19 @@ export const createCheckout = async (input: { userId: number; planCode: string; 
       .where(and(eq(billingOrders.id, orderId), eq(billingOrders.status, "pending")))
       .returning({ id: billingOrders.id })
     if (!saved) throw new BillingError("checkout_in_progress")
+    if (input.spaceId !== undefined) {
+      const [space] = await db.select({ isPublic: spaces.isPublic }).from(spaces)
+        .where(and(eq(spaces.id, input.spaceId), isNull(spaces.deleted)))
+      if (!space || space.isPublic || !await isSpaceAdmin(input.userId, input.spaceId)
+        || protectedSpacePlan(await liveSubscription(db, subject))) {
+        const closed = await checkoutService.expireSession(config, session.id).catch(() => null)
+        await db.update(billingOrders).set({
+          checkoutUrl: null, updatedAt: new Date(),
+          ...(closed?.id === session.id && closed.status === "expired" ? { status: "expired" } : {}),
+        }).where(and(eq(billingOrders.id, orderId), eq(billingOrders.status, "pending")))
+        throw new BillingError("billing_unavailable")
+      }
+    }
     return { url: session.url, orderId }
   } catch (cause) {
     if (cause instanceof BillingError) throw cause
@@ -511,6 +598,140 @@ export const createPortal = async (input: { userId: number; spaceId?: number }) 
   return { url: portal.url }
 }
 
+/** Claim a single hosted confirmation. Never accept a quantity or invoice chosen by the client. */
+export async function reviewTeamSeats(userId: number, spaceId: number, reviewKey: string) {
+  const config = checkoutConfig()
+  if (!config || !reviewsEnabled(config) || !await billingOpenFor(userId)) throw new BillingError("billing_unavailable")
+  const attempt = await db.transaction(async (tx) => {
+    const sub = await liveSubscription(tx, { spaceId }, true)
+    if (!sub || !isAnnualTeam(sub) || sub.livemode !== config.live) throw new BillingError("no_subscription")
+    if (sub.payerUserId !== userId) throw new BillingError("not_payer")
+    if (!await hasSpaceAuthority(tx, userId, spaceId)) throw new BillingError("not_space_admin")
+    if (!await privateBillingSpace(tx, spaceId)) throw new BillingError("billing_unavailable")
+    const now = new Date()
+    const seats = await refreshTeamSeats(tx, sub, now)
+    const quote = seatReviewFor(sub, seats, userId, now)
+    const { state } = seats
+    if (!reviewKey || quote?.reviewKey !== reviewKey) throw new BillingError("seat_review_changed")
+    const [order] = await tx.select({ id: billingOrders.id, plan: billingOrders.planCode }).from(billingOrders)
+      .where(and(eq(billingOrders.subscriptionId, sub.id), eq(billingOrders.status, "paid"),
+        eq(billingOrders.stripeSubscriptionId, sub.stripeSubscriptionId!), eq(billingOrders.livemode, config.live),
+        eq(billingOrders.spaceId, spaceId), eq(billingOrders.planCode, "team-yearly"))).limit(1)
+    if (!order) throw new BillingError("no_subscription")
+    if (state.openedAt && state.status === "review" && now.getTime() - state.openedAt.getTime() >= unusedPortalLifetime) {
+      return { kind: "expired", order, stripeId: sub.stripeSubscriptionId! } as const
+    }
+    if (!state.openedAt || state.status === "pending") {
+      await tx.update(billingTeamSeats).set({ status: "review", openedAt: now, checkedAt: null })
+        .where(eq(billingTeamSeats.subscriptionId, sub.id))
+    }
+    return {
+      kind: "open", order, stripeId: sub.stripeSubscriptionId!, id: sub.id,
+      input: {
+        orderId: order.id, plan: order.plan, reviewKey, paid: sub.seats, target: quote.targetSeats,
+        periodEnd: Math.floor(sub.paidThrough!.getTime() / 1000),
+        ...(state.invoiceId ? { invoiceId: state.invoiceId } : {}),
+      },
+    } as const
+  })
+  if (attempt.kind === "expired") {
+    await refreshReview(config, attempt.order, attempt.stripeId)
+    throw new BillingError("seat_review_changed")
+  }
+  try {
+    const result = await checkoutService.seatReview(config, attempt.stripeId, attempt.input)
+    if (!result.url || result.target !== attempt.input.target || result.invoiceId !== attempt.input.invoiceId) {
+      throw new BillingError("seat_review_changed")
+    }
+    // Authority, term or payment can change during the network request.
+    return await db.transaction(async (tx) => {
+      const current = await liveSubscription(tx, { spaceId }, true)
+      if (!current || current.id !== attempt.id || current.payerUserId !== userId
+        || !await hasSpaceAuthority(tx, userId, spaceId) || !await privateBillingSpace(tx, spaceId)) throw new BillingError("seat_review_changed")
+      const now = new Date()
+      const seats = await refreshTeamSeats(tx, current, now)
+      if (seatReviewFor(current, seats, userId, now)?.reviewKey !== reviewKey
+        || (seats.state.invoiceId ?? undefined) !== result.invoiceId) throw new BillingError("seat_review_changed")
+      return { url: result.url }
+    })
+  } catch (error) {
+    if (error instanceof BillingError) throw error
+    if (error instanceof CheckoutServiceError && error.status === 422 && error.code === "seat_quote_mismatch") {
+      // No portal was issued. Keep the payer out of a loop until this term is reconciled.
+      await db.update(billingTeamSeats).set({ status: "reconcile", openedAt: null })
+        .where(and(eq(billingTeamSeats.subscriptionId, attempt.id), eq(billingTeamSeats.reviewKey, reviewKey),
+          eq(billingTeamSeats.status, "review"), isNull(billingTeamSeats.invoiceId)))
+      throw new BillingError("seat_review_changed")
+    }
+    if (error instanceof CheckoutServiceError && error.status === 409) {
+      await refreshReview(config, attempt.order, attempt.stripeId)
+      throw new BillingError("seat_review_changed")
+    }
+    // A provider timeout may have created the session. Reuse its idempotency key.
+    throw new BillingError("checkout_failed")
+  }
+}
+
+async function refreshReview(config: CheckoutConfig, order: { id: string; plan: string }, stripeId: string) {
+  await applyNotification(config, {
+    id: `review:${order.id}:${randomBytes(12).toString("hex")}`, type: "subscription.reconcile",
+    created: Math.floor(Date.now() / 1000), livemode: config.live, appId: config.appId, orderId: order.id,
+    plan: order.plan, objectId: stripeId, subscriptionId: stripeId,
+  })
+}
+
+/** Recount locally on the regular sweep. Poll only opened reviews whose webhook may be missing. */
+export async function sweepTeamSeats(now = new Date()) {
+  const config = checkoutConfig()
+  if (!config || !reviewsEnabled(config)) return
+  const rows = await db.select({ id: billingSubscriptions.id, spaceId: billingSubscriptions.spaceId })
+    .from(billingSubscriptions).where(and(eq(billingSubscriptions.livemode, config.live),
+      eq(billingSubscriptions.plan, "team"), eq(billingSubscriptions.interval, "year"),
+      eq(billingSubscriptions.funding, "stripe"), isNull(billingSubscriptions.endedAt)))
+  for (const row of rows) {
+    if (!row.spaceId) continue
+    try {
+      const pending = await db.transaction(async (tx) => {
+        const [sub] = await tx.select().from(billingSubscriptions)
+          .where(eq(billingSubscriptions.id, row.id)).for("update", { skipLocked: true })
+        if (!sub || !isAnnualTeam(sub)) return
+        const { state, count } = await refreshTeamSeats(tx, sub, now)
+        if (!count && !state.openedAt) return { empty: sub }
+        if (!state.openedAt || state.status === "reconcile"
+          || now.getTime() - (state.checkedAt ?? state.openedAt).getTime() < unusedPortalLifetime) return
+        await tx.update(billingTeamSeats).set({ checkedAt: now }).where(eq(billingTeamSeats.subscriptionId, sub.id))
+        const [order] = await tx.select({ id: billingOrders.id, plan: billingOrders.planCode }).from(billingOrders)
+          .where(and(eq(billingOrders.subscriptionId, sub.id), eq(billingOrders.stripeSubscriptionId, sub.stripeSubscriptionId!))).limit(1)
+        if (order) return { order, stripeId: sub.stripeSubscriptionId! }
+      })
+      if (pending?.empty) await stopEmptyRenewal(config, pending.empty)
+      else if (pending) await refreshReview(config, pending.order, pending.stripeId)
+    } catch (error) {
+      log.warn("billing seat reconciliation failed", { subscription: row.id, code: error instanceof CheckoutServiceError ? error.code : "unknown" })
+    }
+  }
+}
+
+export async function spaceSeatSummary(spaceId: number, userId: number, open: boolean) {
+  const config = checkoutConfig()
+  return db.transaction(async (tx) => {
+    const sub = await liveSubscription(tx, { spaceId }, true)
+    const admin = await hasSpaceAuthority(tx, userId, spaceId)
+    const isPro = await liveGrantsAccess(tx, { spaceId }, sub)
+    if (!admin || !await privateBillingSpace(tx, spaceId)) {
+      if (!sub || sub.payerUserId !== userId || !sub.stripeSubscriptionId || sub.livemode !== config?.live) return null
+      return { sub, admin: false, isPro }
+    }
+    if (!sub || !isAnnualTeam(sub) || sub.livemode !== config?.live || !reviewsEnabled(config)) {
+      return { sub, admin, isPro, billableMembers: await countSeats(spaceId, tx) }
+    }
+    const now = new Date()
+    const seats = await refreshTeamSeats(tx, sub, now)
+    const review = seatReviewFor(sub, seats, userId, now)
+    return { sub, admin, isPro, billableMembers: seats.count, seatReview: open || !review ? review : { ...review, reviewKey: undefined } }
+  })
+}
+
 // MARK: - Status
 
 export interface SubjectBilling {
@@ -546,8 +767,16 @@ export const subjectBilling = async (subject: Subject): Promise<SubjectBilling> 
 /** Spaces where the user can buy or manage a plan. */
 export const manageableSpaceIds = async (userId: number) => {
   const rows = await db.select({ spaceId: members.spaceId }).from(members)
-    .where(and(eq(members.userId, userId), or(eq(members.role, "owner"), eq(members.role, "admin"))))
-  return rows.map((row) => row.spaceId)
+    .innerJoin(spaces, eq(spaces.id, members.spaceId))
+    .where(and(eq(spaces.isPublic, false), isNull(spaces.deleted), eq(members.userId, userId), or(eq(members.role, "owner"), eq(members.role, "admin"))))
+  const config = checkoutConfig()
+  if (!config) return rows.map((row) => row.spaceId)
+  const paid = await db.select({ spaceId: billingSubscriptions.spaceId }).from(billingSubscriptions).where(and(
+    eq(billingSubscriptions.payerUserId, userId), eq(billingSubscriptions.livemode, config.live),
+    eq(billingSubscriptions.funding, "stripe"), isNotNull(billingSubscriptions.stripeSubscriptionId),
+    isNotNull(billingSubscriptions.spaceId), isNull(billingSubscriptions.endedAt),
+  ))
+  return [...new Set([...rows.map((row) => row.spaceId), ...paid.map((row) => row.spaceId!)])]
 }
 
 // MARK: - Periodic work
@@ -594,7 +823,27 @@ export const sweepBilling = async (now = new Date()) => {
   return pushes.length
 }
 
-/** Pushes current human member counts to Stripe for live per-seat space plans. */
+/** Preserve purchased time when the last customer leaves. Never submit quantity zero or
+ * turn renewal back on automatically. The provider verifies the order, term and quantity. */
+async function stopEmptyRenewal(config: CheckoutConfig, sub: DbBillingSubscription) {
+  if (!reviewsEnabled(config) || !sub.stripeSubscriptionId || !sub.spaceId || !sub.paidThrough
+    || sub.paidThrough <= new Date() || sub.plan !== "team" || sub.status !== "active" || sub.cancelAtPeriodEnd) return
+  const [order] = await db.select().from(billingOrders).where(and(eq(billingOrders.subscriptionId, sub.id),
+    eq(billingOrders.stripeSubscriptionId, sub.stripeSubscriptionId), eq(billingOrders.livemode, config.live),
+    eq(billingOrders.status, "paid"))).limit(1)
+  if (!order || await countSeats(sub.spaceId) !== 0) return
+  const remote = await checkoutService.stopEmptyRenewal(config, sub.stripeSubscriptionId, {
+    orderId: order.id, plan: order.planCode, periodEnd: Math.floor(sub.paidThrough.getTime() / 1000), paid: sub.seats,
+  })
+  if (!remote.cancelAtPeriodEnd || remote.id !== sub.stripeSubscriptionId || order.id !== remote.orderId) return
+  await db.transaction(async (tx) => {
+    await tx.update(billingOrders).set({ revision: sql`${billingOrders.revision} + 1` }).where(eq(billingOrders.id, order.id))
+    await tx.update(billingSubscriptions).set({ cancelAtPeriodEnd: true, updatedAt: new Date() }).where(and(
+      eq(billingSubscriptions.id, sub.id), eq(billingSubscriptions.paidThrough, sub.paidThrough!), isNull(billingSubscriptions.endedAt)))
+  })
+}
+
+/** Only monthly plans use automatic next-invoice prorations. Annual changes require approval. */
 export const syncSeats = async () => {
   const config = checkoutConfig()
   if (!config) return 0
@@ -603,17 +852,31 @@ export const syncSeats = async () => {
     eq(billingSubscriptions.funding, "stripe"),
     eq(billingSubscriptions.livemode, config.live),
     sql`${billingSubscriptions.spaceId} is not null`,
-    inArray(billingSubscriptions.status, ["active", "trialing", "past_due"]),
+    eq(billingSubscriptions.interval, "month"),
+    sql`exists (select 1 from ${spaces} where ${spaces.id} = ${billingSubscriptions.spaceId}
+      and ${spaces.isPublic} = false and ${spaces.deleted} is null)`,
+    eq(billingSubscriptions.cancelAtPeriodEnd, false),
+    eq(billingSubscriptions.status, "active"),
   ))
   let updated = 0
   for (const subscription of live) {
     const seats = await countSeats(subscription.spaceId!)
     if (seats === subscription.seats || !subscription.stripeSubscriptionId) continue
     try {
+      if (!seats) {
+        await stopEmptyRenewal(config, subscription)
+        continue
+      }
       const remote = await checkoutService.setSubscriptionQuantity(config, subscription.stripeSubscriptionId, seats)
-      await db.update(billingSubscriptions).set({ seats: remote.quantity ?? seats, updatedAt: new Date() })
-        .where(eq(billingSubscriptions.id, subscription.id))
-      updated += 1
+      if (remote.id !== subscription.stripeSubscriptionId || remote.pendingUpdate || remote.quantity !== seats) continue
+      await db.transaction(async (tx) => {
+        await tx.update(billingOrders).set({ revision: sql`${billingOrders.revision} + 1` })
+          .where(eq(billingOrders.stripeSubscriptionId, remote.id))
+        const changed = await tx.update(billingSubscriptions).set({ seats, updatedAt: new Date() })
+          .where(and(eq(billingSubscriptions.id, subscription.id), isNull(billingSubscriptions.endedAt),
+            eq(billingSubscriptions.updatedAt, subscription.updatedAt))).returning({ id: billingSubscriptions.id })
+        updated += changed.length
+      })
     } catch (cause) {
       log.error("billing seat sync failed", { subscription: subscription.id, code: cause instanceof CheckoutServiceError ? cause.code : "unknown" })
     }

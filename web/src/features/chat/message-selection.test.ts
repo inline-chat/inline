@@ -1,6 +1,7 @@
 import type { MessageRowId } from "@inline/core-protocol"
+import type { MessageID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { MessageSelection } from "./message-selection"
+import { isDeleted, MessageSelection } from "./message-selection"
 
 const id = (value: string) => value as MessageRowId
 
@@ -29,6 +30,82 @@ describe("MessageSelection", () => {
     expect([...selection.selected.peek()]).toEqual(["other"])
     selection.toggle(id("bubble"))
     expect([...selection.selected.peek()].sort()).toEqual(["bubble", "other", "p1", "p2"])
+  })
+
+  it("ends when its last message is deleted, and goes on with the others before", () => {
+    const selection = make()
+    selection.begin(id("a"))
+    selection.begin(id("b"))
+    selection.drop([id("a"), id("c")])
+    expect([...selection.selected.peek()]).toEqual(["b"])
+    expect(selection.active.peek()).toBe(true)
+    selection.drop([id("b")])
+    expect(selection.active.peek()).toBe(false)
+  })
+
+  it("takes a message for deleted only where the loaded history goes past it", () => {
+    const at = (hasOlder: boolean, hasNewer: boolean) => ({ messageIds: ["9", "11"] as MessageID[], hasOlder, hasNewer })
+    const deleted = (messageId: string, range: ReturnType<typeof at>) => isDeleted(messageId as MessageID, range)
+    expect(deleted("10", at(true, true))).toBe(true)
+    expect(deleted("9", at(true, true))).toBe(false)
+    expect(deleted("8", at(true, false))).toBe(false)
+    expect(deleted("8", at(false, true))).toBe(true)
+    expect(deleted("12", at(false, true))).toBe(false)
+    expect(deleted("12", at(true, false))).toBe(true)
+  })
+
+  describe("a Shift-click", () => {
+    const rows = ["a", "b", "service", "c", "p1", "p2", "bubble", "d", "e"].map(id)
+    const album = [id("p1"), id("p2"), id("bubble")]
+    const ranged = (order = rows) =>
+      new MessageSelection({
+        selectable: (rowId) => rowId !== "service",
+        group: (rowId) => (rowId === "bubble" ? album : undefined),
+        order: () => order,
+      })
+    const picked = (selection: MessageSelection) => [...selection.selected.peek()].sort()
+
+    it("selects from the last picked row to this one, down or up, and back again", () => {
+      const selection = ranged()
+      selection.begin(id("b"))
+      selection.selectTo(id("bubble"))
+      expect(picked(selection)).toEqual(["b", "bubble", "c", "p1", "p2"])
+      selection.selectTo(id("e"))
+      expect(picked(selection)).toEqual(["b", "bubble", "c", "d", "e", "p1", "p2"])
+      selection.selectTo(id("c"))
+      expect(picked(selection)).toEqual(["b", "c"])
+      const up = ranged()
+      up.begin(id("d"))
+      up.selectTo(id("bubble"))
+      expect(picked(up)).toEqual(["bubble", "d", "p1", "p2"])
+      up.selectTo(id("a"))
+      expect(picked(up)).toEqual(["a", "b", "bubble", "c", "d", "p1", "p2"])
+    })
+
+    it("starts from the last row still picked when one was removed", () => {
+      const selection = ranged()
+      selection.begin(id("a"))
+      selection.toggle(id("d"))
+      selection.toggle(id("d"))
+      selection.selectTo(id("c"))
+      expect(picked(selection)).toEqual(["a", "b", "c"])
+    })
+
+    it("picks only this row when the last picked one is no longer loaded", () => {
+      const selection = ranged([id("c"), id("d"), id("e")])
+      selection.begin(id("a"))
+      selection.selectTo(id("e"))
+      expect(picked(selection)).toEqual(["a", "e"])
+    })
+
+    it("does nothing on a row that cannot be selected, or with no selection on", () => {
+      const selection = ranged()
+      selection.selectTo(id("c"))
+      expect(selection.active.peek()).toBe(false)
+      selection.begin(id("a"))
+      selection.selectTo(id("service"))
+      expect(picked(selection)).toEqual(["a"])
+    })
   })
 
   it("never takes a row that cannot be selected (a service row, a send in flight)", () => {

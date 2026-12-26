@@ -1,7 +1,8 @@
 import type { MessageRow, ServiceContent } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { forwardHeaderModel, viaModel } from "./headers"
+import { forwardHeaderModel } from "./headers"
+import { viaModel } from "./via"
 import { repliesSummaryModel } from "./replies"
 import { isTranscriptSpeech, serviceFallbackText, serviceRowModel } from "./service"
 
@@ -30,6 +31,17 @@ describe("service rows", () => {
     const model = serviceRowModel(row({ kind: "pinnedMessage", messageId: "3" as MessageID }), { sender: "Ada" })
     expect(model?.text).toBe("Ada pinned a message")
     expect(model?.target).toEqual({ kind: "message", messageId: "3" })
+  })
+
+  it("says who changed auto-delete, and to what", () => {
+    const text = (period: number, over = {}) => serviceRowModel(row({ kind: "autoDelete", period }, over), { sender: "Ada" })?.text
+    const day = 86_400
+    expect(text(7 * day)).toBe("Ada set messages to auto-delete after 1 week")
+    expect(text(7 * day, { out: true })).toBe("You set messages to auto-delete after 1 week")
+    expect(text(0)).toBe("Ada turned off auto-delete")
+    expect([1, 14, 30, 45].map((days) => text(days * day)?.split("after ")[1])).toEqual(["1 day", "2 weeks", "1 month", "45 days"])
+    expect(serviceFallbackText({ service: { kind: "autoDelete", period: day }, text: "" })).toBe("Set messages to auto-delete after 1 day")
+    expect(serviceFallbackText({ service: { kind: "autoDelete", period: 0 }, text: "" })).toBe("Turned off auto-delete")
   })
 
   it("renders transcripts, and leaves the sender's own speech to the timeline", () => {

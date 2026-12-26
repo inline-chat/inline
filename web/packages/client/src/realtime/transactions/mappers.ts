@@ -29,6 +29,7 @@ import {
   settleUpdatedMessage,
 } from "../updates/deferred-message-updates"
 import { unansweredDialogState } from "./dialog-intent"
+import { settledAddress } from "./signed-address"
 import { dialogSnapshotState, dialogStateSince, markIsNewer, type DialogState } from "../updates/dialog-state"
 import { changedSince, noteChange } from "../updates/account-context"
 import { applyEarlyRead, chatCursor, countFromCopy, countOfNewChat, startCount } from "../updates/unread-count"
@@ -81,7 +82,7 @@ const upsert = <K extends DbObjectKind, O extends DbUser | DbDialog | DbChat | D
  * (InlineKit's `User.save`). Not the email: it is in some of a user's own
  * snapshots only.
  */
-const CLEARABLE_USER_FIELDS = ["firstName", "lastName", "username", "pendingSetup", "timeZone", "profilePhoto"] as const
+const CLEARABLE_USER_FIELDS = ["firstName", "lastName", "username", "pendingSetup", "bio", "timeZone", "profilePhoto"] as const
 
 /** Drop these fields of a stored row where the incoming one has none: `update` keeps what is left out. */
 const clearOmitted = <O extends DbUser | DbMessage | DbChat>(db: Db, stored: O, incoming: O, fields: readonly (keyof O)[]) => {
@@ -104,6 +105,7 @@ export const upsertUser = (db: Db, user: User) => {
     min: user.min ?? undefined,
     pendingSetup: user.pendingSetup ?? undefined,
     bot: user.bot ?? undefined,
+    bio: user.bio || undefined,
     timeZone: user.timeZone || undefined,
     profilePhoto: user.profilePhoto
       ? {
@@ -117,6 +119,13 @@ export const upsertUser = (db: Db, user: User) => {
       : undefined,
   }
   const existing = db.get(db.ref(DbObjectKind.User, id))
+  const photo = model.profilePhoto
+  const shown = existing?.profilePhoto
+  if (photo && shown) {
+    // A copy may name the photo and leave the address out: the same photo is still at the one that is known.
+    const same = photo.photoId !== undefined && photo.photoId === shown.photoId
+    photo.cdnUrl = settledAddress(shown.cdnUrl, photo.cdnUrl) ?? (same ? shown.cdnUrl : undefined)
+  }
   if (existing && !user.min) clearOmitted(db, existing, model, CLEARABLE_USER_FIELDS)
   upsert(db, model)
 }

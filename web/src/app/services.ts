@@ -10,15 +10,9 @@ import type { AppearanceController } from "@inline/ui/theme"
 import type { Destination } from "@inline/view"
 import type { PermissionPrompt } from "../features/notifications"
 import type { PreferencesStore } from "../features/settings/preferences"
-import type { SignInScreen } from "../features/signin"
-import type { AttachmentsChunk } from "../features/chat/attachments-chunk"
-import type { ContentChunk } from "../features/chat/content-chunk"
-import type { FindChunk } from "../features/chat/find-chunk"
+import type { SignInPage } from "./SignInPage"
 import type { MediaViewerChunk } from "../features/chat/media-viewer-chunk"
-import type { MentionsChunk } from "../features/chat/mentions-chunk"
 import type { ChatInfoChunk } from "./chat-info-chunk"
-import type { EmojiModules } from "./emoji-session"
-import type { LayersChunk } from "./layers-chunk"
 import type { QuickSearchChunk } from "./quick-search-chunk"
 import type { AppRuntime } from "./runtime"
 import type { SettingsChunk } from "./settings-chunk"
@@ -29,26 +23,18 @@ import type { Loadable } from "./views"
 import type { Warmup } from "./warmup"
 
 /**
- * The view chunks. `signIn` and `shell` load for the gate's phase; the rest
- * are not needed for the signed-in shell's first paint and load after it
- * (`warmup`) or on first intent: `find` on the first Mod+F, `mentions` on
- * the first `@`, `attachments` on the first file, `chatInfo` when a pane
- * opens chat info, `mediaViewer` on the first photo or video opened.
+ * What loads on its own. `signIn` and `shell` load for the gate's phase; the
+ * rest when opened, or fetched when idle after the shell's first paint
+ * (`Shell.tsx`).
  */
 export type AppViews = {
-  readonly signIn: Loadable<typeof SignInScreen>
+  readonly signIn: Loadable<typeof SignInPage>
   readonly shell: Loadable<typeof Shell>
   readonly quickSearch: Loadable<QuickSearchChunk>
   readonly settings: Loadable<SettingsChunk>
   readonly accountPanes: Loadable<AccountPanesChunk>
-  readonly content: Loadable<ContentChunk>
-  readonly find: Loadable<FindChunk>
-  readonly mentions: Loadable<MentionsChunk>
-  readonly attachments: Loadable<AttachmentsChunk>
   readonly chatInfo: Loadable<ChatInfoChunk>
   readonly mediaViewer: Loadable<MediaViewerChunk>
-  /** The reaction picker and the confirmation alert (`MessageActions`). Warmed after the first paint. */
-  readonly layers: Loadable<LayersChunk>
 }
 
 export type AppServices = {
@@ -90,6 +76,4 @@ export type AppServices = {
   readonly nextFrame: (fn: () => void) => void
   /** The sign-in code length the screen submits at (the server's codes are 6 digits). */
   readonly codeLength: number
-  /** The emoji modules (`emoji`, `emojiPickers` in `view-chunks.ts`), for each session's `SessionEmoji`. */
-  readonly emoji: EmojiModules
 }

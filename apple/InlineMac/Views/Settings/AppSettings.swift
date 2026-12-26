@@ -157,20 +157,11 @@ final class AppSettings: ObservableObject {
   static let coreTextMessageTextEnabledKey = CoreTextMessageText.defaultsKey
   static let timelineMessageListEnabledKey = "experimental.macTimelineList"
 
-  /// Core Text message text and the new message list are on by default on the tip channel (and in Xcode debug
-  /// builds) while they roll out (rollout plan, 2026-11-27): a user who hasn't chosen follows this, the setting
-  /// stays as the way back. Beta follows once tip is clean; then both settings and the old paths go.
-  static var newMessageRenderingDefault: Bool {
-    #if SPARKLE
-    UpdateController.loadChannel() == .tip
-    #elseif DEBUG
-    true
-    #else
-    false
-    #endif
-  }
+  /// Core Text message text and the new message list are on by default for everyone. The settings stay as the way
+  /// back, so a stored choice wins; they go together with the old list and text view.
+  static let newMessageRenderingDefault = true
 
-  /// The rollout defaults, registered at launch so readers that go to `UserDefaults` directly (the size calculator,
+  /// These defaults, registered at launch so readers that go to `UserDefaults` directly (the size calculator,
   /// off the main actor) agree with these settings.
   static var newMessageRenderingRegisteredDefaults: [String: Any] {
     let on = newMessageRenderingDefault
@@ -178,7 +169,7 @@ final class AppSettings: ObservableObject {
   }
 
   /// A stored choice, or a launch argument (`-experimental.macTimelineList YES`, which arrives as a string), else
-  /// the rollout default.
+  /// the default.
   private static func newMessageRenderingFlag(_ key: String) -> Bool {
     switch UserDefaults.standard.object(forKey: key) {
     case let value as Bool: value

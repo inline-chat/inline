@@ -2,6 +2,7 @@ import { Log } from "@inline/log"
 import { decodeRecord, encodeRecord } from "../bytes"
 import { DEFAULT_CACHE_BUDGET_BYTES, SWEEP_INTERVAL_MS, SWEEP_MINIMUM_AGE_MS } from "../constants"
 import type { ByteStore, ByteWriter } from "../store/byte-store"
+import { isUnfinishedWrite } from "../store/opfs-write"
 import { isValidFileUniqueId, MediaError, systemClock, type MediaClock } from "../types"
 
 /**
@@ -122,6 +123,10 @@ export class MediaCache {
 
   async open(): Promise<void> {
     for (const item of await this.#store.list(this.cacheRoot)) {
+      if (isUnfinishedWrite(item.path)) {
+        await this.#store.remove(item.path).catch(() => undefined)
+        continue
+      }
       const parsed = parseName(item.path.slice(this.cacheRoot.length))
       if (!parsed) continue
       if (parsed.kind === "meta") continue
@@ -325,7 +330,21 @@ export class MediaCache {
    * while an earlier removal is awaited, and its bytes must stay.
    */
   evictToBudget(): Promise<number> {
-    const run = (this.#evicting ?? Promise.resolve(0)).catch(() => 0).then(() => this.#evictOnce())
+    return this.#evict(() => this.#budget)
+  }
+
+  /** The disk is full: half of what is kept goes, the least recently used first. Returns bytes removed. */
+  makeRoom(): Promise<number> {
+    return this.#evict((total) => total / 2)
+  }
+
+  /** Everything but what is open, pinned or being downloaded. Returns bytes removed. */
+  clear(): Promise<number> {
+    return this.#evict(() => 0)
+  }
+
+  #evict(target: (total: number) => number): Promise<number> {
+    const run = (this.#evicting ?? Promise.resolve(0)).catch(() => 0).then(() => this.#evictOnce(target))
     this.#evicting = run
     void run.finally(() => {
       if (this.#evicting === run) this.#evicting = undefined
@@ -333,19 +352,20 @@ export class MediaCache {
     return run
   }
 
-  async #evictOnce(): Promise<number> {
+  async #evictOnce(target: (total: number) => number): Promise<number> {
     const total = () => {
       let bytes = 0
       for (const entry of this.#entries.values()) bytes += entry.size
       return bytes
     }
-    if (total() <= this.#budget) return 0
+    const budget = target(total())
+    if (total() <= budget) return 0
     const candidates = [...this.#entries.values()]
       .filter((entry) => entry.pins.size === 0 && !entry.writing)
       .sort((left, right) => left.lastAccess - right.lastAccess)
     let removed = 0
     for (const entry of candidates) {
-      if (total() <= this.#budget) break
+      if (total() <= budget) break
       if (this.#entries.get(entry.id) !== entry || entry.pins.size > 0 || entry.writing) continue
       const size = entry.size
       await this.#removeEntry(entry.id)

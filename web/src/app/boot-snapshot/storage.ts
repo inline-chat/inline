@@ -20,7 +20,6 @@ export type BootSnapshotRead =
   | { readonly kind: "discarded"; readonly reason: SnapshotProblem | "signedOut" }
 
 export type ReadOptions = {
-  readonly buildId: string
   /**
    * A synchronous sign of a sign-out that has not finished (the auth
    * persistence's logout tombstone). When true the snapshot is erased unread.
@@ -40,10 +39,10 @@ export const eraseBootSnapshot = (storage: SnapshotStorage | undefined): void =>
 }
 
 /**
- * Read the snapshot for this build at start, synchronously. A snapshot that
+ * Read the snapshot at start, synchronously. A snapshot that
  * cannot be used is removed, so it is never read twice.
  */
-export const readBootSnapshot = (storage: SnapshotStorage | undefined, options: ReadOptions): BootSnapshotRead => {
+export const readBootSnapshot = (storage: SnapshotStorage | undefined, options: ReadOptions = {}): BootSnapshotRead => {
   const now = options.now ?? (() => 0)
   const started = now()
   let text: string | null
@@ -63,7 +62,7 @@ export const readBootSnapshot = (storage: SnapshotStorage | undefined, options: 
     eraseBootSnapshot(storage)
     return { kind: "discarded", reason: "signedOut" }
   }
-  const parsed = parseBootSnapshot(text, options.buildId)
+  const parsed = parseBootSnapshot(text)
   if ("problem" in parsed) {
     eraseBootSnapshot(storage)
     return { kind: "discarded", reason: parsed.problem }

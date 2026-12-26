@@ -100,6 +100,42 @@ describe("ChatInfoPane", () => {
     expect(container.textContent).toContain("You")
   })
 
+  it("adds people from the list's first row, which gives way to the picker and takes the focus back", async () => {
+    const { t, m, container } = await setup()
+    const row = () => [...container.querySelectorAll("button")].find((button) => button.textContent === "Add People")
+    // Not one of the list's options: it is a button above them.
+    expect(row()?.closest("[role=listbox]")).toBeNull()
+    update(() => row()!.click())
+    await t.flush()
+    update(() => {})
+    expect(row()).toBeUndefined()
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="Search people"]')!
+    expect(document.activeElement).toBe(field)
+    update(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))
+    expect(m.addPeople.isOpen.peek()).toBe(false)
+    expect(document.activeElement).toBe(row())
+  })
+
+  it("gives the focus to the list after the question about a removal", async () => {
+    const { t, m, container } = await setup()
+    t.core.setSpaceMembers(toSpaceId("7"), [{ userId: me, role: "owner" }, { userId: uid(2) }, { userId: uid(3) }])
+    await t.flush()
+    update(() => m.members.requestRemove(m.members.ids.peek().find((key) => m.members.canRemove(key))!))
+    await t.flush()
+    update(() => {})
+    const alert = container.querySelector<HTMLDialogElement>('dialog[role="alertdialog"][open]')!
+    update(() => [...alert.querySelectorAll("button")].find((item) => item.textContent === "Cancel")!.click())
+    expect(document.activeElement?.getAttribute("role")).toBe("listbox")
+  })
+
+  it("says who is a bot under the name, and what somebody is in the space at the row's end", async () => {
+    const { t, container } = await setup()
+    t.core.setSpaceMembers(toSpaceId("7"), [{ userId: me, role: "owner" }, { userId: uid(2), role: "admin" }, { userId: uid(3) }])
+    await t.flush()
+    update(() => {})
+    expect([...container.querySelectorAll("[data-participant]")].map((row) => row.lastElementChild?.textContent)).toEqual(["Owner", "Admin", "HelperBot"])
+  })
+
   it("switches to the media and settings tabs", async () => {
     const { t, m, container } = await setup()
     update(() => m.tabsController.select("files"))
@@ -111,6 +147,22 @@ describe("ChatInfoPane", () => {
     update(() => {})
     update(() => m.tabsController.select("settings"))
     expect(container.textContent).toContain("Mark as Unread")
+  })
+
+  it("Mark as Unread keeps the focus once it has nothing left to do", async () => {
+    const { t, m, container } = await setup()
+    update(() => m.tabsController.select("settings"))
+    const button = [...container.querySelectorAll("button")].find((one) => one.textContent === "Mark as Unread")!
+    expect(button.hasAttribute("aria-disabled")).toBe(false)
+    button.focus()
+    update(() => button.click())
+    await t.flush()
+    update(() => {})
+    expect(m.settings.peek().unread).toBe(true)
+    expect([button.disabled, button.getAttribute("aria-disabled")]).toEqual([false, "true"])
+    const sent = t.core.intents.length
+    update(() => button.click())
+    expect(t.core.intents.length).toBe(sent)
   })
 
   it("saves a file from its row, showing how far it is with Cancel in place of Download", async () => {

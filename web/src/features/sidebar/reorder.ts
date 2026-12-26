@@ -5,16 +5,13 @@
  * where it would land. Letting go puts it there; Escape, or the window losing
  * focus, puts it back. Held near an end, the list scrolls.
  *
- * Among the pinned chats the chat is pinned, among the others it is not. On
- * the line between the two it stays what it was.
+ * Above the line the chat is pinned, below it, it is not. With nothing pinned,
+ * that is above "New thread", and the line shows as the row crosses.
  *
  * The order is the core's. A drag only shows it differently (`Arrangement`,
  * which `SidebarController` applies to the list): the rows keep their
  * elements and move by `transform`. After the drop that lasts until the
  * core's own list has the chat there, or the move is refused.
- *
- * A chunk of its own (`view-chunks.ts`): the controller loads it at the first
- * press on a row, the shell before that, when it is idle.
  */
 
 import type { RowKey } from "@inline/core-protocol"
@@ -22,12 +19,14 @@ import { effect, type Dispose, type ReadSignal } from "@inline/reactive"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import type { SidebarItem, SidebarPlace } from "@inline/view/features"
-import { rowTop } from "./geometry"
+import { LIST_PADDING, rowTop, type ListGap } from "./geometry"
 
 /** How the list shows while a row is dragged, and until the core's list follows. */
 export type Arrangement = {
   /** The core's keys in the order to show. */
   readonly order: (keys: readonly RowKey[]) => readonly RowKey[]
+  /** On which side of the line the dragged chat shows, whatever the core says so far. */
+  readonly moved?: { readonly key: RowKey; readonly pinned: boolean }
   /** The row under the pointer, which is positioned here and not by the list. */
   readonly lifted?: RowKey
   /** The CSS transition with which the other rows make room. */
@@ -37,8 +36,12 @@ export type Arrangement = {
 export type ReorderHost = {
   /** The core's list, as it is without a drag. */
   readonly keys: ReadSignal<readonly RowKey[]>
+  /** How many chats at the top of `keys` are pinned. */
+  readonly pinned: ReadSignal<number>
   readonly item: (key: RowKey) => SidebarItem | undefined
   readonly rowHeight: number
+  /** The room the list leaves for the line and "New thread" with that many pinned chats. */
+  readonly gapOf: (pinned: number) => ListGap
   readonly scroller: HTMLElement
   readonly listbox: HTMLElement
   readonly element: (key: RowKey) => HTMLElement | undefined
@@ -59,7 +62,6 @@ const GLIDE_MS = 180
 const FOLLOW_MS = 3000
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
-const at = (index: number, rowHeight: number) => `translateY(${rowTop(index, rowHeight)}px)`
 const asItIs = (keys: readonly RowKey[]) => keys
 
 /** `keys` with `key` at `index`. */
@@ -69,21 +71,41 @@ export const withKeyAt = (keys: readonly RowKey[], key: RowKey, index: number): 
   return [...others.slice(0, index), key, ...others.slice(index)]
 }
 
-/** Where the chat at `index` of the list as shown would go. Undefined when a row beside it is not known. */
+/** A place in the list: the index there, and whether it is above the line. */
+export type Slot = { readonly index: number; readonly pinned: boolean }
+
+/**
+ * The place nearest to a row whose top is at `top`, among `others.count` more
+ * rows. `others.pinned` of them stand above the line. With `others.held` the
+ * first one below it is a chat that is only being looked at, which stays first.
+ */
+export const slotAt = (
+  top: number,
+  others: { readonly count: number; readonly pinned: number; readonly held: boolean },
+  rowHeight: number,
+  gap: ListGap,
+): Slot => {
+  const y = top - LIST_PADDING
+  // The last place above the line and the first below it are the gap apart.
+  if (y < others.pinned * rowHeight + gap.size / 2) return { index: clamp(Math.round(y / rowHeight), 0, others.pinned), pinned: true }
+  const first = others.pinned + Number(others.held)
+  return { index: clamp(Math.round((y - gap.size) / rowHeight), first, others.count), pinned: false }
+}
+
+/** What to ask the core for when a chat was put in `slot` of the list as shown. Undefined when a row beside it is not known. */
 export const placeAt = (
   shown: readonly RowKey[],
-  index: number,
+  { index, pinned }: Slot,
   item: (key: RowKey) => SidebarItem | undefined,
 ): SidebarPlace | undefined => {
-  const beside = shown.slice(Math.max(0, index - 1), index + 2).map(item)
-  if (!beside.every((row) => row !== undefined)) return undefined
-  const [above, moved, below] = index === 0 ? [undefined, ...beside] : beside
-  if (!moved) return undefined
-  const pinned = below?.pinned ? true : above && !above.pinned ? false : moved.pinned
+  const [above, below] = [shown[index - 1], shown[index + 1]].map((key) => key && item(key))
+  if ((index > 0 && !above) || (index + 1 < shown.length && !below)) return undefined
+  // A chat that is only being looked at has no place of its own to be beside.
+  const beside = (row: SidebarItem | undefined) => row?.pinned === pinned && !row.temporary
   return {
     pinned,
-    ...(above?.pinned === pinned ? { after: above.chatId } : {}),
-    ...(below?.pinned === pinned ? { before: below.chatId } : {}),
+    ...(above && beside(above) ? { after: above.chatId } : {}),
+    ...(below && beside(below) ? { before: below.chatId } : {}),
   }
 }
 
@@ -101,11 +123,18 @@ export const dragRow = (host: ReorderHost, key: RowKey, press: PointerEvent, gra
   let waiting: ReturnType<typeof setTimeout> | undefined
   let unfollow: Dispose = () => {}
   /** The lifted row: its element, and where it would land. */
-  let row: { readonly element: HTMLElement; at: number } | undefined
+  let row: { readonly element: HTMLElement; slot: Slot } | undefined
   let arranged = false
 
   const listen = <K extends keyof WindowEventMap>(type: K, on: (event: WindowEventMap[K]) => void) =>
     window.addEventListener(type, on, { capture: true, signal: listening.signal })
+  /** Where the core has the chat. Read in an effect it is tracked. */
+  const home = (): Slot => {
+    const index = host.keys.get().indexOf(key)
+    return { index, pinned: index < host.pinned.get() }
+  }
+  const pinnedOthers = () => host.pinned.get() - Number(home().pinned)
+  const topOf = ({ index, pinned }: Slot) => rowTop(index, rowHeight, host.gapOf(pinnedOthers() + Number(pinned)))
   const show = (arrangement: Arrangement | undefined) => {
     arranged = arrangement !== undefined
     host.arrange(arrangement)
@@ -129,41 +158,42 @@ export const dragRow = (host: ReorderHost, key: RowKey, press: PointerEvent, gra
     unfollow()
     if (row && row.element === host.element(key)) {
       row.element.style.transition = ""
-      row.element.style.transform = at(Math.max(0, host.keys.peek().indexOf(key)), rowHeight)
+      row.element.style.transform = `translateY(${topOf(home())}px)`
     }
     flatten()
     if (arranged) show(undefined)
   }
 
-  /** Let go: the row glides to `index` of the list in `order`, with the others. */
-  const land = (order: Arrangement["order"], index: number) => {
+  /** Let go: the row glides to `slot` of the list in `order`, with the others. */
+  const land = (order: Arrangement["order"], slot: Slot) => {
     letGo()
-    show({ order, glide: GLIDE })
+    show({ order, moved: { key, pinned: slot.pinned }, glide: GLIDE })
     row!.element.style.transition = GLIDE
-    row!.element.style.transform = at(index, rowHeight)
+    row!.element.style.transform = `translateY(${topOf(slot)}px)`
     landing = setTimeout(flatten, GLIDE_MS)
   }
 
   const putBack = () => {
-    const index = host.keys.peek().indexOf(key)
-    if (!row || index < 0) return end()
-    land(asItIs, index)
+    const slot = home()
+    if (!row || slot.index < 0) return end()
+    land(asItIs, slot)
     waiting = setTimeout(end, GLIDE_MS)
   }
 
   const drop = () => {
     if (!row) return end()
-    const index = row.at
-    const before = host.keys.peek()
-    const shown = withKeyAt(before, key, index)
+    const { slot } = row
+    const { index, pinned } = slot
+    const before = home()
+    const shown = withKeyAt(host.keys.peek(), key, index)
     const item = host.item(key)
-    const place = placeAt(shown, index, host.item)
-    if (!item || !place || index === before.indexOf(key)) return putBack()
+    const place = placeAt(shown, slot, host.item)
+    if (!item || !place || (index === before.index && pinned === before.pinned)) return putBack()
     // Below the chat it was put under, whatever else changes in the list until the core has it there.
     const above = shown[index - 1]
     const order: Arrangement["order"] = (keys) =>
       withKeyAt(keys, key, above === undefined ? 0 : keys.filter((other) => other !== key).indexOf(above) + 1 || index)
-    land(order, index)
+    land(order, slot)
     const goBy = (last: Arrangement | undefined) => {
       unfollow()
       clearTimeout(waiting)
@@ -172,7 +202,7 @@ export const dragRow = (host: ReorderHost, key: RowKey, press: PointerEvent, gra
     waiting = setTimeout(() => goBy(undefined), FOLLOW_MS)
     unfollow = effect(() => {
       const keys = host.keys.get()
-      if (keys !== before && order(keys).every((other, i) => other === keys[i])) queueMicrotask(() => goBy(undefined))
+      if (home().pinned === pinned && order(keys).every((other, i) => other === keys[i])) queueMicrotask(() => goBy(undefined))
     })
     const refused = () => {
       if (!arranged) return
@@ -194,23 +224,28 @@ export const dragRow = (host: ReorderHost, key: RowKey, press: PointerEvent, gra
     const scroll = Math.min(50, Math.max(0, now - last)) * SCROLL_PX_PER_MS
     if (pointerY < view.top + SCROLL_EDGE_PX) scroller.scrollTop -= scroll
     else if (pointerY > view.bottom - SCROLL_EDGE_PX) scroller.scrollTop += scroll
-    const top = clamp(pointerY - grab - view.top + scroller.scrollTop, rowTop(0, rowHeight), rowTop(keys.length - 1, rowHeight))
+    const pinned = pinnedOthers()
+    const count = keys.length - 1
+    const gap = host.gapOf(pinned)
+    const top = clamp(pointerY - grab - view.top + scroller.scrollTop, LIST_PADDING, rowTop(count, rowHeight, gap))
     row.element.style.transform = `translateY(${top}px)`
-    const index = Math.round((top - rowTop(0, rowHeight)) / rowHeight)
-    if (index === row.at) return
-    row.at = index
-    show({ order: (current) => withKeyAt(current, key, index), lifted: key, glide: GLIDE })
+    const firstOpen = keys.filter((other) => other !== key)[pinned]
+    const held = firstOpen !== undefined && host.item(firstOpen)?.temporary === true
+    const slot = slotAt(top, { count, pinned, held }, rowHeight, gap)
+    if (slot.index === row.slot.index && slot.pinned === row.slot.pinned) return
+    row.slot = slot
+    show({ order: (current) => withKeyAt(current, key, slot.index), moved: { key, pinned: slot.pinned }, lifted: key, glide: GLIDE })
   }
 
   const lift = () => {
     const element = host.element(key)
-    const index = host.keys.peek().indexOf(key)
-    if (!element || index < 0) return end()
-    row = { element, at: index }
+    const slot = home()
+    if (!element || slot.index < 0) return end()
+    row = { element, slot }
     // From here on every move comes to the list, wherever the pointer goes, and no other row reacts to it.
     listbox.setPointerCapture?.(press.pointerId)
     element.style.transition = ""
-    element.style.zIndex = "1"
+    element.style.zIndex = "2"
     // The selected row's look on the sidebar's own color: what it passes over must not show through.
     element.style.background = `linear-gradient(${color.rowSelected}, ${color.rowSelected}) ${color.sidebarBackground}`
     show({ order: asItIs, lifted: key, glide: GLIDE })

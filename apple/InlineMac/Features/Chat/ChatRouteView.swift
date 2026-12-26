@@ -337,7 +337,7 @@ struct ChatRouteView: View {
             }
           }
 
-          if case .user = peer {
+          if NudgeAvailability.isOffered(for: peer) {
             ToolbarItem {
               NudgeButton(peer: peer)
             }

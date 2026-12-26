@@ -1,11 +1,11 @@
-/** Small display primitives: Badge, Avatar, Progress, Separator, ScrollArea. */
+/** Small display primitives: Badge, Avatar, Progress. */
 
 import * as stylex from "@stylexjs/stylex"
 import { sx } from "./styles"
 import type { JSX } from "@solidjs/web"
 import { Show } from "solid-js"
-import { avatarStyle, initials } from "../avatar/avatar"
-import { AvatarPhoto } from "./AvatarPhoto"
+import { avatarLetter, avatarStyle } from "../avatar/avatar"
+import { AvatarPhoto, shownPhoto } from "./AvatarPhoto"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
 import { motion } from "../tokens/motion.stylex"
@@ -24,11 +24,11 @@ export function Badge(props: { children?: JSX.Element; count?: number; max?: num
   )
 }
 
-export type AvatarSize = "small" | "regular" | "large"
+export type AvatarSize = "mini" | "small" | "medium" | "regular" | "large" | "hero"
 
 /**
- * A person or chat image, falling back to initials on the Apple apps'
- * color for `seed` (see avatarSeed). The image reserves its box before it loads.
+ * A person's photo, or without one that can be shown their letter on the Apple apps' color for `seed`
+ * (see avatarSeed). A thread's picture is `ThreadAvatar`. The image reserves its box before it loads.
  * `transparent` says whether the photo is see-through, when that is known.
  */
 export function Avatar(props: {
@@ -40,6 +40,7 @@ export function Avatar(props: {
   label?: string
 }) {
   const palette = () => avatarStyle(props.seed ?? props.name)
+  const { photo, missing } = shownPhoto(() => props.src)
   return (
     <span
       role="img"
@@ -47,12 +48,12 @@ export function Avatar(props: {
       {...sx(
         styles.avatar,
         avatarSizes[props.size ?? "regular"],
-        !!props.src && styles.avatarWithPhoto,
-        !props.src && dynamic.avatarColors(palette().gradientTop, palette().background, palette().border),
+        !!photo() && styles.avatarWithPhoto,
+        !photo() && dynamic.avatarColors(palette().gradientTop, palette().background, palette().border),
       )}
     >
-      <Show when={props.src} fallback={<span aria-hidden="true">{initials(props.name)}</span>}>
-        {(src) => <AvatarPhoto src={src()} transparent={props.transparent} />}
+      <Show when={photo()} fallback={<span aria-hidden="true">{avatarLetter(props.name)}</span>}>
+        {(src) => <AvatarPhoto src={src()} transparent={props.transparent} onMissing={missing} />}
       </Show>
     </span>
   )
@@ -91,34 +92,6 @@ export function Progress(props: { value?: number; label: string; variant?: "bar"
   )
 }
 
-export function Separator(props: { orientation?: "horizontal" | "vertical" }) {
-  const vertical = () => props.orientation === "vertical"
-  return (
-    <div
-      role="separator"
-      aria-orientation={vertical() ? "vertical" : undefined}
-      {...sx(vertical() ? styles.separatorVertical : styles.separatorHorizontal)}
-    />
-  )
-}
-
-/**
- * A scrolling region with native scrolling and thin, theme-colored
- * scrollbars. Native scrolling keeps momentum, keyboard and accessibility.
- */
-export function ScrollArea(props: { children: JSX.Element; label?: string; style?: stylex.StyleXStyles }) {
-  return (
-    <div
-      tabindex={0}
-      role={props.label ? "region" : undefined}
-      aria-label={props.label}
-      {...stylex.attrs(styles.scrollArea, props.style)}
-    >
-      {props.children}
-    </div>
-  )
-}
-
 const spin = stylex.keyframes({ to: { transform: "rotate(360deg)" } })
 const slide = stylex.keyframes({
   from: { transform: "translateX(-100%)" },
@@ -148,7 +121,6 @@ const styles = stylex.create({
     overflow: "hidden",
     borderRadius: radius.pill,
     color: "#ffffff",
-    fontWeight: font.weightSemibold,
     userSelect: "none",
     backgroundColor: color.controlTrack,
   },
@@ -199,15 +171,6 @@ const styles = stylex.create({
     animationIterationCount: "infinite",
     animationTimingFunction: "linear",
   },
-  separatorHorizontal: { height: "1px", width: "100%", backgroundColor: color.separator },
-  separatorVertical: { width: "1px", alignSelf: "stretch", backgroundColor: color.separator },
-  scrollArea: {
-    overflow: "auto",
-    overscrollBehavior: "contain",
-    scrollbarWidth: "thin",
-    scrollbarColor: `${color.tertiaryLabel} transparent`,
-    outline: "none",
-  },
 })
 
 const badgeTones = stylex.create({
@@ -218,10 +181,14 @@ const badgeTones = stylex.create({
   danger: { backgroundColor: color.red, color: color.onAccent },
 })
 
+// The letter is 0.55 of the circle, as on the Mac (`InitialsCircle`), on a line as tall as the circle, which centers it.
 const avatarSizes = stylex.create({
-  small: { width: size.avatarSmall, height: size.avatarSmall, fontSize: "8px" },
-  regular: { width: size.avatar, height: size.avatar, fontSize: font.sizeSubheadline },
-  large: { width: size.avatarLarge, height: size.avatarLarge, fontSize: font.sizeTitle3 },
+  mini: { width: size.avatarMini, height: size.avatarMini, fontSize: "8.8px", lineHeight: size.avatarMini },
+  small: { width: size.avatarSmall, height: size.avatarSmall, fontSize: "11px", lineHeight: size.avatarSmall },
+  medium: { width: size.avatarMedium, height: size.avatarMedium, fontSize: "13.2px", lineHeight: size.avatarMedium },
+  regular: { width: size.avatar, height: size.avatar, fontSize: "15.4px", lineHeight: size.avatar },
+  large: { width: size.avatarLarge, height: size.avatarLarge, fontSize: "22px", lineHeight: size.avatarLarge },
+  hero: { width: size.avatarHero, height: size.avatarHero, fontSize: "48px", lineHeight: size.avatarHero },
 })
 
 const dynamic = stylex.create({

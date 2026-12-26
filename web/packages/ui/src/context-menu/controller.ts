@@ -1,11 +1,10 @@
 /**
  * ContextMenu: a menu opened by secondary click, the context menu key, or
  * Shift+F10, anchored at the pointer (or at the target for keyboard opening).
- * Capturing the request is `ContextMenuTrigger`'s job (`trigger.ts`), which
- * this controller uses for its `target` part; `LazyContextMenu` uses the same
- * trigger without importing this file.
+ * Capturing the request is `ContextMenuTrigger`'s job (`trigger.ts`).
  */
 
+import { activeElementOf, type Rect, rectOf } from "../foundations/dom"
 import type { Part } from "../foundations/parts"
 import { MenuController, type MenuOptions } from "../menu/controller"
 import { type ContextMenuInvocation, type ContextMenuRequestEvent, ContextMenuTrigger } from "./trigger"
@@ -31,10 +30,31 @@ export class ContextMenuController {
     })
   }
 
-  /** Open at a viewport point, as a secondary click does. */
-  openAt(x: number, y: number, options: { highlight?: "first" | "none" } = {}): void {
-    this.menu.close({ restoreFocus: false })
-    this.menu.open({ anchor: { x, y, width: 0, height: 0 }, highlight: options.highlight ?? "none" })
+  /**
+   * A click on a button that opens this menu (`aria-haspopup="menu"`): open
+   * above or below it, or close the menu when it is open from that button.
+   * Set `keyboard` for a click a key made (`event.detail === 0`).
+   */
+  toggleFrom(button: Element, options: { keyboard?: boolean } = {}): void {
+    if (this.menu.isOpenFrom(button)) this.menu.close()
+    else this.openAt(rectOf(button), { ...options, button })
+  }
+
+  /**
+   * Open at a rectangle, as from the keyboard when `keyboard` is set. For a
+   * button's own menu use `toggleFrom`, or a second click opens it again.
+   */
+  openAt(anchor: Rect, options: { keyboard?: boolean; returnFocus?: HTMLElement | null; button?: Element | null } = {}): void {
+    // No DOM (a test in Node): nothing has focus.
+    const active = typeof document === "undefined" ? null : activeElementOf(document)
+    const focused = active && active !== document.body && "focus" in active ? (active as HTMLElement) : null
+    this.openFor({
+      anchor,
+      keyboard: options.keyboard ?? false,
+      target: active,
+      returnFocus: options.returnFocus !== undefined ? options.returnFocus : focused,
+      button: options.button ?? null,
+    })
   }
 
   /**
@@ -48,6 +68,7 @@ export class ContextMenuController {
       anchor: invocation.anchor,
       highlight: invocation.keyboard ? "first" : "none",
       returnFocus: invocation.returnFocus,
+      button: invocation.button ?? null,
     })
   }
 

@@ -3,13 +3,14 @@ import { manualTime, signal, type ManualTime } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import {
   collapsed,
+  createChatText,
   createComposerController,
+  type ComposerEntity,
   type ComposerOptions,
   type KeyInput,
   type SendOutcome,
   type SendRequest,
 } from "./index"
-import type { PasteModule } from "./clipboard"
 
 const safeUrl = (url: string) => (/^https?:\/\//.test(url) ? url : null)
 const msg = (id: string) => id as MessageID
@@ -133,6 +134,48 @@ describe("draft persistence", () => {
       expect(controller.doc.peek().revision).toBeGreaterThan(40)
       time.advance(300)
       expect(saves.map((save) => save.text)).toEqual(["stored\ntyped first"])
+    })
+
+    it("joins the stored draft also when the chat was left and opened again before that", () => {
+      // Left twice: which of the two saves the store shows first is not known here.
+      for (const left of [1, 2]) {
+        const chatText = createChatText()
+        const first = setup({ storedKnown: false, chatText, saveDraft: () => new Promise<void>(() => {}) })
+        first.controller.insertText("typed")
+        first.controller.dispose()
+        const second = setup({ storedKnown: false, chatText, saveDraft: () => new Promise<void>(() => {}) })
+        second.controller.insertText(" on")
+        if (left === 2) second.controller.dispose()
+        const last = left === 2 ? setup({ storedKnown: false, chatText }) : second
+        // The store has joined the first save to its own draft by then, and not the later one.
+        last.controller.followStored({ text: "stored\ntyped", revision: 2 })
+        expect(last.controller.doc.peek().text).toBe("stored\ntyped on")
+      }
+    })
+
+    it("joins a stored draft of a lower revision too: what is counted here started from none", () => {
+      const chatText = createChatText()
+      const first = setup({ storedKnown: false, chatText, saveDraft: () => new Promise<void>(() => {}) })
+      for (const word of ["one", " two", " three"]) first.controller.insertText(word)
+      first.controller.dispose()
+      const { controller } = setup({ storedKnown: false, chatText })
+      controller.insertText(" four")
+      controller.followStored({ text: "stored", revision: 1 })
+      expect(controller.doc.peek().text).toBe("stored\none two three four")
+    })
+
+    it("sends the stored draft with a revision that takes it along, also when a save made before is still to come", async () => {
+      const chatText = createChatText()
+      const first = setup({ storedKnown: false, chatText, saveDraft: () => new Promise<void>(() => {}) })
+      first.controller.insertText("x")
+      first.controller.deleteBackward()
+      first.controller.dispose()
+      const { sent, controller } = setup({ chatText })
+      controller.followStored({ text: "stored", revision: 14 })
+      expect(controller.doc.peek().text).toBe("stored")
+      void controller.send()
+      // The core joins the empty save to the stored draft, which makes that one revision newer.
+      expect(sent[0]!.revision).toBeGreaterThanOrEqual(15)
     })
 
     it("keeps typing that continued an older copy of the draft", () => {
@@ -272,6 +315,33 @@ describe("draft persistence", () => {
     expect(controller.doc.peek().text).toBe("message")
     controller.cancelEdit()
     expect(controller.doc.peek().text).toBe("draft from the other tab")
+  })
+
+  it("keeps the draft behind an edit while its save is on its way and the row of an older one goes", () => {
+    const { time, controller } = setup({ saveDraft: () => new Promise<void>(() => {}) })
+    controller.insertText("a")
+    time.advance(300)
+    controller.deleteBackward()
+    time.advance(300)
+    controller.insertText("newer")
+    // Saved now, behind the older ones.
+    controller.startEdit({ messageId: msg("9") }, { text: "message" })
+    controller.followStored({ text: "a", revision: 1 })
+    controller.followStored(null)
+    controller.cancelEdit()
+    controller.followStored(null)
+    expect(controller.doc.peek().text).toBe("newer")
+  })
+
+  it("saves what is typed after an edit over a draft another tab stored during it", () => {
+    const { time, saves, controller } = setup()
+    controller.startEdit({ messageId: msg("9") }, { text: "message" })
+    controller.followStored({ text: "from the other tab", revision: 40 })
+    controller.cancelEdit()
+    controller.insertText(", and on")
+    time.advance(300)
+    expect(saves).toHaveLength(1)
+    expect(saves[0]!.revision).toBeGreaterThan(40)
   })
 
   it("saves the pending draft on dispose", () => {
@@ -451,11 +521,12 @@ describe("send", () => {
   })
 
   it("puts a message refused after the chat was left into the composer that shows the chat now", async () => {
-    const next = setup()
-    const { saves, controller, settle } = setup({ heir: () => next.controller })
+    const chatText = createChatText()
+    const { saves, controller, settle } = setup({ chatText })
     controller.insertText("unsent")
     void controller.send()
     controller.dispose()
+    const next = setup({ chatText })
     next.controller.insertText("typing")
     await settle({ status: "rejected", reason: "storageFull" })
     expect(next.controller.doc.peek().text).toBe("unsent\ntyping")
@@ -537,6 +608,112 @@ describe("send", () => {
     expect(doc.text.slice(doc.selection.focus)).toBe("ing")
   })
 
+  it("keeps the marks of refused messages on their words when they come back behind one another", async () => {
+    const { controller, settle } = setup()
+    for (const word of ["first", "second"]) {
+      controller.insertText("a ")
+      controller.toggleMark("bold")
+      controller.insertText(word)
+      controller.toggleMark("bold")
+      void controller.send()
+    }
+    controller.insertText("typing")
+    await settle({ status: "rejected", reason: "storageFull" })
+    await settle({ status: "rejected", reason: "storageFull" })
+    const { text, entities } = controller.doc.peek()
+    expect(text).toBe("a first\na second\ntyping")
+    expect(entities.map((e) => [e.type, text.slice(e.offset, e.offset + e.length)])).toEqual([
+      ["bold", "first"],
+      ["bold", "second"],
+    ])
+  })
+
+  it("does not put a refused message's reply on what was typed since", async () => {
+    const { controller, settle } = setup()
+    controller.setReply({ messageId: msg("5") })
+    controller.insertText("an answer")
+    void controller.send()
+    controller.insertText("something else")
+    await settle({ status: "rejected", reason: "storageFull" })
+    expect(controller.doc.peek().text).toBe("an answer\nsomething else")
+    expect(controller.reply.peek()).toBeNull()
+  })
+
+  describe("with files, while the message is on its way", () => {
+    const sending = (text = "caption") => {
+      const ctx = setup({ hasAttachments: signal(true) })
+      ctx.controller.insertText(text)
+      void ctx.controller.send()
+      return ctx
+    }
+
+    it("a word typed and taken back does not keep the sent text to be sent again", async () => {
+      const { time, controller, settle } = sending()
+      time.advance(10_000)
+      controller.insertText(" more")
+      controller.undo()
+      expect(controller.doc.peek().text).toBe("caption")
+      await settle({ status: "accepted" })
+      expect(controller.doc.peek().text).toBe("")
+    })
+
+    it("what was typed after it is the draft without it, also when the chat was left", async () => {
+      const { saves, controller, settle } = sending()
+      controller.insertText(" and more")
+      controller.dispose()
+      expect(saves.map((save) => save.text)).toEqual(["caption and more"])
+      await settle({ status: "accepted" })
+      expect(saves.at(-1)!.text).toBe("and more")
+      expect(saves.at(-1)!.revision).toBeGreaterThan(saves[0]!.revision)
+    })
+
+    it("moving the caret and leaving the chat does not save a refused text twice over", async () => {
+      const { saves, controller, settle } = sending()
+      controller.setSelection(collapsed(2))
+      controller.dispose()
+      await settle({ status: "rejected", reason: "storageFull" })
+      expect(saves.map((save) => save.text)).toEqual(["caption"])
+    })
+
+    it("an edit started meanwhile gives way to an empty composer once it was sent, and to the text when it was refused", async () => {
+      for (const [outcome, text] of [
+        [{ status: "accepted" }, ""],
+        [{ status: "rejected", reason: "storageFull" }, "caption"],
+      ] as const) {
+        const { controller, settle, saves } = sending()
+        controller.startEdit({ messageId: msg("9") }, { text: "message" })
+        await settle(outcome)
+        expect(controller.doc.peek().text).toBe("message")
+        // Edits save nothing, so the refused text is saved as it comes back.
+        expect(saves.at(-1)?.text ?? "").toBe(text)
+        controller.cancelEdit()
+        expect(controller.doc.peek().text).toBe(text)
+      }
+    })
+
+    it("an edit started meanwhile, and the chat left, still saves a refused text", async () => {
+      for (const cancelled of [false, true]) {
+        const { controller, settle, saves } = sending()
+        controller.startEdit({ messageId: msg("9") }, { text: "message" })
+        if (cancelled) controller.cancelEdit()
+        controller.dispose()
+        await settle({ status: "rejected", reason: "storageFull" })
+        expect(saves.at(-1)?.text).toBe("caption")
+      }
+    })
+  })
+
+  it("with files, saves the text as the draft again when the send is refused", async () => {
+    const { time, saves, controller, settle } = setup({ hasAttachments: signal(true) })
+    controller.insertText("caption")
+    void controller.send()
+    time.advance(1_000)
+    expect(saves).toEqual([])
+    await settle({ status: "rejected", reason: "storageFull" })
+    time.advance(1_000)
+    expect(saves.map((save) => save.text)).toEqual(["caption"])
+  })
+
   it("puts a refused message with the draft behind an edit, not into the edit", async () => {
     const { saves, controller, settle } = setup()
     controller.insertText("unsent")
@@ -566,6 +743,21 @@ describe("send", () => {
     void controller.send()
     expect(sent.map((s) => s.text)).toEqual(["first", "more"])
     await settle({ status: "accepted" })
+  })
+
+  it("with files, does not keep the text for a message refused before it that came back in front", async () => {
+    const files = signal(false)
+    const { controller, settle } = setup({ hasAttachments: files })
+    controller.insertText("first")
+    void controller.send()
+    files.set(true)
+    controller.insertText("caption")
+    void controller.send()
+    await settle({ status: "rejected", reason: "storageFull" })
+    expect(controller.doc.peek().text).toBe("first\ncaption")
+    files.set(false)
+    await settle({ status: "accepted" })
+    expect(controller.doc.peek().text).toBe("first")
   })
 
   it("with files, keeps everything when the sent text itself changed while the intent was committed", async () => {
@@ -632,6 +824,47 @@ describe("edit", () => {
     await settle({ status: "rejected" })
     expect(controller.doc.peek().text).toBe("message")
     expect(controller.editing.peek()).not.toBeNull()
+  })
+
+  it("is over with Return: what is typed before the answer is the next message", async () => {
+    const { sent, controller, settle } = setup()
+    controller.startEdit({ messageId: msg("1") }, { text: "old" })
+    controller.insertText(" new")
+    void controller.send()
+    expect(controller.editing.peek()).toBeNull()
+    controller.insertText("next message")
+    await settle({ status: "accepted" })
+    expect(controller.doc.peek().text).toBe("next message")
+    void controller.send()
+    expect(sent.map((request) => [request.kind, request.text])).toEqual([["edit", "old new"], ["send", "next message"]])
+    await settle({ status: "accepted" })
+  })
+
+  it("opens again when it is refused, with what was typed since waiting behind it", async () => {
+    const { controller, settle } = setup()
+    controller.startEdit({ messageId: msg("1") }, { text: "old", entities: [{ type: "bold", offset: 0, length: 3 }] })
+    controller.insertText(" new")
+    void controller.send()
+    controller.insertText("next message")
+    await settle({ status: "rejected", reason: "offline" })
+    expect(controller.editing.peek()).toEqual({ messageId: msg("1") })
+    expect(controller.doc.peek()).toMatchObject({ text: "old new", entities: [{ type: "bold", offset: 0, length: 3 }] })
+    expect(controller.error.peek()).toBe("offline")
+    controller.cancelEdit()
+    expect(controller.doc.peek().text).toBe("next message")
+  })
+
+  it("keeps the text of a refused edit with the draft when another message is being edited by then", async () => {
+    const { controller, settle } = setup()
+    controller.startEdit({ messageId: msg("1") }, { text: "first" })
+    controller.insertText(" changed")
+    void controller.send()
+    controller.startEdit({ messageId: msg("2") }, { text: "second" })
+    await settle({ status: "rejected" })
+    expect(controller.editing.peek()).toEqual({ messageId: msg("2") })
+    expect(controller.doc.peek().text).toBe("second")
+    controller.cancelEdit()
+    expect(controller.doc.peek().text).toBe("first changed")
   })
 })
 
@@ -772,12 +1005,51 @@ describe("DOM read-back", () => {
 })
 
 describe("paste and links", () => {
+  it("links the selected words to an address pasted over them, as one step", () => {
+    const { controller } = setup({ initial: { text: "see docs now", revision: 1 } })
+    controller.setSelection({ anchor: 4, focus: 8 })
+    // As a browser's address bar gives it, rich text and all.
+    controller.paste({ text: " https://example.com/a\n", html: '<a href="https://example.com/a">x</a>' })
+    expect(controller.doc.peek().text).toBe("see docs now")
+    expect(controller.doc.peek().entities).toEqual([{ type: "textUrl", offset: 4, length: 4, url: "https://example.com/a" }])
+    expect(controller.doc.peek().selection).toEqual(collapsed(8))
+    controller.insertText("!")
+    expect(controller.doc.peek().text).toBe("see docs! now")
+    controller.undo()
+    controller.undo()
+    expect(controller.doc.peek()).toMatchObject({ text: "see docs now", entities: [], selection: { anchor: 4, focus: 8 } })
+  })
+
+  it("replaces the selection for anything else: plain paste, more than an address, an address over an address, a mention", () => {
+    const over = (text: string, pasted: string, options?: { plain: boolean }, entities: ComposerEntity[] = []) => {
+      const { controller } = setup({ initial: { text, entities, revision: 1 } })
+      controller.selectAll()
+      controller.paste({ text: pasted }, options)
+      return controller.doc.peek().text
+    }
+    expect(over("docs", "https://a.example", { plain: true })).toBe("https://a.example")
+    expect(over("docs", "see https://a.example")).toBe("see https://a.example")
+    expect(over("docs", "javascript:alert(1)")).toBe("javascript:alert(1)")
+    expect(over("https://old.example", "https://a.example")).toBe("https://a.example")
+    expect(over("@Mo", "https://a.example", undefined, [{ type: "mention", offset: 0, length: 3, userId: "1" as UserID }])).toBe("https://a.example")
+  })
+
   it("pastes sanitized content as one step", () => {
     const { controller } = setup()
     controller.paste({ text: "a\r\nb" })
     expect(controller.doc.peek().text).toBe("a\nb")
     controller.undo()
     expect(controller.doc.peek().text).toBe("")
+  })
+
+  it("replaces the selected words with a name that only reads as an address", () => {
+    for (const name of ["package.json", "console.log", "1.2.3.4"]) {
+      // The app's policy completes a bare domain.
+      const { controller } = setup({ safeUrl: (url) => `https://${url}/`, initial: { text: "open config now", revision: 1 } })
+      controller.setSelection({ anchor: 5, focus: 11 })
+      controller.paste({ text: name })
+      expect(controller.doc.peek().text).toBe(`open ${name} now`)
+    }
   })
 
   it("refuses links the policy refuses", () => {
@@ -792,101 +1064,5 @@ describe("paste and links", () => {
     const { controller } = setup({ initial: { text: "one two three", revision: 1 } })
     controller.drop({ text: "two " }, 13, { from: 4, to: 8 })
     expect(controller.doc.peek().text).toBe("one threetwo ")
-  })
-})
-
-describe("paste before the paste module arrives", () => {
-  /** A stand-in paste module: HTML becomes bold "X" (the real one needs a DOM). */
-  const fakeModule = (text = "X") =>
-    ({ sanitizePaste: () => ({ text, entities: [{ type: "bold", offset: 0, length: text.length }] }) }) as unknown as PasteModule
-
-  const lateSetup = (initial = "ab") => {
-    const arrivals: ((module: PasteModule) => void)[] = []
-    const failures: ((error: unknown) => void)[] = []
-    const loads: number[] = []
-    const ctx = setup({
-      initial: { text: initial, revision: 1 },
-      loadPaste: () => {
-        loads.push(loads.length)
-        return new Promise<PasteModule>((resolve, reject) => {
-          arrivals.push(resolve)
-          failures.push(reject)
-        })
-      },
-    })
-    return { ...ctx, arrivals, failures, loads }
-  }
-
-  it("pastes plain text and its own payloads at once, without loading the module", () => {
-    const { controller, loads } = lateSetup("")
-    controller.paste({ text: "plain", html: "<b>plain</b>" }, { plain: true })
-    controller.paste({ internal: controller.clipboardPayload({ text: " @Mo", entities: [{ type: "mention", offset: 1, length: 3, userId: "1" as UserID }] }) })
-    expect(controller.doc.peek().text).toBe("plain @Mo")
-    expect(loads).toEqual([])
-  })
-
-  it("never drops or reorders keystrokes typed while it loads", async () => {
-    const { controller, arrivals } = lateSetup("ab")
-    controller.setSelection(collapsed(1))
-    expect(controller.paste({ html: "<b>X</b>", text: "X" })).toBe(true)
-    expect(controller.doc.peek().text).toBe("ab")
-    for (const ch of "123") controller.insertText(ch)
-    expect(controller.doc.peek().text).toBe("a123b")
-    arrivals[0]!(fakeModule())
-    await controller.latePastes()
-    expect(controller.doc.peek().text).toBe("aX123b")
-    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 1, length: 1 }])
-    expect(controller.doc.peek().selection).toEqual(collapsed(5))
-    // Typing goes on where the caret is; undo removes the paste as one step.
-    controller.insertText("4")
-    expect(controller.doc.peek().text).toBe("aX1234b")
-  })
-
-  it("keeps two pastes in the order they were made, a late one before a quick one after it", async () => {
-    const { controller, arrivals } = lateSetup("")
-    controller.paste({ html: "<b>X</b>", text: "X" })
-    controller.paste({ text: "Y" })
-    expect(controller.doc.peek().text).toBe("Y")
-    arrivals[0]!(fakeModule())
-    await controller.latePastes()
-    expect(controller.doc.peek().text).toBe("XY")
-  })
-
-  it("inserts at the place a deletion before it moved", async () => {
-    const { controller, arrivals } = lateSetup("hello world")
-    controller.setSelection(collapsed(11))
-    controller.paste({ html: "<b>X</b>", text: "X" })
-    controller.setSelection(collapsed(5))
-    controller.deleteBackward()
-    expect(controller.doc.peek().text).toBe("hell world")
-    arrivals[0]!(fakeModule("!"))
-    await controller.latePastes()
-    expect(controller.doc.peek().text).toBe("hell world!")
-    expect(controller.doc.peek().selection).toEqual(collapsed(4))
-  })
-
-  it("falls back to the plain text when the module cannot load, and inserts nothing after dispose", async () => {
-    const a = lateSetup("")
-    a.controller.paste({ html: "<b>X</b>", text: "plain" })
-    a.failures[0]!(new Error("offline"))
-    await a.controller.latePastes()
-    expect(a.controller.doc.peek().text).toBe("plain")
-
-    const b = lateSetup("")
-    b.controller.paste({ html: "<b>X</b>", text: "X" })
-    b.controller.dispose()
-    b.arrivals[0]!(fakeModule())
-    await b.controller.latePastes()
-    expect(b.controller.doc.peek().text).toBe("")
-  })
-
-  it("drops external HTML late at the drop point", async () => {
-    const { controller, arrivals } = lateSetup("ab")
-    controller.drop({ html: "<b>X</b>", text: "X" }, 2)
-    controller.setSelection(collapsed(0))
-    controller.insertText("0")
-    arrivals[0]!(fakeModule())
-    await controller.latePastes()
-    expect(controller.doc.peek().text).toBe("0abX")
   })
 })

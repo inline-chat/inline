@@ -13,6 +13,7 @@
  */
 
 import { spawn } from "node:child_process"
+import { existsSync } from "node:fs"
 import { chromium } from "playwright-core"
 
 const args = process.argv.slice(2)
@@ -20,6 +21,11 @@ const portIndex = args.indexOf("--port")
 const port = Number(portIndex >= 0 ? args[portIndex + 1] : 8031)
 const base = `http://localhost:${port}`
 const root = new URL("..", import.meta.url).pathname
+
+if (!existsSync(`${root}/dist/index.html`)) {
+  console.error("There is no build in dist: run `bun run build` first.")
+  process.exit(1)
+}
 
 const server = spawn("bun", ["tooling/serve.ts", "dist"], {
   cwd: root,

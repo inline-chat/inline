@@ -5,7 +5,7 @@ import { bytesEqual, toHex } from "../bytes"
 import { PART_SIZE, STALE_UPLOAD_AGE_MS, UPLOAD_WINDOW_INITIAL } from "../constants"
 import { MemoryByteStore } from "../store/byte-store"
 import { testBytes, TransferServer } from "../testing/transfer-server"
-import { ByteStoreJobStore, MemoryMediaJobStore, type MediaJobStore } from "./job"
+import { ByteStoreJobStore, MemoryMediaJobStore, type MediaJobStore, type UploadJobRecord } from "./job"
 import { PartWindow } from "./part-window"
 import { THUMBNAIL_WAIT_MS, UploadEngine, type UploadEvent } from "./upload-engine"
 
@@ -37,7 +37,69 @@ const complete = (engine: UploadEngine, id = "job1") => () => engine.get(id)?.st
 
 const sameBytes = (actual: Uint8Array | undefined, expected: Uint8Array) => actual !== undefined && bytesEqual(actual, expected)
 
+/** Like a disk that has no room while `full`. */
+class FillingJobStore extends MemoryMediaJobStore {
+  full = false
+  override async put(job: UploadJobRecord) {
+    if (this.full) throw new DOMException("no room", "QuotaExceededError")
+    await super.put(job)
+  }
+}
+
 describe("upload engine", () => {
+  it("goes on when the network is back before the stopped run has ended", async () => {
+    const { clock, server, makeEngine } = setup()
+    const engine = makeEngine()
+    await engine.open()
+    server.latency = () => 500
+    await engine.start(doc(testBytes(4 * PART_SIZE)))
+    await clock.advance(700)
+    expect(engine.get("job1")?.state).toBe("uploading")
+    engine.setOnline(false)
+    engine.setOnline(true)
+    await clock.runUntil(complete(engine), { stepMs: 500, maxMs: 60_000 })
+  })
+
+  it("waits out a disk that is full for a moment, and fails the upload when it stays full", async () => {
+    for (const lasting of [false, true]) {
+      const jobs = new FillingJobStore()
+      const { clock, server, makeEngine } = setup({ jobs })
+      const engine = makeEngine()
+      await engine.open()
+      server.latency = () => 100
+      await engine.start(doc(testBytes(4 * PART_SIZE)))
+      await clock.advance(120)
+      let outcome = "none"
+      engine.completion("job1").then(
+        () => (outcome = "complete"),
+        () => (outcome = "failed"),
+      )
+      jobs.full = true
+      await clock.advance(1_000)
+      expect(outcome).toBe("none")
+      jobs.full = lasting
+      await clock.advance(600_000)
+      expect(outcome).toBe(lasting ? "failed" : "complete")
+    }
+  })
+
+  it("a poster that arrives after the connection was gone for a moment is still the video's", async () => {
+    const { clock, server, makeEngine } = setup()
+    const engine = makeEngine()
+    await engine.open()
+    let named!: (id: string) => void
+    await engine.start({ ...doc(testBytes(1000), "video"), kind: UploadKind.VIDEO, thumbnail: new Promise<string>((resolve) => (named = resolve)) })
+    await clock.advance(1_000)
+    engine.setOnline(false)
+    await clock.advance(1_000)
+    engine.setOnline(true)
+    await clock.advance(200)
+    named("poster-1")
+    await clock.runUntil(complete(engine, "video"))
+    const create = server.callsOf(Method.CREATE_UPLOAD)[0]
+    expect(create?.oneofKind === "createUpload" && create.createUpload.thumbnailFileUniqueId).toBe("poster-1")
+  })
+
   it("a cancel does not wait for a thumbnail that has not arrived", async () => {
     const { clock, server, makeEngine } = setup()
     const engine = makeEngine()
@@ -538,4 +600,22 @@ describe("part window", () => {
     await Promise.all([a, b])
     expect(order).toEqual(["a", "b"])
   })
+})
+
+it("a cancelled upload does not start again when the network came and went while it was stopping", async () => {
+  const { clock, server, makeEngine } = setup()
+  const engine = makeEngine()
+  await engine.open()
+  server.latency = () => 500
+  await engine.start(doc(testBytes(4 * PART_SIZE)))
+  await clock.advance(700)
+  engine.setOnline(false)
+  engine.setOnline(true)
+  const states: string[] = []
+  engine.subscribe((event) => {
+    if (event.type === "upload-state") states.push(event.state)
+  })
+  void engine.cancel("job1")
+  await clock.advance(60_000)
+  expect(states).toEqual(["canceled"])
 })

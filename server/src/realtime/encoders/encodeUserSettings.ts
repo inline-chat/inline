@@ -1,12 +1,13 @@
 import {
   PrivacyRule_Audience,
-  type NotificationSettings,
   type PrivacyRule as ProtocolPrivacyRule,
   type UserSettings,
 } from "@inline-chat/protocol/core"
 import {
   defaultComposeSettings,
+  defaultNotificationSettings,
   defaultPrivacySettings,
+  reactionNotificationsEnabled,
   type PrivacyRule,
   type UserSettingsGeneral,
 } from "@in/server/db/models/userSettings/types"
@@ -14,26 +15,22 @@ import { effectiveFocusRule, effectiveTimeZoneRule, legacyShareFlag } from "@in/
 import { encodeProtocolNotificationMode } from "@in/server/modules/notifications/notificationSettingsCompat"
 
 export const encodeUserSettings = ({ general }: { general?: UserSettingsGeneral | null }): UserSettings => {
-  let notificationSettings: NotificationSettings | undefined = undefined
-
-  if (general?.notifications) {
-    const { mode, disableDmNotifications } = encodeProtocolNotificationMode(
-      general.notifications.mode,
-      general.notifications.disableDmNotifications,
-    )
-
-    notificationSettings = {
-      mode,
-      silent: general.notifications.silent,
-      disableDmNotifications,
-      reactions: general.notifications.reactions,
-    }
-  }
+  // Sent even when nothing is saved, so the apps follow the server's defaults.
+  const notifications = general?.notifications ?? defaultNotificationSettings
+  const { mode, disableDmNotifications } = encodeProtocolNotificationMode(
+    notifications.mode,
+    notifications.disableDmNotifications,
+  )
 
   const timeZoneRule = effectiveTimeZoneRule(general?.privacy ?? defaultPrivacySettings)
 
   return {
-    notificationSettings,
+    notificationSettings: {
+      mode,
+      silent: notifications.silent,
+      disableDmNotifications,
+      reactions: reactionNotificationsEnabled(general),
+    },
     messageGestureSettings: general?.messageGestures,
     privacySettings: {
       shareTimeZone: legacyShareFlag(timeZoneRule),

@@ -2,8 +2,7 @@
  * Open the viewer's chat with a person (a mention, a Quick Search row): the
  * one on this device at once, a new one once the server made it. Where there
  * is none to open (offline, a refusal, no answer soon) the person's profile
- * opens instead. Part of the content and Quick Search chunks: nothing before
- * the first paint needs it.
+ * opens instead.
  */
 
 import type { UserID } from "@inline/ids"

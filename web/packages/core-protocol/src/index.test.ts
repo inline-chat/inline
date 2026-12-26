@@ -1,4 +1,4 @@
-import type { ChatID, DialogID, InlineID, MessageID, PhotoID, UserID } from "@inline/ids"
+import type { ChatID, InlineID, MessageID, PhotoID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import {
   applyPatch,
@@ -244,21 +244,6 @@ describe("message content fields", () => {
 })
 
 describe("contract-2 additions (17 November)", () => {
-  it("an older consumer applies rows carrying fields it does not know", () => {
-    // An older UI's reducer: it never reads `dialogId` or `tx`, and keeps the rows whole.
-    const state = createProtocolState()
-    const chatRow: Row = { kind: "chat", id: chat, title: "Design", dialogId: "-5" as DialogID }
-    const sending: MessageRow = {
-      ...optimisticMessageRow({ kind: "sendText", chatId: chat, clientKey: "77", text: "hi" }, user, 10, "tx-1"),
-    }
-    expect(
-      applyPatch(state, patch(0, { rows: [{ op: "upsert", row: chatRow }, { op: "upsert", row: sending }] })),
-    ).toBe("applied")
-    expect(state.rows.get(rowKey("chat", chat))).toEqual(chatRow)
-    expect((state.rows.get(rowKey("message", sending.id)) as MessageRow).tx).toBe("tx-1")
-    expect(structuredClone(sending)).toEqual(sending)
-  })
-
   it("optimistic rows carry the transaction ID only when given", () => {
     const intent = { kind: "sendText" as const, chatId: chat, clientKey: "77", text: "hi" }
     expect(optimisticMessageRow(intent, user, 10)).not.toHaveProperty("tx")
@@ -269,6 +254,8 @@ describe("contract-2 additions (17 November)", () => {
     const preview = new Uint8Array([0xff, 0xd8, 0xff, 0xd9])
     const photo = localMedia({ kind: "photo", fileName: "a.jpg", mimeType: "image/jpeg", size: 9, width: 4, height: 3, preview })
     expect(photo).toMatchObject({ kind: "photo", photo: { preview, sizes: [{ type: "f", width: 4, height: 3 }] } })
+    const opaque = localMedia({ kind: "photo", fileName: "a.png", mimeType: "image/png", size: 9, width: 4, height: 3, transparent: false })
+    expect(opaque).toMatchObject({ photo: { format: "png", transparent: false } })
     const video = localMedia({
       kind: "video",
       fileName: "a.mp4",

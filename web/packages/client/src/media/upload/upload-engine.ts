@@ -152,6 +152,8 @@ export class UploadEngine {
   readonly #running = new Map<string, Running>()
   /** Jobs being stopped; the scheduler leaves them alone until their owner decides their state. */
   readonly #stopping = new Set<string>()
+  /** Being cancelled: stopped for another reason meanwhile, they do not start again. */
+  readonly #cancelling = new Set<string>()
   readonly #retryTimers = new Map<string, unknown>()
   readonly #writes = new Map<string, Promise<void>>()
   readonly #waiters = new Map<string, Waiter[]>()
@@ -270,7 +272,8 @@ export class UploadEngine {
     this.#thumbnails.delete(id)
     const job = this.#jobs.get(id)
     if (!job || job.state === "complete" || job.state === "canceled") return
-    await this.#stop(id)
+    this.#cancelling.add(id)
+    await this.#stop(id).finally(() => this.#cancelling.delete(id))
     // The run may have completed while it was being stopped; a completion is never undone.
     if ((job.state as UploadJobState) === "complete") return
     job.state = "canceled"
@@ -317,7 +320,8 @@ export class UploadEngine {
     if (this.#online === online) return
     this.#online = online
     if (!online) {
-      for (const id of Array.from(this.#running.keys())) void this.#stop(id)
+      // Online again before a run has ended: nothing starts while its job is stopping, so it does here.
+      for (const id of Array.from(this.#running.keys())) void this.#stop(id).finally(() => this.#pump())
       for (const id of Array.from(this.#retryTimers.keys())) this.#clearRetry(id)
       return
     }
@@ -367,7 +371,7 @@ export class UploadEngine {
     if (this.#closed || !this.#online) return
     for (const job of this.#jobs.values()) {
       if (this.#running.size >= this.#maxConcurrentJobs) return
-      if (this.#running.has(job.id) || this.#retryTimers.has(job.id) || this.#stopping.has(job.id)) continue
+      if (this.#running.has(job.id) || this.#retryTimers.has(job.id) || this.#stopping.has(job.id) || this.#cancelling.has(job.id)) continue
       // A paused job without a timer lost it to a restart or to going offline.
       if (RESUMABLE.has(job.state)) this.#launch(job)
     }
@@ -457,7 +461,7 @@ export class UploadEngine {
     }
     job.state = "paused"
     job.failure = { code: error instanceof MediaError ? error.code : "transport", message: error.message, retryable: true }
-    await this.#persist(job)
+    await this.#persistOutcome(job)
     this.#emit({ type: "upload-state", jobId: job.id, state: "paused", failure: job.failure })
     const delay = Math.min(JOB_RETRY_BASE_MS * 2 ** (job.attempts - 1), JOB_RETRY_MAX_MS)
     const timer = this.#clock.setTimeout(() => {
@@ -530,7 +534,6 @@ export class UploadEngine {
   async #create(job: UploadJobRecord, signal: AbortSignal): Promise<UploadComplete | undefined> {
     const thumbnail = this.#thumbnails.get(job.id)
     if (thumbnail) {
-      this.#thumbnails.delete(job.id)
       let timer: unknown
       let onAbort: (() => void) | undefined
       try {
@@ -550,6 +553,8 @@ export class UploadEngine {
           job.thumbnailFileUniqueId = fileUniqueId
           job.thumbnailNamedAt = this.#clock.now()
         }
+        // Not before: a run that is stopped while it waits leaves it to the next one.
+        this.#thumbnails.delete(job.id)
       } finally {
         this.#clock.clearTimeout(timer)
         if (onAbort) signal.removeEventListener("abort", onAbort)
@@ -783,9 +788,14 @@ export class UploadEngine {
       message: error.message,
       retryable: retryable || (error instanceof MediaError && !error.terminal),
     }
-    await this.#persist(job)
+    await this.#persistOutcome(job)
     this.#emit({ type: "upload-state", jobId: job.id, state: "failed", failure: job.failure })
     this.#settleWaiters(job.id, error instanceof MediaError ? error : new MediaError("retryable", error.message))
+  }
+
+  /** That a run failed counts also when the disk does not take it: a restart goes on from the older row. */
+  #persistOutcome(job: UploadJobRecord): Promise<void> {
+    return this.#persist(job).catch((error: unknown) => this.#log.warn("upload outcome not stored", { error }))
   }
 
   /** A server upload that is gone cannot be reused: the next create must not find it again. */

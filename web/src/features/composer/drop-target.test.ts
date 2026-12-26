@@ -29,16 +29,30 @@ const drag = (type: string, target: EventTarget, options: { files?: File[]; type
   return event
 }
 
-const setup = (enabled = () => true) => {
+const setup = () => {
   const pane = node()
   const child = node(pane)
   const dropped: File[][] = []
-  const target = new DropTarget({ onFiles: (files) => dropped.push([...files]), enabled })
+  const target = new DropTarget({ onFiles: (files) => dropped.push([...files]) })
   const detach = target.attach(pane as unknown as HTMLElement)
   return { pane, child, target, dropped, detach }
 }
 
 describe("DropTarget", () => {
+  it("says which of the files is a folder: it can only be told during the drop", () => {
+    const { pane, dropped } = setup()
+    const folder = new File(["x"], "Designs")
+    const photo = new File(["x"], "a.png", { type: "image/png" })
+    const event = new Event("drop", { bubbles: true, cancelable: true })
+    const item = (isDirectory: boolean) => ({ kind: "file", webkitGetAsEntry: () => ({ isDirectory }) })
+    Object.defineProperty(event, "dataTransfer", {
+      value: { types: ["Files"], files: [folder, photo], items: [{ kind: "string" }, item(true), item(false)] },
+    })
+    pane.dispatchEvent(event)
+    expect(dropped[0]!.map((file) => [file.name, file.type])).toEqual([["Designs", "inode/directory"], ["a.png", "image/png"]])
+    expect(dropped[0]![1]).toBe(photo)
+  })
+
   it("shows while files are dragged over the pane, through crossings of its children, and takes the drop", () => {
     const { pane, child, target, dropped } = setup()
     const files = [new File(["x"], "a.png", { type: "image/png" })]
@@ -63,15 +77,9 @@ describe("DropTarget", () => {
     expect(dropped).toEqual([])
   })
 
-  it("does nothing while disabled, and resets when the drag leaves or is cancelled", () => {
-    let enabled = false
-    const { pane, target, dropped, detach } = setup(() => enabled)
+  it("resets when the drag leaves or is cancelled", () => {
+    const { pane, target, detach } = setup()
     const files = [new File(["x"], "a.png", { type: "image/png" })]
-    drag("dragenter", pane, { files })
-    drag("drop", pane, { files })
-    expect(target.active.peek()).toBe(false)
-    expect(dropped).toEqual([])
-    enabled = true
     drag("dragenter", pane, { files })
     drag("dragleave", pane, { files })
     expect(target.active.peek()).toBe(false)

@@ -1,14 +1,13 @@
 /**
- * The "Delete History for Everyone" dialog (`clear-history.ts`). The toolbar
- * loads this module when Delete History is chosen and mounts
- * `ClearHistoryLauncher`, which opens the dialog at once.
+ * The "Delete History for Everyone" dialog (`clear-history.ts`).
+ * `ClearHistoryLauncher` opens it at once when it is mounted.
  */
 
 import type { ChatID } from "@inline/ids"
 import { attach, createModel } from "@inline/reactive/solid"
 import { DialogController } from "@inline/ui"
 import type { AccountSession } from "@inline/view/features"
-import { Button, Dialog } from "@inline/ui/solid"
+import { Button, Dialog, holdWhileBusy, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -41,12 +40,12 @@ export function ClearHistoryDialog(props: { controller: DialogController; form: 
       description={props.chatTitle}
       footer={
         <>
-          <Button onClick={() => props.controller.close("button")} disabled={busy()}>
+          <Button onClick={() => props.controller.close("button")} busy={busy()}>
             Cancel
           </Button>
           <Button
             variant="destructive"
-            disabled={busy()}
+            busy={busy()}
             onClick={() =>
               void props.form.submit().then((done) => {
                 if (!done) return
@@ -64,12 +63,13 @@ export function ClearHistoryDialog(props: { controller: DialogController; form: 
         <legend {...stylex.attrs(styles.legend)}>Range</legend>
         <For each={HISTORY_RANGES}>
           {(choice) => (
-            <label {...stylex.attrs(styles.option)}>
+            <label {...sx(styles.option, busy() && styles.busy)}>
               <input
+                ref={attach(holdWhileBusy)}
                 type="radio"
                 name={name}
                 checked={props.form.range.get() === choice.range}
-                disabled={busy()}
+                aria-disabled={busy() ? "true" : undefined}
                 onChange={() => props.form.setRange(choice.range)}
               />
               {choice.label}
@@ -78,7 +78,7 @@ export function ClearHistoryDialog(props: { controller: DialogController; form: 
         </For>
       </fieldset>
       <Show when={props.form.range.get() === "custom"}>
-        <label {...stylex.attrs(styles.option)}>
+        <label {...sx(styles.option, busy() && styles.busy)}>
           Keep last
           {/* Uncontrolled while typing (a cleared field is not 1); a whole number of days counts, and leaving the field shows what will be sent. */}
           <input
@@ -86,7 +86,8 @@ export function ClearHistoryDialog(props: { controller: DialogController; form: 
             min={1}
             max={MAX_KEEP_DAYS}
             defaultValue={props.form.customDays.peek()}
-            disabled={busy()}
+            readonly={busy()}
+            aria-disabled={busy() ? "true" : undefined}
             onInput={(event) => {
               const days = event.currentTarget.valueAsNumber
               if (Number.isFinite(days) && days >= 1) props.form.setCustomDays(days)
@@ -99,11 +100,12 @@ export function ClearHistoryDialog(props: { controller: DialogController; form: 
           days
         </label>
       </Show>
-      <label {...stylex.attrs(styles.option)}>
+      <label {...sx(styles.option, busy() && styles.busy)}>
         <input
+          ref={attach(holdWhileBusy)}
           type="checkbox"
           checked={props.form.deleteReplyThreads.get()}
-          disabled={busy()}
+          aria-disabled={busy() ? "true" : undefined}
           onChange={(event) => props.form.setDeleteReplyThreads(event.currentTarget.checked)}
         />
         Delete reply threads
@@ -136,6 +138,7 @@ const styles = stylex.create({
     whiteSpace: "nowrap",
   },
   option: { display: "flex", alignItems: "center", gap: space.sm, marginBlockStart: space.xs, fontSize: font.sizeBody, color: color.label },
+  busy: { opacity: 0.5 },
   days: { inlineSize: "80px", fontSize: font.sizeBody },
   warning: { marginBlock: `${space.sm} 0`, fontSize: font.sizeCallout, color: color.secondaryLabel },
   error: { marginBlock: `${space.sm} 0`, fontSize: font.sizeCallout, color: color.red },

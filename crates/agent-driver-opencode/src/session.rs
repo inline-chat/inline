@@ -51,7 +51,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::api::{Api, ApiError, Query, data};
-use crate::events::{BusMessage, EventBus};
+use crate::events::{BusMessage, EventBus, FOLDER_FORMS};
 use crate::harness::Shared;
 use crate::link::Link;
 use crate::mapper::{INPUT_METADATA_KEY, Mapper, NOTE_METADATA_KEY, PendingKind};
@@ -68,6 +68,11 @@ fn ids(items: &[Value]) -> std::collections::HashSet<String> {
         .iter()
         .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
         .collect()
+}
+
+/// Where a form is read and answered: a folder's own forms name the folder.
+fn form_query(session: &str, folder: Option<&std::path::Path>) -> Query {
+    Query::new().location(folder.filter(|_| session == FOLDER_FORMS))
 }
 
 pub(crate) struct SessionInner {
@@ -387,15 +392,25 @@ impl SessionInner {
                 .map(|(session, _)| session),
         );
         let api = self.api();
+        let folder = self.state().mapper.folder().map(PathBuf::from);
+        if self.state().mapper.is_working() {
+            sessions.push(FOLDER_FORMS.to_owned());
+        }
         for session in sessions {
             let base = format!("api/session/{session}");
             let (permission_path, form_path) =
                 (format!("{base}/permission"), format!("{base}/form"));
+            let query = form_query(&session, folder.as_deref());
             let (permissions, forms) = tokio::join!(
-                api.get(&permission_path, Query::new()),
-                api.get(&form_path, Query::new()),
+                async {
+                    if session == FOLDER_FORMS {
+                        return None;
+                    }
+                    api.get(&permission_path, Query::new()).await.ok()
+                },
+                api.get(&form_path, query),
             );
-            let permissions = permissions.ok().map(|value| {
+            let permissions = permissions.map(|value| {
                 let requests = data(value).as_array().cloned().unwrap_or_default();
                 for request in &requests {
                     let mut request = request.clone();
@@ -413,7 +428,8 @@ impl SessionInner {
                     if form.get("sessionID").is_none() {
                         form["sessionID"] = json!(session);
                     }
-                    self.apply(&json!({"type": "form.created", "data": {"form": form}}));
+                    self.apply(&json!({"type": "form.created", "data": {"form": form},
+                        "location": {"directory": folder}}));
                 }
                 ids(&forms)
             });
@@ -1297,6 +1313,7 @@ impl SessionInner {
             .cloned()
             .ok_or(OpError::InteractionNotPending)?;
         let base = format!("api/session/{}", pending.session);
+        let query = form_query(&pending.session, self.state().mapper.folder());
         // OpenCode announces the reply before the request returns; the close
         // that announcement causes is Inline's.
         let attributed = match &response {
@@ -1356,9 +1373,11 @@ impl SessionInner {
                     }
                 };
                 (
-                    api.post(
+                    api.send(
+                        Method::POST,
                         &format!("{base}/form/{interaction}/reply"),
-                        json!({"answer": answer}),
+                        query,
+                        Some(json!({"answer": answer})),
                     )
                     .await,
                     None,
@@ -1368,7 +1387,7 @@ impl SessionInner {
                 api.send(
                     Method::DELETE,
                     &format!("{base}/form/{interaction}"),
-                    Query::new().with("message", "The user dismissed the question."),
+                    query.with("message", "The user dismissed the question."),
                     None,
                 )
                 .await,

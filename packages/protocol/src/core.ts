@@ -12145,7 +12145,7 @@ export interface GetBillingResult {
      */
     me?: BillingAccount;
     /**
-     * One per space the viewer owns or administers.
+     * Spaces the viewer administers, plus management-only entries for other plans they pay for.
      *
      * @generated from protobuf field: repeated BillingAccount spaces = 2;
      */
@@ -12183,6 +12183,60 @@ export interface BillingAccount {
      * @generated from protobuf field: optional BillingWallet wallet = 4;
      */
     wallet?: BillingWallet;
+    /**
+     * Eligible full members. Hidden for a payer who no longer administers the space.
+     *
+     * @generated from protobuf field: optional int32 billable_members = 5;
+     */
+    billableMembers?: number;
+    /**
+     * @generated from protobuf field: optional BillingSeatReview seat_review = 6;
+     */
+    seatReview?: BillingSeatReview;
+}
+/**
+ * Only the payer who still administers the space may open a payment page.
+ * During an attempt the target is fixed, even if the roster changes.
+ *
+ * @generated from protobuf message BillingSeatReview
+ */
+export interface BillingSeatReview {
+    /**
+     * @generated from protobuf field: int32 target_seats = 1;
+     */
+    targetSeats: number;
+    /**
+     * pending | review | payment_needed | payment_window | processing | overdue | blocked | reconcile
+     *
+     * @generated from protobuf field: string status = 2;
+     */
+    status: string;
+    /**
+     * @generated from protobuf field: int64 review_by = 3;
+     */
+    reviewBy: bigint;
+    /**
+     * Opaque version for CreateBillingPortal. Omitted for read-only viewers.
+     *
+     * @generated from protobuf field: optional string review_key = 4;
+     */
+    reviewKey?: string;
+    /**
+     * @generated from protobuf field: optional int64 estimate_usd_cents = 5;
+     */
+    estimateUsdCents?: bigint;
+    /**
+     * @generated from protobuf field: int64 renewal_usd_cents = 6;
+     */
+    renewalUsdCents: bigint;
+    /**
+     * @generated from protobuf field: int32 provisional_seats = 7;
+     */
+    provisionalSeats: number;
+    /**
+     * @generated from protobuf field: optional int64 payer_user_id = 8;
+     */
+    payerUserId?: bigint;
 }
 /**
  * @generated from protobuf message BillingSubscription
@@ -12323,6 +12377,12 @@ export interface CreateBillingPortalInput {
      * @generated from protobuf field: optional int64 space_id = 1;
      */
     spaceId?: bigint;
+    /**
+     * Present only for an annual Team adjustment. The server computes the target.
+     *
+     * @generated from protobuf field: optional string seat_review_key = 2;
+     */
+    seatReviewKey?: string;
 }
 /**
  * @generated from protobuf message CreateBillingPortalResult
@@ -50234,7 +50294,9 @@ class BillingAccount$Type extends MessageType<BillingAccount> {
             { no: 1, name: "space_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 2, name: "is_pro", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
             { no: 3, name: "subscription", kind: "message", T: () => BillingSubscription },
-            { no: 4, name: "wallet", kind: "message", T: () => BillingWallet }
+            { no: 4, name: "wallet", kind: "message", T: () => BillingWallet },
+            { no: 5, name: "billable_members", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
+            { no: 6, name: "seat_review", kind: "message", T: () => BillingSeatReview }
         ]);
     }
     create(value?: PartialMessage<BillingAccount>): BillingAccount {
@@ -50261,6 +50323,12 @@ class BillingAccount$Type extends MessageType<BillingAccount> {
                 case /* optional BillingWallet wallet */ 4:
                     message.wallet = BillingWallet.internalBinaryRead(reader, reader.uint32(), options, message.wallet);
                     break;
+                case /* optional int32 billable_members */ 5:
+                    message.billableMembers = reader.int32();
+                    break;
+                case /* optional BillingSeatReview seat_review */ 6:
+                    message.seatReview = BillingSeatReview.internalBinaryRead(reader, reader.uint32(), options, message.seatReview);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -50285,6 +50353,12 @@ class BillingAccount$Type extends MessageType<BillingAccount> {
         /* optional BillingWallet wallet = 4; */
         if (message.wallet)
             BillingWallet.internalBinaryWrite(message.wallet, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
+        /* optional int32 billable_members = 5; */
+        if (message.billableMembers !== undefined)
+            writer.tag(5, WireType.Varint).int32(message.billableMembers);
+        /* optional BillingSeatReview seat_review = 6; */
+        if (message.seatReview)
+            BillingSeatReview.internalBinaryWrite(message.seatReview, writer.tag(6, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -50295,6 +50369,106 @@ class BillingAccount$Type extends MessageType<BillingAccount> {
  * @generated MessageType for protobuf message BillingAccount
  */
 export const BillingAccount = new BillingAccount$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class BillingSeatReview$Type extends MessageType<BillingSeatReview> {
+    constructor() {
+        super("BillingSeatReview", [
+            { no: 1, name: "target_seats", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 2, name: "status", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 3, name: "review_by", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 4, name: "review_key", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 5, name: "estimate_usd_cents", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 6, name: "renewal_usd_cents", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 7, name: "provisional_seats", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 8, name: "payer_user_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<BillingSeatReview>): BillingSeatReview {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.targetSeats = 0;
+        message.status = "";
+        message.reviewBy = 0n;
+        message.renewalUsdCents = 0n;
+        message.provisionalSeats = 0;
+        if (value !== undefined)
+            reflectionMergePartial<BillingSeatReview>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: BillingSeatReview): BillingSeatReview {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int32 target_seats */ 1:
+                    message.targetSeats = reader.int32();
+                    break;
+                case /* string status */ 2:
+                    message.status = reader.string();
+                    break;
+                case /* int64 review_by */ 3:
+                    message.reviewBy = reader.int64().toBigInt();
+                    break;
+                case /* optional string review_key */ 4:
+                    message.reviewKey = reader.string();
+                    break;
+                case /* optional int64 estimate_usd_cents */ 5:
+                    message.estimateUsdCents = reader.int64().toBigInt();
+                    break;
+                case /* int64 renewal_usd_cents */ 6:
+                    message.renewalUsdCents = reader.int64().toBigInt();
+                    break;
+                case /* int32 provisional_seats */ 7:
+                    message.provisionalSeats = reader.int32();
+                    break;
+                case /* optional int64 payer_user_id */ 8:
+                    message.payerUserId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: BillingSeatReview, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int32 target_seats = 1; */
+        if (message.targetSeats !== 0)
+            writer.tag(1, WireType.Varint).int32(message.targetSeats);
+        /* string status = 2; */
+        if (message.status !== "")
+            writer.tag(2, WireType.LengthDelimited).string(message.status);
+        /* int64 review_by = 3; */
+        if (message.reviewBy !== 0n)
+            writer.tag(3, WireType.Varint).int64(message.reviewBy);
+        /* optional string review_key = 4; */
+        if (message.reviewKey !== undefined)
+            writer.tag(4, WireType.LengthDelimited).string(message.reviewKey);
+        /* optional int64 estimate_usd_cents = 5; */
+        if (message.estimateUsdCents !== undefined)
+            writer.tag(5, WireType.Varint).int64(message.estimateUsdCents);
+        /* int64 renewal_usd_cents = 6; */
+        if (message.renewalUsdCents !== 0n)
+            writer.tag(6, WireType.Varint).int64(message.renewalUsdCents);
+        /* int32 provisional_seats = 7; */
+        if (message.provisionalSeats !== 0)
+            writer.tag(7, WireType.Varint).int32(message.provisionalSeats);
+        /* optional int64 payer_user_id = 8; */
+        if (message.payerUserId !== undefined)
+            writer.tag(8, WireType.Varint).int64(message.payerUserId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message BillingSeatReview
+ */
+export const BillingSeatReview = new BillingSeatReview$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class BillingSubscription$Type extends MessageType<BillingSubscription> {
     constructor() {
@@ -50642,7 +50816,8 @@ export const CreateBillingCheckoutResult = new CreateBillingCheckoutResult$Type(
 class CreateBillingPortalInput$Type extends MessageType<CreateBillingPortalInput> {
     constructor() {
         super("CreateBillingPortalInput", [
-            { no: 1, name: "space_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 1, name: "space_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "seat_review_key", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
     create(value?: PartialMessage<CreateBillingPortalInput>): CreateBillingPortalInput {
@@ -50659,6 +50834,9 @@ class CreateBillingPortalInput$Type extends MessageType<CreateBillingPortalInput
                 case /* optional int64 space_id */ 1:
                     message.spaceId = reader.int64().toBigInt();
                     break;
+                case /* optional string seat_review_key */ 2:
+                    message.seatReviewKey = reader.string();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -50674,6 +50852,9 @@ class CreateBillingPortalInput$Type extends MessageType<CreateBillingPortalInput
         /* optional int64 space_id = 1; */
         if (message.spaceId !== undefined)
             writer.tag(1, WireType.Varint).int64(message.spaceId);
+        /* optional string seat_review_key = 2; */
+        if (message.seatReviewKey !== undefined)
+            writer.tag(2, WireType.LengthDelimited).string(message.seatReviewKey);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

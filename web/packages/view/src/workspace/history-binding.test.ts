@@ -390,3 +390,36 @@ describe("after a reload", () => {
   })
 })
 
+describe("back over several entries at once", () => {
+  const settings = (page?: "data" | "privacy"): Destination => (page ? { kind: "settings", page } : { kind: "settings" })
+
+  test("takes the browser along, so its next Back goes on from there", () => {
+    const { history, workspace, binding } = setup()
+    workspace.open(chat("4"))
+    workspace.open(chat("5"))
+    const before = workspace.focusedPane.peek().entries.at(-1)!.id
+    workspace.open(settings())
+    workspace.open(settings("data"))
+    expect(binding.backTo(before)).toBe(true)
+    expect(workspace.focusedDestination.peek()).toEqual(chat("5"))
+    expect(history.current().path).toBe("/c/5")
+    history.go(-1)
+    expect(workspace.focusedDestination.peek()).toEqual(chat("4"))
+  })
+
+  test("moves the pane alone when another pane's entry is between", () => {
+    const { history, workspace, binding } = setup()
+    workspace.open(chat("5"))
+    const [first] = workspace.panes.peek()
+    const before = first!.entries.at(-1)!.id
+    workspace.open(chat("6"), { intent: "otherPane" })
+    workspace.focus(first!.id)
+    workspace.open(settings())
+    workspace.openInPane(paneId(workspace, right), chat("7"), { focus: true })
+    workspace.focus(first!.id)
+    workspace.open(settings("data"))
+    expect(binding.backTo(before)).toBe(true)
+    expect(shown(workspace)).toEqual([chat("5"), chat("7")])
+    expect(history.current().path).toBe("/c/5")
+  })
+})

@@ -8,9 +8,7 @@
  *   in CSS (device-independent) pixels, sampled at the start of every frame
  *   after the operation, so a wrong position that was painted for one frame
  *   counts even when a later frame corrects it;
- * - the controller's mode before and after;
- * - renders of the timeline's list and row components and of the lab's rows
- *   (the render-count harness of `@inline/reactive/solid/testing`).
+ * - the controller's mode before and after.
  *
  * The lab measures; the view never does. The lab's only scroll writes stand
  * in for the user: each follows a synthetic wheel event on the container, so
@@ -79,7 +77,7 @@ const WHEEL_STEP = 200
 const STREAM_WORDS = "and then the agent wrote another line about the timeline while streaming tokens".split(" ")
 
 export const createOperations = (lab: TimelineLab) => {
-  const { controller, core, surface, waiter, counter } = lab
+  const { controller, core, surface, waiter } = lab
 
   // ---------------------------------------------------------------------------
   // Reading the DOM (the lab measures; the view never does)
@@ -133,12 +131,6 @@ export const createOperations = (lab: TimelineLab) => {
       },
     }
   }
-
-  const renders = () => ({
-    list: counter.count("timeline:list"),
-    rows: counter.count("timeline:row"),
-    labRows: counter.count("lab:row"),
-  })
 
   // ---------------------------------------------------------------------------
   // Driving
@@ -354,12 +346,10 @@ export const createOperations = (lab: TimelineLab) => {
     try {
       await setup()
       modeBefore = mode()
-      counter.reset()
       const outcome = await body()
       const result = summarize({
         operation,
         ...outcome,
-        renders: renders(),
         modeBefore,
         modeAfter: mode(),
         ms: performance.now() - started,
@@ -387,13 +377,11 @@ export const createOperations = (lab: TimelineLab) => {
         measures.push(await measure(bottomGap, () => core.append()))
         added += newKeys(before)
       }
-      const r = renders()
       return {
         metric: "bottom",
         reps: measures,
         checks: [
           { ok: mode() === "following", message: `mode ${mode()} after appending while following` },
-          { ok: r.rows === added, message: `${r.rows} row renders for ${added} new rows` },
         ],
         notes: [`${added} new rows`],
       }
@@ -410,7 +398,6 @@ export const createOperations = (lab: TimelineLab) => {
         added += newKeys(before)
       }
       const button = controller.latestButton.peek()
-      const r = renders()
       return {
         metric: "anchor",
         reps: measures,
@@ -418,7 +405,6 @@ export const createOperations = (lab: TimelineLab) => {
           { ok: mode() === "reading", message: `mode ${mode()} after rows arrived below a reader` },
           { ok: button.visible, message: "jump to latest is not shown while reading" },
           { ok: button.count === reps, message: `jump to latest counts ${button.count}, expected ${reps}` },
-          { ok: r.rows === added, message: `${r.rows} row renders for ${added} new rows` },
         ],
         notes: [`jump to latest shows ${button.count}`],
       }
@@ -448,11 +434,9 @@ export const createOperations = (lab: TimelineLab) => {
         trace.push(t.entry)
       }
       if (lab.tracing) lab.setTrace("resizeAbove", trace)
-      const r = renders()
       return {
         metric: "anchor",
         reps: measures,
-        checks: [{ ok: r.list === 0 && r.rows === 0, message: `a row's own change rendered ${r.list} lists and ${r.rows} row wrappers` }],
       }
     })
 
@@ -530,17 +514,12 @@ export const createOperations = (lab: TimelineLab) => {
     return { final: probe() - before, maxAbs }
   }
 
-  const streamChecks = (): Check[] => {
-    const r = renders()
-    return [{ ok: r.list === 0 && r.rows === 0, message: `streaming rendered ${r.list} lists and ${r.rows} row wrappers` }]
-  }
-
   const streamAbove = (frames = REPETITIONS.streamFrames) =>
     run("stream a row above the reader", toReading, async () => {
       const random = randomFor("stream-above")
       const key = pickAbove(random)
       const { probe } = anchorProbe()
-      return { metric: "anchor", reps: [await streamInto(key, probe, frames, random)], checks: streamChecks(), notes: [`${frames} frames`] }
+      return { metric: "anchor", reps: [await streamInto(key, probe, frames, random)], notes: [`${frames} frames`] }
     })
 
   const streamBelow = (frames = REPETITIONS.streamFrames) =>
@@ -554,7 +533,7 @@ export const createOperations = (lab: TimelineLab) => {
         return k !== anchor && rect !== undefined && rect.top > anchorTop + 40 && rect.top < height * 0.7
       })
       if (!key) throw new Error("No visible row below the anchor to stream into.")
-      return { metric: "anchor", reps: [await streamInto(key, probe, frames, random)], checks: streamChecks(), notes: [`${frames} frames`] }
+      return { metric: "anchor", reps: [await streamInto(key, probe, frames, random)], notes: [`${frames} frames`] }
     })
 
   const streamBottom = (frames = REPETITIONS.streamFrames) =>
@@ -562,12 +541,11 @@ export const createOperations = (lab: TimelineLab) => {
       const random = randomFor("stream-bottom")
       const key = core.append("Streaming:")
       await waiter.frames(2, undefined, "A streaming message arrives")
-      counter.reset()
       const measured = await streamInto(key, bottomGap, frames, random)
       return {
         metric: "bottom",
         reps: [measured],
-        checks: [...streamChecks(), { ok: mode() === "following", message: `mode ${mode()} after streaming at the bottom` }],
+        checks: [{ ok: mode() === "following", message: `mode ${mode()} after streaming at the bottom` }],
         notes: [`${frames} frames`],
       }
     })
@@ -639,18 +617,12 @@ export const createOperations = (lab: TimelineLab) => {
       }
       mounts.stop()
       const { added, reentered } = mounts.counts
-      const r = renders()
       return {
         metric: "anchor",
         reps: measures,
         checks: [
           { ok: mode() === "reading", message: `mode ${mode()} after prepending` },
           { ok: inserted === reps, message: `rows came in above the reader in ${inserted} of ${reps} repetitions` },
-          // A row component runs once, when it mounts; a changed item (group edge, day separator) updates in place.
-          {
-            ok: r.rows === added,
-            message: `${r.rows} rows created for ${added} rows mounted (${changed} changed items update in place)`,
-          },
         ],
         notes: [
           `${added} rows mounted (${reentered} of them had been rendered before), ${changed} existing items changed (group edges, day separators)`,

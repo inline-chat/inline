@@ -1,22 +1,11 @@
 /**
- * Notification permission, asked only from a user gesture, and the one-time
- * "Turn on notifications" affordance.
- *
- * Nothing here prompts on load. `requestPermission` takes the token
- * `userGesture(event)` mints in a click or key handler; without one it
- * resolves to the current state without prompting (the platform enforces the
- * same). The affordance shows while notifications are available, permission
+ * Notification permission and the one-time "Turn on notifications"
+ * affordance. Nothing here prompts by itself. The affordance shows while notifications are available, permission
  * has not been decided, and the user has neither dismissed it nor answered it
  * once; dismissal is remembered in the injected storage.
  */
 
-import {
-  isUserGesture,
-  type Capability,
-  type NotificationPermissionState,
-  type Notifications,
-  type UserGesture,
-} from "@inline/platform"
+import type { Capability, NotificationPermissionState, Notifications } from "@inline/platform"
 import { computed, signal, type ReadSignal } from "@inline/reactive"
 
 /** `localStorage` or anything with its two methods. Failures are treated as "not stored". */
@@ -36,11 +25,10 @@ export type PermissionPrompt = {
   /** Show the "Turn on notifications" affordance. */
   readonly showPrompt: ReadSignal<boolean>
   /**
-   * Ask the browser, from a click or key handler: pass `userGesture(event)`.
-   * A null or forged token never prompts. Hides the affordance for good once
-   * the browser was asked, whatever the answer.
+   * Ask the browser, from a click or key handler. Hides the affordance for
+   * good once the browser was asked, whatever the answer.
    */
-  requestPermission(gesture: UserGesture | null): Promise<PermissionState>
+  requestPermission(): Promise<PermissionState>
   /** The user closed the affordance. Remembered. */
   dismiss(): void
 }
@@ -79,11 +67,10 @@ export const createPermissionPrompt = (options: PermissionPromptOptions): Permis
   return {
     permission,
     showPrompt: computed(() => permission.get() === "default" && !dismissed.get()),
-    async requestPermission(gesture) {
+    async requestPermission() {
       if (!capability.available) return "unavailable"
-      if (gesture === null || !isUserGesture(gesture)) return capability.permission.peek()
       const before = capability.permission.peek()
-      const after = await capability.requestPermission(gesture)
+      const after = await capability.requestPermission()
       if (before === "default") hide()
       return after
     },

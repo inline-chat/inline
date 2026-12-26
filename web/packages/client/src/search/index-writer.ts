@@ -17,7 +17,7 @@ import { indexText, textHash } from "./normalize"
  * sorting every match. It is the Mac's order (date, then message ID), except
  * that within one second message IDs compare modulo 1024. Doclists store
  * rowid deltas as varints, so the multiplier is kept small: 2^31 made the
- * index 27% larger than 2^10 (measured in README.md).
+ * index 27% larger than 2^10.
  */
 
 const DATE_SHIFT = 1_024n

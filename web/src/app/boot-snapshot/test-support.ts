@@ -25,7 +25,6 @@ import type { AccountConnection } from "@inline/view/features"
 import { createBootMetrics } from "../perf"
 import { AppRuntime } from "../runtime"
 import { coreHarness, fakePerformance, manualPaints, memoryStorage, microtasks, type CoreHarness } from "../test-fixtures"
-import { captureBootSnapshot } from "./capture"
 import { readBootSnapshot, type BootSnapshotRead } from "./storage"
 import type { SaveResult } from "./saver"
 
@@ -180,8 +179,6 @@ export type TabOptions = {
   /** Called inside the connector, before it returns. */
   readonly onConnect?: (runtime: AppRuntime) => void
   readonly bootSnapshot?: boolean
-  /** Whether the code that reads the screen has loaded. Default yes. */
-  readonly captureLoaded?: () => boolean
 }
 
 /** One tab as `boot.ts` builds it: snapshot read first, then the runtime. */
@@ -189,7 +186,7 @@ export const openTab = (auth: ReturnType<typeof authStorage>, options: TabOption
   const time = manualTime()
   const scheduler = createScheduler({ clock: time, frames: time.frames, idleSource: time.idleSource })
   const local = options.local ?? memoryStorage()
-  const read: BootSnapshotRead = readBootSnapshot(local, { buildId: BUILD })
+  const read: BootSnapshotRead = readBootSnapshot(local)
   const authStore = new AuthStore({ storage: auth.tab() })
   const fake = createFakePlatform()
   const cores: CoreHarness[] = []
@@ -208,7 +205,7 @@ export const openTab = (auth: ReturnType<typeof authStorage>, options: TabOption
       return harness.connection
     },
     platform: fake.platform,
-    keyboardPlatform: { os: "mac", surface: "browser" },
+    keyboardPlatform: "mac",
     clock: time,
     metrics,
     storage: local,
@@ -221,7 +218,6 @@ export const openTab = (auth: ReturnType<typeof authStorage>, options: TabOption
           bootSnapshot: {
             ...(read.kind === "snapshot" ? { initial: read.snapshot } : {}),
             scheduler,
-            capture: () => (options.captureLoaded?.() === false ? undefined : captureBootSnapshot),
             now: () => 1_800_000_000_000,
             onSave: (result: SaveResult) => void saves.push(result),
           },

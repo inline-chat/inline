@@ -7,6 +7,7 @@ import {
   rowKeyOf,
   type ChatMediaFilter,
   type ChatRow,
+  type AgentWork,
   type ComposeActivity,
   type CoreResource,
   type QueryDescriptor,
@@ -106,6 +107,11 @@ export type QueryAccount = {
   roster?(scope: "chat" | "space", id: string): { loading: boolean; failed: boolean }
   /** The resource of a subscription the host answers itself (media, search), by its handle. */
   handleResource?(handle: number): ResourceValue | undefined
+  /** Whether reactions notify; not in the stored settings row. */
+  reactionNotifications?(): boolean | undefined
+  /** What agents do in a chat on screen; reading it asks the server once per connection. */
+  agentWorkIn?(chatId: ChatID): readonly AgentWork[]
+  suggestionIn?(chatId: ChatID): string | undefined
   /** Live compose activity in one chat or every chat. */
   composeActivities?(chatId?: ChatID): readonly ComposeActivity[]
   /** A media send's attachment, by the message's random ID (for `MessageRow.upload`). */
@@ -130,8 +136,6 @@ export type SubscriptionFacts = {
   unreadBoundary?: MessageID
   /** The messages this `chatWindow` still wants, when its rows are also another window's and stay in memory. */
   keep?: { from?: MessageID; to?: MessageID }
-  /** The descriptor failed validation; the subscription stays empty. */
-  invalid?: boolean
   /** For `newMessages`: the feed sequence the subscription started at. */
   since?: number
   /** For queries the host answers itself (media, search): the handle of their state. */
@@ -325,7 +329,7 @@ export const computeQuery = (
     return { rows: noRows, resource: env.core, deps: { ...emptyDeps(), core: true } }
   }
   const account = env.account
-  if (!account || facts.invalid) {
+  if (!account) {
     if (query.kind === "chatWindow") {
       return { ...emptyList(), resource: emptyWindow() }
     }
@@ -334,6 +338,12 @@ export const computeQuery = (
     }
     if (query.kind === "composeActions") {
       return { ...emptyList(), resource: { kind: "compose", activities: [] } }
+    }
+    if (query.kind === "composeSuggestion") {
+      return { rows: noRows, deps: emptyDeps(), resource: { kind: "composeSuggestion" } }
+    }
+    if (query.kind === "agentWork") {
+      return { ...emptyList(), resource: { kind: "agentWork", work: [] } }
     }
     if (query.kind === "media") {
       return { rows: noRows, deps: emptyDeps(), resource: { kind: "media", state: "absent" } }
@@ -345,7 +355,7 @@ export const computeQuery = (
       return {
         rows: noRows,
         deps: emptyDeps(),
-        resource: { kind: "remoteSearch", status: "failed", reason: facts.invalid ? "invalid" : "unavailable" },
+        resource: { kind: "remoteSearch", status: "failed", reason: "unavailable" },
       }
     }
     if (handledQuery(query)) {
@@ -376,6 +386,9 @@ export const computeQuery = (
       collect.needs(DbObjectKind.Dialog, dialogId)
       const dialog = view.get(DbObjectKind.Dialog, dialogId)
       if (dialog) collect.add(dialogRowOf(dialog))
+      // Where it lives, for the header's second line: a chat opened from a search or a link is in no sidebar.
+      if (chat.spaceId) addSpace(collect, view, chat.spaceId)
+      if (chat.parentChatId) addParent(collect, account, chat.parentChatId)
       // The pins, for the pinned bar, which goes through them one by one.
       const missing: string[] = []
       for (const pinned of chat.pinnedMessageIds ?? []) {
@@ -427,7 +440,7 @@ export const computeQuery = (
     case "userSettings": {
       collect.deps.kinds.add(DbObjectKind.UserSettings)
       const settings = view.get(DbObjectKind.UserSettings, "0")
-      return collect.result(settings ? [collect.add(keyed(settingsRow(settings)))] : [])
+      return collect.result(settings ? [collect.add(keyed(settingsRow(settings, account.reactionNotifications?.())))] : [])
     }
     case "dialogFolders": {
       collect.deps.kinds.add(DbObjectKind.DialogFolder)
@@ -445,6 +458,15 @@ export const computeQuery = (
         if (key) keys.push(key)
       }
       return collect.result(keys, { kind: "compose", activities })
+    }
+    case "composeSuggestion": {
+      const text = account.suggestionIn?.(query.chatId)
+      return { rows: noRows, deps: emptyDeps(), resource: { kind: "composeSuggestion", ...(text !== undefined ? { text } : {}) } }
+    }
+    case "agentWork": {
+      const work = (account.agentWorkIn?.(query.chatId) ?? []).slice()
+      const keys = work.flatMap(({ botUserId }) => collect.addUser(botUserId) ?? [])
+      return collect.result(keys, { kind: "agentWork", work })
     }
     case "media":
     case "searchMessages":
@@ -626,13 +648,18 @@ const sidebar = (
     else if (lastKey) missing.push(lastKey)
     const space = chat.spaceId ?? dialog.spaceId
     if (space) addSpace(collect, view, space)
-    if (chat.parentChatId) {
-      const parent = collect.chat(chat.parentChatId)
-      if (parent) collect.chatWithLast(account, parent)
-    }
+    if (chat.parentChatId) addParent(collect, account, chat.parentChatId)
   }
   if (missing.length > 0) account.wantMessages?.(missing)
   return collect.result(keys)
+}
+
+/** A thread's parent chat, with its peer for the title of a direct chat. */
+const addParent = (collect: Collector, account: QueryAccount, id: ChatID) => {
+  const parent = collect.chat(id)
+  if (!parent) return
+  collect.chatWithLast(account, parent)
+  collect.addUser(parent.peerUserId)
 }
 
 /** A chat's draft key without scanning dialogs (see `host/drafts.ts`). */

@@ -22,18 +22,10 @@ export type ForwardMessagesContext = {
 export class ForwardMessagesTransaction
   implements Transaction<ForwardMessagesContext> {
   readonly method = Method.FORWARD_MESSAGES
-  readonly kind = Mutation({ transient: true })
+  readonly kind = Mutation()
   readonly context: ForwardMessagesContext
 
   constructor(context: ForwardMessagesContext) {
-    if (
-      BigInt(context.fromChatId) <= 0n ||
-      context.messageIds.length === 0 ||
-      context.messageIds.length > 100 ||
-      context.messageIds.some((id) => BigInt(id) <= 0n)
-    ) {
-      throw new TypeError("Invalid Inline forward request")
-    }
     this.context = {
       ...context,
       messageIds: [...new Set(context.messageIds)],

@@ -1,23 +1,33 @@
 // @vitest-environment happy-dom
 /** Opening, leaving and focusing pages in the shell, with a real document: phone width, Escape, the strip's Back. */
+import type { ComposerController } from "@inline/composer"
 import { chatId, spaceId, userId as toUserId } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { createManualClock, ToastQueue } from "@inline/ui"
-import { KeyboardDispatcher, type Destination, type OpenIntent } from "@inline/view"
+import { KeyboardDispatcher, navigationCommandIds, type Destination, type OpenIntent } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
+import { Show } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../features/chat-info/testing"
 import * as accountPanes from "./account-panes-chunk"
 import { ChatInfoBody } from "./ChatInfoBody"
-import { bindWindowKeyboard } from "./focus"
+import { bindWindowKeyboard, KEPT_FORM_ATTRIBUTE } from "./focus"
 import { PaneArea } from "./PaneArea"
 import type { ShellHooks } from "./runtime"
 import type { AppServices } from "./services"
+import { SettingsPage } from "./SettingsPage"
 import { ShellModel } from "./shell-model"
 import { memoryStorage } from "./test-fixtures"
 
-vi.mock("../features/chat", () => ({ ChatPane: () => <p>a chat</p> }))
+/** Set by a test: the chat pane throws while it is created. */
+let chatBroken = false
+vi.mock("../features/chat", () => ({
+  ChatPane: () => {
+    if (chatBroken) throw new Error("cannot draw")
+    return <p>a chat</p>
+  },
+}))
 
 const chat = (id: string): Destination => ({ kind: "chat", chatId: chatId(id) })
 const loaded = (value: unknown) => ({ value: signal(value), error: signal(undefined), load: async () => value })
@@ -50,7 +60,7 @@ beforeEach(() => {
     toasts: new ToastQueue({ clock: createManualClock() }),
     nextFrame: (fn) => void fn(),
   })
-  unbind = bindWindowKeyboard(window, new KeyboardDispatcher({ registry: session.registry, platform: { os: "mac", surface: "browser" } }))
+  unbind = bindWindowKeyboard(window, new KeyboardDispatcher({ registry: session.registry, platform: "mac" }))
 })
 afterEach(() => {
   mounted?.unmount()
@@ -63,14 +73,22 @@ afterEach(() => {
 
 const services = {
   views: {
-    settings: loaded({ SettingsBody: () => <input type="search" aria-label="Search settings" /> }),
+    settings: loaded({ SettingsBody: () => <main><input type="search" aria-label="Search settings" /></main> }),
     chatInfo: loaded({ ChatInfoBody: () => <p>info</p> }),
     accountPanes: loaded(accountPanes),
   },
+  safeUrl: () => null,
+  preferences: { sendKey: signal("enter"), spellCheck: signal(true) },
+  appearance: { centeredChats: signal(false) },
 } as unknown as AppServices
 
 const show = () => {
-  mounted = mount(() => <PaneArea services={services} shell={shell} />)
+  // What `Shell` puts in the window.
+  mounted = mount(() => (
+    <Show when={shell.settingsOpen.get()} fallback={<PaneArea services={services} shell={shell} />}>
+      <SettingsPage services={services} shell={shell} />
+    </Show>
+  ))
 }
 const open = (destination: Destination) => update(() => void session.workspace.open(destination))
 const shown = () => session.workspace.focusedDestination.peek()
@@ -88,6 +106,76 @@ const type = (selector: string, text: string) =>
     field.dispatchEvent(new InputEvent("input", { bubbles: true }))
   })
 const field = (selector: string) => find<HTMLInputElement>(selector).value
+
+describe("a pane that cannot be shown", () => {
+  it("says so, and going elsewhere in it works, also to another page of the same kind", () => {
+    const reported = vi.fn()
+    vi.stubGlobal("reportError", reported)
+    chatBroken = true
+    show()
+    open(chat("5"))
+    expect(document.body.textContent).toContain("This page can't be shown.")
+    expect(reported).toHaveBeenCalledOnce()
+    open({ kind: "settings" })
+    expect(find('input[aria-label="Search settings"]')).toBeTruthy()
+    open(chat("5"))
+    expect(document.body.textContent).toContain("This page can't be shown.")
+    chatBroken = false
+    open(chat("6"))
+    expect(document.body.textContent).toBe("a chat")
+    vi.unstubAllGlobals()
+  })
+})
+
+describe("several panes", () => {
+  const closeButtons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Close Pane"]'))
+  const panes = () => session.workspace.panes.peek().map((pane) => pane.entries[pane.index]!.destination)
+
+  it("each has a button that closes it; a single pane has none", () => {
+    show()
+    open({ kind: "createSpace" })
+    expect(closeButtons()).toHaveLength(0)
+    update(() => void session.workspace.open({ kind: "newThread" }, { intent: "otherPane" }))
+    expect(closeButtons()).toHaveLength(2)
+    update(() => closeButtons()[0]!.click())
+    expect(panes()).toEqual([{ kind: "newThread" }])
+    expect(closeButtons()).toHaveLength(0)
+  })
+
+  it("on a phone only the focused one shows, and the others are back in a wider window", () => {
+    show()
+    open({ kind: "createSpace" })
+    update(() => void session.workspace.open({ kind: "newThread" }, { intent: "otherPane" }))
+    expect(document.querySelectorAll("section")).toHaveLength(2)
+    update(() => shell.narrow.set(true))
+    expect(Array.from(document.querySelectorAll("section")).map((pane) => pane.getAttribute("aria-label"))).toEqual(["New Thread"])
+    expect(panes()).toHaveLength(2)
+    update(() => shell.narrow.set(false))
+    expect(document.querySelectorAll("section")).toHaveLength(2)
+  })
+})
+
+describe("a modal dialog", () => {
+  it("keeps the app's shortcuts away from what is behind it, until it closes", () => {
+    show()
+    open(chat("5"))
+    open(chat("6"))
+    const press = () => {
+      const event = new KeyboardEvent("keydown", { key: "s", code: "KeyS", metaKey: true, bubbles: true, cancelable: true })
+      update(() => void document.body.dispatchEvent(event))
+    }
+    const dialog = document.createElement("dialog")
+    dialog.setAttribute("aria-modal", "true")
+    document.body.append(dialog)
+    dialog.setAttribute("open", "")
+    const before = shell.sidebarCollapsed.peek()
+    press()
+    expect(shell.sidebarCollapsed.peek()).toBe(before)
+    dialog.removeAttribute("open")
+    press()
+    expect(shell.sidebarCollapsed.peek()).toBe(!before)
+  })
+})
 
 describe("Escape on a page", () => {
   const pages: Destination[] = [
@@ -137,7 +225,7 @@ describe("Escape on a page", () => {
     open({ kind: "settings" })
     const name = document.createElement("input")
     name.defaultValue = "Sam"
-    find("section").append(name)
+    find("main").append(name)
     name.value = "Sammy"
     expect(escape(name).defaultPrevented).toBe(false)
     expect(shown()).toEqual({ kind: "settings" })
@@ -150,11 +238,12 @@ describe("Escape on a page", () => {
     show()
     open(chat("5"))
     open({ kind: "newThread" })
+    update(() => find<HTMLButtonElement>('button[aria-expanded="false"]').click())
     type('input[type="search"]', "sam")
     expect(escape(find('input[type="search"]')).defaultPrevented).toBe(false)
     expect(shown()).toEqual({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
-    escape(find('input[name="title"]'))
+    write("Launch plan")
+    escape(find('[contenteditable]'))
     expect(shown()).toEqual(chat("5"))
   })
 
@@ -196,7 +285,7 @@ describe("the strip's Back", () => {
     show()
     open(chat("5"))
     expect(back()).toBeNull()
-    open({ kind: "settings" })
+    open({ kind: "createSpace" })
     update(() => back()!.click())
     expect(shown()).toEqual(chat("5"))
     expect(back()).toBeNull()
@@ -204,7 +293,7 @@ describe("the strip's Back", () => {
 
   it("follows the sidebar toggle while the sidebar is hidden, and is the only one on a phone", () => {
     show()
-    open({ kind: "settings" })
+    open({ kind: "createSpace" })
     update(() => shell.toggleSidebar())
     const labels = () => [...document.querySelectorAll("header button")].map((button) => button.getAttribute("aria-label"))
     expect(labels()).toEqual(["Show Sidebar", "Back"])
@@ -254,6 +343,11 @@ describe("focus after the tapped list goes away on a phone", () => {
   })
 })
 
+/** New Thread's composer, the one the shell types into. */
+const newThread = () => shell.activeComposer()!.composer as ComposerController
+const write = (text: string) => update(() => newThread().insertText(text))
+const written = () => newThread().doc.peek().text
+
 describe("a form page that was left", () => {
   const confirm = async (created: { chatId?: ReturnType<typeof chatId>; spaceId?: ReturnType<typeof spaceId> }) => {
     const { tx } = h.core.intents.at(-1)!
@@ -263,7 +357,7 @@ describe("a form page that was left", () => {
   }
   const submit = async () => {
     h.core.intentMode = "hold"
-    update(() => find<HTMLFormElement>("form").requestSubmit())
+    update(() => void newThread().send())
     await h.flush()
     update(() => {})
   }
@@ -273,7 +367,8 @@ describe("a form page that was left", () => {
     show()
     open(chat("5"))
     open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    write("Launch plan")
+    update(() => find<HTMLButtonElement>('button[aria-expanded="false"]').click())
     type('input[type="search"]', "de")
     const leave: (() => void)[] = [
       () => back()!.click(),
@@ -282,10 +377,10 @@ describe("a form page that was left", () => {
     ]
     for (const [index, go] of leave.entries()) {
       update(go)
-      expect(document.querySelector('input[name="title"]')).toBeNull()
+      expect(document.querySelector('[aria-label="Where"]')).toBeNull()
       if (index === leave.length - 1) show()
       open({ kind: "newThread" })
-      expect(field('input[name="title"]')).toBe("Launch plan")
+      expect(written()).toBe("Launch plan")
       expect(field('input[type="search"]')).toBe("de")
     }
   })
@@ -296,7 +391,7 @@ describe("a form page that was left", () => {
     type('input[name="name"]', "Acme")
     type('input[name="link"]', "iv1_abc")
     open({ kind: "newThread" })
-    expect(field('input[name="title"]')).toBe("")
+    expect(written()).toBe("")
     open({ kind: "createSpace" })
     expect(field('input[name="name"]')).toBe("Acme")
     expect(field('input[name="link"]')).toBe("iv1_abc")
@@ -305,35 +400,35 @@ describe("a form page that was left", () => {
   it("is empty once the thread is made, and the pane shows the thread", async () => {
     show()
     open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    write("Launch plan")
     await submit()
-    expect(h.core.intentsOf("createThread")).toEqual([{ kind: "createThread", title: "Launch plan" }])
+    expect(h.core.intentsOf("createThread")).toEqual([{ kind: "createThread", placeholderTitle: "Launch plan" }])
     await confirm({ chatId: chatId("9") })
     expect(shown()).toEqual(chat("9"))
     open({ kind: "newThread" })
-    expect(field('input[name="title"]')).toBe("")
+    expect(written()).toBe("")
   })
 
   it("left while the thread is being made: the answer clears it and does not move the user", async () => {
     show()
     open(chat("5"))
     open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    write("Launch plan")
     await submit()
     escape()
     expect(shown()).toEqual(chat("5"))
     await confirm({ chatId: chatId("9") })
     expect(shown()).toEqual(chat("5"))
     open({ kind: "newThread" })
-    expect(field('input[name="title"]')).toBe("")
+    expect(written()).toBe("")
   })
 
   it("opens in the space it was asked for, with the text kept", () => {
     show()
     open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    write("Launch plan")
     open({ kind: "newThread", spaceId: spaceId("3") })
-    expect(field('input[name="title"]')).toBe("Launch plan")
+    expect(written()).toBe("Launch plan")
     // People are for Home threads only.
     expect(document.querySelector('input[type="search"]')).toBeNull()
   })
@@ -345,6 +440,8 @@ describe("focus in the chat a page made", () => {
     show()
     open(page)
     h.core.intentMode = "hold"
+    // The core answers what the page asked it for.
+    await h.flush()
     update(go)
     await h.flush()
     h.core.publish([{ tx: h.core.intents.at(-1)!.tx, status: "confirmed", created: { chatId: chatId("9") } }])
@@ -355,15 +452,11 @@ describe("focus in the chat a page made", () => {
     await Promise.resolve()
     return calls
   }
-  const submitThread = () => find<HTMLFormElement>("form").requestSubmit()
-
   it("is its composer after New Thread", async () => {
     expect(
       await made({ kind: "newThread" }, () => {
-        const title = find<HTMLInputElement>('input[name="title"]')
-        title.value = "Launch plan"
-        title.dispatchEvent(new InputEvent("input", { bubbles: true }))
-        submitThread()
+        write("Launch plan")
+        void newThread().send()
       }),
     ).toEqual(["composer"])
   })
@@ -408,7 +501,6 @@ describe("focus in a chat opened from the sidebar", () => {
 describe("a form the app could not send", () => {
   const button = (text: string) => [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === text)!
   it.each([
-    ["newThread", "Create Thread", "title"],
     ["createSpace", "Create Space", "name"],
   ] as const)("puts the cursor in its first field when that is empty (%s)", async (kind, submit, name) => {
     show()
@@ -418,24 +510,31 @@ describe("a form the app could not send", () => {
     update(() => button(submit).click())
     await h.flush()
     expect(document.querySelector("[role=alert]")?.textContent).toBeTruthy()
-    expect(document.activeElement).toBe(find(`input[name="${name}"]`))
+    await vi.waitFor(() => expect(document.activeElement).toBe(find(`input[name="${name}"]`)))
   })
 
   it("gives the cursor back after the server refused it", async () => {
     show()
-    open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    open({ kind: "createSpace" })
+    type('input[name="name"]', "Acme")
     h.core.intentMode = "hold"
-    button("Create Thread").focus()
-    update(() => button("Create Thread").click())
+    button("Create Space").focus()
+    update(() => button("Create Space").click())
     await h.flush()
-    h.core.publish([{ tx: h.core.intents.at(-1)!.tx, status: "rejected", message: "That title is taken." }])
+    h.core.publish([{ tx: h.core.intents.at(-1)!.tx, status: "rejected", message: "That name is taken." }])
     await h.flush()
     update(() => {})
     await h.flush()
     expect(document.querySelector("[role=alert]")?.textContent).toBeTruthy()
-    expect(document.activeElement).toBe(find('input[name="title"]'))
+    await vi.waitFor(() => expect(document.activeElement).toBe(find('input[name="name"]')))
   })
+})
+
+it("an invite whose address was cut short says that it is not valid, and joins nothing", () => {
+  show()
+  open({ kind: "invite", token: "iv1_short" })
+  expect(document.body.textContent).toContain("This invite is invalid, expired, or unavailable.")
+  expect(document.body.textContent).not.toContain("Join Space")
 })
 
 describe("focus after leaving a page", () => {
@@ -443,7 +542,7 @@ describe("focus after leaving a page", () => {
     const calls: string[] = []
     show()
     open(chat("5"))
-    open({ kind: "settings" })
+    open({ kind: "createSpace" })
     update(() => {
       shell.narrow.set(narrow)
       shell.narrowShowsList.set(false)
@@ -480,35 +579,45 @@ describe("Rename Thread", () => {
     mounted = mount(() => <PaneArea services={info} shell={shell} />)
     open(chat("5"))
     await rename()
-    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5") })
+    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5"), tab: "settings" })
     expect(tab()).toBe("Settings")
     expect(document.activeElement).toBe(title())
     expect([title().value, title().selectionStart, title().selectionEnd]).toEqual(["Ops", 0, 3])
 
     update(() => find<HTMLElement>('[role="tab"]').click())
-    expect(tab()).toBe("Participants")
+    expect(tab()).toBe("Members")
     await rename()
     expect(tab()).toBe("Settings")
     expect(document.activeElement).toBe(title())
   })
 
-  it("Escape in a field left as it was does not take the page away with what was typed in another", async () => {
+  it("Escape does not take the page away with a new title that was not saved", async () => {
     h.core.setChat({ kind: "chat", id: chatId("5"), title: "Ops", emoji: "🚢" })
     mounted = mount(() => <PaneArea services={info} shell={shell} />)
     open(chat("5"))
     await rename()
     type('input[name="title"]', "Shipping")
-    const emoji = find<HTMLInputElement>('input[name="emoji"]')
-    for (const text of ["🚢", ""]) {
-      type('input[name="emoji"]', text)
-      escape(emoji)
-      expect([shown().kind, title().value]).toEqual(["chatInfo", "Shipping"])
-    }
-    // Both as they came: nothing would be lost.
+    escape(title())
+    expect([shown().kind, title().value]).toEqual(["chatInfo", "Shipping"])
+    // From elsewhere on the page too: a button, another tab.
+    escape(document.querySelector<HTMLElement>('button[type="submit"]')!)
+    expect(shown().kind).toBe("chatInfo")
     type('input[name="title"]', "Ops")
-    type('input[name="emoji"]', "🚢")
-    escape(emoji)
+    // As it came: nothing would be lost.
+    escape(title())
     expect(shown().kind).toBe("chat")
+  })
+
+  it("keeps a half-typed title while another tab shows", async () => {
+    mounted = mount(() => <PaneArea services={info} shell={shell} />)
+    open(chat("5"))
+    await rename()
+    type('input[name="title"]', "Shipping")
+    const tabs = () => [...document.querySelectorAll<HTMLElement>('[role="tab"]')]
+    update(() => tabs()[0]!.click())
+    expect(document.querySelector('input[name="title"]')).toBeNull()
+    update(() => tabs().at(-1)!.click())
+    expect(title().value).toBe("Shipping")
   })
 
   it("does not take focus when chat info opens for something else later", async () => {
@@ -517,7 +626,97 @@ describe("Rename Thread", () => {
     open(chat("6"))
     mounted = mount(() => <PaneArea services={info} shell={shell} />)
     open({ kind: "chatInfo", chatId: chatId("5") })
-    expect(tab()).toBe("Participants")
+    expect(tab()).toBe("Members")
     expect(shell.renaming.peek()).toBeUndefined()
+  })
+})
+
+describe("Settings", () => {
+  const settings = (page?: "data" | "privacy"): Destination => (page ? { kind: "settings", page } : { kind: "settings" })
+  const kinds = () => session.workspace.panes.peek().map((pane) => pane.entries[pane.index]!.destination.kind)
+
+  it("takes the place of every pane, and leaving it shows them again", () => {
+    show()
+    open(chat("5"))
+    update(() => void session.workspace.open({ kind: "newThread" }, { intent: "otherPane" }))
+    open(settings())
+    expect(find('input[aria-label="Search settings"]')).toBeTruthy()
+    expect(document.querySelectorAll("section")).toHaveLength(0)
+    escape()
+    expect(kinds()).toEqual(["chat", "newThread"])
+    expect(document.querySelectorAll("section")).toHaveLength(2)
+  })
+
+  it("is left as a whole, however many of its pages were opened", () => {
+    show()
+    open(chat("5"))
+    open(settings())
+    open(settings("data"))
+    open(settings("privacy"))
+    escape()
+    expect(shown()).toEqual(chat("5"))
+  })
+
+  it("stays at its page for a second Settings command, and has no sidebar to toggle", () => {
+    show()
+    open(chat("5"))
+    open(settings("data"))
+    update(() => void session.registry.run(navigationCommandIds.settings))
+    expect(shown()).toEqual(settings("data"))
+    const before = shell.sidebarCollapsed.peek()
+    update(() => shell.toggleSidebar())
+    expect(shell.sidebarCollapsed.peek()).toBe(before)
+  })
+
+  it("Escape leaves it from a field of the profile, which keeps what was typed, but not from another form", () => {
+    show()
+    open(chat("5"))
+    open(settings("data"))
+    const form = document.createElement("form")
+    form.innerHTML = '<input name="firstName">'
+    find("main").append(form)
+    const name = form.querySelector("input")!
+    name.value = "Sam"
+    escape(name)
+    expect(shown()).toEqual(settings("data"))
+    form.setAttribute(KEPT_FORM_ATTRIBUTE, "")
+    escape(name)
+    expect(shown()).toEqual(chat("5"))
+  })
+
+  it("offers no pane to close while it covers them", () => {
+    show()
+    open(chat("5"))
+    update(() => void session.workspace.open(chat("6"), { intent: "otherPane" }))
+    open(settings())
+    update(() => void session.registry.run(navigationCommandIds.closePane))
+    expect(session.workspace.panes.peek()).toHaveLength(2)
+    escape()
+    update(() => void session.registry.run(navigationCommandIds.closePane))
+    expect(session.workspace.panes.peek()).toHaveLength(1)
+  })
+
+  it("is never left beside a chat", () => {
+    show()
+    open(chat("5"))
+    open(settings())
+    update(() => void session.workspace.open(chat("6"), { intent: "otherPane" }))
+    expect(kinds()).not.toContain("settings")
+    expect(shown()).toEqual(chat("6"))
+  })
+
+  it("goes back on a phone to the list or the chat it was opened from", () => {
+    update(() => shell.narrow.set(true))
+    show()
+    open(chat("5"))
+    open(settings())
+    escape()
+    expect(shown()).toEqual(chat("5"))
+    expect(shell.narrowShowsList.peek()).toBe(false)
+    update(() => shell.toggleSidebar())
+    open(settings())
+    expect(shell.narrowShowsList.peek()).toBe(false)
+    escape()
+    expect(shell.narrowShowsList.peek()).toBe(true)
   })
 })

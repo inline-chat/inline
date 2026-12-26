@@ -4,7 +4,7 @@
  * shortcut hints. No DOM, no framework.
  */
 
-import { formatCombo, parseCombo, shortcutTextsFor, type KeyCombo, type KeyEventLike, type Platform, type ShortcutSpec } from "@inline/view"
+import { formatCombo, parseCombo, shortcutTextsFor, type KeyCombo, type KeyEventLike, type OS, type ShortcutSpec } from "@inline/view"
 import type { SearchRange } from "./find-source"
 
 // ---------------------------------------------------------------------------
@@ -204,19 +204,19 @@ export const listHeight = (rows: number, footer: boolean): number =>
 // ---------------------------------------------------------------------------
 // Shortcut hints
 
-const firstCombo = (spec: ShortcutSpec, platform: Platform): KeyCombo | undefined => {
+const firstCombo = (spec: ShortcutSpec, platform: OS): KeyCombo | undefined => {
   const text = shortcutTextsFor(spec, platform)[0]
-  return text === undefined ? undefined : parseCombo(text, platform.os)
+  return text === undefined ? undefined : parseCombo(text, platform)
 }
 
 /** The first shortcut of a spec on a platform, formatted ("⌘G", "Ctrl+G"), or undefined. */
-export const shortcutHint = (spec: ShortcutSpec, platform: Platform): string | undefined => {
+export const shortcutHint = (spec: ShortcutSpec, platform: OS): string | undefined => {
   const combo = firstCombo(spec, platform)
-  return combo ? formatCombo(combo, platform.os) : undefined
+  return combo ? formatCombo(combo, platform) : undefined
 }
 
 /** `aria-keyshortcuts` for a spec's first shortcut ("Meta+G", "Control+Shift+G"). */
-export const ariaShortcut = (spec: ShortcutSpec, platform: Platform): string | undefined => {
+export const ariaShortcut = (spec: ShortcutSpec, platform: OS): string | undefined => {
   const combo = firstCombo(spec, platform)
   if (!combo) return undefined
   const parts: string[] = []

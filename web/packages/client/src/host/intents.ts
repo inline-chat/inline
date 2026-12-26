@@ -11,9 +11,8 @@
  *
  * Intents the server cannot take twice safely (`editText`, `deleteMessages`,
  * `react`) never enter the durable outbox and are not restored after a
- * restart. They need a connection (offline they are `rejected` with
- * `offline`, before anything is shown), are sent once, and a request in
- * flight when the connection drops settles `uncertain`.
+ * restart. They wait for the connection in memory, are sent once, and a
+ * request in flight when the connection drops settles `uncertain`.
  * - `react` keeps its optimistic overlay on the message row (the reaction
  *   transactions' `reactionIntents`, committed with the row but never
  *   written to disk); `accepted` follows that commit.
@@ -24,17 +23,16 @@
  */
 import {
   RpcError_Code,
-  type MessageActionResponseUi,
   type MessageFormValue,
   type RpcResult,
 } from "@inline-chat/protocol/core"
 import {
   ACTION_ANSWER_TIMEOUT_MS,
-  isClientKey,
   receivedMessageRowId,
   rowKey,
   sentMessageRowId,
   type ActionAnswer,
+  type CachedMediaUsage,
   type FormSubmissionValue,
   type Intent,
   type IntentRejection,
@@ -73,19 +71,18 @@ import {
   type TransactionError,
 } from "../realtime/transactions"
 import { submitMessageForm } from "../realtime/transactions/submit-message-form"
-import { entitiesToProtocol, isValidEntityList } from "../queries/rows"
-import { isPositiveId } from "../queries/validate"
+import { entitiesToProtocol } from "../queries/rows"
 import type { AuthStore } from "../auth"
 import type { ComposeActionKind } from "@inline/core-protocol"
 import { consumeDraft, saveDraft } from "./drafts"
-import { PARTICIPANT_INTENTS, runParticipantIntent, type ParticipantIntent } from "./participants"
+import { runParticipantIntent } from "./participants"
 import { SEND_TX_RECORD, newHostRecordId, writeHostRecord } from "./durable"
-import { runSettingsIntent, SETTINGS_INTENTS, type SettingsIntent } from "./settings-intents"
-import { ACCOUNT_ACTION_INTENTS, runAccountAction, type AccountActionIntent } from "./account-actions"
+import { runSettingsIntent } from "./settings-intents"
+import { actionAnswer, runAccountAction } from "./account-actions"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
 import type { MovedThreads } from "./moved-threads"
-import type { PendingOverlay } from "./overlay"
+import type { PendingEdit, PendingOverlay } from "./overlay"
 import { inputPeerForChat } from "./peers"
 
 export type IntentAccount = {
@@ -111,6 +108,9 @@ export type IntentAccount = {
   rememberSendTx?(clientKey: string, tx: TxId, recordId: string): void
   /** Media sends, attachments and compose activity; absent without a media core. */
   readonly sends?: MediaSendIntents
+  /** Downloaded media: clear it, limit it, and say what it takes. Absent without a media core. */
+  cachedMedia?(change: { clear?: boolean; limitBytes?: number }): Promise<CachedMediaUsage> | undefined
+  dismissSuggestion?(chatId: ChatID): void
   setComposeAction?(chatId: ChatID, action: ComposeActionKind | null): void
 }
 
@@ -137,13 +137,10 @@ export type IntentReport = (result: IntentResult) => void
 /** How long a delete waits for a send already on the wire to land before it gives up. */
 export const CANCEL_LANDING_TIMEOUT_MS = 120_000
 
-/** At most this many messages in one delete. */
-const MAX_DELETE = 100
-
 const result = (
   tx: TxId,
   status: IntentStatus,
-  extra: { reason?: IntentRejection; rows?: RowKey[]; answer?: ActionAnswer } = {},
+  extra: { reason?: IntentRejection; rows?: RowKey[]; answer?: ActionAnswer; cachedMedia?: CachedMediaUsage } = {},
 ): IntentResult => ({ tx, status, ...extra })
 
 const outcomeOfFailure = (
@@ -156,7 +153,7 @@ const outcomeOfFailure = (
     case "dependency-failed":
       return { status: "rejected", reason: "invalid" }
     case "not-connected":
-      // Only transient intents fail this way, and only before they are sent.
+      // Only bot buttons and forms fail this way, and only before they are sent.
       return { status: "rejected", reason: "offline" }
     case "ambiguous-result":
     case "timeout":
@@ -227,36 +224,6 @@ export type RunIntentOptions = {
   now: number
 }
 
-const SUPPORTED = new Set<Intent["kind"]>([
-  "sendText",
-  "editText",
-  "deleteMessages",
-  "react",
-  "markRead",
-  "saveDraft",
-  "setDialogOpen",
-  "retrySync",
-  "invokeAction",
-  "submitForm",
-  ...SETTINGS_INTENTS,
-  "attachFile",
-  "discardAttachment",
-  "sendMedia",
-  "retrySend",
-  "composeAction",
-  ...PARTICIPANT_INTENTS,
-  ...ACCOUNT_ACTION_INTENTS,
-])
-
-const COMPOSE_ACTIONS = new Set<string>([
-  "typing",
-  "uploadingPhoto",
-  "uploadingDocument",
-  "uploadingVideo",
-  "recordingVoice",
-  "working",
-])
-
 /**
  * Run one intent to its final result, reporting `accepted` on the way. The
  * promise settles when the outcome is known (a send waits for the server).
@@ -264,15 +231,7 @@ const COMPOSE_ACTIONS = new Set<string>([
  */
 export const runIntent = async (options: RunIntentOptions): Promise<void> => {
   const { account, tx, report } = options
-  if (options.intent == null || typeof options.intent !== "object") {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   const intent = account.threads.redirect(options.intent)
-  if (!SUPPORTED.has(intent.kind)) {
-    report(result(tx, "rejected", { reason: "unsupported" }))
-    return
-  }
   if (account.threads.tooLate(intent)) {
     report(result(tx, "rejected", { reason: "server" }))
     return
@@ -282,75 +241,68 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     report(await here.then(() => result(tx, "confirmed"), (error: unknown) => settledResult(tx, error, undefined)))
     return
   }
-  if (intent.kind === "retrySync") {
-    account.retrySync()
-    report(result(tx, "confirmed"))
-    return
-  }
-  if (intent.kind === "updateUserSettings") {
-    return await runSettingsIntent(account, tx, intent, report, options.now)
-  }
-  if (ACCOUNT_ACTION_INTENTS.has(intent.kind)) {
-    return await runAccountAction(account, tx, intent as AccountActionIntent, report)
-  }
-  if (intent.kind === "attachFile" || intent.kind === "discardAttachment") {
-    if (!account.sends) {
-      report(result(tx, "rejected", { reason: "unsupported" }))
-      return
-    }
-    return await account.sends.run(tx, intent, report, options.now)
-  }
-  if (intent.kind === "mediaHints") {
-    // Handled by the host, which knows the context; nothing reaches here.
-    report(result(tx, "confirmed"))
-    return
-  }
-  if (!("chatId" in intent) || !isPositiveId(intent.chatId)) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
-  if (SETTINGS_INTENTS.has(intent.kind)) {
-    return await runSettingsIntent(account, tx, intent as SettingsIntent, report, options.now)
-  }
-  if (PARTICIPANT_INTENTS.has(intent.kind)) {
-    return await runParticipantIntent(account, tx, intent as ParticipantIntent, report, options.now)
-  }
-
+  const { now } = options
   switch (intent.kind) {
+    case "sendText":
+      return await runSend(account, tx, intent, report, now)
+    case "retrySend":
+      return await runRetrySend(account, tx, intent, report)
+    case "attachFile":
+    case "discardAttachment":
+    case "sendMedia":
+      if (!account.sends) {
+        report(result(tx, "rejected", { reason: "unsupported" }))
+        return
+      }
+      return await account.sends.run(tx, intent, report, now)
     case "saveDraft":
-      return await runSaveDraft(account, tx, intent, report, options.now)
+      return await runSaveDraft(account, tx, intent, report, now)
     case "editText":
-      return await runEdit(account, tx, intent, report, options.now)
+      return await runEdit(account, tx, intent, report, now)
     case "deleteMessages":
       return await runDelete(account, tx, intent, report)
     case "react":
       return await runReact(account, tx, intent, report)
-    case "sendText":
-      return await runSend(account, tx, intent, report, options.now)
     case "markRead":
     case "setDialogOpen":
       return await runDialogIntent(account, tx, intent, report)
     case "invokeAction":
     case "submitForm":
       return await runMessageAction(account, tx, intent, report)
-    case "sendMedia":
-      if (!account.sends) {
-        report(result(tx, "rejected", { reason: "unsupported" }))
-        return
-      }
-      return await account.sends.run(tx, intent, report, options.now)
-    case "retrySend":
-      return await runRetrySend(account, tx, intent, report)
-    case "composeAction": {
-      if (intent.action !== null && !COMPOSE_ACTIONS.has(intent.action)) {
-        report(result(tx, "rejected", { reason: "invalid" }))
-        return
-      }
+    case "updateUserSettings":
+    case "setDialogNotifications":
+    case "setDialogFollow":
+    case "setDialogPinned":
+    case "moveDialog":
+    case "setDialogArchived":
+    case "setDialogTranslation":
+    case "markUnread":
+    case "readAll":
+      return await runSettingsIntent(account, tx, intent, report, now)
+    case "addChatParticipants":
+    case "removeChatParticipant":
+      return await runParticipantIntent(account, tx, intent, report, now)
+    case "dismissSuggestion":
+      account.dismissSuggestion?.(intent.chatId)
+      break
+    case "composeAction":
       account.setComposeAction?.(intent.chatId, intent.action)
-      report(result(tx, "confirmed"))
+      break
+    case "retrySync":
+      account.retrySync()
+      break
+    case "cachedMedia": {
+      const usage = await account.cachedMedia?.(intent)?.catch(() => undefined)
+      report(usage ? result(tx, "confirmed", { cachedMedia: usage }) : result(tx, "rejected", { reason: "unsupported" }))
       return
     }
+    case "mediaHints":
+      // The host's, which knows the context.
+      break
+    default:
+      return await runAccountAction(account, tx, intent, report)
   }
+  report(result(tx, "confirmed"))
 }
 
 /** Send again a failed send from this device: a media send through its coordinator, a text send through the outbox. */
@@ -360,8 +312,10 @@ const runRetrySend = async (
   intent: Extract<Intent, { kind: "retrySend" }>,
   report: IntentReport,
 ) => {
-  if (!isClientKey(intent.clientKey)) {
-    report(result(tx, "rejected", { reason: "invalid" }))
+  try {
+    await account.realtime.remakeReplyThread(intent.chatId)
+  } catch (error) {
+    report(rejectionFor(tx, error))
     return
   }
   const media = account.sends?.retry(tx, intent.chatId, intent.clientKey, report)
@@ -391,15 +345,6 @@ const runSaveDraft = async (
   report: IntentReport,
   now: number,
 ) => {
-  if (
-    typeof intent.text !== "string" ||
-    !Number.isSafeInteger(intent.revision) ||
-    (intent.entities != null && !isValidEntityList(intent.entities)) ||
-    (intent.unseen != null && (typeof intent.unseen.from !== "string" || typeof (intent.unseen.saved ?? "") !== "string"))
-  ) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   try {
     await saveDraft(
       account.db,
@@ -429,15 +374,7 @@ const runSend = async (
   report: IntentReport,
   now: number,
 ) => {
-  if (
-    !isClientKey(intent.clientKey) ||
-    typeof intent.text !== "string" ||
-    (intent.text.trim().length === 0 && !intent.entities?.length) ||
-    (intent.entities != null && !isValidEntityList(intent.entities)) ||
-    (intent.replyToMessageId != null && !isPositiveId(intent.replyToMessageId)) ||
-    (intent.date != null && (!Number.isSafeInteger(intent.date) || intent.date < 0)) ||
-    (intent.draftRevision != null && !Number.isSafeInteger(intent.draftRevision))
-  ) {
+  if (isEmpty(intent)) {
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
@@ -461,6 +398,7 @@ const runSend = async (
     ...(entities ? { entities } : {}),
     ...(intent.replyToMessageId ? { replyToMsgId: intent.replyToMessageId } : {}),
     ...(intent.silent === true ? { silent: true } : {}),
+    ...(intent.nudge === true ? { nudge: true } : {}),
   })
   const chatId = intent.chatId
   const clientKey = intent.clientKey
@@ -524,27 +462,19 @@ const runDialogIntent = async (
   report: IntentReport,
 ) => {
   const peerId = inputPeerForChat(account.db, intent.chatId)
-  let transaction: Transaction
-  if (intent.kind === "markRead") {
-    if (!isPositiveId(intent.maxId)) {
-      report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
-    transaction = readMessages({ peerId, maxId: intent.maxId })
-  } else {
-    if (typeof intent.open !== "boolean") {
-      report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
-    transaction = updateDialogOpen({ peerId, open: intent.open })
-  }
+  const transaction =
+    intent.kind === "markRead"
+      ? readMessages({ peerId, maxId: intent.maxId })
+      : updateDialogOpen({ peerId, open: intent.open })
   await executeAccepted(account.realtime, transaction, tx, undefined, report)
 }
 
 // ---------------------------------------------------------------------------
-// Edit, delete, react (transient: not replay-safe on the server)
+// Edit, delete, react: not replay-safe on the server. In memory they wait for
+// the connection; what went out when it drops is uncertain, and not sent again.
 
-const offline = (account: IntentAccount) => account.realtime.connectionState !== "connected"
+/** The server has no such message: somebody deleted it first. */
+const isGone = (error: unknown) => error instanceof TransactionFailure && error.errorCode === RpcError_Code.MESSAGE_ID_INVALID
 
 /** The row key a message has in the UI (by client key for a send from this device). */
 const messageRowKey = (account: IntentAccount, chatId: ChatID, id: MessageID): RowKey => {
@@ -564,47 +494,49 @@ const runEdit = async (
   report: IntentReport,
   now: number,
 ) => {
-  if (
-    !isPositiveId(intent.messageId) ||
-    typeof intent.text !== "string" ||
-    (intent.text.trim().length === 0 && !intent.entities?.length) ||
-    (intent.entities != null && !isValidEntityList(intent.entities))
-  ) {
+  if (isEmpty(intent)) {
     report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
-  if (offline(account)) {
-    report(result(tx, "rejected", { reason: "offline" }))
     return
   }
   const { chatId, messageId } = intent
   const key = messageKey(chatId, messageId)
   const rows = [messageRowKey(account, chatId, messageId)]
   const entities = entitiesToProtocol(intent.entities)
-  account.overlay.addEdit(key, {
+  const { realtime } = account
+  const edit: PendingEdit = {
     tx,
     text: intent.text,
     ...(entities ? { entities } : {}),
     date: Math.floor(now / 1000),
-  })
+    waiting: realtime.connectionState !== "connected",
+  }
+  account.overlay.addEdit(key, edit)
   account.displayChanged([key])
+  const stopWatching = realtime.onConnectionState((state) => {
+    if (state === "connected" || edit.waiting) return
+    edit.waiting = true
+    account.displayChanged([key])
+  })
   report(result(tx, "accepted", { rows }))
   try {
-    await account.realtime.execute(
-      editMessage({
-        chatId,
-        messageId,
-        peerId: inputPeerForChat(account.db, chatId),
-        text: intent.text,
-        ...(entities ? { entities } : {}),
-      }),
-    )
+    const call = editMessage({
+      chatId,
+      messageId,
+      peerId: inputPeerForChat(account.db, chatId),
+      text: intent.text,
+      ...(entities ? { entities } : {}),
+    })
+    await realtime.execute(call).catch((error: unknown) => {
+      if (!isGone(error)) throw error
+      return realtime.dropMessages(chatId, [messageId])
+    })
     // The server's update has committed (the result resolves after its
     // commit), so the base already shows this text when the overlay goes.
     report(result(tx, "confirmed", { rows }))
   } catch (error) {
     report(settledResult(tx, error, rows))
   } finally {
+    stopWatching()
     account.overlay.removeEdit(key, tx)
     account.displayChanged([key])
   }
@@ -616,16 +548,6 @@ const runReact = async (
   intent: Extract<Intent, { kind: "react" }>,
   report: IntentReport,
 ) => {
-  if (
-    !isPositiveId(intent.messageId) ||
-    typeof intent.emoji !== "string" ||
-    intent.emoji.length === 0 ||
-    intent.emoji.length > 64 ||
-    (intent.action !== "add" && intent.action !== "remove")
-  ) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   const context = {
     chatId: intent.chatId,
     messageId: intent.messageId,
@@ -633,8 +555,6 @@ const runReact = async (
     peerId: inputPeerForChat(account.db, intent.chatId),
   }
   const rows = [messageRowKey(account, intent.chatId, intent.messageId)]
-  // Not in the outbox: the realtime client refuses it offline, sends it
-  // once, and reports one in flight across a reconnect as ambiguous.
   await executeAccepted(
     account.realtime,
     intent.action === "add" ? addReaction(context) : deleteReaction(context),
@@ -647,56 +567,23 @@ const runReact = async (
 // ---------------------------------------------------------------------------
 // Bot buttons and forms (transient: a bot interaction is not replay-safe)
 
-const isActionId = (value: unknown): value is string =>
-  typeof value === "string" && value.trim().length > 0 && value.length <= 256
-
-const formValue = (value: unknown): MessageFormValue | undefined => {
-  if (value == null || typeof value !== "object") return undefined
-  const { fieldId, value: answer } = value as FormSubmissionValue
-  if (typeof fieldId !== "string" || fieldId.length === 0 || answer == null) return undefined
+const formValue = ({ fieldId, value: answer }: FormSubmissionValue): MessageFormValue => {
   const base = { fieldId, redacted: false }
   switch (answer.kind) {
     case "text":
-      return typeof answer.text === "string" ? { ...base, value: { oneofKind: "text", text: answer.text } } : undefined
+      return { ...base, value: { oneofKind: "text", text: answer.text } }
     case "toggle":
-      return typeof answer.value === "boolean"
-        ? { ...base, value: { oneofKind: "toggle", toggle: answer.value } }
-        : undefined
+      return { ...base, value: { oneofKind: "toggle", toggle: answer.value } }
     case "number":
-      return Number.isFinite(answer.value)
-        ? { ...base, value: { oneofKind: "number", number: answer.value } }
-        : undefined
-    case "selection":
-      return Array.isArray(answer.optionIds) &&
-        answer.optionIds.every((id) => typeof id === "string") &&
-        (answer.otherText == null || typeof answer.otherText === "string")
-        ? {
-            ...base,
-            value: {
-              oneofKind: "selection",
-              selection: {
-                optionIds: [...answer.optionIds],
-                ...(answer.otherText != null ? { otherText: answer.otherText } : {}),
-              },
-            },
-          }
-        : undefined
-    default:
-      return undefined
-  }
-}
-
-const actionAnswer = (ui: MessageActionResponseUi | undefined): ActionAnswer | undefined => {
-  const kind = ui?.kind
-  if (kind?.oneofKind === "toast") return { kind: "toast", text: kind.toast.text }
-  if (kind?.oneofKind === "alert") {
-    return {
-      kind: "alert",
-      text: kind.alert.text,
-      ...(kind.alert.title ? { title: kind.alert.title } : {}),
+      return { ...base, value: { oneofKind: "number", number: answer.value } }
+    case "selection": {
+      const { optionIds, otherText } = answer
+      return {
+        ...base,
+        value: { oneofKind: "selection", selection: { optionIds: [...optionIds], ...(otherText != null ? { otherText } : {}) } },
+      }
     }
   }
-  return undefined
 }
 
 const runMessageAction = async (
@@ -705,37 +592,12 @@ const runMessageAction = async (
   intent: Extract<Intent, { kind: "invokeAction" | "submitForm" }>,
   report: IntentReport,
 ) => {
-  if (!isPositiveId(intent.messageId)) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   const peerId = inputPeerForChat(account.db, intent.chatId)
-  let transaction: Transaction
-  if (intent.kind === "invokeAction") {
-    if (!isActionId(intent.actionId)) {
-      report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
-    transaction = invokeMessageAction({
-      chatId: intent.chatId,
-      messageId: intent.messageId,
-      peerId,
-      actionId: intent.actionId,
-    })
-  } else {
-    const values = Array.isArray(intent.values) ? intent.values.map(formValue) : [undefined]
-    if (!isActionId(intent.formId) || values.some((value) => value === undefined)) {
-      report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
-    transaction = submitMessageForm({
-      chatId: intent.chatId,
-      messageId: intent.messageId,
-      peerId,
-      formId: intent.formId.trim(),
-      form: { values: values as MessageFormValue[] },
-    })
-  }
+  const about = { chatId: intent.chatId, messageId: intent.messageId, peerId }
+  const transaction =
+    intent.kind === "invokeAction"
+      ? invokeMessageAction({ ...about, actionId: intent.actionId })
+      : submitMessageForm({ ...about, formId: intent.formId.trim(), form: { values: intent.values.map(formValue) } })
   const rows = [messageRowKey(account, intent.chatId, intent.messageId)]
   let accepted = false
   try {
@@ -774,23 +636,10 @@ const runDelete = async (
   intent: Extract<Intent, { kind: "deleteMessages" }>,
   report: IntentReport,
 ) => {
-  const messageIds: unknown = intent.messageIds ?? []
-  const clientKeys: unknown = intent.clientKeys ?? []
-  if (
-    !Array.isArray(messageIds) ||
-    !Array.isArray(clientKeys) ||
-    !messageIds.every(isPositiveId) ||
-    !clientKeys.every(isClientKey) ||
-    messageIds.length + clientKeys.length === 0 ||
-    messageIds.length + clientKeys.length > MAX_DELETE
-  ) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   const chatId = intent.chatId
   const targets: DeleteTarget[] = []
-  const serverIds = new Set<MessageID>(messageIds as MessageID[])
-  for (const clientKey of clientKeys as string[]) {
+  const serverIds = new Set<MessageID>(intent.messageIds)
+  for (const clientKey of intent.clientKeys ?? []) {
     const media = account.sends?.cancel(chatId, clientKey)
     if (media) {
       targets.push({ kind: "media", clientKey, outcome: media })
@@ -810,11 +659,6 @@ const runDelete = async (
   for (const messageId of serverIds) targets.push({ kind: "server", messageId })
   if (targets.length === 0) {
     report(result(tx, "confirmed"))
-    return
-  }
-  // A send still in the outbox is cancelled locally, online or not.
-  if (targets.some((target) => target.kind === "server") && offline(account)) {
-    report(result(tx, "rejected", { reason: "offline" }))
     return
   }
 
@@ -864,7 +708,7 @@ const runDelete = async (
       })
       await account.realtime.execute(call).catch((error: unknown) => {
         // Refused so when it has none of them: somebody else was first.
-        if (!(error instanceof TransactionFailure) || error.errorCode !== RpcError_Code.MESSAGE_ID_INVALID) throw error
+        if (!isGone(error)) throw error
         return account.realtime.dropMessages(chatId, toDelete)
       })
     }
@@ -932,6 +776,9 @@ const cancelSend = async (
 
 const rejectionFor = (tx: TxId, error: unknown): IntentResult =>
   result(tx, "rejected", { reason: rejectionReason(error) })
+
+/** Nothing to say: no text, and no entity that stands for something without it. */
+const isEmpty = ({ text, entities }: { text: string; entities?: readonly unknown[] }) => text.trim().length === 0 && !entities?.length
 
 /** The resident local send with this random ID (stored under its temporary key until it lands). */
 const localSend = (db: Db, randomId: bigint): Message | undefined =>

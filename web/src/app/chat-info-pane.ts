@@ -1,5 +1,5 @@
 /**
- * The `chatInfo` destination's model options (`web/src/features/chat-info/README.md`):
+ * The `chatInfo` destination's model options:
  * the session's client, dialog row, intents and health; tab changes replace
  * the pane's destination (no new history entry); a participant opens their
  * profile in the same pane. Framework-free, so the wiring is tested.
@@ -24,7 +24,7 @@ export type ChatInfoToast = { readonly id?: string; readonly title: string; read
 
 /** What the pane hands the media tabs. */
 export type ChatInfoMediaInput = {
-  /** The session's media layer (`ShellModel.mediaSources` over `createCoreMediaSources`; made on first use, shared with the panes). */
+  /** The session's media layer (`ShellModel.mediaSources`, shared with the panes). */
   readonly sources: () => ChatInfoMediaOptions["sources"]
   /** The app's media viewer: the photo or video, the rows to step through (oldest first), the sources. */
   readonly openMedia?: (input: OpenMediaInput, rows: () => readonly MessageRow[], sources: ChatInfoMediaOptions["sources"]) => void
@@ -35,7 +35,7 @@ export type ChatInfoMediaInput = {
 }
 
 export type ChatInfoPaneInput = {
-  readonly session: Pick<AccountSession, "client" | "userId" | "dialogFor" | "intents" | "health" | "workspace">
+  readonly session: Pick<AccountSession, "client" | "userId" | "dialogFor" | "intents" | "health" | "workspace" | "chats">
   readonly paneId: PaneId
   readonly chatId: ChatID
   readonly tab?: ChatInfoTab
@@ -72,9 +72,10 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
     viewerId: session.userId,
     dialog: session.dialogFor(chatId),
     intents: session.intents,
+    resident: session.chats.peek(chatId)?.roster.peek(),
     offline: computed(() => session.health.get().kind === "offline"),
     ...(input.tab ? { tab: input.tab } : {}),
-    onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, ...(next ? { tab: next } : {}) }, paneId),
+    onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, tab: next }, paneId),
     onOpenProfile: (userId) => void session.workspace.openInPane(paneId, { kind: "user", userId }),
     ...(input.copyText ? { copyText: (text: string) => void input.copyText?.(text) } : {}),
     ...(media && sources

@@ -98,7 +98,7 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     await ui.until(() => ui.snapshots === 1, "opening snapshot")
     expect(ui.state.revision).toBe(1)
 
@@ -130,7 +130,7 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host, transport } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "sidebar", mode: "inbox" })
     ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
@@ -225,7 +225,7 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "sidebar", mode: "inbox" })
     ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
@@ -261,7 +261,7 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "chatWindow", chatId: thread, anchor: "latest" })
     ui.subscribeTo(2, { kind: "user", userId: peer })
@@ -276,38 +276,30 @@ describe("CoreHost", () => {
     expectContiguous(ui)
   })
 
-  it("rejects an unsupported intent, and any intent before sign-in, as data", async () => {
+  it("rejects a bad intent, and any intent before sign-in, as data", async () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
 
     ui.post({ kind: "intent", tx: "early", intent: { kind: "markRead", chatId: thread, maxId: messageId(3) } })
     await ui.until(() => ui.result("early") != null, "early result")
     expect(ui.result("early")).toEqual({ tx: "early", status: "rejected", reason: "notSignedIn" })
 
     signIn(ui)
+    // A bot button needs an answer now.
     ui.post({
       kind: "intent",
-      tx: "future",
-      intent: { kind: "teleportMessage", chatId: thread, messageId: messageId(1) } as unknown as Intent,
+      tx: "button",
+      intent: { kind: "invokeAction", chatId: thread, messageId: messageId(1), actionId: "x" },
     })
-    await ui.until(() => ui.result("future") != null, "unknown kind result")
-    expect(ui.result("future")).toEqual({ tx: "future", status: "rejected", reason: "unsupported" })
-
-    // An edit is not replay-safe: offline it is refused before anything shows.
-    ui.post({
-      kind: "intent",
-      tx: "edit",
-      intent: { kind: "editText", chatId: thread, messageId: messageId(1), text: "x" },
-    })
-    await ui.until(() => ui.result("edit") != null, "edit result")
-    expect(ui.result("edit")).toEqual({ tx: "edit", status: "rejected", reason: "offline" })
+    await ui.until(() => ui.result("button") != null, "button result")
+    expect(ui.result("button")).toEqual({ tx: "button", status: "rejected", reason: "offline" })
 
     ui.post({
       kind: "intent",
       tx: "bad",
-      intent: { kind: "sendText", chatId: thread, clientKey: "01", text: "x" },
+      intent: { kind: "sendText", chatId: thread, clientKey: "not a number", text: "x" },
     })
     await ui.until(() => ui.result("bad") != null, "bad result")
     expect(ui.result("bad")).toMatchObject({ status: "rejected", reason: "invalid" })
@@ -317,7 +309,7 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "core" })
     ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
@@ -345,7 +337,7 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const first = startHost(disk)
-    const ui = new TestContext(first.host)
+    const ui = new TestContext(first.host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "draft", chatId: dm })
     ui.post({
@@ -383,7 +375,7 @@ describe("CoreHost", () => {
     expect(disk.erased).toBe(0)
 
     const second = startHost(disk)
-    const again = new TestContext(second.host)
+    const again = new TestContext(second.host.openContext())
     signIn(again)
     again.subscribeTo(1, { kind: "draft", chatId: dm })
     await again.until(() => again.list(1).length === 1, "draft after restart")
@@ -394,7 +386,7 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "core" })
     ui.subscribeTo(2, { kind: "sidebar", mode: "all" })
@@ -423,7 +415,7 @@ describe("CoreHost", () => {
       "INSERT INTO inline_schema_migration(version, name, applied_at) VALUES (99, 'future', 0)",
     )
     const { host } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "core" })
     ui.subscribeTo(2, { kind: "sidebar", mode: "all" })
@@ -442,7 +434,7 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "core" })
     await ui.until(() => ui.core(1)?.phase === "ready", "ready")
@@ -460,8 +452,8 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host } = startHost(disk)
-    const first = new TestContext(host.connect())
-    const secondContext = host.connect()
+    const first = new TestContext(host.openContext())
+    const secondContext = host.openContext()
     const second = new TestContext(secondContext)
     signIn(first)
     first.subscribeTo(1, { kind: "core" })
@@ -499,7 +491,7 @@ describe("CoreHost", () => {
     )
     await disk.seed(unread)
     const { host, transport } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "sidebar", mode: "inbox" })
     await ui.until(() => ui.list(1).length === 2, "sidebar")
@@ -523,7 +515,7 @@ describe("CoreHost", () => {
     const disk = new FakeDisk()
     await disk.seed(seed())
     const { host } = startHost(disk)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "core" })
     ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
@@ -574,7 +566,7 @@ describe("CoreHost", () => {
       ...history.slice(20),
     ])
     const { host, transport } = startHost(disk, new ScriptedTransport(), 20)
-    const ui = new TestContext(host)
+    const ui = new TestContext(host.openContext())
     signIn(ui)
     ui.subscribeTo(1, { kind: "chatWindow", chatId: thread, anchor: "latest" })
     ui.subscribeTo(2, { kind: "core" })

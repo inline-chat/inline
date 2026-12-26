@@ -48,7 +48,7 @@ export interface ServiceWorkerConfig {
   readonly navigationDenylist: readonly string[]
   /**
    * Replace every installed worker with one that deletes the caches and
-   * unregisters. See README, "Kill switch".
+   * unregisters.
    */
   readonly killSwitch: boolean
 }

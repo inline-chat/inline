@@ -10,6 +10,8 @@
  *   re-sends them on a new route. Intents are idempotent by `tx`, so a send
  *   that reached the old core is not applied twice; the proxy drops repeated
  *   results so the UI sees each status of a `tx` at most once.
+ * - An intent that only the core's memory holds (`heldInMemory`) ends with
+ *   the core that accepted it: on a new route it is reported `uncertain`.
  * - It checks the core's revisions. A patch whose `base` is not the last
  *   revision it received is withheld; the proxy asks for a resync and
  *   delivers the snapshot. The snapshot carries the latest result of every
@@ -51,6 +53,23 @@ const statusRank: Record<IntentStatus, number> = {
 
 const SETTLED_MEMORY = 2048
 
+/** Whether nothing on the disk remembers it: a core that goes takes it along, sent or not. */
+const heldInMemory = ({ intent }: IntentCommand): boolean => {
+  switch (intent.kind) {
+    case "editText":
+    case "deleteMessages":
+    case "react":
+    case "forwardMessages":
+    case "invokeAction":
+    case "submitForm":
+      return true
+    case "pinMessage":
+      return intent.unpin !== true
+    default:
+      return false
+  }
+}
+
 export type CoreProxyOptions = {
   log?: Log
   /** The build of this context, used when it must report `superseded` without a core resource to copy. */
@@ -70,8 +89,11 @@ export class CoreProxy implements CoreEndpoint {
 
   private readonly subs = new Map<SubId, QueryDescriptor>()
   private readonly pending = new Map<TxId, IntentCommand>()
+  /** Accepted by the core of this route, and gone with it (`heldInMemory`). */
+  private readonly held = new Set<TxId>()
+  /** Those of an earlier route, reported with the next snapshot. */
+  private readonly lost: TxId[] = []
   private readonly queued: Command[] = []
-  private hello: Command | undefined
   private session: Command | undefined
   private readonly signals = new Map<"online" | "visibility", SignalCommand>()
 
@@ -114,11 +136,8 @@ export class CoreProxy implements CoreEndpoint {
   post(command: Command): void {
     if (this.state !== "open") return
     switch (command.kind) {
-      case "hello":
-        this.hello = command
-        break
       case "session":
-        this.session = command.action === "start" ? command : undefined
+        if (command.action !== "resetData") this.session = command.action === "start" ? command : undefined
         if (command.action === "signOut" && !this.route) this.queued.push(command)
         break
       case "subscribe":
@@ -143,13 +162,6 @@ export class CoreProxy implements CoreEndpoint {
       case "resync":
         if (this.withholding) return
         break
-      default: {
-        // A new command kind is a type error here until it is handled. At run
-        // time it is forwarded untouched and not replayed.
-        const unknown: never = command
-        this.route?.post(unknown)
-        return
-      }
     }
     // While detached, the state recorded above is replayed on the next route.
     this.route?.post(command)
@@ -190,13 +202,14 @@ export class CoreProxy implements CoreEndpoint {
     const fresh = !this.attachedOnce
     this.attachedOnce = true
 
-    if (this.hello) route.post(this.hello)
     if (this.session) route.post(this.session)
     for (const signal of this.signals.values()) route.post(signal)
     for (const [sub, query] of this.subs) route.post({ kind: "subscribe", sub, query })
     if (!fresh) {
       // A new core: the UI's state came from another one. Replace it.
       this.withholding = true
+      this.lost.push(...this.held)
+      this.held.clear()
       route.post({ kind: "resync" })
     }
     for (const command of this.queued.splice(0)) {
@@ -272,9 +285,6 @@ export class CoreProxy implements CoreEndpoint {
   private receive(route: CoreEndpoint, message: CoreMessage) {
     if (route !== this.route || this.state !== "open") return
     switch (message.kind) {
-      case "hello":
-        this.emit(message)
-        return
       case "snapshot":
         this.receiveSnapshot(message.snapshot)
         return
@@ -302,9 +312,10 @@ export class CoreProxy implements CoreEndpoint {
     this.coreResources.clear()
     for (const resource of snapshot.resources) this.noteResource(resource)
     this.uiRevision += 1
+    const settled = [...(snapshot.settled ?? []), ...this.lost.splice(0).map((tx): IntentResult => ({ tx, status: "uncertain" }))]
     this.emit({
       kind: "snapshot",
-      snapshot: { ...snapshot, revision: this.uiRevision, settled: this.filterSettled(snapshot.settled ?? []) },
+      snapshot: { ...snapshot, revision: this.uiRevision, settled: this.filterSettled(settled) },
     })
   }
 
@@ -340,7 +351,10 @@ export class CoreProxy implements CoreEndpoint {
   private filterSettled(results: IntentResult[]): IntentResult[] {
     const fresh: IntentResult[] = []
     for (const result of results) {
+      const posted = this.pending.get(result.tx)
       this.pending.delete(result.tx)
+      if (result.status !== "accepted") this.held.delete(result.tx)
+      else if (posted && heldInMemory(posted)) this.held.add(result.tx)
       const previous = this.delivered.get(result.tx)
       if (previous !== undefined && statusRank[result.status] <= statusRank[previous]) continue
       this.delivered.delete(result.tx)

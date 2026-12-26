@@ -93,12 +93,10 @@ describe("local message search", () => {
     expect(answer.kind === "messages" && answer.hits.map((hit) => hit.snippet)).toEqual(["release notes are ready"])
   })
 
-  it("answers malformed requests as data", async () => {
+  it("answers a cursor it never gave as data", async () => {
     const mh = await boot()
-    mh.ui.subscribeTo(5, { kind: "findInChat", request: { chatId: "x" as never, query: "deploy" } })
     mh.ui.subscribeTo(6, { kind: "searchMessages", request: { query: "deploy", cursor: "not-a-cursor" } })
-    await mh.until(() => result(mh, 5)?.status === "failed" && result(mh, 6)?.status === "failed", "failed")
-    expect(result(mh, 5)).toEqual({ kind: "search", status: "failed", reason: "invalid" })
+    await mh.until(() => result(mh, 6)?.status === "failed", "failed")
     expect(result(mh, 6)).toEqual({ kind: "search", status: "failed", reason: "invalid" })
   })
 

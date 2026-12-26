@@ -1,4 +1,4 @@
-import type { SendRequest } from "@inline/composer"
+import { createChatText, createComposerController, type SendOutcome, type SendRequest } from "@inline/composer"
 import { ATTACHMENT_PREVIEW_MAX_BYTES, type AttachmentInfo, type MessageRow, rowKey, sentMessageRowId } from "@inline/core-protocol"
 import { type ChatID, messageId, type UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
@@ -30,7 +30,7 @@ const photoInfo = (name = "a.jpg"): AttachmentInfo => ({
   preview: new Uint8Array([1, 2, 3]),
 })
 
-const setup = (options: { maxCount?: number; maxBytes?: number } = {}) => {
+const setup = () => {
   const core = scriptedCore()
   const urls = fakeBlobUrls()
   let nextId = 0
@@ -44,9 +44,7 @@ const setup = (options: { maxCount?: number; maxBytes?: number } = {}) => {
     newAttachmentId: () => (++nextId).toString(16).padStart(24, "0"),
     newClientKey: () => String(++nextKey),
     placeRows: (row) => ({ row }),
-    limits: options,
     prober: false,
-    loadView: false,
   })
   const attachSub = (id: string) =>
     core.mediaSubs((ref) => ref.kind === "attachment" && ref.attachmentId === id)[0]?.sub
@@ -264,6 +262,27 @@ describe("composer attachments: sending", () => {
     expect(await again).toEqual({ status: "accepted" })
   })
 
+  it("a message sent while the files are on their way with another goes as text, once they are gone", async () => {
+    const { core, attachments, stage, request, ids } = setup()
+    attachments.add([file("a.jpg", "image/jpeg")])
+    await stage(ids()[0]!)
+    const texts: string[] = []
+    const send = attachments.wrapSend((sent) => {
+      texts.push(sent.text)
+      return { status: "accepted" }
+    })
+    // The chat was left and opened again: its new composer knows nothing of the first send.
+    const first = send(request("look"))
+    const second = send(request("more"))
+    const third = send(request("and more"))
+    await core.flush()
+    expect(texts).toEqual([])
+    core.settle(core.intents("sendMedia")[0]!.tx, "accepted")
+    expect(await Promise.all([first, second, third])).toEqual([{ status: "accepted" }, { status: "accepted" }, { status: "accepted" }])
+    expect(core.intents("sendMedia").map(({ intent }) => intent.text)).toEqual(["look"])
+    expect(texts).toEqual(["more", "and more"])
+  })
+
   it("when only later attachments are refused, the text is sent and they stay with a note", async () => {
     const { core, attachments, stage, request, ids } = setup()
     attachments.add([file("a.jpg", "image/jpeg"), file("b.jpg", "image/jpeg")])
@@ -302,18 +321,46 @@ describe("composer attachments: sending", () => {
 })
 
 describe("composer attachments: limits", () => {
-  it("refuses files over the server's limit, empty files, and more than the strip holds, saying so", () => {
-    const { core, attachments } = setup({ maxCount: 2 })
+  it("refuses files over the server's limit, empty files, saying so, and takes any number of the others", () => {
+    const { core, attachments } = setup()
     attachments.add([sized("huge.mov", 500_000_001)])
     expect(attachments.notice.peek()).toBe("“huge.mov” is too large. The upload limit is 500 MB.")
-    attachments.add([file("a.jpg", "image/jpeg"), new File([], "empty.txt"), file("b.jpg", "image/jpeg"), file("c.jpg", "image/jpeg")])
-    expect(attachments.notice.peek()).toBe("“empty.txt” is empty. You can attach up to 2 files at a time.")
-    expect(attachments.items.peek().map((item) => item.fileName)).toEqual(["a.jpg", "b.jpg"])
-    expect(core.intents("attachFile")).toHaveLength(2)
+    attachments.add([file("a.jpg", "image/jpeg"), new File([], "empty.txt"), ...Array.from({ length: 40 }, (_, index) => file(`${index}.jpg`, "image/jpeg"))])
+    expect(attachments.notice.peek()).toBe("“empty.txt” is empty.")
+    expect(attachments.items.peek()).toHaveLength(41)
+    expect(core.intents("attachFile")).toHaveLength(41)
     attachments.add([sized("x.mov", 600_000_000), sized("y.mov", 600_000_000)])
     expect(attachments.notice.peek()).toBe("2 files are too large. The upload limit is 500 MB.")
     attachments.dismissNotice()
     expect(attachments.notice.peek()).toBeNull()
+  })
+
+  it("stops telling about refused files once a message was sent, with or without files", async () => {
+    const { core, attachments, stage, ids, request } = setup()
+    let answer: SendOutcome = { status: "rejected", reason: "storageFull" }
+    const send = attachments.wrapSend(() => answer)
+    attachments.add([new File([], "empty.txt")])
+    await send(request("hello"))
+    expect(attachments.notice.peek()).toBe("“empty.txt” is empty.")
+    answer = { status: "accepted" }
+    await send(request("hello"))
+    expect(attachments.notice.peek()).toBeNull()
+
+    attachments.add([new File([], "empty.txt"), file("a.jpg", "image/jpeg")])
+    await stage(ids()[0]!, photoInfo(), { sent: 900, total: 900 })
+    const sending = send(request("look"))
+    await core.flush()
+    expect(attachments.notice.peek()).not.toBeNull()
+    core.settle(core.intents("sendMedia")[0]!.tx, "accepted")
+    expect(await sending).toEqual({ status: "accepted" })
+    expect(attachments.notice.peek()).toBeNull()
+  })
+
+  it("refuses a folder in words, and takes the files beside it", () => {
+    const { attachments } = setup()
+    attachments.add([new File([], "Designs", { type: "inode/directory" }), file("a.jpg", "image/jpeg")])
+    expect(attachments.notice.peek()).toBe("Folders can’t be attached. Drop the files inside instead.")
+    expect(attachments.items.peek().map((item) => item.fileName)).toEqual(["a.jpg"])
   })
 })
 
@@ -413,7 +460,7 @@ describe("composer attachments: in the composer", () => {
   it("keeps a chat's attachments for the session across composer models", () => {
     const core = scriptedCore()
     const urls = fakeBlobUrls()
-    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls, clock: core.time, prober: false, loadView: false })
+    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls, clock: core.time, prober: false })
     const first = drafts.forChat(chat)
     first.add([file("a.jpg", "image/jpeg")])
     expect(drafts.forChat(chat)).toBe(first)
@@ -430,7 +477,7 @@ describe("composer attachments: in the composer", () => {
   it("puts what waits in one chat after what waits in another", async () => {
     const core = scriptedCore()
     const urls = fakeBlobUrls()
-    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls, clock: core.time, prober: false, loadView: false })
+    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls, clock: core.time, prober: false })
     const other = "8" as ChatID
     const names = (id: ChatID) => drafts.forChat(id).items.peek().map((item) => item.fileName)
     drafts.forChat(other).add([file("c.pdf", "application/pdf")])
@@ -449,17 +496,12 @@ describe("composer attachments: in the composer", () => {
     drafts.move("6" as ChatID, other)
     expect(names(other)).toHaveLength(3)
 
-    // They were all taken already: none is over the count now.
-    drafts.forChat(chat).add(Array.from({ length: 20 }, (_, index) => file(`${index}.pdf`, "application/pdf")))
-    drafts.move(chat, other)
-    expect(names(other)).toHaveLength(23)
-    expect(drafts.forChat(other).notice.peek()).toBeNull()
     drafts.dispose()
   })
 
   it("leaves what is being sent where it is until the core has it", async () => {
     const core = scriptedCore()
-    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls: fakeBlobUrls(), clock: core.time, prober: false, loadView: false })
+    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls: fakeBlobUrls(), clock: core.time, prober: false })
     const other = "8" as ChatID
     const names = (id: ChatID) => drafts.forChat(id).items.peek().map((item) => item.fileName)
     const press = (id: ChatID) => drafts.forChat(id).send({ kind: "send", text: "Look", entities: [], revision: 1 })
@@ -489,12 +531,43 @@ describe("composer attachments: in the composer", () => {
     expect([names("9" as ChatID), names(other)]).toEqual([[], ["a.jpg"]])
     drafts.dispose()
   })
+
+  it("lets one whose send was not answered go on under its own IDs, so a second send is the same message", async () => {
+    const core = scriptedCore()
+    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls: fakeBlobUrls(), clock: core.time, prober: false })
+    const other = "8" as ChatID
+    const press = (id: ChatID) => drafts.forChat(id).send({ kind: "send", text: "", entities: [], revision: 1 })
+    const staged = async () => {
+      const { intent, tx } = core.intents("attachFile").at(-1)!
+      const { sub } = core.mediaSubs((ref) => ref.kind === "attachment" && ref.attachmentId === intent.attachmentId).at(-1)!
+      core.media(sub, { state: "ready", blob: new Blob([]), attachment: photoInfo(), upload: { state: "staged", sentBytes: 0, totalBytes: 900 } })
+      core.settle(tx, "confirmed")
+      await core.flush()
+    }
+    drafts.forChat(chat).add([file("a.jpg", "image/jpeg")])
+    const first = press(chat)
+    await staged()
+    drafts.move(chat, other)
+    const sent = core.intents("sendMedia").at(-1)!
+    core.settle(sent.tx, "uncertain")
+    expect(await first).toEqual({ status: "rejected", reason: "uncertain" })
+    await core.flush()
+    expect(core.intents("discardAttachment")).toEqual([])
+    const second = press(other)
+    await staged()
+    const again = core.intents("sendMedia").at(-1)!
+    expect(again.tx).not.toBe(sent.tx)
+    expect(again.intent).toMatchObject({ chatId: other, attachmentId: sent.intent.attachmentId, clientKey: sent.intent.clientKey })
+    core.settle(again.tx, "accepted")
+    expect(await second).toEqual({ status: "accepted" })
+    drafts.dispose()
+  })
 })
 
 describe("composer attachments: size, length and preview before attachFile", () => {
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9])
 
-  const probed = (prober: AttachmentProber, extra: { probeTimeoutMs?: number; loadView?: () => void } = {}) => {
+  const probed = (prober: AttachmentProber, extra: { probeTimeoutMs?: number } = {}) => {
     const core = scriptedCore()
     let nextId = 0
     const attachments = createComposerAttachments({
@@ -505,7 +578,6 @@ describe("composer attachments: size, length and preview before attachFile", () 
       clock: core.time,
       newAttachmentId: () => (++nextId).toString(16).padStart(24, "0"),
       prober,
-      loadView: extra.loadView ?? false,
       ...(extra.probeTimeoutMs !== undefined ? { probeTimeoutMs: extra.probeTimeoutMs } : {}),
     })
     const tick = async (ms = 0) => {
@@ -515,33 +587,30 @@ describe("composer attachments: size, length and preview before attachFile", () 
     return { core, attachments, tick }
   }
 
-  it("shows the attachment at once, probes a task later, then posts attachFile with size and preview", async () => {
-    const calls: string[] = []
-    const { core, attachments, tick } = probed((_file, kind) => {
-      calls.push(kind)
-      return Promise.resolve({ width: 4032, height: 3024, preview: jpeg })
+  it("hands photos and documents over at once, undecoded: the core reads a photo's size and preview itself", async () => {
+    const asked: string[] = []
+    const { core, attachments, tick } = probed((probedFile) => {
+      asked.push((probedFile as File).name)
+      return Promise.resolve({})
     })
-    attachments.add([file("a.jpg", "image/jpeg")])
-    expect(attachments.items.peek()).toHaveLength(1)
-    expect(calls).toEqual([])
-    expect(core.intents("attachFile")).toEqual([])
+    attachments.add([file("a.jpg", "image/jpeg"), file("notes.pdf", "application/pdf")])
+    expect(core.intents("attachFile").map(({ intent }) => intent.fileName)).toEqual(["a.jpg", "notes.pdf"])
     await tick()
-    expect(calls).toEqual(["image"])
-    const [posted] = core.intents("attachFile").map(({ intent }) => intent)
-    expect(posted).toMatchObject({ width: 4032, height: 3024, preview: jpeg })
-    expect(posted?.as).toBeUndefined()
+    expect(asked).toEqual([])
   })
 
-  it("sends a video's size, length and poster frame", async () => {
+  it("shows a video at once, probes it a task later, then posts its size, length and preview", async () => {
     const { core, attachments, tick } = probed(() => Promise.resolve({ width: 1280, height: 720, duration: 12, preview: jpeg }))
     attachments.add([file("clip.mp4", "video/mp4")])
+    expect(attachments.items.peek()).toHaveLength(1)
+    expect(core.intents("attachFile")).toEqual([])
     await tick()
     expect(core.intents("attachFile")[0]?.intent).toMatchObject({ width: 1280, height: 720, duration: 12, preview: jpeg })
   })
 
   it("hands the file over without hints when the probe fails or takes too long", async () => {
     const failing = probed(() => Promise.reject(new Error("cannot decode")))
-    failing.attachments.add([file("a.heic", "image/png")])
+    failing.attachments.add([file("a.mov", "video/quicktime")])
     await failing.tick()
     expect(failing.core.intents("attachFile")[0]?.intent).not.toHaveProperty("width")
 
@@ -554,30 +623,26 @@ describe("composer attachments: size, length and preview before attachFile", () 
     expect(stuck.core.intents("attachFile")[0]?.intent).not.toHaveProperty("duration")
   })
 
-  it("drops a preview over the contract's limit, and never probes documents", async () => {
-    const kinds: string[] = []
-    const { core, attachments, tick } = probed((_file, kind) => {
-      kinds.push(kind)
-      return Promise.resolve({ width: 800, height: 600, preview: new Uint8Array(ATTACHMENT_PREVIEW_MAX_BYTES + 1) })
-    })
-    attachments.add([file("notes.pdf", "application/pdf")])
-    expect(core.intents("attachFile")).toHaveLength(1)
-    attachments.add([file("a.jpg", "image/jpeg")])
+  it("drops a preview over the contract's limit", async () => {
+    const { core, attachments, tick } = probed(() =>
+      Promise.resolve({ width: 800, height: 600, preview: new Uint8Array(ATTACHMENT_PREVIEW_MAX_BYTES + 1) }),
+    )
+    attachments.add([file("a.mp4", "video/mp4")])
     await tick()
-    expect(kinds).toEqual(["image"])
-    expect(core.intents("attachFile")[1]?.intent).not.toHaveProperty("preview")
+    expect(core.intents("attachFile")[0]?.intent).toMatchObject({ width: 800 })
+    expect(core.intents("attachFile")[0]?.intent).not.toHaveProperty("preview")
   })
 
   it("removed before its probe ends: nothing reaches the core, not even a discard", async () => {
     const { core, attachments, tick } = probed(() => Promise.resolve({ width: 800, height: 600 }))
-    attachments.add([file("a.jpg", "image/jpeg")])
+    attachments.add([file("a.mp4", "video/mp4")])
     attachments.remove(attachments.items.peek()[0]!.id)
     await tick()
     expect(core.intents("attachFile")).toEqual([])
     expect(core.intents("discardAttachment")).toEqual([])
   })
 
-  it("decodes one file at a time across every chat of the session", async () => {
+  it("decodes one video at a time across every chat of the session", async () => {
     const core = scriptedCore()
     let running = 0
     let most = 0
@@ -591,8 +656,8 @@ describe("composer attachments: size, length and preview before attachFile", () 
           resolve({ width: 10, height: 10 })
         })
       })
-    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls: fakeBlobUrls(), clock: core.time, prober: serialProber(prober), loadView: false })
-    drafts.forChat(chat).add([file("a.jpg", "image/jpeg"), file("b.jpg", "image/jpeg")])
+    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls: fakeBlobUrls(), clock: core.time, prober: serialProber(prober) })
+    drafts.forChat(chat).add([file("a.mp4", "video/mp4"), file("b.mp4", "video/mp4")])
     drafts.forChat("8" as ChatID).add([file("c.mp4", "video/mp4")])
     core.time.advance(0)
     await core.flush()
@@ -604,14 +669,6 @@ describe("composer attachments: size, length and preview before attachFile", () 
     expect(most).toBe(1)
     expect(core.intents("attachFile")).toHaveLength(3)
     drafts.dispose()
-  })
-
-  it("loads the strip's view on the first file, not before", () => {
-    let loads = 0
-    const { attachments } = probed(() => Promise.resolve({}), { loadView: () => (loads += 1) })
-    expect(loads).toBe(0)
-    attachments.add([file("notes.pdf", "application/pdf")])
-    expect(loads).toBe(1)
   })
 })
 
@@ -677,4 +734,30 @@ describe("composer attachments: upload activity", () => {
     attachments.dispose()
     expect(core.mediaSubs()).toEqual([])
   })
+})
+
+it("Return again in a chat opened again while its photo without words is on its way is the same message", async () => {
+  const { core, attachments, stage, ids } = setup()
+  attachments.add([file("a.jpg", "image/jpeg")])
+  await stage(ids()[0]!)
+  const texts: string[] = []
+  const send = attachments.wrapSend((request) => {
+    texts.push(request.text)
+    return { status: "rejected", reason: "invalid" }
+  })
+  const chatText = createChatText()
+  const open = () => createComposerController({ safeUrl: () => null, hasAttachments: attachments.hasAttachments, chatText, send })
+  const first = open()
+  first.followStored(null)
+  void first.send()
+  first.dispose()
+  const again = open()
+  again.followStored(null)
+  const answered = again.send()
+  await core.flush()
+  for (const { tx } of core.intents("sendMedia")) core.settle(tx, "accepted")
+  await answered
+  expect(core.intents("sendMedia")).toHaveLength(1)
+  expect(texts).toEqual([])
+  expect(again.error.peek()).toBeNull()
 })

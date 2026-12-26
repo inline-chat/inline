@@ -94,6 +94,8 @@ export type StoredMessageExtras = {
   replyQuote?: string
   via?: MessageVia
   subthread?: MessageSubthread
+  /** Not from the proto: its open edit waits for the connection (`host/overlay.ts`). */
+  editWaiting?: true
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +223,7 @@ export const photoInfo = (value: unknown): PhotoInfo | undefined => {
     id: photoId,
     ...opt("date", date != null && date > 0 ? date : undefined),
     ...opt("format", enumValue(photoFormat, photo.format)),
+    ...opt("transparent", flag(photo.transparent)),
     ...opt("fileUniqueId", nonEmpty(photo.fileUniqueId)),
     sizes,
     ...opt("stripped", thumb),
@@ -524,6 +527,9 @@ export const serviceContent = (value: unknown): ServiceContent | undefined => {
   if (kind === "pinnedMessage" && event) {
     return { kind: "pinnedMessage", ...opt("messageId", messageId(event.messageId)) }
   }
+  if (kind === "autoDelete" && event) {
+    return { kind: "autoDelete", period: count(event.period) ?? 0 }
+  }
   if (kind === "gridTranscript" && event) {
     return {
       kind: "gridTranscript",
@@ -597,6 +603,7 @@ const actionButton = (value: unknown): MessageActionButton | undefined => {
   return {
     actionId,
     text: text(action.text) ?? "",
+    ...opt("subtitle", nonEmpty(text(action.subtitle)?.trim())),
     style: enumValue(actionStyle, action.style) ?? "default",
     action: actionKind(action.action),
     ...(confirm

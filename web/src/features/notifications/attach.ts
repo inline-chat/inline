@@ -51,6 +51,8 @@ export type AttachNotificationsOptions = {
   readonly settings?: NotificationSettings
   /** The user's badge setting. Default on. */
   readonly badgeEnabled?: ReadSignal<boolean>
+  /** Whether a picture is on the device already (the sender's, for the notification). */
+  readonly pictureReady?: (url: string) => boolean
   /** Hook for notification sounds (Phase 3). */
   readonly onSound?: (event: NotificationSoundEvent) => void
 }
@@ -78,6 +80,7 @@ export const attachNotifications = (options: AttachNotificationsOptions): Notifi
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.contextId !== undefined ? { contextId: options.contextId } : {}),
     ...(options.settings ? { settings: options.settings } : {}),
+    ...(options.pictureReady ? { pictureReady: options.pictureReady } : {}),
     ...(options.onSound ? { onSound: options.onSound } : {}),
   })
   const prompt = createPermissionPrompt({

@@ -9,12 +9,8 @@ import {
 } from "@inline/composer"
 import { messageId, userId } from "@inline/ids"
 import { effect, manualTime, signal } from "@inline/reactive"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createComposerAutocomplete, type ComposerSuggestion } from "./autocomplete"
-import { createAutocompleteCursor } from "./autocomplete-cursor"
-
-/** The cursor without the popup view (the view needs the StyleX compiler). */
-const cursorChunk = { createAutocompleteCursor }
 import { createComposerModel, type ComposerModel, type ComposerModelOptions, type MessagePreview } from "./model"
 
 /**
@@ -52,6 +48,7 @@ const plain = (k: string, mods: Partial<KeyInput> = {}): KeyInput => ({
 
 let model: ComposerModel | undefined
 afterEach(() => {
+  vi.unstubAllGlobals()
   model?.dispose()
   model = undefined
 })
@@ -61,7 +58,6 @@ const setup = (overrides: Partial<ComposerModelOptions> = {}) => {
   const sent: SendRequest[] = []
   const settle: ((outcome: SendOutcome) => void)[] = []
   model = createComposerModel({
-    autocompleteChunk: cursorChunk,
     clock: time,
     safeUrl,
     platform: "mac",
@@ -87,7 +83,6 @@ describe("autocomplete list", () => {
     const accepted: AutocompleteItem[] = []
     let calls = 0
     const ac = createComposerAutocomplete({
-      chunk: cursorChunk,
       trigger,
       focused,
       suggest: (t) => {
@@ -115,8 +110,8 @@ describe("autocomplete list", () => {
     t.trigger.set(t.at("a"))
     expect(t.ac.suggestions.peek().map((s) => s.id)).toEqual(["1", "2", "3"])
     expect(t.ac.isOpen.peek()).toBe(true)
-    expect(t.ac.cursor.peek()!.listbox.activeId.peek()).toBe("1")
-    expect(t.ac.activeDescendant.peek()).toBe(t.ac.cursor.peek()!.listbox.optionDomId("1"))
+    expect(t.ac.listbox.activeId.peek()).toBe("1")
+    expect(t.ac.activeDescendant.peek()).toBe(t.ac.listbox.optionDomId("1"))
     t.dispose()
   })
 
@@ -124,11 +119,11 @@ describe("autocomplete list", () => {
     const t = make()
     t.trigger.set(t.at("a"))
     expect(t.ac.handleKey("previous")).toBe(true)
-    expect(t.ac.cursor.peek()!.listbox.activeId.peek()).toBe("1")
+    expect(t.ac.listbox.activeId.peek()).toBe("1")
     t.ac.handleKey("next")
     t.ac.handleKey("next")
     t.ac.handleKey("next")
-    expect(t.ac.cursor.peek()!.listbox.activeId.peek()).toBe("3")
+    expect(t.ac.listbox.activeId.peek()).toBe("3")
     expect(t.ac.handleKey("accept")).toBe(true)
     expect(t.accepted).toHaveLength(1)
     expect(t.accepted[0]).toMatchObject({ kind: "mention", label: "@Grace Hopper" })
@@ -139,10 +134,10 @@ describe("autocomplete list", () => {
     const t = make()
     t.trigger.set(t.at("a"))
     t.ac.handleKey("next")
-    expect(t.ac.cursor.peek()!.listbox.activeId.peek()).toBe("2")
+    expect(t.ac.listbox.activeId.peek()).toBe("2")
     t.trigger.set(t.at("l"))
     expect(t.ac.suggestions.peek().map((s) => s.id)).toEqual(["1", "2"])
-    expect(t.ac.cursor.peek()!.listbox.activeId.peek()).toBe("1")
+    expect(t.ac.listbox.activeId.peek()).toBe("1")
     t.dispose()
   })
 
@@ -150,14 +145,14 @@ describe("autocomplete list", () => {
     const rows = signal<ComposerSuggestion[]>(mentionRows("a"))
     const trigger = signal<Trigger | null>({ kind: "mention", query: "a", range: { from: 0, to: 2 } })
     const ac = createComposerAutocomplete({
-      chunk: cursorChunk, trigger, focused: signal(true), suggest: () => rows.get(), accept: () => true })
+      trigger, focused: signal(true), suggest: () => rows.get(), accept: () => true })
     const stop = effect(() => void ac.suggestions.get())
     ac.handleKey("next")
-    expect(ac.cursor.peek()!.listbox.activeId.peek()).toBe("2")
+    expect(ac.listbox.activeId.peek()).toBe("2")
     rows.set([...mentionRows("a"), { id: "4", title: "Alan Kay", item: { kind: "emoji", text: "x" } }])
-    expect(ac.cursor.peek()!.listbox.activeId.peek()).toBe("2")
+    expect(ac.listbox.activeId.peek()).toBe("2")
     rows.set(mentionRows("grace"))
-    expect(ac.cursor.peek()!.listbox.activeId.peek()).toBe("3")
+    expect(ac.listbox.activeId.peek()).toBe("3")
     stop()
     ac.dispose()
   })
@@ -190,7 +185,6 @@ describe("autocomplete list", () => {
     expect(t.ac.accept("3")).toBe(true)
     expect(t.ac.accept("nope")).toBe(false)
     const broken = createComposerAutocomplete({
-      chunk: cursorChunk,
       trigger: signal<Trigger | null>(t.at("a")),
       focused: signal(true),
       suggest: () => {
@@ -219,7 +213,6 @@ describe("autocomplete list", () => {
       onAutocompleteKey: (k) => ac?.handleKey(k) ?? false,
     })
     ac = createComposerAutocomplete({
-      chunk: cursorChunk,
       trigger: composer.autocomplete,
       focused,
       suggest: (t) => mentionRows(t.query),
@@ -229,7 +222,7 @@ describe("autocomplete list", () => {
     composer.insertText("@a")
     expect(ac.isOpen.peek()).toBe(true)
     expect(composer.handleKeyDown(plain("ArrowDown"))).toBe(true)
-    expect(ac.cursor.peek()!.listbox.activeId.peek()).toBe("2")
+    expect(ac.listbox.activeId.peek()).toBe("2")
     expect(composer.handleKeyDown(plain("Enter"))).toBe(true)
     expect(sent).toHaveLength(0)
     expect(composer.doc.peek().text).toBe("@Alan Turing ")
@@ -306,6 +299,17 @@ describe("composer model", () => {
     model.composer.handleKeyDown(plain("Enter"))
     expect(sent).toHaveLength(0)
     expect(model.composer.doc.peek().text).toBe("x\n")
+    model.composer.handleKeyDown(plain("Enter", { metaKey: true }))
+    expect(sent).toHaveLength(1)
+  })
+
+  it("makes a new line of Return on a touch device, whatever the preference; Mod+Return sends", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(hover: none) and (pointer: coarse)" }))
+    const { model, sent } = setup({ sendKey: signal<SendKey>("enter") })
+    model.composer.insertText("Hi Ann,")
+    model.composer.handleKeyDown(plain("Enter"))
+    expect(model.composer.doc.peek().text).toBe("Hi Ann,\n")
+    expect(sent).toHaveLength(0)
     model.composer.handleKeyDown(plain("Enter", { metaKey: true }))
     expect(sent).toHaveLength(1)
   })
@@ -387,50 +391,5 @@ describe("suggestion accept hook", () => {
     m.composer.insertText("@ad")
     expect(m.autocomplete.accept("1")).toBe(true)
     expect(m.composer.doc.peek().entities).toEqual([{ type: "mention", offset: 0, length: 13, userId: userId("1") }])
-  })
-})
-
-describe("the autocomplete chunk loads on the first trigger", () => {
-  const lazySetup = () => {
-    let arrive!: (chunk: { createAutocompleteCursor: typeof createAutocompleteCursor }) => void
-    let loads = 0
-    const focused = signal(true)
-    const ctx = setup({
-      autocompleteChunk: () => {
-        loads += 1
-        return new Promise((resolve) => (arrive = resolve))
-      },
-    })
-    // The editor is focused (the surface part would say so).
-    return { ...ctx, focused, loads: () => loads, arrive: (c = cursorChunk) => arrive(c) }
-  }
-
-  it("does not load it for plain typing; loads once on the first @, with the list closed and keys plain until it arrives", async () => {
-    const t = lazySetup()
-    t.model.composer.insertText("hello")
-    expect(t.loads()).toBe(0)
-    expect(t.model.autocomplete.cursor.peek()).toBeNull()
-    t.model.composer.insertText(" @al")
-    expect(t.loads()).toBe(1)
-    expect(t.model.autocomplete.suggestions.peek().map((r) => r.id)).toEqual(["2"])
-    expect(t.model.autocomplete.isOpen.peek()).toBe(false)
-    // A key typed before the chunk arrives keeps its plain meaning and its order.
-    expect(t.model.composer.handleKeyDown(plain("ArrowDown"))).toBe(false)
-    t.model.composer.insertText("a")
-    t.model.composer.insertText("n")
-    expect(t.model.composer.doc.peek().text).toBe("hello @alan")
-    t.model.composer.insertText(" ")
-    t.model.composer.insertText("@")
-    expect(t.loads()).toBe(1)
-    t.arrive()
-    await flush()
-    expect(t.model.autocomplete.cursor.peek()).not.toBeNull()
-    expect(t.model.composer.doc.peek().text).toBe("hello @alan @")
-  })
-
-  it("makes the cursor in the same task as the trigger when the chunk is already here", () => {
-    const { model: m } = setup({ autocompleteChunk: cursorChunk })
-    m.composer.insertText("@a")
-    expect(m.autocomplete.cursor.peek()).not.toBeNull()
   })
 })

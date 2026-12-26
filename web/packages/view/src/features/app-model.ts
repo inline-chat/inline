@@ -17,7 +17,7 @@ import type { UserID } from "@inline/ids"
 import { effect, scope, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { KeyboardDispatcher } from "../commands/keyboard"
 import type { KeyEventLike } from "../commands/shortcut"
-import type { Platform } from "../commands/platform"
+import type { OS } from "../commands/platform"
 import { CommandRegistry } from "../commands/registry"
 import { AccountSession, type AccountSessionOptions } from "./account-session"
 
@@ -56,11 +56,16 @@ export type AppModelOptions<S extends SignInModelLike> = {
   readonly session: Omit<AccountSessionOptions, "userId" | "token" | "registry">
   /**
    * Erases what the app keeps for an account outside the core's replica
-   * (boot snapshot, media cache, service worker caches). Runs after the
+   * (boot snapshot, media cache). Runs after the
    * session is closed, in every tab where the account ends, so it must be
    * idempotent. Errors are ignored: the user is already signed out.
    */
   readonly eraseAccountData?: (userId: UserID) => Promise<void>
+  /**
+   * The account's sign-in cannot be read, so its session closes, and nothing
+   * is erased: save now what only this page has.
+   */
+  readonly keepAccount?: () => void
   /**
    * Signs out here. The app passes `signOut` from `@inline/auth/flows` with
    * the API (server revoke, then `AuthStore.logout`), without its own
@@ -68,7 +73,7 @@ export type AppModelOptions<S extends SignInModelLike> = {
    * end. Default: `authStore.logout()`.
    */
   readonly signOut?: () => Promise<unknown>
-  readonly platform: Platform
+  readonly platform: OS
   /** A character typed outside any field with no command bound (focus the composer). */
   readonly onTypeToFocus?: (event: KeyEventLike) => void
 }
@@ -141,7 +146,7 @@ export class AppModel<S extends SignInModelLike = SignInModelLike> {
 
     if (phase.kind === "signedIn") {
       if (target && target.userId === phase.session.userId) return
-      this.#endAccount(phase.session)
+      this.#endAccount(phase.session, state.status !== "storageUnavailable")
       return
     }
     if (target) {
@@ -178,17 +183,19 @@ export class AppModel<S extends SignInModelLike = SignInModelLike> {
     })
   }
 
-  #endAccount(session: AccountSession) {
+  /** Without `erase` the account was not signed out of, only not readable now: it stays on the device for the next start. */
+  #endAccount(session: AccountSession, erase: boolean) {
     const userId = session.userId
     this.#stopSessionWatch?.()
     this.#stopSessionWatch = undefined
+    if (!erase) this.#options.keepAccount?.()
     this.#phase.set({ kind: "signingOut", userId })
     // The session's end resolves when the core has erased the account's
     // storage (or the bounded wait ran out): a new sign-in must not open
     // storage that is still being erased.
-    const ended = Promise.resolve(session.end({ erase: true })).catch(() => {})
-    const erase = this.#options.eraseAccountData
-    const erased = erase ? erase(userId).catch(() => {}) : Promise.resolve()
+    const ended = erase ? Promise.resolve(session.end({ erase: true })).catch(() => {}) : session.dispose()
+    const eraseData = erase ? this.#options.eraseAccountData : undefined
+    const erased = eraseData ? eraseData(userId).catch(() => {}) : Promise.resolve()
     this.#pending = Promise.all([ended, erased]).then(() => {
       if (this.#disposed) return
       this.#phase.set({ kind: "signedOut", signIn: this.#options.createSignIn() })

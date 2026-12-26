@@ -12,7 +12,7 @@
  * Framework-free.
  */
 
-import type { AccountNotificationMode, RowKey, SettingsRow } from "@inline/core-protocol"
+import type { AccountNotificationMode, RowKey, SettingsRow, UserSettingsPatch, UserSettingsValue } from "@inline/core-protocol"
 import { computed, type ReadSignal, type StoreClient } from "@inline/reactive"
 import { actionHandle, type ActionHandle, type IntentTracker } from "./intent-outcome"
 
@@ -64,12 +64,35 @@ export class AccountSettings {
 
   #discoverable: ReadSignal<boolean> | undefined
 
+  /** Whether a reaction to one of the account's messages notifies (Mac Notify Me For > Reactions). Default on, as on the server. */
+  get reactionNotifications(): ReadSignal<boolean> {
+    return (this.#reactions ??= computed(() => this.row.get()?.notifications?.reactions ?? true))
+  }
+
+  #reactions: ReadSignal<boolean> | undefined
+
+  setReactionNotifications(on: boolean): ActionHandle {
+    return this.#notifications({ reactions: on })
+  }
+
   /** Whether voice messages the account sends are transcribed (Mac Privacy > Voice Messages). Default on. */
   get transcribeVoiceMessages(): ReadSignal<boolean> {
     return (this.#transcribes ??= computed(() => this.row.get()?.privacy?.transcribeVoiceMessages ?? true))
   }
 
   #transcribes: ReadSignal<boolean> | undefined
+
+  /** Whether everyone sees the account's local time, or nobody (Mac Privacy > Time Zone). Default on. */
+  get shareTimeZone(): ReadSignal<boolean> {
+    return (this.#sharesTime ??= computed(() => this.row.get()?.privacy?.shareTimeZone ?? true))
+  }
+
+  #sharesTime: ReadSignal<boolean> | undefined
+
+  /** The people the rule makes an exception for stay as they are. */
+  setShareTimeZone(on: boolean): ActionHandle {
+    return this.#privacy({ shareTimeZone: on })
+  }
 
   setAppearInGlobalSearch(on: boolean): ActionHandle {
     return this.#privacy({ appearInGlobalSearch: on })
@@ -79,7 +102,7 @@ export class AccountSettings {
     return this.#privacy({ transcribeVoiceMessages: on })
   }
 
-  #privacy(patch: { appearInGlobalSearch?: boolean; transcribeVoiceMessages?: boolean }): ActionHandle {
+  #privacy(patch: NonNullable<UserSettingsPatch["privacy"]>): ActionHandle {
     const { client, intents } = this.#session
     return actionHandle(client.intent({ kind: "updateUserSettings", patch: { privacy: patch } }), "change your privacy", {
       store: client.store,
@@ -89,12 +112,15 @@ export class AccountSettings {
 
   /** Change the account-wide mode. The core keeps it through restarts and retries until the server has it. */
   setNotificationMode(mode: AccountNotificationMode): ActionHandle {
+    return this.#notifications({ mode, disableDmNotifications: mode === "onlyMentions" })
+  }
+
+  #notifications(patch: NonNullable<UserSettingsValue["notifications"]>): ActionHandle {
     const { client, intents } = this.#session
-    return actionHandle(
-      client.intent({ kind: "updateUserSettings", patch: { notifications: { mode, disableDmNotifications: mode === "onlyMentions" } } }),
-      "change your notifications",
-      { store: client.store, ...(intents ? { tracker: intents } : {}) },
-    )
+    return actionHandle(client.intent({ kind: "updateUserSettings", patch: { notifications: patch } }), "change your notifications", {
+      store: client.store,
+      ...(intents ? { tracker: intents } : {}),
+    })
   }
 
   dispose(): void {

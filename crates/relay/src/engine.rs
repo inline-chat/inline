@@ -278,6 +278,8 @@ pub struct Relay {
     soft_warned: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Since when the agent shows as typing, and in which lane chats.
     typing: std::sync::Mutex<TypingShown>,
+    /// See [`Relay::with_other_chats`].
+    other_chats: bool,
 }
 
 #[derive(Default)]
@@ -317,7 +319,21 @@ impl Relay {
             down_since: Default::default(),
             soft_warned: Default::default(),
             typing: Default::default(),
+            other_chats: false,
         }
+    }
+
+    /// Lets the agent answer in chats other than the owner's DM and its
+    /// threads. Off in every bridge for now: whoever asks elsewhere is told
+    /// so, the agent isn't asked, and nothing from it is posted there.
+    pub fn with_other_chats(mut self) -> Self {
+        self.other_chats = true;
+        self
+    }
+
+    /// Whether the agent answers outside the owner's DM.
+    pub fn answers_other_chats(&self) -> bool {
+        self.other_chats
     }
 
     /// Tells the owner in the DM, once per sign-out, that the connector
@@ -647,6 +663,7 @@ impl Relay {
                     .store
                     .kv_get(&format!("guest.root:{lane}"))?
                     .and_then(|value| value.parse::<i64>().ok())
+                    && self.lane_answered(chat_id)?
                 {
                     {
                         let mut shown = self.typing.lock().expect("typing lock");
@@ -720,13 +737,13 @@ impl Relay {
         let mut guests: Vec<i64> = Vec::new();
         if active && self.connector.capabilities().turns {
             let since = now() - GUEST_ROUTE_SECONDS;
-            let open: Vec<Option<i64>> = self
+            let open = self
                 .turns()?
                 .open
-                .iter()
+                .into_iter()
                 .filter(|open| open.at >= since)
-                .map(|open| open.guest.as_ref().map(|guest| guest.chat_id))
-                .collect();
+                .map(|open| Ok(self.answered_there(open.guest)?.map(|guest| guest.chat_id)))
+                .collect::<RelayResult<Vec<Option<i64>>>>()?;
             if !open.is_empty() {
                 owner = open.iter().any(Option::is_none);
                 guests = open.into_iter().flatten().collect();
@@ -2259,6 +2276,12 @@ impl Relay {
         if text.trim().is_empty() || self.store.kv_get(&seen)?.is_some() {
             return Ok(());
         }
+        if !threaded && !self.other_chats {
+            self.only_answers_owner(chat_id, message_id, sender_name.is_none())
+                .await?;
+            self.store.kv_set(&seen, "1")?;
+            return Ok(());
+        }
         let target = serde_json::to_string(&GuestTarget {
             chat_id,
             message_id,
@@ -2287,6 +2310,15 @@ impl Relay {
                     return Ok(());
                 }
             }
+        }
+        // Someone else may have opened this thread's remote one before an
+        // update. It is the owner's from their first message on.
+        if let Some(root) = &thread_root
+            && threaded
+            && !self.lane_answered(chat_id)?
+        {
+            self.store
+                .kv_set(&format!("guest.remote:{root}"), &target)?;
         }
         let request_id = correlation_id(
             &format!("{}\0guest\0{chat_id}", self.config.request_salt),
@@ -2340,6 +2372,77 @@ impl Relay {
         }
         self.store.kv_set(&seen, "1")?;
         Ok(())
+    }
+
+    /// Tells whoever asked in another chat that the agent answers its owner
+    /// only, for now.
+    async fn only_answers_owner(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        asked_by_owner: bool,
+    ) -> RelayResult<()> {
+        let owner = if asked_by_owner {
+            "you".to_owned()
+        } else {
+            let name = self.inline.first_name(self.config.owner_user_id).await;
+            name.unwrap_or_else(|| "my owner".to_owned())
+        };
+        let post = InlinePost {
+            text: render::owner_only(&owner),
+            reply_to: Some(message_id),
+            key: format!("owner-only:{chat_id}:{message_id}"),
+            file: None,
+            buttons: Vec::new(),
+            silent: true,
+            as_owner: false,
+        };
+        match self.inline.post_in(chat_id, &post).await {
+            // A chat the bot can't write in must not hold back the owner's DM.
+            Err(error) if !error.is_transient() => {
+                log::warn!(target: "inline::bridge::relay", "asker not told: {error}");
+                Ok(())
+            }
+            result => Ok(result.map(|_| ())?),
+        }
+    }
+
+    /// `target` if the agent's answers are posted there. In another chat they
+    /// aren't, also when it was asked there before an update: they are the
+    /// owner's then, like everything else it says.
+    fn answered_there(&self, target: Option<GuestTarget>) -> RelayResult<Option<GuestTarget>> {
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let answered = match target.message_id {
+            // An answer to a chat's lane as a whole (see `pending_in_chat`).
+            0 => self.lane_answered(target.chat_id)?,
+            _ => self.other_chats || target.threaded,
+        };
+        Ok(answered.then_some(target))
+    }
+
+    /// [`Relay::answered_there`] for a chat's remote thread: it belongs to
+    /// where the message that opened it was written.
+    fn lane_answered(&self, chat_id: i64) -> RelayResult<bool> {
+        if self.other_chats {
+            return Ok(true);
+        }
+        let Some(root) = self.store.kv_get(&format!("guest.thread:{chat_id}"))? else {
+            return Ok(false);
+        };
+        Ok(self
+            .sent_from(&root)?
+            .is_some_and(|opener| opener.threaded && opener.message_id != 0))
+    }
+
+    /// Where a message on the agent's network came from, when that was
+    /// outside the owner's DM itself.
+    fn sent_from(&self, remote_id: &str) -> RelayResult<Option<GuestTarget>> {
+        Ok(self
+            .store
+            .kv_get(&format!("guest.remote:{remote_id}"))?
+            .and_then(|value| serde_json::from_str(&value).ok()))
     }
 
     /// Sends the header that roots a chat's remote thread and remembers it.
@@ -2587,6 +2690,15 @@ impl Relay {
                 return Ok(true);
             };
             let rendered = text_hash(&text);
+            if self.answered_there(self.sent_from(&message.id)?)?.is_none() {
+                // It stays there as it was. What the agent wrote since goes to
+                // the owner, like every other answer.
+                let more = reply.rendered != rendered
+                    && !message.deleted
+                    && !message.text.trim().is_empty();
+                let with_owner = self.store.link(&message.id, part::TEXT)?.is_some();
+                return Ok(!more && !with_owner);
+            }
             if reply.rendered != rendered && !message.text.trim().is_empty() {
                 if let Err(error) = self
                     .inline
@@ -2614,12 +2726,6 @@ impl Relay {
         {
             return Ok(false);
         }
-        let stored = |key: &str| -> RelayResult<Option<GuestTarget>> {
-            Ok(self
-                .store
-                .kv_get(key)?
-                .and_then(|value| serde_json::from_str::<GuestTarget>(&value).ok()))
-        };
         let target = match (message.reply_to.as_deref(), turn) {
             // An answer to a lane's header belongs to that chat: to its one
             // waiting request, or to the chat itself when several wait.
@@ -2638,7 +2744,7 @@ impl Relay {
             }
             // A reply goes where its parent came from: a guest, or the owner.
             (Some(parent), _) => {
-                let target = stored(&format!("guest.remote:{parent}"))?;
+                let target = self.sent_from(parent)?;
                 if target.is_some() {
                     self.store
                         .kv_delete(&format!("{GUEST_PENDING_PREFIX}{parent}"))?;
@@ -2662,7 +2768,7 @@ impl Relay {
                 None => None,
             },
         };
-        let Some(target) = target else {
+        let Some(target) = self.answered_there(target)? else {
             return Ok(false);
         };
         if self.answered_with_tools(&target).await {

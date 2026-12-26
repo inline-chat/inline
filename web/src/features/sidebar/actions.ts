@@ -6,7 +6,7 @@
  */
 
 import type { MenuEntry } from "@inline/ui"
-import type { SidebarItem } from "@inline/view/features"
+import { activityBadge, type SidebarItem } from "@inline/view/features"
 
 export type SidebarAction =
   | {
@@ -167,7 +167,7 @@ export type BasicActionHandlers = {
   /** Keep in Sidebar, for a temporary row. */
   readonly keep?: (item: SidebarItem) => void
   readonly copyLink?: (item: SidebarItem) => void
-  /** The row is shown only because it is selected (rule 7). TODO(contract): `SidebarItem.open`. */
+  /** The row is shown only because it is selected. TODO(contract): `SidebarItem.open`. */
   readonly isTemporary?: (item: SidebarItem) => boolean
   /** TODO(contract): `SidebarItem.archived`. */
   readonly isArchived?: (item: SidebarItem) => boolean
@@ -195,10 +195,11 @@ export const basicActions = (item: SidebarItem, handlers: BasicActionHandlers): 
     if (handlers.togglePin) {
       actions.push({ id: "pin", label: item.pinned ? "Unpin" : "Pin", run: () => handlers.togglePin?.(item) })
     }
-    if (item.hasUnread && handlers.markRead) {
-      actions.push({ id: "read", label: "Mark Read", run: () => handlers.markRead?.(item) })
-    } else if (!item.hasUnread && handlers.markUnread) {
-      actions.push({ id: "read", label: "Mark Unread", run: () => handlers.markUnread?.(item) })
+    const unread = item.hasUnread || activityBadge(item) !== undefined
+    if (unread && handlers.markRead) {
+      actions.push({ id: "read", label: "Mark as Read", run: () => handlers.markRead?.(item) })
+    } else if (!unread && handlers.markUnread) {
+      actions.push({ id: "read", label: "Mark as Unread", run: () => handlers.markUnread?.(item) })
     }
     if (handlers.close) actions.push({ id: "close", label: "Close from Sidebar", run: () => handlers.close?.(item) })
     if (handlers.toggleArchive) {

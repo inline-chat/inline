@@ -7,7 +7,7 @@ import Observation
 @MainActor
 public enum AgentControlErrors {
   public static var report: @MainActor (String) -> Void = { _ in }
-  /// The bot's reply to a Stop or Resume ("Nothing is running."), as an informational toast.
+  /// The bot's reply to a Stop ("Nothing is running."), as an informational toast.
   public static var notice: @MainActor (String) -> Void = { _ in }
 }
 
@@ -16,7 +16,7 @@ public enum AgentControlErrors {
 /// While the draft would reach an Agent in Detailed mode, Compose shows the
 /// Agent, its folder, context, model and reasoning, like the empty-page
 /// Compose. Friendly mode shows nothing, and the plus menu can
-/// hide the row. A stop or resume circle sits beside the send button while an
+/// hide the row. A stop circle sits beside the send button while an
 /// Agent's turn runs in this chat. The output mode itself is never set here;
 /// it lives in the toolbar's Agent Settings.
 @MainActor
@@ -38,8 +38,8 @@ public final class ComposeAgentChainModel: ObservableObject {
   /// Eligible and not hidden from the plus menu: the row shows.
   @Published public private(set) var isAvailable = false
   @Published public private(set) var isHidden: Bool
-  /// The Agent work the stop or resume circle controls: the target's when it
-  /// runs or is paused, else any running in this chat.
+  /// The Agent work the stop circle controls: the target's when it runs, else
+  /// any running in this chat.
   @Published public private(set) var runWork: AgentWorkState?
   @Published public private(set) var botUserInfo: UserInfo?
   @Published public private(set) var catalog: AgentConfigurationCatalogSnapshot?
@@ -155,10 +155,7 @@ public final class ComposeAgentChainModel: ObservableObject {
     let targetState = target.flatMap { target in
       states.first(where: { $0.key.botUserID == target.botUserID })
     }
-    // Paused work keeps its resume circle without a mention in the draft.
-    let next = targetState.flatMap { $0.runState.isActive || $0.runState == .paused ? $0 : nil }
-      ?? states.first(where: { $0.runState.isActive })
-      ?? states.first(where: { $0.runState == .paused })
+    let next = Self.runWork(in: states, targetBotUserID: target?.botUserID)
     if next != runWork {
       runWork = next
       if let next { AgentGrantStore.shared.ensureLoaded(botUserID: next.key.botUserID) }
@@ -169,6 +166,13 @@ public final class ComposeAgentChainModel: ObservableObject {
       settings?.refreshSelected()
     }
     targetWasActive = targetActive
+  }
+
+  /// The running work among a chat's agents that Stop controls. Work an older
+  /// bridge paused isn't running: the next message goes on.
+  static func runWork(in states: [AgentWorkState], targetBotUserID: Int64?) -> AgentWorkState? {
+    let running = states.filter(\.runState.isActive)
+    return running.first(where: { $0.key.botUserID == targetBotUserID }) ?? running.first
   }
 
   // MARK: Resolution
@@ -653,7 +657,7 @@ public final class ComposeAgentChainModel: ObservableObject {
     settingsDocument?.sections.flatMap(\.items) ?? []
   }
 
-  // MARK: Stop and resume
+  // MARK: Stop
 
   @Published public private(set) var isControlling = false
 
@@ -661,8 +665,8 @@ public final class ComposeAgentChainModel: ObservableObject {
     ObjectCache.shared.getCachedUser(id: work.key.botUserID)?.user.firstName ?? String(localized: "Agent")
   }
 
-  /// Nil when the viewer may stop or resume this work; grants not loaded
-  /// yet count as allowed and the server decides.
+  /// Nil when the viewer may stop this work; grants not loaded yet count as
+  /// allowed and the server decides.
   public func controlDisabledReason(_ work: AgentWorkState) -> String? {
     let access = AgentGrantStore.shared.access(botUserID: work.key.botUserID)
     return MessageActionPresentation.disabledReason(
@@ -673,10 +677,9 @@ public final class ComposeAgentChainModel: ObservableObject {
     )
   }
 
-  /// Stops a running turn, or resumes paused work.
-  public func toggleRun() {
+  /// Stops the running turn. The next message goes on in the same session.
+  public func stopRun() {
     guard let work = runWork, !isControlling, work.runState != .stopping else { return }
-    let op: InlineProtocol.AgentSessionControl = work.runState == .paused ? .resume : .stop
     isControlling = true
     let pressedAt = Date()
     Task { @MainActor [weak self] in
@@ -686,7 +689,7 @@ public final class ComposeAgentChainModel: ObservableObject {
           method: .controlAgentSession,
           input: .controlAgentSession(.with {
             $0.agentSessionID = work.sessionID
-            $0.op = op
+            $0.op = .stop
           })
         )
         // The bot answers the control like a button: show what it said.

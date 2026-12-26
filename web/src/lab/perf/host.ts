@@ -13,7 +13,7 @@
  * a journey measures, and renders its table between journeys); the service
  * worker controls both documents; the frame's size is the app's window size;
  * and the app's module instances are its own, so the lab cannot install a
- * render counter inside it (see "Needs" in the README).
+ * render counter inside it.
  */
 
 import type { CoreResource } from "@inline/core-protocol"
@@ -84,6 +84,7 @@ export class AppFrame {
     this.iframe.src = `/${search}`
     await withTimeout(loaded, BOOT_TIMEOUT_MS, "the app frame to load")
     await this.waitReady()
+    await this.#quiet()
   }
 
   /** Reload the app's current page (its own URL, `/c/<id>` when a chat is open); the demo choice is remembered for the tab. */
@@ -92,6 +93,12 @@ export class AppFrame {
     this.win().location.reload()
     await withTimeout(loaded, BOOT_TIMEOUT_MS, "the app frame to reload")
     await this.waitReady()
+    await this.#quiet()
+  }
+
+  /** Nobody in the demo types or answers while something is measured. A reload starts them again. */
+  async #quiet(): Promise<void> {
+    await this.demo().send({ kind: "activity", level: "off" })
   }
 
   #nextLoad(): Promise<void> {
@@ -145,7 +152,7 @@ export class AppFrame {
   }
 
   // -------------------------------------------------------------------------
-  // The app's surfaces, found by the attributes their READMEs document
+  // The app's surfaces, found by their attributes
 
   /** The focused pane's message list scroller (`[data-timeline-scroller]`). One pane is assumed. */
   scroller(): HTMLElement | null {

@@ -107,4 +107,28 @@ describe("media core", () => {
     await core.updateSettings({ ...core.settings, cacheBudgetBytes: 1_500 })
     expect(core.cache.usage().bytes).toBe(1_000)
   })
+
+  it("has its settings again the next time, and starts with the usual ones where they cannot be read", async () => {
+    const { open, store } = setup()
+    const core = await open("acct1")
+    await core.updateSettings({ ...core.settings, cacheBudgetBytes: 1_500 })
+    await core.cache.put({ fileUniqueId: "file-111111", variant: "file" }, testBytes(1_000))
+    core.close()
+    const again = await open("acct1")
+    expect(again.settings.cacheBudgetBytes).toBe(1_500)
+    await again.cache.put({ fileUniqueId: "file-222222", variant: "file" }, testBytes(1_000))
+    expect(again.cache.usage().bytes).toBe(1_000)
+    again.close()
+    const path = (await store.list("accounts/acct1/")).find((file) => file.path.endsWith("settings.json"))!.path
+    await store.write(path, new TextEncoder().encode("{not json"))
+    expect((await open("acct1")).settings.cacheBudgetBytes).toBe(1_000_000_000)
+  })
+
+  it("clears what nothing holds", async () => {
+    const { open } = setup()
+    const core = await open("acct1")
+    await core.cache.put({ fileUniqueId: "file-111111", variant: "file" }, testBytes(1_000))
+    await core.cache.clear()
+    expect(core.cache.usage().bytes).toBe(0)
+  })
 })

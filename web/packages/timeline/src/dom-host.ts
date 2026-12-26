@@ -353,9 +353,15 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
     setScrollOffset: offset.write,
     animateScroll: (to, animation, done) => {
       offset.stop()
-      return animateOffset(frames, clock, offset.read, offset.write, to, animation, done)
+      // Someone who asked for less motion is there at once; the row's flash says where they are.
+      const still = view?.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+      return animateOffset(frames, clock, offset.read, offset.write, to, still ? { ...animation, duration: 0 } : animation, done)
     },
     ...(holds ? { gestureReach: GESTURE_REACH_PX } : {}),
+    holdsSelection: () => {
+      const selection = doc.getSelection()
+      return !!selection && !selection.isCollapsed && selection.rangeCount > 0 && selection.getRangeAt(0).intersectsNode(content)
+    },
     subscribe: (listener) => {
       listeners.add(listener)
       return () => {

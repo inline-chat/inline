@@ -1,9 +1,40 @@
-/** Settings page icons: 16px line drawings in `currentColor`, decorative (the title names the page). */
+/** The Mac settings' icons: a white symbol on a colored tile. Decorative, the title names the page. */
 
-import type { JSX } from "@solidjs/web"
-import type { SettingsIcon } from "./catalog"
+import { sx } from "@inline/ui/solid"
+import * as stylex from "@stylexjs/stylex"
+import type { SettingsPageId } from "./catalog"
+import sessions from "./icons/activesessions.webp"
+import appearance from "./icons/appearance.webp"
+import bots from "./icons/bots.webp"
+import data from "./icons/datastorage.webp"
+import general from "./icons/general.webp"
+import hotkeys from "./icons/hotkeys.webp"
+import notifications from "./icons/notifications.webp"
+import privacy from "./icons/privacy.webp"
+import updates from "./icons/updates.webp"
 
-function Glyph(props: { children: JSX.Element }) {
+const symbols: Record<Exclude<SettingsPageId, "account">, string> = {
+  general,
+  appearance,
+  notifications,
+  privacy,
+  data,
+  sessions,
+  bots,
+  hotkeys,
+  updates,
+}
+
+/** Account has the person's photo instead. */
+export function PageIcon(props: { page: Exclude<SettingsPageId, "account"> }) {
+  return (
+    <span aria-hidden="true" {...sx(styles.tile, tiles[props.page])}>
+      <img src={symbols[props.page]} alt="" width="16" height="16" draggable="false" {...stylex.attrs(styles.symbol)} />
+    </span>
+  )
+}
+
+export function BackIcon() {
   return (
     <svg
       aria-hidden="true"
@@ -12,69 +43,60 @@ function Glyph(props: { children: JSX.Element }) {
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
-      stroke-width="1.3"
+      stroke-width="1.5"
       stroke-linecap="round"
       stroke-linejoin="round"
+      {...stylex.attrs(styles.directional)}
     >
-      {props.children}
+      <path d="M10 3.5 5.5 8l4.5 4.5" />
     </svg>
   )
 }
 
-/** Functions, not elements: a Solid element is a DOM node and can be in one place at a time. */
-const paths: Record<SettingsIcon, () => JSX.Element> = {
-  account: () => (
-    <>
-      <circle cx="8" cy="5.5" r="2.5" />
-      <path d="M3 13.5c.6-2.4 2.6-3.8 5-3.8s4.4 1.4 5 3.8" />
-    </>
-  ),
-  general: () => (
-    <>
-      <circle cx="8" cy="8" r="2.2" />
-      <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1" />
-    </>
-  ),
-  appearance: () => (
-    <>
-      <circle cx="8" cy="8" r="6" />
-      <path d="M8 2a6 6 0 0 0 0 12z" fill="currentColor" stroke="none" />
-    </>
-  ),
-  notifications: () => (
-    <>
-      <path d="M4 11V7.5a4 4 0 0 1 8 0V11l1 1.2H3z" />
-      <path d="M6.6 14a1.5 1.5 0 0 0 2.8 0" />
-    </>
-  ),
-  data: () => (
-    <>
-      <ellipse cx="8" cy="4" rx="5" ry="2" />
-      <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" />
-    </>
-  ),
-  shortcuts: () => (
-    <>
-      <rect x="1.8" y="4" width="12.4" height="8" rx="1.5" />
-      <path d="M4.5 6.5h.01M7 6.5h.01M9.5 6.5h.01M12 6.5h-.01M5 9.5h6" />
-    </>
-  ),
-  about: () => (
-    <>
-      <circle cx="8" cy="8" r="6" />
-      <path d="M8 7.2V11M8 5h.01" />
-    </>
-  ),
-}
-
-export function PageIcon(props: { icon: SettingsIcon }) {
-  return <Glyph>{paths[props.icon]()}</Glyph>
-}
-
-export function BackIcon() {
+export function ForwardIcon() {
   return (
-    <Glyph>
-      <path d="M10 3.5 5.5 8l4.5 4.5" />
-    </Glyph>
+    <svg
+      aria-hidden="true"
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      {...stylex.attrs(styles.directional)}
+    >
+      <path d="M4.5 2.5 8 6l-3.5 3.5" />
+    </svg>
   )
 }
+
+// `SettingsCategory` on the Mac.
+const styles = stylex.create({
+  tile: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    inlineSize: "22px",
+    blockSize: "22px",
+    borderRadius: "23.5%",
+    boxShadow: "inset 0 0 0 0.5px rgb(0 0 0 / 0.08)",
+  },
+  symbol: { display: "block", inlineSize: "16px", blockSize: "16px" },
+  // They point back and forward in either direction.
+  directional: { transform: { default: null, ":dir(rtl)": "scaleX(-1)" } },
+})
+
+const tiles = stylex.create({
+  general: { backgroundColor: "#a2a2a6" },
+  appearance: { backgroundColor: "#7a79ea" },
+  notifications: { backgroundColor: "#ff665d" },
+  privacy: { backgroundColor: "#369aff" },
+  data: { backgroundColor: "#51d1c1" },
+  sessions: { backgroundColor: "#a2a2a6" },
+  bots: { backgroundColor: "#867fff" },
+  hotkeys: { backgroundColor: "#ededf0" },
+  updates: { backgroundColor: "#55d976" },
+})

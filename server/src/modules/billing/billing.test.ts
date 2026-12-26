@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createHmac } from "node:crypto"
-import { findPlan, listPeriodUsdCents, prepaidEnd } from "./catalog"
+import { findPlan, listMonthlyUsdCents, listPeriodUsdCents, prepaidEnd } from "./catalog"
 import { loadCheckoutConfig } from "./checkoutClient"
 import { badgeForPlan, CREDIT_RENEWAL_GRACE_MS, grantsAccess, STRIPE_RENEWAL_GRACE_MS } from "./entitlements"
 import { verifyCheckoutSignature } from "./signature"
@@ -67,6 +67,21 @@ describe("catalog and config", () => {
     expect(listPeriodUsdCents("pro", "year", 1)).toBe(10_000)
     expect(listPeriodUsdCents("business", "year", 11)).toBe(330_000)
     expect(listPeriodUsdCents("enterprise", "month", 5)).toBeNull()
+  })
+  test("an empty team has no synthetic seat on either interval", () => {
+    for (const interval of ["month", "year"]) {
+      expect(listPeriodUsdCents("team", interval, 0)).toBe(0)
+      expect(listMonthlyUsdCents("team", interval, 0)).toBe(0)
+    }
+  })
+  test("annual review is opt-in outside the sandbox", () => {
+    const settings = {
+      INLINE_CHECKOUT_BASE_URL: "https://checkout.invalid/", INLINE_CHECKOUT_APP_ID: "inline",
+      INLINE_CHECKOUT_API_TOKEN: "t", INLINE_CHECKOUT_WEBHOOK_SECRET: "s", INLINE_CHECKOUT_MODE: "live",
+    }
+    expect(loadCheckoutConfig(settings)?.annualSeatReviews).toBe(false)
+    expect(loadCheckoutConfig({ ...settings, INLINE_CHECKOUT_ANNUAL_SEATS: "true" })?.annualSeatReviews).toBe(true)
+    expect(loadCheckoutConfig({ ...settings, INLINE_CHECKOUT_MODE: "test" })?.annualSeatReviews).toBe(true)
   })
   test("the sandbox one-time plan lasts thirty days", () => {
     const from = new Date(Date.UTC(2026, 10, 21, 12))

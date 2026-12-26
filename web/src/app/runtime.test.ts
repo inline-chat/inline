@@ -1,10 +1,11 @@
 import { AuthStore, type AuthSession } from "@inline/auth/core"
 import { createSignInApi, createSignInModel, type SignInModel } from "@inline/auth/flows"
 import type { DialogRow } from "@inline/core-protocol"
-import type { ChatID, DialogID, UserID } from "@inline/ids"
+import type { ChatID, DialogID, MessageID, UserID } from "@inline/ids"
 import { createFakePlatform } from "@inline/platform/testing"
 import { effect, manualTime } from "@inline/reactive"
 import { createMemoryHistory, type MemoryHistory } from "@inline/view"
+import { actionHandle } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
 import { createSessionHistory } from "./history-session"
 import { createBootMetrics, perfNames } from "./perf"
@@ -65,7 +66,7 @@ const openTab = (
       return harness.connection
     },
     platform: fake.platform,
-    keyboardPlatform: { os: "mac", surface: "browser" },
+    keyboardPlatform: "mac",
     clock: time,
     metrics,
     storage: local,
@@ -407,6 +408,19 @@ describe("per-session wiring", () => {
     await tab.settle()
     for (const listener of tab.roleListeners) listener("follower")
     expect(tab.runtime.role.peek()).toBe("follower")
+  })
+
+  it("keeps a hidden tab from reloading itself while an edit waits for the connection", async () => {
+    const tab = openTab(signedIn())
+    await tab.settle()
+    const { client, intents } = tab.runtime.app.session.peek()!
+    const edit = actionHandle(client.intent({ kind: "editText", chatId: "5" as ChatID, messageId: "1" as MessageID, text: "x" }), "edit the message", { store: client.store, tracker: intents })
+    tab.cores[0]!.endpoint.patch({ settled: [{ tx: edit.tx, status: "accepted" }] })
+    await tab.settle()
+    expect(tab.runtime.unsavedWork.has()).toBe(true)
+    tab.cores[0]!.endpoint.patch({ settled: [{ tx: edit.tx, status: "confirmed" }] })
+    await tab.settle()
+    expect(tab.runtime.unsavedWork.has()).toBe(false)
   })
 
   it("routes type-to-focus and focus restore to the attached shell", async () => {

@@ -11,8 +11,7 @@
  */
 
 import { attach, createModel } from "@inline/reactive/solid"
-import { countRender } from "@inline/reactive/solid/testing"
-import { AvatarPhoto, Kbd, Progress, sx } from "@inline/ui/solid"
+import { AvatarPhoto, Kbd, Progress, shownPhoto, sx, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -22,7 +21,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import type { AsyncSectionState, QuickSearchEmptyState, QuickSearchItem, QuickSearchSection } from "@inline/view/quick-search"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
-import { QuickSearchPaletteController, type RowVisual } from "./palette-controller"
+import { QuickSearchPaletteController, type RowVisual, type Visual } from "./palette-controller"
 import { sameItem, type TextSegment } from "./present"
 import type { QuickSearchWiring } from "./wiring"
 
@@ -42,7 +41,6 @@ export function QuickSearchPalette(props: QuickSearchPaletteProps) {
 }
 
 function Palette(props: QuickSearchPaletteProps) {
-  countRender("quick-search:palette")
   const controller = createModel(() => new QuickSearchPaletteController({ quickSearch: props.quickSearch }))
   return (
     <dialog ref={attach(controller.dialog.content)} {...stylex.attrs(styles.dialog)}>
@@ -64,7 +62,7 @@ function Palette(props: QuickSearchPaletteProps) {
         <Show when={controller.model.isOpen.get()} fallback={<div {...stylex.attrs(styles.scroller)} />}>
           <Results controller={controller} />
         </Show>
-        <Footer mac={controller.quickSearch.platform.os === "mac"} />
+        <Footer mac={controller.quickSearch.platform === "mac"} />
       </div>
     </dialog>
   )
@@ -74,7 +72,6 @@ function Palette(props: QuickSearchPaletteProps) {
 // Results
 
 function Results(props: { controller: QuickSearchPaletteController }) {
-  countRender("quick-search:results")
   const model = () => props.controller.model
   const sections = () => model().sections.get()
   return (
@@ -95,7 +92,6 @@ function Results(props: { controller: QuickSearchPaletteController }) {
 }
 
 function Section(props: { section: QuickSearchSection; controller: QuickSearchPaletteController }) {
-  countRender("quick-search:section")
   const headingId = () => props.controller.sectionId(props.section.kind)
   return (
     <div role="presentation" {...stylex.attrs(styles.section)}>
@@ -114,7 +110,6 @@ function Section(props: { section: QuickSearchSection; controller: QuickSearchPa
 type RowProps = { item: QuickSearchItem; controller: QuickSearchPaletteController }
 
 function Row(props: RowProps) {
-  countRender("quick-search:row")
   // Local items are rebuilt per query: an item with the same content keeps the one the row shows.
   const item = createMemo(() => props.item, { equals: sameItem })
   const active = () => props.controller.isActive(item().id).get()
@@ -170,36 +165,40 @@ function Segments(props: { segments: readonly TextSegment[] }) {
   )
 }
 
-type Visual<K extends RowVisual["kind"]> = Extract<RowVisual, { kind: K }>
-
 function RowIcon(props: { visual: RowVisual }) {
-  const as = <K extends RowVisual["kind"]>(kind: K) => (props.visual.kind === kind ? (props.visual as Visual<K>) : undefined)
+  const as = <K extends RowVisual["kind"]>(kind: K) => (visual().kind === kind ? (visual() as Visual<K>) : undefined)
+  const { photo, missing } = shownPhoto(() => (props.visual.kind === "photo" ? props.visual.url : undefined))
+  // A photo that cannot be shown is the person's letter.
+  const visual = (): RowVisual => (props.visual.kind === "photo" && !photo() ? props.visual.face : props.visual)
   return (
     <span aria-hidden="true" {...stylex.attrs(styles.icon)}>
       <Switch>
         <Match when={as("photo")}>
           {(visual) => (
             <span {...stylex.attrs(styles.avatar, styles.photo)}>
-              <AvatarPhoto src={visual().url} transparent={visual().transparent} loading="lazy" />
+              <AvatarPhoto src={visual().url} transparent={visual().transparent} loading="lazy" onMissing={missing} />
             </span>
           )}
         </Match>
-        <Match when={as("emoji")}>
-          {(visual) => <span {...stylex.attrs(styles.avatar, styles.circle, styles.emoji)}>{visual().emoji}</span>}
+        <Match when={as("thread")}>
+          {(visual) => <ThreadAvatar size={24} emoji={visual().emoji} reply={visual().reply} />}
         </Match>
-        <Match when={as("initials")}>
+        <Match when={as("letter")}>
           {(visual) => (
             <span
               {...sx(
                 styles.avatar,
-                visual().shape === "square" ? styles.square : styles.circle,
-                styles.initials,
+                styles.circle,
+                styles.letter,
                 dynamic.avatarColors(visual().colors.gradientTop, visual().colors.background, visual().colors.border),
               )}
             >
-              {visual().initials}
+              {visual().letter}
             </span>
           )}
+        </Match>
+        <Match when={as("space")}>
+          {(visual) => <span {...stylex.attrs(styles.avatar, styles.space)}>{visual().letter}</span>}
         </Match>
         <Match when={as("command")}>
           <span {...stylex.attrs(styles.avatar, styles.circle, styles.glyph)}>
@@ -228,8 +227,12 @@ function Status(props: { empty: QuickSearchEmptyState; hasItems: boolean; messag
     if (props.global.status === "error") errors.push("Global search failed to load")
     return errors
   })
-  const emptyText = () =>
-    props.empty === "error" ? "Failed to load" : props.empty === "noResults" ? "No results found" : "Type to search chats, people and commands"
+  const emptyText = () => {
+    if (props.empty === "error") return "Failed to load"
+    if (props.empty === "blank") return "Type to search chats, people and commands"
+    // Older messages can be on the server only: nothing found here is not "no results".
+    return props.messages.status === "done" ? "Searched messages on this device" : "No results found"
+  }
   return (
     <Switch>
       <Match when={!props.hasItems && props.empty === "loading"}>
@@ -461,11 +464,19 @@ const styles = stylex.create({
     boxSizing: "border-box",
   },
   circle: { borderRadius: radius.pill },
-  square: { borderRadius: radius.control },
   // The photo draws its own shape.
   photo: { overflow: "visible" },
-  emoji: { fontSize: "15px", lineHeight: 1, backgroundColor: color.controlHover },
-  initials: { color: "#ffffff", fontSize: font.sizeFootnote, fontWeight: font.weightSemibold, forcedColorAdjust: "none" },
+  // The letter is 0.55 of the circle (Mac `InitialsCircle`).
+  letter: { color: "#ffffff", fontSize: "13.2px", lineHeight: "24px", forcedColorAdjust: "none" },
+  // A space's square (Mac `SpaceAvatar`): a third of its size as the radius, never a person's colors.
+  space: {
+    borderRadius: "8px",
+    color: color.secondaryLabel,
+    backgroundColor: color.spaceIcon,
+    fontSize: "13.2px",
+    fontWeight: font.weightSemibold,
+    lineHeight: "24px",
+  },
   glyph: { color: color.secondaryLabel, backgroundColor: color.controlHover },
   text: {
     display: "flex",

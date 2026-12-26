@@ -104,15 +104,29 @@ describe("ShellModel", () => {
       calls.push("pane")
       return true
     })
-    // Nothing is open: the list of chats is where to go on.
+    // Nothing is open: the list of chats is where to go on, and the pane only while that is hidden.
     s.hooks()?.restoreFocus()
     expect(calls).toEqual([])
+    s.shell.toggleSidebar()
+    s.hooks()?.restoreFocus()
+    expect(calls.splice(0)).toEqual(["pane"])
+    s.shell.toggleSidebar()
     s.session.workspace.open({ kind: "settings" })
     s.hooks()?.restoreFocus()
     expect(calls).toEqual(["pane"])
     unregister()
     s.hooks()?.restoreFocus()
     expect(calls).toEqual(["pane"])
+  })
+
+  it("focuses the sidebar without a ring when a press is what lost the focus", () => {
+    const s = setup()
+    const calls: (boolean | undefined)[] = []
+    s.shell.sidebarHandle.bind({ focus: (quiet) => (calls.push(quiet), true), revealSelected: () => false, snapshot: () => undefined as never })
+    s.hooks()?.restoreFocus(true)
+    s.hooks()?.restoreFocus(false)
+    s.shell.focusSidebar()
+    expect(calls).toEqual([true, false, undefined])
   })
 
   it("shows a collapsed sidebar before focusing it", () => {
@@ -288,8 +302,6 @@ describe("ShellModel", () => {
     s.shell.narrow.set(true)
     const message = { kind: "message", chatId: toChatId("5"), messageId: toMessageId("9") } as const
     const entryPoints: [string, () => void][] = [
-      ["the Settings button", () => void workspace.open({ kind: "settings" })],
-      ["the Settings command", () => void registry.run(navigationCommandIds.settings)],
       ["the New Thread command", () => void registry.run(navigationCommandIds.newThread)],
       ["the Create a Space command", () => void registry.run(navigationCommandIds.createSpace)],
       ["a search result or a notification", () => void workspace.open(message)],
@@ -311,6 +323,37 @@ describe("ShellModel", () => {
     s.shell.dispose()
     workspace.open(message)
     expect(s.shell.narrowShowsList.peek()).toBe(true)
+  })
+
+  it("has nothing to show instead of the list while nothing is open, on a phone", () => {
+    const s = setup()
+    s.shell.narrow.set(true)
+    s.shell.toggleSidebar()
+    expect(s.shell.narrowShowsList.peek()).toBe(true)
+  })
+
+  it("goes to the list, search or place an address names, and opens nothing in the pane", async () => {
+    const searches: string[] = []
+    const s = quickSearchShell(async () => () =>
+      ({ open: () => {}, dispose: () => {}, model: { setQuery: (text: string) => searches.push(text) } }) as unknown as QuickSearchWiring)
+    const { workspace, sidebar } = s.session
+    const shown = () => workspace.focusedDestination.peek()
+    workspace.open({ kind: "archived" })
+    expect(sidebar.mode.peek()).toBe("archived")
+    expect(shown()).toEqual({ kind: "empty" })
+    workspace.open({ kind: "allChats" })
+    expect(sidebar.mode.peek()).toBe("all")
+    expect(shown()).toEqual({ kind: "empty" })
+    workspace.open({ kind: "search", query: "launch" })
+    expect(shown()).toEqual({ kind: "empty" })
+    await microtasks()
+    for (const frame of s.frames.splice(0)) frame()
+    expect(searches).toEqual(["launch"])
+    // Already signed in: on to where signing in was to lead.
+    workspace.open({ kind: "signIn", next: { kind: "settings" } })
+    expect(shown()).toEqual({ kind: "settings" })
+    workspace.open({ kind: "signIn" })
+    expect(shown()).toEqual({ kind: "empty" })
   })
 
   it("detaches its hooks on dispose", () => {

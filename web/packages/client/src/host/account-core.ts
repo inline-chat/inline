@@ -41,6 +41,7 @@ import {
 } from "../realtime/transactions"
 import { readFresh } from "../realtime/transactions/asked"
 import { getDialogId } from "../realtime/transactions/mappers"
+import { readReactionNotifications } from "../realtime/updates/settings"
 import {
   deleteHostRecord,
   hostRecordPayload,
@@ -54,6 +55,8 @@ import { HostChatMedia } from "./chat-media"
 import { HostRemoteSearch } from "./remote-search"
 import { HistoryPrefetch } from "./prefetch"
 import type {
+  AgentWork,
+  CachedMediaUsage,
   ComposeActionKind,
   ComposeActivity,
   CoreResource,
@@ -82,7 +85,10 @@ import { HostMedia, nameForType } from "./media"
 import { HostSearch } from "./search"
 import { sendComposeAction } from "../realtime/transactions/send-compose-action"
 import { getMessages } from "../realtime/transactions"
-import { inputPeerForChat } from "./peers"
+import { agentOffline, agentSessions } from "./account-actions"
+import { AgentWorkStore } from "./agent-work"
+import { SuggestionStore } from "./suggestions"
+import { inputPeerForChat, type PeerContext } from "./peers"
 import type { Transport } from "../realtime/transport/transport"
 import { draftFor } from "./drafts"
 import { MessageIdentity } from "./message-identity"
@@ -178,6 +184,10 @@ export type AccountCoreOptions = {
   onHandleChange?: (handle: number) => void
   /** Incoming compose activity changed in this chat. */
   onComposeChange?: (chatId: ChatID) => void
+  /** What an agent does in this chat changed. */
+  onAgentWorkChange?: (chatId: ChatID) => void
+  /** A chat's suggested message changed. */
+  onSuggestionChange?: (chatId: ChatID) => void
   /** A roster fetch started or ended (`chatParticipants`, `spaceMembers`). */
   onRosterChange?: (scope: "chat" | "space", id: string) => void
   /** Milliseconds since the epoch. */
@@ -211,6 +221,8 @@ export class AccountCore implements QueryAccount {
   media: HostMedia | undefined
   sends: AttachmentCoordinator | undefined
   readonly compose: ComposeActivityStore
+  readonly agentWork: AgentWorkStore
+  readonly suggestions: SuggestionStore
   /** Local message search, once the replica is open (absent on a memory store). */
   search: HostSearch | undefined
   /** `chatMedia` subscriptions' server pages. */
@@ -246,7 +258,7 @@ export class AccountCore implements QueryAccount {
         this.storageFull = full
         options.onState()
       }
-    })
+    }, async () => ((await this.mediaCore?.cache.makeRoom()) ?? 0) > 0)
     this.db = new Db({
       persistenceStore: this.store,
       autoHydrate: false,
@@ -264,6 +276,8 @@ export class AccountCore implements QueryAccount {
             onDelivered: (updates) => {
               this.feed.noteDelivered(updates)
               this.compose.observe(updates)
+              this.agentWork.observe(updates)
+              this.suggestions.observe(updates)
             },
             onStallsChanged: () => {
               options.onState()
@@ -286,19 +300,34 @@ export class AccountCore implements QueryAccount {
       threads: this.threads,
       ...(options.transport ? { transport: options.transport } : {}),
     })
-    this.compose = new ComposeActivityStore({
+    const online = () => this.realtime.connectionState === "connected"
+    const peers: PeerContext = {
       userId: this.userId,
+      chatForUser: (userId) =>
+        this.committed.all(DbObjectKind.Dialog).find((dialog) => dialog.peerUserId === userId)?.chatId ??
+        this.committed.all(DbObjectKind.Chat).find((chat) => chat.peerUserId === userId)?.id,
+    }
+    this.compose = new ComposeActivityStore({
+      ...peers,
       now,
       send: (chatId, action) =>
         this.realtime.execute(
           sendComposeAction({ peerId: inputPeerForChat(this.db, chatId), ...(action != null ? { action } : {}) }),
         ),
-      chatForUser: (userId) =>
-        this.committed.all(DbObjectKind.Dialog).find((dialog) => dialog.peerUserId === userId)?.chatId ??
-        this.committed.all(DbObjectKind.Chat).find((chat) => chat.peerUserId === userId)?.id,
       onChange: (chatId) => options.onComposeChange?.(chatId),
     })
-    const online = () => this.realtime.connectionState === "connected"
+    this.agentWork = new AgentWorkStore({
+      ...peers,
+      online,
+      ask: (chatId) => options.track(agentSessions(this.realtime, this.db, chatId)),
+      askOffline: (botUserId) => options.track(agentOffline(this.realtime, botUserId)),
+      onChange: (chatId) => options.onAgentWorkChange?.(chatId),
+    })
+    this.suggestions = new SuggestionStore({
+      ...peers,
+      lastMessage: (chatId) => this.db.get(this.db.ref(DbObjectKind.Chat, chatId))?.lastMsgId,
+      onChange: (chatId) => options.onSuggestionChange?.(chatId),
+    })
     this.chatMedia = new HostChatMedia({
       db: this.db,
       realtime: this.realtime,
@@ -366,6 +395,7 @@ export class AccountCore implements QueryAccount {
         this.countInactiveChatMessages(batch)
         options.onChanges(batch)
         this.feed.admit(inserted, this.committed)
+        this.suggestions.landed(batch)
         this.wantDirectChats(batch, inserted)
         this.wantRejoinedSpaces(batch)
         if (this.media) {
@@ -406,6 +436,7 @@ export class AccountCore implements QueryAccount {
           this.catalogAttempts = 0
           this.ensureCatalog()
           this.windows.reconnected()
+          this.agentWork.reconnected()
           this.drainWaitingFetches()
           // A new account's name may still be on its way (see followPendingSetup).
           if (this.catalogState === "done") this.followPendingSetup()
@@ -548,7 +579,7 @@ export class AccountCore implements QueryAccount {
       identity: this.identity,
       threads: this.threads,
       media: core,
-      store,
+      store: core.store,
       userId: this.userId,
       ...(imagePreparer ? { imagePreparer } : {}),
       now: this.options.now ?? Date.now,
@@ -595,6 +626,23 @@ export class AccountCore implements QueryAccount {
   /** The resource of a handled subscription (media, search). */
   handleResource(handle: number): ResourceValue | undefined {
     return this.media?.resource(handle) ?? this.search?.resource(handle) ?? this.remoteSearch.resource(handle)
+  }
+
+  reactionNotifications(): boolean | undefined {
+    return readReactionNotifications(this.db)
+  }
+
+  agentWorkIn(chatId: ChatID): readonly AgentWork[] {
+    this.agentWork.want(chatId)
+    return this.agentWork.work(chatId)
+  }
+
+  suggestionIn(chatId: ChatID): string | undefined {
+    return this.suggestions.text(chatId)
+  }
+
+  dismissSuggestion(chatId: ChatID) {
+    this.suggestions.dismiss(chatId)
   }
 
   composeActivities(chatId?: ChatID): readonly ComposeActivity[] {
@@ -765,11 +813,20 @@ export class AccountCore implements QueryAccount {
 
   private catalogRefreshQueued = false
 
-  /** Fetch the account's settings once per session when the replica has none. */
+  /**
+   * Fetch the account's settings once per session: the replica has none, or
+   * lacks what it does not store (`readReactionNotifications`). A change on
+   * its way answers with all of them, so nothing is asked then.
+   */
   ensureSettings() {
     if (this.settingsRequested || this.stopping) return
     this.settingsRequested = true
-    if (this.committed.get(DbObjectKind.UserSettings, "0")) return
+    if (
+      this.committed.get(DbObjectKind.UserSettings, "0") &&
+      (this.reactionNotifications() !== undefined || hostRecords(this.db).some((record) => hostRecordPayload(record)?.kind === "userSettings"))
+    ) {
+      return
+    }
     void this.options.track(
       this.realtime.execute(getUserSettings()).catch((error: unknown) => {
         this.settingsRequested = false
@@ -886,6 +943,19 @@ export class AccountCore implements QueryAccount {
       if (finished) await core.releaseUpload(job.id).catch(() => undefined)
       else await core.cancelUpload(job.id).catch(() => undefined)
     }
+  }
+
+  /** Downloaded media: clear it, or change the most it may take. What a view shows stays until it is closed. */
+  cachedMedia(change: { clear?: boolean; limitBytes?: number }): Promise<CachedMediaUsage> | undefined {
+    const core = this.mediaCore
+    if (!core) return undefined
+    const run = async () => {
+      if (change.limitBytes !== undefined) await core.updateSettings({ ...core.settings, cacheBudgetBytes: change.limitBytes })
+      if (change.clear) await core.cache.clear()
+      const { bytes, budgetBytes } = core.cache.usage()
+      return { bytes, limitBytes: budgetBytes }
+    }
+    return run()
   }
 
   /** The chats read in this session: the purges at that time, and whether the device has the chat since. */
@@ -1184,6 +1254,8 @@ export class AccountCore implements QueryAccount {
     this.prefetch.stop()
     this.feed.stop()
     this.compose.stop()
+    this.agentWork.stop()
+    this.suggestions.stop()
     this.chatMedia.stop()
     this.remoteSearch.stop()
     this.sends?.stop()

@@ -7,14 +7,12 @@ import { uid } from "./test-support"
 describe("DeferredEndpoint", () => {
   it("queues commands until attached, then sends them in order with the confirmed session", () => {
     const deferred = new DeferredEndpoint()
-    deferred.post({ kind: "hello", buildId: "b", protocol: 0 })
     deferred.post({ kind: "session", action: "start", session: { userId: uid(7), token: PENDING_TOKEN } })
     deferred.post({ kind: "subscribe", sub: 1, query: { kind: "core" } })
     const core = scriptedEndpoint()
     expect(core.posted).toEqual([])
     deferred.attach(core, { userId: uid(7), token: "t7" })
     expect(core.posted).toEqual([
-      { kind: "hello", buildId: "b", protocol: 0 },
       { kind: "session", action: "start", session: { userId: uid(7), token: "t7" } },
       { kind: "subscribe", sub: 1, query: { kind: "core" } },
     ])

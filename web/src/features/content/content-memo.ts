@@ -26,8 +26,6 @@ import {
   type RepliesSummaryModel,
   reuseTree,
   updateBlockTree,
-  type ViaModel,
-  viaModel,
 } from "@inline/chat-ui"
 import type { MediaContent, MessageRow } from "@inline/core-protocol"
 import { type ReadSignal, signal } from "@inline/reactive"
@@ -43,7 +41,6 @@ export type ContentModels = {
   readonly attachments: readonly AttachmentModel[]
   /** Without the IDs the block tree's cards draw. */
   readonly buttons: ButtonRowsModel
-  readonly via: ViaModel | undefined
   readonly replies: RepliesSummaryModel | undefined
 }
 
@@ -96,7 +93,6 @@ export class ContentMemo {
       ? updateBlockTree(optionsChanged ? undefined : prev?.blocks, row, blockOptions)
       : undefined
     const claimed = blocks && blocks.claimedActionIds.length > 0 ? new Set(blocks.claimedActionIds) : undefined
-    const sender = env.names.user?.(row.fromId)?.name
     const next: ContentModels = {
       forward: row.forward
         ? forwardHeaderModel(row.forward, {
@@ -106,21 +102,12 @@ export class ContentMemo {
         : undefined,
       media: mediaModel(row, {
         ...(layout.availableWidth !== undefined ? { availableWidth: layout.availableWidth } : {}),
-        ...(layout.style ? { style: layout.style } : {}),
         ...(layout.locale ? { locale: layout.locale } : {}),
       }),
       rawMedia: row.media,
       blocks,
-      attachments: attachmentModels(row, layout.style ? { style: layout.style } : {}),
+      attachments: attachmentModels(row),
       buttons: buttonRowsModel(row.actions, claimed, env.links),
-      via: row.via
-        ? viaModel(row.via, {
-            ...(sender ? { sender } : {}),
-            ...(row.via.kind === "bot" && env.names.botName
-              ? { botName: env.names.botName(row.via.botUserId) ?? "" }
-              : {}),
-          })
-        : undefined,
       replies: repliesSummaryModel(row.replies, layout.locale),
     }
     const models = prev ? reuseTree(prev, next) : next
@@ -162,5 +149,4 @@ export const hasContent = (models: ContentModels): boolean =>
   models.blocks !== undefined ||
   models.attachments.length > 0 ||
   models.buttons.rows.length > 0 ||
-  models.via !== undefined ||
   models.replies !== undefined

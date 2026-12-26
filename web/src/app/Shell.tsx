@@ -4,37 +4,29 @@
  * sizes and collapse are kept per account. The status the session reports
  * picks a surface: a full-pane screen when the data cannot be used, a quiet
  * banner for storage, nothing for ready (connection states live in the chat
- * header). Loaded as its own chunk.
- *
- * After its first paint the shell loads the code it did not need to paint
- * (`shell-warmup.ts`): message content at once (a frame and a task after the
- * paint: rows on screen are waiting for it), then on the idle lane, in the
- * order of `afterFirstPaint` in `view-chunks.ts`, the message action layers,
- * the menu kit, the composer's autocomplete and paste, emoji, Quick Search
- * and Settings, and last the emoji table. Each also loads on first intent.
+ * header). Settings takes the place of both columns. Everything a chat needs comes with it; the screens opened over or
+ * beside a chat load on their own, and are fetched when idle.
  *
  * Toasts: the kit's region sits in the inline-end, block-end corner of the
  * message list of the chat pane mounted last (each attaches `shell.toasts.container`),
  * above the composer, never over it.
  */
 
-import { browserClock, signal } from "@inline/reactive"
+import { browserClock } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
-import { Button, SplitView, ToastRegion } from "@inline/ui/solid"
+import { SplitView, ToastRegion } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import { Dynamic } from "@solidjs/web"
 import { Match, Show, Switch } from "solid-js"
-import { attachmentStripChunk } from "../features/composer/strip-chunk"
+import { MessageActionLayers } from "../features/chat/MessageActionLayers"
 import { PaneArea } from "./PaneArea"
-import { browserAfterPaint } from "./perf"
 import type { AppServices } from "./services"
-import type { StatusScreenKind } from "./status"
+import { SettingsPage } from "./SettingsPage"
+import { StatusScreen } from "./StatusScreen"
 import { MAIN_PANE, ShellModel, SIDEBAR_PANE } from "./shell-model"
 import { SidebarColumn } from "./SidebarColumn"
-import { queueShellWarmup, shellWarmers } from "./shell-warmup"
 
 /** The session is the shell's for its life: the gate keys the shell by it (`App.tsx`), so the model is built once. */
 export function Shell(props: { services: AppServices; session: AccountSession }) {
@@ -50,16 +42,8 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         document,
         copyText: services.copyText,
         origin: location.origin,
-        attachmentsChunk: services.views.attachments,
-        attachmentStrip: () => attachmentStripChunk.load(),
         mediaViewerChunk: services.views.mediaViewer,
-        messageLayers: async (callbacks) => {
-          const chunk = await services.views.layers.load()
-          if (!chunk) throw new Error("Message layers did not load")
-          return chunk.kitLayers(callbacks)
-        },
         keyboard: services.runtime.app.keyboard,
-        emoji: services.emoji,
         quickSearch: async () => {
           const chunk = await services.views.quickSearch.load()
           if (!chunk) throw new Error("Quick Search did not load")
@@ -84,26 +68,20 @@ export function Shell(props: { services: AppServices; session: AccountSession })
     return model
   })
   const marker = (_element: HTMLElement) => {
-    const services = props.services
-    services.runtime.metrics.markAfterPaint("shellPaint")
-    const { views } = services
-    // Content right after the paint (rows on screen wait for it); the rest on the idle lane (shell-warmup.ts).
-    queueShellWarmup({
-      afterPaint: browserAfterPaint,
-      warmup: services.warmup,
-      warmers: shellWarmers({
-        content: () => views.content.load(),
-        layers: () => shell.messageActions.loadLayers(),
-        mentions: () => views.mentions.load(),
-        find: () => views.find.load(),
-        quickSearch: () => shell.loadQuickSearch(),
-        chatInfo: () => views.chatInfo.load(),
-        settings: () => views.settings.load(),
-        accountPanes: () => views.accountPanes.load(),
-        attachments: () => views.attachments.load(),
-        ...(shell.emoji ? { emoji: shell.emoji } : {}),
-      }),
-    })
+    const { runtime, views, warmup } = props.services
+    runtime.metrics.markAfterPaint("shellPaint")
+    // What is likely opened next, fetched when idle. Quick Search's list also fills Forward and the "+" menu.
+    for (const load of [
+      () => shell.loadQuickSearch(),
+      () => views.chatInfo.load(),
+      () => views.settings.load(),
+      () => views.accountPanes.load(),
+      () => views.mediaViewer.load(),
+      () => shell.emoji.services.loader.load(),
+    ]) {
+      warmup.add(load)
+    }
+    warmup.painted()
   }
   const surface = () => shell.surface.get()
   // The core is erasing the account and refuses every intent: nothing here may act until the gate moves on.
@@ -116,6 +94,10 @@ export function Shell(props: { services: AppServices; session: AccountSession })
     <div ref={attach(marker)} {...stylex.attrs(styles.window)}>
       <Show when={!signingOut()} fallback={<StatusScreen services={props.services} screen="signingOut" />}>
         <Switch fallback={<WideLayout services={props.services} shell={shell} />}>
+          {/* The whole window, without the chats' sidebar. A status screen comes first, as over a chat. */}
+          <Match when={shell.settingsOpen.get() && surface().kind !== "screen"}>
+            <SettingsPage services={props.services} shell={shell} />
+          </Match>
           <Match when={narrow() && shell.narrowShowsList.get()}>
             <SidebarColumn services={props.services} shell={shell} />
           </Match>
@@ -124,7 +106,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
           </Match>
         </Switch>
         <QuickSearch services={props.services} shell={shell} />
-        <MessageLayers services={props.services} shell={shell} />
+        <MessageActionLayers layers={shell.messageActions.layers} emoji={shell.emoji.services} chats={shell.forwardChats} />
         <ToastRegion queue={shell.toasts} />
         <MediaViewerLayer services={props.services} shell={shell} />
       </Show>
@@ -139,26 +121,6 @@ function WideLayout(props: { services: AppServices; shell: ShellModel }) {
     { id: MAIN_PANE, content: <MainColumn services={props.services} shell={props.shell} /> },
   ]
   return <SplitView controller={props.shell.split} style={styles.split} panes={panes} />
-}
-
-/** The reaction picker and the confirmation alert, once their chunk is there (both closed until asked). */
-function MessageLayers(props: { services: AppServices; shell: ShellModel }) {
-  return (
-    <Show when={props.services.views.layers.value.get()} keyed>
-      {(chunk) => (
-        <Show when={props.shell.messageActions.layers.get()} keyed>
-          {(layers) => (
-            <chunk.MessageActionLayers
-              actions={props.shell.messageActions}
-              layers={layers}
-              emoji={props.shell.emoji}
-              chats={props.shell.forwardChats}
-            />
-          )}
-        </Show>
-      )}
-    </Show>
-  )
 }
 
 /** The media viewer while one is open (its chunk loaded on the first photo or video opened). Keyed: each open is its own model. */
@@ -209,52 +171,13 @@ function MainColumn(props: { services: AppServices; shell: ShellModel }) {
           services={props.services}
           screen={kind()}
           failure={props.shell.session.coreResource.get()?.failure}
+          onReset={
+            props.shell.session.coreResource.get()?.damaged
+              ? () => props.shell.session.core.post({ kind: "session", action: "resetData" })
+              : undefined
+          }
         />
       )}
-    </Show>
-  )
-}
-
-/**
- * The full-pane status screens are a chunk of their own (`StatusScreen.tsx`):
- * rare, and kept out of the first paint's code. Loaded when one shows; the
- * window is empty for the moment it takes. When it cannot load (offline, or a
- * deploy replaced it) the window says so: these are the states with nothing
- * else to show.
- */
-const statusScreens = signal<typeof import("./StatusScreen") | "failed" | null>(null)
-let statusScreensRequested = false
-
-function StatusScreen(props: { services: AppServices; screen: StatusScreenKind; failure?: string | undefined }) {
-  if (!statusScreensRequested) {
-    statusScreensRequested = true
-    void import("./StatusScreen").then(
-      (module) => statusScreens.set(module),
-      () => {
-        statusScreensRequested = false
-        statusScreens.set("failed")
-      },
-    )
-  }
-  const loaded = () => {
-    const module = statusScreens.get()
-    return module === "failed" ? null : module
-  }
-  return (
-    <Show
-      when={loaded()}
-      fallback={
-        <Show when={statusScreens.get() === "failed"}>
-          <div role="alert" {...stylex.attrs(styles.stopped)}>
-            <p>Inline needs to reload.</p>
-            <Button variant="primary" onClick={() => props.services.reload()}>
-              Reload
-            </Button>
-          </div>
-        </Show>
-      }
-    >
-      {(module) => <Dynamic component={module().StatusScreen} {...props} />}
     </Show>
   )
 }
@@ -279,13 +202,5 @@ const styles = stylex.create({
   panes: {
     flexGrow: 1,
     minBlockSize: 0,
-  },
-  stopped: {
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    justifyContent: "center",
-    blockSize: "100%",
-    color: color.secondaryLabel,
   },
 })

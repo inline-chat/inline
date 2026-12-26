@@ -31,6 +31,8 @@ export type PendingEdit = {
   entities?: MessageEntities
   /** Seconds since the epoch: the optimistic edit date. */
   date: number
+  /** The connection was down while it was open: it is still to go to the server. */
+  waiting: boolean
 }
 
 export class PendingOverlay {
@@ -88,6 +90,7 @@ export class PendingOverlay {
       message: edit.text,
       ...(edit.entities ? { entities: edit.entities } : {}),
       editDate: edit.date,
+      ...(edit.waiting ? { editWaiting: true } : {}),
     }
   }
 

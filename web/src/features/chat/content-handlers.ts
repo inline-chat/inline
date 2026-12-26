@@ -1,9 +1,8 @@
 /**
  * What the message content calls in the chat pane (`ContentHandlers`) and
- * how it names people (`ContentNames`). Part of the content chunk
- * (`content-chunk.tsx`): the content views are the only callers, so none
- * of this is in the shell. `ChatContent` creates both once per pane with
- * its options; they act on whichever chat the pane shows when they fire.
+ * how it names people (`ContentNames`). `ChatContent` creates both once per
+ * pane with its options; they act on whichever chat the pane shows when they
+ * fire.
  *
  * - Bot buttons (`onAction`): a callback goes to the session's
  *   `invokeAction` (the button spins until the final outcome; refusals and
@@ -25,7 +24,6 @@ import type { UserID } from "@inline/ids"
 import type { Destination } from "@inline/view"
 import type { ActionNotice } from "@inline/view/features"
 import type { ContentHandlers, ContentNames, MediaSources, OpenMediaInput } from "../content"
-// The files themselves, not the content index: the content chunk's boundary stays where it is.
 import { buttonDisclosure, disclosureText } from "../content/buttons"
 import type { ChatContentOptions, ContentToast } from "./chat-content"
 import { opensEntity } from "./open-entity"
@@ -64,10 +62,6 @@ export const contentNames = (peekRow: ChatContentOptions["peekRow"]): ContentNam
       const fromId = forward.fromUserId ?? (peer?.kind === "user" ? peer.userId : undefined)
       const from = fromId !== undefined ? user(fromId) : undefined
       return from ? userShortName(from) : undefined
-    },
-    botName: (id) => {
-      const row = user(id)
-      return row ? userShortName(row) : undefined
     },
   }
 }

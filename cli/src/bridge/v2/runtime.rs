@@ -280,6 +280,9 @@ struct Access {
     /// Bumped on every grant update, so an answer fetched before a revocation
     /// isn't cached after it.
     generation: std::sync::atomic::AtomicU64,
+    /// What Inline last said about each person. Only who may stop the agent
+    /// falls back on it, while Inline can't say.
+    last: tokio::sync::Mutex<HashMap<i64, Grants>>,
 }
 
 #[derive(Default)]
@@ -296,6 +299,12 @@ impl Access {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self.cache.lock().await = None;
         self.resolved.lock().await.clear();
+    }
+
+    /// Someone's access changed: what was known no longer counts.
+    async fn changed(&self) {
+        self.invalidate().await;
+        self.last.lock().await.clear();
     }
 
     /// Whether any grant names a space or a group (loads the grants if needed).
@@ -365,6 +374,36 @@ impl Access {
     /// What the user may do as far as Inline said, and why the rest is open
     /// when it did not answer.
     async fn look_up(&self, user_id: i64) -> (Grants, Option<api::ApiError>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let generation = self.generation.load(SeqCst);
+        let (grants, error) = self.ask(user_id).await;
+        // A refusal replaces what was known, too.
+        if !error.as_ref().is_some_and(api::ApiError::is_silence) {
+            let mut last = self.last.lock().await;
+            // A yes from before a change may be out of date. A no is kept.
+            if !grants.permits(Operation::Stop) || self.generation.load(SeqCst) == generation {
+                last.insert(user_id, grants);
+            }
+        }
+        (grants, error)
+    }
+
+    /// As [`Self::look_up`], for stopping the agent: while Inline gives no
+    /// answer, its last one about this person counts.
+    async fn look_up_to_stop(&self, user_id: i64) -> (Grants, Option<api::ApiError>) {
+        let (mut grants, error) = self.look_up(user_id).await;
+        if error.as_ref().is_some_and(api::ApiError::is_silence) {
+            let known = match self.cache.lock().await.as_ref() {
+                // The list came after all, and names people one by one.
+                Some(list) if !list.scoped => list.by_user.get(&user_id).copied(),
+                _ => self.last.lock().await.get(&user_id).copied(),
+            };
+            grants.steer |= known.is_some_and(|known| known.permits(Operation::Stop));
+        }
+        (grants, error)
+    }
+
+    async fn ask(&self, user_id: i64) -> (Grants, Option<api::ApiError>) {
         let (own, mut open) = match self.own(user_id).await {
             Ok(own) if own.owner => return (own, None),
             Ok(own) => (own, None),
@@ -399,6 +438,13 @@ impl AccessSource for Access {
         Box::pin(async move {
             let (grants, error) = self.look_up(user_id).await;
             (grants, error.is_some_and(|error| !error.is_permanent()))
+        })
+    }
+
+    fn may_stop(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let (grants, _) = self.look_up_to_stop(user_id).await;
+            grants.permits(Operation::Stop)
         })
     }
 }
@@ -693,6 +739,7 @@ impl Runtime {
             cache: tokio::sync::Mutex::new(None),
             resolved: tokio::sync::Mutex::new(HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
+            last: tokio::sync::Mutex::new(HashMap::new()),
         });
         // Each thread's settings, as a previous run left them.
         let mut thread_settings = HashMap::new();
@@ -732,6 +779,7 @@ impl Runtime {
             bound_projects: std::sync::Mutex::new(HashMap::new()),
             known_folders: std::sync::Mutex::new(Vec::new()),
             decisions: std::sync::Mutex::new(HashSet::new()),
+            left: std::sync::Mutex::new(HashSet::new()),
         });
         Ok(Self {
             config,
@@ -1234,6 +1282,10 @@ impl Runtime {
             let _ = ledger.set(&direct, InputState::Discarded);
             return true;
         };
+        let left = &self.agent.left;
+        left.lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(direct.clone());
         let taken = match ledger.forget(&direct, &id("command")) {
             Ok(()) => self.on_message(message).await,
             Err(error) => Err(error.into()),
@@ -1686,26 +1738,18 @@ impl Runtime {
                     .iter()
                     .find(|(_, work)| work.agent_session_id() == Some(agent_session_id.get()))
                     .map(|(chat, _)| *chat);
-                let control = match proto::AgentSessionControl::try_from(*op) {
-                    Ok(proto::AgentSessionControl::Stop) => Some(Control::Stop),
-                    Ok(proto::AgentSessionControl::Pause) => Some(Control::Pause),
-                    Ok(proto::AgentSessionControl::Resume) => Some(Control::Resume),
-                    _ => None,
-                };
+                let control = app_control(*op);
                 // Only someone who may stop the work stops its voice holds;
                 // the work checks its own controls.
-                if let (Some(chat), Some(Control::Stop)) = (chat, control)
-                    && self
-                        .access
-                        .grants(actor_user_id.get())
-                        .await
-                        .permits(Operation::Stop)
+                if let (Some(chat), Ok(Control::Stop)) = (chat, control)
+                    && self.access.may_stop(actor_user_id.get()).await
                 {
                     self.cancel_voice_holds(chat);
                     self.cancel_downloads(chat);
                 }
                 let answer = match (chat, control) {
-                    (Some(chat), Some(control)) => {
+                    (_, Err(answer)) => Err(answer.to_owned()),
+                    (Some(chat), Ok(control)) => {
                         self.put(chat, |reply| Command::Control {
                             control,
                             actor: actor_user_id.get(),
@@ -1714,7 +1758,6 @@ impl Runtime {
                         .await
                     }
                     (None, _) => Err("This work is not running on its machine.".to_owned()),
-                    (_, None) => Err("That control is not supported.".to_owned()),
                 };
                 self.tell_presser(chat_id.get(), *interaction_id, answer);
                 Ok(())
@@ -1776,7 +1819,11 @@ impl Runtime {
                 Ok(())
             }
             ClientEvent::AgentAccessChanged { chat_id, .. } => {
-                self.access.invalidate().await;
+                // Who takes part in a chat says nothing about access.
+                match chat_id {
+                    Some(_) => self.access.invalidate().await,
+                    None => self.access.changed().await,
+                }
                 let which = chat_id.map(InlineId::get);
                 let works = &self.works;
                 self.participation.retain(|chat_id, (_, changed)| {
@@ -3158,7 +3205,14 @@ impl Runtime {
                     );
                 }
                 if !self.works.contains_key(&chat_id) {
-                    return "Nothing is open in this thread yet.".to_owned();
+                    if name == "compact" || self.config.vocabulary != Vocabulary::Claude {
+                        return "Nothing is open in this thread yet.".to_owned();
+                    }
+                    // The session opens with the next message, empty then.
+                    return match self.agent.ledger.clear_thread(chat_id) {
+                        Ok(()) => super::work::CLEARED.to_owned(),
+                        Err(error) => format!("Could not clear: {error}"),
+                    };
                 }
                 let op = if name == "compact" {
                     SessionOp::Compact
@@ -3295,6 +3349,8 @@ impl Runtime {
                 self.allowlist(actor, &format!("remove {arguments}"), mentions)
                     .await
             }
+            "pause" => PAUSE_IS_GONE.to_owned(),
+            "resume" => RESUME_IS_GONE.to_owned(),
             other => format!(
                 "/{other} isn't available with {}. Send /help for what is.",
                 self.config.agent_name
@@ -3346,7 +3402,7 @@ impl Runtime {
             }
             done.push(self.agent.names.of(user).await);
         }
-        self.access.invalidate().await;
+        self.access.changed().await;
         match (remove, done.is_empty()) {
             (_, true) => "Mention the people to add or remove.".to_owned(),
             (false, false) => format!("{} can now use me.", done.join(", ")),
@@ -3360,7 +3416,6 @@ impl Runtime {
             None | Some(WorkPhase::None) => "Nothing has run in this thread yet.",
             Some(WorkPhase::Idle) => "Idle.",
             Some(WorkPhase::Running) => "Working.",
-            Some(WorkPhase::Paused) => "Paused. Mention the agent or send /resume to go on.",
         };
         let catalog = self.catalog_for_chat(chat_id).await;
         let settings = self
@@ -3760,7 +3815,11 @@ impl Runtime {
             reply.author_user_id = self.config.bot_user_id;
             reply.mentions_author = true;
         }
-        let (grants, error) = self.access.look_up(group.author.user_id).await;
+        let sender = group.author.user_id;
+        let (grants, error) = match group.command() {
+            Some(("stop", _)) => self.access.look_up_to_stop(sender).await,
+            _ => self.access.look_up(sender).await,
+        };
         let mut allowed = grants;
         if let Some(error) = error.filter(|error| !error.is_permanent()) {
             allowed = Grants::OWNER;
@@ -4063,8 +4122,6 @@ impl Runtime {
             Some("fork") => return self.new_thread(group, grants, participation, true).await,
             Some("sessions") => return self.sessions_picker(group).await,
             Some("stop") => Some(Control::Stop),
-            Some("pause") => Some(Control::Pause),
-            Some("resume") => Some(Control::Resume),
             // `/close` is the v1 name, kept so habits and old menus still work.
             Some("release" | "close") => Some(Control::Release(ReleaseCause::Asked)),
             Some("terminal") if !self.config.acp => Some(Control::Release(ReleaseCause::Asked)),
@@ -4429,67 +4486,21 @@ impl Runtime {
     /// message itself.
     async fn join_context(&self, group: &GroupMessage) -> Option<inline_agent_bridge::TurnContext> {
         use inline_agent_bridge::group::{
-            ContextAuthorRole, ContextBudget, ContextMessage, ContextParticipant, JoinContext,
-            JoinContextInput, LinkedThread,
+            ContextBudget, ContextParticipant, JoinContext, JoinContextInput, LinkedThread,
         };
-        let page = self
-            .agent
-            .bot
-            .history(inline_client::HistoryRequest {
-                chat_id: InlineId::new(group.chat_id),
-                limit: Some(JOIN_CONTEXT_MESSAGES),
-                before_message_id: Some(InlineId::new(group.message_id)),
-                after_message_id: None,
-            })
+        let before = Some(group.message_id);
+        let Earlier {
+            page,
+            names,
+            messages: recent,
+        } = earlier_messages(&self.agent, group.chat_id, before, JOIN_CONTEXT_MESSAGES)
             .await
             .ok()?;
-        let mut names: HashMap<i64, String> = HashMap::new();
-        for user in &page.users {
-            let id = user.user_id.get();
-            let name = user
-                .display_name
-                .clone()
-                .or_else(|| user.first_name.clone())
-                .or_else(|| user.username.clone());
-            if let Some(name) = name {
-                self.agent.names.remember(id, name.clone()).await;
-                names.insert(id, name);
-            }
-        }
-        let role = |sender: i64, is_bot: bool| {
-            if sender == self.config.bot_user_id {
-                ContextAuthorRole::Me
-            } else if sender == self.config.owner_user_id {
-                ContextAuthorRole::Owner
-            } else if is_bot {
-                ContextAuthorRole::Agent
-            } else {
-                ContextAuthorRole::Teammate
-            }
-        };
-        let context_message = |message: &MessageRecord, names: &HashMap<i64, String>| {
-            let sender = message.sender_id.get();
-            ContextMessage {
-                message_id: message.message_id.get(),
-                author_name: names
-                    .get(&sender)
-                    .cloned()
-                    .unwrap_or_else(|| format!("user {sender}")),
-                role: role(sender, super::intake::is_agent_authored(message)),
-                reply_to: message.reply_to_message_id.map(InlineId::get),
-                text: super::intake::message_text(&message.content).to_owned(),
-            }
-        };
-        let mut recent: Vec<ContextMessage> = page
-            .messages
-            .iter()
-            .filter(|message| message.message_id.get() != group.message_id)
-            .map(|message| context_message(message, &names))
-            .collect();
-        recent.sort_by_key(|message| message.message_id);
         // The trigger's reply chain, nearest first; ancestors older than the
         // fetched window are read one by one.
         let mut reply_chain = Vec::new();
+        let cleared_at = self.agent.ledger.cleared_at(group.chat_id);
+        let cleared_at = cleared_at.unwrap_or_default();
         let mut next = group.reply_to.as_ref().map(|reply| reply.message_id);
         while let Some(id) = next.take() {
             if reply_chain.len() >= JOIN_REPLY_CHAIN {
@@ -4497,12 +4508,14 @@ impl Runtime {
             }
             let message = match recent.iter().find(|message| message.message_id == id) {
                 Some(message) => message.clone(),
+                // From before a `/clear`, only what this message replies to.
+                None if id <= cleared_at && !reply_chain.is_empty() => break,
                 None => {
                     let found = read_message(&self.agent.bot, group.chat_id, id).await;
                     let Ok(Some(found)) = found else {
                         break;
                     };
-                    context_message(&found, &names)
+                    context_message(&self.agent, &found, &names)
                 }
             };
             next = message.reply_to;
@@ -4542,7 +4555,11 @@ impl Runtime {
                         .unwrap_or_else(|| format!("user {id}"));
                     ContextParticipant {
                         name,
-                        role: role(id, user.and_then(|user| user.is_bot).unwrap_or(false)),
+                        role: context_role(
+                            &self.agent,
+                            id,
+                            user.and_then(|user| user.is_bot).unwrap_or(false),
+                        ),
                     }
                 })
                 .collect(),
@@ -4735,7 +4752,7 @@ impl Runtime {
         let known = match result.connection {
             Some(connection) if !connection.session_ref.is_empty() => Known {
                 agent_session_id: connection.agent_session.map(|session| session.id),
-                native: Some(ProviderSessionId::new(connection.session_ref)?),
+                native: Some(session_now(&self.agent.ledger, connection.session_ref)?),
                 from_v1: false,
                 fork_from: None,
                 fork_at: None,
@@ -5036,7 +5053,7 @@ impl Runtime {
         let gone = self.thread_folder(chat_id);
         if !missing_folder::is_gone(&gone) {
             // It may be back while messages still wait for an answer.
-            let control = Control::Resume;
+            let control = Control::RunWaiting;
             self.ask(chat_id, |reply| Command::Control {
                 control,
                 actor,
@@ -5271,13 +5288,15 @@ impl Runtime {
         if let Ok(Some(record)) = self.agent.ledger.import_by_session(session.as_str()) {
             return Ok(Some(record.chat_id));
         }
+        let was = self.agent.ledger.session_was(session.as_str());
+        let named = was.map_err(|error| error.to_string())?;
         let result = self
             .connect_session(proto::ConnectAgentSessionInput {
                 peer_id: None,
                 bot_user_id: self.config.bot_user_id,
                 provider: self.agent.provider as i32,
                 instance_ref: self.config.installation_id.clone(),
-                session_ref: session.to_string(),
+                session_ref: named.unwrap_or_else(|| session.to_string()),
                 ..Default::default()
             })
             .await?;
@@ -5426,6 +5445,9 @@ impl Runtime {
     /// The session `/fork` forks here: the work's own when it runs, else the
     /// one Inline records for the thread.
     async fn fork_source(&mut self, chat_id: i64) -> Option<(ProviderSessionId, Option<TurnId>)> {
+        if self.agent.ledger.starts_empty(chat_id).ok()? {
+            return None;
+        }
         if let Some(point) = self
             .works
             .get(&chat_id)
@@ -5444,8 +5466,7 @@ impl Runtime {
             })
             .await
             .ok()?;
-        let session_ref = result.connection?.session_ref;
-        ProviderSessionId::new(session_ref)
+        session_now(&self.agent.ledger, result.connection?.session_ref)
             .ok()
             .map(|session| (session, None))
             .or_else(|| self.v1_session(chat_id).map(|(session, _)| (session, None)))
@@ -5502,6 +5523,11 @@ impl Runtime {
             self.save_thread(chat_id);
         }
         if fork {
+            // Claude Code's plan mode is kept beside the settings.
+            let ledger = &self.agent.ledger;
+            if ledger.thread_plans(group.chat_id)? {
+                ledger.save_thread_plans(chat_id, true)?;
+            }
             let text = format!(
                 "Forked from [this conversation](inline://chat?id={}). Continue here; the original goes on there.",
                 group.chat_id
@@ -6572,7 +6598,6 @@ impl Runtime {
                     WorkPhase::None => "starting",
                     WorkPhase::Idle => "idle",
                     WorkPhase::Running => "working",
-                    WorkPhase::Paused => "paused",
                 })
         };
         let children = self
@@ -6896,6 +6921,20 @@ fn mentioned_users(message: &GroupMessage) -> Vec<i64> {
         .collect()
 }
 
+/// What a control in the apps does here, or the answer when it does nothing.
+fn app_control(op: i32) -> Result<Control, &'static str> {
+    match proto::AgentSessionControl::try_from(op) {
+        Ok(proto::AgentSessionControl::Stop) => Ok(Control::Stop),
+        // Older apps still show Resume where a thread was paused.
+        Ok(proto::AgentSessionControl::Resume) => Err("Send a message to go on."),
+        _ => Err("That control is not supported."),
+    }
+}
+
+/// What someone who still types `/pause` or `/resume` reads.
+const PAUSE_IS_GONE: &str = "There is no /pause any more. Use /stop, then send a message to go on.";
+const RESUME_IS_GONE: &str = "There is no /resume any more. Send a message to go on.";
+
 /// Commands Inline answers itself; the harness's own commands with these
 /// names are not forwarded.
 pub(crate) const INLINE_COMMANDS: &[&str] = &[
@@ -7116,6 +7155,102 @@ async fn refuse_left(
         left.remove(0);
     }
     true
+}
+
+/// The session a thread goes on in: the one Inline names, or the one that took
+/// its place when it was gone.
+fn session_now(
+    ledger: &Ledger,
+    named: String,
+) -> Result<ProviderSessionId, Box<dyn std::error::Error + Send + Sync>> {
+    let now = ledger.session_now(&named)?;
+    Ok(ProviderSessionId::new(now.unwrap_or(named))?)
+}
+
+/// What a chat said before a message, oldest first.
+pub(super) struct Earlier {
+    pub(super) page: inline_client::HistoryPage,
+    pub(super) names: HashMap<i64, String>,
+    pub(super) messages: Vec<ContextMessage>,
+}
+
+/// A chat's newest messages, or its newest before `before`, as untrusted
+/// context for the agent. What was said before a `/clear` stays out.
+pub(super) async fn earlier_messages(
+    agent: &Agent,
+    chat_id: i64,
+    before: Option<i64>,
+    limit: u32,
+) -> Result<Earlier, api::ApiError> {
+    let mut page = agent
+        .bot
+        .history(inline_client::HistoryRequest {
+            chat_id: InlineId::new(chat_id),
+            limit: Some(limit),
+            before_message_id: before.map(InlineId::new),
+            after_message_id: None,
+        })
+        .await
+        .map_err(api::ApiError::from)?;
+    let cleared_at = agent.ledger.cleared_at(chat_id).unwrap_or_default();
+    let said = page.messages.len();
+    page.messages
+        .retain(|message| message.message_id.get() > cleared_at);
+    page.has_more &= page.messages.len() == said;
+    let mut names: HashMap<i64, String> = HashMap::new();
+    for user in &page.users {
+        let id = user.user_id.get();
+        let name = user
+            .display_name
+            .clone()
+            .or_else(|| user.first_name.clone())
+            .or_else(|| user.username.clone());
+        if let Some(name) = name {
+            agent.names.remember(id, name.clone()).await;
+            names.insert(id, name);
+        }
+    }
+    let mut messages: Vec<ContextMessage> = page
+        .messages
+        .iter()
+        .map(|message| context_message(agent, message, &names))
+        .collect();
+    messages.sort_by_key(|message| message.message_id);
+    Ok(Earlier {
+        page,
+        names,
+        messages,
+    })
+}
+
+fn context_role(agent: &Agent, sender: i64, is_bot: bool) -> ContextAuthorRole {
+    if sender == agent.bot_user_id {
+        ContextAuthorRole::Me
+    } else if sender == agent.owner_user_id {
+        ContextAuthorRole::Owner
+    } else if is_bot {
+        ContextAuthorRole::Agent
+    } else {
+        ContextAuthorRole::Teammate
+    }
+}
+
+fn context_message(
+    agent: &Agent,
+    message: &MessageRecord,
+    names: &HashMap<i64, String>,
+) -> ContextMessage {
+    let sender = message.sender_id.get();
+    ContextMessage {
+        message_id: message.message_id.get(),
+        author_name: names
+            .get(&sender)
+            .cloned()
+            .unwrap_or_else(|| format!("user {sender}")),
+        role: context_role(agent, sender, super::intake::is_agent_authored(message)),
+        reply_to: message.reply_to_message_id.map(InlineId::get),
+        text: super::intake::message_text(&message.content).to_owned(),
+    }
 }
 
 /// One message as Inline has it now, unless it was deleted.
@@ -7385,7 +7520,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
         )
     {
         return format!(
-            "{agent_name} commands:\n/status · current model and folder\n/model, /reasoning, /permissions · settings for this thread\n/stop · stop the current turn; /pause and /resume\n/new <task> · a new thread with a fresh session\n/follow, /unfollow · choose which messages to answer\n/share @name, /unshare @name · who may use me (owner)\n/release · close this session while preserving its history\nThe agent's advertised commands and installed skills work as you type them."
+            "{agent_name} commands:\n/status · current model and folder\n/model, /reasoning, /permissions · settings for this thread\n/stop · stop the current turn\n/new <task> · a new thread with a fresh session\n/follow, /unfollow · choose which messages to answer\n/share @name, /unshare @name · who may use me (owner)\n/release · close this session while preserving its history\nThe agent's advertised commands and installed skills work as you type them."
         );
     }
     let native = match vocabulary {
@@ -7412,7 +7547,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
         "{agent_name} commands:\n\
          /status · what I'm doing, my model and folder\n\
          /model, /reasoning, /permissions · change them for this thread\n\
-         /stop · stop the current turn; /pause and /resume\n\
+         /stop · stop the current turn\n\
          /queue <message> · run it after the current turn\n\
          /compact, /clear · shrink or reset the session's context\n\
          /new <task> · a new thread with a fresh session\n\
@@ -7464,19 +7599,23 @@ async fn settle_left_sessions(bot: InlineClient, bot_user_id: i64, revision: i64
         }
     };
     for session in sessions {
-        // OpenCode's own service goes on without the bridge. A pause, a usage
-        // limit or a session open elsewhere can still be true.
-        let ran = session.state.as_ref().is_some_and(|state| {
-            session.provider() != proto::AgentSessionProvider::OpenCode
-                && state.waiting_reason() != proto::AgentWaitingReason::Limit
-                && matches!(
-                    state.run_state(),
-                    proto::AgentRunState::Working
-                        | proto::AgentRunState::Waiting
-                        | proto::AgentRunState::Stopping
-                        | proto::AgentRunState::Releasing
-                )
-        });
+        // OpenCode's own service goes on without the bridge. A usage limit or a
+        // session open elsewhere can still be true. Only an older version could
+        // pause, and that ended with it.
+        let ran = session
+            .state
+            .as_ref()
+            .is_some_and(|state| match state.run_state() {
+                proto::AgentRunState::Paused => true,
+                proto::AgentRunState::Working
+                | proto::AgentRunState::Waiting
+                | proto::AgentRunState::Stopping
+                | proto::AgentRunState::Releasing => {
+                    session.provider() != proto::AgentSessionProvider::OpenCode
+                        && state.waiting_reason() != proto::AgentWaitingReason::Limit
+                }
+                _ => false,
+            });
         if session.bot_user_id != bot_user_id || !ran {
             continue;
         }
@@ -7711,6 +7850,10 @@ mod tests {
         let claude = help_text("Claude", Vocabulary::Claude, false);
         assert!(claude.contains("/undo") && claude.contains("skills"));
         assert!(claude.contains("/share") && claude.contains("/follow"));
+        for help in [codex, claude] {
+            assert!(help.contains("/stop"));
+            assert!(!help.contains("/pause") && !help.contains("/resume"));
+        }
     }
 
     #[test]

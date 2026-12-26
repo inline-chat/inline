@@ -5,6 +5,10 @@
  * message holds: links, reactions, its quick actions. Down on the newest
  * message goes to the composer, as Escape does.
  *
+ * For Tab the list is one stop, and the message the keys are on another: it
+ * never goes through what every other message holds. After the last control of
+ * a message it leaves the list.
+ *
  * - The first press takes a message that is on screen: the last one for Up,
  *   the first for Down.
  * - A message taller than the list scrolls, the browser's own way, until its
@@ -19,8 +23,7 @@
  *
  * Rows do not update for any of it: the row that has the tab stop gets
  * `tabindex`, and its spoken name while it has focus. The scrolling is the
- * timeline controller's (`showRow`). Framework-free; loaded with the content
- * chunk.
+ * timeline controller's (`showRow`). Framework-free.
  */
 
 import type { MessageRowId } from "@inline/core-protocol"
@@ -53,6 +56,14 @@ const USES_ARROWS =
 
 /** A dialog or menu over the list: focus comes back to the list when it closes. */
 const LAYER = "dialog, [popover], [data-ui-layer]"
+
+/** What Tab could stop at inside a message. */
+const TAB_STOPS = "a[href], button, input, textarea, select, summary, audio, video, [tabindex]"
+
+const tabStopsOf = (row: HTMLElement): HTMLElement[] =>
+  [...row.querySelectorAll<HTMLElement>(TAB_STOPS)].filter(
+    (element) => element.tabIndex >= 0 && !(element as HTMLButtonElement).disabled && element.getClientRects().length > 0,
+  )
 
 const rowIdOf = (row: Element): MessageRowId => row.getAttribute(MESSAGE_ROW_ATTRIBUTE) as MessageRowId
 
@@ -87,6 +98,7 @@ export class MessageKeys {
     const doc = scroller.ownerDocument
     // On the way down, before the list reads the key as the browser's scrolling.
     const onKeyDown = (event: KeyboardEvent) => this.#onKeyDown(event, scroller)
+    const onTab = (event: KeyboardEvent) => this.#onTab(event, scroller)
     const onFocusIn = (event: FocusEvent) => {
       if (event.target !== this.#row || !this.#row) return
       const label = this.#options.labelFor(rowIdOf(this.#row))
@@ -107,17 +119,46 @@ export class MessageKeys {
     const observer = new MutationObserver((records) => this.#onRowsChanged(records, scroller, doc))
     observer.observe(scroller.querySelector(`[${CONTENT_ATTRIBUTE}]`) ?? scroller, { childList: true })
     scroller.addEventListener("keydown", onKeyDown, true)
+    // On the page: Shift+Tab comes into the list from the composer.
+    doc.addEventListener("keydown", onTab, true)
     scroller.addEventListener("focusin", onFocusIn)
     scroller.addEventListener("focusout", onFocusOut)
     scroller.addEventListener("mousedown", onPress, true)
     return () => {
       observer.disconnect()
       scroller.removeEventListener("keydown", onKeyDown, true)
+      doc.removeEventListener("keydown", onTab, true)
       scroller.removeEventListener("focusin", onFocusIn)
       scroller.removeEventListener("focusout", onFocusOut)
       scroller.removeEventListener("mousedown", onPress, true)
       this.#hold(null)
     }
+  }
+
+  /** Where Tab goes is the browser's to say; the messages it must not go through are out of its way while it looks. */
+  #onTab(event: KeyboardEvent, scroller: HTMLElement): void {
+    if (event.key !== "Tab" || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+    const target = event.target as Element
+    const row = scroller.contains(target) ? target.closest<HTMLElement>(ROW) : null
+    if (row) {
+      const stops = tabStopsOf(row)
+      const at = stops.indexOf(target as HTMLElement)
+      // Still inside the message, or back to it from its first control.
+      if (event.shiftKey ? at > 0 : at < stops.length - 1) return
+      if (event.shiftKey && at === 0 && row === this.#row) return
+      this.#options.surface.focus()
+      if (event.shiftKey) return event.preventDefault()
+    } else if (target === scroller && !event.shiftKey && this.#row?.isConnected && onScreen(this.#row.getBoundingClientRect(), this.#frame(scroller))) {
+      event.preventDefault()
+      this.#row.focus({ preventScroll: true })
+      return
+    }
+    const items = [...scroller.querySelectorAll<HTMLElement>(ITEM)]
+    for (const item of items) item.inert = true
+    // After the browser has moved the focus.
+    setTimeout(() => {
+      for (const item of items) item.inert = false
+    })
   }
 
   #onKeyDown(event: KeyboardEvent, scroller: HTMLElement): void {

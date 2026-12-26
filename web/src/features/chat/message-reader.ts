@@ -1,8 +1,7 @@
 /**
  * What a chat's message list offers beside the pointer: the keys that move
  * between messages (`message-keys.ts`) and the log a screen reader hears new
- * ones from (`message-announcer.ts`), over one chat's models. In the content
- * chunk: the first frame needs neither.
+ * ones from (`message-announcer.ts`), over one chat's models.
  */
 
 import { createTimeFormatter, userShortName } from "@inline/chat-ui"

@@ -2,8 +2,7 @@
  * Every number the timeline uses, with where it comes from. "Mac" is the
  * native client in `apple/InlineMac/Views/MessageList/MessageListAppKit.swift`
  * unless another file is named. Values are in CSS pixels, milliseconds or
- * seconds as named. The guide calls these start values: tune them with
- * measurements and record the change in `web/docs/decisions.md`.
+ * seconds as named. They are start values.
  */
 
 // ---------------------------------------------------------------------------
@@ -123,6 +122,9 @@ export const UNREAD_FETCH_IDLE_GIVE_UP_MS = 3000
 
 // ---------------------------------------------------------------------------
 // Jumps
+
+/** Page Up and Page Down from the composer move this much of the uncovered view, so the last lines stay in sight. */
+export const PAGE_SHARE = 0.9
 
 /** A jump farther than this many viewports travels in two phases. Mac: `scrollToMessage`, `distance > viewportHeight * 2`. */
 export const FAR_JUMP_VIEWPORTS = 2

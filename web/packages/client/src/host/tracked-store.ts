@@ -1,6 +1,7 @@
 import type { Database } from "@sqlite.org/sqlite-wasm"
 import type { DbModels, DbObjectKind } from "../database/models"
 import { isMessageSearchStore } from "../search/engine"
+import { hasErrorNamed } from "../error-named"
 import type {
   InlinePersistenceOperation,
   InlinePersistenceScanPage,
@@ -10,7 +11,9 @@ import type {
 /**
  * Wraps the account's persistence store to watch write outcomes, so the host
  * can report `storage: "full"` after a quota failure and clear it after the
- * next write that succeeds.
+ * next write that succeeds. Before it reports one, `makeRoom` may free what
+ * can be had again (downloaded media), and the write is tried once more: the
+ * database writes one at a time, so nothing behind it can get ahead.
  */
 export class TrackedStore implements InlinePersistenceStore {
   scan?: <K extends DbObjectKind>(
@@ -27,6 +30,8 @@ export class TrackedStore implements InlinePersistenceStore {
   constructor(
     readonly inner: InlinePersistenceStore,
     private readonly onWriteSettled: (error?: unknown) => void = () => undefined,
+    /** Whether anything was freed. */
+    private readonly makeRoom: () => Promise<boolean> = async () => false,
   ) {
     if (inner.scan) this.scan = inner.scan.bind(inner)
     if (inner.getReplicaMetadata) this.getReplicaMetadata = inner.getReplicaMetadata.bind(inner)
@@ -46,7 +51,10 @@ export class TrackedStore implements InlinePersistenceStore {
   }
 
   write(operations: readonly InlinePersistenceOperation[]): Promise<void> {
-    const write = this.inner.write(operations)
+    const write = this.inner.write(operations).catch(async (error: unknown) => {
+      if (!hasErrorNamed(error, "QuotaExceededError") || !(await this.makeRoom().catch(() => false))) throw error
+      await this.inner.write(operations)
+    })
     write.then(
       () => this.onWriteSettled(),
       (error: unknown) => this.onWriteSettled(error ?? new Error("write failed")),

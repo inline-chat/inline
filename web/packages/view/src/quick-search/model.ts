@@ -4,11 +4,11 @@
  * renders `sections`, highlights `activeId` and forwards keys.
  *
  * The behavior is the Mac app's `QuickSearchViewModel`
- * (apple/InlineMac/Features/CommandBar/QuickSearchPopover.swift), with one
- * product rule made strict: results already shown never move. Local results
- * are computed synchronously from the query; local message search runs after
- * a 120 ms debounce; the server is asked after 250 ms. Async sections append
- * below what is shown, in the order they arrive.
+ * (apple/InlineMac/Features/CommandBar/QuickSearchPopover.swift), and so is
+ * the order: people and chats first, commands only when the words typed mean
+ * them, messages last. Local results are computed synchronously from the
+ * query; local message search runs after a 120 ms debounce; the server is
+ * asked after 250 ms, and the people it finds take their place in that order.
  */
 
 import type { UserRow } from "@inline/core-protocol"
@@ -17,7 +17,7 @@ import { batch, computed, signal, type Clock, type ReadSignal } from "@inline/re
 import type { Command, CommandRegistry } from "../commands/registry"
 import type { Destination } from "../workspace/destination"
 import type { OpenIntent } from "../workspace/workspace"
-import { compareMatches, matchField, matchFields, prepareFields, prepareQuery, type Match, type MatchRange, type PreparedField, type PreparedQuery } from "./match"
+import { compareMatches, matchField, matchFields, MatchTier, prepareFields, prepareQuery, type Match, type MatchRange, type PreparedField, type PreparedQuery } from "./match"
 import {
   fieldPriority,
   isMessageSearchable,
@@ -54,18 +54,21 @@ export const quickSearchLimits = {
   chats: 20,
   spaces: 10,
   messages: 20,
+  /** People asked of the server. */
   global: 20,
+  /** People from the server listed under the chats (Mac `otherUsersLimit`). */
+  otherUsers: 5,
 } as const
 
-export type QuickSearchSectionKind = "suggestions" | "chats" | "spaces" | "commands" | "messages" | "global"
+export type QuickSearchSectionKind = "suggestions" | "chats" | "otherUsers" | "spaces" | "commands" | "messages"
 
 export const quickSearchSectionTitles: Readonly<Record<QuickSearchSectionKind, string>> = {
   suggestions: "Suggestions",
   chats: "Chats",
+  otherUsers: "Other Users",
   spaces: "Spaces",
   commands: "Commands",
   messages: "Messages",
-  global: "Global Search",
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +90,7 @@ export type QuickSearchChatItem = ItemBase & {
   readonly peerUserId?: UserID
   readonly spaceId?: SpaceID
   readonly emoji?: string
+  readonly reply?: true
   readonly unread: boolean
 }
 
@@ -164,8 +168,10 @@ export type QuickSearchOutcome =
 
 /** Where the user is. Read when ranking (current space first) and for the Create row. */
 export type QuickSearchContext = {
-  /** The selected space; enables the Create row and scopes message search, as on the Mac. */
+  /** The open chat's space: its chats rank first, and the Create row makes a thread in it. */
   readonly spaceId?: SpaceID
+  /** The chat on screen; an empty query leaves it out. */
+  readonly chatId?: ChatID
 }
 
 export type QuickSearchOptions = {
@@ -216,8 +222,16 @@ type GlobalState = AsyncSectionState & { readonly users: readonly RankedRemoteUs
 const idleMessages: MessagesState = { status: "idle", hits: [] }
 const idleGlobal: GlobalState = { status: "idle", users: [], messages: [] }
 
+/** A row of the Chats section with what it is ordered by. */
+type RankedItem = { readonly item: QuickSearchItem; readonly score: number }
+
 type LocalResult = {
-  readonly sections: readonly QuickSearchSection[]
+  /** Suggestions, and an empty query's chats. */
+  readonly before: readonly QuickSearchSection[]
+  /** Matching chats and known people; the server's join them by score. */
+  readonly chats: readonly RankedItem[]
+  /** Spaces and commands. */
+  readonly after: readonly QuickSearchSection[]
   /** People already shown locally, never repeated under global results. */
   readonly userIds: ReadonlySet<string>
 }
@@ -233,8 +247,37 @@ const chatItem = (candidate: ChatCandidate, section: QuickSearchSectionKind, que
   ...(candidate.peerUserId !== undefined ? { peerUserId: candidate.peerUserId } : {}),
   ...(candidate.spaceId !== undefined ? { spaceId: candidate.spaceId } : {}),
   ...(candidate.emoji !== undefined ? { emoji: candidate.emoji } : {}),
+  ...(candidate.reply ? { reply: true } : {}),
   unread: candidate.unread,
 })
+
+const sectionOf = (kind: QuickSearchSectionKind, items: readonly QuickSearchItem[]): QuickSearchSection | undefined =>
+  items.length > 0 ? { kind, title: quickSearchSectionTitles[kind], items } : undefined
+
+/**
+ * Whether the words typed mean this command: they begin words of its title or
+ * keywords. Loose letters do not, or a person's name would list commands (Mac
+ * `isLikelyIntent`).
+ */
+const isLikelyIntent = (query: PreparedQuery, match: Match): boolean => query.compact.length >= 2 && match.tier >= MatchTier.tokenPrefix
+
+/** People from the server who rank with the chats: exact matches, and bots (it only returns bots this account can reach). */
+const ranksWithChats = ({ user, match }: RankedRemoteUser): boolean => match.tier === MatchTier.exact || user.bot === true
+
+const remoteUserItem = ({ user, title, titleRanges }: RankedRemoteUser, section: QuickSearchSectionKind): QuickSearchUserItem => {
+  const username = user.username?.trim().replace(/^@+/, "")
+  return {
+    kind: "user",
+    id: userUsageKey(user.id),
+    section,
+    title,
+    ...(username ? { subtitle: `@${username}` } : user.email ? { subtitle: user.email } : {}),
+    titleRanges,
+    userId: user.id,
+    remote: true,
+    user,
+  }
+}
 
 const messageItem = (hit: MessageHit, section: QuickSearchSectionKind, remote: boolean): QuickSearchMessageItem => ({
   kind: "message",
@@ -281,7 +324,6 @@ export class QuickSearchModel {
   readonly #chosenId = signal<string | undefined>(undefined)
   readonly #messages = signal<MessagesState>(idleMessages)
   readonly #global = signal<GlobalState>(idleGlobal)
-  readonly #arrival = signal<readonly ("messages" | "global")[]>([])
 
   #generation = 0
   #timers: unknown[] = []
@@ -297,8 +339,11 @@ export class QuickSearchModel {
   readonly globalState: ReadSignal<AsyncSectionState> = this.#global
 
   readonly #local: ReadSignal<LocalResult>
+  /** The server's people who are not shown locally, best first. */
+  readonly #people: ReadSignal<readonly RankedRemoteUser[]>
+  readonly #chatsSection: ReadSignal<QuickSearchSection | undefined>
+  readonly #otherUsersSection: ReadSignal<QuickSearchSection | undefined>
   readonly #messagesSection: ReadSignal<QuickSearchSection | undefined>
-  readonly #globalSection: ReadSignal<QuickSearchSection | undefined>
   /** Sections in display order. Empty sections are left out. */
   readonly sections: ReadSignal<readonly QuickSearchSection[]>
   /** Every item, in display order, IDs unique. */
@@ -318,8 +363,22 @@ export class QuickSearchModel {
     this.#exclude = new Set(options.excludeCommands ?? ["app.quickSearch"])
 
     this.#local = computed(() => this.#computeLocal())
-    this.#messagesSection = computed(() => this.#computeMessagesSection())
-    this.#globalSection = computed(() => this.#computeGlobalSection())
+    // Each its own computed, so a section's rows keep their objects when another one changes.
+    this.#people = computed(() => {
+      const { userIds } = this.#local.get()
+      return this.#global.get().users.filter(({ user }) => !userIds.has(user.id))
+    })
+    this.#chatsSection = computed(() => this.#computeChatsSection())
+    this.#otherUsersSection = computed(() => {
+      const others = this.#people.get().filter((person) => !ranksWithChats(person))
+      return sectionOf("otherUsers", others.slice(0, quickSearchLimits.otherUsers).map((person) => remoteUserItem(person, "otherUsers")))
+    })
+    this.#messagesSection = computed(() =>
+      sectionOf("messages", [
+        ...this.#messages.get().hits.map((hit) => messageItem(hit, "messages", false)),
+        ...this.#global.get().messages.map((hit) => messageItem(hit, "messages", true)),
+      ]),
+    )
 
     this.sections = computed(() => this.#computeSections())
 
@@ -495,7 +554,6 @@ export class QuickSearchModel {
     this.#chosenId.set(undefined)
     this.#messages.set(idleMessages)
     this.#global.set(idleGlobal)
-    this.#arrival.set([])
   }
 
   #cancelAsync(): void {
@@ -508,25 +566,22 @@ export class QuickSearchModel {
   #restartAsync(search: string): void {
     this.#cancelAsync()
     const generation = ++this.#generation
-    this.#arrival.set([])
     const { messages, remote } = this.#options
     const prepared = prepareQuery(search)
 
     if (messages && isMessageSearchable(search)) {
       this.#messages.set({ status: "pending", hits: [] })
-      const spaceId = this.#context.peek().spaceId
+      // The whole account: nothing in the palette would say that a search stops at the open chat's space.
       this.#schedule(this.#messageDebounceMs, generation, async (signal) => {
         const hits = await messages.search(
-          { query: search, ...(spaceId !== undefined ? { spaceId } : {}), limit: quickSearchLimits.messages, includeArchived: true, sort: "newest" },
+          { query: search, limit: quickSearchLimits.messages, includeArchived: true, sort: "newest" },
           signal,
         )
         return () => {
           this.#messages.set({ status: "done", hits: hits.slice(0, quickSearchLimits.messages) })
-          this.#arrive("messages")
         }
       }, (error) => {
         this.#messages.set({ status: "error", hits: [], error })
-        this.#arrive("messages")
       })
     } else {
       this.#messages.set(idleMessages)
@@ -540,11 +595,9 @@ export class QuickSearchModel {
         const hits = (result.messages ?? []).slice(0, quickSearchLimits.messages)
         return () => {
           this.#global.set({ status: "done", users, messages: hits })
-          this.#arrive("global")
         }
       }, (error) => {
         this.#global.set({ status: "error", users: [], messages: [], error })
-        this.#arrive("global")
       })
     } else {
       this.#global.set(idleGlobal)
@@ -585,11 +638,6 @@ export class QuickSearchModel {
     this.#timers.push(timer)
   }
 
-  #arrive(section: "messages" | "global"): void {
-    const order = this.#arrival.peek()
-    if (!order.includes(section)) this.#arrival.set([...order, section])
-  }
-
   #fieldsOf(command: Command): readonly PreparedField[] {
     let fields = this.#commandFields.get(command)
     if (!fields) {
@@ -617,7 +665,8 @@ export class QuickSearchModel {
     const sections: QuickSearchSection[] = []
     const userIds = new Set<string>()
     const push = (kind: QuickSearchSectionKind, items: readonly QuickSearchItem[]) => {
-      if (items.length > 0) sections.push({ kind, title: quickSearchSectionTitles[kind], items })
+      const section = sectionOf(kind, items)
+      if (section) sections.push(section)
     }
     const noteUser = (item: QuickSearchItem) => {
       if (item.kind === "chat" && item.peerUserId !== undefined) userIds.add(item.peerUserId)
@@ -625,16 +674,21 @@ export class QuickSearchModel {
     }
 
     if (!query) {
-      // Empty query: what the user goes to most, then the top of the sidebar.
-      const suggested = chats
+      // Empty query: the chat visited last, so Return goes back to it, then what the user
+      // goes to most, then the top of the sidebar. Not the open chat: going there does nothing.
+      const openChat = this.#context.get().chatId
+      const others = chats.filter((candidate) => candidate.chatId !== openChat)
+      const visited = others
         .map((candidate, order) => ({ candidate, order, usage: usageOf(candidate.key) }))
         .filter((entry) => entry.usage.switchFrecency > 0)
         .sort(compareSuggestions)
-        .slice(0, quickSearchLimits.suggestions)
+      const lastVisit = Math.max(...visited.map((entry) => entry.usage.lastUsedAt ?? 0))
+      const previous = visited.find((entry) => entry.usage.lastUsedAt === lastVisit)
+      const suggested = (previous ? [previous, ...visited.filter((entry) => entry !== previous)] : visited).slice(0, quickSearchLimits.suggestions)
       const suggestedKeys = new Set(suggested.map((entry) => entry.candidate.key))
       const suggestions = suggested.map((entry) => chatItem(entry.candidate, "suggestions"))
       const rest: QuickSearchItem[] = []
-      for (const candidate of chats) {
+      for (const candidate of others) {
         if (rest.length >= quickSearchLimits.emptyQueryChats) break
         if (!suggestedKeys.has(candidate.key)) rest.push(chatItem(candidate, "chats"))
       }
@@ -643,7 +697,7 @@ export class QuickSearchModel {
       push("suggestions", suggestions)
       push("chats", rest)
       push("commands", this.#commandItems(undefined))
-      return { sections, userIds }
+      return { before: sections, chats: [], after: [], userIds }
     }
 
     // Chats, ranked the Mac way, then mixed with people who have no chat by score.
@@ -673,9 +727,9 @@ export class QuickSearchModel {
     })
     matchedUsers.sort(compareByMatch)
 
-    const mixed: { item: QuickSearchItem; score: number; order: number }[] = []
+    const mixed: RankedItem[] = []
     for (const entry of matchedChats.slice(0, quickSearchLimits.chats)) {
-      mixed.push({ item: chatItem(entry.candidate, "chats", query, entry.match), score: rankScore(entry.match, entry.usage), order: mixed.length })
+      mixed.push({ item: chatItem(entry.candidate, "chats", query, entry.match), score: rankScore(entry.match, entry.usage) })
     }
     for (const entry of matchedUsers.slice(0, quickSearchLimits.chats)) {
       const c = entry.candidate
@@ -691,13 +745,11 @@ export class QuickSearchModel {
           remote: false,
         },
         score: rankScore(entry.match),
-        order: mixed.length,
       })
     }
-    mixed.sort((a, b) => b.score - a.score || a.order - b.order)
-    const chatItems = mixed.slice(0, quickSearchLimits.chats).map((entry) => entry.item)
-    chatItems.forEach(noteUser)
-    push("chats", chatItems)
+    mixed.sort((a, b) => b.score - a.score)
+    const ranked = mixed.slice(0, quickSearchLimits.chats)
+    for (const { item } of ranked) noteUser(item)
 
     const spaces = (local?.spaces.get() ?? [])
       .map((candidate, order) => ({ candidate, order, match: matchFields(query, candidate.fields) }))
@@ -716,7 +768,7 @@ export class QuickSearchModel {
       )
     push("spaces", spaces)
     push("commands", this.#commandItems(query))
-    return { sections, userIds }
+    return { before: [], chats: ranked, after: sections, userIds }
   }
 
   #commandItems(query: PreparedQuery | undefined): QuickSearchItem[] {
@@ -730,7 +782,7 @@ export class QuickSearchModel {
         return
       }
       const match = matchFields(query, this.#fieldsOf(command))
-      if (match) ranked.push({ command, match, order })
+      if (match && isLikelyIntent(query, match)) ranked.push({ command, match, order })
     })
     if (query) ranked.sort((a, b) => (a.match && b.match ? compareMatches(a.match, b.match) : 0) || a.order - b.order)
     return ranked.map(({ command, match }) => ({
@@ -745,46 +797,28 @@ export class QuickSearchModel {
     }))
   }
 
-  /** The local messages section; its own computed so its items keep identity when other sections change. */
-  #computeMessagesSection(): QuickSearchSection | undefined {
-    const items = this.#messages.get().hits.map((hit) => messageItem(hit, "messages", false))
-    return items.length > 0 ? { kind: "messages", title: quickSearchSectionTitles.messages, items } : undefined
-  }
-
-  /** Server results: people not already shown locally, then server message hits. */
-  #computeGlobalSection(): QuickSearchSection | undefined {
-    const local = this.#local.get()
-    const global = this.#global.get()
-    const items: QuickSearchItem[] = []
-    for (const { user, title, titleRanges } of global.users) {
-      if (local.userIds.has(user.id)) continue
-      const username = user.username?.trim().replace(/^@+/, "")
-      items.push({
-        kind: "user",
-        id: userUsageKey(user.id),
-        section: "global",
-        title,
-        ...(username ? { subtitle: `@${username}` } : user.email ? { subtitle: user.email } : {}),
-        titleRanges,
-        userId: user.id,
-        remote: true,
-        user,
-      })
-    }
-    for (const hit of global.messages) items.push(messageItem(hit, "global", true))
-    return items.length > 0 ? { kind: "global", title: quickSearchSectionTitles.global, items } : undefined
+  /** Matching chats and known people, with the server's exact matches and bots among them by score. */
+  #computeChatsSection(): QuickSearchSection | undefined {
+    const { chats } = this.#local.get()
+    const promoted = this.#people.get().filter(ranksWithChats)
+    const ranked = [
+      ...chats,
+      ...promoted.map((person): RankedItem => ({ item: remoteUserItem(person, "chats"), score: rankScore(person.match) })),
+    ].sort((a, b) => b.score - a.score)
+    return sectionOf("chats", ranked.slice(0, quickSearchLimits.chats).map((entry) => entry.item))
   }
 
   #computeSections(): readonly QuickSearchSection[] {
     const local = this.#local.get()
-    const sections: QuickSearchSection[] = [...local.sections]
     const messages = this.#messages.get()
     const global = this.#global.get()
-    const asyncSections = new Map<"messages" | "global", QuickSearchSection>()
-    const messagesSection = this.#messagesSection.get()
-    if (messagesSection) asyncSections.set("messages", messagesSection)
-    const globalSection = this.#globalSection.get()
-    if (globalSection) asyncSections.set("global", globalSection)
+    const sections = [
+      ...local.before,
+      this.#chatsSection.get(),
+      this.#otherUsersSection.get(),
+      ...local.after,
+      this.#messagesSection.get(),
+    ].filter((section) => section !== undefined)
 
     // The Create row: a non-empty query in a space, every search finished
     // without error, and nothing found anywhere (`createThreadResult`).
@@ -796,8 +830,7 @@ export class QuickSearchModel {
       spaceId !== undefined &&
       settled(messages) &&
       settled(global) &&
-      sections.length === 0 &&
-      asyncSections.size === 0
+      sections.length === 0
     ) {
       sections.push({
         kind: "commands",
@@ -814,12 +847,6 @@ export class QuickSearchModel {
           },
         ],
       })
-    }
-
-    // Async sections append below in the order they arrived, so nothing shown moves.
-    for (const kind of this.#arrival.get()) {
-      const section = asyncSections.get(kind)
-      if (section) sections.push(section)
     }
 
     // IDs are unique across the list: the first (higher) occurrence wins.

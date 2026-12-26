@@ -20,10 +20,10 @@ const stored = (storage: ReturnType<typeof memoryAppearanceStorage>) =>
 
 describe("AppearanceController: applying to the root", () => {
   it("applies the stored settings on attach, before anything else runs", () => {
-    const { controller, root } = setup({ version: 1, appearance: "dark", theme: "pink", sidebarItemSize: "standard" })
+    const { controller, root } = setup({ version: 1, appearance: "dark", theme: "pink" })
     controller.attach(root)
     expect([...root.classes].sort()).toEqual(
-      ["density-standard", "group-color", "group-theme-color", "root-canvas", "scheme-dark", "theme-pink"].sort(),
+      ["group-color", "group-theme-color", "root-canvas", "scheme-dark", "theme-pink"].sort(),
     )
     expect(root.attributes.get(ROOT_ATTRIBUTES.appearance)).toBe("dark")
     expect(root.attributes.get(ROOT_ATTRIBUTES.resolvedAppearance)).toBe("dark")
@@ -37,7 +37,6 @@ describe("AppearanceController: applying to the root", () => {
     expect(controller.settings.get()).toEqual(DEFAULT_APPEARANCE_SETTINGS)
     expect(root.classes.has("scheme-system")).toBe(true)
     expect(root.classes.has("theme-system")).toBe(true)
-    expect(root.classes.has("density-standard")).toBe(false)
   })
 
   it("swaps classes in the same task as the setter and keeps classes it does not own", () => {
@@ -72,6 +71,35 @@ describe("AppearanceController: applying to the root", () => {
     expect(controller.resolvedAppearance.get()).toBe("dark")
   })
 
+  it("turns transitions off while new colors are painted, and on again after", () => {
+    const paints: (() => void)[] = []
+    const matchMedia = fakeMatchMedia(false)
+    const controller = new AppearanceController({
+      storage: memoryAppearanceStorage(),
+      binding: fakeBinding,
+      matchMedia,
+      afterPaint: (fn) => void paints.push(fn),
+    })
+    const root = fakeRoot()
+    controller.attach(root)
+    const off = () => root.hasAttribute(ROOT_ATTRIBUTES.recoloring)
+    expect(off()).toBe(false)
+    matchMedia.setDark(true)
+    expect(off()).toBe(true)
+    // A second change before the paint of the first: the first's end is not its own.
+    controller.setTheme("pink")
+    paints.shift()!()
+    expect(off()).toBe(true)
+    paints.shift()!()
+    expect(off()).toBe(false)
+    // Nothing is recolored by the text size.
+    controller.setTextSize(15)
+    expect(off()).toBe(false)
+    controller.setTheme("ash")
+    controller.dispose()
+    expect(off()).toBe(false)
+  })
+
   it("resolves system to light without matchMedia", () => {
     const controller = new AppearanceController({ storage: memoryAppearanceStorage(), binding: fakeBinding })
     expect(controller.resolvedAppearance.get()).toBe("light")
@@ -83,20 +111,20 @@ describe("AppearanceController: applying to the root", () => {
     controller.setTextSize(15)
     expect(root.properties.get("--message-font-size")).toBe("15px")
     expect(root.properties.get("--emoji-large")).toBe(`${Math.round((64 * 15 * 1000) / 13) / 1000}px`)
-    controller.setLineSpacing(1.5)
-    expect(root.properties.get("--message-line-spacing")).toBe("1.5")
+    expect(root.properties.get("--message-line-height")).toBe("19px")
+    controller.setLineHeight(1.55)
+    expect(root.properties.get("--message-line-height")).toBe("23px")
     controller.resetTextSize()
-    controller.setLineSpacing(1)
+    expect(root.properties.get("--message-line-height")).toBe("20px")
+    controller.setLineHeight(1.28)
     expect(root.properties.size).toBe(0)
   })
 
-  it("applies the monospace message font and standard sidebar as classes", () => {
+  it("applies the monospace message font as a class", () => {
     const { controller, root } = setup()
     controller.attach(root)
     controller.setMessageFont("monospace")
-    controller.setSidebarItemSize("standard")
     expect(root.classes.has("font-mono")).toBe(true)
-    expect(root.classes.has("density-standard")).toBe(true)
     controller.setMessageFont("system")
     expect(root.classes.has("font-mono")).toBe(false)
   })
@@ -158,12 +186,10 @@ describe("AppearanceController: settings and persistence", () => {
     const { controller, storage } = setup()
     controller.setTheme("midnight")
     expect(stored(storage).theme).toBe("midnight")
-    controller.update({ compactToolbar: true, centeredChats: false, unreadBadgeStyle: "numbered", messageStyle: "minimal" })
+    controller.update({ centeredChats: false, unreadBadgeStyle: "numbered" })
     expect(stored(storage)).toMatchObject({
-      compactToolbar: true,
       centeredChats: false,
       unreadBadgeStyle: "numbered",
-      messageStyle: "minimal",
       version: 1,
     })
   })
@@ -213,10 +239,10 @@ describe("AppearanceController: settings and persistence", () => {
     expect(controller.textSize.get()).toBe(32)
     controller.setTextSize(2)
     expect(controller.textSize.get()).toBe(10)
-    controller.setLineSpacing(3)
-    expect(controller.lineSpacing.get()).toBe(2)
-    controller.setLineSpacing(0.5)
-    expect(controller.lineSpacing.get()).toBe(1)
+    controller.setLineHeight(3)
+    expect(controller.lineHeight.get()).toBe(2)
+    controller.setLineHeight(0.5)
+    expect(controller.lineHeight.get()).toBe(1.2)
   })
 
   it("steps text size through the Mac app's steps, with limits and reset", () => {
@@ -246,9 +272,9 @@ describe("AppearanceController: settings and persistence", () => {
   })
 
   it("restores message text defaults and all defaults", () => {
-    const { controller, storage } = setup({ version: 1, theme: "pastel", textSize: 20, lineSpacing: 1.3, messageFont: "monospace" })
+    const { controller, storage } = setup({ version: 1, theme: "pastel", textSize: 20, lineHeight: 1.4, messageFont: "monospace" })
     controller.resetMessageText()
-    expect(controller.settings.get()).toMatchObject({ theme: "pastel", textSize: 13, lineSpacing: 1, messageFont: "system" })
+    expect(controller.settings.get()).toMatchObject({ theme: "pastel", textSize: 13, lineHeight: 1.28, messageFont: "system" })
     controller.reset()
     expect(controller.settings.get()).toEqual(DEFAULT_APPEARANCE_SETTINGS)
     expect(stored(storage)).toEqual(DEFAULT_APPEARANCE_SETTINGS)
@@ -317,12 +343,12 @@ describe("AppearanceController: boot record", () => {
 
 describe("typographyVariables", () => {
   it("is empty at the defaults", () => {
-    expect(Object.values(typographyVariables(13, 1)).every((v) => v === undefined)).toBe(true)
+    expect(Object.values(typographyVariables(13, 1.28)).every((v) => v === undefined)).toBe(true)
   })
 
   it("scales emoji with the text size like ChatTypography", () => {
-    expect(typographyVariables(26, 1)).toMatchObject({ messageFontSize: "26px", emojiLarge: "128px", emojiMedium: "84px", emojiSmall: "36px" })
-    expect(typographyVariables(13, 1.15)).toMatchObject({ messageFontSize: undefined, messageLineSpacing: "1.15" })
+    expect(typographyVariables(26, 1.28)).toMatchObject({ messageFontSize: "26px", messageLineHeight: "33px", emojiLarge: "128px", emojiMedium: "84px", emojiSmall: "36px" })
+    expect(typographyVariables(13, 1.4)).toMatchObject({ messageFontSize: undefined, messageLineHeight: "18px" })
   })
 })
 
@@ -340,13 +366,6 @@ describe("appearance commands", () => {
     reset?.run()
     expect(controller.textSize.get()).toBe(13)
     expect(reset?.enabled?.get()).toBe(false)
-  })
-
-  it("leave the browser's zoom keys alone in a browser tab", () => {
-    const { controller } = setup()
-    for (const command of appearanceCommands(controller)) {
-      if (command.shortcuts) expect(command.shortcuts.browser?.default).toEqual([])
-    }
   })
 
   it("switch appearance", () => {

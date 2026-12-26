@@ -249,7 +249,7 @@ const migrations: readonly InlineSqliteMigration[] = [
     backfill: backfillDeferredUpdateTypes,
   },
   {
-    // Local message search (`src/search/README.md`). An FTS5 index over
+    // Local message search. An FTS5 index over
     // message text, folded and tokenized in TypeScript (the tokenizer only
     // splits on spaces), kept in the replica so it commits with the rows it
     // indexes. The message payload is a blob, so the store writes entries

@@ -1,9 +1,6 @@
 /**
- * The top strip of a window column: the sidebar's and each pane's. One
- * component, so the desktop build can make every title area draggable in
- * one place (`data-window-drag`; Electron's `app-region: drag` goes here,
- * with `no-drag` on its controls) and reserve room for the native window
- * controls. Height is the Mac toolbar's (46 px).
+ * The top strip of a window column: the sidebar's and each pane's. Height is
+ * the Mac toolbar's (46 px).
  */
 
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -28,13 +25,13 @@ export function TitleStrip(props: {
   const leading = children(() => props.leading)
   const trailing = children(() => props.trailing)
   return (
-    <header data-window-drag="" {...stylex.attrs(styles.strip, props.tone === "sidebar" && styles.sidebar)}>
+    <header {...stylex.attrs(styles.strip, props.tone === "sidebar" && styles.sidebar)}>
       <Show when={leading()}>
-        <div {...stylex.attrs(styles.controls)}>{leading()}</div>
+        <div {...stylex.attrs(styles.controls, styles.leading)}>{leading()}</div>
       </Show>
       <div {...stylex.attrs(styles.title)}>{props.children}</div>
       <Show when={trailing()}>
-        <div {...stylex.attrs(styles.controls)}>{trailing()}</div>
+        <div {...stylex.attrs(styles.controls, styles.trailing)}>{trailing()}</div>
       </Show>
     </header>
   )
@@ -48,6 +45,8 @@ export function StripTitle(props: { children: JSX.Element }) {
     </h1>
   )
 }
+
+const TOUCH = "@media (pointer: coarse)"
 
 const styles = stylex.create({
   strip: {
@@ -71,6 +70,9 @@ const styles = stylex.create({
     gap: space.xs,
     flexShrink: 0,
   },
+  // Buttons for a finger have room around their icon: it hangs out, so the icons keep their place and the title its width.
+  leading: { marginInline: { default: null, [TOUCH]: "-8px" } },
+  trailing: { marginInlineEnd: { default: null, [TOUCH]: "-8px" } },
   title: {
     display: "flex",
     flexDirection: "column",

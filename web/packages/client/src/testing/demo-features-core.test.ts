@@ -74,16 +74,16 @@ const start = async (options: { disk?: FakeDisk; store?: DemoWorldStore } = {}):
   clock()
   const disk = options.disk ?? new FakeDisk()
   const fetches: string[] = []
-  let host: CoreHost | undefined
+  let ui: TestContext | undefined
   const world = new DemoWorld({
     seed: 7,
     scale: "small",
     storage: "memory",
     ...(options.store ? { store: options.store } : {}),
-    onWake: () => host?.post({ kind: "signal", signal: { kind: "wake" } }),
+    onWake: () => ui?.post({ kind: "signal", signal: { kind: "wake" } }),
     logger: quiet(),
   })
-  host = new CoreHost({
+  const host = new CoreHost({
     buildId: "2026-11-17T00:00:00Z-demo-features",
     openStorage: () => disk.storage(),
     createTransport: () => world.transport,
@@ -96,7 +96,7 @@ const start = async (options: { disk?: FakeDisk; store?: DemoWorldStore } = {}):
     },
     logger: quiet(),
   })
-  const ui = new TestContext(host)
+  ui = new TestContext(host.openContext())
   ui.post({ kind: "session", action: "start", session: { userId: me, token: "demo" } })
   ui.subscribeTo(1, { kind: "core" })
   ui.subscribeTo(2, { kind: "sidebar", mode: "inbox" })

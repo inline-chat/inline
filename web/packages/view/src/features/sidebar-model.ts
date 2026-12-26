@@ -75,7 +75,7 @@ export type SidebarItem = {
   readonly unreadMark: boolean
   /** `unreadCount > 0 || unreadMark`. */
   readonly hasUnread: boolean
-  /** The chat's unread is accent-styled and counted in the badge (rule 9): a DM or a followed thread. */
+  /** The chat's unread is accent-styled and counted in the badge: a DM or a followed thread. */
   readonly prominent: boolean
   readonly pinned: boolean
   readonly selected: boolean
@@ -85,7 +85,7 @@ export type SidebarItem = {
   readonly open?: boolean
   readonly archived?: boolean
   /**
-   * Shown in the inbox only because its chat is selected (rule 7): not open
+   * Shown in the inbox only because its chat is selected: not open
    * and not pinned. The row shows it as temporary and its menu offers
    * "Close from Sidebar" and "Keep in Sidebar". Always false outside `inbox`.
    */
@@ -100,11 +100,21 @@ export type SidebarItem = {
   readonly notificationMode?: DialogRow["notificationMode"]
 }
 
+/** The one badge beside a row's unread count: being named or answered, before a reaction (Mac `ChatListActivityBadge`). */
+export const activityBadge = (item: Pick<SidebarItem, "unreadMentionCount" | "unreadReactionCount">): "mention" | "reaction" | undefined =>
+  (item.unreadMentionCount ?? 0) > 0 ? "mention" : (item.unreadReactionCount ?? 0) > 0 ? "reaction" : undefined
+
+/** What a row's menu depends on (`sidebarRowActions`). */
+export type SidebarMenuItem = Pick<
+  SidebarItem,
+  "chatId" | "peerUserId" | "hasUnread" | "unreadMentionCount" | "unreadReactionCount" | "pinned" | "selected" | "open" | "archived" | "temporary" | "followMode" | "notificationMode"
+>
+
 /** Where a chat dragged in the sidebar goes: among the pinned chats or the others, below `after` and above `before` (none at an end). */
 export type SidebarPlace = { readonly pinned: boolean; readonly after?: ChatID; readonly before?: ChatID }
 
 /**
- * Whether a chat's unread is prominent (feature-map rule 9, Mac
+ * Whether a chat's unread is prominent (Mac
  * `Dialog.prominentUnreadSQL`): a direct message (`peerUserId`, which is
  * also what the Mac's `chat.type = private` means), or a followed thread.
  */
@@ -163,6 +173,10 @@ export class SidebarModel {
    * `setMode`, the previous mode's list until the core answers the new one.
    */
   readonly items: ReadSignal<readonly RowKey[]>
+  /** The mode of the list in `items`: after `setMode` the previous one, while its list is held. */
+  readonly listMode: ReadSignal<SidebarMode>
+  /** How many chats at the top of `items` are pinned. */
+  readonly pinnedCount: ReadSignal<number>
   /**
    * True when `items` is the current mode's list as the core answered it (or
    * as the boot snapshot restored it). False on first load until the core
@@ -174,14 +188,14 @@ export class SidebarModel {
   /** The chat shown in the focused pane, if any. */
   readonly selectedChatId: ReadSignal<ChatID | undefined>
   /**
-   * The items with prominent unread (rule 9), in list order, and their
+   * The items with prominent unread, in list order, and their
    * indices in `items`. Does not depend on the selection: selecting a chat
    * recomputes nothing here. The badge and "unread below" read it.
    */
   readonly prominentUnread: ReadSignal<ProminentUnread>
   /** `prominentUnread`'s keys. */
   readonly prominentUnreadKeys: ReadSignal<readonly RowKey[]>
-  /** Count of chats with prominent unread: the app badge and tab title (rule 9). */
+  /** Count of chats with prominent unread: the app badge and tab title. */
   readonly prominentUnreadCount: ReadSignal<number>
   readonly canSelectAdjacent: ReadSignal<boolean>
   /** Dialog rows by chat, for models that need a chat's dialog (unread count, read marker). */
@@ -237,10 +251,23 @@ export class SidebarModel {
       },
       { equals: sameKeys },
     )
+    this.listMode = computed(() => {
+      const previous = this.#previous.get()
+      const held = previous && !this.#isAnswered(this.#handle.get()) ? modeOf(previous) : undefined
+      return held ?? this.#mode.get()
+    })
+    this.pinnedCount = computed(() => {
+      const keys = listed.get()
+      const isPinned = (key: RowKey | undefined) =>
+        key !== undefined && (this.#client.store.rowByKey(key).get() as DialogRow | undefined)?.pinned === true
+      let count = 0
+      while (isPinned(keys[count])) count += 1
+      return count
+    })
     // Rule 7: the inbox also shows the selected chat when it is not open or
-    // pinned, as a temporary row at the top (Mac `makeTemporaryItems`).
+    // pinned, as a temporary row above the open ones (Mac `makeTemporaryItems`).
     const temporaryKey = computed(() => {
-      if (this.#mode.get() !== "inbox") return undefined
+      if (this.listMode.get() !== "inbox") return undefined
       const chatId = this.selectedChatId.get()
       if (chatId === undefined) return undefined
       const chat = this.#client.store.rowByKey(rowKey("chat", chatId)).get() as ChatRow | undefined
@@ -254,7 +281,9 @@ export class SidebarModel {
       () => {
         const keys = listed.get()
         const extra = temporaryKey.get()
-        return extra === undefined || keys.includes(extra) ? keys : [extra, ...keys]
+        if (extra === undefined || keys.includes(extra)) return keys
+        const pinned = this.pinnedCount.get()
+        return [...keys.slice(0, pinned), extra, ...keys.slice(pinned)]
       },
       { equals: sameKeys },
     )
@@ -364,6 +393,29 @@ export class SidebarModel {
     const after = keys[next + direction]
     if (after !== undefined) this.warm(after)
     return true
+  }
+
+  /**
+   * Go to the nearest unread chat in the sidebar's order, around the end, so
+   * pressing on visits them all (Mac `navigateUnreadChat`): the chats with a
+   * prominent dot, and any that mention you. Stays when no other is unread.
+   */
+  selectAdjacentUnread(direction: -1 | 1): boolean {
+    const keys = this.items.peek()
+    const count = keys.length
+    const selected = this.selectedChatId.peek()
+    const open = keys.findIndex((key) => this.#chatIdOf(key) === selected)
+    const start = open >= 0 ? open : direction === 1 ? -1 : count
+    for (let step = 1; step <= count; step++) {
+      const index = (start + direction * step + count) % count
+      const key = keys[index]
+      if (key === undefined || index === open) continue
+      const dialog = this.#client.store.peekRow(key) as DialogRow | undefined
+      if (!dialog || !(this.#prominentUnreadOf(key).peek() || (dialog.unreadMentionsCount ?? 0) > 0)) continue
+      this.#workspace.open({ kind: "chat", chatId: dialog.chatId })
+      return true
+    }
+    return false
   }
 
   /**
@@ -513,7 +565,7 @@ export class SidebarModel {
           selected: selected.get(),
           open: dialog.open,
           archived: dialog.archived,
-          temporary: this.#mode.get() === "inbox" && !dialog.open && !dialog.pinned,
+          temporary: this.listMode.get() === "inbox" && !dialog.open && !dialog.pinned,
           unreadMentionCount: dialog.unreadMentionsCount ?? 0,
           unreadReactionCount: dialog.unreadReactionsCount ?? 0,
           ...(dialog.followMode ? { followMode: dialog.followMode } : {}),
@@ -580,7 +632,7 @@ export const sidebarPreview = (
   return { kind: "message", text, outgoing: last.out, ...(sender ? { sender } : {}) }
 }
 
-/** The badge count for a list of items: chats with prominent unread (rule 9). */
+/** The badge count for a list of items: chats with prominent unread. */
 export const prominentUnreadCount = (items: readonly (SidebarItem | undefined)[]): number =>
   items.reduce((count, item) => (item?.hasUnread && item.prominent ? count + 1 : count), 0)
 

@@ -1,4 +1,4 @@
-/** `@` mention suggestions and the mention add policy. See README.md. */
+/** `@` mention suggestions and the mention add policy. */
 export {
   createMentionSuggestions,
   mentionLabel,

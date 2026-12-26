@@ -73,7 +73,9 @@ Notices like these appear in the main bot's DM.
 | Messages you send in grok.com | — | Appear as sent by you (`/mirror off` to stop) |
 
 - Messages from before setup are not imported.
-- Only you can use the bots unless you share them (below).
+- For now the bots only answer you, in their DMs and the threads under them. In
+  any other chat, and to anyone else, they say so. Answering other people and
+  chats is coming soon with an update.
 
 ## Commands
 
@@ -82,11 +84,11 @@ Notices like these appear in the main bot's DM.
 | `/status` | Connection, and any messages waiting to deliver |
 | `/stop` | Stop the bot's current answer, like the stop button in grok.com |
 | `/mirror on` or `/mirror off` | Show messages you type in grok.com as yours |
-| `/share @name`, `/unshare @name` | Let someone else use this bot, or stop |
+| `/share @name`, `/unshare @name` | Choose who else may use this bot; for now it only answers you |
 | `/help` | What the bridge does |
 
-Any other text goes to your Grok bot as typed. A shared bot acts with your
-Grok account, so only share it with people you trust with that.
+Any other text goes to your Grok bot as typed. The bots work with your Grok
+account, so only share them with people you trust with that.
 
 ## Remote Linux server
 

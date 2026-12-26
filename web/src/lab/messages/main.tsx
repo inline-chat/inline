@@ -9,16 +9,15 @@
  * Query parameters set the starting state for screenshots:
  *   lab-messages.html?theme=dark&dir=rtl&counts=1
  *
- * `globalThis.__messageLab` is the lab: `state()` reads the row menu (code
- * loaded, waiting, open, items with `aria-label` and `aria-keyshortcuts`),
- * the reaction chips (name, tooltip, pressed) and the picker anchor;
- * `menuDelay = ms` then `rightClick(rowId)` checks a request made before the
- * menu's code arrives; `warmMenu()`, `loadEmojiNames()`, `closePicker()`.
+ * `globalThis.__messageLab` is the lab: `state()` reads the row menu (open,
+ * items with `aria-label` and `aria-keyshortcuts`), the reaction chips
+ * (name, tooltip, pressed) and the picker anchor; `rightClick(rowId)`,
+ * `loadEmojiNames()`, `closePicker()`.
  */
 
 import { attach } from "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
-import { highlightTextDocument, personPhoto } from "@inline/chat-ui"
+import { personPhoto } from "@inline/chat-ui"
 import type { MessageRow } from "@inline/core-protocol"
 import type { TimelineItem } from "@inline/timeline"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -36,6 +35,7 @@ import {
   type MessageRowHandlers,
   MessageRowSignalView,
   presentSender,
+  presentVia,
   slottedContent,
   UnreadLineRow,
 } from "../../features/message"
@@ -155,7 +155,6 @@ const contentEnv = createContentEnv({
       const sender = presentSender(user)
       return { name: sender.fullName, seed: sender.seed, ...personPhoto(sender) }
     },
-    botName: (id) => (userById.get(id)?.username ?? undefined),
   },
 })
 
@@ -176,7 +175,6 @@ const contextFor = (isDM: boolean): MessageRowContext => {
       actions: lab.actions,
       content,
       highlightRangesFor,
-      highlightText: () => highlightTextDocument,
       emojiEngine: lab.emoji.engine,
       viewerId: VIEWER_ID,
     }
@@ -231,6 +229,10 @@ function LabRow(props: {
   // Presentations for the row's first message, built once per row (the lab's rows keep their ID).
   const sender = createMemo(() => lab.sender(props.initial))
   const reply = createMemo(() => lab.reply(props.initial))
+  const via = createMemo(() => {
+    const { via } = props.initial
+    return via && presentVia(via, sender(), via.kind === "bot" ? userById.get(via.botUserId) : undefined)
+  })
   // The row is keyed by its ID, so its probe key is fixed for its life: read once.
   const probeKey = untrack(() => props.probeId ?? props.rowId)
   return (
@@ -243,6 +245,7 @@ function LabRow(props: {
         context={props.context}
         sender={sender()}
         reply={reply()}
+        via={via()}
         highlight={lab.highlightFor(props.rowId).get()}
       />
       <span aria-hidden="true" {...stylex.attrs(styles.badge)} />
@@ -451,10 +454,10 @@ function Lab() {
             Content
           </h2>
           <p {...stylex.attrs(styles.hint)}>
-            The real content views in the row&apos;s slots: a photo above its caption, a link preview and &quot;Sent
-            via&quot; below the text, bot buttons and a reply summary under the bubble, a sticker and a PNG without a
-            caption with no bubble, and rich blocks in place of the text (it must appear once). Media has no URL here,
-            so boxes show their reserved size.
+            The real content views in the row&apos;s slots: a photo out to the bubble&apos;s edges above its caption,
+            a link preview and a reply summary below the text, &quot;Sent via&quot; before the time, bot buttons
+            under the bubble, a sticker and a see-through picture without a caption with no bubble, and rich blocks in place of the text
+            (it must appear once). Media has no URL here, so boxes show their reserved size.
           </p>
           <ContentRows context={context()} />
         </section>

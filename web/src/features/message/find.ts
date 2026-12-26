@@ -8,15 +8,11 @@
  * units as entities.
  */
 
-import type { TextDocument } from "@inline/chat-ui"
 import type { MessageRowId } from "@inline/core-protocol"
 import { computed, type ReadSignal, signal } from "@inline/reactive"
 
 export type FindRange = readonly [start: number, end: number]
 export type FindRanges = readonly FindRange[]
-
-/** Marks ranges in a built document (chat-ui's `highlightTextDocument`). */
-export type HighlightText = (document: TextDocument, ranges: FindRanges) => TextDocument
 
 /** Equal when both are absent or hold the same ranges in the same order. */
 export const sameRanges = (a: FindRanges | undefined, b: FindRanges | undefined): boolean => {

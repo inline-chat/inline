@@ -2,20 +2,16 @@
  * The sidebar list's controller: windowing, roving focus, keyboard,
  * typeahead, pointer activation, the context menu target and the "unread
  * below" state. Framework-free; the view renders `slotCount` recycled rows
- * (`slot(i)` says which key each shows; see slots.ts) and hands elements to
+ * (`keyAt(i)` says which chat each shows; see slots.ts) and hands elements to
  * the parts (`scroller`, `listbox`, `slotPart(i)`).
  *
  * What it reads from the model, and nothing else: `items` (the core's
- * order; never reordered here), `item(key)`, `selectedChatId`,
- * `dialogByChat`, `mode`, `prominentUnread`, and it calls `open` and
- * `setMode`.
+ * order; never reordered here) with `listMode` and `pinnedCount`,
+ * `item(key)`, `selectedChatId`, `dialogByChat`, `mode`, `prominentUnread`,
+ * and it calls `open` and `setMode`.
  *
  * Rows are positioned here, imperatively (`transform`, `aria-posinset`,
  * `tabindex`), so a reorder moves elements without rendering a row body.
- *
- * While the list scrolls faster than half a viewport per event, rows that
- * enter are drawn "lite" (title and avatar color only) and filled in a few
- * per frame once scrolling settles.
  */
 
 import type { RowKey } from "@inline/core-protocol"
@@ -33,13 +29,11 @@ import {
 } from "@inline/reactive"
 import {
   combineParts,
-  Lazy,
-  LazyContextMenu,
+  ContextMenuController,
   systemClock,
   Timer,
   type Clock,
   type MenuEntry,
-  type MenuKitSource,
   type Part,
 } from "@inline/ui"
 import { detectOS, type OpenIntent, type OS } from "@inline/view"
@@ -50,9 +44,12 @@ import {
   contentHeight,
   DEFAULT_OVERSCAN,
   firstIndexBelow,
+  listGap,
+  NO_GAP,
   NO_UNREAD_BELOW,
   rowMetrics,
   rowTop,
+  sameGap,
   sameRange,
   sameUnreadBelow,
   scrollToReveal,
@@ -61,6 +58,7 @@ import {
   visibleRange,
   windowKeys,
   type IndexRange,
+  type ListGap,
   type RowMetrics,
   type SidebarDensity,
   type UnreadBelow,
@@ -74,14 +72,14 @@ import {
   type OpenIntentMap,
 } from "./keyboard"
 import { LIST_LABEL } from "./labels"
-import type { Arrangement } from "./reorder"
-import { assignSlots, enteringKeys, type SlotKeys } from "./slots"
+import { dragRow, type Arrangement } from "./reorder"
+import { assignSlots, type SlotKeys } from "./slots"
 import { TitleTypeahead } from "./typeahead"
 
 /** The part of `SidebarModel` the list uses. */
 export type SidebarSource = Pick<
   SidebarModel,
-  "items" | "item" | "selectedChatId" | "dialogByChat" | "prominentUnread" | "open" | "mode" | "setMode"
+  "items" | "listMode" | "pinnedCount" | "item" | "selectedChatId" | "dialogByChat" | "prominentUnread" | "open" | "mode" | "setMode"
 > &
   Partial<Pick<SidebarModel, "warm">>
 
@@ -105,12 +103,13 @@ export type SidebarCallbacks = {
   readonly onMove?: (item: SidebarItem, place: SidebarPlace) => Promise<boolean>
 }
 
-/** Dragging rows: its code comes at the first press on one, or earlier when warmed. */
-export const sidebarReorder = new Lazy(() => import("./reorder"))
-
 export type SidebarControllerOptions = {
   readonly model: SidebarSource
   readonly density?: SidebarDensity
+  /** Rows for a finger. Default false. */
+  readonly touch?: boolean
+  /** Whether the list has a "New thread" row (the view draws it, in `gap`). Default false. */
+  readonly newThread?: boolean
   /**
    * True once the core answered the list for the current mode. Until then an
    * empty list is "loading", never "empty", and a mode switch keeps showing
@@ -127,8 +126,6 @@ export type SidebarControllerOptions = {
   /** Assumed before the scroller is measured, so the first render covers a tall window. */
   readonly initialViewportHeight?: number
   readonly label?: string
-  /** Where the context menu's code comes from. Default the kit's shared menu chunk; tests pass their own. */
-  readonly menuKit?: MenuKitSource
 }
 
 /** How long the pointer rests on a row before its chat loads: rows it only crosses load nothing. */
@@ -145,24 +142,11 @@ const prefersReducedMotion = (): boolean =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
 
 const EMPTY_INDICES: readonly number[] = Object.freeze([])
-const EMPTY_KEYS: ReadonlySet<RowKey> = new Set()
 const NO_ITEM: ReadSignal<SidebarItem | undefined> = computed(() => undefined)
 const NO_TARGET: ReadSignal<boolean> = computed(() => false)
 const NO_ACTIVITY: ReadSignal<SidebarActivityStatus | undefined> = computed(() => undefined)
 /** Cached activity signals kept at most; past it the cache is dropped and rows get fresh ones. */
 const ACTIVITY_CACHE_LIMIT = 1024
-
-/** A scroll event that moves more than this share of the viewport is fast. */
-const FAST_SCROLL_FRACTION = 0.5
-/** Fast scrolling ends this long after the last fast event. */
-const SETTLE_MS = 120
-/** Lite rows filled in per frame after scrolling settles. */
-const FILL_PER_FRAME = 8
-
-/** What one recycled row shows. */
-export type SlotView = { readonly key: RowKey | undefined; readonly lite: boolean }
-
-const EMPTY_SLOT: SlotView = Object.freeze({ key: undefined, lite: false })
 
 /** After a list change: soon, but in its own task. */
 const UNREAD_COUNT_DELAY = 50
@@ -175,7 +159,6 @@ const sameNumbers = (a: readonly number[], b: readonly number[]) =>
 export class SidebarController {
   readonly model: SidebarSource
   readonly metrics: RowMetrics
-  readonly density: SidebarDensity
   readonly os: OS
   readonly label: string
   /** The listbox's ID; option IDs derive from it. */
@@ -199,14 +182,15 @@ export class SidebarController {
   readonly slotKeys: ReadSignal<SlotKeys>
   /** How many recycled rows the list renders. Grows with the window; rarely shrinks. */
   readonly slotCount: ReadSignal<number>
+  /** The room between the rows for the line under the pinned chats and for "New thread". */
+  readonly gap: ReadSignal<ListGap>
+  /** Whether a pinned chat's row says so with a pin: where no line sets them apart. */
+  readonly pinMarks: ReadSignal<boolean>
   readonly contentHeight: ReadSignal<number>
   /** Prominent unread rows below the viewport. Tracking starts after the first paint. */
   readonly unreadBelow: ReadSignal<UnreadBelow>
-  /**
-   * The row menu. Its code (the kit's menu) loads on the first secondary
-   * click or when warmed; the request is kept until then.
-   */
-  readonly contextMenu: LazyContextMenu
+  /** The row menu. */
+  readonly contextMenu: ContextMenuController
   /** The row the context menu is open for. */
   readonly contextKey: ReadSignal<RowKey | undefined>
 
@@ -227,18 +211,15 @@ export class SidebarController {
   readonly #slotElements: (HTMLElement | undefined)[] = []
   readonly #slotOfElement = new WeakMap<Element, number>()
   readonly #slotParts: Part[] = []
-  readonly #slotViews: ReadSignal<SlotView>[] = []
+  readonly #slotKeySignals: ReadSignal<RowKey | undefined>[] = []
   readonly #slotIndex: ReadSignal<ReadonlyMap<RowKey, number>>
-  readonly #lite = signal<ReadonlySet<RowKey>>(EMPTY_KEYS)
-  readonly #settleTimer: Timer
-  readonly #fillTimer: Timer
   readonly #warmTimer: Timer
-  #fast = false
-  #fillFrame: number | undefined
   readonly #contextSignals = new Map<RowKey, ReadSignal<boolean>>()
   readonly #disposers: Dispose[] = []
   /** The keys as the model has them, and how a drag shows them (`reorder.ts`). */
   readonly #listed: ReadSignal<readonly RowKey[]>
+  /** The gap with that many pinned chats. */
+  readonly #gapOf: (pinned: number) => ListGap
   readonly #arranged = signal<Arrangement | undefined>(undefined)
   #endDrag: Dispose | undefined
   #scroller: HTMLElement | null = null
@@ -249,8 +230,7 @@ export class SidebarController {
 
   constructor(options: SidebarControllerOptions) {
     this.model = options.model
-    this.density = options.density ?? "standard"
-    this.metrics = rowMetrics(this.density)
+    this.metrics = rowMetrics(options.density ?? "standard", options.touch)
     this.os = options.os ?? detectOS(typeof navigator === "undefined" ? undefined : navigator)
     this.label = options.label ?? LIST_LABEL
     this.listId = `sidebar-list-${nextListId++}`
@@ -259,8 +239,6 @@ export class SidebarController {
     this.#typeahead = new TitleTypeahead(options.clock ? { clock: options.clock } : {})
     this.#unreadTimer = new Timer(options.clock ?? systemClock)
     this.#unreadScrollTimer = new Timer(options.clock ?? systemClock)
-    this.#settleTimer = new Timer(options.clock ?? systemClock)
-    this.#fillTimer = new Timer(options.clock ?? systemClock)
     this.#warmTimer = new Timer(options.clock ?? systemClock)
     this.mode = this.model.mode
     this.hasFocus = this.#hasFocus
@@ -270,12 +248,16 @@ export class SidebarController {
 
     // A mode switch empties the model's list until the core answers; keep the
     // previous list on screen meanwhile instead of flashing empty.
-    let held: readonly RowKey[] = this.model.items.peek()
-    this.#listed = computed(() => {
-      const keys = this.model.items.get()
-      if (keys.length > 0 || this.#ready.get()) held = keys
+    const model = this.model
+    const listOf = (keys: readonly RowKey[]) => ({ keys, mode: model.listMode.get(), pinned: model.pinnedCount.get() })
+    let held = untracked(() => listOf(model.items.get()))
+    const list = computed(() => {
+      const next = listOf(model.items.get())
+      if (next.keys.length > 0 || this.#ready.get()) held = next
       return held
     })
+    this.#listed = computed(() => list.get().keys)
+    this.#gapOf = (pinned) => listGap({ mode: list.get().mode, pinned, rowHeight, newThread: options.newThread ?? false })
     this.displayKeys = computed(
       () => {
         const keys = this.#listed.get()
@@ -289,6 +271,19 @@ export class SidebarController {
       return this.#ready.get() ? "empty" : "loading"
     })
     this.busy = computed(() => !this.#ready.get())
+    this.gap = computed(
+      () => {
+        const status = this.status.get()
+        if (status !== "list" && status !== "empty") return NO_GAP
+        const { keys, pinned } = list.get()
+        // A dragged chat counts on the side of the line where it shows.
+        const moved = this.#arranged.get()?.moved
+        const crossed = moved ? Number(moved.pinned) - Number(keys.slice(0, pinned).includes(moved.key)) : 0
+        return this.#gapOf(pinned + crossed)
+      },
+      { equals: sameGap },
+    )
+    this.pinMarks = computed(() => list.get().mode !== "inbox")
     this.#index = computed(() => {
       const map = new Map<RowKey, number>()
       const keys = this.displayKeys.get()
@@ -317,6 +312,7 @@ export class SidebarController {
           this.displayKeys.get().length,
           rowHeight,
           overscan,
+          this.gap.get(),
         ),
       { equals: sameRange },
     )
@@ -341,7 +337,7 @@ export class SidebarController {
       })
       return map
     })
-    this.contentHeight = computed(() => contentHeight(this.displayKeys.get().length, rowHeight))
+    this.contentHeight = computed(() => contentHeight(this.displayKeys.get().length, rowHeight, this.gap.get()))
 
     // Every prominent unread row's index, counted off the critical path: it
     // reads every item, and every item depends on the selection, so a
@@ -353,30 +349,28 @@ export class SidebarController {
         const indices = this.#unreadIndices.get()
         if (indices.length === 0) return NO_UNREAD_BELOW
         const viewport = { scrollTop: this.#scrollTop.get(), height: this.#viewportHeight.get() }
-        return unreadBelow(indices, firstIndexBelow(viewport, rowHeight))
+        return unreadBelow(indices, firstIndexBelow(viewport, rowHeight, this.gap.get()))
       },
       { equals: sameUnreadBelow },
     )
 
-    this.contextMenu = new LazyContextMenu({
+    this.contextMenu = new ContextMenuController({
       label: "Chat actions",
-      ...(options.menuKit ? { kit: options.menuKit } : {}),
       items: () => this.#menuEntries(),
       shouldOpen: (event) => this.#shouldOpenMenu(event),
       onOpenChange: (open) => {
         if (!open) this.#contextKey.set(undefined)
       },
-      // The menu's code did not load: the request is dropped, so is the row's ring.
-      onLoadError: () => this.#contextKey.set(undefined),
     })
 
-    // Position, number and tab-index every mounted row when the list or the
-    // count changes. No row binding runs for this.
+    // Position, number and tab-index every mounted row when the list, the
+    // count or the gap changes. No row binding runs for this.
     this.#disposers.push(
       effect(() => {
         const slotKeys = this.slotKeys.get()
         const index = this.#index.get()
         const count = this.displayKeys.get().length
+        this.gap.get()
         untracked(() => {
           const current = this.currentKey.peek()
           slotKeys.forEach((key, slot) => {
@@ -431,25 +425,28 @@ export class SidebarController {
       () => {
         this.#unreadTimer.stop()
         this.#unreadScrollTimer.stop()
-        this.#settleTimer.stop()
-        this.#fillTimer.stop()
-        if (this.#fillFrame !== undefined) cancelAnimationFrame(this.#fillFrame)
       },
     )
     // Reveal the selected chat when the selection changes from elsewhere
     // (next and previous chat, a link), as the Mac sidebar does.
+    const { handle } = options
+    let last = handle?.place?.selected
+    if (handle?.place) this.#scrollTop.set(handle.place.scrollTop)
     this.#disposers.push(
       effect(() => {
         const key = this.selectedKey.get()
         untracked(() => {
-          if (key !== undefined && !this.#hasFocus.peek()) this.#revealKey(key)
+          // The one it was at: the list is where the user left it, in view or not.
+          if (key !== undefined && key !== last && !this.#hasFocus.peek()) this.#revealKey(key)
+          if (key !== undefined) last = key
         })
       }),
     )
-    if (options.handle) {
+    if (handle) {
       this.#disposers.push(
-        options.handle.bind({
-          focus: () => this.focus(),
+        () => (handle.place = { scrollTop: this.#scrollTop.peek(), selected: last }),
+        handle.bind({
+          focus: (quiet) => this.focus(quiet),
           revealSelected: () => this.revealSelected(),
           snapshot: () => this.snapshot(),
         }),
@@ -516,21 +513,9 @@ export class SidebarController {
     return key === undefined ? NO_ITEM : this.model.item(key)
   }
 
-  /** What recycled row `slot` shows. Per slot, so a slot's bindings run only when its key or lite flag changes. */
-  slot(slot: number): ReadSignal<SlotView> {
-    let view = this.#slotViews[slot]
-    if (!view) {
-      view = computed(
-        () => {
-          const key = this.slotKeys.get()[slot]
-          if (key === undefined) return EMPTY_SLOT
-          return { key, lite: this.#lite.get().has(key) }
-        },
-        { equals: (a, b) => a.key === b.key && a.lite === b.lite },
-      )
-      this.#slotViews[slot] = view
-    }
-    return view
+  /** The chat recycled row `slot` shows. Per slot, so a slot's bindings run only when its key changes. */
+  keyAt(slot: number): ReadSignal<RowKey | undefined> {
+    return (this.#slotKeySignals[slot] ??= computed(() => this.slotKeys.get()[slot]))
   }
 
   /** The option element of recycled row `slot`. Stable per slot. */
@@ -551,20 +536,29 @@ export class SidebarController {
     attach: (element) => this.contextMenu.target.attach(element),
   })
 
+  /** What stands in the gap: the line, and "New thread" below it. Placed here, as the rows are. */
+  readonly line: Part = { attach: (element) => this.#attachInGap(element, () => 0) }
+  readonly newThread: Part = {
+    attach: (element) => {
+      this.#sizeRow(element)
+      return this.#attachInGap(element, (gap) => gap.line)
+    },
+  }
+
   // MARK: Commands
 
-  /** Focus the current row (the "focus sidebar" command). */
-  focus(): boolean {
+  /** Focus the current row (the "focus sidebar" command). `quiet`: without its ring, after a press. */
+  focus(quiet?: boolean): boolean {
     const key = this.currentKey.peek()
     if (key === undefined) {
       this.#listbox?.focus({ preventScroll: true })
       return this.#listbox !== null
     }
-    return this.focusKey(key)
+    return this.focusKey(key, quiet)
   }
 
   /** Move keyboard focus to `key`'s row, scrolling it into view. */
-  focusKey(key: RowKey): boolean {
+  focusKey(key: RowKey, quiet?: boolean): boolean {
     const index = this.#index.peek().get(key)
     if (index === undefined || this.#disposed) return false
     this.#focusHint = index
@@ -576,7 +570,8 @@ export class SidebarController {
     const element = this.#elementOf(key)
     if (element) {
       this.#pendingFocus = undefined
-      element.focus({ preventScroll: true })
+      // `focusVisible` is newer than TypeScript's list; a browser without it decides for itself.
+      element.focus({ preventScroll: true, ...(quiet ? { focusVisible: false } : {}) } as FocusOptions)
     } else {
       // A new slot, whose row the view creates on the next update (the current row is always in the window).
       this.#pendingFocus = key
@@ -692,7 +687,7 @@ export class SidebarController {
     const target = this.unreadBelow.peek().target
     if (target === undefined) return false
     const rowHeight = this.metrics.rowHeight
-    const top = rowTop(target, rowHeight)
+    const top = rowTop(target, rowHeight, this.gap.peek())
     const plan = unreadScrollPlan({
       currentOffset: this.#scrollTop.peek(),
       targetTop: top,
@@ -708,27 +703,6 @@ export class SidebarController {
     if (plan.usesLongDistanceJump) this.#scrollTo(plan.animatedStartOffset)
     scroller.scrollTo({ top: plan.targetOffset, behavior: "smooth" })
     return true
-  }
-
-  /**
-   * A scroll event at `top`. A move of more than half the viewport marks the
-   * scroll fast: rows entering the window are drawn lite until it settles.
-   */
-  scrolled(top: number): void {
-    const height = this.#viewportHeight.peek()
-    const delta = Math.abs(top - this.#scrollTop.peek())
-    if (height > 0 && delta > height * FAST_SCROLL_FRACTION) this.#fast = true
-    if (this.#fast) this.#settleTimer.start(SETTLE_MS, () => this.#settle())
-    batch(() => {
-      const before = this.slotKeys.peek()
-      this.#scrollTop.set(top)
-      if (!this.#fast) return
-      const entering = enteringKeys(before, this.slotKeys.peek())
-      if (entering.length === 0) return
-      const lite = new Set(this.#lite.peek())
-      for (const key of entering) lite.add(key)
-      this.#lite.set(lite)
-    })
   }
 
   /** The scroll position and height, as the scroller reports them. Tests call it directly. */
@@ -758,8 +732,6 @@ export class SidebarController {
       contextKey: this.#contextKey.peek(),
       typeahead: this.#typeahead.buffer,
       slots: this.slotCount.peek(),
-      lite: this.#lite.peek().size,
-      fast: this.#fast,
     }
   }
 
@@ -793,6 +765,7 @@ export class SidebarController {
       { scrollTop: this.#scrollTop.peek(), height: this.#viewportHeight.peek() },
       this.displayKeys.peek().length,
       this.metrics.rowHeight,
+      this.gap.peek(),
     )
     if (top !== undefined) this.#scrollTo(top)
   }
@@ -851,7 +824,7 @@ export class SidebarController {
     const lifted = arranged?.lifted === key
     // Rows make room for a dragged one, which is under the pointer; an element that starts to show another chat is simply there.
     element.style.transition = arranged && !lifted && element.dataset.sidebarKey === key ? arranged.glide : ""
-    if (!lifted) element.style.transform = `translateY(${rowTop(position, this.metrics.rowHeight)}px)`
+    if (!lifted) element.style.transform = `translateY(${rowTop(position, this.metrics.rowHeight, this.gap.peek())}px)`
     element.id = `${this.listId}-${key}`
     element.dataset.sidebarKey = key
     element.setAttribute("aria-posinset", String(position + 1))
@@ -859,10 +832,16 @@ export class SidebarController {
     element.tabIndex = key === current ? 0 : -1
   }
 
+  /** A row's painted box: its place less the 1 px between two. */
+  #sizeRow(element: HTMLElement): void {
+    element.style.height = `${this.metrics.rowHeight - 1}px`
+  }
+
   #attachSlot(slot: number, element: HTMLElement): Dispose {
     this.#slotElements[slot] = element
     this.#slotOfElement.set(element, slot)
     element.setAttribute("role", "option")
+    this.#sizeRow(element)
     const key = this.slotKeys.peek()[slot]
     this.#place(element, key, this.#index.peek(), this.displayKeys.peek().length, this.currentKey.peek())
     if (key !== undefined && this.#pendingFocus === key) {
@@ -877,47 +856,13 @@ export class SidebarController {
     }
   }
 
-  /** Fast scrolling ended: fill lite rows in, a few per frame, visible ones first. */
-  #settle(): void {
-    this.#fast = false
-    this.#scheduleFill()
-  }
-
-  #scheduleFill(): void {
-    if (this.#disposed || this.#fillFrame !== undefined || this.#fillTimer.running) return
-    const step = () => {
-      this.#fillFrame = undefined
-      this.#fillStep()
-    }
-    if (typeof requestAnimationFrame === "function") this.#fillFrame = requestAnimationFrame(step)
-    else this.#fillTimer.start(16, step)
-  }
-
-  #fillStep(): void {
-    if (this.#disposed || this.#fast) return
-    const lite = this.#lite.peek()
-    if (lite.size === 0) return
-    const shown = this.#slotIndex.peek()
-    const visible = visibleRange(
-      { scrollTop: this.#scrollTop.peek(), height: this.#viewportHeight.peek() },
-      this.displayKeys.peek().length,
-      this.metrics.rowHeight,
-      0,
-    )
-    const index = this.#index.peek()
-    const order = [...lite]
-      .filter((key) => shown.has(key))
-      .sort((a, b) => {
-        const rank = (key: RowKey) => {
-          const at = index.get(key) ?? Infinity
-          return at >= visible.first && at < visible.last ? at : at + 1e9
-        }
-        return rank(a) - rank(b)
-      })
-    // Keys that left the window are dropped from the set too.
-    const next = new Set(order.slice(FILL_PER_FRAME))
-    this.#lite.set(next.size === 0 ? EMPTY_KEYS : next)
-    if (next.size > 0) this.#scheduleFill()
+  #attachInGap(element: HTMLElement, below: (gap: ListGap) => number): Dispose {
+    return effect(() => {
+      const gap = this.gap.get()
+      // It makes room for a dragged row as the rows do.
+      element.style.transition = this.#arranged.get()?.glide ?? ""
+      element.style.transform = `translateY(${rowTop(gap.at, this.metrics.rowHeight) + below(gap)}px)`
+    })
   }
 
   /** Each timer debounces its own trigger: list and unread changes, scrolling. */
@@ -962,7 +907,7 @@ export class SidebarController {
   #attachScroller(element: HTMLElement): Dispose {
     this.#scroller = element
     this.#startScroll()
-    const onScroll = () => this.scrolled(element.scrollTop)
+    const onScroll = () => this.#scrollTop.set(element.scrollTop)
     element.addEventListener("scroll", onScroll, { passive: true })
     const resize =
       typeof ResizeObserver === "function"
@@ -1039,10 +984,8 @@ export class SidebarController {
       this.focusKey(key)
       this.activate(key, "here", "pointer")
     }
-    let lastPress: PointerEvent | undefined
     const onPointerDown = (event: PointerEvent) => {
       this.#endDrag?.()
-      lastPress = event
       const move = this.#callbacks.onMove
       const key = this.#keyFromTarget(event.target)
       const row = key !== undefined && this.#elementOf(key)
@@ -1055,18 +998,15 @@ export class SidebarController {
         keys: this.#listed,
         item: (key: RowKey) => this.model.item(key).peek(),
         rowHeight: this.metrics.rowHeight,
+        pinned: this.model.pinnedCount,
+        gapOf: this.#gapOf,
         scroller,
         listbox: element,
         element: (key: RowKey) => this.#elementOf(key),
         arrange: (arrangement: Arrangement | undefined) => this.#arranged.set(arrangement),
         move,
       }
-      void sidebarReorder.load().then(
-        (code) => {
-          if (this.#listbox === element && lastPress === event) this.#endDrag = code.dragRow(host, key, event, grab)
-        },
-        () => {},
-      )
+      this.#endDrag = dragRow(host, key, event, grab)
     }
     let resting: RowKey | undefined
     const restOn = (key: RowKey | undefined) => {

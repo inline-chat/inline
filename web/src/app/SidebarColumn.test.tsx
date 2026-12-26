@@ -13,6 +13,7 @@ import type { AppServices } from "./services"
 import { ShellModel } from "./shell-model"
 import { SidebarColumn } from "./SidebarColumn"
 import { memoryStorage } from "./test-fixtures"
+import { loadable } from "./views"
 
 const shown = vi.hoisted(() => ({ props: undefined as unknown }))
 vi.mock("../features/sidebar", () => ({
@@ -48,6 +49,7 @@ it("draws rows and unread marks as Settings says, and follows a change", () => {
   const sidebarItemSize = signal<SidebarItemSize>("compact")
   const unreadBadgeStyle = signal<UnreadBadgeStyle>("dot")
   const services = {
+    views: { content: loadable(async () => ({})) },
     appearance: { sidebarItemSize, unreadBadgeStyle },
     update: signal({ status: "current" }),
     notificationPrompt: signal(undefined),

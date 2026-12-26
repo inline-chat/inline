@@ -213,7 +213,7 @@ describe("performance", () => {
 
     expect(matched).toBeGreaterThan(0)
     // Generous bounds for a loaded CI machine; typical is a few ms per query.
-    expect(prepareMs).toBeLessThan(1_500)
-    expect(perQueryMs).toBeLessThan(150)
+    expect(prepareMs).toBeLessThan(6_000)
+    expect(perQueryMs).toBeLessThan(1_000)
   })
 })

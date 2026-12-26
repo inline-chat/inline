@@ -3,19 +3,18 @@
  * controls (appearance switch, theme swatches, text size stepper, and a
  * segmented control for the other choices). They render controller state and
  * call its setters; no effects. The document root is bound outside the view
- * layer by `startDocumentAppearance()` (see src/theme/README.md).
+ * layer by `startDocumentAppearance()`.
  */
 
 import * as stylex from "@stylexjs/stylex"
-import { attach } from "@inline/reactive/solid"
 import type { JSX } from "@solidjs/web"
 import { createUniqueId, For } from "solid-js"
 import { THEME_IDS, THEME_TITLES, type ThemeId } from "../theme/catalog"
 import type { AppearanceController } from "../theme/controller"
 import {
   type Appearance,
-  LINE_SPACING_STEPS,
-  lineSpacingTitle,
+  LINE_HEIGHT_STEPS,
+  lineHeightTitle,
   type MessageFont,
   type SidebarItemSize,
 } from "../theme/settings"
@@ -27,15 +26,6 @@ import { radius } from "../tokens/radius.stylex"
 import { size } from "../tokens/size.stylex"
 import { space } from "../tokens/space.stylex"
 import { Button } from "./Button"
-
-/** A subtree with the controller's live settings applied (a settings preview). */
-export function AppearanceScope(props: { controller: AppearanceController; children: JSX.Element }) {
-  return (
-    <div ref={attach<HTMLDivElement>(props.controller)} {...stylex.attrs(styles.scope)}>
-      {props.children}
-    </div>
-  )
-}
 
 /** A subtree with a fixed theme and appearance, whatever the document uses. */
 export function ThemeScope(props: { theme: ThemeId; appearance: Appearance; children: JSX.Element; style?: stylex.StyleXStyles }) {
@@ -145,7 +135,7 @@ export function TextSizeStepper(props: { controller: AppearanceController }) {
       <Button
         size="small"
         aria-label="Make Text Smaller"
-        disabled={!props.controller.canDecreaseTextSize.get()}
+        busy={!props.controller.canDecreaseTextSize.get()}
         onClick={() => props.controller.decreaseTextSize()}
       >
         <span aria-hidden="true" {...stylex.attrs(styles.smallA)}>
@@ -158,7 +148,7 @@ export function TextSizeStepper(props: { controller: AppearanceController }) {
       <Button
         size="small"
         aria-label="Make Text Bigger"
-        disabled={!props.controller.canIncreaseTextSize.get()}
+        busy={!props.controller.canIncreaseTextSize.get()}
         onClick={() => props.controller.increaseTextSize()}
       >
         <span aria-hidden="true" {...stylex.attrs(styles.largeA)}>
@@ -168,7 +158,7 @@ export function TextSizeStepper(props: { controller: AppearanceController }) {
       <Button
         size="small"
         variant="plain"
-        disabled={props.controller.isDefaultTextSize.get()}
+        busy={props.controller.isDefaultTextSize.get()}
         onClick={() => props.controller.resetTextSize()}
       >
         Normal Size
@@ -177,10 +167,10 @@ export function TextSizeStepper(props: { controller: AppearanceController }) {
   )
 }
 
-const LINE_SPACING_OPTIONS = LINE_SPACING_STEPS.map((value) => ({ value, label: lineSpacingTitle(value) }))
+const LINE_SPACING_OPTIONS = LINE_HEIGHT_STEPS.map((value) => ({ value, label: lineHeightTitle(value) }))
 const SIDEBAR_OPTIONS: readonly SegmentOption<SidebarItemSize>[] = [
-  { value: "compact", label: "Compact" },
-  { value: "standard", label: "Standard" },
+  { value: "compact", label: "Compact Rows" },
+  { value: "standard", label: "Rows with Previews" },
 ]
 const FONT_OPTIONS: readonly SegmentOption<MessageFont>[] = [
   { value: "system", label: "System" },
@@ -191,15 +181,15 @@ const FONT_OPTIONS: readonly SegmentOption<MessageFont>[] = [
 const lineSpacingOptions = (value: number): readonly SegmentOption<number>[] =>
   LINE_SPACING_OPTIONS.some((o) => o.value === value)
     ? LINE_SPACING_OPTIONS
-    : [...LINE_SPACING_OPTIONS, { value, label: lineSpacingTitle(value) }].sort((a, b) => a.value - b.value)
+    : [...LINE_SPACING_OPTIONS, { value, label: lineHeightTitle(value) }].sort((a, b) => a.value - b.value)
 
 export function LineSpacingControl(props: { controller: AppearanceController }) {
   return (
     <SegmentedControl
       label="Line spacing"
-      options={lineSpacingOptions(props.controller.lineSpacing.get())}
-      value={props.controller.lineSpacing.get()}
-      onChange={(next) => props.controller.setLineSpacing(next)}
+      options={lineSpacingOptions(props.controller.lineHeight.get())}
+      value={props.controller.lineHeight.get()}
+      onChange={(next) => props.controller.setLineHeight(next)}
     />
   )
 }

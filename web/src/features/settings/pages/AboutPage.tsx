@@ -1,4 +1,4 @@
-/** About: the build, the update waiting (with Reload to Update), and the legal links. */
+/** About: the build, with Copy Diagnostics for a report, the update waiting (with Reload to Update), and the legal links. */
 
 import type { Platform } from "@inline/platform"
 import { Button } from "@inline/ui/solid"
@@ -8,14 +8,16 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { Show } from "solid-js"
+import { createSignal, Show } from "solid-js"
 import { APP_VERSION_LABEL } from "../../../core/build"
 import { updateCopy } from "../format"
 import { Note, Row, Section } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 import { PRIVACY_URL, TERMS_URL } from "../types"
 
-export function AboutPage(props: { model: SettingsModel; platform: Platform; buildId: string }) {
+export function AboutPage(props: { model: SettingsModel; platform: Platform; buildId: string; copyDiagnostics: () => Promise<boolean> }) {
+  // View-only: what the last press of Copy Diagnostics did.
+  const [copied, setCopied] = createSignal<boolean | undefined>(undefined)
   const update = () => updateCopy(props.platform.updater.state.get())
   // Links keep their address (copy, middle click) but open through the platform's checked capability.
   const openExternal = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => {
@@ -23,20 +25,26 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
     props.platform.links.openExternal(event.currentTarget.href)
   }
   return (
-    <>
-      <Section title="Inline">
+      <Section>
         <Row
           model={props.model}
           item="version"
-          control={() => (
+          description={
             <span dir="ltr" {...stylex.attrs(styles.build)}>
               {APP_VERSION_LABEL} ({props.buildId})
             </span>
+          }
+          control={(ids) => (
+            <>
+              <Note tone={copied() === false ? "warning" : "normal"} live>
+                {copied() === undefined ? "" : copied() ? "Copied" : "Couldn't copy"}
+              </Note>
+              <Button aria-describedby={ids.titleId} onClick={() => void props.copyDiagnostics().then(setCopied, () => setCopied(false))}>
+                Copy Diagnostics
+              </Button>
+            </>
           )}
         />
-      </Section>
-
-      <Section title="Updates">
         <Row
           model={props.model}
           item="softwareUpdate"
@@ -51,9 +59,6 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
             </>
           )}
         />
-      </Section>
-
-      <Section title="Legal">
         <Row
           model={props.model}
           item="legal"
@@ -69,7 +74,6 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
           )}
         />
       </Section>
-    </>
   )
 }
 

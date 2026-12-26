@@ -17,3 +17,6 @@ if (typeof Element !== "undefined") {
     })
   }
 }
+
+/** Browsers have had it since 2021; happy-dom has not. */
+globalThis.reportError ??= (error) => console.error(error)

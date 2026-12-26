@@ -65,6 +65,26 @@ describe("server model", () => {
     expect(second.final).toBe(true)
   })
 
+  it("dates a message by its sender's device within two minutes, and by its own clock past that", () => {
+    const model = new ServerModel({ now: () => 10_000 })
+    model.addChat({ id: 10n, participants: [2n] })
+    const session = model.connect(() => undefined)
+    const dateOf = (randomId: bigint, temporarySendDate?: bigint) => {
+      model.handleRpc(session.id, Method.SEND_MESSAGE, {
+        oneofKind: "sendMessage",
+        sendMessage: { peerId: chatInputPeer(10n), randomId, message: "hi", temporarySendDate },
+      })
+      return model.messagesWithRandomId(randomId)[0]?.date
+    }
+    expect(dateOf(1n)).toBe(10_000n)
+    expect(dateOf(2n, 9_880n)).toBe(9_880n)
+    expect(dateOf(3n, 10_120n)).toBe(10_120n)
+    expect(dateOf(4n, 9_879n)).toBe(10_000n)
+    expect(dateOf(5n, 10_121n)).toBe(10_000n)
+    // Zero is no date to the server.
+    expect(dateOf(6n, 0n)).toBe(10_000n)
+  })
+
   it("answers TOO_LONG past the replay limit and across a pruned journal", () => {
     const model = new ServerModel({ now: () => 1_000, replayLimit: 20 })
     model.addChat({ id: 10n, participants: [2n] })

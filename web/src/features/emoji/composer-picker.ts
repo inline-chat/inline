@@ -78,13 +78,12 @@ export class ComposerEmojiPicker {
   }
 
   #opened(): void {
-    const { loader } = this.#options.services
     const existing = this.#picker.peek()
     if (existing) {
       existing.reset()
       return
     }
-    void loader.load().then(
+    void this.#options.services.warm().then(
       (engine) => {
         if (this.#picker.peek()) return
         this.#picker.set(

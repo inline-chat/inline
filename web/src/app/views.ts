@@ -42,3 +42,20 @@ export const loadable = <T>(importer: () => Promise<T>): Loadable<T> => {
     },
   }
 }
+
+/**
+ * Try Again for a chunk that could not load. After a deploy the host may have
+ * only the new build's files, which no import from this page finds: online, a
+ * second failure reloads the page. False when a reload is what is left and
+ * something here would be lost with it: the user is told to do it.
+ */
+export const loadAgain = async (
+  chunk: { readonly failed: () => boolean; readonly load: () => Promise<unknown> },
+  page: { readonly reload: () => void; readonly hasUnsavedWork?: () => boolean },
+): Promise<boolean> => {
+  await chunk.load()
+  if (!chunk.failed() || !navigator.onLine) return true
+  if (page.hasUnsavedWork?.()) return false
+  page.reload()
+  return true
+}

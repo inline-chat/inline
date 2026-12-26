@@ -834,8 +834,13 @@ impl CodexMapper {
         let error_info = params
             .pointer("/turn/error/codexErrorInfo")
             .and_then(|info| {
-                info.as_str()
-                    .or_else(|| info.as_object()?.keys().next().map(String::as_str))
+                if let Some(name) = info.as_str() {
+                    return Some(name);
+                }
+                let (name, detail) = info.as_object()?.iter().next()?;
+                // However the request failed, its sign-in was refused.
+                let refused = detail.get("httpStatusCode").and_then(Value::as_u64) == Some(401);
+                Some(if refused { "unauthorized" } else { name })
             });
         let outcome = match (status, error_info) {
             (_, Some("unauthorized")) => TurnOutcome::AuthenticationRequired,
@@ -3194,6 +3199,47 @@ mod tests {
                     .events
                     .iter()
                     .any(|event| matches!(event, Event::State { .. })),
+                "{info}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_sign_in_is_told_from_other_failures() {
+        let mut mapper = CodexMapper::new("thread-1");
+        for (info, outcome) in [
+            (json!("unauthorized"), TurnOutcome::AuthenticationRequired),
+            // An API key, and no sign-in at all.
+            (
+                json!({"httpConnectionFailed": {"httpStatusCode": 401}}),
+                TurnOutcome::AuthenticationRequired,
+            ),
+            (
+                json!({"responseTooManyFailedAttempts": {"httpStatusCode": 401}}),
+                TurnOutcome::AuthenticationRequired,
+            ),
+            // A VPN or a proxy that refuses is no sign-in problem.
+            (
+                json!({"httpConnectionFailed": {"httpStatusCode": 403}}),
+                TurnOutcome::Failed,
+            ),
+            (
+                json!({"responseStreamDisconnected": {"httpStatusCode": null}}),
+                TurnOutcome::Failed,
+            ),
+            (json!("other"), TurnOutcome::Failed),
+        ] {
+            let mapped = mapper.notification(
+                "turn/completed",
+                &json!({"threadId": "thread-1", "turn": {"id": "turn-1", "status": "failed",
+                    "error": {"message": "boom", "codexErrorInfo": info}}}),
+            );
+            assert!(
+                mapped.events.iter().any(|event| matches!(
+                    event,
+                    Event::Turn { phase: TurnPhase::Completed { outcome: found, .. }, .. }
+                        if *found == outcome
+                )),
                 "{info}"
             );
         }

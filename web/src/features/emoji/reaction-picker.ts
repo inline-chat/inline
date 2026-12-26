@@ -57,7 +57,7 @@ export type ReactionPickerOptions = {
   readonly direction?: () => "ltr" | "rtl"
   /**
    * The message the caller opened the picker for, as a signal (the chat
-   * feature's `MessageActions.pickerTarget`). Each new value prepares the
+   * feature's `MessageLayers.pickerTarget`). Each new value prepares the
    * row; updates to the same value do not, so the row holds while open.
    */
   readonly target?: ReadSignal<unknown>
@@ -214,7 +214,7 @@ export class ReactionPickerController {
     this.#full.peek()?.dispose()
     this.#full.set(undefined)
     // Warm the data so the full picker opens at once.
-    void this.#options.services.loader.load().catch(() => undefined)
+    void this.#options.services.warm().catch(() => undefined)
   }
 
   /**
@@ -286,7 +286,7 @@ export class ReactionPickerController {
     if (engine) this.#buildFull(query)
     else {
       this.#pendingQuery.set(query)
-      void this.#options.services.loader.load().catch(() => undefined)
+      void this.#options.services.warm().catch(() => undefined)
     }
   }
 

@@ -35,11 +35,16 @@ export type FetchOptions = {
 /**
  * The message's file as a `Blob`, once the core has it. Subscribes to the
  * file with priority `opened` and resolves on `ready`, rejects on `failed`
- * or an abort; unsubscribes either way.
+ * or an abort; unsubscribes either way, but not from a file before `held`:
+ * the blob is the core's own file, which may go once nobody holds it.
  */
-export const messageFileBlob = (client: Pick<StoreClient, "subscribe">, target: DownloadTarget, options: FetchOptions = {}): Promise<Blob> =>
+export const messageFileBlob = (
+  client: Pick<StoreClient, "subscribe">,
+  target: DownloadTarget,
+  options: FetchOptions & { readonly held?: Promise<unknown> } = {},
+): Promise<Blob> =>
   new Promise<Blob>((resolve, reject) => {
-    const { signal, onProgress } = options
+    const { signal, onProgress, held } = options
     if (signal?.aborted) {
       reject(new DownloadFailed("aborted"))
       return
@@ -51,13 +56,14 @@ export const messageFileBlob = (client: Pick<StoreClient, "subscribe">, target: 
     })
     let done = false
     let stop: Dispose | undefined
-    const finish = () => {
+    const finish = (until?: Promise<unknown>) => {
       done = true
       signal?.removeEventListener("abort", onAbort)
       // Released outside the effect's own run.
       queueMicrotask(() => {
         stop?.()
-        handle.unsubscribe()
+        if (until) void until.finally(() => handle.unsubscribe())
+        else handle.unsubscribe()
       })
     }
     const onAbort = () => {
@@ -70,7 +76,7 @@ export const messageFileBlob = (client: Pick<StoreClient, "subscribe">, target: 
       const value = handle.resource.get() as MediaResource | undefined
       if (done || value?.kind !== "media") return
       if (value.state === "ready" && value.blob) {
-        finish()
+        finish(held)
         resolve(value.blob)
       } else if (value.state === "failed") {
         finish()
@@ -141,6 +147,8 @@ export type FileDownloadsOptions = {
   readonly target: (rowId: MessageRowId) => DownloadTarget | undefined
   /** Hand the file to the browser. Default `saveBlob` on this page's document. */
   readonly save?: (blob: Blob, name: string) => void
+  /** Default `setTimeout`. */
+  readonly later?: (fn: () => void, ms: number) => void
   /** Say that it failed. */
   readonly toast?: (input: { readonly title: string; readonly description?: string; readonly tone?: "error" }) => void
 }
@@ -171,13 +179,18 @@ export class FileDownloads implements RowDownloads {
     if (!target || this.#running.peek().has(rowId)) return
     const abort = new AbortController()
     const progress = signal<DownloadProgress | undefined>(undefined)
+    // The browser may still be reading it for as long as its URL lives.
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
     this.#running.set(new Map(this.#running.peek()).set(rowId, { abort, progress }))
     try {
-      const blob = await messageFileBlob(client, target, { signal: abort.signal, onProgress: (next) => progress.set(next) })
+      const blob = await messageFileBlob(client, target, { signal: abort.signal, onProgress: (next) => progress.set(next), held })
       const name = mediaFileName(media, target.messageId)
       if (save) save(blob, name)
       else saveBlob(document, blob, name)
+      ;(this.#options.later ?? setTimeout)(release, DOWNLOAD_URL_LIFETIME_MS)
     } catch {
+      release()
       if (!abort.signal.aborted) toast?.({ ...downloadFailedText, tone: "error" })
     } finally {
       const running = new Map(this.#running.peek())

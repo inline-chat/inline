@@ -14,7 +14,6 @@ import type { Trigger } from "@inline/composer"
 import type { ComposerSuggestion } from "../composer/autocomplete"
 
 const none: readonly ComposerSuggestion[] = []
-const LIMIT = 20
 
 export class ChatCommands {
   readonly #session: AccountSession
@@ -41,10 +40,9 @@ export class ChatCommands {
     for (const command of commands) counts.set(command.command, (counts.get(command.command) ?? 0) + 1)
     return commands
       .filter((command) => command.command.toLowerCase().startsWith(query))
-      .slice(0, LIMIT)
       .map((command) => {
         const shared = (counts.get(command.command) ?? 0) > 1 && command.botUsername
-        const text = `/${command.command}${shared ? `@${command.botUsername}` : ""} `
+        const text = `/${command.command}${shared ? `@${command.botUsername}` : ""}`
         const bot = this.#session.client.store.row("user", command.botUserId).get()
         return {
           id: `${command.botUserId}:${command.command}`,

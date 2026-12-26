@@ -1,16 +1,14 @@
 /**
  * Content lab: every media kind, block kind and status, attachment, button,
- * service row and header, inside real message rows; a streaming block with
- * per-block render counts; and a height check that measures each row before
- * and after its media loads. Every byte is made in the page (canvas, WAV,
- * recorded WebM); nothing is fetched.
+ * service row and header, inside real message rows; a streaming message; and
+ * a height check that measures each row before and after its media loads.
+ * Every byte is made in the page (canvas, WAV, recorded WebM); nothing is
+ * fetched.
  *
  * Query parameters set the starting state for screenshots:
- *   lab-content.html?appearance=dark&theme=pink&dir=rtl
+ *   lab-content.html?appearance=dark&theme=pink&dir=rtl&own=1 (own: every row is the viewer's own message)
  *
- * Controls for automation: `globalThis.__contentLabControl` (see README).
- * The block counts come from the content views' `debug.onBlockRender` hook;
- * in Solid a block view runs once per block it creates.
+ * Controls for automation: `globalThis.__contentLabControl`.
  */
 
 import "@inline/reactive/solid"
@@ -24,8 +22,18 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import { render } from "@solidjs/web"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { createTimeFormatter } from "@inline/chat-ui"
-import { type ContentEnv, MessageContent, ServiceRow } from "../../features/content"
-import { CONTENT_SLOT_SECTIONS, createMessageTimes, type MessageRowContext, MessageRowSignalView, presentSender, slottedContent } from "../../features/message"
+import { AlbumFiles, AlbumGrid, type ContentEnv, MessageContent, ServiceRow } from "../../features/content"
+import {
+  CONTENT_SLOT_SECTIONS,
+  createMessageTimes,
+  type MessageRowContext,
+  MessageRowSignalView,
+  planContent,
+  presentSender,
+  presentVia,
+  type ReplyPresentation,
+  slottedContent,
+} from "../../features/message"
 import { userById } from "./fixtures"
 import { ContentLab, STREAM_ROW_ID } from "./lab-model"
 
@@ -41,7 +49,7 @@ const startTheme = params.get("theme")
 if (startTheme && (THEME_IDS as readonly string[]).includes(startTheme)) appearance.setTheme(startTheme as ThemeId)
 document.documentElement.dir = params.get("dir") === "rtl" ? "rtl" : "ltr"
 
-const lab = new ContentLab()
+const lab = new ContentLab({ own: params.get("own") === "1" })
 const times = createMessageTimes(createTimeFormatter())
 
 // ---------------------------------------------------------------------------
@@ -62,7 +70,6 @@ const control = {
   startStream: (rate = 30) => lab.startStream(rate),
   stopStream: () => lab.stopStream(),
   resetStream: () => lab.resetStream(),
-  streamCounts: () => lab.streamCounts(),
 }
 
 Object.assign(globalThis, {
@@ -75,9 +82,6 @@ Object.assign(globalThis, {
     },
     get streaming() {
       return lab.streaming.peek()
-    },
-    get blockRenders() {
-      return Object.fromEntries(lab.blockRenders)
     },
     get rows() {
       return lab.sections.flatMap((section) => section.fixtures.map((fixture) => ({ section: section.id, id: fixture.row.id, title: fixture.title })))
@@ -97,24 +101,36 @@ const contextFor = (env: ContentEnv): MessageRowContext => {
       times,
       isDM: false,
       handlers: env.handlers,
-      content: slottedContent((message, slot) => <MessageContent message={message()} env={env} sections={CONTENT_SLOT_SECTIONS[slot]} />),
+      content: slottedContent(
+        (message, slot) => {
+          const album = lab.album(message().id)
+          if (album && slot === "picture") return <AlbumGrid rows={album} env={env} />
+          if (album && slot === "file") return <AlbumFiles rows={album} env={env} />
+          return <MessageContent message={message()} env={env} sections={CONTENT_SLOT_SECTIONS[slot]} />
+        },
+        (row) => planContent(row, lab.album(row.id)),
+      ),
     }
     contexts.set(env, context)
   }
   return context
 }
 
-function LabRow(props: { rowId: MessageRowId; title: string; context: MessageRowContext }) {
+function LabRow(props: { rowId: MessageRowId; title: string; reply?: ReplyPresentation | undefined; context: MessageRowContext }) {
   // The sender of the row's first version, built once per row (rows keep their ID).
   const sender = createMemo(() => {
     const initial = lab.row(props.rowId).peek()
     const user = initial && !initial.out ? userById.get(initial.fromId) : undefined
     return user ? presentSender(user) : undefined
   })
+  const via = createMemo(() => {
+    const via = lab.row(props.rowId).peek()?.via
+    return via && presentVia(via, sender(), via.kind === "bot" ? userById.get(via.botUserId) : undefined)
+  })
   return (
     <figure {...stylex.attrs(styles.fixture)}>
       <figcaption {...stylex.attrs(styles.caption)}>{props.title}</figcaption>
-      <MessageRowSignalView row={lab.row(props.rowId)} firstInGroup lastInGroup context={props.context} sender={sender()} />
+      <MessageRowSignalView row={lab.row(props.rowId)} firstInGroup lastInGroup context={props.context} sender={sender()} reply={props.reply} via={via()} />
     </figure>
   )
 }
@@ -131,7 +147,7 @@ function Gallery(props: { context: MessageRowContext }) {
                 {section.title}
               </h2>
               <For each={section.fixtures}>
-                {(fixture) => <LabRow rowId={fixture.row.id} title={fixture.title} context={props.context} />}
+                {(fixture) => <LabRow rowId={fixture.row.id} title={fixture.title} reply={fixture.reply} context={props.context} />}
               </For>
             </section>
           )}
@@ -167,8 +183,7 @@ function Streaming(props: { context: MessageRowContext }) {
         Streaming blocks
       </h2>
       <p {...stylex.attrs(styles.hint)}>
-        Each update appends a word to the last paragraph or starts a new one. Only the growing block should count up; the
-        heading and the earlier paragraphs stay at their first count.
+        Each update appends a word to the last paragraph or starts a new one.
       </p>
       <div {...stylex.attrs(styles.controls)}>
         <button type="button" onClick={() => (streaming() ? lab.stopStream() : lab.startStream(30))}>
@@ -185,7 +200,6 @@ function Streaming(props: { context: MessageRowContext }) {
         <div {...stylex.attrs(styles.streamRow)}>
           <LabRow rowId={STREAM_ROW_ID} title="Agent message" context={props.context} />
         </div>
-        <pre aria-label="Renders per block" ref={lab.countsTarget} {...stylex.attrs(styles.counts)} />
       </div>
     </section>
   )
@@ -382,17 +396,6 @@ const styles = stylex.create({
   caption: { paddingInline: space.xl, paddingBlockEnd: space.xxs, fontSize: font.sizeCallout, color: color.secondaryLabel },
   streamLayout: { display: "flex", flexWrap: "wrap", gap: space.lg, alignItems: "flex-start" },
   streamRow: { flexGrow: 1, flexBasis: "420px", minInlineSize: 0 },
-  counts: {
-    margin: 0,
-    marginInline: space.xl,
-    paddingBlock: space.sm,
-    paddingInline: space.md,
-    minInlineSize: "200px",
-    borderRadius: "6px",
-    backgroundColor: color.sidebarBackground,
-    fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
-  },
   results: { marginInline: space.xl, borderCollapse: "collapse", fontSize: font.sizeCallout },
   number: { fontVariantNumeric: "tabular-nums", paddingInline: space.md },
   pass: { color: color.green, fontWeight: font.weightSemibold },

@@ -4,7 +4,7 @@
  * from, never was in, or that is gone. The server does not say which, so the
  * words lead with the common case, a private thread, and do not read like a
  * failure. Nothing here acts on the chat; Check Again asks whether the
- * account may see it by now. In the content chunk.
+ * account may see it by now.
  */
 
 import { Button } from "@inline/ui/solid"
@@ -19,11 +19,11 @@ import { TitleStrip } from "../../app/TitleStrip"
 
 export const NO_ACCESS_TITLE = "Private Thread"
 
-export function NoAccess(props: { chat: ChatModel; leading?: JSX.Element }) {
+export function NoAccess(props: { chat: ChatModel; leading?: JSX.Element; trailing?: JSX.Element }) {
   const checking = () => props.chat.window.get().loading !== "none"
   return (
     <div {...stylex.attrs(styles.pane)}>
-      <TitleStrip leading={props.leading}>
+      <TitleStrip leading={props.leading} trailing={props.trailing}>
         <div {...stylex.attrs(styles.header)}>
           <span aria-hidden="true" {...stylex.attrs(styles.picture)}>
             <LockIcon size={14} filled />

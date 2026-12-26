@@ -2,8 +2,8 @@
  * The workspace model: panes, each with its own back and forward history, the
  * focused pane, and open intents. Framework-free; views read its signals and
  * call its methods. The browser address bar is bound to it separately
- * (`browser-sync.ts`), so the same model drives a browser tab, an Electron
- * window or a test.
+ * (`browser-sync.ts`), so the same model drives a browser tab or a
+ * test.
  *
  * One pane is the normal case. A second pane (a reply thread beside its
  * chat, a chat opened "in the other pane") is more data in `panes`, not a
@@ -47,8 +47,7 @@ export type WorkspaceState = {
  * - `here`: in the focused pane, pushing onto its history.
  * - `otherPane`: in the pane beside the focused one, creating it if there is
  *   only one pane.
- * - `newPane`: in a new pane right of the focused one. At the pane limit it
- *   behaves like `otherPane`.
+ * - `newPane`: in a new pane right of the focused one.
  * - `newTab`, `newWindow`: handed to the injected opener. Without an opener
  *   they behave like `here`.
  */
@@ -101,8 +100,6 @@ export type WorkspaceOptions = {
   readonly state?: WorkspaceState
   /** Maximum entries kept per pane; older entries are dropped. Default 50. */
   readonly historyLimit?: number
-  /** Maximum number of panes. Default 3. */
-  readonly maxPanes?: number
   readonly opener?: ExternalOpener
   /** Creates the workspace ID. Defaults to a random string. */
   readonly createId?: () => string
@@ -111,7 +108,6 @@ export type WorkspaceOptions = {
 }
 
 export const defaultHistoryLimit = 50
-export const defaultMaxPanes = 3
 
 const randomId = (): string => Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
 
@@ -130,7 +126,6 @@ export const initialWorkspaceState = (id: string, initial: Destination = emptyDe
 
 export class Workspace {
   readonly historyLimit: number
-  readonly maxPanes: number
   /** Per-destination view state (scroll place and similar). Survives navigation. */
   readonly viewState: ViewStateStore
 
@@ -152,7 +147,6 @@ export class Workspace {
 
   constructor(options: WorkspaceOptions = {}) {
     this.historyLimit = Math.max(1, options.historyLimit ?? defaultHistoryLimit)
-    this.maxPanes = Math.max(1, options.maxPanes ?? defaultMaxPanes)
     this.#opener = options.opener
     this.viewState = new ViewStateStore(options.viewStateLimit)
     const initial =
@@ -239,14 +233,8 @@ export class Workspace {
 
     const state = this.#state.peek()
     const focusedIndex = state.panes.findIndex((pane) => pane.id === state.focusedPaneId)
-    const canAdd = state.panes.length < this.maxPanes
-    if (intent === "newPane" && canAdd) return this.#addPane(focusedIndex + 1, destination, focus)
-
-    // otherPane, or newPane at the limit.
-    const other = state.panes[focusedIndex + 1] ?? state.panes[focusedIndex - 1]
-    if (other) return this.#openInPane(other.id, destination, focus)
-    if (canAdd) return this.#addPane(focusedIndex + 1, destination, focus)
-    return this.#openInPane(state.focusedPaneId, destination, focus)
+    const other = intent === "otherPane" ? (state.panes[focusedIndex + 1] ?? state.panes[focusedIndex - 1]) : undefined
+    return other ? this.#openInPane(other.id, destination, focus) : this.#addPane(focusedIndex + 1, destination, focus)
   }
 
   /** Open in a specific pane, pushing onto its history. */

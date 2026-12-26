@@ -26,7 +26,12 @@ export const insertPendingThread = (
   chat: Omit<Chat, "kind" | "date" | "createState">,
   place: Pick<Dialog, "chatListHidden" | "followMode"> = {},
 ) => {
-  if (db.get(db.ref(DbObjectKind.Chat, chat.id))) return
+  const stored = db.get(db.ref(DbObjectKind.Chat, chat.id))
+  if (stored) {
+    // Refused before, and asked for once more.
+    if (stored.createState === "failed") db.replace({ ...stored, createState: "pending" })
+    return
+  }
   db.insert({ kind: DbObjectKind.Chat, ...chat, date: Math.floor(Date.now() / 1_000), createState: "pending" })
   // Nobody has written in it: there is no history to ask for.
   db.admitHistoryPage(chat.id, [[1n, HISTORY_TOP]], [])

@@ -103,6 +103,8 @@ export interface TimelineHost {
    * how many px of them to render ahead of the reader.
    */
   readonly gestureReach?: number
+  /** Text in the rows is selected: taking rows out would lose it. */
+  holdsSelection?(): boolean
   subscribe(listener: HostListener): () => void
 }
 

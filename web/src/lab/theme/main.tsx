@@ -1,7 +1,7 @@
 /**
  * Theme lab: every theme in light and dark with the kit's main surfaces, the
- * appearance, density and type controls bound to the document (persisted, so
- * a reload shows the pre-paint boot path), and the contrast table.
+ * appearance and type controls bound to the document (persisted, so a reload
+ * shows the pre-paint boot path).
  *
  * Query parameters set the document's starting state for screenshots:
  *   lab-theme.html?appearance=dark&theme=pink&textSize=16
@@ -11,13 +11,12 @@ import "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
 import { render, type JSX } from "@solidjs/web"
 import { For } from "solid-js"
-import { THEME_IDS, THEME_TITLES, type ThemeId, type Variant, contrastRows, type ContrastRow } from "@inline/ui/theme"
+import { THEME_IDS, THEME_TITLES, type ThemeId, type Variant } from "@inline/ui/theme"
 import {
   AppearanceSwitch,
   Button,
   LineSpacingControl,
   MessageFontControl,
-  SidebarItemSizeControl,
   TextField,
   TextSizeStepper,
   ThemeScope,
@@ -26,7 +25,6 @@ import {
 import { startDocumentAppearance } from "@inline/ui/theme/stylex"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
-import { density } from "@inline/ui/tokens/density.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
@@ -42,7 +40,6 @@ if (import.meta.env.DEV) {
 const appearance = startDocumentAppearance()
 applyQuery(appearance)
 
-const rows = contrastRows()
 const VARIANTS = ["light", "dark"] as const
 
 function Lab() {
@@ -72,9 +69,6 @@ function Lab() {
             <Row label="Message font">
               <MessageFontControl controller={appearance} />
             </Row>
-            <Row label="Sidebar item size">
-              <SidebarItemSizeControl controller={appearance} />
-            </Row>
           </div>
           <ThemeSwatchGrid controller={appearance} />
         </section>
@@ -88,13 +82,6 @@ function Lab() {
               {(theme) => <For each={VARIANTS}>{(variant) => <Specimen theme={theme} variant={variant} />}</For>}
             </For>
           </div>
-        </section>
-
-        <section aria-labelledby="contrast-title" {...stylex.attrs(styles.section)}>
-          <h2 id="contrast-title" {...stylex.attrs(styles.sectionTitle)}>
-            Contrast (WCAG 2, AA)
-          </h2>
-          <ContrastTable rows={rows} />
         </section>
       </main>
     </div>
@@ -171,52 +158,15 @@ function Specimen(props: { theme: ThemeId; variant: Variant }) {
   )
 }
 
-function ContrastTable(props: { rows: readonly ContrastRow[] }) {
-  return (
-    <div {...stylex.attrs(styles.tableWrap)}>
-      <table {...stylex.attrs(styles.table)}>
-        <thead>
-          <tr>
-            <th {...stylex.attrs(styles.th)}>Theme</th>
-            <th {...stylex.attrs(styles.th)}>Pair</th>
-            <th {...stylex.attrs(styles.th)}>Colors</th>
-            <th {...stylex.attrs(styles.th)}>Ratio</th>
-            <th {...stylex.attrs(styles.th)}>Minimum</th>
-            <th {...stylex.attrs(styles.th)}>Result</th>
-          </tr>
-        </thead>
-        <tbody>
-          <For each={props.rows}>
-            {(row) => (
-              <tr>
-                <td {...stylex.attrs(styles.td)}>
-                  {THEME_TITLES[row.theme]} {row.variant}
-                </td>
-                <td {...stylex.attrs(styles.td)}>{row.pair.title}</td>
-                <td {...stylex.attrs(styles.td, styles.mono)}>
-                  {row.foreground} on {row.background}
-                </td>
-                <td {...stylex.attrs(styles.td, styles.mono)}>{row.ratio.toFixed(2)}</td>
-                <td {...stylex.attrs(styles.td, styles.mono)}>{row.pair.minimum}</td>
-                <td {...stylex.attrs(styles.td, row.passes ? styles.pass : styles.fail)}>{row.passes ? "Pass" : "Fail"}</td>
-              </tr>
-            )}
-          </For>
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
 /** `?appearance=dark&theme=pink&textSize=16` for screenshots. */
 function applyQuery(controller: typeof appearance) {
   const params = new URLSearchParams(location.search)
   const patch: Record<string, unknown> = {}
-  for (const key of ["appearance", "theme", "messageFont", "sidebarItemSize"]) {
+  for (const key of ["appearance", "theme", "messageFont"]) {
     const value = params.get(key)
     if (value) patch[key] = value
   }
-  for (const key of ["textSize", "lineSpacing"]) {
+  for (const key of ["textSize", "lineHeight"]) {
     const value = params.get(key)
     if (value) patch[key] = Number(value)
   }
@@ -302,15 +252,15 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     gap: space.md,
-    height: density.sidebarRowHeight,
+    height: "30px",
     paddingInline: space.sm,
     borderRadius: radius.sidebarItem,
     color: color.label,
   },
   sidebarRowSelected: { backgroundColor: color.unemphasizedSelectedContentBackground },
   sidebarIcon: {
-    width: density.sidebarRowIconSize,
-    height: density.sidebarRowIconSize,
+    width: "22px",
+    height: "22px",
     flexShrink: 0,
     borderRadius: radius.pill,
     backgroundColor: color.controlTrack,
@@ -319,7 +269,7 @@ const styles = stylex.create({
   sidebarFolder: {
     display: "flex",
     alignItems: "center",
-    height: density.sidebarFolderRowHeight,
+    height: "30px",
     paddingInline: space.sm,
     color: color.secondaryLabel,
   },
@@ -345,13 +295,14 @@ const styles = stylex.create({
     paddingInline: space.lg,
     fontFamily: chatText.messageFontFamily,
     fontSize: chatText.messageFontSize,
-    lineHeight: `calc(${font.lineHeightTight} * ${chatText.messageLineSpacing})`,
+    lineHeight: chatText.messageLineHeight,
   },
   bubble: {
     maxWidth: "75%",
-    paddingBlock: "6px",
-    paddingInline: "11px",
-    borderRadius: radius.bubble,
+    paddingBlockStart: `calc(${chatText.messageFontSize} * 6 / 13)`,
+    paddingBlockEnd: `calc(${chatText.messageFontSize} * 5 / 13)`,
+    paddingInline: `calc(${chatText.messageFontSize} * 11 / 13)`,
+    borderRadius: `calc(${chatText.messageFontSize} * 15 / 13)`,
     overflowWrap: "anywhere",
   },
   otherBubble: { alignSelf: "flex-start", backgroundColor: color.secondaryBubble, color: color.secondaryBubbleText },
@@ -393,28 +344,6 @@ const styles = stylex.create({
     borderBlockStartStyle: "solid",
     borderBlockStartColor: color.separator,
   },
-  tableWrap: { overflowX: "auto" },
-  table: { borderCollapse: "collapse", width: "100%", fontSize: font.sizeCallout },
-  th: {
-    textAlign: "start",
-    paddingBlock: space.xs,
-    paddingInline: space.sm,
-    color: color.secondaryLabel,
-    fontWeight: font.weightMedium,
-    borderBlockEndWidth: "1px",
-    borderBlockEndStyle: "solid",
-    borderBlockEndColor: color.separator,
-  },
-  td: {
-    paddingBlock: space.xs,
-    paddingInline: space.sm,
-    borderBlockEndWidth: "1px",
-    borderBlockEndStyle: "solid",
-    borderBlockEndColor: color.separator,
-  },
-  mono: { fontFamily: font.familyMono, fontVariantNumeric: "tabular-nums" },
-  pass: { color: color.green },
-  fail: { color: color.red, fontWeight: font.weightSemibold },
 })
 
 const root = document.getElementById("root")

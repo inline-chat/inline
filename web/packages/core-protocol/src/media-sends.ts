@@ -1,7 +1,6 @@
 /**
  * Sending attachments: their IDs, the intents of one send, album grouping,
- * and the optimistic row. A module of its own because only the attachment
- * code uses it, after the first paint (`later` in web/vite.config.ts).
+ * and the optimistic row.
  */
 
 import type { ChatID, MessageID, UserID } from "@inline/ids"
@@ -148,6 +147,7 @@ export const localMedia = (attachment: AttachmentInfo): MediaContent | undefined
             photo: {
               id: local,
               ...(attachment.mimeType === "image/png" ? { format: "png" as const } : attachment.mimeType === "image/jpeg" ? { format: "jpeg" as const } : {}),
+              ...(attachment.transparent !== undefined ? { transparent: attachment.transparent } : {}),
               sizes: [{ type: "f", width: attachment.width, height: attachment.height, size: attachment.size }],
               ...(attachment.preview ? { preview: attachment.preview } : {}),
             },

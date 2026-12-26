@@ -24,7 +24,6 @@ import type { ChatID, MessageID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
 import { actionHandle, isOnline, type ActionHandle } from "@inline/view/features"
-import { setChatTranslation } from "./chat-translation-lazy"
 import type { LanguageCheck } from "./translation-language"
 
 export type ShownTranslation = { readonly text: string; readonly entities: readonly Entity[] }
@@ -96,23 +95,16 @@ export class ChatTranslation {
     // A pass when the loaded messages change, and when the connection comes back (a pass refused offline retries then).
     // An edit or a send landing changes a row, not the list: read each loaded row's edit and state too.
     this.#stop = effect(() => {
-      const on = this.enabled.get()
-      const keys = options.rowKeys.get()
-      const connected = isOnline(options.session.coreResource.get()?.connection)
-      if (on) {
-        for (const key of keys) {
-          const row = options.row(key).get()
-          void row?.editDate
-          void row?.state
-        }
+      if (!this.enabled.get()) {
+        untracked(() => this.#reset())
+        return
       }
-      untracked(() => {
-        if (!on) {
-          this.#reset()
-          return
-        }
-        if (connected) this.#schedule()
-      })
+      for (const key of options.rowKeys.get()) {
+        const row = options.row(key).get()
+        void row?.editDate
+        void row?.state
+      }
+      if (isOnline(options.session.coreResource.get()?.connection)) untracked(() => this.#schedule())
     })
   }
 
@@ -124,7 +116,12 @@ export class ChatTranslation {
 
   /** Turn the chat's translation on or off for this account (all its sessions). */
   setEnabled(enabled: boolean): ActionHandle {
-    return setChatTranslation(this.#options.session, this.#options.chatId, enabled)
+    const { session, chatId } = this.#options
+    return actionHandle(
+      session.client.intent({ kind: "setDialogTranslation", chatId, enabled }),
+      enabled ? "translate the chat" : "show the original messages",
+      { store: session.client.store, ...(session.intents ? { tracker: session.intents } : {}) },
+    )
   }
 
   #reset(): void {

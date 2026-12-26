@@ -1,9 +1,8 @@
 /**
- * Focus management: tabbable discovery, focus scopes with an optional trap,
- * focus restore on close, and a roving tab index.
+ * Focus management: tabbable discovery, focus scopes with an optional trap
+ * and focus restore on close.
  */
 
-import { type ReadSignal, type Signal, signal } from "@inline/reactive"
 import { activeElementOf, contains, type Dispose, focusElement, listen } from "./dom"
 
 const candidateSelector = [
@@ -184,42 +183,4 @@ export const activateFocusScope = (container: HTMLElement, options: FocusScopeOp
     }
   }
   return scope
-}
-
-/**
- * Roving tab index: one item in a composite widget is tabbable; arrow keys
- * move focus between items. The controller owns which item is current; this
- * keeps `tabindex` in sync and moves DOM focus.
- */
-export class RovingTabIndex {
-  readonly #elements = new Map<string, HTMLElement>()
-  readonly #current: Signal<string | null>
-
-  constructor(initial: string | null = null) {
-    this.#current = signal(initial)
-  }
-
-  get current(): ReadSignal<string | null> {
-    return this.#current
-  }
-
-  /** Register an item element. Returns the unregister function. */
-  register(id: string, element: HTMLElement): Dispose {
-    this.#elements.set(id, element)
-    element.tabIndex = this.#current.peek() === id || (this.#current.peek() === null && this.#elements.size === 1) ? 0 : -1
-    return () => {
-      if (this.#elements.get(id) === element) this.#elements.delete(id)
-    }
-  }
-
-  /** Make `id` the tabbable item, optionally focusing it. */
-  setCurrent(id: string | null, focus = false): void {
-    this.#current.set(id)
-    for (const [key, element] of this.#elements) element.tabIndex = key === id ? 0 : -1
-    if (focus && id !== null) focusElement(this.#elements.get(id))
-  }
-
-  element(id: string): HTMLElement | undefined {
-    return this.#elements.get(id)
-  }
 }

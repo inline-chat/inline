@@ -4,7 +4,7 @@
  */
 
 import type { MessageRow } from "@inline/core-protocol"
-import { fileIcon, waveformBars, type FileIcon } from "./file-details"
+import { fileIcon, voiceBarCount, waveformBars, type FileIcon } from "./file-details"
 import { mediaFrame, type DocumentFrame, type MediaModelOptions, type NudgeModel, type VisualMediaModel, type VoiceFrame } from "./frame"
 
 export type DocumentRowModel = DocumentFrame & { readonly icon: FileIcon }
@@ -15,6 +15,6 @@ export type MediaModel = VisualMediaModel | DocumentRowModel | VoiceRowModel | N
 export const mediaModel = (row: Pick<MessageRow, "media" | "text">, options?: MediaModelOptions): MediaModel | undefined => {
   const frame = mediaFrame(row, options)
   if (frame?.kind === "document") return { ...frame, icon: fileIcon(frame.mimeType, frame.name) }
-  if (frame?.kind === "voice") return { ...frame, bars: waveformBars(frame.waveform) }
+  if (frame?.kind === "voice") return { ...frame, bars: waveformBars(frame.waveform, voiceBarCount(frame)) }
   return frame
 }

@@ -5,28 +5,29 @@
  * the window has to say (`StatusSurfaces.tsx`), and one quiet row of buttons.
  */
 
-import { signal } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
-import { LazyContextMenu } from "@inline/ui"
-import { IconButton, keepFocus, LazyMenuContent } from "@inline/ui/solid"
+import { ContextMenuController } from "@inline/ui"
+import { IconButton, keepFocus, MenuContent } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
+import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { userGesture } from "@inline/platform"
 import { SIDEBAR_ITEM_SIZES } from "@inline/ui/theme"
 import { radius } from "@inline/ui/tokens/radius.stylex"
-import { Dynamic } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "./focus"
 import { BackIcon, BellIcon, ChevronIcon, GearIcon, PlusIcon, SearchIcon, SidebarIcon } from "./icons"
 import { SidebarView } from "../features/sidebar"
 import { modeLabels, switchModes } from "../features/sidebar/labels"
+import { openChatsMenu } from "../features/sidebar/open-chats-menu"
 import type { PaneId } from "@inline/view"
+import { sidebarRowActions } from "@inline/view/features"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
 import { SidebarStatus } from "./StatusSurfaces"
 import { TitleStrip } from "./TitleStrip"
+import { UpdateButton } from "./UpdateButton"
 
 export function SidebarColumn(props: { services: AppServices; shell: ShellModel }) {
   return (
@@ -38,8 +39,17 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
     >
       <TitleStrip
         tone="sidebar"
-        leading={<SidebarToggle shell={props.shell} />}
-        trailing={<UpdateButton services={props.services} />}
+        leading={
+          // On a phone with nothing open there is no chat to show.
+          <Show when={!props.shell.narrow.get() || props.shell.session.workspace.focusedDestination.get().kind !== "empty"}>
+            <SidebarToggle shell={props.shell} />
+          </Show>
+        }
+        trailing={
+          <Show when={props.services.update.get().status === "ready"}>
+            <UpdateButton services={props.services} />
+          </Show>
+        }
       >
         <ViewMenu services={props.services} shell={props.shell} />
       </TitleStrip>
@@ -49,11 +59,12 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           ready={props.shell.sidebarReady}
           failed={props.shell.sidebarFailed}
           onRetry={() => void props.shell.session.retrySync()}
-          actions={props.shell.session.actions.sidebarActionsFor}
+          actions={(item) => sidebarRowActions(props.shell.session.actions, item)}
           typingFor={props.shell.typingFor}
           handle={props.shell.sidebarHandle}
           density={props.services.appearance.sidebarItemSize.get()}
           unreadStyle={props.services.appearance.unreadBadgeStyle.get() === "numbered" ? "count" : "dot"}
+          onNewThread={() => void props.shell.session.workspace.open({ kind: "newThread" })}
           onOpened={(event) => props.shell.openedFromSidebar(event)}
           onMove={props.shell.session.actions.moveInSidebar}
         />
@@ -83,24 +94,13 @@ export function PageBack(props: { shell: ShellModel; paneId: PaneId }) {
   return <IconButton label="Back" icon={<BackIcon />} size="small" onClick={() => props.shell.leavePage(props.paneId)} />
 }
 
-type AnchorEvent = MouseEvent & { currentTarget: HTMLButtonElement }
-
-/**
- * Open a menu from its button: above or below it, with the keyboard's first item when a key pressed it.
- * Focus returns to where it was: the button after a key, the composer (say) after a mouse press.
- */
-const openFrom = (menu: LazyContextMenu, event: AnchorEvent) => {
-  const { left, top, width, height } = event.currentTarget.getBoundingClientRect()
-  menu.openAt({ x: left, y: top, width, height }, { keyboard: event.detail === 0 })
-}
-
 /** The strip's title names the list on screen; its menu has the other lists and the rows' size (the Mac's View Options). */
 function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
   // Fixed for the column's life.
   const menu = createModel(() => {
     const { sidebar } = props.shell.session
     const { appearance } = props.services
-    return new LazyContextMenu({
+    return new ContextMenuController({
       label: "View Options",
       items: () => [
         ...switchModes.map((mode) => ({
@@ -118,16 +118,23 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
           checked: appearance.sidebarItemSize.get() === size,
           onSelect: () => appearance.setSidebarItemSize(size),
         })),
+        ...openChatsMenu(props.shell.session, (request) => props.shell.messageActions.ask(request)),
       ],
     })
   })
   return (
     <>
-      <button type="button" aria-haspopup="menu" onMouseDown={keepFocus} onClick={(event) => openFrom(menu, event)} {...stylex.attrs(styles.view)}>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        onMouseDown={keepFocus}
+        onClick={(event) => menu.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
+        {...stylex.attrs(styles.view)}
+      >
         <span>{modeLabels[props.shell.session.sidebar.mode.get()]}</span>
         <ChevronIcon />
       </button>
-      <LazyMenuContent menu={menu} />
+      <MenuContent menu={menu.menu} />
     </>
   )
 }
@@ -158,8 +165,8 @@ function NotificationsButton(props: { services: AppServices; shell: ShellModel }
         label={asks() ? "Turn On Notifications" : "Notifications"}
         icon={<BellIcon off={prompt()?.permission.get() === "denied"} />}
         style={styles.footerButton}
-        onClick={(event) => {
-          if (asks()) void prompt()?.requestPermission(userGesture(event))
+        onClick={() => {
+          if (asks()) void prompt()?.requestPermission()
           else void props.shell.session.workspace.open({ kind: "settings", page: "notifications" })
         }}
       />
@@ -176,7 +183,7 @@ function NewButton(props: { shell: ShellModel }) {
   const menu = createModel(() => {
     const shell = props.shell
     const workspace = shell.session.workspace
-    return new LazyContextMenu({
+    return new ContextMenuController({
       label: "New",
       items: () => {
         // The account's spaces (Quick Search's local list once loaded): each opens its page (members, invites).
@@ -186,7 +193,7 @@ function NewButton(props: { shell: ShellModel }) {
           { type: "item", id: "thread", label: "New Thread", onSelect: () => void workspace.open({ kind: "newThread" }) },
           { type: "item", id: "message", label: "New Message…", onSelect: () => shell.openQuickSearch() },
           { type: "separator", id: "spaces" },
-          ...spaces.slice(0, 20).map((space) => ({
+          ...spaces.map((space) => ({
             type: "item" as const,
             id: `space-${space.spaceId}`,
             label: `${space.title}…`,
@@ -199,36 +206,19 @@ function NewButton(props: { shell: ShellModel }) {
   })
   return (
     <>
-      <IconButton label="New" icon={<PlusIcon />} style={styles.footerButton} aria-haspopup="menu" onClick={(event) => openFrom(menu, event)} />
-      <LazyMenuContent menu={menu} />
+      <IconButton
+        label="New"
+        icon={<PlusIcon />}
+        style={styles.footerButton}
+        aria-haspopup="menu"
+        onClick={(event) => menu.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
+      />
+      <MenuContent menu={menu.menu} />
     </>
   )
 }
 
-/** `UpdateButton.tsx`, loaded once an update is ready. */
-const updateButton = signal<typeof import("./UpdateButton") | null>(null)
-let updateButtonRequested = false
-
-function UpdateButton(props: { services: AppServices }) {
-  const ready = () => {
-    const isReady = props.services.update.get().status === "ready"
-    if (isReady && !updateButtonRequested) {
-      updateButtonRequested = true
-      void import("./UpdateButton").then(
-        (module) => updateButton.set(module),
-        () => {
-          updateButtonRequested = false
-        },
-      )
-    }
-    return isReady
-  }
-  return (
-    <Show when={ready() ? updateButton.get() : null}>
-      {(module) => <Dynamic component={module().UpdateButton} services={props.services} />}
-    </Show>
-  )
-}
+const TOUCH = "@media (pointer: coarse)"
 
 const styles = stylex.create({
   column: {
@@ -249,7 +239,7 @@ const styles = stylex.create({
     alignItems: "center",
     alignSelf: "flex-start",
     gap: space.sm,
-    blockSize: "28px",
+    blockSize: size.control,
     marginInlineStart: `calc(-1 * ${space.sm})`,
     paddingInline: space.sm,
     borderWidth: 0,
@@ -273,16 +263,16 @@ const styles = stylex.create({
     paddingInline: "12px",
   },
   footerButton: {
-    inlineSize: "26px",
-    blockSize: "26px",
+    inlineSize: { default: "26px", [TOUCH]: "40px" },
+    blockSize: { default: "26px", [TOUCH]: "40px" },
     borderRadius: "8px",
     color: { default: color.iconGray, ":hover": color.secondaryLabel },
   },
   slot: { position: "relative", display: "inline-flex" },
   dot: {
     position: "absolute",
-    insetBlockStart: "3px",
-    insetInlineEnd: "3px",
+    insetBlockStart: { default: "3px", [TOUCH]: "10px" },
+    insetInlineEnd: { default: "3px", [TOUCH]: "10px" },
     inlineSize: "6px",
     blockSize: "6px",
     borderRadius: radius.pill,

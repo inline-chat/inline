@@ -1,7 +1,7 @@
 /**
  * What the user is told about the core: one status for the chat subtitle and
  * the window chrome, and the connection display rule of the Mac app
- * (feature-map rule 15, `RealtimeV2/Realtime/RealtimeState.swift`):
+ * (`RealtimeV2/Realtime/RealtimeState.swift`):
  *
  * - On cold start (the connection has never reached `connected` or
  *   `updating` in this session) a connecting state shows at once.
@@ -154,9 +154,10 @@ export const sessionStatusSignal = (
  *   `superseded`, `failed`, `signedOut`); `status` has the screen to show.
  * - `refused`: the server refused this session (revoked); sign-out follows.
  * - `offline`: the device has no network (`waitingForNetwork`). Actions that
- *   need a connection are refused with `offline`; sends wait in the outbox.
+ *   need an answer are refused with `offline`; sends, edits, deletes,
+ *   reactions, forwards and pins wait.
  * - `connecting`: the device has network and the app is reaching the
- *   server (shown by the rule 15 delay, like `connection`).
+ *   server (shown by the delay, like `connection`).
  * - `updating`: connected and catching up.
  * - `syncStalled`: connected, but some sync scopes stopped retrying: the
  *   server kept failing them (`retryable`: `retrySync` may help) or they
@@ -219,7 +220,7 @@ export const isSyncStalledFor = (
   })
 
 /**
- * What replaces a chat's subtitle (rule 15: connection, then typing, then
+ * What replaces a chat's subtitle (connection, then typing, then
  * other activity, then for direct messages bot status or local time). Typing,
  * activity and local time are not in the contract yet; the view passes what
  * it has.

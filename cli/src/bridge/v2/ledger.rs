@@ -23,7 +23,7 @@ use uuid::Uuid;
 pub(crate) enum InputState {
     /// Recorded; not yet written to the harness.
     Received,
-    /// Held in Inline: paused, acquiring, released or moved out of the queue.
+    /// Held in Inline: acquiring, released or moved out of the queue.
     Pending,
     /// Written; the agent has not shown reading it. It can still be lost with
     /// the turn or the process it went to.
@@ -384,10 +384,91 @@ impl Ledger {
         Ok(())
     }
 
+    /// `/clear`: the next message starts a session that remembers nothing.
+    /// What was said up to the last message that came in here, the `/clear`
+    /// itself, isn't given to the agent again. Not up to the highest number: a
+    /// thread's first task can carry that of the chat it was started from.
+    pub(crate) fn clear_thread(&self, chat_id: i64) -> rusqlite::Result<()> {
+        let last: Option<i64> = {
+            let connection = self.connection.lock().expect("ledger poisoned");
+            let last = "SELECT message_id FROM v2_inputs WHERE chat_id = ?1
+                        ORDER BY rowid DESC LIMIT 1";
+            connection
+                .query_row(last, params![chat_id], |row| row.get(0))
+                .optional()?
+        };
+        let last = last.unwrap_or_default().to_string();
+        self.save_default_value(&cleared_at_key(chat_id), &last)?;
+        self.save_default_value(&starts_empty_key(chat_id), "on")
+    }
+
+    /// The message that last cleared this thread, 0 if none did.
+    pub(crate) fn cleared_at(&self, chat_id: i64) -> rusqlite::Result<i64> {
+        let at = self.default_value(&cleared_at_key(chat_id))?;
+        Ok(at.and_then(|at| at.parse().ok()).unwrap_or_default())
+    }
+
+    /// Whether no message has reached the agent here since `/clear`.
+    pub(crate) fn starts_empty(&self, chat_id: i64) -> rusqlite::Result<bool> {
+        Ok(self.default_value(&starts_empty_key(chat_id))?.is_some())
+    }
+
+    pub(crate) fn has_started(&self, chat_id: i64) -> rusqlite::Result<()> {
+        self.forget_default_value(&starts_empty_key(chat_id))
+    }
+
     fn forget_default_value(&self, key: &str) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute("DELETE FROM v2_defaults WHERE key = ?1", params![key])?;
         Ok(())
+    }
+
+    /// A thread's session was gone, and `now` goes on in its place. Inline
+    /// keeps one session per thread and agent and goes on calling it `was`,
+    /// by one ID. If the thread had imported the one that is gone, it takes in
+    /// what is added to `now` from here on.
+    pub(crate) fn save_session_now(
+        &self,
+        chat_id: i64,
+        was: &str,
+        now: &str,
+        agent_session_id: i64,
+    ) -> rusqlite::Result<()> {
+        let mut connection = self.connection.lock().expect("ledger poisoned");
+        let tx = connection.transaction()?;
+        let (key, at) = (format!("{SESSION_NOW}{was}"), now_seconds());
+        // The one that is gone may have taken another's place itself.
+        tx.execute(
+            "UPDATE v2_imports SET session_ref = ?3, agent_session_id = ?4, state = 'ready',
+                 seen_at = ?5, updated_at = ?5
+             WHERE chat_id = ?1 AND session_ref IN
+                 (?2, (SELECT value FROM v2_defaults WHERE key = ?6))",
+            params![chat_id, was, now, agent_session_id, at, key],
+        )?;
+        tx.execute(
+            "INSERT INTO v2_defaults (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (key) DO UPDATE SET value = ?2, updated_at = ?3",
+            params![key, now, at],
+        )?;
+        tx.commit()
+    }
+
+    /// The session that goes on in the place of the one Inline names.
+    pub(crate) fn session_now(&self, was: &str) -> rusqlite::Result<Option<String>> {
+        self.default_value(&format!("{SESSION_NOW}{was}"))
+    }
+
+    /// What Inline calls a session that took another's place.
+    pub(crate) fn session_was(&self, now: &str) -> rusqlite::Result<Option<String>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection
+            .query_row(
+                "SELECT substr(key, length(?1) + 1) FROM v2_defaults
+                 WHERE value = ?2 AND substr(key, 1, length(?1)) = ?1",
+                params![SESSION_NOW, now],
+                |row| row.get(0),
+            )
+            .optional()
     }
 
     /// Every saved thread: (chat, settings, composer configuration).
@@ -997,8 +1078,20 @@ fn now_seconds() -> i64 {
         .unwrap_or_default()
 }
 
+/// Before the name Inline has for a session, in the key of the one that took
+/// its place.
+const SESSION_NOW: &str = "session_now:";
+
 fn thread_yes_key(chat_id: i64) -> String {
     format!("thread_yes:{chat_id}")
+}
+
+fn cleared_at_key(chat_id: i64) -> String {
+    format!("thread_cleared_at:{chat_id}")
+}
+
+fn starts_empty_key(chat_id: i64) -> String {
+    format!("thread_starts_empty:{chat_id}")
 }
 
 fn thread_plan_key(chat_id: i64) -> String {
@@ -1057,6 +1150,29 @@ mod tests {
         assert_eq!(ledger.imports().unwrap().len(), 1);
     }
 
+    /// A gone session's import goes on in the next one, also when that one is
+    /// gone later. A thread that carries another session's import keeps it.
+    #[test]
+    fn an_import_follows_the_session_that_takes_its_place() {
+        let ledger = Ledger::in_memory().unwrap();
+        for chat in [10, 11] {
+            ledger.begin_import(chat, "s-1").unwrap();
+        }
+        for next in ["s-2", "s-3"] {
+            ledger.save_session_now(10, "s-1", next, 7).unwrap();
+            assert_eq!(ledger.session_now("s-1").unwrap().as_deref(), Some(next));
+            assert_eq!(ledger.session_was(next).unwrap().as_deref(), Some("s-1"));
+            let record = ledger.import_of(10).unwrap().unwrap();
+            assert_eq!(record.session_ref, next);
+            assert_eq!(record.agent_session_id, Some(7));
+            assert!(record.ready);
+        }
+        ledger.save_session_now(11, "fork-1", "fork-2", 8).unwrap();
+        let other = ledger.import_of(11).unwrap().unwrap();
+        assert_eq!(other.session_ref, "s-1");
+        assert!(!other.ready);
+    }
+
     #[test]
     fn thread_settings_survive_reopening() {
         let dir = tempfile::tempdir().unwrap();
@@ -1099,6 +1215,24 @@ mod tests {
         assert_eq!(ledger.thread_yes(9).unwrap(), None);
         ledger.forget_thread_yes(7).unwrap();
         assert_eq!(ledger.thread_yes(7).unwrap(), None);
+    }
+
+    /// `/clear` counts from the message that asked for it.
+    #[test]
+    fn a_cleared_thread_starts_empty_until_it_has_a_message() {
+        let ledger = Ledger::in_memory().unwrap();
+        assert!(!ledger.starts_empty(7).unwrap());
+        assert_eq!(ledger.cleared_at(7).unwrap(), 0);
+        // Started by message 900 of another chat, and then written in here.
+        for (id, message) in [("new", 900), ("first", 3), ("clear", 5)] {
+            ledger.begin(id, 7, message, 1).unwrap();
+        }
+        ledger.begin("elsewhere", 8, 40, 1).unwrap();
+        ledger.clear_thread(7).unwrap();
+        assert!(ledger.starts_empty(7).unwrap() && !ledger.starts_empty(8).unwrap());
+        ledger.has_started(7).unwrap();
+        assert!(!ledger.starts_empty(7).unwrap());
+        assert_eq!(ledger.cleared_at(7).unwrap(), 5);
     }
 
     #[test]

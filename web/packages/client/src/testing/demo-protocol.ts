@@ -82,15 +82,16 @@ const COMPOSE_NAMES: readonly string[] = [
 ]
 
 /**
- * Background activity: other members typing now and then in recent chats
- * (`low`, `normal`), and at `busy` also messages and reactions. Each scale
- * has a preset (`DEMO_ACTIVITY_PRESETS`); `off` for measurements.
+ * What others do: answer what the account writes (`answers`, the team only),
+ * or also type now and then in recent chats (`low`, `normal`), and at `busy`
+ * write messages. Each scale has a preset (`DEMO_ACTIVITY_PRESETS`); `off`
+ * for measurements.
  */
-export type DemoActivityLevel = "off" | "low" | "normal" | "busy"
+export type DemoActivityLevel = "off" | "answers" | "low" | "normal" | "busy"
 
 export const DEMO_ACTIVITY_PRESETS: Record<DemoConfig["scale"], DemoActivityLevel> = {
-  // Written by hand and looked at: nobody says anything out of turn.
-  team: "off",
+  // Written by hand and looked at: nobody says anything unless they are written to.
+  team: "answers",
   small: "low",
   medium: "normal",
   large: "normal",
@@ -356,7 +357,7 @@ export const isDemoCommand = (value: unknown): value is DemoCommand => {
         (value.action === undefined || value.action === "stop" || COMPOSE_NAMES.includes(value.action as string))
       )
     case "activity":
-      return value.level === "off" || value.level === "low" || value.level === "normal" || value.level === "busy"
+      return value.level === "off" || value.level === "answers" || value.level === "low" || value.level === "normal" || value.level === "busy"
     case "media":
       return (
         isOptionalNumber(value.uploadLatencyMs) &&

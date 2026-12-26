@@ -38,11 +38,12 @@ export class DraftSaves {
 
   /** Save a draft an earlier page closed over, and show it until the core has it. */
   restore(chatId: ChatID, text: string, entities: readonly Entity[] | undefined, revision: number, unseen?: UnseenDraft): TxId {
-    return this.#save(chatId, text, entities, revision, unseen, true)
+    return this.#save(chatId, text, entities, revision, unseen, true).tx
   }
 
-  save(chatId: ChatID, text: string, entities: readonly Entity[] | undefined, revision: number, unseen?: UnseenDraft): void {
-    this.#save(chatId, text, entities, revision, unseen, false)
+  /** Settles once the store has the draft's row as this save left it, also when the core refused it. */
+  save(chatId: ChatID, text: string, entities: readonly Entity[] | undefined, revision: number, unseen?: UnseenDraft): Promise<void> {
+    return this.#save(chatId, text, entities, revision, unseen, false).done
   }
 
   #save(
@@ -52,12 +53,12 @@ export class DraftSaves {
     revision: number,
     unseen: UnseenDraft | undefined,
     shown: boolean,
-  ): TxId {
+  ): { readonly tx: TxId; readonly done: Promise<void> } {
     const draft = { text, ...(entities && entities.length > 0 ? { entities: [...entities] } : {}), revision }
     const blank = text.trim().length === 0 && !draft.entities
     const row: DraftRow = { kind: "draft", id: chatId, ...draft }
     const handle = this.#client.intent({ kind: "saveDraft", chatId, ...draft, ...(unseen ? { unseen } : {}) }, shown && !blank ? [{ row }] : [])
-    void handle.then(
+    const done = handle.then(
       (result) => {
         if (result.status === "accepted" || result.status === "confirmed") return this.committed(chatId, revision)
         if ((this.#kept.get(chatId)?.revision ?? 0) > revision) return
@@ -69,7 +70,7 @@ export class DraftSaves {
       // The session closed.
       () => {},
     )
-    return handle.tx
+    return { tx: handle.tx, done }
   }
 
   /** A save, or a send, made from `revision` of the chat's draft is durable. */

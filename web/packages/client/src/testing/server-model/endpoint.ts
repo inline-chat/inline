@@ -56,6 +56,11 @@ export type ModelServerEndpointOptions = {
    */
   beforeRpc?: (call: { method: Method; input: RpcCall["input"] }) => void
   /**
+   * Awaited once the model has handled an RPC, before its result is sent. A
+   * server that keeps its state saves here: what was answered is stored.
+   */
+  beforeResult?: () => Promise<void> | undefined
+  /**
    * A turn of the event loop before each RPC is answered, as frames from a
    * socket arrive: without it a long exchange is one task, and what the page
    * sends the core waits for its end. Default none (tests drive the time).
@@ -85,6 +90,7 @@ export class ModelServerEndpoint {
   private sessionConnection = -1
   private readonly detach: () => void
   private readonly turn: (() => Promise<void>) | undefined
+  private readonly beforeResult: (() => Promise<void> | undefined) | undefined
   private queue: Promise<void> = Promise.resolve()
   /** Calls here at the same time (`sideBySide`), with the connection each came on. */
   private together: { message: ClientMessage; connection: number }[] = []
@@ -100,6 +106,7 @@ export class ModelServerEndpoint {
     this.interceptor = options.interceptor ?? (() => "deliver")
     this.beforeRpc = options.beforeRpc
     this.turn = options.turn
+    this.beforeResult = options.beforeResult
     this.sideBySide = options.sideBySide ?? false
     const unsubscribe = transport.onClientMessage((message) => {
       if (this.sideBySide && message.body.oneofKind === "rpcCall") {
@@ -183,6 +190,8 @@ export class ModelServerEndpoint {
           message.body.rpcCall.method,
           message.body.rpcCall.input,
         )
+        const settled = this.beforeResult?.()
+        if (settled) await settled
         // Pushes the model made while answering (discovery hints) were handed
         // to the transport synchronously, so they precede the result.
         await this.send({

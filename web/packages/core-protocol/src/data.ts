@@ -88,6 +88,8 @@ export type UserSettingsValue = {
     zenModeUsesDefaultRules?: boolean
     zenModeCustomRules?: string
     disableDmNotifications?: boolean
+    /** Notify when someone reacts to a message of the account. Absent: not known yet; the server's default is on. */
+    reactions?: boolean
   }
   privacy?: {
     shareTimeZone?: boolean
@@ -226,6 +228,8 @@ export type AttachmentInfo = {
   waveform?: Uint8Array
   /** A tiny JPEG (a few hundred bytes) for a photo or video's first frame. */
   preview?: Uint8Array
+  /** Whether some part of a photo is see-through, by the server's rule. */
+  transparent?: boolean
 }
 
 export type UploadProgress = {
@@ -267,6 +271,26 @@ export type ComposeActivity = {
 export type ComposeResource = {
   kind: "compose"
   activities: ComposeActivity[]
+}
+
+/** An agent's current turn in a chat: `waiting` waits for a person, `stopping` was told to stop. */
+export type AgentWork = {
+  botUserId: UserID
+  /** Its session, for `stopAgent`. */
+  sessionId: string
+  state: "working" | "waiting" | "stopping"
+}
+
+/** The agents at work in one chat, for an `agentWork` subscription. */
+export type AgentWorkResource = {
+  kind: "agentWork"
+  work: AgentWork[]
+}
+
+/** A bot's suggestion for this user's next message in one chat, for a `composeSuggestion` subscription. */
+export type ComposeSuggestionResource = {
+  kind: "composeSuggestion"
+  text?: string
 }
 
 /** The Mac's rules (`ComposeActions.swift`). */

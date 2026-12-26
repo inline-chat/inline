@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { receivedMessageRowId, rowKeyOf, type MessageRow, type Row } from "@inline/core-protocol"
+import { memberRowId, receivedMessageRowId, rowKeyOf, type MemberRow, type MessageRow, type Row } from "@inline/core-protocol"
+import { spaceId } from "@inline/ids"
 import { effect, type ClientSnapshotData } from "@inline/reactive"
 import { AccountSession, relatedRowKeys } from "./account-session"
 import type { SidebarItem } from "./sidebar-model"
@@ -186,6 +187,39 @@ describe("AccountSession from a boot snapshot", () => {
     next.dispose()
   })
 
+  it("brings the open thread's people back with it, in the subscription the thread takes over", async () => {
+    const h = harness()
+    const first = session(h)
+    const lease = first.openChat(cid(12))
+    const thread = chatRow(12, { title: "Plans" })
+    const member: MemberRow = { kind: "member", id: memberRowId({ chatId: cid(12) }, uid(2)), chatId: cid(12), userId: uid(2), role: "member" }
+    h.endpoint.patch({ rows: upserts(thread, member, userRow(2, "Ada")), lists: [{ sub: h.sub((query) => query.kind === "chat" && query.chatId === cid(12)), op: "replace", keys: keys(thread) }] })
+    await h.flush()
+    // Nobody shows them yet: not asked for, not exported.
+    expect(first.exportProvisional({ chatId: cid(12) })!.queries.some((entry) => entry.query.kind === "chatParticipants")).toBe(false)
+    const people = first.chats.peek(cid(12))!.roster.peek()!
+    h.endpoint.patch({
+      lists: [
+        { sub: people.sub, op: "replace", keys: keys(member) },
+        { sub: h.sub((query) => query.kind === "chatWindow"), op: "replace", keys: [rowKeyOf(thread)] },
+      ],
+      resources: [{ sub: people.sub, value: { kind: "roster", complete: true, loading: false } }],
+    })
+    await h.flush()
+    const data = first.exportProvisional({ chatId: cid(12) })!
+    lease.release()
+    first.dispose()
+
+    const later = harness()
+    const next = session(later, data)
+    const again = next.openChat(cid(12))
+    expect(again.model.roster.peek()?.list.peek()).toEqual(keys(member))
+    expect(next.client.store.peekRow(rowKeyOf(userRow(2, "Ada")))).toMatchObject({ firstName: "Ada" })
+    expect(later.openSubs().filter((query) => query.kind === "chatParticipants")).toHaveLength(1)
+    again.release()
+    next.dispose()
+  })
+
   it("does not hand a restored window to a chat opened at a message", async () => {
     const { data } = await exported()
     const h = harness()
@@ -202,6 +236,8 @@ describe("AccountSession from a boot snapshot", () => {
     const w = world()
     expect(relatedRowKeys(w.dialogs[0]!)).toEqual(["chat:10", "user:2", "draft:10"])
     expect(relatedRowKeys(w.chats[0]!)).toEqual(["user:2", `message:${receivedMessageRowId(cid(10), mid(3))}`])
+    // The header's second line, "Space / Parent chat".
+    expect(relatedRowKeys({ kind: "chat", id: cid(11), spaceId: spaceId(9), parentChatId: cid(10) })).toEqual(["space:9", "chat:10"])
     expect(relatedRowKeys(w.messages[1]!)).toEqual(["user:2", "chat:10", "draft:10"])
     expect(relatedRowKeys(w.me)).toEqual([])
   })

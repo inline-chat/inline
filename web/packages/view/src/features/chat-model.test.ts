@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest"
 import type { Intent, MessageRow } from "@inline/core-protocol"
 import { rowKey, sentMessageRowId } from "@inline/core-protocol"
-import type { ChatID } from "@inline/ids"
+import { spaceId as sid, type ChatID } from "@inline/ids"
 import { message } from "@inline/reactive/testing"
-import { ChatModel, composerOutcome } from "./chat-model"
+import { ChatModel, composerOutcome, rosterQuery } from "./chat-model"
 import { DraftSaves } from "./drafts"
 import { chatRow, cid, dialogRow, draftRow, harness, keys, mid, uid, upserts, userRow, windowResource } from "./test-support"
 
@@ -44,15 +44,36 @@ const lastIntent = (s: ReturnType<typeof setup>) => {
 }
 
 describe("ChatModel", () => {
-  it("asks for the chat's people once, when they are first shown, and keeps them as long as the model", () => {
+  it("asks for the chat's people once, when they are first shown, and keeps them as long as the model", async () => {
     const s = setup()
     const asked = () => s.openSubs().filter((query) => query.kind === "chatParticipants")
+    await s.openWindow()
     expect(asked()).toEqual([])
     expect(s.model.roster).toBe(s.model.roster)
     expect(asked()).toEqual([{ kind: "chatParticipants", chatId: cid(5) }])
     s.release()
     expect(asked()).toEqual([])
-    expect(s.model.roster.peek()).toEqual([])
+    expect(s.model.roster.peek()).toBeUndefined()
+  })
+
+  it("takes a chat's people from where the Mac does: a subthread's top chat, a public thread's space", () => {
+    const space = sid("7")
+    const chats = new Map([
+      chatRow(5, { spaceId: space }),
+      chatRow(6, { parentChatId: cid(5) }),
+      chatRow(7, { parentChatId: cid(6) }),
+      chatRow(8, { spaceId: space, isPublic: true }),
+      chatRow(9, { parentChatId: cid(8) }),
+      chatRow(10, { parentChatId: cid(11) }),
+    ].map((row) => [row.id, row]))
+    const of = (n: number) => rosterQuery(cid(n), (id) => chats.get(id))
+    expect(of(5)).toEqual({ kind: "chatParticipants", chatId: cid(5) })
+    expect(of(7)).toEqual({ kind: "chatParticipants", chatId: cid(5) })
+    expect(of(8)).toEqual({ kind: "spaceMembers", spaceId: space })
+    expect(of(9)).toEqual({ kind: "spaceMembers", spaceId: space })
+    // Its parent is not on the device: its own.
+    expect(of(10)).toEqual({ kind: "chatParticipants", chatId: cid(10) })
+    expect(of(11)).toBeUndefined()
   })
 
   it("subscribes to the window at the unread line, the chat and the draft", () => {
@@ -93,6 +114,31 @@ describe("ChatModel", () => {
     s.endpoint.patch({ rows: upserts(userRow(9, "Grace", { lastName: "Hopper", bot: true })) })
     await s.flush()
     expect(s.model.header.peek()).toMatchObject({ title: "Grace Hopper", isDirect: true, peerIsBot: true })
+  })
+
+  it("says where a thread lives: its space, and the chat of the message it answers", async () => {
+    const s = setup()
+    const place = () => s.model.header.peek().place
+    expect(place()).toBeUndefined()
+    s.endpoint.patch({ rows: upserts(chatRow(5, { spaceId: sid(9) })) })
+    await s.flush()
+    // Nothing to name until the space is here.
+    expect(place()).toBeUndefined()
+    s.endpoint.patch({ rows: upserts({ kind: "space", id: sid(9), name: "Work" }) })
+    await s.flush()
+    expect(place()).toEqual({ space: { id: sid(9), name: "Work" } })
+
+    s.endpoint.patch({ rows: upserts(chatRow(5, { spaceId: sid(9), parentChatId: cid(6), parentMessageId: mid(3) })) })
+    await s.flush()
+    expect(place()?.parent).toEqual({ chatId: cid(6), messageId: mid(3), title: "Thread" })
+    s.endpoint.patch({ rows: upserts(chatRow(6, { peerUserId: uid(9) }), userRow(9, "Grace", { lastName: "Hopper" })) })
+    await s.flush()
+    expect(place()?.parent?.title).toBe("Grace Hopper")
+
+    // A direct chat says nothing of the kind.
+    s.endpoint.patch({ rows: upserts(chatRow(5, { spaceId: sid(9), peerUserId: uid(9) })) })
+    await s.flush()
+    expect(place()).toBeUndefined()
   })
 
   it("shows a send in the list in the same task and keeps its key when the core confirms it", async () => {

@@ -52,6 +52,8 @@ export type PhotoInfo = {
   /** Seconds since the epoch. */
   date?: number
   format?: "jpeg" | "png"
+  /** Some part of it is see-through; unset when the server hasn't checked. */
+  transparent?: boolean
   fileUniqueId?: string
   /** Every stored size except the stripped one, in the server's order. */
   sizes: PhotoSizeInfo[]
@@ -241,6 +243,8 @@ export type GridTranscriptEvent = "turn" | "started" | "stopped" | "interrupted"
 export type ServiceContent =
   | { kind: "threadBacklink"; sourceChatId?: ChatID; sourceTitle?: string }
   | { kind: "pinnedMessage"; messageId?: MessageID }
+  /** The sender set how long the chat keeps its messages; 0 seconds is off. */
+  | { kind: "autoDelete"; period: number }
   | {
       kind: "gridTranscript"
       runId: string
@@ -270,6 +274,8 @@ export type MessageActionKind =
 export type MessageActionButton = {
   actionId: string
   text: string
+  /** A second line under the label. */
+  subtitle?: string
   style: "default" | "primary" | "destructive"
   action: MessageActionKind
   confirm?: { title: string; text?: string; confirmText?: string }
@@ -453,7 +459,7 @@ export type ContentBlock =
       /**
        * A bot's HTML widget. Rendered only in a sandboxed frame on a separate
        * registrable domain, never in the app's document. The HTML itself is
-       * deliberately not on the row (see the README); `htmlLength` says
+       * deliberately not on the row; `htmlLength` says
        * whether there is any.
        */
       kind: "widget"

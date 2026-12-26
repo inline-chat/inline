@@ -1,16 +1,13 @@
 // @vitest-environment happy-dom
 /** The title strip's and the pinned bar's menus: what they offer for which chat, and what choosing does. */
-import type { ChatRow, QueryDescriptor } from "@inline/core-protocol"
-import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type MessageID } from "@inline/ids"
-import { computed, signal } from "@inline/reactive"
-import type { MenuEntry, MenuKitCore } from "@inline/ui"
+import type { ChatRow, DialogRow, QueryDescriptor } from "@inline/core-protocol"
+import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type DialogID, type MessageID } from "@inline/ids"
+import { computed, signal, type ReadSignal } from "@inline/reactive"
+import type { MenuEntry } from "@inline/ui"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { Loadable } from "../../app/views"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import { ChatMenus, pinnedEntries, type ChatMenuActions } from "./chat-menus"
-import type { ContentChunk } from "./content-chunk"
-import { menuKitWith } from "./menu-kit"
 
 const me = toUserId("1")
 const other = toUserId("2")
@@ -23,7 +20,7 @@ afterEach(() => {
   h = undefined
 })
 
-const setup = async (chat: Partial<ChatRow>, actions: Partial<ChatMenuActions> = {}) => {
+const setup = async (chat: Partial<ChatRow>, actions: Partial<ChatMenuActions> = {}, dialog?: ReadSignal<DialogRow | undefined>) => {
   h = testHarness({ me })
   const t = h
   t.core.setChat({ kind: "chat", id: chatId, title: "Launch", ...chat })
@@ -35,8 +32,14 @@ const setup = async (chat: Partial<ChatRow>, actions: Partial<ChatMenuActions> =
     clock: t.time,
   })
   await t.flush()
-  const menus = new ChatMenus({ session, chatId, dialog: session.dialogFor(chatId), actions: { onOpenPeople: () => {}, ...actions } })
-  return { t, menus }
+  const send = vi.fn(() => Promise.resolve({ status: "accepted" }))
+  const menus = new ChatMenus({
+    session,
+    chat: { chatId, send: send as never },
+    dialog: dialog ?? session.dialogFor(chatId),
+    actions: { onOpenPeople: () => {}, ask: () => {}, ...actions },
+  })
+  return { t, session, menus, send }
 }
 
 const labels = (entries: readonly MenuEntry[]) => entries.map((entry) => (entry.type === "separator" ? "-" : entry.label))
@@ -49,13 +52,17 @@ describe("the chat's menu", () => {
     expect(labels(menus.more())).toEqual([
       "Chat Info",
       "-",
+      "Nudge",
+      "Urgent Nudge…",
+      "-",
       "Copy Link",
       "Copy Chat ID",
       "-",
-      "Translate Messages",
-      "-",
+      "Pin",
       "Mark as Unread",
       "Archive",
+      "-",
+      "Translate Messages",
       "-",
       "Delete History…",
     ])
@@ -64,7 +71,70 @@ describe("the chat's menu", () => {
 
   it("leaves out what the viewer may not do, and says how to get out of a thread", async () => {
     const { menus } = await setup({ createdBy: other, spaceId, isPublic: false })
-    expect(labels(menus.more())).toEqual(["Chat Info", "-", "Mark as Unread", "Archive", "-", "Leave Chat…"])
+    expect(labels(menus.more())).toEqual(["Chat Info", "-", "Rename Chat…", "-", "Pin", "Mark as Unread", "Archive", "-", "Leave Chat…"])
+  })
+
+  it("renames, moves, pins and keeps a chat", async () => {
+    const row: DialogRow = { kind: "dialog", id: "100" as DialogID, chatId, pinned: false, archived: false, open: true, unreadCount: 0, unreadMark: false }
+    const dialog = signal<DialogRow | undefined>(row)
+    const { t, session, menus } = await setup({ createdBy: me }, {}, dialog)
+    const renameThread = vi.fn()
+    session.attachActions({ renameThread })
+    const choose = (label: string) => {
+      menus.more().forEach((entry) => entry.type === "item" && entry.label === label && entry.onSelect?.())
+      return t.core.scripted.commands("intent").at(-1)?.intent
+    }
+    const place = () => labels(menus.more()).slice(2, labels(menus.more()).indexOf("-", 2))
+    expect(place()).toEqual(["Rename Chat…", "Move to Space…"])
+    choose("Rename Chat…")
+    expect(renameThread).toHaveBeenCalledWith(chatId)
+    choose("Move to Space…")
+    expect(session.workspace.focusedDestination.peek()).toEqual({ kind: "chatInfo", chatId, tab: "settings" })
+    expect(choose("Pin")).toEqual({ kind: "setDialogPinned", chatId, pinned: true })
+
+    dialog.set({ ...row, open: false })
+    expect(place()).toEqual(["Rename Chat…", "Move to Space…", "Keep in Sidebar"])
+    expect(choose("Keep in Sidebar")).toEqual({ kind: "setDialogOpen", chatId, open: true })
+    // Pinned chats are in the sidebar.
+    dialog.set({ ...row, open: false, pinned: true })
+    expect(place()).toEqual(["Rename Chat…", "Move to Space…"])
+    expect(choose("Unpin")).toEqual({ kind: "setDialogPinned", chatId, pinned: false })
+    t.core.setChat({ kind: "chat", id: chatId, title: "Launch", createdBy: me, spaceId })
+    await t.flush()
+    expect(place()).toEqual(["Rename Chat…", "Move Out of Space…"])
+  })
+
+  it("has the viewer's role before the menu opens when the pointer came near first", async () => {
+    const { t, menus } = await setup({ createdBy: me, spaceId })
+    menus.followRole()
+    menus.more()
+    expect(asked(t, "spaceMembers")).toBe(1)
+  })
+
+  it("nudges a person at once, and urgently after asking; never a bot", async () => {
+    const ask = vi.fn<ChatMenuActions["ask"]>()
+    const { t, menus, send } = await setup({ peerUserId: other }, { ask })
+    const choose = (id: string) => {
+      const entry = menus.more().find((item) => item.id === id)
+      if (entry?.type !== "item") throw new Error(`no ${id}`)
+      entry.onSelect?.()
+    }
+    choose("nudge")
+    expect(send).toHaveBeenLastCalledWith("👋", undefined, undefined, { nudge: true })
+    // One at a time.
+    expect(menus.nudges().every((entry) => entry.type === "item" && entry.disabled)).toBe(true)
+    choose("nudge")
+    expect(send).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(menus.nudge.sending.peek()).toBe(false))
+    choose("urgentNudge")
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(ask.mock.calls[0]![0]).toMatchObject({ title: "Send an Urgent Nudge?", confirmLabel: "Send Urgent Nudge" })
+    ask.mock.calls[0]![0].run()
+    expect(send).toHaveBeenLastCalledWith("🚨", undefined, undefined, { nudge: true })
+    t.core.setUser({ kind: "user", id: other, firstName: "Codex", bot: true })
+    t.client.subscribe({ kind: "user", userId: other })
+    await t.flush()
+    expect(menus.nudges()).toEqual([])
   })
 
   it("asks once for the viewer's role in the space, with the first menu, and lets it go with the strip", async () => {
@@ -97,27 +167,5 @@ describe("the pinned bar's menu", () => {
     expect(actions.unpin).toHaveBeenCalledTimes(1)
     actions.ask.mock.calls[0]![0].run()
     expect(actions.unpin).toHaveBeenLastCalledWith([id(1), id(2)])
-  })
-})
-
-describe("a menu whose entries come with the content", () => {
-  it("waits for them, and says so when they cannot load", async () => {
-    const value = signal<ContentChunk | undefined>(undefined)
-    let arrive = (_: ContentChunk | undefined) => {}
-    const content: Pick<Loadable<ContentChunk>, "value" | "load"> = { value, load: () => new Promise((resolve) => (arrive = resolve)) }
-    const kit = menuKitWith(content)
-    expect(kit.peek()).toBeUndefined()
-    let loaded: MenuKitCore | undefined
-    const opening = kit.load().then((core) => (loaded = core))
-    await vi.dynamicImportSettled()
-    expect(loaded).toBeUndefined()
-    const chunk = {} as ContentChunk
-    value.set(chunk)
-    arrive(chunk)
-    await opening
-    expect(kit.peek()).toBe(loaded)
-    const failing = kit.load()
-    arrive(undefined)
-    await expect(failing).rejects.toThrow()
   })
 })

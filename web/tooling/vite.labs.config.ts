@@ -6,13 +6,12 @@
  *
  *   bunx vite build -c tooling/vite.labs.config.ts
  *   bunx vite preview -c tooling/vite.labs.config.ts
- *   then open http://localhost:8001/lab-core.html (or any lab-*.html)
+ *   then open http://localhost:8001/lab-perf.html (or any lab-*.html)
  */
 
 import { existsSync, readdirSync } from "node:fs"
-import { defineConfig, mergeConfig, type Plugin, type UserConfig } from "vite"
+import { defineConfig, mergeConfig, type Plugin } from "vite"
 import base from "../vite.config"
-import { measureModulesPlugin } from "./measure-modules-plugin"
 
 // Labs must never talk to the production API. Vite puts VITE_* variables from
 // the environment into `import.meta.env`, which `@inline/config` reads, so
@@ -67,29 +66,13 @@ const templatePolicyFirst = (): Plugin => ({
   },
 })
 
-/**
- * The production config's chunk groups are for the app's one entry; with
- * twenty lab entries they would only couple pages. Labs use Rolldown's
- * automatic chunking, so no lab page shares a file with the app's boot.
- * `bun run size <labs out> --entries` checks it (the module map below).
- */
-const withoutAppChunkGroups = (config: UserConfig): UserConfig => {
-  const rolldownOptions = config.build?.rolldownOptions
-  const output = rolldownOptions?.output
-  if (rolldownOptions && output && !Array.isArray(output)) {
-    // A copy: the merged config shares this object with the production config.
-    rolldownOptions.output = { ...output, codeSplitting: true }
-  }
-  return config
-}
-
-export default withoutAppChunkGroups(mergeConfig(
+export default mergeConfig(
   base,
   defineConfig({
     // The labs build may boot the app against the demo core (`/?demo=small`)
     // and exposes `__inlineApp`. The production config defines this false.
     define: { __INLINE_DEMO__: "true" },
-    plugins: [templatePolicyFirst(), linkAppStylesheet(), measureModulesPlugin()],
+    plugins: [templatePolicyFirst(), linkAppStylesheet()],
     build: {
       outDir: "dist/labs",
       rolldownOptions: {
@@ -99,4 +82,4 @@ export default withoutAppChunkGroups(mergeConfig(
       },
     },
   }),
-))
+)

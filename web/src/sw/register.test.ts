@@ -1,12 +1,12 @@
 import { createUpdateFeed } from "@inline/platform"
 import { manualClock, type ManualClock } from "@inline/platform/testing"
+import { effect } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import { CLIENT_BUILDS_PATH, META_CACHE, shellCacheName } from "./protocol"
 import {
   registerServiceWorker,
   type RegisterServiceWorkerOptions,
   type ServiceWorkerPageEnv,
-  type ServiceWorkerStatus,
 } from "./register"
 import { FakeBrowser, type FakeWindow } from "./testing/fake-browser"
 import { host, testBuild, type TestBuild } from "./testing/test-build"
@@ -18,7 +18,8 @@ interface Page {
   readonly sw: ReturnType<typeof registerServiceWorker>
   readonly updater: ReturnType<typeof createUpdateFeed>["updater"]
   readonly clock: ManualClock
-  readonly history: ServiceWorkerStatus[]
+  /** What the update feed said, in order. */
+  readonly history: string[]
 }
 
 /** A tab running `build` with the real registration code. */
@@ -37,8 +38,8 @@ const startPage = (
     env: window.env(clock, env),
     ...options,
   })
-  const history: ServiceWorkerStatus[] = []
-  sw.subscribe((status) => history.push(status))
+  const history: string[] = []
+  effect(() => void history.push(updater.state.get().status))
   return { window, sw, updater, clock, history }
 }
 
@@ -87,9 +88,7 @@ describe("registerServiceWorker", () => {
     deploy(browser, b2)
     await page.sw.checkForUpdate()
     await browser.settle()
-    const updates = page.history.map((status) => status.update.status)
-    expect(updates).toContain("available")
-    expect(updates.indexOf("available")).toBeLessThan(updates.indexOf("ready"))
+    expect([...new Set(page.history)]).toEqual(["none", "available", "ready"])
     expect(page.updater.state.get()).toEqual({ status: "ready", version: b2.buildId })
     expect(page.sw.status().pending).toBe("waiting")
   })

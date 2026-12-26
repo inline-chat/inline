@@ -1,8 +1,7 @@
 /**
  * History adapters: the small surface the workspace needs from a session
  * history. The browser adapter sits on the History API of an injected window;
- * the memory adapter is for tests and for windows that do not own an address
- * bar (an Electron window, a popout).
+ * the memory adapter is for tests.
  */
 
 export type HistoryLocation = {

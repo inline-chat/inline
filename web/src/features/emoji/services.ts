@@ -10,12 +10,9 @@ import type { EmojiEngine } from "./engine"
 import { canvasEmojiProbe, createEmojiSupport, type EmojiSupport } from "./support"
 import { EmojiUsage, localStorageKeyValueStore, type KeyValueStore } from "./usage"
 
-export type EmojiLoadStatus = "idle" | "loading" | "ready" | "error"
-
 export type EmojiEngineLoader = {
   /** The engine once loaded; undefined before. Read it in a computed and the list fills in when it arrives. */
   readonly engine: ReadSignal<EmojiEngine | undefined>
-  readonly status: ReadSignal<EmojiLoadStatus>
   /** Start loading (once; again after a failure). Resolves with the engine. */
   load(): Promise<EmojiEngine>
 }
@@ -28,25 +25,20 @@ export const importEmojiEngine = async (): Promise<EmojiEngine> => {
 
 export const createEmojiEngineLoader = (importer: () => Promise<EmojiEngine> = importEmojiEngine): EmojiEngineLoader => {
   const engine = signal<EmojiEngine | undefined>(undefined)
-  const status = signal<EmojiLoadStatus>("idle")
   let pending: Promise<EmojiEngine> | undefined
   return {
     engine,
-    status,
     load: () => {
       const loaded = engine.peek()
       if (loaded) return Promise.resolve(loaded)
       if (pending) return pending
-      status.set("loading")
       pending = importer().then(
         (value) => {
           engine.set(value)
-          status.set("ready")
           return value
         },
         (error: unknown) => {
           pending = undefined
-          status.set("error")
           throw error
         },
       )

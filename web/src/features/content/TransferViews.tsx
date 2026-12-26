@@ -157,7 +157,7 @@ function RoundControl(props: {
 const RING_WIDTH = 2.5
 
 /** An arc that fills clockwise from the top, just inside a round control of `size`. */
-function Ring(props: { size: number; fraction: number; track?: boolean }) {
+export function Ring(props: { size: number; fraction: number; track?: boolean }) {
   const center = () => props.size / 2
   const r = () => (props.size - RING_WIDTH) / 2 - 1
   const circumference = () => 2 * Math.PI * r()

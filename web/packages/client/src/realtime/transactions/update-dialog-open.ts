@@ -129,6 +129,8 @@ export class UpdateDialogOpenTransaction
       this.context.peerId,
       this.context.intentId!,
       this.fields,
+      this.context.previousState,
+      this.context.optimisticState,
     )
     const dialog = dialogForPeer(db, this.context.peerId)
     if (!dialog) return
@@ -195,14 +197,7 @@ export class UpdateDialogOpenTransaction
   }
 
   failed(_error: unknown, db: Db) {
-    failDialogIntent(
-      db,
-      this.context.peerId,
-      this.context.intentId!,
-      this.fields,
-      this.context.previousState,
-      this.context.optimisticState,
-    )
+    failDialogIntent(db, this.context.peerId, this.context.intentId!, this.fields)
   }
 }
 

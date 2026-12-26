@@ -14,7 +14,6 @@ import type {
   SafeLinkOptions,
   ServiceLink,
   TextRenderOptions,
-  TimelineStyle,
 } from "@inline/chat-ui"
 import type { MessageTextHandlers } from "@inline/chat-ui/solid"
 import type {
@@ -29,7 +28,7 @@ import type { ChatID, MessageID, UserID } from "@inline/ids"
 import type { GrantCheck } from "./buttons"
 import { GifPlaybackController } from "./gif-playback"
 import { PreviewUrls } from "./preview-urls"
-import { LoadedMedia, type RevealStatus } from "./reveal"
+import { LoadedMedia } from "./reveal"
 import { cdnMediaSources, type MediaSources } from "./sources"
 import { VoicePlayback } from "./voice-playback"
 
@@ -92,25 +91,12 @@ export type ContentNames = {
   readonly user?: (userId: UserID) => PersonPresentation | undefined
   /** Title for the forward line: the source chat's title or the original sender's short name. */
   readonly forwardTitle?: (forward: ForwardHeader) => string | undefined
-  /** A bot's current short name ("Sent via"). */
-  readonly botName?: (userId: UserID) => string | undefined
 }
 
 export type ContentLayout = {
   /** Width for the content in CSS px (default 420, the bubble maximum). */
   readonly availableWidth?: number
-  readonly style?: TimelineStyle
   readonly locale?: string
-}
-
-/**
- * Hooks for labs and diagnostics. Called while rendering (`onBlockRender`
- * once per block node a view is given); keep them cheap and side-effect free
- * for the app.
- */
-export type ContentDebug = {
-  readonly onBlockRender?: (rowId: MessageRowId, key: string) => void
-  readonly onMediaStatus?: (rowId: MessageRowId, key: string, status: RevealStatus) => void
 }
 
 export type ContentEnv = {
@@ -132,7 +118,6 @@ export type ContentEnv = {
   readonly links: SafeLinkOptions | undefined
   /** Seconds since the epoch, for task suggestions past their expiry. */
   readonly now: (() => number) | undefined
-  readonly debug: ContentDebug | undefined
 }
 
 export type ContentEnvInput = Partial<ContentEnv>
@@ -171,6 +156,5 @@ export const createContentEnv = (input: ContentEnvInput = {}): ContentEnv => {
     text: input.text,
     links: input.links,
     now: input.now,
-    debug: input.debug,
   }
 }

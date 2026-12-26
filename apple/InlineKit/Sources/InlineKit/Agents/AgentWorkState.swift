@@ -57,6 +57,7 @@ public enum AgentWorkRunState: Codable, Equatable, Sendable {
   case working
   case waiting(AgentWorkWaitingKind?)
   case stopping
+  /// Only an older bridge reports this.
   case paused
   case heldElsewhere(label: String?)
   /// Released from Inline; the harness still holds the native session.

@@ -64,13 +64,16 @@ deadline and no new bot is needed.
 - An unavailable Skilled Agent falls back to the bot's default behaviour with a
   notice (`src/bridge/v2/runtime.rs`).
 - Sender authorization and bot/provider ownership never fall back; they fail
-  closed.
+  closed. Only who may stop an agent does: while Inline can't say, its last
+  answer about that person counts (`Access::look_up_to_stop`).
 
 ## Sentry error reporting
 
 Implemented in `src/telemetry.rs`.
 
 - Opt out with `INLINE_CLI_TELEMETRY=off` (or `0`/`false`, case-insensitive).
+  The bridge service takes it over when `inline bridge restart` runs with it
+  set, and keeps it until that runs with it set to `on`.
 - DSN: runtime `INLINE_CLI_SENTRY_DSN`, else the value embedded at build time.
   An empty value disables reporting; an invalid one disables it with a
   verbose-only warning. Source builds have no DSN. The release workflow

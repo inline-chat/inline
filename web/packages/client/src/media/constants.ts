@@ -73,7 +73,7 @@ export const AUTO_DOWNLOAD_DEFAULT_VOICE_MB = 10
 export const AUTO_DOWNLOAD_MAX_MB = 2_048
 
 /** Web-only default cache budget. The Mac client has no byte budget; it relies on the sweep and Keep Media. */
-export const DEFAULT_CACHE_BUDGET_BYTES = 1024 * 1024 * 1024
+export const DEFAULT_CACHE_BUDGET_BYTES = 1_000_000_000
 
 /**
  * The longest side a photo is sent at: one a camera took, and anything else

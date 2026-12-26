@@ -20,8 +20,7 @@
  *
  * The server starts it with `client_type=web` and hands back only to a
  * `return_to` it matches exactly against its allow-list
- * (`WEB_PROVIDER_RETURN_URLS`: the app's and the alpha's origins), see
- * README.md.
+ * (`WEB_PROVIDER_RETURN_URLS`: the app's and the alpha's origins).
  */
 
 import type { DeviceFacts, SignInError } from "./api"

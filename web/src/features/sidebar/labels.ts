@@ -3,12 +3,14 @@
  * the views, so a translation layer can replace this file.
  */
 
-import type { SidebarItem, SidebarMode } from "@inline/view/features"
+import { activityBadge, type SidebarItem, type SidebarMode } from "@inline/view/features"
 
 /** Counts above 99 show as "99+" (Mac `SidebarUnreadBelowButton`, badges). */
 export const badgeText = (count: number): string => (count > 99 ? "99+" : String(count))
 
 export const DRAFT_LABEL = "Draft:"
+
+export const NEW_THREAD_LABEL = "New thread"
 
 export const modeLabels: Record<SidebarMode, string> = {
   inbox: "Open Chats",
@@ -27,6 +29,8 @@ export const switchModes: readonly SidebarMode[] = ["inbox", "all", "archived"]
 export const rowLabel = (item: SidebarItem, activity?: string): string => {
   const parts = [item.title]
   if (item.pinned) parts.push("pinned")
+  const badge = activityBadge(item)
+  if (badge) parts.push(`unread ${badge}`)
   if (item.unreadCount > 0) parts.push(`${badgeText(item.unreadCount)} unread`)
   else if (item.unreadMark) parts.push("marked unread")
   const preview = item.preview

@@ -23,8 +23,8 @@ export const hasCommand = (event: Modifiers, os: OS): boolean => (os === "mac" ?
  * | Modifiers | Intent | Why |
  * | --- | --- | --- |
  * | none | `here` | |
- * | command | `newTab` | Cmd-click opens a new tab on the Mac (rule 13) and in browsers |
- * | Option / Alt | `otherPane` | Option-click opens the side pane on the Mac (rule 13) |
+ * | command | `newTab` | Cmd-click opens a new tab on the Mac and in browsers |
+ * | Option / Alt | `otherPane` | Option-click opens the side pane on the Mac |
  * | command + Option / Alt | `newPane` | |
  *
  * Shift is left alone: it is range selection once multi-select lands.

@@ -10,7 +10,6 @@
 import type { UserID } from "@inline/ids"
 import type { Log } from "@inline/log"
 import type { BrowserSweepOptions } from "../core/account-storage-sweep"
-import { chunkImporters } from "./view-chunks"
 
 export type StorageSweepQueue = {
   /** The warm-up queue (`Warmup.add`). */
@@ -31,7 +30,7 @@ export type StorageSweepQueue = {
 /** Queue the sweep unless this is the demo. Returns whether it was queued. */
 export const queueAccountStorageSweep = (options: StorageSweepQueue): boolean => {
   if (options.demo) return false
-  const load = options.load ?? chunkImporters.storageSweep
+  const load = options.load ?? (() => import("../core/account-storage-sweep"))
   options.warmup.add(async () => {
     const { sweepBrowserAccountStorage, releaseUnadmittedSession } = await load()
     await releaseUnadmittedSession(options)

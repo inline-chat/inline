@@ -1,82 +1,98 @@
-/** Data & Storage: whether the browser keeps Inline's data, how much it uses, and clearing cached media. */
+/** Data & Storage: what is kept on this device, how much of it downloads may take, and clearing those. */
 
 import type { Platform } from "@inline/platform"
-import { attach, createDerivedModel } from "@inline/reactive/solid"
-import { Button } from "@inline/ui/solid"
-import { createMemo, Show } from "solid-js"
-import { ClearMediaAction, clearMediaStatusText, refreshEstimateOnShow } from "../controls"
-import { formatUsage, persistenceCopy } from "../format"
+import { attach } from "@inline/reactive/solid"
+import { Button, SegmentedControl } from "@inline/ui/solid"
+import { Show } from "solid-js"
+import { MEDIA_LIMITS, type CachedMedia } from "../cached-media"
+import { cachedMediaText, formatBytes } from "../format"
 import { Note, Row, Section } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 
-export function DataPage(props: {
-  model: SettingsModel
-  platform: Platform
-  onClearCachedMedia?: (() => Promise<void> | void) | undefined
-}) {
-  const storage = () => props.platform.storage
-  const persisted = () => {
-    const available = storage()
-    return available.available ? available.persisted.get() : null
+/** The choices, plus a limit that is not one of them. */
+const limitOptions = (limit: number) =>
+  MEDIA_LIMITS.some(({ value }) => value === limit)
+    ? MEDIA_LIMITS
+    : [...MEDIA_LIMITS, { value: limit, label: formatBytes(limit) }].sort((left, right) => left.value - right.value)
+
+export function DataPage(props: { model: SettingsModel; platform: Platform; media: CachedMedia }) {
+  const { storage } = props.platform
+  const measure = () => {
+    if (storage.available) void storage.refreshEstimate().catch(() => undefined)
   }
-  const estimate = () => {
-    const available = storage()
-    return available.available ? available.estimate.get() : null
+  const media = () => props.media.usage.get()
+  const missing = () => (props.media.unavailable.get() ? "Not available in this browser" : "")
+  const total = () => {
+    if (!storage.available) return "Not available in this browser"
+    const estimate = storage.estimate.get()
+    return estimate ? formatBytes(estimate.usage) : "Measuring…"
   }
-  // Rebuilt when the handler or the platform changes (the lab swaps the handler while the page shows).
-  const clear = createMemo(() => props.onClearCachedMedia)
-  const action = createDerivedModel(() => {
-    const available = props.platform.storage
-    const handler = clear()
-    return new ClearMediaAction({
-      ...(handler ? { clear: handler } : {}),
-      ...(available.available ? { refresh: () => available.refreshEstimate() } : {}),
-    })
-  })
-  const status = () => action().status.get()
-  const statusText = () => clearMediaStatusText(status())
-  const persistence = () => persistenceCopy(storage().available ? persisted() : null)
-  const usage = () => {
-    if (!storage().available) return "Not available in this browser"
-    const value = estimate()
-    return value ? formatUsage(value) : "Measuring…"
+  const clear = () => void props.media.clear().then(measure)
+  // As of now, each time the page shows.
+  const shown = () => {
+    measure()
+    void props.media.refresh()
+    return undefined
   }
 
   return (
-    // The platform is fixed for the page's life, so this part is made once.
-    <div ref={attach(refreshEstimateOnShow(props.platform.storage))}>
-      <Section title="Storage">
-        <Row model={props.model} item="storageUsage" control={() => <Note live>{usage()}</Note>} />
+    <div ref={attach(shown)} style={{ display: "contents" }}>
+      <Section title="Downloads">
         <Row
           model={props.model}
-          item="persistentStorage"
-          description={persistence().detail}
-          control={() => <Note tone={persisted() === false ? "warning" : "strong"}>{persistence().status}</Note>}
-        />
-        {/* Not shown until the core can clear its cache: a row that never works says nothing useful. */}
-        <Show when={action().available}>
-          <Row
-            model={props.model}
-            item="clearCachedMedia"
-            description="Photos, videos and files downloaded to this device. They stay in your chats and download again when you open them."
-            control={(ids) => (
-              <>
-                <Show when={statusText()}>
-                  <Note tone={status() === "failed" ? "warning" : "normal"} live>
-                    {statusText()}
+          item="downloadedMedia"
+          description="Photos, videos and files kept on this device. They stay in your chats and download again when you open them."
+          control={(ids) => (
+            <Show when={media()} fallback={<Note>{missing()}</Note>}>
+              {(media) => (
+                <>
+                  <Note tone={props.media.state.get() === "failed" ? "warning" : "strong"} live>
+                    {cachedMediaText(props.media.state.get(), media().bytes)}
                   </Note>
-                </Show>
-                <Button
-                  aria-describedby={ids.descriptionId}
-                  disabled={status() === "clearing"}
-                  onClick={() => void action().run()}
-                >
-                  Clear Cached Media
-                </Button>
-              </>
-            )}
-          />
-        </Show>
+                  <Button aria-describedby={ids.titleId} busy={props.media.state.get() === "clearing" || media().bytes === 0} onClick={clear}>
+                    Clear
+                  </Button>
+                </>
+              )}
+            </Show>
+          )}
+        />
+        <Row
+          model={props.model}
+          item="maximumSize"
+          description="Remove the oldest downloads above this size."
+          control={() => (
+            <Show when={media()} fallback={<Note>{missing()}</Note>}>
+              {(media) => (
+                <>
+                  <Show when={props.media.state.get() === "limitFailed"}>
+                    <Note tone="warning" live>
+                      Couldn't change it. Try again.
+                    </Note>
+                  </Show>
+                  <SegmentedControl
+                    label="Maximum Size"
+                    options={limitOptions(media().limitBytes)}
+                    value={media().limitBytes}
+                    onChange={(limit) => void props.media.setLimit(limit).then(measure)}
+                  />
+                </>
+              )}
+            </Show>
+          )}
+        />
+      </Section>
+      <Section title="Storage">
+        <Row
+          model={props.model}
+          item="storageUsage"
+          description="Messages, downloads and the app itself, as this browser counts them."
+          control={() => (
+            <Note tone="strong" live>
+              {total()}
+            </Note>
+          )}
+        />
       </Section>
     </div>
   )

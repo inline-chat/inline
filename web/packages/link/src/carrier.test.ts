@@ -37,7 +37,6 @@ describe("worker carrier", () => {
     const endpoint = handle.open("tab-a")
     const ui = new RecordingUi(endpoint)
 
-    endpoint.post({ kind: "hello", buildId: "build-1", protocol: 0 })
     endpoint.post({ kind: "subscribe", sub: 1, query: { kind: "core" } })
     endpoint.post({ kind: "subscribe", sub: 2, query: { kind: "chatWindow", chatId: chat, anchor: "latest" } })
     const txs = Array.from({ length: 25 }, (_, i) => `tx-${i}`)
@@ -47,7 +46,6 @@ describe("worker carrier", () => {
 
     const core = durable.cores[0]!
     expect(core.received.map((command) => command.kind)).toEqual([
-      "hello",
       "subscribe",
       "subscribe",
       ...txs.map(() => "intent"),
@@ -55,7 +53,6 @@ describe("worker carrier", () => {
     expect(core.commandsOf("intent").map((command) => command.tx)).toEqual(txs)
     expect(ui.settled.map((result) => result.tx)).toEqual(txs)
     expect(ui.errors).toEqual([])
-    expect(ui.messages[0]).toMatchObject({ kind: "hello", buildId: "build-1" })
     expect(ui.phase(1)).toBe("ready")
     expect(ui.list(2)).toHaveLength(txs.length)
     expect(durable.applied).toEqual(txs)
@@ -105,10 +102,10 @@ describe("worker carrier", () => {
     const core = durable.cores[0]!
     expect(core.closed).toBe(true)
     expect(core.commandsOf("subscribe")).toHaveLength(1)
-    expect(core.commandsOf("unsubscribe")).toHaveLength(1)
+    expect(core.queries).toEqual([])
     endpoint.post({ kind: "resync" })
     await served.close()
-    expect(core.received.at(-1)?.kind).toBe("unsubscribe")
+    expect(core.commandsOf("resync")).toEqual([])
     expect(exited).toBe(false)
   })
 

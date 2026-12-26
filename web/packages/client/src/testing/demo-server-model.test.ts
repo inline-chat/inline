@@ -1,9 +1,10 @@
 import { GetChatHistoryMode, GetChatsInput, Method, type RpcCall } from "@inline-chat/protocol/core"
 import { describe, expect, it } from "vitest"
-import { createDemoAccount, DEMO_SCALES } from "./demo-account"
+import { createDemoAccount } from "./demo-account"
 import { DemoLazyMessages } from "./demo-lazy-messages"
 import { demoNames, isDemoCommand } from "./demo-protocol"
-import { DEMO_RESTORE_MARGIN, DemoServerModel, isDemoPersistedState } from "./demo-server-model"
+import { DEMO_RESTORE_MARGIN, isDemoPersistedState } from "./demo-persisted-state"
+import { DemoServerModel } from "./demo-server-model"
 import { SeededRandom } from "./rng"
 import { chatInputPeer, type ModelMessage } from "./server-model"
 
@@ -61,25 +62,6 @@ describe("DemoLazyMessages", () => {
     expect(lazy.get(4n)!.text).toBe("edited")
     expect(lazy.peek(5n)!.text).toBe("m5")
     expect(lazy.stored().map((stored) => stored.id)).toEqual([4n])
-  })
-})
-
-describe("createDemoAccount", () => {
-  it("is deterministic and matches its scale", () => {
-    const one = createDemoAccount({ seed: 3, scale: "small", anchor: ANCHOR })
-    const two = createDemoAccount({ seed: 3, scale: "small", anchor: ANCHOR })
-    expect(one.chats).toHaveLength(DEMO_SCALES.small.chats)
-    expect(one.totalMessages).toBe(DEMO_SCALES.small.messages)
-    const chat = one.chats.find((candidate) => candidate.count > 10)!
-    expect(one.messageAt(chat, 7n)).toEqual(two.messageAt(two.chats.find((c) => c.id === chat.id)!, 7n))
-    // Dates rise with IDs and end at the chat's last activity.
-    const dates = Array.from({ length: chat.count }, (_, index) =>
-      Number(one.messageAt(chat, BigInt(index + 1)).date),
-    )
-    expect(dates).toEqual(dates.slice().sort((left, right) => left - right))
-    expect(dates.at(-1)).toBe(chat.lastDate)
-    expect(one.chats.some((candidate) => candidate.pinned)).toBe(true)
-    expect(one.chats.some((candidate) => candidate.readMaxId < BigInt(candidate.count))).toBe(true)
   })
 })
 

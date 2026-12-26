@@ -1,5 +1,5 @@
 /**
- * The budgets of `web/docs/performance.md` as data, and grading a row of
+ * The speeds worth keeping, as data, and grading a row of
  * samples against one. Pure and DOM-free; tested in `budgets.test.ts`.
  *
  * A row is graded on a robust statistic (the median) unless the budget is a
@@ -42,11 +42,10 @@ export type BudgetId =
   | "leader-handoff"
   | "memory-heap"
   | "memory-dom"
-  | "initial-js"
 
 export type Budget = {
   id: BudgetId
-  /** The moment, in the words of `performance.md`. */
+  /** The moment. */
   moment: string
   /** The budget as written. */
   text: string
@@ -214,16 +213,6 @@ export const BUDGETS: readonly Budget[] = [
     statistic: "max",
     frameDependent: false,
   }),
-  budget({
-    id: "initial-js",
-    moment: "Initial UI JavaScript",
-    text: "200 KB gzip",
-    limit: 200,
-    unit: "KB",
-    comparison: "le",
-    statistic: "max",
-    frameDependent: false,
-  }),
 ]
 
 export const budgetById = (id: BudgetId): Budget => {
@@ -310,7 +299,7 @@ export type ResultRow = {
   moment: string
   /** What was measured. */
   measure: string
-  /** How, in a phrase; the README has the long form. */
+  /** How, in a phrase. */
   method: string
   input: InputKind
   unit: Unit

@@ -79,6 +79,8 @@ export const billingOrders = pgTable(
     buyerUserId: integer("buyer_user_id").references(() => users.id).notNull(),
     userId: integer("user_id").references(() => users.id),
     spaceId: integer("space_id").references(() => spaces.id),
+    /** Compare before and after a provider read to reject stale snapshots across workers. */
+    revision: integer().notNull().default(0),
     /** Catalog code, for example pro-monthly. */
     planCode: varchar("plan_code", { length: 64 }).notNull(),
     quantity: integer().default(1).notNull(),
@@ -99,6 +101,43 @@ export const billingOrders = pgTable(
     index("billing_orders_buyer_idx").on(table.buyerUserId),
   ],
 )
+
+/** One row per Stripe invoice. Payment and refund evidence may arrive in either order. */
+export const billingInvoices = pgTable("billing_invoices", {
+  id: varchar({ length: 255 }).primaryKey(),
+  orderId: varchar("order_id", { length: 64 }).references(() => billingOrders.id, { onDelete: "cascade" }).notNull(),
+  paymentIntentId: varchar("payment_intent_id", { length: 255 }),
+  reason: varchar({ length: 64 }).notNull(),
+  periodStart: at("period_start").notNull(),
+  periodEnd: at("period_end").notNull(),
+  quantity: integer().notNull(),
+  previousQuantity: integer("previous_quantity"),
+  paidAt: at("paid_at"),
+  refundedAt: at("refunded_at"),
+}, (table) => [
+  index("billing_invoices_order_term_idx").on(table.orderId, table.periodEnd),
+  uniqueIndex("billing_invoices_payment_intent_unique").on(table.paymentIntentId),
+])
+
+/** Stable allocation and one in-flight annual approval, owned by a subscription. */
+export const billingTeamSeats = pgTable("billing_team_seats", {
+  subscriptionId: integer("subscription_id").primaryKey().references(() => billingSubscriptions.id, { onDelete: "cascade" }),
+  periodEnd: at("period_end").notNull(),
+  paidUserIds: integer("paid_user_ids").array().notNull(),
+  provisionalUserIds: integer("provisional_user_ids").array().notNull(),
+  // Stays set through churn. A settled batch or a paid renewal starts a new window.
+  reviewBy: at("review_by"),
+  target: integer().notNull(),
+  reviewKey: varchar("review_key", { length: 64 }).notNull(),
+  // pending | review | processing | payment_needed
+  status: varchar({ length: 32 }).notNull(),
+  openedAt: at("opened_at"),
+  invoiceId: varchar("invoice_id", { length: 255 }),
+  checkedAt: at("checked_at"),
+})
+
+export type DbBillingTeamSeats = typeof billingTeamSeats.$inferSelect
+export type DbBillingInvoice = typeof billingInvoices.$inferSelect
 
 /** Processed checkout notifications, keyed by Stripe event id, so a replay is a no-op. */
 export const billingEvents = pgTable("billing_events", {

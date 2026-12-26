@@ -137,7 +137,7 @@ describe("trimming", () => {
   })
 })
 
-describe("follow zone (rule 3)", () => {
+describe("follow zone", () => {
   it.each([
     [0, false, true],
     [1, true, true],
@@ -231,7 +231,7 @@ describe("jump plans (Mac scrollToMessage)", () => {
   })
 })
 
-describe("read marking (rule 4)", () => {
+describe("read marking", () => {
   const ready: ReadInput = {
     appActive: true,
     windowVisible: true,
@@ -267,7 +267,7 @@ describe("read marking (rule 4)", () => {
   })
 })
 
-describe("jump to latest count (rule 5, Mac ChatUnreadBadgeCount)", () => {
+describe("jump to latest count (Mac ChatUnreadBadgeCount)", () => {
   const rows = [msg(10), msg(11), msg(12, { from: ME }), msg(13), msg(14)]
 
   it("is the server's count when nothing is pending", () => {

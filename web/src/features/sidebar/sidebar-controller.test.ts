@@ -10,13 +10,13 @@ import { rowKeyOf } from "@inline/core-protocol"
 import type { ChatID, DialogID, UserID } from "@inline/ids"
 import { computed, createScheduler, createStoreClient, effect, manualTime, signal, type ReadSignal } from "@inline/reactive"
 import { scriptedEndpoint } from "@inline/reactive/testing"
-import { ContextMenuController, createManualClock, Lazy, type MenuKitCore } from "@inline/ui"
+import { createManualClock } from "@inline/ui"
 import { Workspace } from "@inline/view"
 import { SidebarModel } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
 import { basicActions } from "./actions"
 import { SidebarHandle } from "./handle"
-import { rowTop } from "./geometry"
+import { LINE_HEIGHT, NO_GAP, rowTop } from "./geometry"
 import { SidebarController } from "./sidebar-controller"
 
 const cid = (n: number) => String(n) as ChatID
@@ -38,7 +38,7 @@ const chat = (n: number, extra: Partial<ChatRow> = {}): ChatRow => ({ kind: "cha
 const user = (n: number, firstName: string): UserRow => ({ kind: "user", id: uid(n), firstName })
 const upserts = (rows: Row[]) => rows.map((row) => ({ op: "upsert" as const, row }))
 
-const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean> } = {}) => {
+const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean>; newThread?: boolean } = {}, handle = new SidebarHandle()) => {
   const time = manualTime()
   const scheduler = createScheduler({ clock: time, frames: time.frames, idleSource: time.idleSource })
   const endpoint = scriptedEndpoint()
@@ -47,7 +47,6 @@ const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean> } = {}) 
   const model = new SidebarModel({ client, workspace })
   const ready = signal(options.ready ?? true)
   const clock = createManualClock()
-  const handle = new SidebarHandle()
   const controller = new SidebarController({
     model,
     os: "mac",
@@ -55,8 +54,7 @@ const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean> } = {}) 
     handle,
     overscan: 2,
     initialViewportHeight: 406,
-    // The menu's code without its view: what the kit's chunk gives the controller.
-    menuKit: new Lazy<MenuKitCore>(async () => ({ ContextMenuController })),
+    ...(options.newThread ? { newThread: true } : {}),
     ...(options.ready === undefined ? {} : { ready: computed(() => ready.get()) }),
     ...(options.failed ? { failed: options.failed } : {}),
   })
@@ -122,6 +120,21 @@ describe("SidebarController", () => {
     expect(window[1]).toBe(keyOf(1999))
   })
 
+  it("starts where the view before it was, and still goes to a chat chosen since", () => {
+    const { rows, dialogs } = seed(200)
+    const first = setup()
+    first.workspace.open({ kind: "chat", chatId: cid(1) })
+    first.deliver(rows, dialogs)
+    first.controller.setViewport(rowTop(100, 40), 406)
+    first.controller.dispose()
+    const again = setup({}, first.handle)
+    again.workspace.open({ kind: "chat", chatId: cid(1) })
+    again.deliver(rows, dialogs)
+    expect(again.controller.windowKeys.peek()).toContain(keyOf(101))
+    again.workspace.open({ kind: "chat", chatId: cid(190) })
+    expect(again.controller.windowKeys.peek()).toContain(keyOf(189))
+  })
+
   it("keeps the window's identity when an item changes, and changes it on a reorder", () => {
     const s = setup()
     const { rows, dialogs } = seed(50)
@@ -153,44 +166,17 @@ describe("SidebarController", () => {
     expect(s.controller.slotKeys.peek()).toBe(slots)
     // Three rows down: the window grows at the bottom (the first row stays as
     // the current row), so every slot keeps its key and new slots are added.
-    s.controller.scrolled(rowTop(3, 40))
+    s.controller.setViewport(rowTop(3, 40), 406)
     const grown = s.controller.slotKeys.peek()
     expect(grown.slice(0, 12)).toEqual(slots)
-    // Twenty rows further, four at a time (slow): rows leaving free slots for
-    // rows entering; the slot count holds and nothing is drawn lite.
-    for (const row of [7, 11, 15, 19, 23]) s.controller.scrolled(rowTop(row, 40))
+    // Twenty rows further, four at a time: rows leaving free slots for
+    // rows entering; the slot count holds.
+    for (const row of [7, 11, 15, 19, 23]) s.controller.setViewport(rowTop(row, 40), 406)
     const after = s.controller.slotKeys.peek()
     expect(after.length).toBe(grown.length)
     expect(new Set(after).size).toBe(after.length)
     expect(after).toContain(s.controller.currentKey.peek())
-    for (let slot = 0; slot < after.length; slot++) {
-      const view = s.controller.slot(slot).peek()
-      expect(view.key).toBe(after[slot])
-      expect(view.lite).toBe(false)
-    }
-  })
-
-  it("draws rows lite while scrolling fast and fills them in a few per frame after", () => {
-    const s = setup()
-    const { rows, dialogs } = seed(5000)
-    s.deliver(rows, dialogs)
-    s.controller.scrolled(rowTop(1000, 40))
-    const lite = () => s.controller.slotKeys.peek().filter((_, slot) => s.controller.slot(slot).peek().lite).length
-    expect(s.controller.snapshot().fast).toBe(true)
-    expect(lite()).toBeGreaterThan(8)
-    // A small move while still fast keeps lite; then scrolling settles.
-    s.controller.scrolled(rowTop(1001, 40))
-    s.clock.advance(120)
-    expect(s.controller.snapshot().fast).toBe(false)
-    const before = lite()
-    s.clock.advance(16)
-    expect(lite()).toBe(Math.max(0, before - 8))
-    s.clock.advance(16 * 10)
-    expect(lite()).toBe(0)
-    // A slow scroll draws full rows.
-    s.controller.scrolled(rowTop(1003, 40))
-    expect(lite()).toBe(0)
-    expect(s.controller.snapshot().lite).toBe(0)
+    after.forEach((key, slot) => expect(s.controller.keyAt(slot).peek()).toBe(key))
   })
 
   it("is loading, not empty, until the core answers, and holds the list across a mode switch", () => {
@@ -210,6 +196,39 @@ describe("SidebarController", () => {
     s.ready.set(true)
     expect(s.controller.displayKeys.peek()).toEqual(dialogs.slice(0, 2).map(rowKeyOf))
     expect(s.controller.busy.peek()).toBe(false)
+  })
+
+  it("leaves room for the line and \"New thread\" once there is a list, by the mode of the list on screen", () => {
+    const s = setup({ ready: false, newThread: true })
+    expect(s.controller.gap.peek()).toEqual(NO_GAP)
+    const chats = [dialog(1, { pinned: true }), dialog(2), dialog(3)]
+    s.deliver([...chats, ...[1, 2, 3].map((n) => chat(n))], chats)
+    s.ready.set(true)
+    const open = { at: 1, line: LINE_HEIGHT, size: LINE_HEIGHT + 40 }
+    expect(s.controller.gap.peek()).toEqual(open)
+    expect(s.controller.contentHeight.peek()).toBe(3 * 40 + LINE_HEIGHT + 40 + 12)
+    expect(s.controller.pinMarks.peek()).toBe(false)
+    // The list of open chats stays until all chats are here, as it was.
+    s.ready.set(false)
+    s.controller.setMode("all")
+    expect(s.controller.gap.peek()).toEqual(open)
+    expect(s.controller.pinMarks.peek()).toBe(false)
+    s.deliver([], chats, "all")
+    s.ready.set(true)
+    expect(s.controller.gap.peek()).toEqual({ at: 0, line: 0, size: 40 })
+    expect(s.controller.pinMarks.peek()).toBe(true)
+  })
+
+  it("has a \"New thread\" row when there is no chat, but not while that is not known", () => {
+    const failed = signal(false)
+    const s = setup({ ready: false, failed, newThread: true })
+    expect(s.controller.contentHeight.peek()).toBe(0)
+    failed.set(true)
+    expect(s.controller.gap.peek()).toEqual(NO_GAP)
+    failed.set(false)
+    s.ready.set(true)
+    expect(s.controller.status.peek()).toBe("empty")
+    expect(s.controller.gap.peek()).toEqual({ at: 0, line: 0, size: 40 })
   })
 
   it("says the chats could not be loaded, never that there are none", () => {
@@ -350,15 +369,14 @@ describe("SidebarController", () => {
     expect(s.controller.unreadBelow.peek().target).toBeGreaterThan(14)
   })
 
-  it("supplies the context menu from the caller's actions for one row", async () => {
+  it("supplies the context menu from the caller's actions for one row", () => {
     const s = setup()
-    await s.controller.contextMenu.warm()
     const { rows, dialogs } = seed(5)
     s.deliver(rows, dialogs)
     expect(s.controller.targetMenu(keyOf(2))).toBe(false)
     const pinned: string[] = []
     s.controller.setCallbacks({ actions: (item) => basicActions(item, { togglePin: (it) => pinned.push(it.title) }) })
-    const entries = () => s.controller.contextMenu.controller.peek()?.menu.entries.peek() ?? []
+    const entries = () => s.controller.contextMenu.menu.entries.peek()
     expect(entries()).toEqual([])
     // What a secondary click on row 2 does (the DOM part finds the row).
     expect(s.controller.targetMenu(keyOf(2))).toBe(true)

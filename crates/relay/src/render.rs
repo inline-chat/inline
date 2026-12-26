@@ -44,6 +44,15 @@ pub fn guest_request(sender: Option<&str>, chat_title: Option<&str>, text: &str)
     format!("{header}\n\n{}", clip(text, "…"))
 }
 
+/// Told to whoever asks in a chat other than the owner's DM. `owner` is what
+/// they go by, or "you" when it is them asking.
+pub fn owner_only(owner: &str) -> String {
+    format!(
+        "I only answer {} in a direct message for now. Answering here is coming soon with an update.",
+        one_line(owner)
+    )
+}
+
 /// A later message in a guest's remote thread: the thread's first message
 /// already says who it is from and where.
 pub fn guest_followup(text: &str) -> String {
@@ -290,7 +299,7 @@ pub fn help(agent: &str, network: &str, stop: bool) -> String {
          `/status` — bridge and {network} connection\n\
          {stop}\
          `/mirror on|off` — show messages you type in {network} here\n\
-         `/share @name` · `/unshare @name` — let someone else use your {agent} in their DM with this bot or by mentioning it\n\
+         `/share @name` · `/unshare @name` — choose who else can use your {agent}. For now it only answers you, in a direct message; other people and chats are coming soon with an update\n\
          `/help` — this message\n\n\
          {network} has no way to take edits or deletions from Inline, so those stay here; the bridge tells you when it happens."
     )

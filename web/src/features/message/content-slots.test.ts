@@ -1,5 +1,5 @@
 import type { MessageRow } from "@inline/core-protocol"
-import type { ChatID, InlineID, MessageID, PhotoID, UserID } from "@inline/ids"
+import type { ChatID, FileID, InlineID, MessageID, PhotoID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { CONTENT_SLOT_SECTIONS, planContent, slottedContent } from "./content-slots"
 import { rowLayout } from "./layout"
@@ -31,33 +31,39 @@ describe("planContent", () => {
     expect(planContent(row({ replies: { kind: "reply", chatId: "9" as ChatID, count: 0, hasUnread: false, recentUserIds: [] } }))).toBeNull()
   })
 
-  it("puts media, the forward line and blocks above the text", () => {
-    expect(planContent(row({ text: "caption", media: { kind: "photo", photo: photo() } }))).toMatchObject({
-      above: true,
-      below: false,
-      outside: false,
-      replacesText: false,
-      noBubble: false,
-    })
-    expect(planContent(row({ forward: {} }))).toMatchObject({ above: true })
+  const none = { forward: false, picture: false, file: false, blocks: false, below: false, outside: false, sticker: false, noBubble: false }
+  const document = { kind: "document" as const, document: { id: "4" as FileID, fileName: "plan.pdf", mimeType: "application/pdf", size: 10 } }
+
+  it("tells a picture, which reaches the bubble's edges, from a file, which stands inside", () => {
+    expect(planContent(row({ text: "caption", media: { kind: "photo", photo: photo() } }))).toEqual({ ...none, picture: true })
+    expect(planContent(row({ media: { kind: "photo", photo: photo(), sticker: true } }))).toEqual({ ...none, picture: true, sticker: true, noBubble: true })
+    expect(planContent(row({ media: document }))).toEqual({ ...none, file: true })
+    expect(planContent(row({ forward: {} }))).toEqual({ ...none, forward: true })
   })
 
-  it("puts link previews and Sent via below the text, buttons and the reply summary outside the bubble", () => {
+  it("puts an album's photos in the picture slot and its files in the file slot", () => {
+    const shot = row({ media: { kind: "photo", photo: photo("png") } })
+    const file = row({ media: document })
+    // An album always has a bubble, whatever its first photo is.
+    expect(planContent({ ...shot }, [shot, shot])).toEqual({ ...none, picture: true })
+    expect(planContent({ ...shot }, [shot, file])).toEqual({ ...none, picture: true, file: true })
+    expect(planContent({ ...file }, [file, file])).toEqual({ ...none, file: true })
+  })
+
+  it("puts link previews and the reply summary below the text, and buttons outside the bubble", () => {
     const preview = { kind: "urlPreview" as const, id: "5" as InlineID, url: "https://inline.chat" }
-    expect(planContent(row({ text: "see", attachments: [preview] }))).toMatchObject({ above: false, below: true, outside: false })
-    expect(planContent(row({ via: { kind: "app", app: "codex" } }))).toMatchObject({ below: true })
+    expect(planContent(row({ text: "see", attachments: [preview] }))).toEqual({ ...none, below: true })
+    // What sent it stands with the time.
+    expect(planContent(row({ text: "done", via: { kind: "app", app: "codex" } }))).toBeNull()
     const buttons = [[{ actionId: "a", text: "Go", style: "default" as const, action: { kind: "callback" as const } }]]
-    expect(planContent(row({ actions: buttons }))).toMatchObject({ above: false, below: false, outside: true })
+    expect(planContent(row({ actions: buttons }))).toEqual({ ...none, outside: true })
     expect(
       planContent(row({ replies: { kind: "reply", chatId: "9" as ChatID, count: 3, hasUnread: false, recentUserIds: [] } })),
-    ).toMatchObject({ outside: true })
+    ).toEqual({ ...none, below: true })
   })
 
   it("lets rich blocks replace the row's text", () => {
-    expect(planContent(row({ text: "Title", blocks: [{ kind: "heading", level: 1, text: { offset: 0, length: 5 } }] }))).toMatchObject({
-      above: true,
-      replacesText: true,
-    })
+    expect(planContent(row({ text: "Title", blocks: [{ kind: "heading", level: 1, text: { offset: 0, length: 5 } }] }))).toEqual({ ...none, blocks: true })
   })
 
   it("drops the bubble for stickers and PNG photos without a caption only", () => {
@@ -83,9 +89,12 @@ describe("planContent", () => {
 
   it("maps each slot to the content sections in the Mac's order", () => {
     expect(CONTENT_SLOT_SECTIONS).toEqual({
-      above: ["forward", "media", "blocks"],
-      below: ["attachments", "via"],
-      outside: ["buttons", "replies"],
+      forward: ["forward"],
+      picture: ["media"],
+      file: ["media"],
+      blocks: ["blocks"],
+      below: ["attachments", "replies"],
+      outside: ["buttons"],
     })
     const calls: string[] = []
     const source = slottedContent((message, slot) => calls.push(`${message().id}:${slot}`))

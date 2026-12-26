@@ -2,7 +2,7 @@ import { describe, test, expect, beforeAll, afterAll } from "bun:test"
 import { setupTestDatabase, teardownTestDatabase, testUtils } from "./setup"
 import { getUserSettingsHandler } from "@in/server/realtime/handlers/user.getUserSettings"
 import { updateUserSettingsHandler } from "@in/server/realtime/handlers/user.updateUserSettings"
-import { UserSettingsNotificationsMode } from "@in/server/db/models/userSettings/types"
+import { REACTION_NOTIFICATIONS_DEFAULT, UserSettingsNotificationsMode } from "@in/server/db/models/userSettings/types"
 import { UserSettingsModel } from "@in/server/db/models/userSettings/userSettings"
 import { NotificationSettings_Mode, PrivacyRule_Audience } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
@@ -25,7 +25,7 @@ describe("User Settings RPC", () => {
     await teardownTestDatabase()
   })
 
-  test("getUserSettings should return null for new user", async () => {
+  test("getUserSettings returns the defaults for a new user", async () => {
     const context = {
       userId,
       sessionId: 1,
@@ -37,11 +37,38 @@ describe("User Settings RPC", () => {
     const result = await getUserSettingsHandler({}, context)
 
     expect(result.userSettings).toBeDefined()
-    expect(result.userSettings?.notificationSettings).toBeUndefined()
+    expect(result.userSettings?.notificationSettings).toEqual({
+      mode: NotificationSettings_Mode.ALL,
+      silent: false,
+      disableDmNotifications: false,
+      reactions: REACTION_NOTIFICATIONS_DEFAULT,
+    })
     expect(result.userSettings?.privacySettings?.shareTimeZone).toBe(true)
     expect(result.userSettings?.privacySettings?.appearInGlobalSearch).toBe(true)
     expect(result.userSettings?.composeSettings?.replacePastedLinksWithTitles).toBe(false)
     expect(result.userSettings?.privacySettings?.transcribeVoiceMessages).toBe(true)
+  })
+
+  test("reaction notifications follow the default until the switch is used, then keep the choice", async () => {
+    const user = await testUtils.createUser("reaction-default@example.com")
+    const context = {
+      userId: user.id, sessionId: 301, connectionId: "reactions-ios",
+      sendRaw: () => {}, sendRpcReply: () => {},
+    }
+    const reactions = async () =>
+      (await getUserSettingsHandler({}, context)).userSettings?.notificationSettings?.reactions
+    const save = (silent: boolean, reactions?: boolean) =>
+      updateUserSettingsHandler(
+        { userSettings: { notificationSettings: { mode: NotificationSettings_Mode.ALL, silent, reactions } } }, context,
+      )
+
+    await save(true)
+    expect(await reactions()).toBe(REACTION_NOTIFICATIONS_DEFAULT)
+    expect((await UserSettingsModel.getGeneral(user.id))?.notifications.reactionsChoice).toBeUndefined()
+
+    await save(true, false)
+    await save(false)
+    expect(await reactions()).toBe(false)
   })
 
   test("voice transcription opt-out survives a save from a client that does not know it", async () => {
