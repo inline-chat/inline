@@ -43,6 +43,7 @@ import chat.inline.timeline.Timeline
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -60,12 +61,13 @@ fun ChatScreen(account: Account, chat: Long, kind: ListKind, onKind: (ListKind) 
 
     var limit by rememberSaveable { mutableIntStateOf(PAGE) }
     val page by remember(limit, words) {
-        val names = HashMap<Long, String>(); var direct: Boolean? = null
-        account.lines(chat, limit).conflate().map { lines ->
+        val names = HashMap<Long, String>(); var people = 0; var direct: Boolean? = null
+        combine(account.lines(chat, limit), account.people, ::Pair).conflate().map { (lines, now) ->
+            if (now != people) { names.clear(); people = now }
             if (direct == null) direct = account.chat(chat).first()?.let { it.person != null }
             val new = lines.lines.mapTo(HashSet()) { it.message.from_id } - names.keys
-            if (direct != true && new.isNotEmpty()) account.users(new).forEach { (id, user) -> names[id] = user.fullName() }
-            Page(lines, rows(lines.lines, if (direct == true) emptyMap() else names, words))
+            if (direct != true && new.isNotEmpty()) account.users(new).forEach { (id, user) -> names[id] = user.fullName().ifBlank { words.nobody } }
+            Page(lines, rows(lines.lines, names.takeIf { direct != true }, words))
         }.flowOn(Dispatchers.Default)
     }.collectAsStateWithLifecycle(null)
     // While a longer page is read, the shorter one stays on screen.
@@ -90,14 +92,15 @@ fun ChatScreen(account: Account, chat: Long, kind: ListKind, onKind: (ListKind) 
     // Reads what is shown now, not what was shown when the list was made.
     val older = remember(chat) { older@{
         val lines = current?.lines ?: return@older
-        if (loading || lines.complete) return@older
+        // Without a first one there is nothing to go back from: the newest ones are still being read.
+        if (loading || lines.complete || lines.from == null) return@older
         // A longer page is on its way already when there are fewer than asked for.
         if (lines.more) { if (lines.lines.count { it.sending == null } >= limit) limit += PAGE; return@older }
         loading = true
         scope.launch { try { missing = !quietly { account.older(chat, lines) }; if (!missing) limit += PAGE } finally { loading = false } }
     } }
     // Too few to fill the screen: nobody can scroll to what is before them.
-    val few = shown?.lines?.let { it.from != null && !it.complete && it.lines.size < FEW } == true
+    val few = shown?.lines?.let { !it.complete && it.lines.size < FEW } == true
     LaunchedEffect(few, link) { if ((few || missing) && link == Link.Online) older() }
 
     Scaffold(

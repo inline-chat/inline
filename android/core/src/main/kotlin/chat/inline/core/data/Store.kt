@@ -13,6 +13,7 @@ import chat.inline.protocol.Dialog
 import chat.inline.protocol.GetChatHistoryResult
 import chat.inline.protocol.GetChatResult
 import chat.inline.protocol.GetChatsResult
+import chat.inline.protocol.GetMessagesResult
 import chat.inline.protocol.InputPeer
 import chat.inline.protocol.InputPeerUser
 import chat.inline.protocol.Message
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -38,7 +41,7 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
-/** One line of the chat list. */
+/** One line of the main list, or a chat by itself. */
 data class Listed(val chat: Chat, val dialog: Dialog, val newest: Message?, val person: User?)
 
 /** One message on screen. [key] stays the same from sending to sent. */
@@ -46,7 +49,7 @@ data class Line(val key: Long, val message: Message, val sending: Sending? = nul
 enum class Sending { OnItsWay, Failed }
 
 /** The newest messages of a chat, newest first. [complete]: there are no older ones, here or on the server. */
-data class Lines(val lines: List<Line>, /** Every message from this one on is stored. Null: the chat has to be read first. */ val from: Long?, /** There are stored messages before these. */ val more: Boolean) {
+data class Lines(val lines: List<Line>, /** Every message from this one on is stored. Null: the chat has to be read first, and all there is may be the one that the list shows. */ val from: Long?, /** There are stored messages before these. */ val more: Boolean) {
     val complete get() = from == 0L && !more
 }
 
@@ -62,6 +65,10 @@ class Store(
     @Volatile private var me = 0L
     @Volatile private var closed = false
     private val busy = Semaphore(MOST_AT_ONCE)
+    /** Another number whenever someone is new here or has changed, or nobody turns out to know them. */
+    internal val people = MutableStateFlow(0)
+    /** Only touched by whoever is [writing]. */
+    private val asked = HashSet<Asked>()
 
     /** Waits for whoever still reads or writes: SQLite would take the app down with it. Who comes later is told to stop. */
     suspend fun close() = withContext(NonCancellable) {
@@ -83,8 +90,8 @@ class Store(
         withContext(NonCancellable) {
             writing.withLock {
                 var done: Writing? = null
-                val result = database.withWriteTransaction { Writing(tables, me).also { done = it }.work() }
-                commits.emit(done!!.commit)
+                val result = database.withWriteTransaction { Writing(tables, me, asked).also { done = it }.work() }
+                commits.emit(done!!.commit); if (done.commit.people) people.update { it + 1 }
                 result
             }
         }
@@ -97,8 +104,8 @@ class Store(
             val account = tables.account()
             me = account?.user ?: 0
             val direct = tables.direct().associate { it.person to it.id }
-            if (account == null || account.understands != UNDERSTANDS) Positions(null, emptyMap(), direct, emptyList(), emptyList())
-            else Positions(account.checked, tables.positions().associate { it.bucket() to it.seq }, direct, tables.unclear().map(Bucket::Chat), tables.coming().map(Bucket::Chat))
+            if (account == null || account.understands != UNDERSTANDS) Positions(null, emptyMap(), direct, emptyList(), null)
+            else Positions(account.checked, tables.positions().associate { it.bucket() to it.seq }, direct, tables.unclear().map(Bucket::Chat), account.missing)
         }
     }
 
@@ -113,19 +120,17 @@ class Store(
             step.beside?.let { put(it) }
             for (update in step.updates) if ((update.seq ?: 0) > stored) apply(update, step.whole)
             if (bucket !in gone) tables.put(PositionRow(bucket.kind, bucket.number, step.seq))
-            for (chat in unclear) tables.forget(chat.kind, chat.number)
+            for (one in unclear) tables.forget(one.kind, one.number)
         }
-        Stored(gone, elsewhere, unclear, coming)
+        Stored(gone, elsewhere, unclear, touched, missing)
     }
 
-    override suspend fun replaceAccount(me: User, pages: List<GetChatsResult>, seq: Long, checked: Long, heardOf: Collection<Long>) {
+    override suspend fun replaceAccount(me: User, pages: List<GetChatsResult>, seq: Long, checked: Long) {
         this.me = me.id
         write {
             put(me)
             val chats = pages.flatMap { it.chats }; val spaces = pages.flatMap { it.spaces }.distinctBy { it.id }
-            val listed = chats.mapTo(HashSet()) { it.id }
-            removeAllBut(listed, spaces.mapTo(HashSet()) { it.id })
-            for (chat in heardOf) if (chat !in listed) tables.put(ComingRow(chat))
+            removeAllBut(chats.mapTo(HashSet()) { it.id }, spaces.mapTo(HashSet()) { it.id })
             // What isn't in these lists, such as a hidden thread, is read again when it is needed.
             val before = if (tables.account()?.understands == UNDERSTANDS) tables.positions().associate { it.bucket() to it.seq } else emptyMap()
             tables.forgetPositions()
@@ -133,18 +138,12 @@ class Store(
             for (space in spaces) { put(space); tables.put(PositionRow(1, space.id, (space.seq ?: 0).toLong())) }
             val messages = pages.flatMap { it.messages }.groupBy { it.chat_id }
             for (chat in chats) {
-                val at = (chat.seq ?: 0).toLong(); val stored = before[Bucket.Chat(chat.id)] ?: -1; val newest = chat.last_msg_id
-                // One that was read further while the list was on its way stays as it is.
-                tables.put(PositionRow(2, chat.id, maxOf(at, stored)))
-                if (stored > at) continue
-                put(chat)
+                val at = (chat.seq ?: 0).toLong(); val stored = before[Bucket.Chat(chat.id)] ?: -1; val there = messages[chat.id].orEmpty()
                 // The stored messages are still right if nothing happened in the chat since. If something did, only the newest one is known.
-                if (stored < at) {
-                    val there = messages[chat.id].orEmpty()
-                    replaceMessages(chat.id, newest ?: 0, Long.MAX_VALUE, there, whole = false)
-                    hold(chat.id) { it.with(newest = newest, heldFrom = if (newest == null) 0 else newest.takeIf { there.any { m -> m.id == newest } }) }
-                } else messages[chat.id]?.forEach { put(it, whole = false) }
-                commit.chat(chat.id).all = true
+                if (stored < at) { begin(chat, there); continue }
+                tables.put(PositionRow(2, chat.id, stored))
+                // One that was read further while the list was on its way stays as it is.
+                if (stored == at) { put(chat); there.forEach { put(it, whole = false) }; commit.chat(chat.id).all = true }
             }
             for (page in pages) { val at = page.chats.associate { it.id to (it.seq ?: 0).toLong() }; page.dialogs.forEach { put(it, at[it.chat_id] ?: 0) } }
             tables.put(PositionRow(0, 0, seq))
@@ -152,53 +151,66 @@ class Store(
         }
     }
 
-    override suspend fun replaceChat(chat: GetChatResult, threads: Collection<Long>) = write<Unit> {
+    override suspend fun add(page: GetChatsResult, missing: Long?) = write {
+        val chats = page.chats.associateBy { it.id }; val messages = page.messages.groupBy { it.chat_id }
+        page.users.forEach { put(it) }
+        for (chat in page.chats) begin(chat, messages[chat.id].orEmpty())
+        for (dialog in page.dialogs) chats[dialog.chat_id]?.let { put(dialog, (it.seq ?: 0).toLong()) }
+        tables.missing(missing)
+    }
+
+    override suspend fun replaceChat(chat: GetChatResult, newest: Message?, justOne: Boolean) = write<Unit> {
         val now = chat.chat ?: return@write
         chat.user?.let { put(it) }; put(now)
         val first = chat.messages.minOfOrNull { it.id }
-        replaceMessages(now.id, first ?: 0, Long.MAX_VALUE, chat.messages, whole = true)
-        hold(now.id) { it.with(newest = now.last_msg_id, heldFrom = if (now.last_msg_id == null) 0 else first) }
-        commit.chat(now.id).all = true
+        replaceMessages(now.id, first ?: newest?.id ?: 0, Long.MAX_VALUE, chat.messages + listOfNotNull(newest), whole = true)
+        hold(now.id) { it.with(newest = now.last_msg_id, heldFrom = if (justOne) null else first ?: 0) }
         val at = (now.seq ?: 0).toLong()
-        tables.put(PositionRow(2, now.id, at)); tables.came(now.id)
+        commit.chat(now.id).all = true; restart(now.id, at)
+        tables.put(PositionRow(2, now.id, at))
         chat.dialog?.let { put(it.copy(chat_id = now.id), at) }
-        threads.forEach { expect(it) }
     }
 
     override suspend fun replaceSpace(space: Space) = write { put(space); tables.put(PositionRow(1, space.id, (space.seq ?: 0).toLong())) }
 
     override suspend fun forget(bucket: Bucket) = write {
         // A thread goes with the chat it is in, and nothing says so when that is one we don't have.
-        if (bucket is Bucket.Chat && tables.chat(bucket.id)?.parent != null) removeChat(bucket.id) else forget(bucket)
+        if (bucket is Bucket.Chat && tables.chat(bucket.id)?.parent != null) removeWithThreads(bucket.id) else forget(bucket)
+        Stored(gone, emptyMap(), unclear, touched, missing)
     }
 
     override suspend fun checked(date: Long) = write { tables.checked(date) }
 
     // ---- for the rest of the core ----
 
-    /**
-     * Stores the page before [before]. False when the chat has moved on since the server read the page: something in it
-     * may be out of date already, so it has to be asked for again.
-     */
-    internal suspend fun older(chat: Long, before: Long, page: GetChatHistoryResult, asked: Int): Boolean = write {
-        val stored = tables.position(2, chat) ?: return@write true
-        page.seq?.let { if (it < stored) return@write false }
+    /** Runs [work], which asks the server for messages of the chat and stores them. What changes there meanwhile is noted for it. */
+    internal suspend inline fun <T> asking(chat: Long, work: (Asked) -> T): T {
+        val asked = Asked(chat)
+        try { note(asked); return work(asked) } finally { forget(asked) }
+    }
+    private suspend fun note(new: Asked) = whileOpen { writing.withLock { new.restart(tables.position(2, new.chat) ?: 0); asked += new } }
+    private suspend fun forget(old: Asked) = withContext(NonCancellable) { writing.withLock { asked -= old } }
+
+    /** Stores the page before [before]. False when it doesn't fit what is here, and has to be asked for again. */
+    internal suspend fun older(asked: Asked, before: Long, page: GetChatHistoryResult, most: Int): Boolean = write {
+        val chat = asked.chat; if (tables.position(2, chat) == null) return@write true
+        page.seq?.let { if (it < asked.from) return@write false }
         // Another page, or the chat as a whole, came first.
         if (tables.chat(chat)?.heldFrom != before) return@write true
-        val first = if (page.messages.size < asked) 0 else page.messages.minOf { it.id }
-        replaceMessages(chat, first, before - 1, page.messages, whole = true)
+        val first = if (page.messages.size < most) 0 else page.messages.minOf { it.id }
+        replaceMessages(chat, first, before - 1, page.messages, whole = true, asked)
         hold(chat) { it.with(heldFrom = first) }
         commit.chat(chat).all = true
         true
     }
 
-    /** Stores the newest page as it is now. False when the chat was somewhere else, here, than when the server read the page. */
-    internal suspend fun newest(chat: Long, page: GetChatHistoryResult, asked: Int): Boolean = write {
+    /** Stores the newest page. False when it doesn't fit what is here: it is from before that, or from after something that hasn't come yet. */
+    internal suspend fun newest(asked: Asked, page: GetChatHistoryResult, most: Int): Boolean = write {
         // Not kept level: it is read whole, and has everything then.
-        val stored = tables.position(2, chat) ?: return@write true
-        if (page.seq != stored) return@write false
-        val first = if (page.messages.size < asked) 0 else page.messages.minOf { it.id }
-        replaceMessages(chat, first, Long.MAX_VALUE, page.messages, whole = true)
+        val chat = asked.chat; val stored = tables.position(2, chat) ?: return@write true
+        if (page.seq == null || page.seq!! !in asked.from..stored) return@write false
+        val first = if (page.messages.size < most) 0 else page.messages.minOf { it.id }
+        replaceMessages(chat, first, Long.MAX_VALUE, page.messages, whole = true, asked)
         val held = tables.chat(chat)?.heldFrom
         if (held == null || held > first) { hold(chat) { it.with(heldFrom = first) }; commit.chat(chat).all = true }
         true
@@ -224,9 +236,12 @@ class Store(
 
     internal suspend fun named(): List<OutgoingRow> = whileOpen { tables.named() }
 
-    /** What became of a message that the server gave an ID: null if it is gone. */
-    internal suspend fun settle(row: OutgoingRow, message: Message?) = write {
-        if (message != null) put(message, whole = true) else { tables.removeOutgoing(row.random); commit.chat(row.chat).outgoing = true }
+    /** What became of a message that the server gave an ID: it is gone if it isn't among [found]. False when that doesn't fit what is here. */
+    internal suspend fun settle(asked: Asked, row: OutgoingRow, found: GetMessagesResult): Boolean = write {
+        found.seq?.let { if (it < asked.from) return@write false }
+        val message = found.messages.find { it.id == row.message }
+        if (message != null) { put(message, whole = true); again(asked) } else { tables.removeOutgoing(row.random); commit.chat(row.chat).outgoing = true }
+        true
     }
 
     /** Says that there may be something to send: now, and after every change to what is on its way. */
@@ -236,6 +251,7 @@ class Store(
 
     private fun lists(): Flow<Commit> = commits.onSubscription { emit(Commit().also { it.list = true }) }.filter { it.list }.conflate()
 
+    /** The main list: the chats the person keeps open. Others are stored too, such as those they closed. */
     fun list(): Flow<List<Listed>> = flow {
         // Most rows are what they were the last time.
         var before = emptyMap<Long, Pair<ListedRow, Listed>>()
@@ -249,7 +265,12 @@ class Store(
     /** One chat as in the list, also if it isn't there. Null while it isn't known. */
     fun chat(id: Long): Flow<Listed?> = lists().map { whileOpen { tables.one(id) }?.decode() }.distinctUntilChanged().flowOn(work)
 
+    internal suspend fun put(users: List<User>) = write { users.forEach { put(it) } }
     suspend fun users(ids: Set<Long>): Map<Long, User> = whileOpen { tables.users(ids) }.associate { it.id to User.ADAPTER.decode(it.content) }
+
+    /** Says so whenever the message that the list shows is all there is of the chat. */
+    internal fun bare(chat: Long): Flow<Unit> = commits.onSubscription { emit(Commit().also { it.chat(chat).all = true }) }.filter { chat in it.chats }.conflate()
+        .filter { whileOpen { tables.position(2, chat) != null && tables.chat(chat)?.heldFrom == null } }.map { }
 
     /** The newest [limit] messages, again after each change. A change to a few messages is merged in and not read back. */
     fun lines(chat: Long, limit: Int): Flow<Lines> = flow {
@@ -266,7 +287,7 @@ class Store(
 
     private suspend fun read(chat: Long, limit: Int): Lines {
         val row = tables.chat(chat)
-        val rows = tables.messages(chat, row?.heldFrom ?: Long.MAX_VALUE, limit + 1)
+        val rows = tables.messages(chat, row?.heldFrom ?: row?.newest ?: Long.MAX_VALUE, limit + 1)
         return Lines(rows.take(limit).map { Line(it.random ?: it.id, Message.ADAPTER.decode(it.content)) }, row?.heldFrom, rows.size > limit)
     }
 }

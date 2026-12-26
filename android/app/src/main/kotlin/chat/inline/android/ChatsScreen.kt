@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
 fun words(): Words {
     val resources = LocalResources.current; val context = LocalContext.current
     return remember(resources) {
-        Words(resources.getString(R.string.sending), resources.getString(R.string.not_sent), resources.getString(R.string.photo), resources.getString(R.string.video), resources.getString(R.string.voice), resources.getString(R.string.file), resources.getString(R.string.unknown_content)) { time(context, it) }
+        Words(resources.getString(R.string.sending), resources.getString(R.string.not_sent), resources.getString(R.string.photo), resources.getString(R.string.video), resources.getString(R.string.voice), resources.getString(R.string.file), resources.getString(R.string.unknown_content), resources.getString(R.string.nobody)) { time(context, it) }
     }
 }
 

@@ -100,7 +100,7 @@ internal class Shown {
             val measured = new.map { drawing.measure(it, width, before[it.key]) }
             measured to if (adapter == null) null else difference(old, measured)
         }
-        by = drawing; list?.follow(old.firstOrNull()?.row, new); rows = measured
+        by = drawing; list?.follow(old.map { it.row }, new); rows = measured
         adapter?.show(measured, difference)
     }
 
@@ -112,12 +112,18 @@ internal class Shown {
     }, false)
 }
 
-/** Something written here now stands before what was the newest message. When that one was deleted, nothing went out. */
-private fun wentOut(old: Row?, new: List<Row>) = old != null && new.firstOrNull()?.here == true && new.indexOfFirst { it.key == old.key } > 0
+/**
+ * Something was written here, or is tried again, and now stands before what was the newest message. That isn't so when the
+ * newest one was deleted, or when one that wasn't sent is first again because the one above it went out.
+ */
+internal fun wentOut(old: List<Row>, new: List<Row>): Boolean {
+    val first = new.firstOrNull() ?: return false; val last = old.firstOrNull() ?: return false
+    return first.here && old.none { it.key == first.key && (!it.failed || first.failed) } && new.indexOfFirst { it.key == last.key } > 0
+}
 
 /** Before the rows change: someone at the newest message stays there, and sending goes there. Otherwise Compose keeps everyone's place. */
-internal fun LazyListState.follow(old: Row?, new: List<Row>) {
-    if (old != null && old.key != new.firstOrNull()?.key && (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0 || wentOut(old, new))) requestScrollToItem(0)
+internal fun LazyListState.follow(old: List<Row>, new: List<Row>) {
+    if (old.isNotEmpty() && old.first().key != new.firstOrNull()?.key && (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0 || wentOut(old, new))) requestScrollToItem(0)
 }
 
 // ---- drawn rows in a RecyclerView ----
@@ -159,7 +165,7 @@ internal class Rows(private var rows: List<Measured>, var drawing: Drawing, priv
 
     fun show(new: List<Measured>, difference: DiffUtil.DiffResult?) {
         // Someone at the newest message stays there. Everyone else keeps their place.
-        val stay = rows.isNotEmpty() && !list.canScrollVertically(1) || wentOut(rows.firstOrNull()?.row, new.map { it.row })
+        val stay = rows.isNotEmpty() && !list.canScrollVertically(1) || wentOut(rows.map { it.row }, new.map { it.row })
         rows = new
         if (difference == null) notifyItemRangeChanged(0, new.size) else difference.dispatchUpdatesTo(this)
         if (stay) list.scrollToPosition(0)

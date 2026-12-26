@@ -46,12 +46,16 @@ Inside `:core`:
 
 - `Account` is all the app sees: flows to show, and suspending functions to do something.
 - `engine/Engine` talks to the server and decides what to ask. It never stores: what must be kept goes to the `Ledger`, which commits changes together with the position they belong to.
-- `engine/Sync` reads a chat that became ours with only its newest message, a few chats at a time, and asks which threads in it are in our list, since the server doesn't name them. Opening a chat brings the rest.
+- `engine/Sync` finds the chats that became ours by going through the server's list, since no change names the threads in them. It stores them with their newest message only; opening a chat brings the rest. A direct chat started on another device isn't announced as one: it is found by the first message or change that names its person.
 - `data/Store` is the `Ledger` and the only one that touches the database. `data/Writing` has the rules for applying changes, one transaction at a time.
+- A chat can change while its messages are asked for, several times a second when an agent writes in it. `Store.asking` notes those changes and makes them once more on top of the messages that came, so no page has to be asked for twice. Only an answer from before the chat was cleared or read anew is thrown away.
+- Messages come without the people who wrote them. `Account.users` asks the server for those that aren't here, and `Account.people` says when to look again. A name that isn't known yet keeps its place in the row.
+- `heldFrom` in `chat` says from where on every message is stored, and nothing else may be shown as a history without gaps. Null: there is only the message the list shows. More can come after that one, since the list leaves out what was said in a call.
 
 ## Rules
 
 - **What is on the phone shows in the first frame.** No spinner for something that is stored. Screens read the database and never wait for the network.
+- **The main list is the iPhone's inbox**: chats that are open and neither archived nor hidden. A chat nobody opened stays out, or the list fills up with every thread of a space. The app doesn't ask the server for such a chat by itself either, because that adds it to the person's lists on all devices.
 - **One transaction.** A change and the position that says it is stored are committed together. Never move a position without its changes.
 - **Kotlin owns the database**, whichever engine is used.
 - **Sending is durable.** Once Send is tapped the message reaches `outgoing`, also when the screen goes away, and leaves it in the transaction that stores the server's version. It keeps one key all the way, so its row never blinks.
@@ -67,12 +71,11 @@ Inside `:core`:
 
 | Table | One row per | Beside the server's own object (`content`) |
 | --- | --- | --- |
-| `account` | database | whose it is, up to when changes were asked for, what the app understood then |
+| `account` | database | whose it is, up to when changes were asked for, what the app understood then, from which chat on some may still be missing |
 | `position` | stream of changes (account, space, chat) | up to which change it is stored |
-| `coming` | chat that became ours and wasn't read yet | |
 | `user`, `space` | person, space | |
 | `chat` | chat | the person in it, parent, space, date, newest message, from where on all messages are stored |
-| `dialog` | chat | in the list, pinned, which change its unread number includes |
+| `dialog` | chat | not hidden (`listed`), in the main list (`inbox`), pinned, which change its unread number includes |
 | `message` | message | date, the number it was sent under, whether it counts as unread |
 | `outgoing` | message on its way | order, chat, date, the server's ID once known, failed |
 
@@ -85,8 +88,8 @@ Inside `:core`:
 
 ## Tests
 
-- `AccountTest`: what a person does, against the pretend server. `TroubleTest`: networks, disks and servers that fail. `StoreTest`: the rules in `Writing`. `NetworkTest`: real sockets. `RowsTest` (in `:app`): messages to rows.
-- `RandomSyncTest` lets things happen in any order while the connection fails in every way we know, and then compares both sides. After touching sync, storage or sending, run more rounds: `INLINE_SEEDS=2000 bun run android test '*RandomSyncTest*'`. A failure names its seed. A new kind of change belongs in it.
+- `AccountTest`: what a person does, against the pretend server. `TroubleTest`: networks, disks and servers that fail. `StoreTest`: the rules in `Writing`. `NetworkTest`: real sockets. `RowsTest` (in `:app`): messages to rows. `RowTest` (in `:timeline`): when a list moves, and links for a screen reader.
+- `RandomSyncTest` lets things happen in any order while the connection fails in every way we know, and then compares both sides. After touching sync, storage or sending, run more rounds: `INLINE_SEEDS=2000 bun run android test '*RandomSyncTest*'`. A failure names its seed, and `INLINE_FIRST=7 INLINE_SEEDS=7` runs that one again. `INLINE_THREADS=2` leaves room for others on a busy computer. A new kind of change belongs in it.
 - `PretendServer` behaves like the real one, including what that leaves out. When the two differ, fix the pretend one first and let a test fail.
 - `bun run verify run android-core` plays a new person on a phone against the real server with a scratch database. `VERIFY_DB=<name>` uses another database, for when a sibling worktree has newer migrations. CI doesn't run it.
 - Look at UI changes on a phone: light and dark, turned, large text, a right-to-left message, and offline.
@@ -101,4 +104,4 @@ Inside `:core`:
 
 Photos, files and voice (shown as a word), link previews, mentions that open, pinned messages, members, folders, drafts, translation, search, notifications, signing in with a phone number or Google, picking a username, bare addresses like `inline.chat` as links, date lines, a real icon.
 
-The server's paged chat list leaves out chats the person never opened on any device, such as older public threads of a space. The other apps use the old call, which adds them. Until the first page does the same, someone whose first app is Android sees such a thread only once somebody writes in it.
+There is no way yet to open or close a chat, or to find one that isn't in the main list: archived ones, closed ones, and threads of a space that the person never opened. They belong in a place of their own, not in the main list.

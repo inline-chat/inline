@@ -2,21 +2,24 @@ package chat.inline.core
 
 import androidx.room3.Room
 import chat.inline.core.data.InlineDatabase
+import chat.inline.core.data.Sending
 import chat.inline.core.data.Store
 import chat.inline.core.engine.Bucket
 import chat.inline.core.engine.Step
 import chat.inline.core.engine.buckets
 import chat.inline.fixtures.person
 import chat.inline.protocol.*
+import chat.inline.protocol.GetMessagesResult
 import com.squareup.wire.WireField
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 class StoreTest {
     private val peer = Peer(chat = PeerChat(TEAM))
@@ -27,9 +30,9 @@ class StoreTest {
     /** Changes of the account, which has numbers of its own. */
     private fun account(vararg updates: Update) = Step(Bucket.Account, accountSeq, accountSeq + updates.size, updates.map { it.copy(seq = (++accountSeq).toInt()) })
     private fun deleted(seq: Int, vararg ids: Long) = Update(seq = seq, delete_messages = UpdateDeleteMessages(ids.toList(), peer))
-    private fun dialog(unread: Int, read: Long? = null) = Dialog(peer = peer, chat_id = TEAM, unread_count = unread, read_max_id = read)
+    private fun dialog(unread: Int, read: Long? = null) = Dialog(peer = peer, chat_id = TEAM, open_ = true, unread_count = unread, read_max_id = read)
     private fun history(vararg ids: Long) = ids.map { new(null, it).new_message!!.message!! }
-    private fun page(chat: Chat, unread: Int, vararg messages: Message) = GetChatsResult(listOf(Dialog(peer = peer, chat_id = TEAM, unread_count = unread)), listOf(chat), messages = messages.toList())
+    private fun page(chat: Chat, unread: Int, vararg messages: Message, read: Long? = null) = GetChatsResult(listOf(dialog(unread, read)), listOf(chat), messages = messages.toList())
 
     private fun store(body: suspend Store.() -> Unit) = runTest {
         val database = InlineDatabase.open(Room.inMemoryDatabaseBuilder<InlineDatabase>(), StandardTestDispatcher(testScheduler))
@@ -62,7 +65,7 @@ class StoreTest {
     @Test fun `messages the list no longer has are gone`() = store {
         store(listOf(step(new(1, 1), new(2, 2), new(3, 3))))
         replaceAccount(person(1, "You"), listOf(page(chat(4, 2), 2, *history(2).toTypedArray())), 0, 200); assertEquals(listOf(2L), shown().map { it.message.id })
-        replaceAccount(person(1, "You"), listOf(page(chat(5, null), 0)), 0, 300); assertEquals(emptyList(), shown()); assertTrue(lines(TEAM, 50).first().complete)
+        replaceAccount(person(1, "You"), listOf(page(chat(5, null), 0)), 0, 300); assertEquals(emptyList(), shown()); assertEquals(null, lines(TEAM, 50).first().from)
     }
 
     @Test fun `an older chat list brings no deleted message back`() = store {
@@ -87,6 +90,29 @@ class StoreTest {
         store(listOf(account(Update(chat_open = UpdateChatOpen(chat(1, 1), dialog(1))), Update(update_read_max_id = UpdateReadMaxId(peer, 1, 0))))); assertEquals(1, unread())
         store(listOf(step(deleted(5, 4)))); assertEquals(0, unread())
         store(listOf(step(new(6, 5), new(7, 6)))); store(listOf(step(Update(seq = 8, clear_chat_history = UpdateClearChatHistory(peer_id = peer))))); assertEquals(0, unread()); assertEquals(emptyList(), shown())
+    }
+
+    @Test fun `an answer about a sent message from before the chat was cleared doesn't count`() = store {
+        replaceAccount(person(1, "You"), listOf(page(chat(0, null), 0)), 0, 200)
+        enqueue(TEAM, 1, 77, SendMessageInput(message = "x", random_id = 77)); store(listOf(name(1, 77))); val row = named().single()
+        store(listOf(step(new(1, 1)), step(Update(seq = 2, clear_chat_history = UpdateClearChatHistory(peer_id = peer)))))
+        enqueue(TEAM, 1, 78, SendMessageInput(message = "x", random_id = 78)); store(listOf(name(1, 78)))
+        assertFalse(asking(TEAM) { settle(it, row, GetMessagesResult(history(1), seq = 1)) }); assertEquals(listOf<Sending?>(Sending.OnItsWay), shown().map { it.sending })
+        assertTrue(asking(TEAM) { settle(it, named().single(), GetMessagesResult(seq = 2)) }); assertEquals(emptyList(), shown())
+    }
+
+    @Test fun `a line that nobody has to read shows in the chat list until something is deleted`() = store {
+        val quiet = Update(seq = 3, new_message = UpdateNewMessage(history(3).single().copy(service_message = MessageService(thread_backlink = MessageServiceThreadBacklink()), counts_as_unread = false)))
+        store(listOf(step(new(1, 1), new(2, 2), quiet))); assertEquals(3L, list().first().single().newest?.id); store(listOf(step(deleted(4, 1)))); assertEquals(2L, list().first().single().newest?.id)
+    }
+
+    @Test fun `a deleted message that was never stored is counted out too`() = store {
+        replaceAccount(person(1, "You"), listOf(page(chat(3, 3), 3, *history(3).toTypedArray())), 0, 200)
+        // The older messages were read after one of them had been deleted, and that is told later.
+        asking(TEAM) { newest(it, GetChatHistoryResult(history(3).filter { message -> message.id == 3L }, seq = 3), 1) }
+        asking(TEAM) { older(it, 3, GetChatHistoryResult(history(1), seq = 4), 50) }; assertEquals(3, unread()); store(listOf(step(deleted(4, 2)))); assertEquals(2, unread())
+        // One that came and went while we were away didn't count here.
+        store(listOf(step(Update(seq = 5, chat_skip_pts = UpdateChatSkipPts(TEAM)), new(6, 5), deleted(7, 4)))); assertEquals(3, unread())
     }
 
     @Test fun `what comes beside a page has its messages counted already`() = store {
@@ -116,13 +142,25 @@ class StoreTest {
         val now = users(setOf(BOB)).getValue(BOB); assertEquals(listOf("Robert", "rob", "Hello", null), listOf(now.first_name, now.username, now.bio, now.min))
     }
 
+    @Test fun `the main list has the chats that the person keeps open`() = store {
+        suspend fun set(how: (Dialog) -> Dialog): List<Long> { store(listOf(account(Update(chat_open = UpdateChatOpen(chat(0, null), how(dialog(0))))))); return list().first().map { it.chat.id } }
+        // Never opened, closed, and closed while it stays pinned.
+        for (not in listOf<(Dialog) -> Dialog>({ it.copy(open_ = null) }, { it.copy(open_ = false) }, { it.copy(open_ = false, pinned = true) }, { it.copy(archived = true) }, { it.copy(chat_list_hidden = true) })) {
+            assertEquals(emptyList(), set(not)); assertEquals(TEAM, chat(TEAM).first()?.chat?.id); assertEquals(listOf(TEAM), set { it })
+        }
+    }
+
+    @Test fun `a chat that isn't in the main list goes when the server's list no longer has it`() = store {
+        store(listOf(account(Update(chat_open = UpdateChatOpen(chat(0, null), dialog(0).copy(open_ = false, archived = true)))))); replaceAccount(person(1, "You"), listOf(GetChatsResult()), 9, 200); assertNull(chat(TEAM).first())
+    }
+
     @Test fun `moving a chat to a folder brings it back into the list`() = store {
         store(listOf(step(new(1, 1)), account(Update(dialog_archived = UpdateDialogArchived(peer, true))))); assertEquals(emptyList(), list().first())
         store(listOf(account(Update(dialog_folder = UpdateDialogFolder(dialogs = listOf(dialog(0).copy(pinned = true))))))); assertEquals(1, list().first().single().dialog.unread_count)
     }
 
-    @Test fun `a quiet line stays out of the chat list`() = store {
-        val quiet = Update(seq = 2, new_message = UpdateNewMessage(history(2).single().copy(service_message = MessageService())))
+    @Test fun `what is said in a call stays out of the chat list`() = store {
+        val quiet = Update(seq = 2, new_message = UpdateNewMessage(history(2).single().copy(service_message = MessageService(grid_transcript = MessageServiceGridTranscript()), counts_as_unread = false)))
         store(listOf(step(new(1, 1), quiet))); assertEquals(1L, list().first().single().newest?.id); assertEquals(1, unread()); assertEquals(listOf(2L, 1), shown().map { it.message.id })
         assertEquals(emptySet(), store(listOf(step(deleted(3, 1)))).gone); assertNull(list().first().single().newest)
     }
@@ -137,6 +175,61 @@ class StoreTest {
         }
         watching.cancel(); store.close()
         assertEquals(emptyList(), seen.filter { it.size != it.toSet().size }); assertEquals((1..41).toList(), seen.map { it.size }.distinct())
+    }
+
+    private fun edited(seq: Int, id: Long, text: String) = Update(seq = seq, edit_message = UpdateEditMessage(history(id).single().copy(message = text, rev = seq.toLong())))
+    private fun cleared(seq: Int) = Update(seq = seq, clear_chat_history = UpdateClearChatHistory(peer_id = peer))
+    private fun asOf(seq: Long, vararg ids: Long) = GetChatHistoryResult(history(*ids), seq = seq)
+
+    @Test fun `what changed while messages were asked for is on top of them`() = store {
+        val changes = listOf(step(edited(4, 2, "new"), deleted(5, 1), new(6, 4)), Step(null, 0, 0, listOf(Update(update_reaction = UpdateReaction(Reaction("+", BOB, 3, TEAM))))))
+        // The newest ones, of which only the last is here, and the ones before that.
+        replaceAccount(person(1, "You"), listOf(page(chat(3, 3), 1, *history(3).toTypedArray(), read = 2)), 0, 200)
+        asking(TEAM) { store(changes); assertTrue(newest(it, asOf(3, 1, 2, 3), 50)) }
+        fun List<chat.inline.core.data.Line>.all() = map { Triple(it.message.id, it.message.message, it.message.reactions?.reactions.orEmpty().size) }
+        val right = listOf(Triple(4L, "4", 0), Triple(3L, "3", 1), Triple(2L, "new", 0)); assertEquals(right, shown().all()); assertEquals(2, unread())
+        replaceAccount(person(1, "You"), listOf(page(chat(13, 3), 1, *history(3).toTypedArray(), read = 2)), 0, 300); asking(TEAM) { assertTrue(newest(it, asOf(13, 3), 1)) }
+        asking(TEAM) { store(listOf(step(edited(14, 2, "new"), deleted(15, 1)))); assertTrue(older(it, 3, asOf(13, 1, 2), 50)) }
+        assertEquals(listOf("3", "new"), shown().map { it.message.message }); assertTrue(lines(TEAM, 50).first().complete)
+    }
+
+    @Test fun `a reaction that was missed comes with the page, also for a message that was edited meanwhile`() = store {
+        store(listOf(step(new(1, 1), new(2, 2)))); val read = history(2).single().copy(reactions = MessageReactions(listOf(Reaction("+", BOB, 2, TEAM))))
+        asking(TEAM) { store(listOf(step(edited(3, 2, "new")))); assertTrue(newest(it, GetChatHistoryResult(listOf(read) + history(1), seq = 2), 50)) }
+        assertEquals("new" to 1, shown().first().message.let { it.message to it.reactions?.reactions?.size })
+    }
+
+    @Test fun `an edit of a sent message that comes before the message itself isn't lost`() = store {
+        enqueue(TEAM, 1, 77, SendMessageInput(message = "x", random_id = 77)); store(listOf(name(1, 77))); asking(TEAM) { newest(it, asOf(0), 50) }
+        asking(TEAM) { store(listOf(step(edited(1, 1, "new")))); assertTrue(settle(it, named().single(), GetMessagesResult(history(1), seq = 0))) }; assertEquals(listOf(77L to "new"), shown().map { it.key to it.message.message })
+    }
+
+    @Test fun `a message that is sent while the chat is read stays the same line on screen`() = store {
+        enqueue(TEAM, 1, 77, SendMessageInput(message = "x", random_id = 77))
+        asking(TEAM) { store(listOf(name(1, 77), step(new(1, 1, "x")))); assertTrue(newest(it, asOf(0), 50)) }; assertEquals(listOf(77L to 1L), shown().map { it.key to it.message.id })
+    }
+
+    @Test fun `messages from before the chat was cleared or read anew don't come back`() {
+        suspend fun Store.old(asked: chat.inline.core.data.Asked) { assertFalse(newest(asked, asOf(3, 1, 2, 3), 50)); assertFalse(older(asked, 3, asOf(3, 1, 2), 50)) }
+        store { store(listOf(step(new(1, 1), new(2, 2), new(3, 3)))); asking(TEAM) { store(listOf(step(cleared(4)))); old(it) }; assertEquals(emptyList(), shown()) }
+        // The new list has it without the message that came and went, and so has the chat by itself.
+        store {
+            store(listOf(step(new(1, 1), new(2, 2), new(3, 3))))
+            asking(TEAM) { store(listOf(step(new(4, 4)))); replaceAccount(person(1, "You"), listOf(page(chat(5, 3), 3, *history(3).toTypedArray())), 0, 200); old(it); assertTrue(newest(it, asOf(5, 1, 2, 3), 50)) }; assertEquals(listOf(3L, 2, 1), shown().map { it.message.id })
+        }
+        store {
+            store(listOf(step(new(1, 1), new(2, 2), new(3, 3))))
+            asking(TEAM) { store(listOf(step(new(4, 4)))); replaceChat(GetChatResult(chat(5, 3), dialog(3)), history(3).single(), justOne = true); old(it); assertTrue(newest(it, asOf(5, 1, 2, 3), 50)) }; assertEquals(listOf(3L, 2, 1), shown().map { it.message.id })
+        }
+    }
+
+    @Test fun `the message that the list shows says nothing about others`() = store {
+        for (one in listOf<suspend Store.() -> Unit>({ replaceAccount(person(1, "You"), listOf(page(chat(3, 3), 3, *history(3).toTypedArray())), 0, 200) }, { replaceChat(GetChatResult(chat(5, 3), dialog(3)), history(3).single(), justOne = true) })) {
+            one(); assertNull(lines(TEAM, 50).first().from); assertEquals(listOf(3L), shown().map { it.message.id })
+        }
+        // One that came and went doesn't make us ask for the chat again, and the very next one leaves nothing out.
+        assertEquals(emptySet(), store(listOf(step(deleted(6, 4)))).unclear); store(listOf(step(new(7, 5)))); assertEquals(5L, lines(TEAM, 50).first().from)
+        replaceChat(GetChatResult(chat(8, 3), dialog(3)), history(3).single(), justOne = true); store(listOf(step(new(9, 4)))); assertEquals(3L, lines(TEAM, 50).first().from); assertEquals(listOf(4L, 3), shown().map { it.message.id })
     }
 
     /** A new kind of update has to be placed: in the stream it is numbered in, or here among those without a number. */

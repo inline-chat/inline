@@ -4,6 +4,7 @@ import androidx.room3.Room
 import chat.inline.core.data.InlineDatabase
 import chat.inline.core.data.Sending
 import chat.inline.core.data.Store
+import chat.inline.core.engine.Bucket
 import chat.inline.core.engine.Conditions
 import chat.inline.core.engine.Ledger
 import chat.inline.core.engine.Link
@@ -17,6 +18,8 @@ import chat.inline.protocol.GetChatResult
 import chat.inline.protocol.GetChatsResult
 import chat.inline.protocol.Message
 import chat.inline.protocol.Method
+import chat.inline.protocol.RpcCall
+import chat.inline.protocol.InputPeer
 import chat.inline.protocol.Peer
 import chat.inline.protocol.PeerChat
 import chat.inline.protocol.RpcError
@@ -37,6 +40,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Cases that went wrong once, each as it was found. */
@@ -106,7 +110,7 @@ class TroubleTest {
 
     @Test fun `the only message we have is deleted`() = world {
         server.chat(11, "Other"); server.post(11, BOB, "old"); wait(60); repeat(5) { server.post(TEAM, BOB, "$it") }; start(); wait()
-        server.delete(TEAM, 5); wait(); assertEquals(listOf(TEAM, 11), ids()); assertEquals(listOf("3"), texts(TEAM)); assertEquals(4, unread()); assertFalse(Method.GET_THREAD_SUBTHREADS in server.calls)
+        server.delete(TEAM, 5); wait(); assertEquals(listOf(TEAM, 11), ids()); assertEquals(listOf("3"), texts(TEAM)); assertEquals(4, unread())
         assertEquals(listOf("0", "1", "2", "3"), opened(TEAM))
     }
 
@@ -131,7 +135,9 @@ class TroubleTest {
         // Its answer is lost, the change it made is read with the others, and asked again the server only gives its number.
         start(); wait(); server.loseAnswerTo = Method.SEND_MESSAGE; account.send(TEAM, "mine"); wait(1); repeat(3) { server.post(TEAM, BOB, "$it") }; wait(30)
         assertEquals(listOf("mine", "0", "1", "2"), texts(TEAM)); assertTrue(lines(TEAM).lines.all { it.sending == null })
-        server.loseAnswerTo = Method.SEND_MESSAGE; server.onSent = { chat, _ -> server.delete(chat, 5) }; account.send(TEAM, "gone at once"); wait(30); assertEquals(listOf("mine", "0", "1", "2"), texts(TEAM))
+        server.loseAnswerTo = Method.SEND_MESSAGE; server.onSent = { chat, _ -> server.onSent = { _, _ -> }; server.delete(chat, 5) }; account.send(TEAM, "gone at once"); wait(30)
+        // Deleted before it was sent again: the server doesn't know it any more and takes it as a new one.
+        assertEquals(listOf("mine", "0", "1", "2", "gone at once"), texts(TEAM)); assertTrue(lines(TEAM).lines.all { it.sending == null })
     }
 
     /** A frame arrives only when all of it is here, and everything else waits behind it. */
@@ -187,8 +193,8 @@ class TroubleTest {
     }
 
     @Test fun `a chat that became ours is read after a restart too`() = world {
-        start(); wait(); server.chat(20, "Old thread"); wait(100); server.refuse = { if (it.method == Method.GET_CHAT) RpcError.Code.INTERNAL_ERROR else null }
-        server.add(20); wait(); kill(); server.refuse = { null }; wait(100); start(); wait(); assertEquals(setOf(20L, TEAM), ids().toSet())
+        server.chat(20, "Ours once"); start(); wait(); server.removeFrom(20); wait(100); server.refuse = { if (it.method == Method.GET_CHATS) RpcError.Code.INTERNAL_ERROR else null }
+        server.addAgain(20); wait(); assertEquals(listOf(TEAM), ids()); kill(); server.refuse = { null }; wait(100); start(); wait(); assertEquals(setOf(20L, TEAM), ids().toSet()); assertNull(store.positions().missing)
     }
 
     @Test fun `the threads in a chat come back with it`() = world {
@@ -197,7 +203,7 @@ class TroubleTest {
         server.removeAndAdd(TEAM); wait(); assertEquals(all, ids().toSet())
         away(); server.removeAndAdd(TEAM); back(); assertEquals(all, ids().toSet())
         server.removeFrom(TEAM); wait(100); assertEquals(emptySet(), ids().toSet()); server.addAgain(TEAM); wait(); assertEquals(all, ids().toSet())
-        away(); server.removeFrom(TEAM); wait(100); server.addAgain(TEAM); server.refuse = { if (it.method == Method.GET_THREAD_SUBTHREADS) RpcError.Code.INTERNAL_ERROR else null }
+        away(); server.removeFrom(TEAM); wait(100); server.addAgain(TEAM); server.refuse = { if (it.method == Method.GET_CHATS) RpcError.Code.INTERNAL_ERROR else null }
         back(); kill(); server.refuse = { null }; start(); wait(); assertEquals(all, ids().toSet())
     }
 
@@ -206,32 +212,125 @@ class TroubleTest {
         assertEquals(listOf(14L), ids()); assertEquals(1, unread(14)); server.post(14, BOB, "y"); wait(); assertEquals(2, unread(14)); assertEquals(emptyList(), store.positions().unclear)
     }
 
-    @Test fun `joining a space with many chats doesn't hold up anything else`() = world {
+    @Test fun `chats that nobody opened are left alone`() = world {
+        start(); wait(); away(); val new = (100L..199).onEach { chat -> server.chat(chat, "New", open = false); server.add(chat); repeat(30) { server.post(chat, BOB, "x$it") } }; val before = server.calls.size; back()
+        // Asking the server for one would put it into the person's lists.
+        new.forEach { server.post(it, BOB, "y") }; wait(60); assertEquals(listOf(TEAM), ids()); assertEquals(setOf(Bucket.Account, Bucket.Chat(TEAM)), store.positions().buckets.keys); assertFalse(Method.GET_CHAT in server.calls.drop(before))
+        // Whoever opens one gets all of its messages, and it stays out of the main list until the person puts it there.
+        val open = test.backgroundScope.launch { account.watch(199) }; wait(); assertEquals("y", texts(199).last()); assertTrue(texts(199).size >= 20); assertEquals(listOf(TEAM), ids())
+        server.openElsewhere(199); wait(); assertEquals(setOf(199L, TEAM), ids().toSet()); server.openElsewhere(199, false); wait(); assertEquals(listOf(TEAM), ids()); open.cancel()
+    }
+
+    @Test fun `many chats that were opened don't hold up anything else`() = world {
         start(); wait(); val asked = ArrayList<Boolean>(); server.refuse = { call -> call.getChat?.let { asked += it.include_recent_messages }; null }
         server.later = { answer -> test.backgroundScope.launch { delay(300); answer() } }
         server.pushing = false
-        val new = (100L..199).onEach { chat -> server.chat(chat, "New"); repeat(30) { server.post(chat, BOB, "x$it") } }; server.pushing = true; new.forEach { server.add(it) }
-        server.pushing = false; server.post(TEAM, BOB, "a"); server.pushing = true; server.post(TEAM, BOB, "b"); delay(1_000); assertEquals(listOf("a", "b"), texts(TEAM))
+        val new = (100L..199).onEach { chat -> server.chat(chat, "New"); repeat(30) { server.post(chat, BOB, "x$it") } }; server.pushing = true; new.forEach { server.openElsewhere(it) }
+        server.pushing = false; server.post(TEAM, BOB, "a"); server.pushing = true; val watching = test.backgroundScope.launch { account.watch(TEAM) }; server.post(TEAM, BOB, "b"); delay(1_000); assertEquals(listOf("a", "b"), texts(TEAM)); watching.cancel()
         // Whoever opens one doesn't wait for the others, and gets all of its messages.
         val open = test.backgroundScope.launch { account.watch(199) }; delay(1_500); assertTrue(texts(199).size >= 20); open.cancel()
         wait(60); assertEquals((new + TEAM).toSet(), ids().toSet()); assertEquals(setOf("x29"), new.map { chat -> account.chats.first().single { it.chat.id == chat }.newest?.message }.toSet())
         assertEquals(1, asked.count { it }); assertEquals(listOf("x29"), texts(150)); assertFalse(lines(150).complete)
     }
 
+    @Test fun `the chat on screen goes first, whatever else was missed`() = world {
+        val many = (100L..299).onEach { server.chat(it, "Chat"); server.post(it, BOB, "old") }; start(); wait(); away(); (many + TEAM).forEach { server.post(it, BOB, "new") }
+        server.later = { answer -> test.backgroundScope.launch { delay(500); answer() } }
+        val watching = test.backgroundScope.launch { account.watch(TEAM) }; back(2); assertEquals(listOf("new"), texts(TEAM)); assertTrue(many.count { "new" in texts(it) } < 20); watching.cancel()
+        wait(60); assertEquals(setOf("new"), many.map { texts(it).last() }.toSet())
+    }
+
+    @Test fun `chats that can't be read hold nothing up`() = world {
+        start(); wait(); val broken = (100L..109).onEach { server.chat(it, "Broken") }; server.chat(110, "Whole"); server.refuse = { if (it.getChat?.peer_id?.chat?.chat_id in broken) RpcError.Code.INTERNAL_ERROR else null }
+        (broken + 110).forEach { server.openElsewhere(it) }; wait(10); assertTrue(110 in here(110)); server.refuse = { null }; wait(120); assertEquals((broken + 110 + TEAM).toSet(), ids().toSet())
+    }
+
+    @Test fun `what the account changed while a chat was read stays changed`() {
+        // The answer is from before the change and comes after it, whether it has the whole chat, its changes or a page of the list.
+        for (asked in listOf(Method.GET_CHAT, Method.GET_UPDATES, Method.GET_CHATS)) for (change in listOf<World.() -> Unit>({ server.openElsewhere(20, false) }, { server.archiveElsewhere(20) })) world {
+            var held: (() -> Unit)? = null; if (asked != Method.GET_CHAT) { server.chat(20, "Two"); server.post(20, BOB, "x") }
+            start(); wait(); if (asked == Method.GET_CHATS) { server.removeFrom(20); wait() }
+            server.later = { if (server.calls.last() == asked && held == null) held = it else it() }
+            when (asked) {
+                Method.GET_CHAT -> { server.chat(20, "Two"); server.post(20, BOB, "x"); server.openElsewhere(20) }
+                Method.GET_UPDATES -> { server.pushing = false; server.post(20, BOB, "y"); server.pushing = true; server.post(20, BOB, "z") }
+                else -> server.addAgain(20)
+            }
+            delay(100); server.later = { it() }; assertTrue(held != null, "$asked wasn't asked"); change(); delay(100); held(); wait()
+            assertEquals(listOf(TEAM), ids(), "$asked"); assertEquals(server.messages(20).last().second, texts(20).last()); assertEquals(server.unread(20), unread(20))
+        }
+    }
+
+    /** Holds back the first answer to [method] from now on, or the refusal. */
+    private fun World.hold(method: Method, about: (InputPeer?) -> Boolean = { true }): () -> Unit {
+        var held: (() -> Unit)? = null; var last: RpcCall? = null; server.refuse = { last = it; null }
+        server.later = { val call = last!!; if (call.method == method && held == null && about(call.getChat?.peer_id ?: call.getUpdates?.bucket?.chat?.peer_id)) held = it else it() }
+        return { server.later = { it() }; held!!() }
+    }
+
+    @Test fun `what the account changed while a chat was read for the first time stays changed`() = world {
+        // Nothing is stored of the chat yet that the change could be written to.
+        server.chat(20, "Two", open = false); start(); wait(); val release = hold(Method.GET_CHAT); val watching = test.backgroundScope.launch { account.watch(20) }; wait(1)
+        server.archiveElsewhere(20); wait(1); release(); wait(); assertEquals(true, dialog(20).archived); watching.cancel()
+    }
+
+    @Test fun `what changes while the whole account is read is not forgotten`() = world {
+        // All of this without a new connection, which would find it anyway.
+        server.chat(20, "Two"); server.longest = 5; start(); wait(); server.pushing = false; repeat(8) { server.openElsewhere(20, it % 2 == 1) }; server.pushing = true
+        val release = hold(Method.GET_CHATS); server.openElsewhere(20); wait(); server.openElsewhere(20, false); wait(); release(); wait(); assertEquals(listOf(TEAM), ids())
+    }
+
+    @Test fun `a message to a chat that is just coming is not forgotten`() = world {
+        server.chat(20, "Two"); server.post(20, BOB, "a"); start(); wait(); server.removeFrom(20); wait()
+        val release = hold(Method.GET_CHATS); server.addAgain(20); wait(); server.post(20, BOB, "b"); wait(); release(); wait(); assertEquals("b", texts(20).last()); assertEquals(2, unread(20))
+    }
+
+    @Test fun `a no from before the chat came back doesn't count`() = world {
+        // Someone has it open, or a thread in it, while it is away.
+        server.chat(20, "Two"); server.chat(22, "Thread", parent = 20); listOf(20L, 22L).forEach { server.post(it, BOB, "a") }; start(); wait()
+        for (open in listOf(20L, 22L)) {
+            server.removeFrom(20); wait(); val release = hold(Method.GET_CHAT) { it?.chat?.chat_id == open }; val watching = test.backgroundScope.launch { account.watch(open) }; wait(1)
+            server.addAgain(20); wait(1); release(); wait(); assertEquals(setOf(TEAM, 20L, 22L), ids().toSet(), "with $open on screen"); server.post(open, BOB, "b$open"); wait(); assertEquals("b$open", texts(open).last()); watching.cancel()
+        }
+    }
+
+    @Test fun `an answer from before the whole account was read brings nothing back`() = world {
+        server.longest = 5; server.chat(20, "Two"); start(); wait(); away(); repeat(8) { server.post(20, BOB, "$it"); server.openElsewhere(TEAM, it % 2 == 1) }
+        val chat = hold(Method.GET_CHAT) { it?.chat?.chat_id == 20L }; val later = server.later; var me: (() -> Unit)? = null; server.later = { if (server.calls.last() == Method.GET_ME) me = it else later(it) }
+        back(); server.pushing = false; server.removeFrom(20); server.pushing = true; me!!(); wait(); assertEquals(listOf(TEAM), ids()); chat(); wait(); assertEquals(listOf(TEAM), ids())
+    }
+
+    @Test fun `a chat on screen that was taken away and given back has its messages`() = world {
+        repeat(10) { server.post(TEAM, BOB, "$it") }; start(); wait(); val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait(); assertEquals(10, texts(TEAM).size)
+        server.removeAndAdd(TEAM); wait(); assertEquals(10, texts(TEAM).size); watching.cancel()
+    }
+
+    @Test fun `the list is looked through once, after everything that happened`() = world {
+        repeat(200) { server.chat(100L + it, "Chat") }; start(); wait(); away(); repeat(9) { server.removeAndAdd(299L - it); repeat(90) { i -> server.openElsewhere(TEAM, i % 2 == 1) } }
+        server.later = { answer -> test.backgroundScope.launch { delay(100); answer() } }; val before = server.calls.size; back(30)
+        assertEquals(server.kept(), ids().toSet()); assertEquals(1, server.calls.drop(before).count { it == Method.GET_CHATS })
+    }
+
+    @Test fun `a chat opened while the account has much to read doesn't wait for it`() = world {
+        start(); wait(); server.chat(20, "Two", open = false); server.post(20, BOB, "x"); away(); repeat(900) { server.openElsewhere(TEAM, it % 2 == 1) }
+        server.later = { answer -> test.backgroundScope.launch { delay(1_000); answer() } }
+        val open = test.backgroundScope.launch { account.watch(20) }; back(4); assertEquals(listOf("x"), texts(20)); open.cancel(); wait(60); assertEquals(server.kept(), ids().toSet())
+    }
+
     @Test fun `a chat opened while it is first read has its messages`() = world {
         start(); wait(); server.pushing = false; server.chat(20, "Old"); repeat(10) { server.post(20, BOB, "$it") }; server.pushing = true; wait(100); var held: (() -> Unit)? = null
         server.later = { if (server.calls.last() == Method.GET_MESSAGES && held == null) held = it else it() }
-        server.add(20); wait(); val open = test.backgroundScope.launch { account.watch(20) }; wait(); held!!(); wait(); assertEquals(10, texts(20).size); open.cancel()
+        server.openElsewhere(20); wait(); val open = test.backgroundScope.launch { account.watch(20) }; wait(); held!!(); wait(); assertEquals(10, texts(20).size); open.cancel()
     }
 
-    @Test fun `removed while the chat is stored for the first time`() = world {
-        for (removed in listOf(20L, 14L)) {
-            // Both ways out: from the chat itself, and from the one that the thread is in.
-            server.chat(20, "Two"); server.chat(14, "Thread", parent = 20); kill(); start(ledger = { Sluggish(it) }); wait(20)
-            server.chat(21, "New", parent = if (removed == 20L) null else 20L); wait(100)
-            var held: (() -> Unit)? = null; server.later = { if (server.calls.last() == Method.GET_THREAD_SUBTHREADS && held == null) held = it else it() }
-            server.add(21); wait(); server.post(TEAM, BOB, "x"); delay(10); held!!(); delay(10); server.removeFrom(if (removed == 20L) 21 else 20); wait(20)
-            assertEquals(server.told(), ids().toSet()); server.later = { it() }
+    @Test fun `removed while the chat is stored for the first time`() {
+        // Both ways in: opened on another device, and found in the list. Both ways out: from the chat itself, and from the one that the thread is in.
+        for (asked in listOf(Method.GET_CHAT, Method.GET_CHATS)) for (thread in listOf(false, true)) world {
+            val left = if (thread) 20L else 21L; server.chat(20, "Two"); if (asked == Method.GET_CHATS) { server.chat(21, "New", parent = 20L.takeIf { thread }); server.removeFrom(left) }
+            start(ledger = { Sluggish(it) }); wait(20); var held: (() -> Unit)? = null; server.later = { if (server.calls.last() == asked && held == null) held = it else it() }
+            if (asked == Method.GET_CHAT) { server.chat(21, "New", parent = 20L.takeIf { thread }); server.openElsewhere(21) } else server.addAgain(left)
+            wait(); assertTrue(held != null, "$asked wasn't asked"); server.post(TEAM, BOB, "x"); delay(10); held(); delay(10); server.removeFrom(left); wait(20)
+            assertEquals(server.kept(), ids().toSet(), "$asked, thread: $thread"); assertEquals(server.ours(), here(TEAM, 20, 21).toSet())
         }
     }
 
@@ -239,7 +338,157 @@ class TroubleTest {
     private class Sluggish(private val store: Ledger) : Ledger by store {
         private val one = Mutex()
         override suspend fun store(steps: List<Step>) = one.withLock { delay(50); store.store(steps) }
-        override suspend fun replaceChat(chat: GetChatResult, threads: Collection<Long>) = one.withLock { delay(50); store.replaceChat(chat, threads) }
+        override suspend fun replaceChat(chat: GetChatResult, newest: Message?, justOne: Boolean) = one.withLock { delay(50); store.replaceChat(chat, newest, justOne) }
+        override suspend fun add(page: GetChatsResult, missing: Long?) = one.withLock { delay(50); store.add(page, missing) }
+    }
+
+    @Test fun `a direct chat that was started on another device appears with what is written in it`() = world {
+        start(); wait(); server.chat(21, "", with = person(3, "Carol")); server.post(21, 1, "hi Carol"); wait(); assertEquals(listOf(21L, TEAM), ids()); server.post(21, 3, "hi"); wait(); assertEquals(1, unread(21))
+        // The same while there is no connection, and while the whole account is read.
+        away(); server.chat(22, "", with = person(4, "Dan")); server.post(22, 4, "hi"); back(); assertEquals(server.kept(), ids().toSet())
+    }
+
+    @Test fun `a direct chat that starts while the whole account is read is not forgotten`() = world {
+        var held: (() -> Unit)? = null; server.later = { if (server.calls.last() == Method.GET_CHATS && held == null) held = it else it() }
+        start(); wait(1); server.chat(21, "", with = person(3, "Carol")); server.post(21, 1, "hi Carol"); held!!(); wait(); assertEquals(server.kept(), ids().toSet())
+    }
+
+    @Test fun `a chat in which an agent is writing opens and pages back like any other`() = world {
+        repeat(130) { server.post(TEAM, BOB, "$it") }; start(); wait()
+        server.later = { answer -> test.backgroundScope.launch { delay(400); answer() } }; var writing = 0
+        test.backgroundScope.launch { while (true) { delay(150); server.edit(TEAM, 130, "129 ${++writing}") } }; val watching = test.backgroundScope.launch { account.watch(TEAM) }
+        wait(3); assertEquals((80..128).map { "$it" }, texts(TEAM, 200).dropLast(1)); account.older(TEAM, lines(TEAM, 200)); assertEquals((30..128).map { "$it" }, texts(TEAM, 200).dropLast(1))
+        assertEquals("129 $writing", texts(TEAM).last()); watching.cancel()
+    }
+
+    @Test fun `what was said in a call before the chat was opened is all there`() {
+        // Its lines aren't what the list shows, so nothing says that there are any. Some come before the app looks, some after.
+        for (live in listOf(0, 70)) world {
+            server.post(TEAM, BOB, "written"); repeat(120) { server.said(TEAM, BOB, "$it") }; start(); wait(); assertEquals(1L, account.chat(TEAM).first()?.newest?.id)
+            repeat(live) { server.said(TEAM, BOB, "${120 + it}") }; wait(); assertEquals("written", if (live == 0) texts(TEAM).single() else account.chat(TEAM).first()?.newest?.message)
+            val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait(); repeat(5) { account.older(TEAM, lines(TEAM, 500)) }; watching.cancel()
+            assertEquals(listOf("written") + List(120 + live) { "$it" }, texts(TEAM, 500)); assertTrue(lines(TEAM, 500).complete); assertEquals(1, unread())
+        }
+    }
+
+    @Test fun `a chat that is taken and given back while it waits to be read misses nothing`() = world {
+        val others = (20L..26).onEach { server.chat(it, "$it") }; server.post(TEAM, BOB, "before"); start(); wait(); away()
+        for (chat in others + TEAM) server.post(chat, BOB, "while away"); server.removeAndAdd(TEAM)
+        // The chats' answers take long, those about the account and the list don't.
+        val chats = ArrayList<() -> Unit>(); var last: RpcCall? = null; server.refuse = { last = it; null }; server.later = { if (last?.getUpdates?.bucket?.chat != null) chats += it else it() }
+        back(1); server.post(TEAM, BOB, "after"); wait(1); server.later = { it() }; chats.forEach { it() }; wait(); assertEquals("after", account.chat(TEAM).first()?.newest?.message)
+    }
+
+    @Test fun `the messages of a chat are asked for once when its changes are still on their way`() = world {
+        start(); val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait(); away(); server.post(TEAM, BOB, "x"); slow(Method.GET_UPDATES, 300); server.calls.clear(); back()
+        assertEquals(listOf("x"), texts(TEAM)); assertEquals(1, server.calls.count { it == Method.GET_CHAT_HISTORY }); watching.cancel()
+    }
+
+    @Test fun `an open chat is whole again after everything was read anew`() = world {
+        repeat(80) { server.post(TEAM, BOB, "$it") }; val watching = test.backgroundScope.launch { account.watch(TEAM) }; start(); wait(); assertEquals((30..79).map { "$it" }, texts(TEAM, 100))
+        away(); server.longest = 5; repeat(30) { server.openElsewhere(TEAM, it % 2 == 1); server.post(TEAM, BOB, "${80 + it}") }; back(); assertEquals((10..109).map { "$it" }, texts(TEAM, 100)); watching.cancel()
+    }
+
+    @Test fun `a thread that we are taken out of goes, and comes back when we are added again`() {
+        // It is in a chat of others, so nothing names it as a chat that we left or joined.
+        for (away in listOf(false, true)) world {
+            server.chat(12, "Thread", parent = 900); server.chat(13, "In it", parent = 12); server.post(12, BOB, "one"); server.post(13, BOB, "ours"); start(); wait(); if (away) away()
+            server.takeOut(12); if (away) back(); wait(); assertEquals(setOf(TEAM, 13), ids().toSet()); if (away) away()
+            server.putBack(12); if (away) back(); wait(); server.post(12, BOB, "two"); wait(); assertEquals(server.kept(), ids().toSet()); assertEquals("two", account.chat(12).first()?.newest?.message)
+            kill(); start(); wait(); server.post(13, BOB, "still"); wait(); assertEquals("still", account.chat(13).first()?.newest?.message)
+        }
+    }
+
+    @Test fun `what has no number isn't lost while everything is read anew`() = world {
+        repeat(3) { server.post(TEAM, BOB, "$it") }; server.chat(20, "Two", space = 5); start(); val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait()
+        slow(Method.GET_CHATS, 2_000); server.deleteSpace(5); wait(1); server.react(TEAM, 1, BOB, "+"); wait(); assertEquals(1, lines(TEAM).lines.last().message.reactions?.reactions?.size); watching.cancel()
+    }
+
+    @Test fun `everything is read once after a connection that ended in the middle of it`() = world {
+        server.chat(20, "Two", space = 5); server.chat(21, "Three"); start(); wait(); away(); server.deleteSpace(5); server.loseAnswerTo = Method.GET_ME
+        // On the next connection a change comes before anything was asked.
+        server.onOpen = { if (server.calls.contains(Method.GET_ME)) { server.onOpen = {}; server.calls.clear(); server.openElsewhere(21, false) } }
+        server.calls.clear(); back(30); assertEquals(1, server.calls.count { it == Method.GET_ME }); assertEquals(server.kept(), ids().toSet())
+    }
+
+    @Test fun `a message that went with those before a day is gone here too`() = world {
+        // Written in the last half of a second, the server says it was the next one, and deletes it with those before that.
+        start(); wait(); server.post(TEAM, BOB, "kept?"); delay(700); val late = server.post(TEAM, BOB, "late"); delay(20_000); server.clear(TEAM, before = late.date); wait()
+        assertEquals(server.messages(TEAM).map { it.second }, texts(TEAM)); assertEquals(server.newest(TEAM), account.chat(TEAM).first()?.newest?.id); assertEquals(server.unread(TEAM), unread())
+    }
+
+    @Test fun `the list shows what was written before a long call`() = world {
+        val old = server.post(TEAM, BOB, "old"); val last = server.post(TEAM, BOB, "last"); repeat(150) { server.said(TEAM, BOB, "$it") }; start(); val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait()
+        server.delete(TEAM, last.id); wait(); assertEquals("old", account.chat(TEAM).first()?.newest?.message)
+        // It doesn't say that what is between is here as well.
+        assertTrue(lines(TEAM, 500).from!! > old.id); while (!lines(TEAM, 500).complete) account.older(TEAM, lines(TEAM, 500)); assertEquals(listOf("old") + List(150) { "$it" }, texts(TEAM, 500)); watching.cancel()
+    }
+
+    @Test fun `a thread that was moved out of a space stays when the space goes`() {
+        // Away or not: nobody says that the thread in it went along.
+        for (away in listOf(true, false)) world {
+            server.chat(12, "Moved", space = 5); server.chat(13, "In it", space = 5, parent = 12); server.chat(14, "Stays", space = 5); start(); wait(); away()
+            server.move(12, null); if (!away) back(); server.deleteSpace(5); if (away) back(); wait()
+            assertEquals(server.kept(), ids().toSet()); server.post(13, BOB, "still here"); wait(); assertEquals("still here", account.chat(13).first()?.newest?.message); away()
+        }
+    }
+
+    @Test fun `a direct chat that is opened for us without a number is in the list`() = world {
+        server.chat(21, "", with = person(3, "Carol"), open = false); start(); wait(); assertEquals(setOf(TEAM), ids().toSet()); server.announce(21, made = false); wait(); assertEquals(server.kept(), ids().toSet())
+    }
+
+    @Test fun `an empty direct chat that the server says was made is in the list`() = world {
+        start(); wait(); server.chat(21, "", with = person(3, "Carol")); server.announce(21); wait(); assertEquals(server.kept(), ids().toSet())
+    }
+
+    @Test fun `a chat that was archived or read elsewhere while it was fetched is that here too`() {
+        for (carol in listOf(null, person(3, "Carol"))) for (change in listOf<World.() -> Unit>({ server.archiveElsewhere(21) }, { server.readElsewhere(21) })) world {
+            start(); wait(); val chat = ArrayList<() -> Unit>(); val list = ArrayList<() -> Unit>()
+            server.later = { when (server.calls.last()) { Method.GET_CHAT -> chat += it; Method.GET_CHATS -> list += it; else -> it() } }
+            server.chat(21, "", with = carol); server.post(21, 3, "hi"); if (carol == null) { server.add(21); test.backgroundScope.launch { account.watch(21) } }; wait(1); change(); wait(1)
+            server.later = { it() }; chat.forEach { it() }; wait(1); list.forEach { it() }; wait(); assertEquals(server.kept(), ids().toSet()); assertEquals(server.unread(21), unread(21))
+        }
+    }
+
+    @Test fun `what comes while an answer that brings nothing is on its way isn't forgotten`() = world {
+        server.chat(20, "Two", open = false); start(); wait()
+        // Whether that is a change of the chat or of the account can't be told, so both are looked at.
+        val release = hold(Method.GET_UPDATES) { it == null }; server.joinedBy(TEAM, 3); delay(50); server.openElsewhere(20); delay(50); release(); wait(); assertEquals(server.kept(), ids().toSet())
+        // The same when what comes doesn't say what it is, and when it is the second time.
+        val again = hold(Method.GET_UPDATES) { it == null }; server.joinedBy(TEAM, 4); delay(50); server.pushing = false; server.openElsewhere(20, false); server.pushing = true; server.joinedBy(TEAM, 5); delay(50); again(); wait(); assertEquals(server.kept(), ids().toSet())
+    }
+
+    @Test fun `chats that nobody opened are left alone also while the list is looked through`() = world {
+        start(); wait(); val others = (100L..140).onEach { server.chat(it, "Public", open = false) }
+        server.refuse = { if (it.method == Method.GET_CHATS) RpcError.Code.INTERNAL_ERROR else null }; server.chat(500, "New"); server.add(500); wait(1); kill(); server.refuse = { null }
+        others.forEach { server.post(it, BOB, "x") }; server.calls.clear(); start(); wait(); assertEquals(server.kept(), ids().toSet()); assertEquals(0, server.calls.count { it == Method.GET_CHAT })
+    }
+
+    @Test fun `a chat in which nothing counts as its newest message still has older ones`() = world {
+        server.post(TEAM, BOB, "gone"); repeat(60) { server.note(TEAM, "$it") }; server.delete(TEAM, 1); start(); wait()
+        val watching = test.backgroundScope.launch { account.watch(TEAM) }; wait(); watching.cancel(); assertEquals(false, lines(TEAM).complete)
+        account.older(TEAM, lines(TEAM, 100)); assertEquals(List(60) { "$it" }, texts(TEAM, 100)); assertTrue(lines(TEAM, 100).complete)
+        // The same when the chat is read whole, which brings a hundred.
+        server.chat(20, "Two", open = false); repeat(120) { server.note(20, "$it") }; val other = test.backgroundScope.launch { account.watch(20) }; wait(); other.cancel(); assertEquals(false, lines(20, 200).complete)
+    }
+
+    @Test fun `the first message of a chat shows without a connection`() = world {
+        start(); wait(); server.post(TEAM, BOB, "first"); wait(); away(); assertEquals(listOf("first"), texts(TEAM))
+    }
+
+    @Test fun `a late answer about a thread doesn't bring back the chat it is in`() {
+        for (away in listOf<World.() -> Unit>({ server.openElsewhere(20, false) }, { server.archiveElsewhere(20) })) world {
+            server.chat(20, "Two"); server.chat(22, "Thread", parent = 20); start(); wait(); server.pushing = false; server.post(22, BOB, "a"); server.pushing = true
+            var held: (() -> Unit)? = null; server.later = { if (server.calls.last() == Method.GET_UPDATES && held == null) held = it else it() }
+            server.post(22, BOB, "b"); wait(1); away(); wait(1); held!!(); wait(); assertEquals(setOf(TEAM, 22), ids().toSet()); assertEquals(listOf("a", "b"), texts(22))
+        }
+    }
+
+    @Test fun `what is deleted of the messages we don't have is counted by the server`() = world {
+        server.post(TEAM, BOB, "a"); server.post(TEAM, 1, "from my other device"); server.note(TEAM, "named"); server.post(TEAM, BOB, "b"); server.post(TEAM, BOB, "c"); start(); wait(); assertEquals(3, unread())
+        server.delete(TEAM, 2); server.delete(TEAM, 3); wait(); assertEquals(3, unread()); server.delete(TEAM, 1); wait(); assertEquals(2, unread())
+        // What was read already counts for nothing: no need to ask.
+        server.post(TEAM, BOB, "d"); wait(); server.readElsewhere(TEAM); wait(); server.calls.clear(); server.delete(TEAM, 4); wait(); assertEquals(0, unread()); assertEquals(emptyList(), server.calls.toList())
     }
 
     @Test fun `a direct chat is read under the person's name`() = world {
@@ -250,7 +499,7 @@ class TroubleTest {
     /** With real threads. SQLite takes the whole process down when it is closed under a reader. */
     @Test fun `closing while the screens read`() = runBlocking(Dispatchers.Default) {
         val chats = List(1_500) { Chat(id = it + 1L, title = "Chat $it", seq = 1, last_msg_id = 1, peer_id = Peer(chat = PeerChat(it + 1L))) }
-        val page = GetChatsResult(chats.map { Dialog(peer = it.peer_id, chat_id = it.id) }, chats, messages = chats.map { Message(id = 1, chat_id = it.id, message = "x") })
+        val page = GetChatsResult(chats.map { Dialog(peer = it.peer_id, chat_id = it.id, open_ = true) }, chats, messages = chats.map { Message(id = 1, chat_id = it.id, message = "x") })
         repeat(25) {
             val store = Store(InlineDatabase.open(Room.inMemoryDatabaseBuilder<InlineDatabase>(), Dispatchers.IO), Dispatchers.Default)
             val screens = listOf(launch { store.list().collect {} }, launch { store.lines(1, 50).collect {} }, launch { store.chat(1).collect {} })
