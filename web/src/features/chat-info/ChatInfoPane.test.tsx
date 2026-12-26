@@ -116,6 +116,18 @@ describe("ChatInfoPane", () => {
     expect(document.activeElement).toBe(row())
   })
 
+  it("gives the focus to the list after the question about a removal, when nothing had it", async () => {
+    const { t, m, container } = await setup()
+    t.core.setSpaceMembers(toSpaceId("7"), [{ userId: me, role: "owner" }, { userId: uid(2) }, { userId: uid(3) }])
+    await t.flush()
+    update(() => m.members.requestRemove(m.members.ids.peek().find((key) => m.members.canRemove(key))!))
+    await t.flush()
+    update(() => {})
+    const alert = container.querySelector<HTMLDialogElement>('dialog[role="alertdialog"][open]')!
+    update(() => [...alert.querySelectorAll("button")].find((item) => item.textContent === "Cancel")!.click())
+    expect(document.activeElement?.getAttribute("role")).toBe("listbox")
+  })
+
   it("says who is a bot under the name, and what somebody is in the space at the row's end", async () => {
     const { t, container } = await setup()
     t.core.setSpaceMembers(toSpaceId("7"), [{ userId: me, role: "owner" }, { userId: uid(2), role: "admin" }, { userId: uid(3) }])

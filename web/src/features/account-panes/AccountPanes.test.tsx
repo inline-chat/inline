@@ -8,7 +8,7 @@ import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
-import { BotsSection, DeviceSessions, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
+import { BotsSection, DeviceSessions, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
 
 const me = userId("1")
 const ada = userId("2")
@@ -56,8 +56,9 @@ const show = async (view: () => JSX.Element) => {
   mounted = mount(view)
   await settle()
 }
+/** Not one of an alert that is closed. */
 const button = (text: string, root: ParentNode = document) => {
-  const found = [...root.querySelectorAll("button")].find((item) => item.textContent?.trim() === text)
+  const found = [...root.querySelectorAll("button")].find((item) => item.textContent?.trim() === text && !item.closest("dialog:not([open])"))
   if (!found) throw new Error(`No button "${text}"`)
   return found
 }
@@ -201,6 +202,82 @@ describe("a page whose subject is not there", () => {
     h.core.setUsers([{ kind: "user", id: userId("999"), firstName: "Nia" }])
     await settle()
     expect(document.body.textContent).toBe("NNiaSend Message")
+  })
+})
+
+describe("the focus around a form inside a page", () => {
+  const input = (name: string) => document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
+  const type = (name: string, text: string) =>
+    update(() => {
+      input(name).value = text
+      input(name).dispatchEvent(new InputEvent("input", { bubbles: true }))
+    })
+  /** What a press by mouse does: the focus, then the click. */
+  const click = async (text: string) => {
+    button(text).focus()
+    await press(button(text))
+  }
+
+  it("is the first field of a new group, keeps no old error, and goes back to the button", async () => {
+    h.core.setSpaceMembers(team, [{ userId: me, role: "owner" }, { userId: ada }])
+    await show(() => <SpacePane session={session} spaceId={team} />)
+    await click("New Group…")
+    expect(document.activeElement).toBe(input("name"))
+    await click("Create Group")
+    expect(document.body.textContent).toContain("Give the group a name.")
+    expect(document.activeElement).toBe(input("name"))
+    type("name", "design")
+    expect(document.body.textContent).not.toContain("Give the group a name.")
+    type("name", "")
+    await click("Create Group")
+    await click("Cancel")
+    expect(document.activeElement).toBe(button("New Group…"))
+    await click("New Group…")
+    expect(document.body.textContent).not.toContain("Give the group a name.")
+    type("name", "design")
+    await click("Create Group")
+    await answer({ status: "rejected", reason: "server", message: "Not now." })
+    expect(document.activeElement).toBe(input("name"))
+    await click("Create Group")
+    await answer({ status: "confirmed" })
+    await settle()
+    expect(document.activeElement).toBe(button("New Group…"))
+  })
+
+  it("is the first field of a new bot, whose refusal goes with the form", async () => {
+    await show(() => <BotsSection session={session} />)
+    await click("New Bot…")
+    expect(document.activeElement).toBe(input("name"))
+    type("name", "Helper")
+    type("username", "helper")
+    await click("Create Bot")
+    expect(document.body.textContent).toContain("The username ends in")
+    await click("Cancel")
+    expect(document.body.textContent).not.toContain("The username ends in")
+    expect(document.activeElement).toBe(button("New Bot…"))
+  })
+
+  it("is the first person who may be left out when a thread is made private", async () => {
+    const id = chatId("10")
+    h.core.setChat({ kind: "chat", id, title: "Plan", createdBy: me, spaceId: team, isPublic: true })
+    h.core.setSpaceMembers(team, [{ userId: me, role: "owner" }, { userId: ada }])
+    session.client.subscribe({ kind: "chat", chatId: id })
+    await show(() => <ThreadSettings session={session} chatId={id} title="Plan" renaming={signal<ChatID | undefined>(undefined)} onDeleted={() => {}} />)
+    await click("Make Private…")
+    expect((document.activeElement as HTMLInputElement).value).toBe(ada)
+    await click("Cancel")
+    expect(document.activeElement).toBe(button("Make Private…"))
+  })
+
+  it("is back on Save, or in a field after a refusal, once a profile was sent", async () => {
+    vi.spyOn(session.me, "get").mockReturnValue({ kind: "user", id: me, firstName: "Mo", username: "mo" })
+    await show(() => <ProfileEditor session={session} />)
+    await click("Save")
+    await answer({ status: "rejected", reason: "server", message: "Not now." })
+    expect(document.activeElement).toBe(input("firstName"))
+    await click("Save")
+    await answer({ status: "confirmed" })
+    expect(document.activeElement).toBe(button("Save"))
   })
 })
 

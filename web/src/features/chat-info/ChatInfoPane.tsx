@@ -117,7 +117,7 @@ function ParticipantsPanel(props: { model: ChatInfoModel }) {
         </Show>
         <Show when={!empty()} fallback={<p {...stylex.attrs(styles.note)}>No one has been added yet.</p>}>
           <ContextMenuArea controller={props.model.participantMenu}>
-            <div ref={attach(props.model.list.root)} {...sx(styles.list, addRow() && styles.listAfterAdd)}>
+            <div ref={[attach(props.model.list.root), attach(props.model.memberListPart)]} {...sx(styles.list, addRow() && styles.listAfterAdd)}>
               <For each={ids()}>{(key) => <ParticipantRow model={props.model} id={key} />}</For>
             </div>
           </ContextMenuArea>

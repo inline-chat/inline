@@ -35,6 +35,7 @@ import { ChatExitLauncher } from "../chat/ChatExitDialog"
 import { AddPeopleBody } from "../chat-info"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { ActionForm, BotList, Confirmation, DeviceList, type ServerList, SpaceGroups, SpaceInvites, ThreadPlacement, UserProfile } from "./form-model"
+import { type FormSubmitEvent, InlineForm, InlineForms, submitKeepingFocus } from "./InlineForm"
 import type { CreateSpaceForm, NewThreadForm } from "./page-forms"
 
 type Common = {
@@ -42,8 +43,6 @@ type Common = {
   /** Write text to the clipboard. */
   readonly copyText?: (text: string) => void
 }
-
-type FormSubmitEvent = SubmitEvent & { currentTarget: HTMLFormElement }
 
 const value = (form: HTMLFormElement, name: string): string => {
   const element = form.elements.namedItem(name)
@@ -53,18 +52,6 @@ const value = (form: HTMLFormElement, name: string): string => {
 /** For `attach`: focuses the field once it is in the document. */
 const focusOnMount = (element: HTMLInputElement) => {
   queueMicrotask(() => element.focus({ preventScroll: true }))
-}
-
-/**
- * After a form was not sent (an empty field, a refusal) typing continues in
- * `field`: the button that had focus was disabled while it ran. Focus the
- * user moved meanwhile stays.
- */
-const refocusAfterFailure = (form: HTMLFormElement, field: string) => {
-  const active = document.activeElement
-  if (active && active !== document.body && !form.contains(active)) return
-  const input = form.elements.namedItem(field)
-  if (input instanceof HTMLInputElement) input.focus()
 }
 
 /** `title`: only where it says more than the pane's own bar. */
@@ -152,9 +139,8 @@ export function NewThreadPane(props: Common & { form: NewThreadForm; spaceId?: S
     event.preventDefault()
     const { workspace } = props.session
     const element = event.currentTarget
-    const chatId = await props.form.submit()
-    if (!presence.here) return
-    if (chatId === undefined) return refocusAfterFailure(element, "title")
+    const chatId = await submitKeepingFocus(element, () => props.form.submit())
+    if (!presence.here || chatId === undefined) return
     const { onChatOpened } = props
     workspace.replace({ kind: "chat", chatId })
     onChatOpened?.()
@@ -227,15 +213,15 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
     event.preventDefault()
     const { workspace } = props.session
     const element = event.currentTarget
-    const spaceId = await props.form.create()
-    if (!presence.here) return
-    if (spaceId === undefined) return refocusAfterFailure(element, "name")
+    const spaceId = await submitKeepingFocus(element, () => props.form.create())
+    if (!presence.here || spaceId === undefined) return
     workspace.replace({ kind: "space", spaceId, page: "members" })
   }
   const join = async () => {
     const { workspace } = props.session
     const joined = await props.form.join()
     if (joined && presence.here) workspace.replace(joinedDestination(joined.spaceId))
+    return joined
   }
   return (
     <Page description="A space is where your team's threads live. Invite people once it's made.">
@@ -260,7 +246,7 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
           </Button>
         </div>
       </form>
-      <JoinForm form={props.form.joinForm} onSubmit={() => void join()}>
+      <JoinForm form={props.form.joinForm} onSubmit={join}>
         <h2 {...stylex.attrs(styles.subtitle)}>Have an invite link?</h2>
         <TextField
           label="Invite link"
@@ -284,7 +270,7 @@ const joinedDestination = (spaceId: SpaceID | undefined): Destination =>
   spaceId !== undefined ? { kind: "space", spaceId, page: "members" } : { kind: "allChats" }
 
 /** Join Space with its error; `children` (the link's field) comes first on Create a Space. */
-function JoinForm(props: { form: ActionForm; onSubmit: () => void; children?: JSX.Element }) {
+function JoinForm(props: { form: ActionForm; onSubmit: () => Promise<unknown>; children?: JSX.Element }) {
   const busy = () => props.form.busy.get()
   // Resolved once: tested and then placed.
   const fields = children(() => props.children)
@@ -292,7 +278,7 @@ function JoinForm(props: { form: ActionForm; onSubmit: () => void; children?: JS
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        props.onSubmit()
+        void submitKeepingFocus(event.currentTarget, () => props.onSubmit())
       }}
       {...sx(styles.form, !!fields() && styles.secondaryForm)}
     >
@@ -316,10 +302,11 @@ export function InvitePane(props: Common & { token: string }) {
     const { workspace } = props.session
     const outcome = await form.run({ kind: "joinSpaceByInvite", token: props.token }, "join the space")
     if (outcome) workspace.replace(joinedDestination(outcome.created?.spaceId))
+    return outcome
   }
   return (
     <Page title="You're invited" description="Join the space to see its threads and chat with its members.">
-      <JoinForm form={form} onSubmit={() => void join()} />
+      <JoinForm form={form} onSubmit={join} />
     </Page>
   )
 }
@@ -366,6 +353,12 @@ function MemberMenu(props: {
   setRole: (role: "admin" | "member" | "guest") => void
   remove: (block: boolean) => void
 }) {
+  let button: HTMLElement | undefined
+  const remove = (block: boolean) => {
+    // A mouse press on ⋯ leaves the focus alone; with none, the alert gives it back to ⋯.
+    if (document.activeElement === document.body) button?.focus()
+    props.remove(block)
+  }
   // Rebuilt when the name (its label) changes, not on every change to the member's row (a memo);
   // the items read the member when the menu opens.
   const name = createMemo(() => props.name)
@@ -389,8 +382,8 @@ function MemberMenu(props: {
           role("member", "Member"),
           role("guest", "Guest"),
           { type: "separator" as const, id: "danger" },
-          { type: "item" as const, id: "remove", label: "Remove from Space…", destructive: true, onSelect: () => props.remove(false) },
-          { type: "item" as const, id: "block", label: "Block and Remove…", destructive: true, onSelect: () => props.remove(true) },
+          { type: "item" as const, id: "remove", label: "Remove from Space…", destructive: true, onSelect: () => remove(false) },
+          { type: "item" as const, id: "block", label: "Block and Remove…", destructive: true, onSelect: () => remove(true) },
         ]
       },
     })
@@ -403,7 +396,10 @@ function MemberMenu(props: {
         size="small"
         disabled={props.disabled}
         aria-haspopup="menu"
-        onClick={(event) => menu().toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
+        onClick={(event) => {
+          button = event.currentTarget
+          menu().toggleFrom(button, { keyboard: event.detail === 0 })
+        }}
       />
       <LazyMenuContent menu={menu()} />
     </>
@@ -475,7 +471,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const submit = async (event: FormSubmitEvent) => {
     event.preventDefault()
     const element = event.currentTarget
-    if (await model.inviteEmail(value(element, "email"))) element.reset()
+    if (await submitKeepingFocus(element, () => model.inviteEmail(value(element, "email")))) element.reset()
   }
   return (
     <Show
@@ -875,8 +871,8 @@ function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
   const chat = () => model().chat.get()
   const spaces = () => model().spaces.spaces.get()
   const busy = () => model().form.busy.get()
-  // View-local: choosing who keeps a thread made private.
-  const [choosing, setChoosing] = createSignal(false)
+  // Choosing who keeps a thread made private.
+  const forms = createDerivedModel(() => new InlineForms(props.model.form))
   const publishing = createModel(() => new Confirmation(props.session))
   // The server lets the thread's creator or the space's admins change these; DMs have none.
   const editable = () => {
@@ -895,9 +891,9 @@ function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
       {(chat) => (
         <>
           <Switch>
-            <Match when={choosing() ? current() : undefined}>
+            <Match when={forms().current.get() ? current() : undefined}>
               {(spaceId) => (
-                <PrivateMembersForm model={model()} spaceId={spaceId()} me={props.session.userId} onDone={() => setChoosing(false)} />
+                <PrivateMembersForm model={model()} spaceId={spaceId()} me={props.session.userId} forms={forms()} />
               )}
             </Match>
             {/* A move or a new list of spaces makes a new form, so the select shows where the thread is. */}
@@ -924,7 +920,7 @@ function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
                         </Button>
                       }
                     >
-                      <Button disabled={busy()} onClick={() => setChoosing(true)}>
+                      <Button disabled={busy()} ref={attach(forms().opener("private"))} onClick={() => forms().open("private")}>
                         Make Private…
                       </Button>
                     </Show>
@@ -986,33 +982,30 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
   const model = createModel(() => new SpaceGroups(props.session, props.spaceId))
   const groups = () => model.groups.get()
   const busy = () => model.form.busy.get()
-  // View-local: the group being edited ("new" for a new one), and which group's delete waits for its
-  // second click (and since when: a double click must not count as both).
-  const [editing, setEditing] = createSignal<string | undefined>(undefined)
+  // The group being edited, or "new".
+  const forms = createModel(() => new InlineForms(model.form))
+  // View-local: which group's delete waits for its second click (and since when: a double click must not count as both).
   const [armed, setArmed] = createSignal<{ groupId: string; at: number } | undefined>(undefined)
   return (
     <Switch>
       <Match when={groups().length === 0 && !props.canManage}>{null}</Match>
       {/* A new group to edit is a new form. */}
-      <Match when={props.canManage ? editing() : undefined} keyed>
+      <Match when={props.canManage ? forms.current.get() : undefined} keyed>
         {(editingId) => {
           const group = () => (editingId !== "new" ? groups().find((row) => row.id === editingId) : undefined)
           return (
-            <form
-              onSubmit={(event: FormSubmitEvent) => {
-                event.preventDefault()
-                const data = new FormData(event.currentTarget)
+            <InlineForm
+              forms={forms}
+              onSubmit={(form) => {
+                const data = new FormData(form)
                 const name = String(data.get("name") ?? "")
                 const editingGroup = group()
                 // People in the group the list does not show (not loaded) stay in it.
                 const shown = new Set(props.members.map(({ member }) => member.userId))
                 const hidden = (editingGroup?.userIds ?? []).filter((userId) => !shown.has(userId))
-                const userIds = [...hidden, ...(data.getAll("member").map(String) as UserID[])]
-                void model.save(editingGroup?.id, name, userIds).then((saved) => {
-                  if (saved) setEditing(undefined)
-                })
+                return model.save(editingGroup?.id, name, [...hidden, ...(data.getAll("member").map(String) as UserID[])])
               }}
-              {...stylex.attrs(styles.form, styles.secondaryForm)}
+              separated
             >
               <h2 {...stylex.attrs(styles.subtitle)}>{group() ? "Edit Group" : "New Group"}</h2>
               <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={100} autocomplete="off" disabled={busy()} />
@@ -1056,7 +1049,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                 <Button
                   onClick={() => {
                     setArmed(undefined)
-                    setEditing(undefined)
+                    forms.close()
                   }}
                   disabled={busy()}
                 >
@@ -1077,7 +1070,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                         if (Date.now() - pending.at < CONFIRM_DELAY_MS) return
                         setArmed(undefined)
                         void model.remove(id).then((removed) => {
-                          if (removed) setEditing(undefined)
+                          if (removed) forms.close()
                         })
                       }}
                     >
@@ -1086,7 +1079,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                   )}
                 </Show>
               </div>
-            </form>
+            </InlineForm>
           )
         }}
       </Match>
@@ -1107,7 +1100,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                     </span>
                   </span>
                   <Show when={props.canManage}>
-                    <Button size="small" onClick={() => setEditing(row().id)}>
+                    <Button size="small" ref={attach(forms.opener(row().id))} onClick={() => forms.open(row().id)}>
                       Edit
                     </Button>
                   </Show>
@@ -1117,7 +1110,9 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
           </ul>
           <Show when={props.canManage}>
             <div {...stylex.attrs(styles.actions, styles.start)}>
-              <Button onClick={() => setEditing("new")}>New Group…</Button>
+              <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>
+                New Group…
+              </Button>
             </div>
           </Show>
         </section>
@@ -1127,19 +1122,16 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
 }
 
 /** Who keeps a thread made private (Mac `ChatVisibilityParticipantsSheet`): the space's members, the viewer always in. */
-function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; me: UserID; onDone: () => void }) {
+function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; me: UserID; forms: InlineForms }) {
   const busy = () => props.model.form.busy.get()
   return (
-    <form
-      onSubmit={(event: FormSubmitEvent) => {
-        event.preventDefault()
-        const data = new FormData(event.currentTarget)
-        const picked = data.getAll("member").map(String) as UserID[]
-        void props.model.makePrivate([...new Set([props.me, ...picked])]).then((outcome) => {
-          if (outcome) props.onDone()
-        })
+    <InlineForm
+      forms={props.forms}
+      onSubmit={async (form) => {
+        const picked = new FormData(form).getAll("member").map(String) as UserID[]
+        return (await props.model.makePrivate([...new Set([props.me, ...picked])])) !== undefined
       }}
-      {...stylex.attrs(styles.form, styles.secondaryForm)}
+      separated
     >
       <h3 {...stylex.attrs(styles.subtitle)}>Who keeps this thread?</h3>
       <p {...stylex.attrs(styles.description)}>Only the people you choose see a private thread.</p>
@@ -1183,11 +1175,11 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
         <Button type="submit" variant="primary" disabled={busy()}>
           {busy() ? "Saving…" : "Make Private"}
         </Button>
-        <Button onClick={() => props.onDone()} disabled={busy()}>
+        <Button onClick={() => props.forms.close()} disabled={busy()}>
           Cancel
         </Button>
       </div>
-    </form>
+    </InlineForm>
   )
 }
 
@@ -1200,10 +1192,10 @@ export function BotsSection(props: Common) {
   const bots = () => model.bots.get()
   const token = () => model.token.get()
   const busy = () => model.form.busy.get()
-  // View-local: the new-bot form open, and a destructive action waiting for its second click.
-  const [creating, setCreating] = createSignal(false)
-  // The bot whose name and username are being edited.
-  const [editing, setEditing] = createSignal<UserID | undefined>(undefined)
+  // The bot whose name and username are being edited, or "new".
+  const forms = createModel(() => new InlineForms(model.form))
+  const editing = () => forms.current.get()
+  // View-local: a destructive action waiting for its second click.
   const [armed, setArmed] = createSignal<{ id: string; at: number } | undefined>(undefined)
   const confirm = (id: string, run: () => void) => {
     const pending = armed()
@@ -1257,19 +1249,13 @@ export function BotsSection(props: Common) {
                 )}
               </Show>
               <Show when={editing() === bot().userId}>
-                <form
-                  onSubmit={(event: FormSubmitEvent) => {
-                    event.preventDefault()
-                    const element = event.currentTarget
-                    const userId = bot().userId
-                    void model.update(userId, value(element, "name"), value(element, "username")).then((saved) => {
-                      if (saved) setEditing(undefined)
-                    })
-                  }}
-                  {...stylex.attrs(styles.form)}
+                <InlineForm
+                  forms={forms}
+                  onSubmit={(form) => model.update(bot().userId, value(form, "name"), value(form, "username"))}
                 >
                   <TextField label="Bot Name" name="name" defaultValue={bot().name} maxlength={64} autocomplete="off" disabled={busy()} />
                   <TextField label="Username" name="username" defaultValue={bot().username ?? ""} maxlength={40} autocomplete="off" disabled={busy()} />
+                  <ErrorText form={model.form} />
                   <div {...stylex.attrs(styles.actions, styles.start)}>
                     <Button type="submit" variant="primary" disabled={busy()}>
                       {busy() ? "Saving…" : "Save"}
@@ -1285,15 +1271,15 @@ export function BotsSection(props: Common) {
                     >
                       Change Photo…
                     </Button>
-                    <Button disabled={busy()} onClick={() => setEditing(undefined)}>
+                    <Button disabled={busy()} onClick={() => forms.close()}>
                       Cancel
                     </Button>
                   </div>
-                </form>
+                </InlineForm>
               </Show>
               <div {...stylex.attrs(styles.actions, styles.start)}>
                 <Show when={editing() !== bot().userId}>
-                  <Button size="small" disabled={busy()} onClick={() => setEditing(bot().userId)}>
+                  <Button size="small" disabled={busy()} ref={attach(forms.opener(bot().userId))} onClick={() => forms.open(bot().userId)}>
                     Edit…
                   </Button>
                 </Show>
@@ -1333,37 +1319,33 @@ export function BotsSection(props: Common) {
         </For>
       </ul>
       <Show
-        when={creating()}
+        when={editing() === "new"}
         fallback={
           <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button onClick={() => setCreating(true)}>New Bot…</Button>
+            <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>
+              New Bot…
+            </Button>
           </div>
         }
       >
-        <form
-          onSubmit={(event: FormSubmitEvent) => {
-            event.preventDefault()
-            const element = event.currentTarget
-            void model.create(value(element, "name"), value(element, "username")).then((made) => {
-              if (made) setCreating(false)
-            })
-          }}
-          {...stylex.attrs(styles.form)}
-        >
+        <InlineForm forms={forms} onSubmit={(form) => model.create(value(form, "name"), value(form, "username"))}>
           <TextField label="Bot Name" name="name" maxlength={64} autocomplete="off" disabled={busy()} />
           <TextField label="Username" name="username" placeholder="username_bot" maxlength={40} autocomplete="off" disabled={busy()} />
           <p {...stylex.attrs(styles.description)}>Usernames end with “bot” and are not case-sensitive.</p>
+          <ErrorText form={model.form} />
           <div {...stylex.attrs(styles.actions, styles.start)}>
             <Button type="submit" variant="primary" disabled={busy()}>
               {busy() ? "Creating…" : "Create Bot"}
             </Button>
-            <Button onClick={() => setCreating(false)} disabled={busy()}>
+            <Button onClick={() => forms.close()} disabled={busy()}>
               Cancel
             </Button>
           </div>
-        </form>
+        </InlineForm>
       </Show>
-      <ErrorText form={model.form} />
+      <Show when={editing() === undefined}>
+        <ErrorText form={model.form} />
+      </Show>
     </div>
   )
 }
@@ -1409,15 +1391,13 @@ export function ProfileEditor(props: Common) {
     if (!file) return
     await photo.run({ kind: "setProfilePhoto", file, fileName: file.name, mimeType: file.type || "image/jpeg" }, "change your photo")
   }
-  const submit = async (event: FormSubmitEvent) => {
-    event.preventDefault()
-    const element = event.currentTarget
+  const save = async (element: HTMLFormElement) => {
     const firstName = value(element, "firstName").trim()
     if (!firstName) return form.fail("Enter a first name.")
     const lastName = value(element, "lastName").trim()
     const username = value(element, "username").trim().replace(/^@/, "")
     const current = props.session.me.peek()
-    const outcome = await form.run(
+    return form.run(
       {
         kind: "updateProfile",
         firstName,
@@ -1426,12 +1406,18 @@ export function ProfileEditor(props: Common) {
       },
       "save your profile",
     )
-    void outcome
   }
   return (
     // One form per account; an edit saved elsewhere moves fields the user has not touched.
     <Show when={me() ? String(me()!.id) : undefined} keyed>
-      <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form)}>
+      <form
+        onSubmit={(event: FormSubmitEvent) => {
+          event.preventDefault()
+          const element = event.currentTarget
+          void submitKeepingFocus(element, () => save(element))
+        }}
+        {...stylex.attrs(styles.form)}
+      >
         <div {...stylex.attrs(styles.actions, styles.start)}>
           <Button onClick={() => void changePhoto()} disabled={uploading()}>
             {uploading() ? "Uploading Photo…" : "Change Photo…"}

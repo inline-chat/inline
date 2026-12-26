@@ -153,6 +153,8 @@ export type ChatInfoModel = {
   readonly tabsController: TabsController
   /** Keyboard navigation of the participants list; Enter or a click opens the profile. */
   readonly list: ListboxController
+  /** The list's element, for the focus after a removal's alert. */
+  readonly memberListPart: Part
   /** Add and remove participants; `members.ids` is the list the pane shows. */
   readonly members: MemberActions
   readonly addPeople: AddPeopleModel
@@ -358,6 +360,15 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
       return visibility.attach(scroller)
     },
   }
+  let memberList: HTMLElement | undefined
+  const memberListPart: Part = {
+    attach: (element) => {
+      memberList = element as HTMLElement
+      return () => {
+        if (memberList === element) memberList = undefined
+      }
+    },
+  }
   const removeDialog = new DialogController({
     role: "alertdialog",
     label: "Remove member",
@@ -512,8 +523,11 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     effect(() => {
       const asked = members.question.get() !== null
       untracked(() => {
-        if (asked) removeDialog.open()
-        else if (removeDialog.isOpen.peek()) removeDialog.close()
+        if (asked) {
+          // A secondary click leaves the focus alone; with none, the alert gives it back to the list.
+          if (memberList && document.activeElement === document.body) memberList.focus({ preventScroll: true })
+          removeDialog.open()
+        } else if (removeDialog.isOpen.peek()) removeDialog.close()
       })
     })
     effect(() => {
@@ -533,6 +547,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     tabs,
     tabsController,
     list,
+    memberListPart,
     settings,
     members,
     addPeople,
