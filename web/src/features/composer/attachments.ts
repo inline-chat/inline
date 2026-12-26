@@ -627,6 +627,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     const sent = batchItems.filter((_, index) => accepted(results[index]))
     const kept = batchItems.length - sent.length
     batch(() => {
+      if (accepted(results[0])) notice.set(null)
       if (sent.length > 0) items.set(items.peek().filter((item) => !sent.includes(item)))
       if (kept > 0 && accepted(results[0])) {
         notice.set(kept === 1 ? "1 attachment couldn’t be sent. It is still here." : `${kept} attachments couldn’t be sent. They are still here.`)
@@ -676,8 +677,13 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     retry,
     dismissNotice: () => notice.set(null),
     send,
-    wrapSend: (textSend) => async (request) =>
-      request.kind === "send" && items.peek().length > 0 ? await send(request) : await textSend(request),
+    wrapSend: (textSend) => async (request) => {
+      if (request.kind === "send" && items.peek().length > 0) return send(request)
+      const outcome = await textSend(request)
+      // What was refused is behind the person once they sent something.
+      if (outcome.status === "accepted") notice.set(null)
+      return outcome
+    },
     dispose: () => {
       if (disposed) return
       disposed = true

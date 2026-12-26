@@ -1,3 +1,4 @@
+import type { SendOutcome } from "@inline/composer"
 import type { SendRequest } from "@inline/composer"
 import { ATTACHMENT_PREVIEW_MAX_BYTES, type AttachmentInfo, type MessageRow, rowKey, sentMessageRowId } from "@inline/core-protocol"
 import { type ChatID, messageId, type UserID } from "@inline/ids"
@@ -313,6 +314,27 @@ describe("composer attachments: limits", () => {
     attachments.add([sized("x.mov", 600_000_000), sized("y.mov", 600_000_000)])
     expect(attachments.notice.peek()).toBe("2 files are too large. The upload limit is 500 MB.")
     attachments.dismissNotice()
+    expect(attachments.notice.peek()).toBeNull()
+  })
+
+  it("stops telling about refused files once a message was sent, with or without files", async () => {
+    const { core, attachments, stage, ids, request } = setup()
+    let answer: SendOutcome = { status: "rejected", reason: "storageFull" }
+    const send = attachments.wrapSend(() => answer)
+    attachments.add([new File([], "empty.txt")])
+    await send(request("hello"))
+    expect(attachments.notice.peek()).toBe("“empty.txt” is empty.")
+    answer = { status: "accepted" }
+    await send(request("hello"))
+    expect(attachments.notice.peek()).toBeNull()
+
+    attachments.add([new File([], "empty.txt"), file("a.jpg", "image/jpeg")])
+    await stage(ids()[0]!, photoInfo(), { sent: 900, total: 900 })
+    const sending = send(request("look"))
+    await core.flush()
+    expect(attachments.notice.peek()).not.toBeNull()
+    core.settle(core.intents("sendMedia")[0]!.tx, "accepted")
+    expect(await sending).toEqual({ status: "accepted" })
     expect(attachments.notice.peek()).toBeNull()
   })
 
