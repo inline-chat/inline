@@ -3,7 +3,7 @@ import { chatId as toChatId, messageId as toMessageId, userId as toUserId, type 
 import { computed, signal, type ReadSignal } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
 import { AccountSession, actionHandle } from "@inline/view/features"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { combinedSuggest, type EmojiModules } from "../../app/emoji-session"
 import { wireSessionQuickSearch } from "../../app/quick-search-session"
 import { ShellModel } from "../../app/shell-model"
@@ -839,9 +839,12 @@ describe("typing", () => {
 
     // Send: the stop goes out with the message.
     composer.model.send()
-    await flushAll(s.h)
+    // What reads the Markdown of a message comes with the first send, so this one takes a moment.
+    await vi.waitFor(async () => {
+      await flushAll(s.h)
+      expect(s.h.core.intentsOf("sendText")).toHaveLength(1)
+    })
     expect(actions()).toEqual(["typing", null])
-    expect(s.h.core.intentsOf("sendText")).toHaveLength(1)
 
     // Typing again reports at once; emptying the composer stops it.
     composer.model.composer.insertText("x")

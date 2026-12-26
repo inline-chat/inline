@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import type { UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { createComposerController, type ComposerOptions, type SendRequest } from "../controller"
 import { collapsed, docLines, type ComposerEntity } from "../model"
 import { loadPasteModule, type PasteModule } from "../clipboard"
@@ -498,6 +498,9 @@ describe("keys", () => {
 })
 
 describe("clipboard", () => {
+  // Rich text is read by a module that comes later; the test below that waits for one brings its own.
+  beforeAll(() => loadPasteModule())
+
   const clipboard = (type: string, data: Record<string, string>, files: File[] = []) => {
     const transfer = new DataTransfer()
     for (const [format, value] of Object.entries(data)) transfer.setData(format, value)
@@ -526,8 +529,7 @@ describe("clipboard", () => {
     expect(files).toHaveLength(3)
   })
 
-  it("copies rich text for other apps, and pastes its own payload back first", async () => {
-    await loadPasteModule()
+  it("copies rich text for other apps, and pastes its own payload back first", () => {
     const { root, controller } = mount(rich())
     controller.selectAll()
     writeSelection(root, controller.doc.peek().selection)
@@ -540,8 +542,7 @@ describe("clipboard", () => {
     expect(controller.doc.peek().entities.map((entity) => entity.type)).toEqual(["bold", "mention"])
   })
 
-  it("pastes sanitized HTML at the caret", async () => {
-    await loadPasteModule()
+  it("pastes sanitized HTML at the caret", () => {
     const { root, controller } = mount({ text: "ab" })
     setCaret(lines(root)[0]!.firstChild!, 1)
     const event = clipboard("paste", { "text/html": "<b>X</b><script>1</script>", "text/plain": "X" })
