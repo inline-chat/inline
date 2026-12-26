@@ -123,19 +123,20 @@ export class OpfsByteStore implements ByteStore {
   async list(prefix: string): Promise<StoredItem[]> {
     const directory = await this.#directory(validatePrefix(prefix), false)
     if (!directory) return []
-    const out: StoredItem[] = []
+    // Side by side: one after another, a start with some thousand cached files waited over a second for this.
+    const files: Promise<StoredItem>[] = []
     const walk = async (current: FileSystemDirectoryHandle, base: string): Promise<void> => {
       for await (const [name, handle] of entriesOf(current)) {
         if (handle.kind === "directory") {
           await walk(handle as FileSystemDirectoryHandle, `${base}${name}/`)
         } else {
-          const file = await (handle as FileSystemFileHandle).getFile()
-          out.push({ path: `${base}${name}`, size: file.size, modifiedAt: file.lastModified })
+          const path = `${base}${name}`
+          files.push((handle as FileSystemFileHandle).getFile().then(({ size, lastModified }) => ({ path, size, modifiedAt: lastModified })))
         }
       }
     }
     await walk(directory, prefix)
-    return out.sort((left, right) => (left.path < right.path ? -1 : 1))
+    return (await Promise.all(files)).sort((left, right) => (left.path < right.path ? -1 : 1))
   }
 
   async openWriter(path: string, options: { truncateTo?: number } = {}): Promise<ByteWriter> {
