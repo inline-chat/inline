@@ -540,7 +540,8 @@ const styles = stylex.create({
   },
   searching: { opacity: 0.9 },
   footer: {
-    display: "flex",
+    // They are all about keys.
+    display: { default: "flex", "@media (pointer: coarse)": "none" },
     alignItems: "center",
     flexWrap: "wrap",
     columnGap: space.lg,

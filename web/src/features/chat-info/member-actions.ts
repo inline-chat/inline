@@ -20,8 +20,8 @@
  * remove is first checked against the refetched list (the core fetches the
  * roster again after a refusal): a remove retried after a lost
  * acknowledgement is refused ("not a participant") although the person is
- * gone, which counts as done. Each outcome also goes to `onNotice` (the
- * pane's toasts) and to `state` (the line under the list).
+ * gone, which counts as done. Each outcome goes to `onNotice` (the pane's
+ * toasts); what went wrong also stays in `state` (the line under the list).
  */
 
 import { userDisplayName } from "@inline/chat-ui"
@@ -178,7 +178,8 @@ export const createMemberActions = (options: MemberActionsOptions): MemberAction
   }
 
   const tell = (next: MemberActionState) => {
-    state.set(next)
+    const told = next.kind === "done" && options.onNotice !== undefined
+    state.set(told ? { kind: "idle" } : next)
     if (next.kind === "failed" || next.kind === "uncertain") options.onNotice?.(next.notice)
     else if (next.kind === "done") options.onNotice?.({ kind: "done", title: "Members", text: next.text })
   }
