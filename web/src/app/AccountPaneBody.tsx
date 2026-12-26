@@ -5,14 +5,18 @@
  * draws the frame around it.
  */
 
-import type { Destination } from "@inline/view"
+import type { Destination, PaneId } from "@inline/view"
+import * as stylex from "@stylexjs/stylex"
 import { Match, Switch } from "solid-js"
-import { CreateSpacePane, InvitePane, JoinPublicSpacePane, NewThreadPane, PageForms, SpacePane, UserPane } from "../features/account-panes"
+import { CreateSpacePane, InvitePane, JoinPublicSpacePane, PageForms, SpacePane, UserPane } from "../features/account-panes"
+import { NewThreadPane } from "../features/new-thread/NewThreadPane"
+import { combinedSuggest } from "./emoji-session"
+import { InlineMark } from "./icons"
 import { destinationOf } from "./pane-registry"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
 
-export function AccountPaneBody(props: { services: AppServices; shell: ShellModel; destination: Destination }) {
+export function AccountPaneBody(props: { services: AppServices; shell: ShellModel; paneId: PaneId; destination: Destination }) {
   const session = () => props.shell.session
   const forms = () => props.shell.pageForms(() => new PageForms(session()))
   const copyText = (text: string) => {
@@ -26,11 +30,25 @@ export function AccountPaneBody(props: { services: AppServices; shell: ShellMode
       <Match when={destinationOf(props.destination, "newThread")}>
         {(destination) => (
           <NewThreadPane
-            session={session()}
-            form={forms().newThread}
+            thread={forms().newThread}
             spaceId={destination().spaceId}
-            onChatOpened={focusChat}
-          />
+            options={{
+              safeUrl: props.services.safeUrl,
+              sendKey: props.services.preferences.sendKey,
+              suggest: combinedSuggest(() => [], props.shell.emoji),
+            }}
+            spellcheck={props.services.preferences.spellCheck.get()}
+            centered={props.services.appearance.centeredChats}
+            register={(composer) => props.shell.registerComposer(props.paneId, composer)}
+            onMade={(chatId) => {
+              session().workspace.replace({ kind: "chat", chatId })
+              focusChat()
+            }}
+          >
+            <span {...stylex.attrs(styles.mark)}>
+              <InlineMark />
+            </span>
+          </NewThreadPane>
         )}
       </Match>
       <Match when={destinationOf(props.destination, "createSpace")}>
@@ -51,3 +69,7 @@ export function AccountPaneBody(props: { services: AppServices; shell: ShellMode
     </Switch>
   )
 }
+
+const styles = stylex.create({
+  mark: { opacity: 0.07 },
+})

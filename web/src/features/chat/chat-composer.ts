@@ -163,7 +163,7 @@ const lazyVoice = (options: VoiceMessageOptions): VoiceControl & { dispose(): vo
 }
 
 /** The server refuses a longer text (`messageTextLimits.ts` there, UTF-16 units): it would be a failed message no retry can send. */
-const MAX_MESSAGE_LENGTH = 100_000
+export const MAX_MESSAGE_LENGTH = 100_000
 
 let outgoingModule: Promise<typeof import("@inline/composer/outgoing")> | undefined
 /** Markdown and links on the way out (`prepareOutgoingText`): its own chunk, fetched once. */

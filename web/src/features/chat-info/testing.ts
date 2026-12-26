@@ -77,6 +77,8 @@ export class FakeChatCore {
   /** Answer subscriptions as soon as they arrive. False: wait for `answer()`. */
   autoAnswer: boolean
   intentMode: IntentMode = "confirm"
+  /** The ID the next threads have at once, before the server made them. Without one, only the confirmation has it. */
+  threadId: ChatID | undefined
   readonly me: UserID
 
   readonly #users = new Map<UserID, UserRow>()
@@ -485,7 +487,8 @@ export class FakeChatCore {
       ])
       return
     }
-    this.publish([{ tx, status: "accepted" }])
+    const early = intent.kind === "createThread" && this.threadId !== undefined ? { created: { chatId: this.threadId } } : {}
+    this.publish([{ tx, status: "accepted", ...early }])
     if (mode === "uncertain") {
       this.publish([{ tx, status: "uncertain" }])
       return

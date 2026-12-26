@@ -1,9 +1,9 @@
 /**
- * The account panes: New Thread, Create a Space, an invitation (`/invite/<token>`),
+ * The account panes: Create a Space, an invitation (`/invite/<token>`),
  * a space's members and invitations, and a person's profile. Each pane's
  * logic is in `form-model.ts`; these views read signals and forward input.
  * Form values are read from the form on submit (no controlled inputs), except
- * New Thread's and Create a Space's: those are the session's (`page-forms.ts`).
+ * Create a Space's: those are the session's (`page-forms.ts`).
  *
  * Models: the session is fixed for the signed-in shell's life, and the pane
  * area makes a new pane view per space, user, invite or handle, so those
@@ -37,7 +37,7 @@ import { AddPeopleBody } from "../chat-info"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { ActionForm, BotList, Confirmation, DeviceList, type ServerList, SpaceGroups, SpaceInvites, type ThreadDraft, ThreadPlacement, UserProfile } from "./form-model"
 import { type FormSubmitEvent, InlineForm, InlineForms, submitKeepingFocus } from "./InlineForm"
-import type { CreateSpaceForm, NewThreadForm } from "./page-forms"
+import type { CreateSpaceForm } from "./page-forms"
 
 type Common = {
   readonly session: AccountSession
@@ -122,95 +122,12 @@ function ServerListStatus<T>(props: { list: ServerList<T>; loading: string }) {
   )
 }
 
-// ---------------------------------------------------------------------------
-// New thread
-
 /** False once the pane is gone: an answer that comes later must not move the user. */
 const createPresence = () =>
   createModel(() => {
     const presence = { here: true, dispose: () => void (presence.here = false) }
     return presence
   })
-
-/**
- * `form` is the session's, so it is here again after the pane was left.
- * `onChatOpened`: the page gave way to the chat it made, which takes typing at once.
- */
-export function NewThreadPane(props: Common & { form: NewThreadForm; spaceId?: SpaceID | undefined; onChatOpened?: () => void }) {
-  const presence = createPresence()
-  // The pane area makes a new pane per space, and the form is the same for all of them.
-  createModel(() => {
-    props.form.opened(props.spaceId)
-    return {}
-  })
-  const form = () => props.form.form
-  const busy = () => form().busy.get()
-  const submit = async (event: FormSubmitEvent) => {
-    event.preventDefault()
-    const { workspace } = props.session
-    const element = event.currentTarget
-    const chatId = await submitKeepingFocus(element, () => props.form.submit())
-    if (!presence.here || chatId === undefined) return
-    const { onChatOpened } = props
-    workspace.replace({ kind: "chat", chatId })
-    onChatOpened?.()
-  }
-  return (
-    <Page>
-      <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form)}>
-        <TextField
-          ref={attach(focusOnMount)}
-          label="Title"
-          name="title"
-          maxlength={200}
-          autocomplete="off"
-          busy={busy()}
-          value={props.form.title.get()}
-          onInput={(event) => {
-            props.form.title.set(event.currentTarget.value)
-            form().clearError()
-          }}
-        />
-        <label {...stylex.attrs(styles.field)}>
-          <span {...stylex.attrs(styles.label)}>Where</span>
-          <SelectFrame>
-            <select
-              ref={attach(holdWhileBusy)}
-              name="space"
-              aria-disabled={busy() ? "true" : undefined}
-              onChange={(event) => props.form.choose(event.currentTarget.value === "home" ? undefined : (event.currentTarget.value as SpaceID))}
-              {...sx(styles.select, busy() && styles.busy)}
-            >
-              <option value="home" selected={props.form.where.get() === undefined}>
-                Home (only people you add)
-              </option>
-              {/* The form's space is selected once its option arrives with the list. */}
-              <For each={props.form.spaces.spaces.get()}>
-                {(row) => (
-                  <option value={String(row.id)} selected={row.id === props.form.where.get()}>
-                    {row.name} (everyone in the space)
-                  </option>
-                )}
-              </For>
-            </select>
-          </SelectFrame>
-        </label>
-        <Show when={props.form.where.get() === undefined}>
-          <div {...stylex.attrs(styles.field)}>
-            <span {...stylex.attrs(styles.label)}>People (optional)</span>
-            <AddPeopleBody model={props.form.people} embedded />
-          </div>
-        </Show>
-        <ErrorText form={form()} />
-        <div {...stylex.attrs(styles.actions)}>
-          <Button type="submit" variant="primary" busy={busy()}>
-            {busy() ? "Creating…" : "Create Thread"}
-          </Button>
-        </div>
-      </form>
-    </Page>
-  )
-}
 
 // ---------------------------------------------------------------------------
 // Create a space

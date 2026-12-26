@@ -142,7 +142,7 @@ function AccountPaneView(props: PaneViewProps) {
       {(chunk) => (
         <Show when={accountPaneKey(props.destination)} keyed>
           {(_key) => (
-            <chunk.AccountPaneBody services={props.services} shell={props.shell} destination={props.destination} />
+            <chunk.AccountPaneBody services={props.services} shell={props.shell} paneId={props.paneId} destination={props.destination} />
           )}
         </Show>
       )}

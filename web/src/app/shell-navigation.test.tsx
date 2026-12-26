@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 /** Opening, leaving and focusing pages in the shell, with a real document: phone width, Escape, the strip's Back. */
+import type { ComposerController } from "@inline/composer"
 import { chatId, spaceId, userId as toUserId } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
@@ -74,6 +75,9 @@ const services = {
     chatInfo: loaded({ ChatInfoBody: () => <p>info</p> }),
     accountPanes: loaded(accountPanes),
   },
+  safeUrl: () => null,
+  preferences: { sendKey: signal("enter"), spellCheck: signal(true) },
+  appearance: { centeredChats: signal(false) },
 } as unknown as AppServices
 
 const show = () => {
@@ -227,11 +231,12 @@ describe("Escape on a page", () => {
     show()
     open(chat("5"))
     open({ kind: "newThread" })
+    update(() => find<HTMLButtonElement>('button[aria-expanded="false"]').click())
     type('input[type="search"]', "sam")
     expect(escape(find('input[type="search"]')).defaultPrevented).toBe(false)
     expect(shown()).toEqual({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
-    escape(find('input[name="title"]'))
+    write("Launch plan")
+    escape(find('[contenteditable]'))
     expect(shown()).toEqual(chat("5"))
   })
 
@@ -331,6 +336,11 @@ describe("focus after the tapped list goes away on a phone", () => {
   })
 })
 
+/** New Thread's composer, the one the shell types into. */
+const newThread = () => shell.activeComposer()!.composer as ComposerController
+const write = (text: string) => update(() => newThread().insertText(text))
+const written = () => newThread().doc.peek().text
+
 describe("a form page that was left", () => {
   const confirm = async (created: { chatId?: ReturnType<typeof chatId>; spaceId?: ReturnType<typeof spaceId> }) => {
     const { tx } = h.core.intents.at(-1)!
@@ -340,7 +350,7 @@ describe("a form page that was left", () => {
   }
   const submit = async () => {
     h.core.intentMode = "hold"
-    update(() => find<HTMLFormElement>("form").requestSubmit())
+    update(() => void newThread().send())
     await h.flush()
     update(() => {})
   }
@@ -350,7 +360,8 @@ describe("a form page that was left", () => {
     show()
     open(chat("5"))
     open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    write("Launch plan")
+    update(() => find<HTMLButtonElement>('button[aria-expanded="false"]').click())
     type('input[type="search"]', "de")
     const leave: (() => void)[] = [
       () => back()!.click(),
@@ -359,10 +370,10 @@ describe("a form page that was left", () => {
     ]
     for (const [index, go] of leave.entries()) {
       update(go)
-      expect(document.querySelector('input[name="title"]')).toBeNull()
+      expect(document.querySelector('[aria-label="Where"]')).toBeNull()
       if (index === leave.length - 1) show()
       open({ kind: "newThread" })
-      expect(field('input[name="title"]')).toBe("Launch plan")
+      expect(written()).toBe("Launch plan")
       expect(field('input[type="search"]')).toBe("de")
     }
   })
@@ -373,7 +384,7 @@ describe("a form page that was left", () => {
     type('input[name="name"]', "Acme")
     type('input[name="link"]', "iv1_abc")
     open({ kind: "newThread" })
-    expect(field('input[name="title"]')).toBe("")
+    expect(written()).toBe("")
     open({ kind: "createSpace" })
     expect(field('input[name="name"]')).toBe("Acme")
     expect(field('input[name="link"]')).toBe("iv1_abc")
@@ -382,35 +393,35 @@ describe("a form page that was left", () => {
   it("is empty once the thread is made, and the pane shows the thread", async () => {
     show()
     open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    write("Launch plan")
     await submit()
-    expect(h.core.intentsOf("createThread")).toEqual([{ kind: "createThread", title: "Launch plan" }])
+    expect(h.core.intentsOf("createThread")).toEqual([{ kind: "createThread", placeholderTitle: "Launch plan" }])
     await confirm({ chatId: chatId("9") })
     expect(shown()).toEqual(chat("9"))
     open({ kind: "newThread" })
-    expect(field('input[name="title"]')).toBe("")
+    expect(written()).toBe("")
   })
 
   it("left while the thread is being made: the answer clears it and does not move the user", async () => {
     show()
     open(chat("5"))
     open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    write("Launch plan")
     await submit()
     escape()
     expect(shown()).toEqual(chat("5"))
     await confirm({ chatId: chatId("9") })
     expect(shown()).toEqual(chat("5"))
     open({ kind: "newThread" })
-    expect(field('input[name="title"]')).toBe("")
+    expect(written()).toBe("")
   })
 
   it("opens in the space it was asked for, with the text kept", () => {
     show()
     open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    write("Launch plan")
     open({ kind: "newThread", spaceId: spaceId("3") })
-    expect(field('input[name="title"]')).toBe("Launch plan")
+    expect(written()).toBe("Launch plan")
     // People are for Home threads only.
     expect(document.querySelector('input[type="search"]')).toBeNull()
   })
@@ -434,15 +445,11 @@ describe("focus in the chat a page made", () => {
     await Promise.resolve()
     return calls
   }
-  const submitThread = () => find<HTMLFormElement>("form").requestSubmit()
-
   it("is its composer after New Thread", async () => {
     expect(
       await made({ kind: "newThread" }, () => {
-        const title = find<HTMLInputElement>('input[name="title"]')
-        title.value = "Launch plan"
-        title.dispatchEvent(new InputEvent("input", { bubbles: true }))
-        submitThread()
+        write("Launch plan")
+        void newThread().send()
       }),
     ).toEqual(["composer"])
   })
@@ -487,7 +494,6 @@ describe("focus in a chat opened from the sidebar", () => {
 describe("a form the app could not send", () => {
   const button = (text: string) => [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === text)!
   it.each([
-    ["newThread", "Create Thread", "title"],
     ["createSpace", "Create Space", "name"],
   ] as const)("puts the cursor in its first field when that is empty (%s)", async (kind, submit, name) => {
     show()
@@ -502,18 +508,18 @@ describe("a form the app could not send", () => {
 
   it("gives the cursor back after the server refused it", async () => {
     show()
-    open({ kind: "newThread" })
-    type('input[name="title"]', "Launch plan")
+    open({ kind: "createSpace" })
+    type('input[name="name"]', "Acme")
     h.core.intentMode = "hold"
-    button("Create Thread").focus()
-    update(() => button("Create Thread").click())
+    button("Create Space").focus()
+    update(() => button("Create Space").click())
     await h.flush()
-    h.core.publish([{ tx: h.core.intents.at(-1)!.tx, status: "rejected", message: "That title is taken." }])
+    h.core.publish([{ tx: h.core.intents.at(-1)!.tx, status: "rejected", message: "That name is taken." }])
     await h.flush()
     update(() => {})
     await h.flush()
     expect(document.querySelector("[role=alert]")?.textContent).toBeTruthy()
-    await vi.waitFor(() => expect(document.activeElement).toBe(find('input[name="title"]')))
+    await vi.waitFor(() => expect(document.activeElement).toBe(find('input[name="name"]')))
   })
 })
 
