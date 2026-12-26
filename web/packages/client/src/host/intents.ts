@@ -32,6 +32,7 @@ import {
   rowKey,
   sentMessageRowId,
   type ActionAnswer,
+  type CachedMediaUsage,
   type FormSubmissionValue,
   type Intent,
   type IntentRejection,
@@ -107,6 +108,8 @@ export type IntentAccount = {
   rememberSendTx?(clientKey: string, tx: TxId, recordId: string): void
   /** Media sends, attachments and compose activity; absent without a media core. */
   readonly sends?: MediaSendIntents
+  /** Downloaded media: clear it, limit it, and say what it takes. Absent without a media core. */
+  cachedMedia?(change: { clear?: boolean; limitBytes?: number }): Promise<CachedMediaUsage> | undefined
   dismissSuggestion?(chatId: ChatID): void
   setComposeAction?(chatId: ChatID, action: ComposeActionKind | null): void
 }
@@ -137,7 +140,7 @@ export const CANCEL_LANDING_TIMEOUT_MS = 120_000
 const result = (
   tx: TxId,
   status: IntentStatus,
-  extra: { reason?: IntentRejection; rows?: RowKey[]; answer?: ActionAnswer } = {},
+  extra: { reason?: IntentRejection; rows?: RowKey[]; answer?: ActionAnswer; cachedMedia?: CachedMediaUsage } = {},
 ): IntentResult => ({ tx, status, ...extra })
 
 const outcomeOfFailure = (
@@ -288,6 +291,11 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     case "retrySync":
       account.retrySync()
       break
+    case "cachedMedia": {
+      const usage = await account.cachedMedia?.(intent)?.catch(() => undefined)
+      report(usage ? result(tx, "confirmed", { cachedMedia: usage }) : result(tx, "rejected", { reason: "unsupported" }))
+      return
+    }
     case "mediaHints":
       // The host's, which knows the context.
       break

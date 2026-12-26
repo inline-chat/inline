@@ -68,6 +68,7 @@ export type AccountActionIntent = Extract<
       | "createReplyThread"
       | "updateProfile"
       | "setProfilePhoto"
+      | "removeProfilePhoto"
       | "listSessions"
       | "botCommands"
       | "revokeSession"
@@ -561,8 +562,10 @@ const perform = async (
       return confirmed()
     }
 
-    case "setProfilePhoto": {
-      const fileUniqueId = await account.uploadPhoto?.(intent.file, intent.fileName, intent.mimeType)
+    case "setProfilePhoto":
+    case "removeProfilePhoto": {
+      const fileUniqueId =
+        intent.kind === "removeProfilePhoto" ? "" : await account.uploadPhoto?.(intent.file, intent.fileName, intent.mimeType)
       if (fileUniqueId === undefined) return { tx, status: "rejected", reason: "unsupported" }
       await realtime.execute(
         new RpcActionTransaction(

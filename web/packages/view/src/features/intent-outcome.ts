@@ -82,6 +82,8 @@ export type ActionOutcome =
       readonly link?: string
       /** A `listSessions`'s devices. */
       readonly sessions?: IntentResult["sessions"]
+      /** A `cachedMedia`'s sizes. */
+      readonly cachedMedia?: IntentResult["cachedMedia"]
       /** A `botCommands`'s commands. */
       readonly commands?: IntentResult["commands"]
       /** An `unreadActivity`'s message IDs, oldest first. */
@@ -185,6 +187,7 @@ export const actionOutcomeOf = (result: IntentResult, what: string): ActionOutco
         ...(result.created ? { created: result.created } : {}),
         ...(result.link ? { link: result.link } : {}),
         ...(result.sessions ? { sessions: result.sessions } : {}),
+        ...(result.cachedMedia ? { cachedMedia: result.cachedMedia } : {}),
         ...(result.commands ? { commands: result.commands } : {}),
         ...(result.messageIds ? { messageIds: result.messageIds } : {}),
         ...(result.bots ? { bots: result.bots } : {}),

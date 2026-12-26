@@ -56,6 +56,7 @@ import { HostRemoteSearch } from "./remote-search"
 import { HistoryPrefetch } from "./prefetch"
 import type {
   AgentWork,
+  CachedMediaUsage,
   ComposeActionKind,
   ComposeActivity,
   CoreResource,
@@ -942,6 +943,19 @@ export class AccountCore implements QueryAccount {
       if (finished) await core.releaseUpload(job.id).catch(() => undefined)
       else await core.cancelUpload(job.id).catch(() => undefined)
     }
+  }
+
+  /** Downloaded media: clear it, or change the most it may take. What a view shows stays until it is closed. */
+  cachedMedia(change: { clear?: boolean; limitBytes?: number }): Promise<CachedMediaUsage> | undefined {
+    const core = this.mediaCore
+    if (!core) return undefined
+    const run = async () => {
+      if (change.limitBytes !== undefined) await core.updateSettings({ ...core.settings, cacheBudgetBytes: change.limitBytes })
+      if (change.clear) await core.cache.clear()
+      const { bytes, budgetBytes } = core.cache.usage()
+      return { bytes, limitBytes: budgetBytes }
+    }
+    return run()
   }
 
   /** The chats read in this session: the purges at that time, and whether the device has the chat since. */

@@ -104,6 +104,8 @@ export type UserRow = {
   /** Used for the display-name fallback when a user has no name. */
   email?: string
   bot?: boolean
+  /** What they say about themselves. */
+  bio?: string
   photoUrl?: string
   /** Some part of the photo is see-through; unset when the server hasn't checked. */
   photoTransparent?: boolean
@@ -708,6 +710,10 @@ export type Intent =
   | { kind: "revokeSession"; sessionId: string }
   /** A new profile photo for the signed-in user: uploaded, then set (`SET_PROFILE_PHOTO`). */
   | { kind: "setProfilePhoto"; file: Blob; fileName: string; mimeType: string }
+  /** No profile photo any more. */
+  | { kind: "removeProfilePhoto" }
+  /** The photos, videos and files downloaded to this device: `clear` them, or change the most they may take; `cachedMedia`. */
+  | { kind: "cachedMedia"; clear?: boolean; limitBytes?: number }
   /** The signed-in user's name, bio and username. Fields left out are kept. */
   | { kind: "updateProfile"; firstName?: string; lastName?: string; bio?: string; username?: string }
   /** A new space with its first thread; `created.spaceId` and `created.chatId`. */
@@ -983,6 +989,9 @@ export type DeviceSession = {
   current: boolean
 }
 
+/** What downloaded media takes on this device, and the most it may. */
+export type CachedMediaUsage = { bytes: number; limitBytes: number }
+
 export type IntentResult = {
   tx: TxId
   status: IntentStatus
@@ -997,6 +1006,8 @@ export type IntentResult = {
   link?: string
   /** For a `confirmed` `listSessions`. */
   sessions?: DeviceSession[]
+  /** For a `confirmed` `cachedMedia`: what is there after it. */
+  cachedMedia?: CachedMediaUsage
   /** For a `confirmed` `botCommands`. */
   commands?: BotCommandInfo[]
   /** For a `confirmed` `unreadActivity`: message IDs, oldest first. */

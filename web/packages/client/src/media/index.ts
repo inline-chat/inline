@@ -37,6 +37,7 @@ export type MediaCoreOptions = {
   log?: Log
 }
 
+const SETTINGS_FILE = "settings.json"
 const ACCOUNT_KEY = /^[A-Za-z0-9_-]{1,64}$/
 
 /**
@@ -114,6 +115,7 @@ export class MediaCore {
    */
   static async open(options: MediaCoreOptions): Promise<MediaCore> {
     const core = new MediaCore(options)
+    await core.#readSettings()
     await core.cache.open()
     await core.uploads.open()
     void core.uploads.collectOrphans().catch((error: unknown) => {
@@ -131,10 +133,28 @@ export class MediaCore {
     return this.#settings
   }
 
+  /** The limit is kept on this device, with the account's media. Nobody chooses the others yet: they stay this version's own. */
   async updateSettings(settings: MediaSettings): Promise<void> {
+    const { cacheBudgetBytes } = settings
+    await this.store.write(`${this.root}${SETTINGS_FILE}`, new TextEncoder().encode(JSON.stringify({ cacheBudgetBytes })))
+    await this.#apply(settings)
+  }
+
+  async #apply(settings: MediaSettings): Promise<void> {
     this.#settings = settings
     this.scheduler.setAutoDownload(settings.autoDownload)
     await this.cache.setBudget(settings.cacheBudgetBytes)
+  }
+
+  /** Before the cache is open: the limit has nothing to remove yet. */
+  async #readSettings(): Promise<void> {
+    try {
+      const bytes = await this.store.read(`${this.root}${SETTINGS_FILE}`)
+      const kept = bytes && (JSON.parse(new TextDecoder().decode(bytes)) as Partial<MediaSettings>)
+      if (kept && Number.isFinite(kept.cacheBudgetBytes)) await this.#apply({ ...this.#settings, cacheBudgetBytes: kept.cacheBudgetBytes! })
+    } catch (error) {
+      this.#log.warn("settings.read.failed", { error })
+    }
   }
 
   // Uploads

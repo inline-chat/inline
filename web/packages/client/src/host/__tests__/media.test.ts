@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { DbObjectKind, messageKey, type Message } from "../../database/models"
 import { bytesEqual } from "../../media/bytes"
 import { testBytes } from "../../media/testing/transfer-server"
-import type { MediaState } from "@inline/core-protocol"
+import type { MediaState, TxId } from "@inline/core-protocol"
 import { blobBytes, mediaOf, MediaModelHost } from "./media-host"
 import { self } from "./model-host"
 
@@ -114,6 +114,21 @@ describe("media subscriptions", () => {
     mh.ui.subscribeTo(11, { kind: "media", media: ref(ids[0]!) })
     await mh.until(() => mediaOf(mh.ui, 11)?.state === "ready", "ready again")
     expect(mh.transfers.httpRequests.length).toBeGreaterThan(requests)
+  })
+
+  it("says what the downloads take, clears them, and keeps the limit it is given", async () => {
+    const { mh, ids } = await boot(1)
+    mh.ui.subscribeTo(10, { kind: "media", media: ref(ids[0]!) })
+    await mh.until(() => mediaOf(mh.ui, 10)?.state === "ready", "ready")
+    mh.ui.post({ kind: "unsubscribe", sub: 10 })
+    await mh.synced()
+    const ask = async (tx: string, change: { clear?: boolean; limitBytes?: number }) => {
+      mh.intent(tx as TxId, { kind: "cachedMedia", ...change })
+      return (await mh.final(tx as TxId)).cachedMedia
+    }
+    expect(await ask("look", {})).toEqual({ bytes: SIZE, limitBytes: 1_000_000_000 })
+    expect(await ask("limit", { limitBytes: 5_000_000_000 })).toEqual({ bytes: SIZE, limitBytes: 5_000_000_000 })
+    expect(await ask("clear", { clear: true })).toEqual({ bytes: 0, limitBytes: 5_000_000_000 })
   })
 
   it("refreshes an expired signed URL through GET_MESSAGES, and the row carries the fresh one", async () => {

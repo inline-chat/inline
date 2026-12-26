@@ -82,7 +82,7 @@ const upsert = <K extends DbObjectKind, O extends DbUser | DbDialog | DbChat | D
  * (InlineKit's `User.save`). Not the email: it is in some of a user's own
  * snapshots only.
  */
-const CLEARABLE_USER_FIELDS = ["firstName", "lastName", "username", "pendingSetup", "timeZone", "profilePhoto"] as const
+const CLEARABLE_USER_FIELDS = ["firstName", "lastName", "username", "pendingSetup", "bio", "timeZone", "profilePhoto"] as const
 
 /** Drop these fields of a stored row where the incoming one has none: `update` keeps what is left out. */
 const clearOmitted = <O extends DbUser | DbMessage | DbChat>(db: Db, stored: O, incoming: O, fields: readonly (keyof O)[]) => {
@@ -105,6 +105,7 @@ export const upsertUser = (db: Db, user: User) => {
     min: user.min ?? undefined,
     pendingSetup: user.pendingSetup ?? undefined,
     bot: user.bot ?? undefined,
+    bio: user.bio || undefined,
     timeZone: user.timeZone || undefined,
     profilePhoto: user.profilePhoto
       ? {

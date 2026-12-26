@@ -338,6 +338,11 @@ export class MediaCache {
     return this.#evict((total) => total / 2)
   }
 
+  /** Everything but what is open, pinned or being downloaded. Returns bytes removed. */
+  clear(): Promise<number> {
+    return this.#evict(() => 0)
+  }
+
   #evict(target: (total: number) => number): Promise<number> {
     const run = (this.#evicting ?? Promise.resolve(0)).catch(() => 0).then(() => this.#evictOnce(target))
     this.#evicting = run
