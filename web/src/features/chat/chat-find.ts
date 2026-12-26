@@ -62,6 +62,7 @@ export class ChatFind implements FindCommandTarget {
       jump: (target) => this.#jump(target),
       ...(options.captureFocus ? { captureFocus: options.captureFocus } : {}),
       onClose: () => this.#clear(),
+      onQueryDone: () => this.#clear(),
     })
     this.isOpen = this.model.isOpen
     this.fieldFocused = this.model.fieldFocused

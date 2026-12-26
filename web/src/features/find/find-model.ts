@@ -124,6 +124,8 @@ export type FindModelOptions = {
   readonly captureFocus?: () => (() => void) | undefined
   /** Called after the bar closed. */
   readonly onClose?: () => void
+  /** The matches of the query before are gone: another one's came, or none is asked for. */
+  readonly onQueryDone?: () => void
   readonly timing?: Partial<FindTiming>
 }
 
@@ -538,6 +540,7 @@ export class FindInChatModel {
         this.#stale.set(false)
         this.#phase.set("idle")
         this.#showsResults.set(false)
+        this.#options.onQueryDone?.()
         return
       }
       this.#stale.set(this.#hits.peek().length > 0)
@@ -657,6 +660,7 @@ export class FindInChatModel {
       if (keepStale || localLoading || this.#serverPending.peek()) return
     }
     batch(() => {
+      if (stale) this.#options.onQueryDone?.()
       if (stale || !sameList(merged, this.#hits.peek())) this.#hits.set(merged)
       this.#stale.set(false)
     })
