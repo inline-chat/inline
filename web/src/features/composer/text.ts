@@ -28,6 +28,8 @@ export const sendErrorText = (reason: IntentRejection | "failed" | "uncertain" |
       return "Inline isn't ready to send yet. Your message is still here; try again in a moment."
     case "notSignedIn":
       return "You're signed out. Sign in again to send; your message is still here."
+    case "tooLong":
+      return "This message is too long to send. The limit is 100,000 characters. It is still here to shorten."
     case "invalid":
     case "unsupported":
       return "This message can't be sent as it is. It is still here to change."

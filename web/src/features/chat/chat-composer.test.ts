@@ -106,6 +106,23 @@ describe("a chat's composer", () => {
     expect(second.model.composer.reply.peek()).toEqual({ messageId: "9" })
   })
 
+  it("keeps a text the server would refuse for its length, and says so; one at the limit goes", async () => {
+    chunk.arrive()
+    const s = setup()
+    const { model } = s.open()
+    model.composer.insertText("a".repeat(100_001))
+    expect(await model.composer.send()).toBe(false)
+    expect(model.composer.doc.peek().text).toHaveLength(100_001)
+    expect(model.errorText.peek()).toBe("This message is too long to send. The limit is 100,000 characters. It is still here to shorten.")
+    expect(s.log.filter((line) => line.startsWith("send"))).toEqual([])
+    model.composer.setSelection({ anchor: 0, focus: 1 })
+    model.composer.deleteSelection()
+    expect(model.errorText.peek()).toBeNull()
+    void model.composer.send()
+    await s.answer({ status: "accepted" })
+    expect(s.log.filter((line) => line.startsWith("send"))).toHaveLength(1)
+  })
+
   describe("a reply left by going to another chat", () => {
     const nine = { messageId: "9" as MessageID }
 

@@ -155,6 +155,9 @@ const lazyVoice = (options: VoiceMessageOptions): VoiceControl & { dispose(): vo
   }
 }
 
+/** The server refuses a longer text (`messageTextLimits.ts` there, UTF-16 units): it would be a failed message no retry can send. */
+const MAX_MESSAGE_LENGTH = 100_000
+
 let outgoingModule: Promise<typeof import("@inline/composer/outgoing")> | undefined
 /** Markdown and links on the way out (`prepareOutgoingText`): its own chunk, fetched once. */
 const loadOutgoing = () =>
@@ -256,6 +259,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     silent: { value: silent, set: (on) => silent.set(on) },
     ...(voice ? { voice } : {}),
     send: async (request) => {
+      if (request.text.length > MAX_MESSAGE_LENGTH) return { status: "rejected", reason: "tooLong" }
       // The message ends this user's typing at once (the Mac sends the stop with the message).
       if (request.kind === "send") {
         reporter?.stopTyping()
