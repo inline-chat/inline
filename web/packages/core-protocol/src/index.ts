@@ -8,7 +8,7 @@
  * v0: the starting shape. The core host work owns this file and may extend it.
  */
 
-import type { ChatID, DialogID, MessageID, SpaceID, UserID } from "@inline/ids"
+import type { ChatID, DialogID, InlineID, MessageID, SpaceID, UserID } from "@inline/ids"
 import type {
   ContentBlock,
   ForwardHeader,
@@ -772,6 +772,8 @@ export type Intent =
   | { kind: "forwardMessages"; chatId: ChatID; messageIds: MessageID[]; toChatId: ChatID }
   /** Pin or unpin a message for everyone in the chat. */
   | { kind: "pinMessage"; chatId: ChatID; messageId: MessageID; unpin?: boolean }
+  /** Take a link preview off the viewer's own message, for everyone (`attachmentId` is the attachment's `id`). Online. */
+  | { kind: "removeLinkPreview"; chatId: ChatID; messageId: MessageID; attachmentId: InlineID }
   /** The chat's unread mentions (and replies), or the viewer's messages with unseen reactions, oldest first. Online. */
   | { kind: "unreadActivity"; chatId: ChatID; reactions?: boolean }
   /** Mark mentions and reactions seen: these messages, or every one of a kind. Online; the server's update brings the counts. */

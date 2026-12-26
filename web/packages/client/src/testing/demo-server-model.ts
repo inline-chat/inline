@@ -24,6 +24,7 @@ import {
   type User,
 } from "@inline-chat/protocol/core"
 import { DemoAgentTurn } from "./demo-agent-turn"
+import { removeLinkPreview } from "./demo-link-preview"
 import type { DemoAccount, DemoChatPlan } from "./demo-account"
 import { DemoAccountCalls } from "./demo-account-calls"
 import { badRequest, fail, unsequenced } from "./demo-answers"
@@ -1080,6 +1081,17 @@ export class DemoServerModel extends ServerModel {
         this.markModified(chat.id, messageId)
         this.changed(chat.id)
         return { result: { oneofKind: "editMessage", editMessage: { updates: [update] } } }
+      }
+      case "deleteMessageAttachment": {
+        const request = input.deleteMessageAttachment
+        const chatId = inputPeerChatId(request.peerId) ?? 0n
+        const own = this.lazy(chatId)?.get(request.messageId) ?? this.storedMessage(chatId, request.messageId)
+        const outcome = removeLinkPreview(own, request, this.selfUserId)
+        if ("result" in outcome) {
+          this.markModified(chatId, request.messageId)
+          this.changed(chatId)
+        }
+        return outcome
       }
       case "deleteMessages": {
         const chat = this.chatFor(inputPeerChatId(input.deleteMessages.peerId))

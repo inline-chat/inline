@@ -117,6 +117,12 @@ const CALLS: Record<string, (world: World) => Input> = {
   DELETE_BOT: () => ({ oneofKind: "deleteBot", deleteBot: { botUserId: AGENT } }),
   DELETE_CHAT: ({ chat }) => ({ oneofKind: "deleteChat", deleteChat: { peerId: chatInputPeer(chat("Old website")) } }),
   DELETE_MEMBER: () => ({ oneofKind: "deleteMember", deleteMember: { spaceId: NORTHWIND, userId: THEO, blockJoin: false } }),
+  DELETE_MESSAGE_ATTACHMENT: ({ account, chat }) => {
+    // The account's own link, the line before the last.
+    const id = chat("Onboarding flow")
+    const messageId = BigInt(account.chats.find((plan) => plan.id === id)!.count) - 1n
+    return { oneofKind: "deleteMessageAttachment", deleteMessageAttachment: { peerId: chatInputPeer(id), messageId, attachmentId: id * 10_000n + messageId } }
+  },
   DELETE_MESSAGES: ({ chat }) => ({ oneofKind: "deleteMessages", deleteMessages: { peerId: chatInputPeer(chat("Launch week")), messageIds: [250n] } }),
   DELETE_REACTION: ({ chat }) => ({ oneofKind: "deleteReaction", deleteReaction: { peerId: chatInputPeer(chat("Launch week")), messageId: 250n, emoji: "👍" } }),
   DELETE_SPACE: () => ({ oneofKind: "deleteSpace", deleteSpace: { spaceId: NORTHWIND } }),

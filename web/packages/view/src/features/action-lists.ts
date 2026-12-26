@@ -45,7 +45,8 @@ export const SIDEBAR_NOTIFICATION_MODES: readonly { readonly mode: "default" | "
  *
  * Order (Mac `createMessageMenu`): Reply, Quote, Reply in Thread or Open
  * Thread, Edit, Add Reaction…; Forward…, Pin; Copy Message Link, Copy
- * Text, Copy Image, Save; Select, Resend, then Cancel or Delete. Only what
+ * Text, Copy Image, Save; Select, Resend, Remove
+ * Link Preview, then Cancel or Delete. Only what
  * applies to the row is listed: a message still sending has Copy Text and
  * Cancel; a failed one Copy Text, Resend and Delete.
  */
@@ -132,6 +133,19 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
   }
   if (abilities.resend) {
     add({ id: "resend", label: "Resend", icon: "resend", group: "state", enabled: resident, run: () => void session.resend(target) })
+  }
+  // The viewer's own, once the server has numbered it (Mac `URLPreviewAttachmentView.canRemovePreview`).
+  const preview = row.out && row.state === "sent" ? row.attachments?.find((entry) => entry.kind === "urlPreview" && entry.id !== "0") : undefined
+  if (preview && target.messageId !== undefined) {
+    const removal = { kind: "removeLinkPreview", chatId: target.chatId, messageId: target.messageId, attachmentId: preview.id } as const
+    add({
+      id: "removeLinkPreview",
+      label: "Remove Link Preview",
+      icon: "delete",
+      group: "state",
+      enabled: true,
+      run: () => void session.lists.intent(removal, "remove the link preview"),
+    })
   }
   if (abilities.cancel) {
     add({ id: "cancel", label: "Cancel", icon: "delete", group: "state", enabled: resident, command: messageCommandIds.delete, run: () => void session.delete(target) })

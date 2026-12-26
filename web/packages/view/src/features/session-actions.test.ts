@@ -284,6 +284,23 @@ describe("message row actions", () => {
     expect(actions.find((a) => a.id === "delete")?.shortcut).toBe("Ctrl+Backspace")
   })
 
+  it("takes the link preview off the viewer's own message, and offers it on no other", async () => {
+    const s = await setup()
+    s.session.attachActions(s.hooks)
+    const preview = { kind: "urlPreview", id: "70", title: "Example" } as const
+    const task = { kind: "externalTask", id: "71", taskId: "T-1", application: "linear", title: "Fix" } as const
+    const remove = (id: typeof own.id) => messageRowActions(s.session.actions, id).find((a) => a.id === "removeLinkPreview")
+    s.endpoint.patch({ rows: upserts({ ...own, attachments: [task] } as never, { ...theirs, attachments: [preview] } as never) })
+    await s.flush()
+    expect(remove(own.id)).toBeUndefined()
+    expect(remove(theirs.id)).toBeUndefined()
+    s.endpoint.patch({ rows: upserts({ ...own, attachments: [task, preview] } as never) })
+    await s.flush()
+    expect(remove(own.id)).toMatchObject({ label: "Remove Link Preview", enabled: true })
+    remove(own.id)!.run({ rowId: own.id, via: "menu" })
+    expect(s.lastIntent().intent).toEqual({ kind: "removeLinkPreview", chatId: cid(5), messageId: mid(2), attachmentId: "70" })
+  })
+
   it("lists a sending message with Cancel, and a failed one with Resend and Delete", async () => {
     const s = await setup()
     s.session.attachActions(s.hooks)

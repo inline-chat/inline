@@ -226,7 +226,18 @@ const CHATS: readonly Chat[] = [
       ["mia", 0, "I watched five recordings. Everyone skips the tour, and nobody misses it"],
       ["priya", 6, "So we drop it?"],
       ["mia", 2, "I would. One empty screen with a clear button did better in every session"],
-      ["me", 12, "Let's try it for a week and look at the numbers"],
+      [
+        "me",
+        12,
+        "Let's try it for a week. How we measure it: https://example.com/first-run",
+        {
+          preview: {
+            siteName: "Northwind",
+            title: "Measuring the first run",
+            description: "Which steps we count, for how long, and what we compare them with.",
+          },
+        },
+      ],
       ["theo", 3, "Here is the screen without the tour", { file: ["first-run.pdf", "application/pdf", 1_840_000] }],
     ],
   },

@@ -80,6 +80,7 @@ export type AccountActionIntent = Extract<
       | "clearChatHistory"
       | "forwardMessages"
       | "pinMessage"
+      | "removeLinkPreview"
       | "unreadActivity"
       | "translateMessages"
       | "readActivity"
@@ -121,6 +122,7 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "clearChatHistory",
   "forwardMessages",
   "pinMessage",
+  "removeLinkPreview",
   "unreadActivity",
   "translateMessages",
   "readActivity",
@@ -349,6 +351,8 @@ const valid = (intent: AccountActionIntent): boolean => {
       )
     case "pinMessage":
       return isPositiveId(intent.chatId) && isPositiveId(intent.messageId)
+    case "removeLinkPreview":
+      return isPositiveId(intent.chatId) && isPositiveId(intent.messageId) && isPositiveId(intent.attachmentId)
     case "setMemberRole":
       return isPositiveId(intent.spaceId) && isPositiveId(intent.userId) && ["admin", "member", "guest"].includes(intent.role)
     case "removeMember":
@@ -1183,6 +1187,28 @@ const perform = async (
           messageId: intent.messageId,
           unpin: intent.unpin === true,
         }),
+      )
+      return confirmed()
+    }
+
+    case "removeLinkPreview": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.DELETE_MESSAGE_ATTACHMENT,
+          {
+            oneofKind: "deleteMessageAttachment",
+            deleteMessageAttachment: {
+              peerId: inputPeerForChat(db, intent.chatId),
+              messageId: BigInt(intent.messageId),
+              attachmentId: BigInt(intent.attachmentId),
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "deleteMessageAttachment") throw new Error("invalid")
+            applyAnswer(writer, result.deleteMessageAttachment.updates)
+          },
+          { chatId: intent.chatId },
+        ),
       )
       return confirmed()
     }

@@ -10,7 +10,7 @@
  */
 
 import type { MenuEntry } from "@inline/ui"
-import { activityBadge, type AccountSession, type SidebarItem } from "@inline/view/features"
+import { activityBadge, sidebarRowActions, type AccountSession, type SidebarItem } from "@inline/view/features"
 import type { ConfirmRequest } from "../chat/message-actions"
 
 export const openChatsMenu = (session: AccountSession, ask: (request: ConfirmRequest) => void): readonly MenuEntry[] => {
@@ -22,7 +22,7 @@ export const openChatsMenu = (session: AccountSession, ask: (request: ConfirmReq
   const closable = () => chats().filter((chat) => !chat.pinned)
   const each = (list: readonly SidebarItem[], id: "read" | "close") => {
     for (const chat of list) {
-      const action = actions.sidebarActionsFor(chat).find((entry) => entry.id === id)
+      const action = sidebarRowActions(actions, chat).find((entry) => entry.id === id)
       if (action && "run" in action) action.run()
     }
   }
