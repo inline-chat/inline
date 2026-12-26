@@ -380,11 +380,14 @@ export class BotList {
 /** One person's row, subscribed while the pane is open. */
 export class UserProfile {
   readonly user: ReadSignal<UserRow | undefined>
+  /** Whether the core has answered: before, a person missing here may still be one. */
+  readonly known: ReadSignal<boolean>
   readonly #unsubscribe: () => void
 
   constructor(session: AccountSession, userId: UserID) {
     const handle = session.client.subscribe({ kind: "user", userId })
     this.#unsubscribe = () => handle.unsubscribe()
+    this.known = session.client.store.answered(handle.sub)
     const row = session.client.store.rowByKey(rowKey("user", userId))
     this.user = computed(() => row.get() as UserRow | undefined)
   }
@@ -397,6 +400,8 @@ export class UserProfile {
 /** One space's row and its invite link, loaded on request. */
 export class SpaceInvites {
   readonly space: ReadSignal<SpaceRow | undefined>
+  /** Whether the core has answered: before, a space missing here may still be one. */
+  readonly known: ReadSignal<boolean>
   readonly link = signal<string | undefined>(undefined)
   /** The invite link's request. */
   readonly form: ActionForm
@@ -425,6 +430,7 @@ export class SpaceInvites {
       roster.unsubscribe()
     }
     const store = session.client.store
+    this.known = store.answered(handle.sub)
     const row = store.rowByKey(rowKey("space", spaceId))
     this.space = computed(() => row.get() as SpaceRow | undefined)
     this.members = computed(() =>

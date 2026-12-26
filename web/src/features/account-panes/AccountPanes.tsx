@@ -458,153 +458,165 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
     if (await model.inviteEmail(value(element, "email"))) element.reset()
   }
   return (
-    <Page title={model.space.get()?.name ?? "Space"} description={canManage() ? "Invite people with a link or by email." : undefined}>
-      {/* The server gives a link and takes invitations from admins only. */}
-      <Show when={canManage()}>
-        <section {...stylex.attrs(styles.form)}>
-          <h2 {...stylex.attrs(styles.subtitle)}>Invite link</h2>
-          <Show
-            when={model.link.get()}
-            fallback={
-              <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Show
-                  when={model.noLink.get()}
-                  fallback={
-                    <Button onClick={() => void model.loadLink()} disabled={busy()}>
-                      {busy() ? "Getting Link…" : "Show Invite Link"}
-                    </Button>
-                  }
-                >
-                  <span {...stylex.attrs(styles.description)}>This space has no invite link.</span>
-                  <Button onClick={() => void model.loadLink(true)} disabled={busy()}>
-                    {busy() ? "Creating Link…" : "Create Link"}
-                  </Button>
-                </Show>
-              </div>
-            }
-          >
-            {(link) => (
-              <div {...stylex.attrs(styles.linkRow)}>
-                <code dir="ltr" {...stylex.attrs(styles.link)}>
-                  {link()}
-                </code>
-                <Show when={props.copyText}>
-                  <Button onClick={() => props.copyText?.(link())}>Copy</Button>
-                </Show>
-              </div>
-            )}
-          </Show>
-          <ErrorText form={model.form} />
-        </section>
-        <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
-          <h2 {...stylex.attrs(styles.subtitle)}>Invite by email</h2>
-          <TextField label="Email" name="email" type="email" autocomplete="off" readonly={sending()} onInput={() => model.emailForm.clearError()} />
-          <ErrorText form={model.emailForm} />
-          <Show when={model.invited.get().length > 0}>
-            <p {...stylex.attrs(styles.description)}>Invited: {model.invited.get().join(", ")}</p>
-          </Show>
-          <div {...stylex.attrs(styles.actions)}>
-            <Button type="submit" variant="primary" disabled={sending()}>
-              {sending() ? "Sending…" : "Send Invitation"}
-            </Button>
-          </div>
-        </form>
-      </Show>
-      <div {...stylex.attrs(styles.actions, styles.start, styles.secondaryForm)}>
-        <Button onClick={() => props.session.workspace.open({ kind: "newThread", spaceId: props.spaceId })}>New Thread in This Space</Button>
-      </div>
-      <Show when={members().length > 0}>
-        <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
-          <h2 {...stylex.attrs(styles.subtitle)}>Members ({members().length})</h2>
-          <ul {...stylex.attrs(styles.memberList)}>
-            <For each={members()} keyed={memberKey}>
-              {(entry) => {
-                const member = () => entry().member
-                const user = () => entry().user
-                const name = () => {
-                  const row = user()
-                  return row ? userDisplayName(row) : "Member"
-                }
-                return (
-                  <li {...stylex.attrs(styles.memberItem)}>
-                    <button
-                      type="button"
-                      onClick={() => props.session.workspace.open({ kind: "user", userId: member().userId })}
-                      {...stylex.attrs(styles.memberRow)}
+    <Show
+      when={model.space.get()}
+      fallback={
+        // An old link, or a space the viewer is no longer in.
+        <Show when={model.known.get()}>
+          <Page description="This space isn't available.">{null}</Page>
+        </Show>
+      }
+    >
+      {(space) => (
+        <Page title={space().name} description={canManage() ? "Invite people with a link or by email." : undefined}>
+          {/* The server gives a link and takes invitations from admins only. */}
+          <Show when={canManage()}>
+            <section {...stylex.attrs(styles.form)}>
+              <h2 {...stylex.attrs(styles.subtitle)}>Invite link</h2>
+              <Show
+                when={model.link.get()}
+                fallback={
+                  <div {...stylex.attrs(styles.actions, styles.start)}>
+                    <Show
+                      when={model.noLink.get()}
+                      fallback={
+                        <Button onClick={() => void model.loadLink()} disabled={busy()}>
+                          {busy() ? "Getting Link…" : "Show Invite Link"}
+                        </Button>
+                      }
                     >
-                      <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="small" />
-                      <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                        {name()}
-                      </span>
-                      <span {...stylex.attrs(styles.description)}>{roleLabel(member())}</span>
-                    </button>
-                    <Show when={canManage() && member().userId !== props.session.userId && member().role !== "owner"}>
-                      <MemberMenu
-                        member={member()}
-                        name={name()}
-                        disabled={managing()}
-                        setRole={(role) =>
-                          void model.memberForm.run(
-                            { kind: "setMemberRole", spaceId: props.spaceId, userId: member().userId, role },
-                            "change their role",
-                          )
-                        }
-                        remove={(block) => {
-                          setRemoving({ userId: member().userId, name: name(), block })
-                          removal.ask()
-                        }}
-                      />
+                      <span {...stylex.attrs(styles.description)}>This space has no invite link.</span>
+                      <Button onClick={() => void model.loadLink(true)} disabled={busy()}>
+                        {busy() ? "Creating Link…" : "Create Link"}
+                      </Button>
                     </Show>
-                  </li>
-                )
-              }}
-            </For>
-          </ul>
-          <ErrorText form={model.memberForm} />
-          <ConfirmDialog
-            confirmation={removal}
-            title={`Remove ${removing()?.name ?? ""}?`}
-            description={
-              removing()?.block
-                ? "They lose access to this space and won’t be able to rejoin from a link."
-                : "They lose access to this space. They can rejoin with an active invite link."
-            }
-            action={removing()?.block ? "Block and Remove" : "Remove"}
-            busyAction="Removing…"
-            onConfirm={remove}
-          />
-        </section>
-        <GroupsSection session={props.session} spaceId={props.spaceId} members={members()} canManage={canManage()} />
-        <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
-          <ErrorText form={model.leaveForm} />
-          <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button variant="destructive" onClick={() => void leave()} disabled={leaving()}>
-              {isOwner()
-                ? leaving()
-                  ? "Deleting…"
-                  : confirmLeave()
-                    ? "Delete for Everyone"
-                    : "Delete Space…"
-                : leaving()
-                  ? "Leaving…"
-                  : confirmLeave()
-                    ? "Leave for Good"
-                    : "Leave Space…"}
-            </Button>
-            <Show when={confirmLeave() && !leaving()}>
-              <Button onClick={() => setConfirmLeave(false)}>Cancel</Button>
-            </Show>
-          </div>
-          <Show when={confirmLeave()}>
-            <p {...stylex.attrs(styles.description)}>
-              {isOwner()
-                ? "The space and all its threads are deleted for everyone in it. This can't be undone."
-                : "You lose its threads until someone invites you again."}
-            </p>
+                  </div>
+                }
+              >
+                {(link) => (
+                  <div {...stylex.attrs(styles.linkRow)}>
+                    <code dir="ltr" {...stylex.attrs(styles.link)}>
+                      {link()}
+                    </code>
+                    <Show when={props.copyText}>
+                      <Button onClick={() => props.copyText?.(link())}>Copy</Button>
+                    </Show>
+                  </div>
+                )}
+              </Show>
+              <ErrorText form={model.form} />
+            </section>
+            <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
+              <h2 {...stylex.attrs(styles.subtitle)}>Invite by email</h2>
+              <TextField label="Email" name="email" type="email" autocomplete="off" readonly={sending()} onInput={() => model.emailForm.clearError()} />
+              <ErrorText form={model.emailForm} />
+              <Show when={model.invited.get().length > 0}>
+                <p {...stylex.attrs(styles.description)}>Invited: {model.invited.get().join(", ")}</p>
+              </Show>
+              <div {...stylex.attrs(styles.actions)}>
+                <Button type="submit" variant="primary" disabled={sending()}>
+                  {sending() ? "Sending…" : "Send Invitation"}
+                </Button>
+              </div>
+            </form>
           </Show>
-        </div>
-      </Show>
-    </Page>
+          <div {...stylex.attrs(styles.actions, styles.start, styles.secondaryForm)}>
+            <Button onClick={() => props.session.workspace.open({ kind: "newThread", spaceId: props.spaceId })}>New Thread in This Space</Button>
+          </div>
+          <Show when={members().length > 0}>
+            <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
+              <h2 {...stylex.attrs(styles.subtitle)}>Members ({members().length})</h2>
+              <ul {...stylex.attrs(styles.memberList)}>
+                <For each={members()} keyed={memberKey}>
+                  {(entry) => {
+                    const member = () => entry().member
+                    const user = () => entry().user
+                    const name = () => {
+                      const row = user()
+                      return row ? userDisplayName(row) : "Member"
+                    }
+                    return (
+                      <li {...stylex.attrs(styles.memberItem)}>
+                        <button
+                          type="button"
+                          onClick={() => props.session.workspace.open({ kind: "user", userId: member().userId })}
+                          {...stylex.attrs(styles.memberRow)}
+                        >
+                          <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="small" />
+                          <span dir="auto" {...stylex.attrs(styles.memberName)}>
+                            {name()}
+                          </span>
+                          <span {...stylex.attrs(styles.description)}>{roleLabel(member())}</span>
+                        </button>
+                        <Show when={canManage() && member().userId !== props.session.userId && member().role !== "owner"}>
+                          <MemberMenu
+                            member={member()}
+                            name={name()}
+                            disabled={managing()}
+                            setRole={(role) =>
+                              void model.memberForm.run(
+                                { kind: "setMemberRole", spaceId: props.spaceId, userId: member().userId, role },
+                                "change their role",
+                              )
+                            }
+                            remove={(block) => {
+                              setRemoving({ userId: member().userId, name: name(), block })
+                              removal.ask()
+                            }}
+                          />
+                        </Show>
+                      </li>
+                    )
+                  }}
+                </For>
+              </ul>
+              <ErrorText form={model.memberForm} />
+              <ConfirmDialog
+                confirmation={removal}
+                title={`Remove ${removing()?.name ?? ""}?`}
+                description={
+                  removing()?.block
+                    ? "They lose access to this space and won’t be able to rejoin from a link."
+                    : "They lose access to this space. They can rejoin with an active invite link."
+                }
+                action={removing()?.block ? "Block and Remove" : "Remove"}
+                busyAction="Removing…"
+                onConfirm={remove}
+              />
+            </section>
+            <GroupsSection session={props.session} spaceId={props.spaceId} members={members()} canManage={canManage()} />
+            <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
+              <ErrorText form={model.leaveForm} />
+              <div {...stylex.attrs(styles.actions, styles.start)}>
+                <Button variant="destructive" onClick={() => void leave()} disabled={leaving()}>
+                  {isOwner()
+                    ? leaving()
+                      ? "Deleting…"
+                      : confirmLeave()
+                        ? "Delete for Everyone"
+                        : "Delete Space…"
+                    : leaving()
+                      ? "Leaving…"
+                      : confirmLeave()
+                        ? "Leave for Good"
+                        : "Leave Space…"}
+                </Button>
+                <Show when={confirmLeave() && !leaving()}>
+                  <Button onClick={() => setConfirmLeave(false)}>Cancel</Button>
+                </Show>
+              </div>
+              <Show when={confirmLeave()}>
+                <p {...stylex.attrs(styles.description)}>
+                  {isOwner()
+                    ? "The space and all its threads are deleted for everyone in it. This can't be undone."
+                    : "You lose its threads until someone invites you again."}
+                </p>
+              </Show>
+            </div>
+          </Show>
+        </Page>
+      )}
+    </Show>
   )
 }
 
@@ -645,7 +657,10 @@ export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => 
           </p>
         </Show>
         <ErrorText form={form} />
-        <Show when={props.userId !== props.session.userId}>
+        <Show when={!user() && profile.known.get()}>
+          <p {...stylex.attrs(styles.description)}>This person isn't available.</p>
+        </Show>
+        <Show when={user() && props.userId !== props.session.userId}>
           <Button variant="primary" onClick={() => void message()} disabled={busy()}>
             {busy() ? "Opening…" : "Send Message"}
           </Button>

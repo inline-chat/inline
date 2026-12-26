@@ -345,6 +345,8 @@ describe("focus in the chat a page made", () => {
     show()
     open(page)
     h.core.intentMode = "hold"
+    // The core answers what the page asked it for.
+    await h.flush()
     update(go)
     await h.flush()
     h.core.publish([{ tx: h.core.intents.at(-1)!.tx, status: "confirmed", created: { chatId: chatId("9") } }])

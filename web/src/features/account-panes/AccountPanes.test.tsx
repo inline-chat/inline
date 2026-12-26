@@ -8,7 +8,7 @@ import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
-import { SpacePane, ThreadSettings } from "./AccountPanes"
+import { SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
 
 const me = userId("1")
 const ada = userId("2")
@@ -177,5 +177,22 @@ describe("a space's page", () => {
     expect(sent("removeMember")).toEqual([{ kind: "removeMember", spaceId: team, userId: ada, block: true }])
     await answer({ status: "rejected", reason: "server", message: "Not now." })
     expect(alert()?.querySelector('[role="alert"]')?.textContent).toBe("Not now.")
+  })
+})
+
+describe("a page whose subject is not there", () => {
+  it("says so for a space, and offers nothing", async () => {
+    await show(() => <SpacePane session={session} spaceId={spaceId("999")} />)
+    expect(document.body.textContent).toBe("This space isn't available.")
+    expect(document.querySelectorAll("button, input").length).toBe(0)
+  })
+
+  it("says so for a person, and offers Send Message once the person is here", async () => {
+    await show(() => <UserPane session={session} userId={userId("999")} />)
+    expect(document.body.textContent).toBe("This person isn't available.")
+    expect(document.querySelectorAll("button").length).toBe(0)
+    h.core.setUsers([{ kind: "user", id: userId("999"), firstName: "Nia" }])
+    await settle()
+    expect(document.body.textContent).toBe("NNiaSend Message")
   })
 })
