@@ -281,8 +281,6 @@ const styles = stylex.create({
     backgroundColor: color.controlTrack,
   },
   tabListWide: { flexGrow: 1 },
-  // One width for all while the longest fits, then each its own.
-  tabWide: { flexGrow: 1, flexBasis: 0, minInlineSize: "max-content" },
   tab: {
     flexShrink: 0,
     whiteSpace: "nowrap",
@@ -296,6 +294,8 @@ const styles = stylex.create({
     fontSize: font.sizeBody,
     cursor: "default",
   },
+  // One width for all while the longest fits, then each its own, close enough for chat info's six on a phone.
+  tabWide: { flexGrow: 1, flexBasis: 0, minInlineSize: "max-content", paddingInline: space.xs },
   // Inside the edge: the strip scrolls, so it would cut a ring around the tab.
   tabRing: { outlineOffset: `calc(-1 * ${size.focusRingWidth})` },
   tabSelected: {
