@@ -54,6 +54,16 @@ describe("the Nudge button", () => {
     expect(nudge.send).not.toHaveBeenCalled()
   })
 
+  it("nudges once while Return is held", () => {
+    const { button } = open()
+    const press = (repeat: boolean) => {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, repeat })
+      button.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect([press(false), press(true), press(true)]).toEqual([false, true, true])
+  })
+
   it("lets go of a hold that moves away", () => {
     const { nudge, pointer } = open()
     pointer("pointerdown")

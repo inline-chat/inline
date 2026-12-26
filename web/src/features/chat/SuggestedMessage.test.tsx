@@ -82,6 +82,16 @@ describe("a suggested message", () => {
     expect(s.dismissed()).toBeGreaterThan(0)
   })
 
+  it("a tap puts it in the field", async () => {
+    const s = await open()
+    await s.suggest(TEXT)
+    const text = [...mounted!.container.querySelectorAll("span")].find((span) => span.textContent === TEXT)!
+    text.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    flush()
+    expect(s.model.composer.doc.peek().text).toBe(TEXT)
+    expect(s.dismissed()).toBeGreaterThan(0)
+  })
+
   it("goes with Escape, which then stays in the composer", async () => {
     const s = await open()
     await s.suggest(TEXT)

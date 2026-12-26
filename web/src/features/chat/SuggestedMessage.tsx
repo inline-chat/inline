@@ -1,7 +1,7 @@
 /**
  * A bot's suggested next message, where the empty composer's placeholder is
- * (Mac `ComposeSuggestionController`): Tab puts it in the field to edit and
- * send, Escape or typing drops it. Hidden while a sent message is edited. In
+ * (Mac `ComposeSuggestionController`): Tab, or a tap on a touch screen, puts it
+ * in the field to edit and send, Escape or typing drops it. Hidden while a sent message is edited. In
  * the content chunk: a suggestion comes from the server, after an agent's turn.
  */
 
@@ -28,6 +28,12 @@ export function SuggestedMessage(props: { session: AccountSession; chatId: ChatI
       return resource?.kind === "composeSuggestion" ? (resource as ComposeSuggestionResource).text : undefined
     })
     const dismiss = () => void session.client.intent({ kind: "dismissSuggestion", chatId })
+    const accept = () => {
+      const shown = suggested.peek()
+      if (shown === undefined) return
+      dismiss()
+      composer.insertText(shown)
+    }
     const stopShowing = effect(() => {
       suggested.set(view.empty.get() && composer.editing.get() === null ? text.get() : undefined)
     })
@@ -42,14 +48,13 @@ export function SuggestedMessage(props: { session: AccountSession; chatId: ChatI
     const keys = () => {
       const surface = view.surfaceElement()
       const onKeyDown = (event: KeyboardEvent) => {
-        const shown = suggested.peek()
-        if (shown === undefined || event.isComposing || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return
+        if (suggested.peek() === undefined || event.isComposing || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return
         // A reply's Escape clears the reply first.
         if (event.key !== "Tab" && (event.key !== "Escape" || composer.reply.peek())) return
         event.preventDefault()
         event.stopImmediatePropagation()
-        dismiss()
-        if (event.key === "Tab") composer.insertText(shown)
+        if (event.key === "Tab") accept()
+        else dismiss()
       }
       surface?.addEventListener("keydown", onKeyDown, { capture: true })
       return () => surface?.removeEventListener("keydown", onKeyDown, { capture: true })
@@ -57,6 +62,10 @@ export function SuggestedMessage(props: { session: AccountSession; chatId: ChatI
     return {
       suggested,
       keys,
+      tap: () => {
+        accept()
+        view.focus()
+      },
       dispose: () => {
         stopShowing()
         stopTyping()
@@ -69,7 +78,7 @@ export function SuggestedMessage(props: { session: AccountSession; chatId: ChatI
     <Show when={model.suggested.get()}>
       {(text) => (
         <div ref={attach(model.keys)} aria-hidden="true" {...stylex.attrs(composerPlaceholder, styles.place)}>
-          <span dir="auto" {...stylex.attrs(styles.text)}>
+          <span dir="auto" onClick={model.tap} {...stylex.attrs(styles.text)}>
             {text()}
           </span>
           <span {...stylex.attrs(styles.key)}>Tab</span>
@@ -81,7 +90,8 @@ export function SuggestedMessage(props: { session: AccountSession; chatId: ChatI
 
 const styles = stylex.create({
   place: { alignItems: "center", gap: "6px" },
-  text: { minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis" },
+  // As on the Mac, a click only goes to the field; as on the iPhone, a tap takes it.
+  text: { minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis", pointerEvents: { default: "none", "@media (pointer: coarse)": "auto" } },
   // The Mac's key hint. A phone has no Tab key.
   key: {
     display: { default: "block", "@media (pointer: coarse)": "none" },

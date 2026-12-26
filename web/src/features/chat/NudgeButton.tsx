@@ -80,6 +80,10 @@ export function NudgeButton(props: { menus: ChatMenus }) {
         aria-haspopup="menu"
         aria-disabled={nudge.sending.get() ? "true" : "false"}
         onClick={hold.click}
+        onKeyDown={(event) => {
+          // A held Return would click, and nudge, with every repeat.
+          if (event.repeat && event.key === "Enter") event.preventDefault()
+        }}
         onContextMenu={(event) => {
           event.preventDefault()
           hold.end()
