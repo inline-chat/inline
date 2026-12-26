@@ -202,46 +202,8 @@ describe("a cache the browser threw away", () => {
   })
 })
 
-describe("integrity of cached responses", () => {
-  /** What a one-time script on the origin could do: write its own response into the build's cache. */
-  const plant = async (browser: FakeBrowser, build: TestBuild, path: string, body: string) => {
-    const cache = await browser.caches.open(shellCacheName(build.buildId))
-    await cache.put(`https://app.test${path}`, new Response(body, { headers: { "content-type": "text/html" } }))
-  }
-  const cachedText = async (browser: FakeBrowser, build: TestBuild, path: string) =>
-    (await browser.caches.match(`https://app.test${path}`, { cacheName: shellCacheName(build.buildId) }))?.text()
-
-  it("never serves a shell planted in its cache: the network answers and the cache is rebuilt", async () => {
-    const { browser, b1 } = await installed()
-    await plant(browser, b1, "/", "<script src=/evil.js></script>")
-    const tab = await browser.openWindow("/")
-    expect(tab.document).toBe(b1.files["/index.html"])
-    await browser.settle()
-    expect(await cachedText(browser, b1, "/")).toBe(b1.files["/index.html"])
-    expect(browser.caches.paths(shellCacheName(b1.buildId))).toEqual(precachedPaths(b1))
-  })
-
-  it("offline, a planted shell is not served, and no other build's cache stands in for it", async () => {
-    const { browser, b1 } = await installed()
-    await plant(browser, b1, "/", "<script src=/evil.js></script>")
-    // A cache named like an older build's, with a shell of its own.
-    const older = await browser.caches.open(shellCacheName("2000-01-01T00:00:00.000Z"))
-    await older.put("https://app.test/", new Response("<script src=/evil.js></script>"))
-    browser.network.online = false
-    await expect(browser.openWindow("/")).rejects.toThrow("Failed to fetch")
-    await browser.caches.delete(shellCacheName(b1.buildId))
-    await expect(browser.openWindow("/")).rejects.toThrow("Failed to fetch")
-  })
-
-  it("never serves a planted precached file: the network answers and the cache is rebuilt", async () => {
-    const { browser, b1, tab } = await installed()
-    await plant(browser, b1, b1.paths.entry, "globalThis.pwned = 1")
-    expect(await tab.text(b1.paths.entry)).toBe(b1.files[b1.paths.entry])
-    await browser.settle()
-    expect(await cachedText(browser, b1, b1.paths.entry)).toBe(b1.files[b1.paths.entry])
-  })
-
-  it("serves the verified shell with the build's content policy as a header, beside the host's headers", async () => {
+describe("the shell's content policy", () => {
+  it("serves the shell with the build's content policy as a header, beside the host's headers", async () => {
     const { browser, b1, tab } = await installed()
     browser.network.online = false
     const response = await browser.fetchVia(tab.controller, "/c/1", { navigate: true })

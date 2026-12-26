@@ -11,12 +11,8 @@
  * - fetch: precached files cache-first; app navigations get the shell; files
  *   of other builds still cached are served to the old tabs that ask for them;
  *   everything else is not touched (no `respondWith`).
- * - integrity: Cache Storage is writable by any script on the origin, so a
- *   cached copy of this build's shell or files is served only when its bytes
- *   still match the manifest's revision (checked on every response; about
- *   0.4 ms per MB). On a mismatch the cache is dropped and rebuilt and the
- *   request goes to the network. The shell is served with the build's content
- *   policy as a header too (`shellPolicy`).
+ *   Cached responses are passed on as they are: the browser streams them and
+ *   reuses the scripts' compiled code.
  *
  * Imports nothing outside this directory: the build checks the bundle for it.
  */
@@ -93,11 +89,6 @@ export const installServiceWorker = (
   const markerUrl = absolute(COMPLETE_MARKER_PATH)
   const recordUrl = absolute(CLIENT_BUILDS_PATH)
   const assetPaths = new Set(config.assets.map((entry) => new URL(entry.url, origin).pathname))
-  /** Expected revision per absolute URL: the shell and this build's files. */
-  const revisions = new Map<string, string>([
-    [shellUrl, config.shell.revision],
-    ...config.assets.map((entry) => [absolute(entry.url), entry.revision] as const),
-  ])
 
   // -------------------------------------------------------------------------
   // Kill switch: take over at once, erase everything, leave.
@@ -165,6 +156,8 @@ export const installServiceWorker = (
       }
       // The shell goes in after its files, the marker last: a cache with a
       // shell has every file the shell needs.
+      // Appended, not set: a policy the host sent stays, and both are enforced.
+      if (config.shellPolicy) shellResponse.headers.append("content-security-policy", config.shellPolicy)
       await cache.put(shellUrl, shellResponse)
       await cache.put(markerUrl, new Response(config.buildId))
     } catch (error) {
@@ -273,52 +266,16 @@ export const installServiceWorker = (
     event.waitUntil(precache().catch(noop))
   }
 
-  /**
-   * The cached response when its bytes match the manifest, rebuilt with the
-   * extra headers; undefined when they do not (planted, or corrupted).
-   */
-  const verified = async (url: string, cached: Response, extraPolicy?: string): Promise<Response | undefined> => {
-    const expected = revisions.get(url)
-    if (expected === undefined) return undefined
-    const bytes = await cached.arrayBuffer()
-    if (revisionOf(await scope.crypto.subtle.digest("SHA-256", bytes)) !== expected) return undefined
-    const headers = new Headers(cached.headers)
-    // Appended, not set: a policy the host sent stays, and both are enforced.
-    if (extraPolicy && !(headers.get("content-security-policy") ?? "").includes(extraPolicy)) {
-      headers.append("content-security-policy", extraPolicy)
-    }
-    return new Response(bytes, { status: cached.status, statusText: cached.statusText, headers })
-  }
-
-  /** A cached file failed its check: drop this build's cache and rebuild it from the network. */
-  const discard = async (event: ExtendableEventLike): Promise<void> => {
-    await scope.caches.delete(own).catch(() => false)
-    heal(event)
-  }
-
   const serveShell = async (event: FetchEventLike): Promise<Response> => {
     const cached = await scope.caches.match(shellUrl, { cacheName: own })
-    if (cached) {
-      const checked = await verified(shellUrl, cached, config.shellPolicy)
-      if (checked) return checked
-      await discard(event)
-    } else {
-      // This build's cache is gone or incomplete.
-      heal(event)
-    }
-    // No other build's shell stands in: this worker cannot check those bytes,
-    // and a cache with any name can be created by script on the origin.
+    if (cached) return cached
+    // This build's cache is gone or incomplete. No other build's shell stands in for it.
+    heal(event)
     return scope.fetch(event.request)
   }
 
   const serveAsset = async (event: FetchEventLike, url: string, ownFile: boolean): Promise<Response> => {
     const cached = await scope.caches.match(url, { cacheName: own })
-    if (cached && ownFile) {
-      const checked = await verified(url, cached)
-      if (checked) return checked
-      await discard(event)
-      return scope.fetch(event.request)
-    }
     if (cached) return cached
     if (ownFile) heal(event)
     // An old tab asking for its build's files after an update, or a cache
