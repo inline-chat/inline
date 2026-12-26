@@ -1,6 +1,7 @@
 import { inflateSync } from "node:zlib"
 import {
   CreateUploadInput,
+  DialogFollowMode,
   DialogNotificationSettings_Mode,
   GetChatHistoryMode,
   GetChatInput,
@@ -574,6 +575,27 @@ describe("demo threads", () => {
     expect(second.rpc(peer(id), "getChat").chat).toMatchObject({ title: "Launch plan", emoji: "🚀", spaceId: space.id })
     expect(second.rpc(peer(reply), "getChat").chat).toMatchObject({ parentChatId: id, parentMessageId: answer.id, title: "Hello" })
     expect(second.rpc(replyTo(id, answer.id), "createSubthread").chat!.id).toBe(reply)
+  })
+
+  it("lists a new thread first once it is opened, and a reply thread only once it is asked for", () => {
+    const { account, server, rpc } = setup()
+    const first = () =>
+      rpc({ oneofKind: "getChats", getChats: GetChatsInput.create() }, "getChats")
+        .dialogs.filter((dialog) => dialog.open && !dialog.pinned && !dialog.archived && !dialog.chatListHidden)
+        .sort((left, right) => (left.order! < right.order! ? -1 : 1))[0]!.chatId
+    const thread = rpc({ oneofKind: "createChat", createChat: { title: "Plans", isPublic: false, participants: [] } }, "createChat")
+    // Nobody has decided about the list yet: the client that made it does.
+    expect(thread.dialog!.open).toBeUndefined()
+    expect(rpc({ oneofKind: "updateDialogOpen", updateDialogOpen: { peerId: chatInputPeer(thread.chat!.id), open: true } }, "updateDialogOpen").dialog).toMatchObject({ open: true })
+    expect(first()).toBe(thread.chat!.id)
+
+    const parent = account.chats.find((plan) => plan.spaceId != null)!
+    const reply = rpc(replyTo(parent.id, server.lazy(parent.id)!.latest()!.id), "createSubthread")
+    expect(reply.dialog).toMatchObject({ chatListHidden: true, sidebarVisible: false, followMode: DialogFollowMode.FOLLOWING })
+    expect(first()).toBe(thread.chat!.id)
+    const shown = rpc({ oneofKind: "showInChatList", showInChatList: { peerId: chatInputPeer(reply.chat!.id) } }, "showInChatList")
+    expect(shown.dialog!.chatListHidden).toBeUndefined()
+    expect(first()).toBe(reply.chat!.id)
   })
 })
 

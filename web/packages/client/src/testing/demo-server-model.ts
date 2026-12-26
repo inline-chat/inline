@@ -113,6 +113,8 @@ export type DemoDialogOverrides = {
   order?: string | null
   unreadMark?: boolean
   followMode?: number | null
+  /** Off the chat lists, where only its message leads to it: a reply thread until it is asked for. */
+  hidden?: boolean
   notificationMode?: number | null
 }
 
@@ -334,6 +336,8 @@ export class DemoServerModel extends ServerModel {
       date: this.now(),
     })
     if (options.emoji) this.infos.set(id, { emoji: options.emoji })
+    // Its message leads to a reply thread, not a list, and its maker follows it (`autoFollowCreatedReplyThread`).
+    if (options.parent) this.dialogState.set(id, { hidden: true, followMode: DialogFollowMode.FOLLOWING })
     this.changed(id, true)
     return this.requireDemoChat(id)
   }
@@ -812,7 +816,10 @@ export class DemoServerModel extends ServerModel {
       ...(peerUserId != null ? { peer: userPeer(peerUserId) } : {}),
       pinned: state.pinned ?? plan?.pinned ?? false,
       archived: state.archived ?? plan?.archived ?? false,
-      open: state.open ?? plan?.open ?? true,
+      // Of a thread made here the server does not say: the client that made it puts it in the list.
+      open: state.open ?? (this.made.has(chat.id) ? undefined : (plan?.open ?? true)),
+      sidebarVisible: !state.hidden,
+      ...(state.hidden ? { chatListHidden: true } : {}),
       unreadMark: state.unreadMark ?? false,
       ...(order ? { order } : {}),
       ...(pinnedOrder ? { pinnedOrder } : {}),
@@ -1157,6 +1164,7 @@ export class DemoServerModel extends ServerModel {
           if (value.pinned === true || (value.pinned === false && value.order != null)) {
             change.open = true
             change.archived = false
+            change.hidden = false
           }
         } else if (input.oneofKind === "updateDialogOpen") {
           change.open = input.updateDialogOpen.open
@@ -1165,6 +1173,7 @@ export class DemoServerModel extends ServerModel {
             change.archived = false
           }
         } else {
+          change.hidden = false
           change.open = true
           change.order = this.encodeDemoDialog(chat).order ?? this.nextOrder()
         }

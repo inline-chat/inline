@@ -67,7 +67,7 @@ const settleUntil = async <T>(promise: Promise<T>): Promise<T> => {
 }
 
 const start = async (
-  options: { disk?: FakeDisk; store?: DemoWorldStore; scale?: "small" | "medium" } = {},
+  options: { disk?: FakeDisk; store?: DemoWorldStore; scale?: "small" | "medium" | "team" } = {},
 ): Promise<Running> => {
   const time = clock()
   const disk = options.disk ?? new FakeDisk()
@@ -196,6 +196,23 @@ describe("demo core", () => {
     const sent = world.server!.messagesWithRandomId(777000111n)
     expect(sent).toHaveLength(1)
     expect(ui.state.rows.get(key)).toMatchObject({ messageId: sent[0]!.id.toString(), text: intent.text })
+  })
+
+  it("puts a thread the account makes on top of the list, and keeps it there", async () => {
+    const entry = await start({ scale: "team" })
+    const { ui } = entry
+    await synced(entry)
+    ui.post({ kind: "intent", tx: "new", intent: { kind: "createThread", title: "Fresh thread" } })
+    await until(() => ui.result("new", "confirmed") != null, "made")
+    await synced(entry)
+    const server = entry.world.server!
+    const made = Array.from(server.chats.values()).find((chat) => server.encodeDemoChat(chat).title === "Fresh thread")!
+    const place = () => sidebarRows(ui).filter((row) => !row.pinned).findIndex((row) => row.chatId === String(made.id))
+    expect(place()).toBe(0)
+    ui.post({ kind: "intent", tx: "send", intent: { kind: "sendText", chatId: String(made.id) as ChatID, clientKey: "777000333", text: "Hi" } })
+    await until(() => ui.result("send", "confirmed") != null, "sent")
+    await synced(entry)
+    expect(place()).toBe(0)
   })
 
   it("receives a simulated incoming message in the open chat and the sidebar", async () => {
