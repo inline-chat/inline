@@ -61,9 +61,9 @@ Methods: `open()`, `close()`, `setQuery(text)`, `setActive(id)`, `next()`, `prev
 
 Behavior:
 
-- **Sections**, in the Mac order: Suggestions (empty query: the chat visited last, then the top by frecency, 5 in all; never the open chat, `context.chatId`), Chats (empty query: the sidebar's first 5 not suggested; otherwise chats and known people mixed by `rankScore`, 20), Spaces (query only), Commands (every enabled palette command for an empty query; matches otherwise; never `app.quickSearch`), Messages, Global Search (server people not already shown, then server message hits).
+- **Sections**, in the Mac order: Suggestions (empty query: the chat visited last, then the top by frecency, 5 in all; never the open chat, `context.chatId`), Chats (empty query: the sidebar's first 5 not suggested; otherwise chats and known people mixed by `rankScore`, 20, with the server's exact matches and bots among them), Other Users (at most 5 more people from the server, not already shown), Spaces (query only), Commands (every enabled palette command for an empty query; otherwise those whose title or keywords have words beginning with what is typed, from two letters on; never `app.quickSearch`), Messages.
 - **Timing**: local sections are computed from the query signal, so they are readable when `setQuery` returns. Message search starts 120 ms after the last change when the query has two letters; the server is asked at 250 ms when the compact query has two. Both show `pending` from the keystroke. A new query aborts in-flight requests and clears timers; a result for an older query is dropped even if its source ignored the abort. A whitespace-only edit does not restart anything.
-- **Stability**: async sections append below everything shown, in arrival order, and each has its own computed, so shown items keep their objects. The active item is the one the user moved to while it is in the list, otherwise the first; a new query resets it to the first.
+- **Stability**: the order of the sections does not depend on which search answers first, and each has its own computed, so rows already shown keep their objects; people from the server take their place under the chats, as on the Mac. The active item is the one the user moved to while it is in the list, otherwise the first; a new query resets it to the first.
 - **Create row**: `Create "<query>"` in Commands when the query is not empty, a space is selected (`context.spaceId`), both async searches finished without error, and nothing matched anywhere (`createThreadResult`). ID `create:<spaceId>:<lowercased query>`.
 - **Activate** returns an outcome, records usage for chats, people and messages, and closes the model. Outcomes: `open` (a `chat` or `message` destination with the open intent), `openUser` (open or create the direct chat), `openSpace`, `runCommand`, `createThread`, `none` (no item, or one not in the current list).
 
@@ -90,6 +90,6 @@ A query `searchMessages(request): Promise<MessageHit[]>` behind the link, served
 - No DOM or framework import; time and storage are injected.
 - The matcher never throws; ranges are within the original text.
 - Local results for a query are readable in the same task as `setQuery`.
-- Nothing shown moves when an async section arrives; IDs in `items` are unique.
+- The item the user moved to stays active when an async section arrives; IDs in `items` are unique.
 - A result for an older query never appears.
 - `close()` leaves no timers and no requests in flight.

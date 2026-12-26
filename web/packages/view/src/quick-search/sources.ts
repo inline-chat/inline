@@ -295,7 +295,7 @@ export type MessageSearchSort = "newest" | "relevance"
 export type MessageSearchRequest = {
   /** The trimmed query. Every word must prefix a word of the message (FTS5 prefix tokens). */
   readonly query: string
-  /** Only messages in this space's chats. Quick Search passes the selected space, as the Mac does. */
+  /** Only messages in this space's chats. Quick Search searches the whole account. */
   readonly spaceId?: SpaceID
   readonly limit: number
   readonly includeArchived: boolean
@@ -388,7 +388,7 @@ export type RemoteSearchRequest = {
 export type RemoteSearchResult = {
   /** People on the server matching the query (the Mac's `searchContacts`). */
   readonly users: readonly UserRow[]
-  /** Server-side message hits, when the server offers them. Shown under global results. */
+  /** Server-side message hits, when the server offers them. Shown after the local ones. */
   readonly messages?: readonly MessageHit[]
 }
 

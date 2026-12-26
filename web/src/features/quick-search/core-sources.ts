@@ -322,7 +322,7 @@ const peopleQuery = (query: string): string | undefined => {
  * sleep) after the last keystroke, aborts the previous request on every
  * new query (which unsubscribes here, so a stale answer never arrives),
  * ranks the people, drops those already shown locally (by user ID) and
- * lists the rest under "Global", below every local section.
+ * places the rest: exact matches and bots among the chats, others below them.
  *
  * This source adds: one subscription per request, people deduplicated by
  * ID in server order, and a quiet failure (offline, server, unavailable):

@@ -143,7 +143,7 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       id: navigationCommandIds.newThread,
       title: "New Thread",
       category: "app",
-      keywords: ["chat", "message", "conversation", "create", "compose"],
+      keywords: ["new", "chat", "message", "conversation", "create", "compose"],
       // Mac app: Cmd+N. A browser owns it (new window).
       shortcuts: { default: "Mod+N", browser: { default: [] } },
       run: () => void workspace.open({ kind: "newThread" }),
