@@ -284,14 +284,23 @@ describe("ChatModel actions", () => {
     expect((await handle.outcome).status).toBe("confirmed")
   })
 
-  it("says what the viewer can do with each message, and which is the last editable", async () => {
+  it("says what the viewer can do with each message", async () => {
     const s = setup()
     await s.openWindow()
     expect(s.model.abilities(keyOf(s.history[1]!))).toMatchObject({ edit: true, delete: true, reply: true, react: true })
     expect(s.model.abilities(keyOf(s.history[2]!))).toMatchObject({ edit: false, delete: true, reply: true })
     expect(s.model.abilities(keyOf(s.history[4]!))).toMatchObject({ edit: false, delete: false, cancel: true, react: false })
     expect(s.model.abilities(keyOf(s.history[5]!))).toMatchObject({ delete: true, resend: true, reply: false })
-    expect(s.model.lastEditableMessageId()).toBe(mid(4))
+  })
+
+  it("edits the message just sent once it is sent, and no older one while it is on its way", async () => {
+    const s = setup()
+    await s.openWindow()
+    // The newest one that did not fail is still being sent.
+    expect(s.model.lastEditableMessageId()).toBeUndefined()
+    s.endpoint.patch({ rows: upserts(sent("71", "sent", 5)) })
+    await s.flush()
+    expect(s.model.lastEditableMessageId()).toBe(mid(5))
   })
 })
 

@@ -786,7 +786,9 @@ export class ChatModel {
   }
 
   /**
-   * The viewer's newest editable message row. A send from this device keeps
+   * The viewer's newest editable message row. None while a newer one of theirs
+   * is still being sent: that is the one they mean, and it cannot be edited
+   * yet. A send from this device keeps
    * its client-key row ID after the server accepts it, so callers use the
    * row rather than looking it up again by server ID.
    */
@@ -794,7 +796,9 @@ export class ChatModel {
     const keys = this.#window.list.peek()
     for (let index = keys.length - 1; index >= 0; index--) {
       const row = this.#client.store.peekRow(keys[index]!) as MessageRow | undefined
-      if (row?.kind === "message" && canEditMessage(row, this.#options.userId)) return row
+      if (row?.kind !== "message") continue
+      if (row.state === "sending") return undefined
+      if (canEditMessage(row, this.#options.userId)) return row
     }
     return undefined
   }
