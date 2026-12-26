@@ -243,6 +243,8 @@ export type GridTranscriptEvent = "turn" | "started" | "stopped" | "interrupted"
 export type ServiceContent =
   | { kind: "threadBacklink"; sourceChatId?: ChatID; sourceTitle?: string }
   | { kind: "pinnedMessage"; messageId?: MessageID }
+  /** The sender set how long the chat keeps its messages; 0 seconds is off. */
+  | { kind: "autoDelete"; period: number }
   | {
       kind: "gridTranscript"
       runId: string

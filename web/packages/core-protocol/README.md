@@ -80,6 +80,7 @@ UI-to-core only; every one uses an RPC or field the server already has. An older
 - Query `composeSuggestion { chatId }` with `ComposeSuggestionResource { text? }`, live only, and intent `dismissSuggestion { chatId }`, `confirmed` at once.
 - `MessageActionButton.subtitle`: a button's second line.
 - `UserSettingsValue.notifications.reactions`: whether reactions notify, in the settings row and patch. Not stored by the core: asked for once per session. A patch of `notifications` goes to the server with the rest of its group.
+- `ServiceContent` `{ kind: "autoDelete", period }`, in seconds; 0 is off. It was `unknown` with the server's text.
 - `sendText.nudge`: a Nudge, whose `text` is its emoji. Its row has the media `{ kind: "nudge" }` from the start.
 
 ## Changes on 30 November and 1 December (all additive and optional)

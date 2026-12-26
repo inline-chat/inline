@@ -525,6 +525,9 @@ export const serviceContent = (value: unknown): ServiceContent | undefined => {
   if (kind === "pinnedMessage" && event) {
     return { kind: "pinnedMessage", ...opt("messageId", messageId(event.messageId)) }
   }
+  if (kind === "autoDelete" && event) {
+    return { kind: "autoDelete", period: count(event.period) ?? 0 }
+  }
   if (kind === "gridTranscript" && event) {
     return {
       kind: "gridTranscript",

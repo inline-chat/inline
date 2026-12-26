@@ -300,6 +300,9 @@ describe("attachments, headers, service, buttons", () => {
     expect(backlink.service).toEqual({ kind: "threadBacklink", sourceChatId: "12", sourceTitle: "Launch" })
     const pinned = row(proto({ serviceMessage: { event: { oneofKind: "pinnedMessage", pinnedMessage: { messageId: 3n } } } }))
     expect(pinned.service).toEqual({ kind: "pinnedMessage", messageId: "3" })
+    const autoDelete = (period: number) => row(proto({ serviceMessage: { event: { oneofKind: "autoDelete", autoDelete: { period } } } }))
+    expect(autoDelete(604_800).service).toEqual({ kind: "autoDelete", period: 604_800 })
+    expect(autoDelete(0).service).toEqual({ kind: "autoDelete", period: 0 })
     const transcript = row(
       proto({
         serviceMessage: {

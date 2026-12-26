@@ -33,6 +33,17 @@ describe("service rows", () => {
     expect(model?.target).toEqual({ kind: "message", messageId: "3" })
   })
 
+  it("says who changed auto-delete, and to what", () => {
+    const text = (period: number, over = {}) => serviceRowModel(row({ kind: "autoDelete", period }, over), { sender: "Ada" })?.text
+    const day = 86_400
+    expect(text(7 * day)).toBe("Ada set messages to auto-delete after 1 week")
+    expect(text(7 * day, { out: true })).toBe("You set messages to auto-delete after 1 week")
+    expect(text(0)).toBe("Ada turned off auto-delete")
+    expect([1, 14, 30, 45].map((days) => text(days * day)?.split("after ")[1])).toEqual(["1 day", "2 weeks", "1 month", "45 days"])
+    expect(serviceFallbackText({ service: { kind: "autoDelete", period: day }, text: "" })).toBe("Set messages to auto-delete after 1 day")
+    expect(serviceFallbackText({ service: { kind: "autoDelete", period: 0 }, text: "" })).toBe("Turned off auto-delete")
+  })
+
   it("renders transcripts, and leaves the sender's own speech to the timeline", () => {
     const turn = serviceRowModel(
       row({ kind: "gridTranscript", runId: "r", segmentId: "s", speakerUserId: "8" as UserID, event: "turn" }, { text: "Transcript · Hello" }),

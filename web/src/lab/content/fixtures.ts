@@ -941,6 +941,7 @@ export const headerFixtures = (): Fixture[] => [
 export const serviceFixtures = (): Fixture[] => [
   { title: "Thread backlink with a title", row: message("2", "", { service: { kind: "threadBacklink", sourceChatId: "99" as ChatID, sourceTitle: "Design review" } }) },
   { title: "Thread backlink without a title, by me", row: message(VIEWER_ID, "", { service: { kind: "threadBacklink" } }) },
+  { title: "Auto-delete on", row: message("3", "", { service: { kind: "autoDelete", period: 604_800 } }) },
   { title: "Pinned message", row: message("3", "", { service: { kind: "pinnedMessage", messageId: "1000" as MessageID } }) },
   {
     title: "Transcript turn by another speaker",
