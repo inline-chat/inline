@@ -92,6 +92,19 @@ export function Row(props: {
   )
 }
 
+/** What search reveals when the account's own controls take a row's place (Bots, Devices, the profile's fields). */
+export function RowAnchor(props: { model: SettingsModel; item: SettingsItemId; children: JSX.Element }) {
+  return (
+    <div
+      ref={attach(props.model.row(props.item))}
+      data-settings-item={props.item}
+      {...sx(styles.anchor, props.model.isHighlighted(props.item).get() && styles.rowHighlighted)}
+    >
+      {props.children}
+    </div>
+  )
+}
+
 /** An on/off switch over a setting's signal (kit `ToggleController`, `role="switch"`). */
 export function SettingSwitch(props: {
   value: ReadSignal<boolean>
@@ -164,6 +177,12 @@ const styles = stylex.create({
     borderBlockStartStyle: "solid",
     borderBlockStartColor: color.separator,
     backgroundColor: "transparent",
+    transitionProperty: "background-color",
+    transitionDuration: motion.durationSlow,
+    scrollMarginBlock: space.huge,
+  },
+  anchor: {
+    borderRadius: radius.control,
     transitionProperty: "background-color",
     transitionDuration: motion.durationSlow,
     scrollMarginBlock: space.huge,

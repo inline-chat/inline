@@ -90,6 +90,10 @@ export const SETTINGS_ITEMS = [
   item("account", "Account", "username", "Username", ["handle", "public name"]),
   item("account", "Account", "email", "Email", ["mail", "address"]),
   item("account", "Session", "thisDevice", "This Device", ["sign out", "log out", "logout", "browser", "device name"]),
+  item("account", "Bots", "bots", "Bots", ["new bot", "create", "token", "manage"]),
+  item("account", "Privacy", "appearInGlobalSearch", "Appear in Global Search", ["username", "find", "discoverable", "visibility"]),
+  item("account", "Privacy", "transcribeVoiceMessages", "Transcribe Voice Messages", ["transcription", "transcript", "audio", "ai", "speech to text"]),
+  item("account", "Devices", "devices", "Devices", ["signed in", "sessions", "revoke", "sign out", "log out", "security"]),
 
   item("general", "Writing", "sendMessages", "Send Messages", ["return", "enter", "command", "cmd", "ctrl", "keyboard"]),
   item("general", "Writing", "checkSpelling", "Check Spelling While Typing", ["spellcheck", "underline", "typo"]),
@@ -111,6 +115,7 @@ export const SETTINGS_ITEMS = [
     "desktop",
     "blocked",
   ]),
+  item("notifications", "Messages", "notificationMode", "Notify Me About", ["all", "only mentions", "none", "mute", "important"]),
   item("notifications", "Sound", "notificationSounds", "Notification Sounds", ["alert", "mute", "silent"]),
   item("notifications", "Badge", "appBadge", "Unread Badge", ["dock", "unread", "count", "icon", "tab title", "favicon"]),
 

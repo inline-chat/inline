@@ -23,8 +23,8 @@ export type SettingsAccount = {
   readonly devices?: import("@solidjs/web").JSX.Element
   /** Which messages notify on every device (Settings > Notifications; the account panes' `NotificationModePicker`). */
   readonly notificationMode?: import("@solidjs/web").JSX.Element
-  /** Discovery and voice transcription (Settings > Account > Privacy; the account panes' `PrivacyControls`). */
-  readonly privacy?: import("@solidjs/web").JSX.Element
+  /** Discovery and voice transcription (Settings > Account > Privacy; the account panes' `PrivacyControl`). */
+  readonly privacy?: Readonly<Record<"appearInGlobalSearch" | "transcribeVoiceMessages", import("@solidjs/web").JSX.Element>>
   /** The account's bots (the account panes' `BotsSection`). */
   readonly bots?: import("@solidjs/web").JSX.Element
 }

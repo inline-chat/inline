@@ -45,7 +45,10 @@ export function SettingsView(props: SettingsViewProps) {
         page: untrack(() => props.page),
         hasAccount: hasAccount(),
         onNavigate: onNavigate(),
-        items: canClearMedia() ? SETTINGS_ITEMS : SETTINGS_ITEMS.filter((item) => item.id !== "clearCachedMedia"),
+        // Search finds what the pages show.
+        items: SETTINGS_ITEMS.filter(
+          (item) => (item.id !== "clearCachedMedia" || canClearMedia()) && (item.id !== "notificationMode" || hasAccount()),
+        ),
         platform: untrack(() => props.platform.info.shortcutModifier) === "meta" ? "mac" : "other",
         ...untrack(() => (props.clock ? { clock: props.clock } : {})),
       }),

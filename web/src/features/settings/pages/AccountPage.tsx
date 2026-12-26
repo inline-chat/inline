@@ -10,7 +10,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { createSignal, Show } from "solid-js"
 import { signOutWarning } from "../format"
-import { Note, Row, Section } from "../Rows"
+import { Note, Row, RowAnchor, Section } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 import type { SettingsAccount } from "../types"
 
@@ -101,19 +101,32 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
 
       <Show when={props.account.bots}>
         <Section title="Bots">
-          <div {...stylex.attrs(styles.editor)}>{props.account.bots}</div>
+          <RowAnchor model={props.model} item="bots">
+            <div {...stylex.attrs(styles.editor)}>{props.account.bots}</div>
+          </RowAnchor>
         </Section>
       </Show>
 
       <Show when={props.account.privacy}>
-        <Section title="Privacy">
-          <div {...stylex.attrs(styles.editor)}>{props.account.privacy}</div>
-        </Section>
+        {(privacy) => (
+          <Section title="Privacy">
+            <div {...stylex.attrs(styles.editor)}>
+              <RowAnchor model={props.model} item="appearInGlobalSearch">
+                {privacy().appearInGlobalSearch}
+              </RowAnchor>
+              <RowAnchor model={props.model} item="transcribeVoiceMessages">
+                {privacy().transcribeVoiceMessages}
+              </RowAnchor>
+            </div>
+          </Section>
+        )}
       </Show>
 
       <Show when={props.account.devices}>
         <Section title="Devices">
-          <div {...stylex.attrs(styles.editor)}>{props.account.devices}</div>
+          <RowAnchor model={props.model} item="devices">
+            <div {...stylex.attrs(styles.editor)}>{props.account.devices}</div>
+          </RowAnchor>
         </Section>
       </Show>
 

@@ -7,7 +7,7 @@ import { Show } from "solid-js"
 import type { PermissionPrompt } from "../../notifications"
 import { permissionCopy } from "../format"
 import type { PreferencesStore } from "../preferences"
-import { Note, Row, Section, SettingSwitch } from "../Rows"
+import { Note, Row, RowAnchor, Section, SettingSwitch } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 
 export function NotificationsPage(props: {
@@ -48,7 +48,11 @@ export function NotificationsPage(props: {
       </Section>
 
       <Show when={props.accountMode}>
-        <Section title="Messages">{props.accountMode}</Section>
+        <Section title="Messages">
+          <RowAnchor model={props.model} item="notificationMode">
+            {props.accountMode}
+          </RowAnchor>
+        </Section>
       </Show>
 
       <Section title="Sound">

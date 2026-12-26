@@ -10,7 +10,7 @@ import { createModel } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
 import { detectPlatform } from "@inline/view"
 import { createMemo, Show } from "solid-js"
-import { BotsSection, DeviceSessions, NotificationModePicker, PrivacyControls, ProfileEditor } from "../features/account-panes"
+import { BotsSection, DeviceSessions, NotificationModePicker, PrivacyControl, ProfileEditor } from "../features/account-panes"
 import { SettingsView, UnsentMessages } from "../features/settings"
 import type { PaneViewProps } from "./PaneArea"
 import { SettingsPaneModel } from "./settings-pane"
@@ -42,7 +42,10 @@ export function SettingsBody(props: Omit<PaneViewProps, "leading">) {
           profileEditor: <ProfileEditor session={session()} />,
           devices: <DeviceSessions session={session()} />,
           notificationMode: <NotificationModePicker session={session()} />,
-          privacy: <PrivacyControls session={session()} />,
+          privacy: {
+            appearInGlobalSearch: <PrivacyControl session={session()} setting="appearInGlobalSearch" />,
+            transcribeVoiceMessages: <PrivacyControl session={session()} setting="transcribeVoiceMessages" />,
+          },
           bots: <BotsSection session={session()} />,
         }
         // One object per account value: reading the prop again creates nothing.

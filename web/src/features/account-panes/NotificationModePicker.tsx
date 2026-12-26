@@ -10,7 +10,7 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { ACCOUNT_NOTIFICATION_CHOICES, AccountSettings, type AccountSession, type ActionHandle } from "@inline/view/features"
+import { ACCOUNT_NOTIFICATION_CHOICES, AccountSettings, type AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { createSignal, createUniqueId, For, Show } from "solid-js"
 
@@ -105,37 +105,50 @@ const styles = stylex.create({
   error: { margin: 0, fontSize: font.sizeCallout, color: color.destructive },
 })
 
-/** Settings > Account > Privacy: whether others find you in global search (the Mac's Discovery toggle). */
-export function PrivacyControls(props: { session: AccountSession }) {
+/** Settings > Account > Privacy: whether others find you in global search (the Mac's Discovery toggle), and voice transcription. */
+const PRIVACY = {
+  appearInGlobalSearch: {
+    title: "Appear in Global Search",
+    description: "Allow other people to find you by username in global search.",
+    isOn: (settings: AccountSettings) => settings.appearInGlobalSearch.get(),
+    set: (settings: AccountSettings, on: boolean) => settings.setAppearInGlobalSearch(on),
+  },
+  transcribeVoiceMessages: {
+    title: "Transcribe Voice Messages",
+    description:
+      "Voice messages you send are transcribed by an AI service so people can read them. Turn this off to keep your recordings from being sent for transcription.",
+    isOn: (settings: AccountSettings) => settings.transcribeVoiceMessages.get(),
+    set: (settings: AccountSettings, on: boolean) => settings.setTranscribeVoiceMessages(on),
+  },
+}
+
+/** One of them, so that Settings can show each as its own row in search. */
+export function PrivacyControl(props: { session: AccountSession; setting: keyof typeof PRIVACY }) {
   // The session is fixed for the signed-in shell's life.
   const settings = createModel(() => new AccountSettings(props.session))
   const [error, setError] = createSignal<string | undefined>(undefined)
-  const change = (handle: ActionHandle) => {
-    setError(undefined)
-    void handle.outcome.then((outcome) => {
-      if (outcome.status === "rejected") setError(outcome.notice.text)
-    })
-  }
+  const spec = () => PRIVACY[props.setting]
   return (
-    <div {...stylex.attrs(styles.group)}>
+    <>
       <PrivacyToggle
-        title="Appear in Global Search"
-        description="Allow other people to find you by username in global search."
-        checked={settings.appearInGlobalSearch.get()}
-        onChange={(on) => change(settings.setAppearInGlobalSearch(on))}
-      />
-      <PrivacyToggle
-        title="Transcribe Voice Messages"
-        description="Voice messages you send are transcribed by an AI service so people can read them. Turn this off to keep your recordings from being sent for transcription."
-        checked={settings.transcribeVoiceMessages.get()}
-        onChange={(on) => change(settings.setTranscribeVoiceMessages(on))}
+        title={spec().title}
+        description={spec().description}
+        checked={spec().isOn(settings)}
+        onChange={(on) => {
+          setError(undefined)
+          void spec()
+            .set(settings, on)
+            .outcome.then((outcome) => {
+              if (outcome.status === "rejected") setError(outcome.notice.text)
+            })
+        }}
       />
       <Show when={error()}>
         <p role="alert" {...stylex.attrs(styles.error)}>
           {error()}
         </p>
       </Show>
-    </div>
+    </>
   )
 }
 

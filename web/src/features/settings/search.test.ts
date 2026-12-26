@@ -91,7 +91,17 @@ describe("search", () => {
   it("never matches rows of pages that are not listed", () => {
     const withoutAccount = buildSearchIndex(visiblePages({ hasAccount: false }), SETTINGS_ITEMS)
     expect(ids("sign out", withoutAccount)).toEqual([])
-    expect(ids("sign out")).toEqual(["thisDevice"])
+    expect(ids("sign out")).toEqual(["thisDevice", "devices"])
+  })
+
+  it("finds the account's own controls by their titles and by the Mac's words", () => {
+    expect(ids("bots")).toEqual(["bots"])
+    expect(ids("token")).toEqual(["bots"])
+    expect(ids("devices")[0]).toBe("devices")
+    expect(ids("privacy")).toEqual(expect.arrayContaining(["appearInGlobalSearch", "transcribeVoiceMessages"]))
+    expect(ids("discoverable")).toEqual(["appearInGlobalSearch"])
+    expect(ids("transcript")).toEqual(["transcribeVoiceMessages"])
+    expect(ids("mentions")).toEqual(["notificationMode"])
   })
 
   it("names the pages that have results, in list order", () => {
