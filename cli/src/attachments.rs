@@ -214,13 +214,7 @@ fn prepare_file_attachment(
         .first()
         .map(|mime| mime.essence_str().to_string());
 
-    // The server stores photos as JPEG or PNG (WebP is converted below); GIF, HEIC, TIFF,
-    // BMP and other images go as documents instead of failing the upload.
-    let mut file_type = match mime_type.as_deref() {
-        Some("image/jpeg" | "image/png" | "image/webp") => UploadFileType::Photo,
-        Some(value) if value.starts_with("video/") => UploadFileType::Video,
-        _ => UploadFileType::Document,
-    };
+    let mut file_type = upload_file_type(path, mime_type.as_deref());
 
     if force_file && matches!(file_type, UploadFileType::Photo | UploadFileType::Video) {
         file_type = UploadFileType::Document;
@@ -435,6 +429,22 @@ fn zip_directory(
     Ok((zip_path, zip_name))
 }
 
+fn upload_file_type(path: &Path, mime_type: Option<&str>) -> UploadFileType {
+    // The server stores photos as JPEG or PNG (WebP is converted before the upload); GIF, HEIC,
+    // TIFF, BMP and other images go as documents instead of failing the upload.
+    match mime_type {
+        Some("image/jpeg" | "image/png" | "image/webp") => UploadFileType::Photo,
+        // Videos are stored only as .mp4, so a .mov screen recording goes as a document.
+        Some("video/mp4") if has_mp4_extension(path) => UploadFileType::Video,
+        _ => UploadFileType::Document,
+    }
+}
+
+fn has_mp4_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"))
+}
+
 fn probe_video_metadata(path: &Path) -> Option<UploadVideoMetadata> {
     let mut command = std::process::Command::new("ffprobe");
     command
@@ -443,16 +453,24 @@ fn probe_video_metadata(path: &Path) -> Option<UploadVideoMetadata> {
         .arg("-select_streams")
         .arg("v:0")
         .arg("-show_entries")
-        .arg("stream=width,height,duration")
+        .arg("stream=width,height,duration:stream_side_data=rotation")
         .arg("-of")
         .arg("json")
         .arg(path);
     let output = bounded_video_probe(&mut command, VIDEO_PROBE_TIMEOUT)?;
 
-    let parsed: FfprobeOutput = serde_json::from_slice(&output.stdout).ok()?;
+    parse_video_metadata(&output.stdout)
+}
+
+fn parse_video_metadata(json: &[u8]) -> Option<UploadVideoMetadata> {
+    let parsed: FfprobeOutput = serde_json::from_slice(json).ok()?;
     let stream = parsed.streams.into_iter().next()?;
-    let width = stream.width?;
-    let height = stream.height?;
+    let (mut width, mut height) = (stream.width?, stream.height?);
+    // Phones store an upright video on its side with a note to turn it.
+    let rotation = stream.side_data_list.iter().find_map(|data| data.rotation);
+    if rotation.is_some_and(|degrees| (degrees.abs() % 180.0 - 90.0).abs() < 45.0) {
+        std::mem::swap(&mut width, &mut height);
+    }
     let duration = stream
         .duration
         .and_then(|value| value.parse::<f64>().ok())?;
@@ -511,6 +529,13 @@ struct FfprobeStream {
     width: Option<i32>,
     height: Option<i32>,
     duration: Option<String>,
+    #[serde(default)]
+    side_data_list: Vec<FfprobeSideData>,
+}
+
+#[derive(serde::Deserialize)]
+struct FfprobeSideData {
+    rotation: Option<f64>,
 }
 
 #[cfg(test)]
@@ -575,6 +600,50 @@ mod tests {
         let started = Instant::now();
         assert!(bounded_video_probe(&mut command, Duration::from_millis(30)).is_none());
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn only_mp4_goes_as_a_video() {
+        for (name, is_video) in [
+            ("clip.mp4", true),
+            ("CLIP.MP4", true),
+            ("recording.mov", false),
+            ("clip.webm", false),
+            ("clip.m4v", false),
+        ] {
+            let path = PathBuf::from(name);
+            let mime = mime_guess::from_path(&path).first().unwrap();
+            assert_eq!(
+                matches!(
+                    upload_file_type(&path, Some(mime.essence_str())),
+                    UploadFileType::Video
+                ),
+                is_video,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_turned_video_reports_the_size_it_is_shown_at() {
+        let size = |side_data: &str| {
+            let json = format!(
+                r#"{{"streams":[{{"width":640,"height":360,"duration":"1.5"{side_data}}}]}}"#
+            );
+            let video = parse_video_metadata(json.as_bytes()).unwrap();
+            (video.width, video.height, video.duration)
+        };
+        assert_eq!(size(""), (640, 360, 2));
+        assert_eq!(size(r#","side_data_list":[{}]"#), (640, 360, 2));
+        for (degrees, expected) in [
+            (-90, (360, 640, 2)),
+            (90, (360, 640, 2)),
+            (270, (360, 640, 2)),
+            (180, (640, 360, 2)),
+        ] {
+            let side_data = format!(r#","side_data_list":[{{}},{{"rotation":{degrees}}}]"#);
+            assert_eq!(size(&side_data), expected, "{degrees} degrees");
+        }
     }
 
     #[test]

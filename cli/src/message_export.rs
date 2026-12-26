@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
@@ -292,11 +292,12 @@ pub(crate) fn render_export(
     bundle: &MessageExportBundle,
     format: MessageExportFormat,
     json_format: JsonFormat,
+    output_dir: Option<&Path>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     match format {
         MessageExportFormat::Json => Ok(output::json_string(bundle, json_format)?),
         MessageExportFormat::Jsonl => render_jsonl(bundle),
-        MessageExportFormat::Markdown => Ok(render_markdown(bundle)),
+        MessageExportFormat::Markdown => Ok(render_markdown(bundle, output_dir)),
         MessageExportFormat::Csv => Ok(render_csv(bundle)),
     }
 }
@@ -607,7 +608,48 @@ fn render_jsonl(bundle: &MessageExportBundle) -> Result<String, Box<dyn std::err
     Ok(format!("{}\n", lines.join("\n")))
 }
 
-fn render_markdown(bundle: &MessageExportBundle) -> String {
+/// A link target for a downloaded file. Links in a Markdown file are read from its own folder.
+fn markdown_file_link(path: &str, output_dir: Option<&Path>) -> String {
+    let relative = output_dir.and_then(|dir| relative_to(Path::new(path), dir));
+    let path = relative.as_deref().unwrap_or(Path::new(path));
+    let mut link = String::new();
+    for character in path.to_string_lossy().chars() {
+        let character = if std::path::is_separator(character) {
+            '/'
+        } else {
+            character
+        };
+        if character.is_ascii()
+            && !character.is_ascii_alphanumeric()
+            && !"-._~/".contains(character)
+        {
+            link.push_str(&format!("%{:02X}", character as u32));
+        } else {
+            link.push(character);
+        }
+    }
+    link
+}
+
+fn relative_to(path: &Path, dir: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let path = std::path::absolute(path).ok()?;
+    let dir = std::path::absolute(dir).ok()?;
+    let shared = path
+        .components()
+        .zip(dir.components())
+        .take_while(|(lhs, rhs)| lhs == rhs)
+        .count();
+    let up: Vec<_> = dir.components().skip(shared).collect();
+    if shared == 0 || up.contains(&Component::ParentDir) {
+        return Some(path);
+    }
+    let mut relative: PathBuf = up.iter().map(|_| Component::ParentDir).collect();
+    relative.extend(path.components().skip(shared));
+    Some(relative)
+}
+
+fn render_markdown(bundle: &MessageExportBundle, output_dir: Option<&Path>) -> String {
     let mut output = String::new();
     output.push_str("# ");
     output.push_str(bundle.peer.name.as_deref().unwrap_or("Inline transcript"));
@@ -668,7 +710,11 @@ fn render_markdown(bundle: &MessageExportBundle) -> String {
         }
 
         for media in &message.media {
-            if let Some(url) = media.local_path.as_ref().or(media.cdn_url.as_ref()) {
+            let local_link = media
+                .local_path
+                .as_deref()
+                .map(|path| markdown_file_link(path, output_dir));
+            if let Some(url) = local_link.as_ref().or(media.cdn_url.as_ref()) {
                 match media.kind.as_str() {
                     "photo" => {
                         output.push_str("![photo](");
@@ -924,7 +970,7 @@ mod tests {
             warnings: Vec::new(),
         });
 
-        let markdown = render_markdown(&bundle);
+        let markdown = render_markdown(&bundle, None);
         assert!(markdown.contains("# Town Hall"));
         assert!(markdown.contains("[Open in Inline](inline://chat/10)"));
         assert!(markdown.contains("**Ava**"));
@@ -989,7 +1035,7 @@ mod tests {
             warnings: Vec::new(),
         });
 
-        let markdown = render_markdown(&bundle);
+        let markdown = render_markdown(&bundle, None);
 
         assert!(markdown.contains("**Ben**\n\n*Replying to Ava: \"First note\"*"));
         assert_eq!(markdown.matches("Jan 1, 00:").count(), 2);
@@ -1047,9 +1093,41 @@ mod tests {
         )]);
 
         apply_media_local_paths(&mut bundle, &local_paths);
-        let markdown = render_markdown(&bundle);
+        let markdown = render_markdown(&bundle, None);
 
         assert!(markdown.contains("feedback-media/19700101-0000-MSG8-document-32-report.pdf"));
         assert!(!markdown.contains("https://cdn.example/report.pdf"));
+    }
+
+    #[test]
+    fn a_downloaded_file_is_linked_from_the_transcripts_folder() {
+        for (path, output_dir, link) in [
+            (
+                "bundle/media/report.pdf",
+                Some("bundle"),
+                "media/report.pdf",
+            ),
+            (
+                "./bundle/media/report.pdf",
+                Some("bundle/"),
+                "media/report.pdf",
+            ),
+            ("media/report.pdf", Some("logs"), "../media/report.pdf"),
+            ("media/report.pdf", Some(""), "media/report.pdf"),
+            ("media/report.pdf", None, "media/report.pdf"),
+            ("media/May report.pdf", None, "media/May%20report.pdf"),
+            (
+                "media/Plan#2 (50%).pdf",
+                None,
+                "media/Plan%232%20%2850%25%29.pdf",
+            ),
+            (
+                "media/r\u{e9}sum\u{e9}.pdf",
+                None,
+                "media/r\u{e9}sum\u{e9}.pdf",
+            ),
+        ] {
+            assert_eq!(markdown_file_link(path, output_dir.map(Path::new)), link);
+        }
     }
 }

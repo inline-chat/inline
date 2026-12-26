@@ -4756,7 +4756,8 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         .call(proto::ReadMessagesInput {
                             peer_id: Some(peer),
                             max_id,
-                            read_activity: None,
+                            // Up to one message is not the whole chat.
+                            read_activity: max_id.is_none().then_some(true),
                         })
                         .await?;
                     if cli.json {
@@ -4950,8 +4951,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     .await?;
                     let mut page = MessagePage::new(&payload.messages, since_ts.is_some() || until_ts.is_some() || args.sender_id.is_some() || args.has_media || args.empty_text || args.forwarded)
                         .ends_when_shorter_than(limit.map_or(DEFAULT_HISTORY_COUNT, |limit| limit as usize));
-                    if since_ts.is_some_and(|since| payload.messages.iter().any(|message| message.date < since)) {
-                        // Everything older was sent before the start time too.
+                    if since_ts.is_some_and(|since| all_sent_before(&payload.messages, since)) {
                         page.next_offset_id = None;
                     }
 
@@ -5480,7 +5480,12 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         connect_authenticated_realtime(&config, &auth_store).await?;
                     let (messages, missing_message_ids) = if let Some(from_msg_id) = from_msg_id {
                         (
-                            fetch_history_messages(&mut realtime, &peer, Some(from_msg_id), limit)
+                            fetch_history_messages(
+                                &mut realtime,
+                                &peer,
+                                Some(offset_including(from_msg_id)),
+                                limit,
+                            )
                                 .await?,
                             Vec::new(),
                         )
@@ -6007,19 +6012,30 @@ impl RealtimeHistorySource<'_> {
     }
 }
 
+/// Messages newer than `after_id`. Zero means the chat was empty, so there is no
+/// message to read after and its latest ones are all new.
+fn history_after(peer: proto::InputPeer, after_id: i64, limit: i32) -> proto::GetChatHistoryInput {
+    let after_id = (after_id > 0).then_some(after_id);
+    let mode = match after_id {
+        Some(_) => proto::GetChatHistoryMode::HistoryModeNewer,
+        None => proto::GetChatHistoryMode::HistoryModeLatest,
+    };
+    proto::GetChatHistoryInput {
+        peer_id: Some(peer),
+        mode: Some(mode as i32),
+        after_id,
+        limit: Some(limit),
+        ..Default::default()
+    }
+}
+
 impl message_wait::HistorySource for RealtimeHistorySource<'_> {
     async fn fetch_newer(
         &mut self,
         after_id: i64,
         limit: i32,
     ) -> Result<Vec<proto::Message>, Box<dyn std::error::Error>> {
-        let input = proto::GetChatHistoryInput {
-            peer_id: Some(self.peer.clone()),
-            mode: Some(proto::GetChatHistoryMode::HistoryModeNewer as i32),
-            after_id: Some(after_id),
-            limit: Some(limit),
-            ..Default::default()
-        };
+        let input = history_after(self.peer.clone(), after_id, limit);
         match self.session().await?.rpc(input).await {
             Ok(payload) => {
                 // A DM wait learns its chat ID from the first message it sees.
@@ -6729,7 +6745,7 @@ async fn handle_messages_export(
     let limit = validate_message_limit(args.limit)?;
     let offset_id = validate_optional_message_id_arg("--offset-id", args.offset_id)?;
     let from_msg_id = validate_optional_message_id_arg("--from-msg-id", args.from_msg_id)?;
-    let history_offset_id = from_msg_id.or(offset_id);
+    let history_offset_id = from_msg_id.map(offset_including).or(offset_id);
     let (since_ts, until_ts) =
         parse_time_filters(args.since.as_deref(), args.until.as_deref(), Utc::now())?;
     let peer = input_peer_from_args(args.chat_id, args.user_id)?;
@@ -6843,7 +6859,12 @@ async fn handle_messages_export(
         warnings,
     });
     apply_media_local_paths(&mut bundle, &media_paths_by_message_id);
-    let payload_text = render_export(&bundle, format, json_format)?;
+    let payload_text = render_export(
+        &bundle,
+        format,
+        json_format,
+        output_path.as_deref().and_then(Path::parent),
+    )?;
     let bytes = payload_text.len();
     let media_file_count = media_download_summary.files.len();
     if let Some(output_path) = output_path {
@@ -8129,6 +8150,12 @@ fn user_summary_matches_filter(user: &UserSummary, needle: &str) -> bool {
     proto_user_matches_filter(&user.user, needle)
 }
 
+/// `needle` is lowercase. Usernames are stored without the `@` people write.
+pub(crate) fn username_matches_filter(username: &str, needle: &str) -> bool {
+    let needle = needle.strip_prefix('@').unwrap_or(needle);
+    !needle.is_empty() && username.to_lowercase().contains(needle)
+}
+
 fn proto_user_matches_filter(user: &proto::User, needle: &str) -> bool {
     if user_display_name(user).to_lowercase().contains(needle) {
         return true;
@@ -8150,7 +8177,7 @@ fn proto_user_matches_filter(user: &proto::User, needle: &str) -> bool {
     if user
         .username
         .as_deref()
-        .is_some_and(|username| username.to_lowercase().contains(needle))
+        .is_some_and(|username| username_matches_filter(username, needle))
     {
         return true;
     }
@@ -8257,6 +8284,22 @@ async fn page_history(
     Ok(messages)
 }
 
+/// History offsets leave out the message they name; `--from-msg-id` starts at it.
+fn offset_including(message_id: i64) -> i64 {
+    message_id.saturating_add(1)
+}
+
+/// IDs do not always follow dates: turns copied in from a coding agent keep their
+/// original times. A read with a start time ends only after this many older
+/// messages in a row.
+const OLDER_MESSAGES_BEFORE_STOP: usize = 100;
+
+/// Whether a page lies before the start time. One older message among newer ones is no sign
+/// of that, see [`OLDER_MESSAGES_BEFORE_STOP`].
+fn all_sent_before(page: &[proto::Message], since_ts: i64) -> bool {
+    page.iter().all(|message| message.date < since_ts)
+}
+
 /// What a history read returns when nobody says how many.
 const DEFAULT_HISTORY_COUNT: usize = 60;
 
@@ -8283,28 +8326,30 @@ async fn page_history_between(
     let mut messages: Vec<proto::Message> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut offset_id = offset_id;
+    let mut older_in_a_row = 0;
     while messages.len() < wanted {
         let page_limit = match until_ts {
             // Newer messages than asked for are read past, not returned.
             Some(_) => HISTORY_PAGE_LIMIT as usize,
+            // Room to tell a few older messages from the end.
+            None if since_ts.is_some() => (wanted - messages.len())
+                .clamp(OLDER_MESSAGES_BEFORE_STOP, HISTORY_PAGE_LIMIT as usize),
             None => (wanted - messages.len()).min(HISTORY_PAGE_LIMIT as usize),
         };
         let mut page = fetch_page(offset_id, Some(page_limit as i32)).await?;
         let full = page.len() >= page_limit;
-        let Some((oldest, oldest_date)) = page
-            .iter()
-            .min_by_key(|message| message.id)
-            .map(|message| (message.id, message.date))
-        else {
+        page.sort_by_key(|message| std::cmp::Reverse(message.id));
+        let Some(oldest) = page.last().map(|message| message.id) else {
             break;
         };
         page.retain(|message| seen.insert(message.id));
+        for message in &page {
+            let older = since_ts.is_some_and(|since_ts| message.date < since_ts);
+            older_in_a_row = if older { older_in_a_row + 1 } else { 0 };
+        }
         filter_messages_by_time(&mut page, since_ts, until_ts);
         messages.append(&mut page);
-        if !full
-            || offset_id == Some(oldest)
-            || since_ts.is_some_and(|since_ts| oldest_date < since_ts)
-        {
+        if !full || offset_id == Some(oldest) || older_in_a_row >= OLDER_MESSAGES_BEFORE_STOP {
             break;
         }
         offset_id = Some(oldest);
@@ -9682,6 +9727,112 @@ mod cli_parsing_tests {
         assert_eq!(ids.len(), DEFAULT_HISTORY_COUNT);
         let (ids, _) = read_between(None, Some(98), Some(100)).await;
         assert_eq!(ids, [100, 99, 98]);
+    }
+
+    #[tokio::test]
+    async fn a_start_time_finds_messages_behind_older_ones_added_later() {
+        // The prompt, then turns copied in with their original times, then the replies.
+        let history = |copied: i64, replies: i64| {
+            let mut dates: Vec<i64> = vec![10; 400];
+            dates.push(5_000);
+            dates.extend((0..copied).map(|_| 20));
+            dates.extend((0..replies).map(|_| 5_001));
+            dates
+        };
+        // In the last one, the first page ends among the copied turns.
+        for (copied, replies) in [(0, 1), (5, 1), (60, 60)] {
+            let dates = history(copied, replies);
+            let mut requests = 0;
+            let messages = page_history_between(
+                None,
+                Some(80),
+                Some(4_000),
+                None,
+                async |offset_id, limit| {
+                    requests += 1;
+                    Ok((1..offset_id.unwrap_or(dates.len() as i64 + 1))
+                        .rev()
+                        .take(limit.unwrap() as usize)
+                        .map(|id| proto::Message {
+                            id,
+                            date: dates[id as usize - 1],
+                            ..Default::default()
+                        })
+                        .collect())
+                },
+            )
+            .await
+            .unwrap();
+            let ids: Vec<i64> = messages.iter().map(|message| message.id).collect();
+            let mut expected: Vec<i64> = (402 + copied..402 + copied + replies).rev().collect();
+            expected.push(401);
+            assert_eq!(ids, expected, "{copied} copied turns");
+            // It still stops early instead of reading the whole chat.
+            assert!(requests <= 3, "{requests} requests");
+        }
+    }
+
+    #[test]
+    fn a_page_with_one_older_message_has_a_next_page() {
+        let page = |dates: &[i64]| -> Vec<proto::Message> {
+            dates
+                .iter()
+                .map(|date| proto::Message {
+                    date: *date,
+                    ..Default::default()
+                })
+                .collect()
+        };
+        assert!(!all_sent_before(&page(&[5_001, 20, 5_000]), 4_000));
+        assert!(!all_sent_before(&page(&[5_001, 20, 20]), 4_000));
+        assert!(all_sent_before(&page(&[20, 20, 10]), 4_000));
+    }
+
+    #[tokio::test]
+    async fn from_msg_id_starts_at_the_message_it_names() {
+        let messages = page_history(
+            Some(offset_including(600)),
+            Some(2),
+            async |offset_id, limit| {
+                Ok((1..offset_id.unwrap())
+                    .rev()
+                    .take(limit.unwrap() as usize)
+                    .map(|id| proto::Message {
+                        id,
+                        ..Default::default()
+                    })
+                    .collect())
+            },
+        )
+        .await
+        .unwrap();
+        let ids: Vec<i64> = messages.iter().map(|message| message.id).collect();
+        assert_eq!(ids, [600, 599]);
+    }
+
+    #[test]
+    fn a_wait_in_an_empty_chat_reads_its_first_messages() {
+        let first = history_after(proto::InputPeer::default(), 0, 100);
+        assert_eq!(first.mode(), proto::GetChatHistoryMode::HistoryModeLatest);
+        assert_eq!(first.after_id, None);
+        let later = history_after(proto::InputPeer::default(), 12, 100);
+        assert_eq!(later.mode(), proto::GetChatHistoryMode::HistoryModeNewer);
+        assert_eq!(later.after_id, Some(12));
+    }
+
+    #[test]
+    fn a_username_matches_with_or_without_its_sign() {
+        let maya = proto::User {
+            first_name: Some("Maya".to_string()),
+            username: Some("Alex".to_string()),
+            ..Default::default()
+        };
+        for needle in ["alex", "@alex", "maya"] {
+            assert!(proto_user_matches_filter(&maya, needle), "{needle}");
+        }
+        for needle in ["@", "@maya", "sam"] {
+            assert!(!proto_user_matches_filter(&maya, needle), "{needle}");
+        }
     }
 
     #[test]
