@@ -19,37 +19,30 @@
  *   Mac's Cancel); the session decides that, not this file.
  * - `ask(...)`: the same alert for anything else that confirms first (a bot
  *   button with a confirm step).
- * - The picker's anchor: each chat list registers its row actions
- *   (`registerPickerAnchors`); a picker opened from the menu or a command
- *   points at the row's Add Reaction button (`reactionAnchor`), and the row
- *   stays active while it is open (`setPickerAnchor`, cleared on close).
- * - The reaction picker (`picker`, a popover: the emoji feature's quick row
- *   and full picker once the emoji code is there, a few common emoji before) and
- *   the confirmation (`confirm`, an alert dialog) are rendered once by
- *   `MessageActionLayers.tsx`. Neither is on the first frame, so their code
- *   (the kit's popover and dialog, the layer views) is a chunk of its own
- *   (`src/app/layers-chunk.ts`), warmed right after the first paint. A
- *   question asked before it arrives waits for it and opens with it; a
- *   picker likewise. Nothing runs until the user answers, so a delete is
- *   never lost or done unasked; if the chunk cannot load, the question is
- *   declined with a toast.
+ * - What opens above the page (the alert, the reaction picker, the Forward
+ *   picker) is `MessageLayers` (`message-layers.ts`), in a chunk of its own
+ *   (`src/app/layers-chunk.ts`) warmed right after the first paint. What is
+ *   asked before it is here waits for it and opens with it, the last of it
+ *   if there were several; if it cannot load, the question is declined with
+ *   a toast, and the next one loads it again. Nothing runs until the user
+ *   answers, so a delete is never lost or done unasked.
+ * - Two panes can show one chat: a message action acts in the pane it was
+ *   used in, so composers, lists and selections are registered with theirs.
  *
  * Framework-free; the shell creates one per session with `createModel`.
  */
 
 import type { ActionAnswer, MessageRow, MessageRowId } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
-import { computed, signal, type Dispose, type ReadSignal } from "@inline/reactive"
-import type { DialogController, PopoverController, Rect, ToastTone } from "@inline/ui"
+import { signal, type Dispose, type ReadSignal } from "@inline/reactive"
+import type { Rect, ToastTone } from "@inline/ui"
 import { toAppUrl, type Destination } from "@inline/view"
 import type { UserID } from "@inline/ids"
 import type { ActionHooks, ActionNotice, MessageTarget, SessionActions } from "@inline/view/features"
 import { replaceRange, type DocState } from "@inline/composer"
+import { albumTargets } from "./albums"
+import type { MessageLayers } from "./message-layers"
 import type { MessageSelection } from "./message-selection"
-import { albumOf } from "./albums"
-
-/** The few reactions the picker offers until the emoji picker's code is there (first use right after load). */
-export const QUICK_REACTIONS: readonly string[] = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "✅"]
 
 /** What reply and edit need from a chat's composer (`ComposerModel` fits). */
 export type ActionComposer = {
@@ -87,11 +80,7 @@ export type MessageActionsOptions = {
   readonly selectedTextIn?: (rowId: MessageRowId) => string | undefined
   /** The rectangle of a message row on screen, to anchor the picker when the menu (not a button) opened it. */
   readonly rowRect?: (rowId: MessageRowId) => Rect | null
-  /**
-   * The picker's and the confirmation's controllers, made on first need
-   * (or when warmed): the kit's (`kitLayers` in the layers chunk) in the
-   * app, stand-ins in tests without a DOM. Without it nothing opens.
-   */
+  /** Makes what opens above the page, on first need or when warmed (the layers chunk's `MessageLayers`). Without it nothing opens. */
   readonly layers?: MessageLayersFactory
   /** The picker was asked for (the app starts loading the emoji picker then, if it has not yet). */
   readonly onOpenPicker?: () => void
@@ -101,17 +90,16 @@ export type MessageActionsOptions = {
   readonly renameThread?: ActionHooks["renameThread"]
 }
 
-export type MessageLayerCallbacks = { pickerClosed(): void; confirmClosed(): void; forwardClosed?(): void; anchor(): Rect | null }
-
-/** The top-layer controllers message actions drive. */
-export type MessageLayers = {
-  readonly picker: PopoverController
-  readonly confirm: DialogController
-  /** The Forward picker (absent in tests that do not exercise it). */
-  readonly forward?: DialogController
+/** What the layers need from the session and from the lists on screen. */
+export type MessageLayersHost = {
+  readonly actions: MessageActionsOptions["session"]["actions"]
+  readonly toast: MessageActionsOptions["toast"]
+  readonly rowRect?: MessageActionsOptions["rowRect"]
+  /** The chat's list, in the pane used last. */
+  anchorsFor(chatId: ChatID): PickerAnchors | undefined
 }
 
-export type MessageLayersFactory = (callbacks: MessageLayerCallbacks) => MessageLayers | Promise<MessageLayers>
+export type MessageLayersFactory = (host: MessageLayersHost) => MessageLayers | Promise<MessageLayers>
 
 /** Said when the layers' code could not load (offline on a first visit). */
 export const layersUnavailableText = {
@@ -133,9 +121,6 @@ export type PickerAnchors = {
   reactionButton?(rowId: MessageRowId): Element | null
 }
 
-/** A delete waiting for the user's answer. */
-export type PendingDelete = { readonly target: MessageTarget; readonly run: () => void }
-
 /** Something waiting for the user's answer in the confirmation alert. */
 export type ConfirmRequest = {
   readonly title: string
@@ -156,122 +141,39 @@ export type ConfirmRequest = {
   readonly target?: MessageTarget
 }
 
-export const deleteConfirmText = {
-  title: "Delete message?",
-  description: "It will be deleted for everyone in this chat. This can't be undone.",
-  confirmLabel: "Delete",
-} as const
+/** Asked before the layers were here. */
+type Asked = { readonly open: (layers: MessageLayers) => void; readonly decline?: (() => void) | undefined }
 
 export class MessageActions {
-  /** The picker and the confirmation, once made (`loadLayers`). The shell renders them from then on. */
-  readonly layers: ReadSignal<MessageLayers | undefined>
-  /** The message the picker reacts to, while it is open (or waiting for its layer). */
-  readonly pickerTarget: ReadSignal<MessageTarget | undefined>
-  /** What the alert asks, while it is open (or waiting for its layer). */
-  readonly pendingConfirm: ReadSignal<ConfirmRequest | undefined>
-  /** The delete the alert asks about, if it is one. */
-  readonly pendingDelete: ReadSignal<PendingDelete | undefined>
+  readonly #layers = signal<MessageLayers | undefined>(undefined)
+  /** What opens above the page, once made (`loadLayers`). The shell renders it from then on. */
+  readonly layers: ReadSignal<MessageLayers | undefined> = this.#layers
 
   readonly #options: MessageActionsOptions
   readonly #composers = new Map<ChatID, ActionComposer[]>()
   readonly #anchors = new Map<ChatID, PickerAnchors[]>()
-  /** The list holding the open picker's anchor. */
-  #anchored: PickerAnchors | undefined
-  readonly #pickerTarget = signal<MessageTarget | undefined>(undefined)
-  readonly #pending = signal<ConfirmRequest | undefined>(undefined)
-  readonly #layers = signal<MessageLayers | undefined>(undefined)
   #layersLoad: Promise<MessageLayers | undefined> | undefined
-  #pickerAnchor: Rect | null = null
+  #asked: Asked | undefined
   #detach: Dispose | undefined
   #disposed = false
 
   constructor(options: MessageActionsOptions) {
     this.#options = options
-    this.pickerTarget = { get: () => this.#pickerTarget.get(), peek: () => this.#pickerTarget.peek() }
-    this.pendingConfirm = { get: () => this.#pending.get(), peek: () => this.#pending.peek() }
-    const asDelete = (pending: ConfirmRequest | undefined): PendingDelete | undefined =>
-      pending?.target ? { target: pending.target, run: pending.run } : undefined
-    const pendingDelete = computed(() => asDelete(this.#pending.get()))
-    this.pendingDelete = { get: () => pendingDelete.get(), peek: () => asDelete(this.#pending.peek()) }
-    this.layers = { get: () => this.#layers.get(), peek: () => this.#layers.peek() }
   }
 
-  /** The reaction picker, once its layer is made. */
-  get picker(): PopoverController | undefined {
-    return this.#layers.peek()?.picker
+  /** Forward one message or several of one chat. `after` runs once they are sent on. */
+  startForward(targets: readonly MessageTarget[], after?: () => void): void {
+    if (targets.length > 0) this.#open((layers) => layers.startForward(targets, after))
   }
 
-  /** The confirmation alert, once its layer is made. */
-  get confirm(): DialogController | undefined {
-    return this.#layers.peek()?.confirm
-  }
-
-  readonly #forwardTargets = signal<readonly MessageTarget[] | undefined>(undefined)
-  #afterForward: (() => void) | undefined
-  /** The messages the Forward picker is open for (one from a menu, several from a selection). */
-  readonly forwardTargets: ReadSignal<readonly MessageTarget[] | undefined> = this.#forwardTargets
-
-  /** A target's messages: an album bubble stands for all of the album's. */
-  #expand(target: MessageTarget): readonly MessageTarget[] {
-    const album = albumOf(target.rowId)
-    if (!album) return [target]
-    const targets = album.flatMap((row) => {
-      const member = this.#options.session.actions.target(row.id)
-      return member ? [member] : []
-    })
-    return targets.length > 0 ? targets : [target]
-  }
-
-  /** Open the Forward picker for one message or several of one chat. `after` runs once they are sent on. */
-  startForward(targets: MessageTarget | readonly MessageTarget[], after?: () => void): void {
-    const list = (Array.isArray(targets) ? (targets as readonly MessageTarget[]) : [targets as MessageTarget]).flatMap((target) =>
-      this.#expand(target),
-    )
-    if (list.length === 0) return
-    this.#forwardTargets.set(list)
-    this.#afterForward = after
-    this.#withLayers(
-      (layers) => layers.forward?.open(),
-      () => this.#forwardTargets.peek() === list,
-      () => this.#forwardTargets.set(undefined),
-    )
-  }
-
-  /** Forward the picker's messages to `chatId`, then close the picker. */
-  forwardTo(chatId: ChatID, title: string): void {
-    const targets = this.#forwardTargets.peek()
-    const after = this.#afterForward
-    this.#afterForward = undefined
-    this.#layers.peek()?.forward?.close("action")
-    this.#forwardTargets.set(undefined)
-    const forward = this.#options.session.actions.forwardTo
-    if (!targets || !forward) return
-    const handle = forward.call(this.#options.session.actions, targets, chatId)
-    if (handle) after?.()
-    void handle?.outcome.then((outcome) => {
-      if (outcome.status !== "confirmed") return
-      this.#options.toast({
-        id: "forwarded",
-        title: `Forwarded to ${title}`,
-        tone: "success",
-      })
-    })
-  }
-
-  /** Delete several messages after one confirmation ("Delete 3 messages?"). `after` runs when confirmed. */
+  /** Delete several messages after one confirmation. `after` runs when confirmed. */
   deleteMany(targets: readonly MessageTarget[], after?: () => void): void {
-    const deleteMany = this.#options.session.actions.deleteMany
-    if (targets.length === 0 || !deleteMany) return
-    const count = targets.length
-    this.ask({
-      ...deleteConfirmText,
-      ...(count > 1 ? { title: `Delete ${count} messages?`, description: "They will be deleted for everyone in this chat. This can't be undone." } : {}),
-      destructive: true,
-      run: () => {
-        deleteMany.call(this.#options.session.actions, targets)
-        after?.()
-      },
-    })
+    if (targets.length > 0) this.#open((layers) => layers.deleteMany(targets, after))
+  }
+
+  /** Ask in the confirmation alert; `run` on confirm, `cancel` otherwise. */
+  ask(request: ConfirmRequest): void {
+    this.#open((layers) => layers.ask(request), request.cancel)
   }
 
   readonly #selections = new Map<ChatID, MessageSelection[]>()
@@ -292,26 +194,26 @@ export class MessageActions {
     return (pane === undefined ? undefined : parts?.find((each) => this.#paneOf.get(each) === pane)) ?? parts?.at(-1)
   }
 
-  /** Select in a message's menu reaches this list's selection while it shows the chat. */
-  registerSelection(chatId: ChatID, selection: MessageSelection, paneId?: string): Dispose {
-    if (paneId !== undefined) this.#paneOf.set(selection, paneId)
-    const list = this.#selections.get(chatId) ?? []
-    list.push(selection)
-    this.#selections.set(chatId, list)
+  /** A part belongs to its chat, and to its pane, until the returned function runs. */
+  #register<Part extends object>(parts: Map<ChatID, Part[]>, chatId: ChatID, part: Part, paneId: string | undefined): Dispose {
+    if (paneId !== undefined) this.#paneOf.set(part, paneId)
+    parts.set(chatId, [...(parts.get(chatId) ?? []), part])
     return () => {
-      const current = this.#selections.get(chatId)
-      if (!current) return
-      const index = current.indexOf(selection)
-      if (index >= 0) current.splice(index, 1)
-      if (current.length === 0) this.#selections.delete(chatId)
+      const rest = parts.get(chatId)?.filter((each) => each !== part) ?? []
+      if (rest.length > 0) parts.set(chatId, rest)
+      else parts.delete(chatId)
     }
   }
 
+  /** Select in a message's menu reaches this list's selection while it shows the chat. */
+  registerSelection(chatId: ChatID, selection: MessageSelection, paneId?: string): Dispose {
+    return this.#register(this.#selections, chatId, selection, paneId)
+  }
+
   /**
-   * Make the picker and the confirmation (loading their code first in the
-   * app). The shell calls it on the idle lane after the first paint; asking
-   * or opening the picker earlier calls it too. Resolves to undefined if it
-   * could not (and a later call tries again).
+   * Make the layers (loading their code first in the app). The shell calls it
+   * on the idle lane after the first paint; asking earlier calls it too.
+   * Resolves to undefined if it could not (and a later call tries again).
    */
   loadLayers(): Promise<MessageLayers | undefined> {
     const ready = this.#layers.peek()
@@ -326,7 +228,12 @@ export class MessageActions {
     }
     let made: MessageLayers | Promise<MessageLayers>
     try {
-      made = factory(this.#layerCallbacks())
+      made = factory({
+        actions: this.#options.session.actions,
+        toast: this.#options.toast,
+        rowRect: this.#options.rowRect,
+        anchorsFor: (chatId) => this.#inTouchedPane(chatId, this.#anchors.get(chatId)),
+      })
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)))
     }
@@ -339,42 +246,27 @@ export class MessageActions {
     return load
   }
 
-  #layerCallbacks(): MessageLayerCallbacks {
-    return {
-      pickerClosed: () => {
-        this.#pickerTarget.set(undefined)
-        this.#releaseAnchor()
-      },
-      forwardClosed: () => {
-        this.#forwardTargets.set(undefined)
-      },
-      confirmClosed: () => {
-        // Closed without the confirm button (Cancel, Escape, the session ending): declined.
-        const pending = this.#pending.peek()
-        if (!pending) return
-        this.#pending.set(undefined)
-        pending.cancel?.()
-      },
-      anchor: () => this.#pickerAnchor,
-    }
-  }
-
-  /** Run `open` with the layers: now if they are made, else when they are (if `still()` then). */
-  #withLayers(open: (layers: MessageLayers) => void, still: () => boolean, decline: () => void): void {
+  /** Open a layer: now if they are made, else when they are, unless something else was asked by then. */
+  #open(open: Asked["open"], decline?: Asked["decline"]): void {
     const load = this.loadLayers()
     // Made already, or just now by a synchronous factory.
     const ready = this.#layers.peek()
-    if (ready) {
-      open(ready)
-      return
+    if (ready) return open(ready)
+    this.#asked?.decline?.()
+    const asked = { open, decline }
+    this.#asked = asked
+    const take = () => {
+      if (this.#asked !== asked) return false
+      this.#asked = undefined
+      return true
     }
     load.then(
       (layers) => {
-        if (layers && still()) open(layers)
+        if (take() && layers) open(layers)
       },
       () => {
-        if (!still()) return
-        decline()
+        if (!take()) return
+        decline?.()
         this.#options.toast({ id: "message-layers", ...layersUnavailableText, tone: "error" })
       },
     )
@@ -389,24 +281,6 @@ export class MessageActions {
       detach()
       if (this.#detach === detach) this.#detach = undefined
     }
-  }
-
-  /** Ask in the confirmation alert; `run` on confirm, `cancel` otherwise. A new question replaces an open one (declining it). */
-  ask(request: ConfirmRequest): void {
-    const previous = this.#pending.peek()
-    if (previous) {
-      this.#pending.set(undefined)
-      previous.cancel?.()
-    }
-    this.#pending.set(request)
-    this.#withLayers(
-      (layers) => layers.confirm.open(),
-      () => this.#pending.peek() === request,
-      () => {
-        this.#pending.set(undefined)
-        request.cancel?.()
-      },
-    )
   }
 
   /** The hooks `session.attachActions` takes. */
@@ -449,8 +323,10 @@ export class MessageActions {
               : { id: "copied-link", title: "Copied message link", tone: "success", duration: 3000 },
           ),
         ),
-      openReactionPicker: (target, anchor, button) =>
-        this.openPicker(target, isRect(anchor) ? anchor : undefined, isElement(button) ? button : undefined),
+      openReactionPicker: (target, anchor, button) => {
+        options.onOpenPicker?.()
+        this.#open((layers) => layers.openPicker(target, isRect(anchor) ? anchor : undefined, isElement(button) ? button : undefined))
+      },
       notify: (notice: ActionNotice) =>
         options.toast({ id: `action:${notice.kind}`, title: notice.title, description: notice.text, tone: notice.tone }),
       answer: (answer: ActionAnswer) =>
@@ -459,115 +335,26 @@ export class MessageActions {
             ? { title: answer.title, description: answer.text, tone: "neutral" }
             : { title: answer.text, tone: "neutral" },
         ),
-      ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward(target) } : {}),
+      ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward([target]) } : {}),
       select: (target: MessageTarget) => {
         const selection = this.#touchedSelection(target.chatId)
-        for (const member of this.#expand(target)) selection?.begin(member.rowId)
+        for (const member of albumTargets(target, options.session.actions)) selection?.begin(member.rowId)
       },
       ...(options.open ? { open: options.open } : {}),
       ...(options.renameThread ? { renameThread: options.renameThread } : {}),
       // Every delete of a sent message asks first (`SessionActions.delete` calls this; a sending one is cancelled at once).
-      confirmDelete: (target, proceed) => {
-        // An album's bubble deletes the whole album, after one question.
-        const album = this.#expand(target)
-        if (album.length > 1) {
-          this.deleteMany(album)
-          return
-        }
-        this.ask({ ...deleteConfirmText, destructive: true, target, run: proceed })
-      },
+      confirmDelete: (target, proceed) => this.#open((layers) => layers.confirmDelete(target, proceed)),
       ...(options.isTextSelected ? { isTextSelected: options.isTextSelected } : {}),
     }
   }
 
-  /** The user confirmed what the alert asks. */
-  confirmPending(): void {
-    const pending = this.#pending.peek()
-    this.#pending.set(undefined)
-    this.confirm?.close("action")
-    pending?.run()
-  }
-
-  /** The user declined. */
-  cancelPending(): void {
-    if (this.confirm?.isOpen.peek()) {
-      this.confirm.close("button")
-      return
-    }
-    // Still waiting for its layer: decline here.
-    const pending = this.#pending.peek()
-    this.#pending.set(undefined)
-    pending?.cancel?.()
-  }
-
-  /** @deprecated `confirmPending`. */
-  confirmDelete(): void {
-    this.confirmPending()
-  }
-
-  /** @deprecated `cancelPending`. */
-  cancelDelete(): void {
-    this.cancelPending()
-  }
-
-  /**
-   * Open the picker for a message: at a quick action's rectangle, else at
-   * the row's Add Reaction button or bubble (the chat's list, when one shows
-   * it), else at the row. The list keeps the row active while it is open.
-   * A click on the `button` it already stands at closes it.
-   */
-  openPicker(target: MessageTarget, anchor?: Rect, button?: Element): void {
-    if (button && this.picker?.isOpenFrom(button)) return this.picker.close()
-    this.#options.onOpenPicker?.()
-    this.#releaseAnchor()
-    const anchors = this.#inTouchedPane(target.chatId, this.#anchors.get(target.chatId))
-    const rect = anchor ?? anchors?.reactionAnchor(target.rowId) ?? this.#options.rowRect?.(target.rowId) ?? null
-    this.#pickerAnchor = rect
-    if (anchors) {
-      anchors.setPickerAnchor(target.rowId, rect ?? undefined)
-      this.#anchored = anchors
-    }
-    // From the menu or a command it stands at the row's Add Reaction button too.
-    const at = button ?? (anchor ? null : (anchors?.reactionButton?.(target.rowId) ?? null))
-    this.#pickerTarget.set(target)
-    this.#withLayers(
-      (layers) => layers.picker.open({ button: at }),
-      () => this.#pickerTarget.peek() === target,
-      () => {
-        this.#pickerTarget.set(undefined)
-        this.#releaseAnchor()
-      },
-    )
-  }
-
   /** A chat's list, while a pane shows it: where its pickers point. */
   registerPickerAnchors(chatId: ChatID, anchors: PickerAnchors, paneId?: string): Dispose {
-    if (paneId !== undefined) this.#paneOf.set(anchors, paneId)
-    const list = this.#anchors.get(chatId) ?? []
-    list.push(anchors)
-    this.#anchors.set(chatId, list)
+    const unregister = this.#register(this.#anchors, chatId, anchors, paneId)
     return () => {
-      if (this.#anchored === anchors) this.#releaseAnchor()
-      const current = this.#anchors.get(chatId)
-      const index = current?.indexOf(anchors) ?? -1
-      if (index >= 0) current?.splice(index, 1)
-      if (current?.length === 0) this.#anchors.delete(chatId)
+      this.#layers.peek()?.leave(anchors)
+      unregister()
     }
-  }
-
-  #releaseAnchor(): void {
-    const anchored = this.#anchored
-    this.#anchored = undefined
-    anchored?.setPickerAnchor(null)
-  }
-
-  /** A reaction was chosen in the picker. */
-  choose(emoji: string): void {
-    const target = this.#pickerTarget.peek()
-    this.picker?.close()
-    this.#pickerTarget.set(undefined)
-    this.#releaseAnchor()
-    if (target) this.#options.session.actions.toggleReaction(target, emoji)
   }
 
   /** A reaction chip on a row: add or remove the viewer's reaction. */
@@ -578,28 +365,15 @@ export class MessageActions {
 
   /** A chat's composer, while its pane shows it. */
   registerComposer(chatId: ChatID, composer: ActionComposer, paneId?: string): Dispose {
-    if (paneId !== undefined) this.#paneOf.set(composer, paneId)
-    const list = this.#composers.get(chatId) ?? []
-    list.push(composer)
-    this.#composers.set(chatId, list)
-    return () => {
-      const current = this.#composers.get(chatId)
-      if (!current) return
-      const index = current.indexOf(composer)
-      if (index >= 0) current.splice(index, 1)
-      if (current.length === 0) this.#composers.delete(chatId)
-    }
+    return this.#register(this.#composers, chatId, composer, paneId)
   }
 
   dispose(): void {
     this.#disposed = true
     this.#detach?.()
     this.#detach = undefined
-    this.picker?.close()
-    this.confirm?.close("action")
-    this.#pending.set(undefined)
-    this.#pickerTarget.set(undefined)
-    this.#releaseAnchor()
+    this.#asked = undefined
+    this.#layers.peek()?.dispose()
     this.#composers.clear()
     this.#anchors.clear()
   }
@@ -626,13 +400,6 @@ const isRect = (value: unknown): value is Rect =>
   typeof (value as Rect).width === "number" &&
   typeof (value as Rect).height === "number"
 
-/** What the emoji reaction picker needs from the message it opened for: its text (its own emoji first) and the viewer's reactions. */
-export const reactionTarget = (target: MessageTarget | undefined): { messageText: string | null; mine: string[] } => ({
-  messageText: target?.row.text ?? null,
-  mine: target?.row.reactions?.filter((reaction) => reaction.mine).map((reaction) => reaction.emoji) ?? [],
-})
-
-/** The row element of a message, by its row ID (`data-message-row`). */
 /**
  * Quote lines go after everything typed, replacing trailing blank space,
  * with a blank line before them so each quote stays its own block; the
@@ -644,6 +411,7 @@ export const appendQuote = (state: DocState, markdown: string): DocState => {
   return replaceRange(state, { from: end, to: text.length }, { text: end === 0 ? markdown : `\n\n${markdown}` }, { inheritMarks: false })
 }
 
+/** Where a message's row is, by its row ID (`data-message-row`). */
 export const messageRowRect = (doc: Document, rowId: MessageRowId): Rect | null => {
   const element = doc.querySelector(`[data-message-row="${CSS.escape(rowId)}"]`)
   if (!element) return null

@@ -11,7 +11,7 @@ import { coreHarness, microtasks } from "../../app/test-fixtures"
 import { MESSAGE_ROW_ATTRIBUTE, MessageActionsController, QUICK_ACTION_ATTRIBUTE } from "../message/actions"
 import { noteAlbum } from "./albums"
 import { MessageActions, type ActionComposer, type MessageActionsOptions } from "./message-actions"
-import { kitLayers } from "./message-layers"
+import { MessageLayers, type LayerControllers } from "./message-layers"
 
 /**
  * Message actions against the real session (its `SessionActions`, a
@@ -42,18 +42,24 @@ const layer = (onClose: () => void) => {
   }
 }
 
-const standIns: NonNullable<MessageActionsOptions["layers"]> = (callbacks) => ({
+type Layers = NonNullable<MessageActionsOptions["layers"]>
+
+const standIns = (callbacks: { pickerClosed(): void; confirmClosed(): void; forwardClosed(): void }): LayerControllers => ({
   picker: layer(callbacks.pickerClosed) as unknown as PopoverController,
   confirm: layer(callbacks.confirmClosed) as unknown as DialogController,
+  forward: layer(callbacks.forwardClosed) as unknown as DialogController,
 })
+
+const here: Layers = (host) => new MessageLayers(host, standIns)
+const kit: Layers = (host) => new MessageLayers(host)
 
 /** Layers whose code arrives when the test says (the layers chunk over the network). */
 const deferredLayers = () => {
   let arrive: (() => void) | undefined
   let fail: ((error: Error) => void) | undefined
-  const factory: NonNullable<MessageActionsOptions["layers"]> = (callbacks) =>
+  const factory: Layers = (host) =>
     new Promise((resolve, reject) => {
-      arrive = () => resolve(standIns(callbacks) as Awaited<ReturnType<typeof standIns>>)
+      arrive = () => resolve(new MessageLayers(host, standIns))
       fail = reject
     })
   return { factory, arrive: () => arrive?.(), fail: () => fail?.(new Error("offline")) }
@@ -77,7 +83,7 @@ const setup = async (layers?: MessageActionsOptions["layers"]) => {
     copyText: async (text) => (copied.push(text), copies),
     toast: (input) => void toasts.push(input),
     origin: "https://app.test",
-    layers: layers ?? standIns,
+    layers: layers ?? here,
   })
   actions.attach()
   const calls: string[] = []
@@ -94,7 +100,24 @@ const setup = async (layers?: MessageActionsOptions["layers"]) => {
   const intents = () => core.endpoint.commands("intent").map((command) => command.intent as { kind: string })
   const actionsFor = (rowId: string) => messageRowActions(session.actions, rowId)
   const refuseCopies = () => void (copies = false)
-  return { time, core, session, lease, actions, actionsFor, toasts, copied, refuseCopies, composer, calls, intents }
+  return {
+    time,
+    core,
+    session,
+    lease,
+    actions,
+    actionsFor,
+    toasts,
+    copied,
+    refuseCopies,
+    composer,
+    calls,
+    intents,
+    /** What opens above the page, once its code is here. */
+    get layers() {
+      return actions.layers.peek()
+    },
+  }
 }
 
 const run = (s: Awaited<ReturnType<typeof setup>>, row: MessageRow, id: string) => {
@@ -161,7 +184,7 @@ describe("message actions", () => {
     s.actions.registerPickerAnchors(chat, paneList("right"), "right")
     leftRoot.dispatchEvent(new Event("contextmenu", { bubbles: true }))
     run(s, theirs, "react")
-    s.actions.picker?.close()
+    s.layers?.picker.close()
     rightRoot.dispatchEvent(new Event("contextmenu", { bubbles: true }))
     run(s, theirs, "react")
     expect(shown).toEqual(["left", "right"])
@@ -170,17 +193,17 @@ describe("message actions", () => {
   it("asks before deleting, and deletes only on confirmation", async () => {
     const s = await setup()
     run(s, own, "delete")
-    expect(s.actions.pendingDelete.peek()?.target.rowId).toBe(own.id)
-    expect(s.actions.confirm?.isOpen.peek()).toBe(true)
+    expect(s.layers?.pendingConfirm.peek()?.target?.rowId).toBe(own.id)
+    expect(s.layers?.confirm.isOpen.peek()).toBe(true)
     expect(s.intents().filter((intent) => intent.kind === "deleteMessages")).toHaveLength(0)
 
-    s.actions.cancelDelete()
-    expect(s.actions.pendingDelete.peek()).toBeUndefined()
+    s.layers?.cancelPending()
+    expect(s.layers?.pendingConfirm.peek()).toBeUndefined()
     expect(s.intents().filter((intent) => intent.kind === "deleteMessages")).toHaveLength(0)
 
     run(s, own, "delete")
-    s.actions.confirmDelete()
-    expect(s.actions.confirm?.isOpen.peek() ?? false).toBe(false)
+    s.layers?.confirmPending()
+    expect(s.layers?.confirm.isOpen.peek() ?? false).toBe(false)
     expect(s.intents().filter((intent) => intent.kind === "deleteMessages")).toHaveLength(1)
   })
 
@@ -190,17 +213,17 @@ describe("message actions", () => {
     s.session.actions.setFocused(own.id)
     // Mod+Backspace runs `message.delete` (the command bar and a native menu run the same command).
     expect(s.session.registry.run("message.delete", { source: "keyboard" })).toBe(true)
-    expect(s.actions.pendingDelete.peek()?.target.rowId).toBe(own.id)
-    expect(s.actions.pendingConfirm.peek()).toMatchObject({ title: "Delete message?", confirmLabel: "Delete", destructive: true })
-    expect(s.actions.confirm?.isOpen.peek()).toBe(true)
+    expect(s.layers?.pendingConfirm.peek()?.target?.rowId).toBe(own.id)
+    expect(s.layers?.pendingConfirm.peek()).toMatchObject({ title: "Delete message?", confirmLabel: "Delete", destructive: true })
+    expect(s.layers?.confirm.isOpen.peek()).toBe(true)
     expect(deletes()).toHaveLength(0)
 
-    s.actions.cancelPending()
+    s.layers?.cancelPending()
     expect(deletes()).toHaveLength(0)
-    expect(s.actions.pendingConfirm.peek()).toBeUndefined()
+    expect(s.layers?.pendingConfirm.peek()).toBeUndefined()
 
     s.session.registry.run("message.delete", { source: "keyboard" })
-    s.actions.confirmPending()
+    s.layers?.confirmPending()
     expect(deletes()).toHaveLength(1)
   })
 
@@ -208,11 +231,11 @@ describe("message actions", () => {
     const s = await setup()
     const deletes = () => s.intents().filter((intent) => intent.kind === "deleteMessages")
     run(s, sending, "cancel")
-    expect(s.actions.confirm?.isOpen.peek() ?? false).toBe(false)
+    expect(s.layers?.confirm.isOpen.peek() ?? false).toBe(false)
     expect(deletes()).toHaveLength(1)
     s.session.actions.setFocused(sending.id)
     s.session.registry.run("message.delete", { source: "keyboard" })
-    expect(s.actions.confirm?.isOpen.peek() ?? false).toBe(false)
+    expect(s.layers?.confirm.isOpen.peek() ?? false).toBe(false)
     expect(deletes()).toHaveLength(2)
   })
 
@@ -228,7 +251,7 @@ describe("message actions", () => {
     detach()
     s.session.actions.setFocused(own.id)
     s.session.registry.run("message.delete", { source: "keyboard" })
-    expect(s.actions.confirm?.isOpen.peek() ?? false).toBe(false)
+    expect(s.layers?.confirm.isOpen.peek() ?? false).toBe(false)
     expect(s.intents().filter((intent) => intent.kind === "deleteMessages")).toHaveLength(1)
   })
 
@@ -236,28 +259,31 @@ describe("message actions", () => {
     const s = await setup()
     const calls: string[] = []
     s.actions.ask({ title: "Open link?", confirmLabel: "Open", run: () => calls.push("run"), cancel: () => calls.push("cancel") })
-    expect(s.actions.pendingDelete.peek()).toBeUndefined()
-    s.actions.cancelPending()
+    expect(s.layers?.pendingConfirm.peek()?.target).toBeUndefined()
+    s.layers?.cancelPending()
     s.actions.ask({ title: "Open link?", confirmLabel: "Open", run: () => calls.push("run"), cancel: () => calls.push("cancel") })
-    s.actions.confirmPending()
+    s.layers?.confirmPending()
     expect(calls).toEqual(["cancel", "run"])
   })
 
   it("the picker toggles the viewer's reaction on the message it opened for", async () => {
     const s = await setup()
     run(s, theirs, "react")
-    expect(s.actions.pickerTarget.peek()?.rowId).toBe(theirs.id)
-    s.actions.choose("👍")
-    expect(s.actions.pickerTarget.peek()).toBeUndefined()
+    expect(s.layers?.pickerTarget.peek()?.rowId).toBe(theirs.id)
+    s.layers?.choose("👍")
+    expect(s.layers?.pickerTarget.peek()).toBeUndefined()
     expect(s.intents().at(-1)).toMatchObject({ kind: "react", messageId: theirs.messageId, emoji: "👍" })
   })
 
   it("the picker points where the chat's list says, keeps the row active while open, and lets go on close", async () => {
     let anchorOf: (() => unknown) | undefined
-    const s = await setup((callbacks) => {
-      anchorOf = callbacks.anchor
-      return standIns(callbacks)
-    })
+    const s = await setup(
+      (host) =>
+        new MessageLayers(host, (callbacks) => {
+          anchorOf = callbacks.anchor
+          return standIns(callbacks)
+        }),
+    )
     // The real row actions controller of the chat's list (no DOM here: its own anchor is null).
     const list = new MessageActionsController({ actionsFor: s.actionsFor })
     const asked: string[] = []
@@ -275,18 +301,18 @@ describe("message actions", () => {
     expect(list.pickerAnchor.peek()).toEqual({ rowId: theirs.id, rect: reactButton })
     expect(list.isActive(theirs.id).peek()).toBe(true)
     // Closing lets go.
-    s.actions.picker?.close()
+    s.layers?.picker.close()
     expect(list.pickerAnchor.peek()).toBeNull()
     // From a quick action: at the button's rectangle it was given.
     const quick = { x: 1, y: 2, width: 3, height: 4 }
     const target = s.session.actions.target(own.id)!
-    s.actions.openPicker(target, quick)
+    s.layers?.openPicker(target, quick)
     expect(anchorOf?.()).toEqual(quick)
     expect(list.pickerAnchor.peek()).toEqual({ rowId: own.id, rect: quick })
-    s.actions.choose("👍")
+    s.layers?.choose("👍")
     expect(list.pickerAnchor.peek()).toBeNull()
     // A list that goes away while its picker is open lets go too, and later pickers fall back to the row.
-    s.actions.openPicker(target)
+    s.layers?.openPicker(target)
     detach()
     expect(list.pickerAnchor.peek()).toBeNull()
     expect(asked).toEqual([`set:${theirs.id}`, "clear", `set:${own.id}`, "clear", `set:${own.id}`, "clear"])
@@ -302,25 +328,29 @@ describe("message actions", () => {
     }
     const forwarded = () => s.toasts.filter((toast) => toast.title === "Forwarded to Ada")
     run(s, theirs, "forward")
-    s.actions.forwardTo("9" as ChatID, "Ada")
+    s.layers?.forwardTo("9" as ChatID, "Ada")
     expect(s.intents().at(-1)).toMatchObject({ kind: "forwardMessages" })
     await settle({ status: "rejected", reason: "server" })
     expect(forwarded()).toEqual([])
     run(s, theirs, "forward")
-    s.actions.forwardTo("9" as ChatID, "Ada")
+    s.layers?.forwardTo("9" as ChatID, "Ada")
     expect(forwarded()).toEqual([])
     await settle({ status: "confirmed" })
     expect(forwarded()).toHaveLength(1)
   })
 
-  it("lets go of what was to be forwarded when the picker's code cannot load", async () => {
+  it("messages to forward wait for the picker's code, and are let go when it cannot load", async () => {
     const layers = deferredLayers()
     const s = await setup(layers.factory)
     run(s, theirs, "forward")
-    expect(s.actions.forwardTargets.peek()).toHaveLength(1)
     layers.fail()
     await microtasks()
-    expect(s.actions.forwardTargets.peek()).toBeUndefined()
+    expect(s.toasts.at(-1)).toMatchObject({ title: "Couldn't open that", tone: "error" })
+    s.actions.startForward([s.session.actions.target(own.id)!])
+    layers.arrive()
+    await microtasks()
+    expect(s.layers?.forward.isOpen.peek()).toBe(true)
+    expect(s.layers?.forwardTargets.peek()?.map((target) => target.rowId)).toEqual([own.id])
   })
 
   it("deletes an album whole, after a question that says how many", async () => {
@@ -329,8 +359,8 @@ describe("message actions", () => {
     noteAlbum(own.id, [theirs, own])
     try {
       run(s, own, "delete")
-      expect(s.actions.pendingConfirm.peek()?.title).toBe("Delete 2 messages?")
-      s.actions.confirmPending()
+      expect(s.layers?.pendingConfirm.peek()?.title).toBe("Delete 2 messages?")
+      s.layers?.confirmPending()
       expect(s.intents().at(-1)).toMatchObject({ kind: "deleteMessages", messageIds: [theirs.messageId, own.messageId] })
     } finally {
       noteAlbum(own.id, [own])
@@ -366,31 +396,45 @@ describe("message actions", () => {
     const deletes = () => s.intents().filter((intent) => intent.kind === "deleteMessages")
     s.session.actions.setFocused(own.id)
     s.session.registry.run("message.delete", { source: "keyboard" })
-    expect(s.actions.pendingDelete.peek()?.target.rowId).toBe(own.id)
-    expect(s.actions.confirm).toBeUndefined()
+    expect(s.layers).toBeUndefined()
     expect(deletes()).toHaveLength(0)
     layers.arrive()
     await microtasks()
-    expect(s.actions.confirm?.isOpen.peek()).toBe(true)
-    s.actions.confirmPending()
+    expect(s.layers?.pendingConfirm.peek()?.target?.rowId).toBe(own.id)
+    expect(s.layers?.confirm.isOpen.peek()).toBe(true)
+    s.layers?.confirmPending()
     expect(deletes()).toHaveLength(1)
   })
 
-  it("declining while the layers' code is on its way declines, and the alert does not open later", async () => {
+  it("of two questions asked before the layers' code arrives, the first is declined and the second opens", async () => {
     const layers = deferredLayers()
     const s = await setup(layers.factory)
     const calls: string[] = []
-    s.actions.ask({ title: "Open link?", confirmLabel: "Open", run: () => calls.push("run"), cancel: () => calls.push("cancel") })
-    s.actions.cancelPending()
-    expect(calls).toEqual(["cancel"])
+    const question = (name: string) => ({ title: name, confirmLabel: "Open", run: () => calls.push(`run ${name}`), cancel: () => calls.push(`cancel ${name}`) })
+    s.actions.ask(question("first"))
+    s.actions.ask(question("second"))
+    expect(calls).toEqual(["cancel first"])
     layers.arrive()
     await microtasks()
-    expect(s.actions.confirm?.isOpen.peek() ?? false).toBe(false)
+    expect(s.layers?.confirm.isOpen.peek()).toBe(true)
+    s.layers?.confirmPending()
+    expect(calls).toEqual(["cancel first", "run second"])
+  })
+
+  it("a question the session ended on is not asked when the code arrives", async () => {
+    const layers = deferredLayers()
+    const s = await setup(layers.factory)
+    run(s, own, "delete")
+    s.actions.dispose()
+    layers.arrive()
+    await microtasks()
+    expect(s.layers).toBeUndefined()
+    expect(s.intents().filter((intent) => intent.kind === "deleteMessages")).toHaveLength(0)
   })
 
   it("Add Reaction again closes the picker it opened; another message's button moves it there", async () => {
     // The kit's own popover, and the row actions as the chat's list has them.
-    const s = await setup(kitLayers)
+    const s = await setup(kit)
     const list = new MessageActionsController({ actionsFor: s.actionsFor })
     const detach = s.actions.registerPickerAnchors(chat, list)
     const addReaction = (row: MessageRow) => {
@@ -402,12 +446,12 @@ describe("message actions", () => {
       }
     }
     const [onTheirs, onOwn] = [addReaction(theirs), addReaction(own)]
-    const shown = () => (s.actions.picker?.isOpen.peek() ? s.actions.pickerTarget.peek()?.rowId : undefined)
+    const shown = () => (s.layers?.picker.isOpen.peek() ? s.layers?.pickerTarget.peek()?.rowId : undefined)
     onTheirs()
     expect(shown()).toBe(theirs.id)
     onTheirs()
     expect(shown()).toBeUndefined()
-    expect(s.actions.pickerTarget.peek()).toBeUndefined()
+    expect(s.layers?.pickerTarget.peek()).toBeUndefined()
     expect(list.pickerAnchor.peek()).toBeNull()
     onTheirs()
     expect(shown()).toBe(theirs.id)
@@ -422,7 +466,7 @@ describe("message actions", () => {
   })
 
   it("a picker opened from the message's menu stands at its Add Reaction button, which closes it", async () => {
-    const s = await setup(kitLayers)
+    const s = await setup(kit)
     const list = new MessageActionsController({ actionsFor: s.actionsFor })
     const element = document.body.appendChild(document.createElement("div"))
     const row = element.appendChild(document.createElement("div"))
@@ -432,10 +476,10 @@ describe("message actions", () => {
     const detachList = list.list.attach(element) as () => void
     const detach = s.actions.registerPickerAnchors(chat, list)
     run(s, theirs, "react")
-    expect(s.actions.picker?.isOpen.peek()).toBe(true)
+    expect(s.layers?.picker.isOpen.peek()).toBe(true)
     button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
     list.runQuick(theirs.id, s.actionsFor(theirs.id).find((action) => action.id === "react")!, undefined, button)
-    expect(s.actions.picker?.isOpen.peek()).toBe(false)
+    expect(s.layers?.picker.isOpen.peek()).toBe(false)
     detach()
     detachList()
     list.dispose()
@@ -446,11 +490,11 @@ describe("message actions", () => {
     const layers = deferredLayers()
     const s = await setup(layers.factory)
     run(s, theirs, "react")
-    expect(s.actions.pickerTarget.peek()?.rowId).toBe(theirs.id)
     layers.arrive()
     await microtasks()
-    expect(s.actions.picker?.isOpen.peek()).toBe(true)
-    s.actions.choose("👍")
+    expect(s.layers?.pickerTarget.peek()?.rowId).toBe(theirs.id)
+    expect(s.layers?.picker.isOpen.peek()).toBe(true)
+    s.layers?.choose("👍")
     expect(s.intents().at(-1)).toMatchObject({ kind: "react", emoji: "👍" })
   })
 
@@ -458,15 +502,16 @@ describe("message actions", () => {
     const layers = deferredLayers()
     const s = await setup(layers.factory)
     const deletes = () => s.intents().filter((intent) => intent.kind === "deleteMessages")
-    run(s, own, "delete")
+    let declined = 0
+    s.actions.ask({ title: "Open link?", confirmLabel: "Open", run: () => {}, cancel: () => void declined++ })
     layers.fail()
     await microtasks()
-    expect(s.actions.pendingDelete.peek()).toBeUndefined()
+    expect(declined).toBe(1)
     expect(s.toasts.at(-1)).toMatchObject({ title: "Couldn't open that", tone: "error" })
     run(s, own, "delete")
     layers.arrive()
     await microtasks()
-    expect(s.actions.confirm?.isOpen.peek()).toBe(true)
+    expect(s.layers?.confirm.isOpen.peek()).toBe(true)
     expect(deletes()).toHaveLength(0)
   })
 
@@ -478,6 +523,6 @@ describe("message actions", () => {
     await warm
     expect(s.actions.layers.peek()).toBeDefined()
     run(s, own, "delete")
-    expect(s.actions.confirm?.isOpen.peek()).toBe(true)
+    expect(s.layers?.confirm.isOpen.peek()).toBe(true)
   })
 })

@@ -73,7 +73,7 @@ If even the light half must stay out of the initial bundle, load `features/emoji
 
 ### (a) Add Reaction and the hover action
 
-The chat feature's `MessageActions` already opens a popover (`actions.picker`) at the Add Reaction button's rectangle (hover capsule, `run` with `anchor`) or at the row (menu), and sets `actions.pickerTarget`. Replace the body of `ReactionPicker` in `web/src/features/chat/MessageActionLayers.tsx`:
+The chat feature's `MessageLayers` already opens a popover (`layers.picker`) at the Add Reaction button's rectangle (hover capsule, `run` with `anchor`) or at the row (menu), and sets `layers.pickerTarget`. Replace the body of `ReactionPicker` in `web/src/features/chat/MessageActionLayers.tsx`:
 
 ```tsx
 import { createModel } from "@inline/reactive/solid"
@@ -81,38 +81,38 @@ import { Show } from "solid-js"
 import type { MessageTarget } from "@inline/view/features"
 import { emoji, emojiChunk } from "../../app/services"
 
-function ReactionPicker(props: { actions: MessageActions }) {
-  // Keyed: the picker is built for one chunk (and one `actions`, fixed for the pane).
+function ReactionPicker(props: { layers: MessageLayers }) {
+  // Keyed: the picker is built for one chunk (and one `layers`, fixed for the pane).
   return (
-    <Show when={emojiChunk.get()} keyed fallback={<QuickFallback actions={props.actions} />}>
-      {(chunk) => <EmojiReactionPicker actions={props.actions} chunk={chunk} />}
+    <Show when={emojiChunk.get()} keyed fallback={<QuickFallback layers={props.layers} />}>
+      {(chunk) => <EmojiReactionPicker layers={props.layers} chunk={chunk} />}
     </Show>
   )
 }
 
-function EmojiReactionPicker(props: { actions: MessageActions; chunk: EmojiChunk }) {
+function EmojiReactionPicker(props: { layers: MessageLayers; chunk: EmojiChunk }) {
   const picker = createModel(
     () =>
       new props.chunk.ReactionPickerController({
         services: emoji,
-        popover: props.actions.picker,
-        target: props.actions.pickerTarget,
+        popover: props.layers.picker,
+        target: props.layers.pickerTarget,
         describe: (value) => {
           const row = (value as MessageTarget).row
           return { messageText: row.text, mine: row.reactions?.filter((r) => r.mine).map((r) => r.emoji) }
         },
-        onChoose: (value) => props.actions.choose(value), // toggles; MessageActions closes the popover
+        onChoose: (value) => props.layers.choose(value), // toggles; MessageLayers closes the popover
       }),
   )
   return (
-    <PopoverContent controller={props.actions.picker} style={props.chunk.reactionPickerPopoverStyle}>
+    <PopoverContent controller={props.layers.picker} style={props.chunk.reactionPickerPopoverStyle}>
       <props.chunk.ReactionPickerView controller={picker} />
     </PopoverContent>
   )
 }
 ```
 
-`onChoose` runs while the popover is still open, so `actions.choose` still sees its target. Opening on an emoji before the chunk loads: call `loadEmojiChunk()` from `openPicker` (or rely on the warm-up). `QUICK_REACTIONS` from `features/emoji` is the Mac's 15 for the fallback row (the chat feature's own list of 8 differs from the Mac's).
+`onChoose` runs while the popover is still open, so `layers.choose` still sees its target. Opening on an emoji before the chunk loads: call `loadEmojiChunk()` from `openPicker` (or rely on the warm-up). `QUICK_REACTIONS` from `features/emoji` is the Mac's 15 for the fallback row (the chat feature's own list of 8 differs from the Mac's).
 
 ### (b) The composer: `:` suggestions and the emoji button
 

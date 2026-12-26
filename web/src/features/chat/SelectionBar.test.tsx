@@ -11,7 +11,7 @@ import type { ShellModel } from "../../app/shell-model"
 import { coreHarness, microtasks, type CoreHarness } from "../../app/test-fixtures"
 import { button, press, watchConsole } from "../../app/test-view"
 import { MessageActions } from "./message-actions"
-import { kitLayers } from "./message-layers"
+import { MessageLayers } from "./message-layers"
 import { MessageSelection } from "./message-selection"
 import { SelectionBar } from "./SelectionBar"
 
@@ -46,7 +46,7 @@ beforeEach(async () => {
   const isWindow = (query: QueryDescriptor) => query.kind === "chatWindow" && query.chatId === chat
   core.list(isWindow, [...own, theirs, sending])
   core.endpoint.patch({ resources: [{ sub: core.sub(isWindow), value: { kind: "window", hasOlder: false, hasNewer: false, atLatest: true, loading: "none" } }] })
-  actions = new MessageActions({ session, copyText: () => {}, toast: () => {}, origin: "https://app.test", layers: kitLayers })
+  actions = new MessageActions({ session, copyText: () => {}, toast: () => {}, origin: "https://app.test", layers: (host) => new MessageLayers(host) })
   actions.attach()
   selection = new MessageSelection({ selectable: () => true })
   mounted = mount(() => <SelectionBar selection={selection} shell={{ session, messageActions: actions } as unknown as ShellModel} />)
@@ -86,10 +86,10 @@ it("Delete asks, then deletes all of them and ends the selection", async () => {
   select(...own)
   press("Delete")
   await settle()
-  expect(actions.pendingConfirm.peek()?.title).toContain("2")
+  expect(actions.layers.peek()?.pendingConfirm.peek()?.title).toContain("2")
   expect(deletes()).toEqual([])
   expect(selection.count.peek()).toBe(2)
-  update(() => actions.confirmPending())
+  update(() => actions.layers.peek()?.confirmPending())
   expect(deletes()).toEqual([expect.objectContaining({ chatId: chat, messageIds: own.map((row) => row.messageId) })])
   expect(selection.active.peek()).toBe(false)
 })
@@ -98,9 +98,9 @@ it("Forward takes them to the chat picked, and ends the selection only then", as
   select(own[0]!, theirs)
   press("Forward")
   await settle()
-  expect(actions.forwardTargets.peek()?.map((target) => target.rowId)).toEqual([own[0]!.id, theirs.id])
+  expect(actions.layers.peek()?.forwardTargets.peek()?.map((target) => target.rowId)).toEqual([own[0]!.id, theirs.id])
   expect(selection.active.peek()).toBe(true)
-  update(() => actions.forwardTo(chatId("9"), "Ada"))
+  update(() => actions.layers.peek()?.forwardTo(chatId("9"), "Ada"))
   const forwards = core.endpoint.commands("intent").filter((command) => command.intent.kind === "forwardMessages")
   expect(forwards).toHaveLength(1)
   expect(selection.active.peek()).toBe(false)

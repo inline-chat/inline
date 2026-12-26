@@ -140,9 +140,9 @@ export type ShellModelOptions = {
   /** The media viewer's chunk. Without it, photos do not open. */
   readonly mediaViewerChunk?: MediaViewerChunkSource
   /**
-   * The reaction picker's and the confirmation alert's controllers (the
-   * layers chunk's `kitLayers`), made on first need or when warmed. Without
-   * it, neither opens (tests that do not exercise them).
+   * What message actions open above the page (the layers chunk's
+   * `MessageLayers`), made on first need or when warmed. Without it, nothing
+   * opens (tests that do not exercise it).
    */
   readonly messageLayers?: MessageLayersFactory
   /** The app's keyboard, for the viewer's modal layer. */

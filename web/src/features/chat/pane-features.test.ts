@@ -681,7 +681,7 @@ describe("emoji in the pane", () => {
     // Add Reaction before the warm-up: the picker's code starts loading with it.
     const fresh = new ShellModel({ runtime: { storage: memoryStorage(), attachShell: () => () => {} }, session: s.session, emoji: emojiModules() })
     const target = { chatId: thread.id, rowId: `${thread.id}:1`, messageId: toMessageId("1"), row: { text: "hi" } } as never
-    fresh.messageActions.openPicker(target)
+    fresh.messageActions.hooks().openReactionPicker?.(target)
     await settle(s, () => fresh.emoji?.services.peek() !== undefined)
     expect(fresh.emoji?.services.peek()).toBeDefined()
     expect(fresh.emoji?.pickers.peek()).toBeDefined()

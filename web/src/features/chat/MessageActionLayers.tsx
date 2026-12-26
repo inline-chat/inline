@@ -2,8 +2,8 @@
  * The layers message actions open, rendered once in the shell: the reaction
  * picker (a popover over a few common emoji, anchored at the Add Reaction
  * button or the row) and the confirmation alert (a delete, a bot button
- * with a confirm step), whose words come from what it asks. Both
- * are the kit's top-layer primitives, driven by `MessageActions`. In the
+ * with a confirm step), whose words come from what it asks, and the Forward
+ * picker. All are the kit's top-layer primitives, driven by `MessageLayers`. In the
  * layers chunk (`src/app/layers-chunk.ts`); the shell renders it once the
  * chunk and the controllers are there.
  */
@@ -22,10 +22,9 @@ import { createMemo, createUniqueId, For, Show } from "solid-js"
 import type { SessionEmoji } from "../../app/emoji-session"
 import type { EmojiChunk, EmojiServices } from "../emoji"
 import { ForwardList, forwardTitle } from "./forward-list"
-import { deleteConfirmText, QUICK_REACTIONS, reactionTarget, type MessageActions, type MessageLayers } from "./message-actions"
+import { deleteConfirmText, QUICK_REACTIONS, reactionTarget, type MessageLayers } from "./message-layers"
 
 export function MessageActionLayers(props: {
-  actions: MessageActions
   layers: MessageLayers
   emoji?: SessionEmoji | undefined
   /** Chats to forward to, in sidebar order (Quick Search's local list once it is loaded). */
@@ -33,11 +32,9 @@ export function MessageActionLayers(props: {
 }) {
   return (
     <>
-      <ReactionPicker actions={props.actions} layers={props.layers} emoji={props.emoji} />
-      <Confirmation actions={props.actions} layers={props.layers} />
-      <Show when={props.layers.forward} keyed>
-        {(forward) => <ForwardPicker actions={props.actions} controller={forward} chats={props.chats} />}
-      </Show>
+      <ReactionPicker layers={props.layers} emoji={props.emoji} />
+      <Confirmation layers={props.layers} />
+      <ForwardPicker layers={props.layers} chats={props.chats} />
     </>
   )
 }
@@ -46,22 +43,21 @@ const noChats = { get: () => undefined, peek: () => undefined }
 
 /** Forward: a filter and the chats in sidebar order. Return forwards to the chat drawn as chosen, a click to the one clicked. */
 function ForwardPicker(props: {
-  actions: MessageActions
-  controller: NonNullable<MessageLayers["forward"]>
+  layers: MessageLayers
   chats?: ReadSignal<readonly ChatCandidate[] | undefined> | undefined
 }) {
-  // `chats` and `actions` are the session's, fixed for the shell.
-  const list = createModel(() => new ForwardList(props.chats ?? noChats, props.actions.forwardTargets))
+  // `chats` and `layers` are the session's, fixed for the shell.
+  const list = createModel(() => new ForwardList(props.chats ?? noChats, props.layers.forwardTargets))
   const listId = createUniqueId()
-  const pick = (chat: ChatCandidate) => props.actions.forwardTo(chat.chatId, chat.title)
+  const pick = (chat: ChatCandidate) => props.layers.forwardTo(chat.chatId, chat.title)
   const description = () => {
-    const targets = props.actions.forwardTargets.get()
+    const targets = props.layers.forwardTargets.get()
     if (!targets) return undefined
     return targets.length > 1 ? `Choose a chat to forward ${targets.length} messages to.` : "Choose a chat to forward the message to."
   }
   const chosenId = () => list.chosen.get()?.chatId
   return (
-    <Dialog controller={props.controller} title="Forward" description={description()}>
+    <Dialog controller={props.layers.forward} title="Forward" description={description()}>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -127,30 +123,30 @@ const noValue = { get: () => undefined, peek: () => undefined }
  * own emoji, learned picks and the default set, expanding to the full picker
  * in the same popover) once its code is there; the few common emoji before.
  */
-function ReactionPicker(props: { actions: MessageActions; layers: MessageLayers; emoji?: SessionEmoji | undefined }) {
+function ReactionPicker(props: { layers: MessageLayers; emoji?: SessionEmoji | undefined }) {
   const ready = () => {
     const services = (props.emoji?.services ?? noValue).get()
     const pickers = (props.emoji?.pickers ?? noValue).get()
     return services && pickers ? { services, pickers } : undefined
   }
   return (
-    <Show when={ready()} keyed fallback={<QuickReactionRow actions={props.actions} layers={props.layers} />}>
-      {(loaded) => <EmojiReactionPicker actions={props.actions} layers={props.layers} services={loaded.services} pickers={loaded.pickers} />}
+    <Show when={ready()} keyed fallback={<QuickReactionRow layers={props.layers} />}>
+      {(loaded) => <EmojiReactionPicker layers={props.layers} services={loaded.services} pickers={loaded.pickers} />}
     </Show>
   )
 }
 
-function EmojiReactionPicker(props: { actions: MessageActions; layers: MessageLayers; services: EmojiServices; pickers: EmojiChunk }) {
-  // Keyed on `services` and `pickers` above; `actions` and `layers` are the session's, fixed for the shell.
+function EmojiReactionPicker(props: { layers: MessageLayers; services: EmojiServices; pickers: EmojiChunk }) {
+  // Keyed on `services` and `pickers` above; `layers` is the session's, fixed for the shell.
   const picker = createModel(
     () =>
       new props.pickers.ReactionPickerController({
         services: props.services,
         popover: props.layers.picker,
-        target: props.actions.pickerTarget,
+        target: props.layers.pickerTarget,
         describe: (value) => reactionTarget(value as MessageTarget),
         // Toggles; runs while the popover is still open, so `choose` still sees its target.
-        onChoose: (emoji) => props.actions.choose(emoji),
+        onChoose: (emoji) => props.layers.choose(emoji),
       }),
   )
   return (
@@ -160,9 +156,9 @@ function EmojiReactionPicker(props: { actions: MessageActions; layers: MessageLa
   )
 }
 
-function QuickReactionRow(props: { actions: MessageActions; layers: MessageLayers }) {
+function QuickReactionRow(props: { layers: MessageLayers }) {
   const mine = createMemo(
-    () => new Set(props.actions.pickerTarget.get()?.row.reactions?.filter((reaction) => reaction.mine).map((reaction) => reaction.emoji) ?? []),
+    () => new Set(props.layers.pickerTarget.get()?.row.reactions?.filter((reaction) => reaction.mine).map((reaction) => reaction.emoji) ?? []),
   )
   return (
     <PopoverContent controller={props.layers.picker} style={styles.picker}>
@@ -173,7 +169,7 @@ function QuickReactionRow(props: { actions: MessageActions; layers: MessageLayer
               type="button"
               aria-pressed={mine().has(emoji) ? "true" : "false"}
               aria-label={mine().has(emoji) ? `Remove ${emoji}` : `React with ${emoji}`}
-              onClick={() => props.actions.choose(emoji)}
+              onClick={() => props.layers.choose(emoji)}
               {...sx(styles.emoji, mine().has(emoji) && styles.mine)}
             >
               {emoji}
@@ -185,8 +181,8 @@ function QuickReactionRow(props: { actions: MessageActions; layers: MessageLayer
   )
 }
 
-function Confirmation(props: { actions: MessageActions; layers: MessageLayers }) {
-  const pending = () => props.actions.pendingConfirm.get()
+function Confirmation(props: { layers: MessageLayers }) {
+  const pending = () => props.layers.pendingConfirm.get()
   return (
     <Dialog
       controller={props.layers.confirm}
@@ -195,10 +191,10 @@ function Confirmation(props: { actions: MessageActions; layers: MessageLayers })
       closeButton={false}
       footer={
         <>
-          <Button variant="secondary" onClick={() => props.actions.cancelPending()}>
+          <Button variant="secondary" onClick={() => props.layers.cancelPending()}>
             Cancel
           </Button>
-          <Button variant={pending()?.destructive === false ? "primary" : "destructive"} onClick={() => props.actions.confirmPending()}>
+          <Button variant={pending()?.destructive === false ? "primary" : "destructive"} onClick={() => props.layers.confirmPending()}>
             {pending()?.confirmLabel ?? deleteConfirmText.confirmLabel}
           </Button>
         </>

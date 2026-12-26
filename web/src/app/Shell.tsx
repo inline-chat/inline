@@ -54,10 +54,10 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         attachmentsChunk: services.views.attachments,
         attachmentStrip: () => attachmentStripChunk.load(),
         mediaViewerChunk: services.views.mediaViewer,
-        messageLayers: async (callbacks) => {
+        messageLayers: async (host) => {
           const chunk = await services.views.layers.load()
           if (!chunk) throw new Error("Message layers did not load")
-          return chunk.kitLayers(callbacks)
+          return new chunk.MessageLayers(host)
         },
         keyboard: services.runtime.app.keyboard,
         emoji: services.emoji,
@@ -150,7 +150,6 @@ function MessageLayers(props: { services: AppServices; shell: ShellModel }) {
         <Show when={props.shell.messageActions.layers.get()} keyed>
           {(layers) => (
             <chunk.MessageActionLayers
-              actions={props.shell.messageActions}
               layers={layers}
               emoji={props.shell.emoji}
               chats={props.shell.forwardChats}
