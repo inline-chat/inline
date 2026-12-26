@@ -11,7 +11,6 @@
  */
 
 import { attach, Contained } from "@inline/reactive/solid"
-import { countRender } from "@inline/reactive/solid/testing"
 import type { ItemKey, TimelineItem } from "@inline/timeline"
 import { Badge, Button, ChevronDownIcon, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -66,7 +65,6 @@ export type TimelineViewProps = {
 }
 
 export function TimelineView(props: TimelineViewProps) {
-  countRender("timeline:view")
   // Resolved once: reading `props.floating` again would create its elements again.
   const floating = children(() => props.floating)
   return (
@@ -91,7 +89,6 @@ function TimelineScroller(props: {
   label: string
   onRetry: TimelineViewProps["onRetry"]
 }) {
-  countRender("timeline:scroller")
   const hidden = () => props.surface.controller.hidden.get()
   return (
     <div
@@ -116,12 +113,10 @@ function TimelineScroller(props: {
 }
 
 function TimelineRows(props: { surface: TimelineSurface; renderItem: RenderTimelineItem }) {
-  countRender("timeline:list")
   return <For each={props.surface.keys.get()}>{(key) => <TimelineRow surface={props.surface} itemKey={key} renderItem={props.renderItem} />}</For>
 }
 
 function TimelineRow(props: { surface: TimelineSurface; itemKey: ItemKey; renderItem: RenderTimelineItem }) {
-  countRender("timeline:row")
   const item = () => props.surface.item(props.itemKey).get()
   const flash = () => props.surface.flash(props.itemKey).get()
   return (

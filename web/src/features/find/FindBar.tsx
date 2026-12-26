@@ -16,7 +16,6 @@
 
 import type { MessageID } from "@inline/ids"
 import { attach, createModel } from "@inline/reactive/solid"
-import { countRender } from "@inline/reactive/solid/testing"
 import { Avatar, Button, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -47,7 +46,6 @@ export type FindBarProps = {
 }
 
 export function FindBar(props: FindBarProps) {
-  countRender("find:bar")
   // Keyed on the model: the bar's controller is built for one model.
   return (
     <Show when={props.model.isOpen.get() ? props.model : undefined} keyed>
@@ -89,7 +87,6 @@ function OpenFindBar(props: FindBarProps) {
 // The field row
 
 function Field(props: { controller: FindBarController; placeholder: string }) {
-  countRender("find:field")
   const model = () => props.controller.model
   const showsResults = () => model().showsResults.get()
   const empty = () => model().query.get().length === 0
@@ -158,7 +155,6 @@ const keepFocus = (event: { preventDefault(): void; button: number }) => {
 // The previews panel
 
 function Panel(props: { controller: FindBarController }) {
-  countRender("find:panel")
   const model = () => props.controller.model
   const hits = () => model().hits.get()
   const footer = () => model().loadingMore.get() || model().pagingFailed.get() || !model().indexComplete.get()
@@ -214,7 +210,6 @@ function EmptyState(props: { state: string; onRetry: () => void }) {
 }
 
 function Rows(props: { controller: FindBarController; hits: readonly FindHit[]; stale: boolean; height: number }) {
-  countRender("find:rows")
   const range = () => props.controller.window.get()
   const setSize = () => (props.controller.model.hasOlder.get() ? -1 : props.hits.length)
   // The hits in the window, with their places in the whole list.
@@ -239,7 +234,6 @@ function Rows(props: { controller: FindBarController; hits: readonly FindHit[]; 
 }
 
 function Row(props: { controller: FindBarController; hit: FindHit; index: number; setSize: number }) {
-  countRender("find:row")
   const active = () => props.controller.isActive(props.hit.messageId as MessageID).get()
   // Cached per hit object by the controller.
   const presentation = () => props.controller.present(props.hit)

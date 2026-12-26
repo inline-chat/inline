@@ -2,9 +2,8 @@
  * The content lab's model: rows as signals (a change to one message renders
  * one row), the content environment, media sources that make every byte in
  * the page with controllable timing (fast, slow, failing once, never, missing,
- * and a hold for the height check), a streaming driver with per-block render
- * counts, and the height check. Framework-free; views read its signals in
- * JSX.
+ * and a hold for the height check), a streaming driver, and the height check.
+ * Framework-free; views read its signals in JSX.
  */
 
 import { userAvatarSeed, userShortName } from "@inline/chat-ui"
@@ -198,7 +197,6 @@ export class ContentLab {
   readonly canApprove = signal(false)
   readonly sections: readonly Section[]
   readonly services: readonly Fixture[]
-  readonly blockRenders = new Map<string, number>()
   slowDelay = 1500
 
   readonly #registry = new Map<string, Registered>()
@@ -213,8 +211,6 @@ export class ContentLab {
   #streamTimer: ReturnType<typeof setInterval> | undefined
   #streamWords = 1
   readonly #streamStarted = Math.floor(Date.now() / 1000)
-  #countsElement: HTMLElement | null = null
-  #countsFrame = 0
 
   /** `own`: the rows are the viewer's own, as when an agent writes in their name. */
   constructor(options: { own?: boolean } = {}) {
@@ -358,9 +354,6 @@ export class ContentLab {
                 })()
               : undefined,
       },
-      debug: {
-        onBlockRender: (rowId, key) => this.#countBlock(rowId, key),
-      },
     })
   }
 
@@ -459,42 +452,6 @@ export class ContentLab {
     this.stopStream()
     this.#streamWords = 1
     this.#set(streamRow(STREAM_ROW_ID, this.#streamWords, this.#streamStarted))
-    for (const key of Array.from(this.blockRenders.keys())) if (key.startsWith(`${STREAM_ROW_ID}|`)) this.blockRenders.delete(key)
-    this.#scheduleCounts()
-  }
-
-  // -- block render counts
-
-  /** Where the streaming row's per-block counts are written (directly, so counting renders nothing). */
-  countsTarget = (element: HTMLElement | null): void => {
-    this.#countsElement = element
-    this.#scheduleCounts()
-  }
-
-  #countBlock(rowId: MessageRowId, key: string): void {
-    const id = `${rowId}|${key}`
-    this.blockRenders.set(id, (this.blockRenders.get(id) ?? 0) + 1)
-    if (rowId === STREAM_ROW_ID) this.#scheduleCounts()
-  }
-
-  #scheduleCounts(): void {
-    if (this.#countsFrame !== 0 || typeof requestAnimationFrame === "undefined") return
-    this.#countsFrame = requestAnimationFrame(() => {
-      this.#countsFrame = 0
-      const element = this.#countsElement
-      if (!element) return
-      const lines: string[] = []
-      for (const [id, count] of this.blockRenders) {
-        if (id.startsWith(`${STREAM_ROW_ID}|`)) lines.push(`${id.slice(STREAM_ROW_ID.length + 1).padEnd(16)} ${count}`)
-      }
-      element.textContent = lines.length > 0 ? lines.join("\n") : "(no renders yet)"
-    })
-  }
-
-  streamCounts(): Record<string, number> {
-    const result: Record<string, number> = {}
-    for (const [id, count] of this.blockRenders) if (id.startsWith(`${STREAM_ROW_ID}|`)) result[id.slice(STREAM_ROW_ID.length + 1)] = count
-    return result
   }
 
   // -- media factory for fixtures

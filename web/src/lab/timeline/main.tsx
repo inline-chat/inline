@@ -12,7 +12,6 @@
  */
 
 import { attach } from "@inline/reactive/solid"
-import { countRender, createRenderCounter } from "@inline/reactive/solid/testing"
 import type { DaySeparatorItem, MessageItem, TimelineItem } from "@inline/timeline"
 import { Button, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -47,10 +46,7 @@ const initialDir: Dir = params.get("dir") === "rtl" ? "rtl" : "ltr"
 applyTheme(initialTheme)
 applyDir(initialDir)
 
-// Render counts are part of what the lab measures: in Solid they count
-// component creations (a component runs once; updates re-run bindings only).
-const counter = createRenderCounter()
-const lab = createTimelineLab({ seed, counter, trace: params.get("trace") === "1" })
+const lab = createTimelineLab({ seed, trace: params.get("trace") === "1" })
 const control = createOperations(lab)
 ;(globalThis as { __timelineLabControl?: TimelineLabControl }).__timelineLabControl = control
 
@@ -62,7 +58,6 @@ const timeFormat = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-d
 const dayFormat = new Intl.DateTimeFormat("en", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" })
 
 function LabMessage(props: { item: MessageItem }) {
-  countRender("lab:row")
   const row = () => props.item.row
   const extras = () => lab.core.extras(props.item.row.id).get()
   return (
@@ -271,7 +266,7 @@ function Status() {
   )
 }
 
-const HEADERS = ["Operation", "Metric", "Reps", "Max |drift| px", "Accumulated px", "List", "Rows", "Lab rows", "Mode", "Result"]
+const HEADERS = ["Operation", "Metric", "Reps", "Max |drift| px", "Accumulated px", "Mode", "Result"]
 
 function Results() {
   const results = () => lab.results.get()
@@ -297,9 +292,6 @@ function Results() {
                   <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.repetitions}</td>
                   <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.maxAbsDrift}</td>
                   <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.accumulatedDrift}</td>
-                  <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.renders.list}</td>
-                  <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.renders.rows}</td>
-                  <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.renders.labRows}</td>
                   <td {...stylex.attrs(pageStyles.cell)}>
                     {r.modeBefore} → {r.modeAfter}
                   </td>

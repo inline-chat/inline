@@ -5,7 +5,6 @@
  */
 
 import { signal, type ReadSignal } from "@inline/reactive"
-import type { RenderCounter } from "@inline/reactive/solid/testing"
 import { browserClock, browserFrames, createTimelineController } from "@inline/timeline"
 import { createTimelineSurface } from "../../features/timeline"
 import { browserFrameScheduler, createFrameWaiter } from "./frames"
@@ -38,7 +37,7 @@ export type LabSnapshot = {
   trace: Record<string, unknown[]> | null
 }
 
-export const createTimelineLab = (options: { seed: number; counter: RenderCounter; trace?: boolean }) => {
+export const createTimelineLab = (options: { seed: number; trace?: boolean }) => {
   const scheduler = browserFrameScheduler()
   const waiter = createFrameWaiter(scheduler)
   const holder: { core?: LabCore } = {}
@@ -133,7 +132,6 @@ export const createTimelineLab = (options: { seed: number; counter: RenderCounte
 
   return {
     seed: options.seed,
-    counter: options.counter,
     controller,
     core,
     surface,

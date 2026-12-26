@@ -65,8 +65,6 @@ export type RevealOptions = {
   readonly loaded?: LoadedMedia
   /** The media itself, whatever its URL: one that showed before under another URL (its object URL was let go) does not fade in again. */
   readonly key?: string
-  /** Called on every status change (the lab's height check, diagnostics). */
-  readonly onStatus?: (status: RevealStatus) => void
   /** Called when the element has the decoded media; the returned function when it leaves the page or loads again. */
   readonly onShown?: (url: string) => () => void
 }
@@ -81,7 +79,6 @@ export class RevealController {
   readonly #kind: "image" | "video"
   readonly #loaded: LoadedMedia | undefined
   readonly #key: string | undefined
-  readonly #onStatus: ((status: RevealStatus) => void) | undefined
   readonly #onShown: ((url: string) => () => void) | undefined
   #hide: (() => void) | undefined
   #element: RevealImage | RevealVideo | undefined
@@ -108,7 +105,6 @@ export class RevealController {
     this.url = options.url
     this.#kind = options.kind ?? "image"
     this.#loaded = options.loaded
-    this.#onStatus = options.onStatus
     this.#onShown = options.onShown
     this.instant = options.url !== undefined && options.loaded?.has(options.url) === true
     this.#key = options.key
@@ -150,7 +146,6 @@ export class RevealController {
   #set(status: RevealStatus): void {
     if (this.#status.peek() === status) return
     this.#status.set(status)
-    this.#onStatus?.(status)
   }
 
   #start(): void {

@@ -19,7 +19,6 @@
  */
 
 import { attach } from "@inline/reactive/solid"
-import { countRender } from "@inline/reactive/solid/testing"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -43,7 +42,6 @@ export type SidebarRowProps = {
 }
 
 export function SidebarRow(props: SidebarRowProps) {
-  countRender("sidebar:row")
   // Per-slot and per-key signals, cached by the controller and the model: reading them is a map lookup.
   const view = () => props.controller.slot(props.slot).get()
   const item = () => props.controller.itemOf(view().key).get()

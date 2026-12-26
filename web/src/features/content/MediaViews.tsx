@@ -100,8 +100,6 @@ const readyUrl = (state: MediaSourceState): string | undefined => (state.status 
 
 type RevealInput = {
   ctx: RowContent
-  /** Model key, for debug hooks. */
-  mediaKey: string
   photo: PhotoInfo | undefined
   box: Box
   /** The message the photo belongs to, when it is the message's own media; else it is one of the row's embedded photos. */
@@ -131,13 +129,11 @@ function createRevealedImage(input: () => RevealInput): RevealedImage {
     const next = url()
     // Built from the URL alone; the rest is read once per URL.
     return untrack(() => {
-      const { ctx, mediaKey, photo, box } = input()
-      const debug = ctx.env.debug?.onMediaStatus
+      const { ctx, photo, box } = input()
       return new RevealController({
         url: next,
         loaded: ctx.env.loaded,
         ...(photo ? { key: `photo:${photo.id}`, onShown: (shown: string) => listShownPhoto(photo.id, shown, box.width) } : {}),
-        ...(debug ? { onStatus: (status: RevealStatus) => debug(ctx.rowId, mediaKey, status) } : {}),
       })
     })
   })
@@ -235,7 +231,7 @@ export function PhotoBox(props: {
   radius: "control" | "round" | "none"
   children?: JSX.Element
 }) {
-  const image = createRevealedImage(() => ({ ctx: props.ctx, mediaKey: props.mediaKey, photo: props.photo, box: props.box }))
+  const image = createRevealedImage(() => ({ ctx: props.ctx, photo: props.photo, box: props.box }))
   return (
     <span
       ref={attachCurrent<HTMLSpanElement>(() => holdPart(image.source()))}
@@ -280,7 +276,6 @@ export function VisualMedia(props: {
   const noun = () => label().toLowerCase()
   const image = createRevealedImage(() => ({
     ctx: props.ctx,
-    mediaKey: props.media.key,
     photo: props.media.photo,
     box: props.media.box,
     owner: props.owner,
@@ -410,7 +405,6 @@ export function BlockImage(props: { image: ImageNode; ctx: RowContent; fixed?: b
   const canOpen = () => props.ctx.env.handlers.onOpenMedia !== undefined && props.image.state === "ready"
   const revealed = createRevealedImage(() => ({
     ctx: props.ctx,
-    mediaKey: props.image.key,
     photo: props.image.state === "ready" ? props.image.photo : undefined,
     box: props.image.box,
   }))
@@ -501,7 +495,6 @@ export function DocumentRow(props: {
   const outgoing = () => props.ctx.tone === "outgoing"
   const revealed = createRevealedImage(() => ({
     ctx: props.ctx,
-    mediaKey: `${props.model.key}:thumbnail`,
     photo: thumbnail(),
     box: thumbnailBox,
     owner: props.owner,

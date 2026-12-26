@@ -6,7 +6,7 @@
  * move the active row without running a component. No untracked-read
  * reports from Solid.
  */
-import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { QuickSearchLab } from "./testing/lab-model"
 import { QuickSearchPalette } from "./QuickSearchPalette"
@@ -15,7 +15,6 @@ import { QuickSearchPalette } from "./QuickSearchPalette"
 
 let mounted: Mounted | undefined
 let lab: QuickSearchLab | undefined
-let counter: RenderCounter | undefined
 let reports: string[] = []
 
 beforeEach(() => {
@@ -28,7 +27,6 @@ beforeEach(() => {
 afterEach(() => {
   mounted?.unmount()
   mounted = undefined
-  counter?.dispose()
   lab?.dispose()
   lab = undefined
   vi.restoreAllMocks()
@@ -81,11 +79,9 @@ describe("QuickSearchPalette", () => {
     const [first, second] = rows
     expect(active()).toEqual([first])
 
-    counter = createRenderCounter()
     update(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })))
     expect(active()).toEqual([second])
     expect(options()[0]).toBe(first)
-    expect(counter.total()).toBe(0)
   })
 
   const opened = async () => {

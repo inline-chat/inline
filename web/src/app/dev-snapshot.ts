@@ -4,15 +4,8 @@
  * production bundle): `globalThis.__inlineApp` returns
  * the app's state as plain data for browser automation. A getter, so every
  * read is fresh. Holds IDs and counts, never message text or tokens.
- *
- * With `?renderCounts=1` (the perf lab), a render counter is installed in
- * the app's own module instance and exposed as `__inlineApp.renderCounts`
- * (`counts()`, `reset()`): components that call `countRender` (timeline
- * rows and list, sidebar rows and list, the palette) are counted when they
- * are created (a Solid component runs once).
  */
 
-import { createRenderCounter, type RenderCounter } from "@inline/reactive/solid/testing"
 import { encodeDestination } from "@inline/view"
 import { destinationChatId } from "@inline/view/features"
 import type { AppRuntime } from "./runtime"
@@ -37,8 +30,6 @@ export type AppSnapshot = {
     readMaxId: string | null
     source: string | null
   } | null
-  /** Present with `?renderCounts=1`. */
-  renderCounts?: { counts(): Record<string, number>; reset(): void }
   measures: readonly { name: string; ms: number }[]
   unsavedWork: boolean
 }
@@ -48,7 +39,7 @@ type SnapshotRuntime = Pick<AppRuntime, "role" | "metrics" | "unsavedWork" | "op
   readonly app: Pick<AppRuntime["app"], "session"> & { readonly phase: { peek(): { readonly kind: string } } }
 }
 
-export const appSnapshot = (runtime: SnapshotRuntime, renderCounts?: RenderCounter): AppSnapshot => {
+export const appSnapshot = (runtime: SnapshotRuntime): AppSnapshot => {
   const phase = runtime.app.phase.peek()
   const session = runtime.app.session.peek()
   const focusedId = session?.workspace.focusedPaneId.peek()
@@ -90,16 +81,14 @@ export const appSnapshot = (runtime: SnapshotRuntime, renderCounts?: RenderCount
           source: (focusedId !== undefined ? runtime.openChats.get(focusedId)?.source.peek() : undefined) ?? null,
         }
       : null,
-    ...(renderCounts ? { renderCounts: { counts: () => renderCounts.counts(), reset: () => renderCounts.reset() } } : {}),
     measures: runtime.metrics.measures(),
     unsavedWork: runtime.unsavedWork.has(),
   }
 }
 
-export const exposeAppSnapshot = (runtime: SnapshotRuntime, options: { renderCounts?: boolean } = {}): void => {
-  const counter = options.renderCounts ? createRenderCounter() : undefined
+export const exposeAppSnapshot = (runtime: SnapshotRuntime): void => {
   Object.defineProperty(globalThis, "__inlineApp", {
     configurable: true,
-    get: () => appSnapshot(runtime, counter),
+    get: () => appSnapshot(runtime),
   })
 }

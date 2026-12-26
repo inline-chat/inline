@@ -1,16 +1,14 @@
 /**
  * Content lab: every media kind, block kind and status, attachment, button,
- * service row and header, inside real message rows; a streaming block with
- * per-block render counts; and a height check that measures each row before
- * and after its media loads. Every byte is made in the page (canvas, WAV,
- * recorded WebM); nothing is fetched.
+ * service row and header, inside real message rows; a streaming message; and
+ * a height check that measures each row before and after its media loads.
+ * Every byte is made in the page (canvas, WAV, recorded WebM); nothing is
+ * fetched.
  *
  * Query parameters set the starting state for screenshots:
  *   lab-content.html?appearance=dark&theme=pink&dir=rtl&own=1 (own: every row is the viewer's own message)
  *
  * Controls for automation: `globalThis.__contentLabControl` (see README).
- * The block counts come from the content views' `debug.onBlockRender` hook;
- * in Solid a block view runs once per block it creates.
  */
 
 import "@inline/reactive/solid"
@@ -72,7 +70,6 @@ const control = {
   startStream: (rate = 30) => lab.startStream(rate),
   stopStream: () => lab.stopStream(),
   resetStream: () => lab.resetStream(),
-  streamCounts: () => lab.streamCounts(),
 }
 
 Object.assign(globalThis, {
@@ -85,9 +82,6 @@ Object.assign(globalThis, {
     },
     get streaming() {
       return lab.streaming.peek()
-    },
-    get blockRenders() {
-      return Object.fromEntries(lab.blockRenders)
     },
     get rows() {
       return lab.sections.flatMap((section) => section.fixtures.map((fixture) => ({ section: section.id, id: fixture.row.id, title: fixture.title })))
@@ -189,8 +183,7 @@ function Streaming(props: { context: MessageRowContext }) {
         Streaming blocks
       </h2>
       <p {...stylex.attrs(styles.hint)}>
-        Each update appends a word to the last paragraph or starts a new one. Only the growing block should count up; the
-        heading and the earlier paragraphs stay at their first count.
+        Each update appends a word to the last paragraph or starts a new one.
       </p>
       <div {...stylex.attrs(styles.controls)}>
         <button type="button" onClick={() => (streaming() ? lab.stopStream() : lab.startStream(30))}>
@@ -207,7 +200,6 @@ function Streaming(props: { context: MessageRowContext }) {
         <div {...stylex.attrs(styles.streamRow)}>
           <LabRow rowId={STREAM_ROW_ID} title="Agent message" context={props.context} />
         </div>
-        <pre aria-label="Renders per block" ref={lab.countsTarget} {...stylex.attrs(styles.counts)} />
       </div>
     </section>
   )
@@ -404,17 +396,6 @@ const styles = stylex.create({
   caption: { paddingInline: space.xl, paddingBlockEnd: space.xxs, fontSize: font.sizeCallout, color: color.secondaryLabel },
   streamLayout: { display: "flex", flexWrap: "wrap", gap: space.lg, alignItems: "flex-start" },
   streamRow: { flexGrow: 1, flexBasis: "420px", minInlineSize: 0 },
-  counts: {
-    margin: 0,
-    marginInline: space.xl,
-    paddingBlock: space.sm,
-    paddingInline: space.md,
-    minInlineSize: "200px",
-    borderRadius: "6px",
-    backgroundColor: color.sidebarBackground,
-    fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
-  },
   results: { marginInline: space.xl, borderCollapse: "collapse", fontSize: font.sizeCallout },
   number: { fontVariantNumeric: "tabular-nums", paddingInline: space.md },
   pass: { color: color.green, fontWeight: font.weightSemibold },

@@ -22,15 +22,6 @@ export type Metric = "anchor" | "bottom" | "landing" | "line" | "none"
 /** One repetition: its drift after the operation settled (signed), and the largest seen in any frame on the way. */
 export type RepMeasure = { final: number; maxAbs: number }
 
-export type Renders = {
-  /** Renders of the timeline's list component (it reads keys). */
-  list: number
-  /** Renders of the timeline's row wrappers. */
-  rows: number
-  /** Renders of the lab's own row content. */
-  labRows: number
-}
-
 export type Check = { ok: boolean; message: string }
 
 export type OpResult = {
@@ -41,7 +32,6 @@ export type OpResult = {
   maxAbsDrift: number
   /** Sum of the repetitions' final signed drifts, px: what a reader would see after all of them. */
   accumulatedDrift: number
-  renders: Renders
   modeBefore: TimelineMode
   modeAfter: TimelineMode
   pass: boolean
@@ -57,7 +47,6 @@ export type SummaryInput = {
   operation: string
   metric: Metric
   reps: readonly RepMeasure[]
-  renders: Renders
   modeBefore: TimelineMode
   modeAfter: TimelineMode
   checks?: readonly Check[]
@@ -87,7 +76,6 @@ export const summarize = (input: SummaryInput): OpResult => {
     repetitions: input.reps.length,
     maxAbsDrift: round(maxAbs),
     accumulatedDrift: round(accumulated),
-    renders: input.renders,
     modeBefore: input.modeBefore,
     modeAfter: input.modeAfter,
     pass: failures.length === 0,
@@ -104,7 +92,6 @@ export const failedResult = (operation: string, error: unknown, mode: TimelineMo
   repetitions: 0,
   maxAbsDrift: 0,
   accumulatedDrift: 0,
-  renders: { list: 0, rows: 0, labRows: 0 },
   modeBefore: mode,
   modeAfter: mode,
   pass: false,
@@ -115,7 +102,7 @@ export const failedResult = (operation: string, error: unknown, mode: TimelineMo
 
 /** The whole table as tab-separated text, for pasting into a report. */
 export const resultsAsText = (results: readonly OpResult[]): string => {
-  const header = ["operation", "metric", "reps", "max |drift| px", "accumulated px", "list", "rows", "lab rows", "mode", "result"]
+  const header = ["operation", "metric", "reps", "max |drift| px", "accumulated px", "mode", "result"]
   const lines = results.map((r) =>
     [
       r.operation,
@@ -123,9 +110,6 @@ export const resultsAsText = (results: readonly OpResult[]): string => {
       r.repetitions,
       r.maxAbsDrift,
       r.accumulatedDrift,
-      r.renders.list,
-      r.renders.rows,
-      r.renders.labRows,
       `${r.modeBefore} → ${r.modeAfter}`,
       r.pass ? "pass" : `FAIL: ${r.failures.join("; ")}`,
     ].join("\t"),

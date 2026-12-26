@@ -8,7 +8,7 @@
 import type { FindInChatHit } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { manualTime } from "@inline/reactive"
-import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { FindBar } from "./FindBar"
 import { FindInChatModel } from "./find-model"
@@ -32,7 +32,6 @@ const microtasks = async (rounds = 10) => {
 
 let mounted: Mounted | undefined
 let model: FindInChatModel | undefined
-let counter: RenderCounter | undefined
 let reports: string[] = []
 
 beforeEach(() => {
@@ -47,7 +46,6 @@ afterEach(() => {
   mounted = undefined
   model?.dispose()
   model = undefined
-  counter?.dispose()
   vi.restoreAllMocks()
   expect(reports).toEqual([])
 })
@@ -78,7 +76,7 @@ describe("FindBar", () => {
     expect(input()).toBeNull()
   })
 
-  it("searches what is typed, lists the matches, and steps through them updating two rows", async () => {
+  it("searches what is typed, lists the matches, and steps through them in place", async () => {
     const { find, time } = setup()
     update(() => find.open())
     const field = input()!
@@ -96,12 +94,10 @@ describe("FindBar", () => {
     expect(selected()).toEqual([options()[0]])
 
     const rows = options()
-    counter = createRenderCounter()
     // The arrows move through the list while it shows (the field's key handling).
     update(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })))
     expect(selected()).toEqual([rows[1]])
     expect(options()).toEqual(rows)
-    expect(counter.countPrefix("find:row")).toBe(0)
 
     // Next hides the list and shows the match in the chat.
     update(() => find.next())

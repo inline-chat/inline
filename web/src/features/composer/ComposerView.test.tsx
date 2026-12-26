@@ -8,7 +8,7 @@
 import type { SendOutcome } from "@inline/composer"
 import { userId } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
-import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ComposerSuggestion } from "./autocomplete"
 import { ComposerView } from "./ComposerView"
@@ -25,7 +25,6 @@ const rows = (query: string): ComposerSuggestion[] =>
 
 let model: ComposerModel | undefined
 let mounted: Mounted | undefined
-let counter: RenderCounter | undefined
 let reports: string[] = []
 
 beforeEach(() => {
@@ -40,7 +39,6 @@ afterEach(() => {
   mounted = undefined
   model?.dispose()
   model = undefined
-  counter?.dispose()
   vi.restoreAllMocks()
   expect(reports).toEqual([])
 })
@@ -75,14 +73,12 @@ describe("ComposerView", () => {
     expect(mounted!.container.textContent).toContain("Message Ada")
   })
 
-  it("typing hides the placeholder and readies Send without running a component", () => {
+  it("typing hides the placeholder and readies Send", () => {
     const view = setup()
     expect(sendButton().getAttribute("aria-disabled")).toBe("true")
-    counter = createRenderCounter()
     update(() => view.composer.insertText("hello"))
     expect(mounted!.container.querySelector('[aria-hidden="true"] span')?.textContent).not.toBe("Message Ada")
     expect(sendButton().getAttribute("aria-disabled")).toBe("false")
-    expect(counter.total()).toBe(0)
     // More typing changes nothing in the view's own DOM.
     mounted!.mutations()
     update(() => view.composer.insertText(" there"))

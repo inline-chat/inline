@@ -28,7 +28,7 @@ import type { ChatID, MessageID, UserID } from "@inline/ids"
 import type { GrantCheck } from "./buttons"
 import { GifPlaybackController } from "./gif-playback"
 import { PreviewUrls } from "./preview-urls"
-import { LoadedMedia, type RevealStatus } from "./reveal"
+import { LoadedMedia } from "./reveal"
 import { cdnMediaSources, type MediaSources } from "./sources"
 import { VoicePlayback } from "./voice-playback"
 
@@ -99,16 +99,6 @@ export type ContentLayout = {
   readonly locale?: string
 }
 
-/**
- * Hooks for labs and diagnostics. Called while rendering (`onBlockRender`
- * once per block node a view is given); keep them cheap and side-effect free
- * for the app.
- */
-export type ContentDebug = {
-  readonly onBlockRender?: (rowId: MessageRowId, key: string) => void
-  readonly onMediaStatus?: (rowId: MessageRowId, key: string, status: RevealStatus) => void
-}
-
 export type ContentEnv = {
   readonly sources: MediaSources
   readonly previews: PreviewUrls
@@ -128,7 +118,6 @@ export type ContentEnv = {
   readonly links: SafeLinkOptions | undefined
   /** Seconds since the epoch, for task suggestions past their expiry. */
   readonly now: (() => number) | undefined
-  readonly debug: ContentDebug | undefined
 }
 
 export type ContentEnvInput = Partial<ContentEnv>
@@ -167,6 +156,5 @@ export const createContentEnv = (input: ContentEnvInput = {}): ContentEnv => {
     text: input.text,
     links: input.links,
     now: input.now,
-    debug: input.debug,
   }
 }

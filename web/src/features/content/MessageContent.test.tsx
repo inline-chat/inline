@@ -7,9 +7,9 @@
  */
 import type { ForwardHeader, MessageRow, PhotoInfo } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
-import { countRender, createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { signal } from "@inline/reactive"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { createContentEnv } from "./env"
 import { MessageContent } from "./MessageContent"
 
@@ -40,24 +40,17 @@ const row = (extra: Partial<MessageRow> = {}): MessageRow => ({
   ...extra,
 })
 
-let counter: RenderCounter
 let mounted: Mounted | undefined
-
-beforeEach(() => {
-  counter = createRenderCounter()
-})
 
 afterEach(() => {
   mounted?.unmount()
   mounted = undefined
-  counter.dispose()
 })
 
 describe("MessageContent", () => {
   const env = createContentEnv({ names: { user: () => ({ name: "Grace" }), forwardTitle: () => "Ada" } })
 
   function View(props: { source: { get(): MessageRow } }) {
-    countRender("view")
     return <MessageContent message={props.source.get()} env={env} />
   }
 
@@ -72,13 +65,11 @@ describe("MessageContent", () => {
     expect(mounted.container.querySelector("button[aria-label='2 replies']")?.textContent).toContain("2 replies")
   })
 
-  it("a fresh copy of the row runs no component and changes nothing", () => {
+  it("a fresh copy of the row changes nothing", () => {
     const source = signal(row())
     mounted = mount(() => <View source={source} />)
-    counter.reset()
     mounted.mutations()
     update(() => source.set(row({ reactions: [{ emoji: "👍", count: 1, mine: true }] })))
-    expect(counter.total()).toBe(0)
     expect(mounted.mutations()).toBe(0)
   })
 
@@ -86,10 +77,8 @@ describe("MessageContent", () => {
     const source = signal(row())
     mounted = mount(() => <View source={source} />)
     const image = mounted.container.querySelector("img")
-    counter.reset()
     mounted.mutations()
     update(() => source.set(row({ replies: thread(3) })))
-    expect(counter.total()).toBe(0)
     expect(mounted.container.textContent).toContain("3 replies")
     expect(mounted.container.querySelector("img")).toBe(image)
     expect(mounted.mutations()).toBeLessThanOrEqual(2)

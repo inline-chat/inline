@@ -17,7 +17,6 @@ export {
 } from "./buttons"
 export { type ContentModels, ContentMemo, DisclosureState, hasContent } from "./content-memo"
 export {
-  type ContentDebug,
   type ContentEnv,
   type ContentEnvInput,
   type ContentHandlers,

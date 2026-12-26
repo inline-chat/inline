@@ -11,7 +11,6 @@
  */
 
 import { attach, createModel } from "@inline/reactive/solid"
-import { countRender } from "@inline/reactive/solid/testing"
 import { AvatarPhoto, Kbd, Progress, shownPhoto, sx, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -42,7 +41,6 @@ export function QuickSearchPalette(props: QuickSearchPaletteProps) {
 }
 
 function Palette(props: QuickSearchPaletteProps) {
-  countRender("quick-search:palette")
   const controller = createModel(() => new QuickSearchPaletteController({ quickSearch: props.quickSearch }))
   return (
     <dialog ref={attach(controller.dialog.content)} {...stylex.attrs(styles.dialog)}>
@@ -74,7 +72,6 @@ function Palette(props: QuickSearchPaletteProps) {
 // Results
 
 function Results(props: { controller: QuickSearchPaletteController }) {
-  countRender("quick-search:results")
   const model = () => props.controller.model
   const sections = () => model().sections.get()
   return (
@@ -95,7 +92,6 @@ function Results(props: { controller: QuickSearchPaletteController }) {
 }
 
 function Section(props: { section: QuickSearchSection; controller: QuickSearchPaletteController }) {
-  countRender("quick-search:section")
   const headingId = () => props.controller.sectionId(props.section.kind)
   return (
     <div role="presentation" {...stylex.attrs(styles.section)}>
@@ -114,7 +110,6 @@ function Section(props: { section: QuickSearchSection; controller: QuickSearchPa
 type RowProps = { item: QuickSearchItem; controller: QuickSearchPaletteController }
 
 function Row(props: RowProps) {
-  countRender("quick-search:row")
   // Local items are rebuilt per query: an item with the same content keeps the one the row shows.
   const item = createMemo(() => props.item, { equals: sameItem })
   const active = () => props.controller.isActive(item().id).get()

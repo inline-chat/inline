@@ -5,7 +5,6 @@ const base: SummaryInput = {
   operation: "prepend",
   metric: "anchor",
   reps: [],
-  renders: { list: 1, rows: 20, labRows: 20 },
   modeBefore: "reading",
   modeAfter: "reading",
   ms: 10.4,

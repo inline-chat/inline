@@ -7,7 +7,6 @@
 
 import type { ReadSignal } from "@inline/reactive"
 import { attach, createDerivedModel } from "@inline/reactive/solid"
-import { countRender } from "@inline/reactive/solid/testing"
 import { Button, MenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -178,7 +177,6 @@ function SidebarBody(props: {
  * this component nor a row runs again after it is created.
  */
 function SidebarList(props: { controller: SidebarController; unreadStyle: UnreadStyle }) {
-  countRender("sidebar:list")
   return (
     <div
       ref={attach(props.controller.listbox)}

@@ -81,26 +81,20 @@ export function RichBlocks(props: { blocks: readonly RichBlock[]; place: BlockPl
 
 /** One block. Its view stays while its key does; a new node for the key updates what changed in it. */
 export function BlockView(props: { block: RichBlock; gap: BlockGap; place: BlockPlace; ctx: RowContent }) {
-  // Once per node: the debug hook counts the nodes this view was given.
-  const block = createMemo(() => {
-    const block = props.block
-    props.ctx.env.debug?.onBlockRender?.(props.ctx.rowId, block.key)
-    return block
-  })
   const atRoot = () => props.place === "root"
   return (
     <div
-      data-block={block().kind}
-      data-block-key={block().key}
+      data-block={props.block.kind}
+      data-block-key={props.block.key}
       {...sx(
         styles.block,
         gapStyles[props.gap],
-        claimsWidth(block()) && styles.wide,
-        atRoot() && isTextCard(block()) && styles.edgeBelow,
-        atRoot() && block().kind === "table" && styles.tableAtRoot,
+        claimsWidth(props.block) && styles.wide,
+        atRoot() && isTextCard(props.block) && styles.edgeBelow,
+        atRoot() && props.block.kind === "table" && styles.tableAtRoot,
       )}
     >
-      <BlockBody block={block()} place={props.place} ctx={props.ctx} />
+      <BlockBody block={props.block} place={props.place} ctx={props.ctx} />
     </div>
   )
 }

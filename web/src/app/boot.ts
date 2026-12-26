@@ -391,11 +391,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   }
 
   if (import.meta.env.DEV || __INLINE_DEMO__) {
-    // Read now: the history binding rewrites the address once a session starts.
-    const search = `${location.search}&${rememberedDemoSearch()}`
-    void import("./dev-snapshot").then((module) =>
-      module.exposeAppSnapshot(runtime, { renderCounts: new URLSearchParams(search).get("renderCounts") === "1" }),
-    )
+    void import("./dev-snapshot").then((module) => module.exposeAppSnapshot(runtime))
   }
   return services
 }
