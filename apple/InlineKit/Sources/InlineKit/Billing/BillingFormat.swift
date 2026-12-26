@@ -328,8 +328,10 @@ public enum BillingFormat {
     return formatter.string(from: NSNumber(value: Double(cents) / 100)) ?? "$\(cents / 100)"
   }
 
+  /// Its spaces don't break, so a narrow screen never splits a date over two lines.
   private static func date(_ seconds: Int64) -> String {
     Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .omitted)
+      .replacingOccurrences(of: " ", with: "\u{a0}")
   }
 }
 
