@@ -359,7 +359,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
       untracked(() => actions.setFocused(rowId ?? undefined))
     })
     // The reaction picker points at this list's rows and keeps its row active while open.
-    const detachAnchors = shell.messageActions.registerPickerAnchors(chat.chatId, controller)
+    const detachAnchors = shell.messageActions.registerPickerAnchors(chat.chatId, controller, paneId)
     return {
       controller,
       dispose: () => {

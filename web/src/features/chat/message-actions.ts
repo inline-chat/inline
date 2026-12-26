@@ -275,7 +275,7 @@ export class MessageActions {
   }
 
   readonly #selections = new Map<ChatID, MessageSelection[]>()
-  /** The pane each selection and composer belongs to: a message action reaches the composer of the pane it was used in. */
+  /** The pane each selection, composer and list belongs to: a message action acts in the pane it was used in. */
   readonly #paneOf = new WeakMap<object, string>()
 
   /** The pane the menu was used in: the one touched last (two panes can show one chat). */
@@ -283,6 +283,13 @@ export class MessageActions {
     return this.#selections
       .get(chatId)
       ?.reduce<MessageSelection | undefined>((best, each) => (!best || each.touchedAt >= best.touchedAt ? each : best), undefined)
+  }
+
+  /** With one chat in two panes, what belongs to the pane last touched; without panes, the newest. */
+  #inTouchedPane<Part extends object>(chatId: ChatID, parts: readonly Part[] | undefined): Part | undefined {
+    const touched = this.#touchedSelection(chatId)
+    const pane = touched && touched.touchedAt > 0 ? this.#paneOf.get(touched) : undefined
+    return (pane === undefined ? undefined : parts?.find((each) => this.#paneOf.get(each) === pane)) ?? parts?.at(-1)
   }
 
   /** Select in a message's menu reaches this list's selection while it shows the chat. */
@@ -435,7 +442,13 @@ export class MessageActions {
       ...(options.copyImage ? { copyImage: options.copyImage } : {}),
       copyText: (text) => void options.copyText(text),
       copyLink: (destination: Destination) =>
-        void options.copyText(toAppUrl(destination, options.origin ?? "https://app.inline.chat")),
+        void Promise.resolve(options.copyText(toAppUrl(destination, options.origin ?? "https://app.inline.chat"))).then((copied) =>
+          options.toast(
+            copied === false
+              ? { id: "copied-link", title: "Failed to copy message link", tone: "error" }
+              : { id: "copied-link", title: "Copied message link", tone: "success" },
+          ),
+        ),
       openReactionPicker: (target, anchor, button) =>
         this.openPicker(target, isRect(anchor) ? anchor : undefined, isElement(button) ? button : undefined),
       notify: (notice: ActionNotice) =>
@@ -507,7 +520,7 @@ export class MessageActions {
     if (button && this.picker?.isOpenFrom(button)) return this.picker.close()
     this.#options.onOpenPicker?.()
     this.#releaseAnchor()
-    const anchors = this.#anchors.get(target.chatId)?.at(-1)
+    const anchors = this.#inTouchedPane(target.chatId, this.#anchors.get(target.chatId))
     const rect = anchor ?? anchors?.reactionAnchor(target.rowId) ?? this.#options.rowRect?.(target.rowId) ?? null
     this.#pickerAnchor = rect
     if (anchors) {
@@ -527,8 +540,9 @@ export class MessageActions {
     )
   }
 
-  /** A chat's list, while a pane shows it: where its pickers point. The newest registration wins (two panes on one chat). */
-  registerPickerAnchors(chatId: ChatID, anchors: PickerAnchors): Dispose {
+  /** A chat's list, while a pane shows it: where its pickers point. */
+  registerPickerAnchors(chatId: ChatID, anchors: PickerAnchors, paneId?: string): Dispose {
+    if (paneId !== undefined) this.#paneOf.set(anchors, paneId)
     const list = this.#anchors.get(chatId) ?? []
     list.push(anchors)
     this.#anchors.set(chatId, list)
@@ -562,10 +576,7 @@ export class MessageActions {
     if (target) this.#options.session.actions.toggleReaction(target, emoji)
   }
 
-  /**
-   * A chat's composer, while its pane shows it. With two panes on one chat,
-   * the composer of the pane last touched wins; without panes, the newest.
-   */
+  /** A chat's composer, while its pane shows it. */
   registerComposer(chatId: ChatID, composer: ActionComposer, paneId?: string): Dispose {
     if (paneId !== undefined) this.#paneOf.set(composer, paneId)
     const list = this.#composers.get(chatId) ?? []
@@ -594,10 +605,7 @@ export class MessageActions {
   }
 
   #withComposer(target: MessageTarget, act: (composer: ActionComposer, messageId: MessageID) => void): void {
-    const list = this.#composers.get(target.chatId)
-    const touched = this.#touchedSelection(target.chatId)
-    const pane = touched && touched.touchedAt > 0 ? this.#paneOf.get(touched) : undefined
-    const composer = (pane === undefined ? undefined : list?.find((each) => this.#paneOf.get(each) === pane)) ?? list?.at(-1)
+    const composer = this.#inTouchedPane(target.chatId, this.#composers.get(target.chatId))
     if (!composer || target.messageId === undefined) return
     act(composer, target.messageId)
     composer.focus()

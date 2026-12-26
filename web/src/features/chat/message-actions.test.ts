@@ -71,9 +71,10 @@ const setup = async (layers?: MessageActionsOptions["layers"]) => {
   await microtasks()
   const toasts: { title: string; tone?: string }[] = []
   const copied: string[] = []
+  let copies = true
   const actions = new MessageActions({
     session,
-    copyText: (text) => void copied.push(text),
+    copyText: async (text) => (copied.push(text), copies),
     toast: (input) => void toasts.push(input),
     origin: "https://app.test",
     layers: layers ?? standIns,
@@ -92,7 +93,8 @@ const setup = async (layers?: MessageActionsOptions["layers"]) => {
   }
   const intents = () => core.endpoint.commands("intent").map((command) => command.intent as { kind: string })
   const actionsFor = (rowId: string) => messageRowActions(session.actions, rowId)
-  return { time, core, session, lease, actions, actionsFor, toasts, copied, composer, calls, intents }
+  const refuseCopies = () => void (copies = false)
+  return { time, core, session, lease, actions, actionsFor, toasts, copied, refuseCopies, composer, calls, intents }
 }
 
 const run = (s: Awaited<ReturnType<typeof setup>>, row: MessageRow, id: string) => {
@@ -148,6 +150,21 @@ describe("message actions", () => {
     rightRoot.dispatchEvent(new Event("contextmenu", { bubbles: true }))
     run(s, theirs, "reply")
     expect(s.calls).toEqual([`left:reply:${"1" as MessageID}`, `right:reply:${"1" as MessageID}`])
+
+    // The reaction picker stands at the message in that pane too.
+    const shown: string[] = []
+    const paneList = (name: string) => ({
+      setPickerAnchor: (rowId: unknown) => void (rowId && shown.push(name)),
+      reactionAnchor: () => ({ x: 0, y: 0, width: 1, height: 1 }),
+    })
+    s.actions.registerPickerAnchors(chat, paneList("left"), "left")
+    s.actions.registerPickerAnchors(chat, paneList("right"), "right")
+    leftRoot.dispatchEvent(new Event("contextmenu", { bubbles: true }))
+    run(s, theirs, "react")
+    s.actions.picker?.close()
+    rightRoot.dispatchEvent(new Event("contextmenu", { bubbles: true }))
+    run(s, theirs, "react")
+    expect(shown).toEqual(["left", "right"])
   })
 
   it("asks before deleting, and deletes only on confirmation", async () => {
@@ -324,6 +341,12 @@ describe("message actions", () => {
     const s = await setup()
     run(s, theirs, "copyLink")
     expect(s.copied).toEqual([`https://app.test/c/${chat}/m/${theirs.messageId}`])
+    await microtasks()
+    expect(s.toasts.map(({ title }) => title)).toEqual(["Copied message link"])
+    s.refuseCopies()
+    run(s, theirs, "copyLink")
+    await microtasks()
+    expect(s.toasts.map(({ title }) => title)).toEqual(["Copied message link", "Failed to copy message link"])
   })
 
   it("shows a refusal as a toast in the tone the model gives it", async () => {
