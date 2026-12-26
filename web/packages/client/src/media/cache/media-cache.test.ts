@@ -155,3 +155,11 @@ describe("media cache", () => {
     await expect(a.put(key(2), testBytes(1))).rejects.toMatchObject({ code: "closed" })
   })
 })
+
+it("removes a write its worker did not finish, which no budget would count", async () => {
+  const store = new MemoryByteStore()
+  const left = `accounts/u1/media/cache/${"f".repeat(24)}~file.${crypto.randomUUID()}.writing`
+  await store.write(left, testBytes(1000))
+  await new MediaCache({ store, root: "accounts/u1/media/" }).open()
+  expect(await store.stat(left)).toBeUndefined()
+})

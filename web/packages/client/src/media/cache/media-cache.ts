@@ -2,6 +2,7 @@ import { Log } from "@inline/log"
 import { decodeRecord, encodeRecord } from "../bytes"
 import { DEFAULT_CACHE_BUDGET_BYTES, SWEEP_INTERVAL_MS, SWEEP_MINIMUM_AGE_MS } from "../constants"
 import type { ByteStore, ByteWriter } from "../store/byte-store"
+import { isUnfinishedWrite } from "../store/opfs-write"
 import { isValidFileUniqueId, MediaError, systemClock, type MediaClock } from "../types"
 
 /**
@@ -122,6 +123,10 @@ export class MediaCache {
 
   async open(): Promise<void> {
     for (const item of await this.#store.list(this.cacheRoot)) {
+      if (isUnfinishedWrite(item.path)) {
+        await this.#store.remove(item.path).catch(() => undefined)
+        continue
+      }
       const parsed = parseName(item.path.slice(this.cacheRoot.length))
       if (!parsed) continue
       if (parsed.kind === "meta") continue

@@ -785,7 +785,18 @@ export class RealtimeClient {
    * before what was written in it is sent again: it may have been too busy,
    * no more. Nothing for any other chat.
    */
-  async remakeReplyThread(chatId: ChatID): Promise<void> {
+  remakeReplyThread(chatId: ChatID): Promise<void> {
+    // Two resends in one moment ask for it once: a second ask that is refused would call a thread that exists refused.
+    const running = this.remaking.get(chatId)
+    if (running) return running
+    const remake = this.askAgainForReplyThread(chatId).finally(() => this.remaking.delete(chatId))
+    this.remaking.set(chatId, remake)
+    return remake
+  }
+
+  private readonly remaking = new Map<ChatID, Promise<void>>()
+
+  private async askAgainForReplyThread(chatId: ChatID): Promise<void> {
     const chat = this.db.get(this.db.ref(DbObjectKind.Chat, chatId))
     if (chat?.createState !== "failed" || chat.parentChatId === undefined || chat.parentMessageId === undefined) return
     const { parentChatId, parentMessageId, description, emoji } = chat

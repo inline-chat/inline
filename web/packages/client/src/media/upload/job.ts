@@ -1,6 +1,7 @@
 import type { UploadComplete, UploadKind, UploadVideoMetadata, UploadVoiceMetadata } from "@inline-chat/protocol/core"
 import { decodeRecord, encodeRecord } from "../bytes"
 import type { ByteStore } from "../store/byte-store"
+import { isUnfinishedWrite } from "../store/opfs-write"
 
 /**
  * One upload's durable record. Unsent attachments are obligations, not cache:
@@ -118,6 +119,7 @@ export class ByteStoreJobStore implements MediaJobStore {
   async list(): Promise<UploadJobRecord[]> {
     const jobs: UploadJobRecord[] = []
     for (const item of await this.store.list(this.root)) {
+      if (isUnfinishedWrite(item.path)) await this.store.remove(item.path).catch(() => undefined)
       if (!item.path.endsWith(".json")) continue
       const bytes = await this.store.read(item.path)
       if (!bytes) continue

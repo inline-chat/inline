@@ -573,14 +573,12 @@ export class ConnectionManager {
 
     const nonce = this.randomNonce()
     const generation = this.generation
-    const lifecycleGeneration = this.lifecycleGeneration
     this.wakeProbeNonce = nonce
     this.wakeProbeTimer = setTimeout(() => {
       this.wakeProbeTimer = null
       if (
         this.wakeProbeNonce !== nonce ||
         generation !== this.generation ||
-        lifecycleGeneration !== this.lifecycleGeneration ||
         this.state !== "open"
       ) {
         return

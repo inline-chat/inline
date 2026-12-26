@@ -44,7 +44,7 @@ export const statusScreenText: Record<StatusScreenKind, { title: string; body: s
 /** `failed`, when trying again cannot help. */
 const damagedText = {
   title: "Inline can't read its data on this device",
-  body: "Resetting removes the damaged data and loads your chats again. You stay signed in. Messages that weren't sent yet are lost.",
+  body: "Resetting removes the damaged data and loads your chats again. You stay signed in. Drafts and messages that weren't sent yet are lost.",
   action: "Try Again",
 }
 

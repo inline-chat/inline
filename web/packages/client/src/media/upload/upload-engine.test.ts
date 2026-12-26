@@ -601,3 +601,21 @@ describe("part window", () => {
     expect(order).toEqual(["a", "b"])
   })
 })
+
+it("a cancelled upload does not start again when the network came and went while it was stopping", async () => {
+  const { clock, server, makeEngine } = setup()
+  const engine = makeEngine()
+  await engine.open()
+  server.latency = () => 500
+  await engine.start(doc(testBytes(4 * PART_SIZE)))
+  await clock.advance(700)
+  engine.setOnline(false)
+  engine.setOnline(true)
+  const states: string[] = []
+  engine.subscribe((event) => {
+    if (event.type === "upload-state") states.push(event.state)
+  })
+  void engine.cancel("job1")
+  await clock.advance(60_000)
+  expect(states).toEqual(["canceled"])
+})

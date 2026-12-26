@@ -494,3 +494,36 @@ describe("a reply thread the server will not make", () => {
     expect(anchor(mh).replies).toMatchObject({ chatId: made })
   })
 })
+
+describe("a refused thread's messages sent again", () => {
+  it("ask for the thread once, however many are resent in one moment", async () => {
+    const mh = await boot()
+    let asked = 0
+    mh.fail = ({ oneofKind }) => (oneofKind === "createSubthread" && [1, 3].includes(++asked) ? RpcError_Code.RATE_LIMIT : undefined)
+    const chatId = await reply(mh)
+    write(mh, chatId, "101", "Hello")
+    write(mh, chatId, "102", "World")
+    await mh.final(tx("101"))
+    await mh.final(tx("102"))
+    mh.intent(tx("a"), { kind: "retrySend", chatId, clientKey: "101" })
+    mh.intent(tx("b"), { kind: "retrySend", chatId, clientKey: "102" })
+    expect([(await mh.final(tx("a"))).status, (await mh.final(tx("b"))).status]).toEqual(["confirmed", "confirmed"])
+    await mh.synced()
+    expect(asked).toBe(2)
+    expect(anchor(mh).replies).toBeDefined()
+    write(mh, chatId, "103", "Later")
+    expect((await mh.final(tx("103"))).status).toBe("confirmed")
+  })
+
+  it("say that the disk is full when it is", async () => {
+    const mh = await boot()
+    let left = 1
+    mh.fail = ({ oneofKind }) => (oneofKind === "createSubthread" && left-- > 0 ? RpcError_Code.RATE_LIMIT : undefined)
+    const chatId = await reply(mh)
+    write(mh, chatId, "101", "Hello")
+    await mh.final(tx("101"))
+    mh.disk.failNextWrite = Object.assign(new Error("full"), { name: "QuotaExceededError" })
+    mh.intent(tx("a"), { kind: "retrySend", chatId, clientKey: "101" })
+    expect(await mh.final(tx("a"))).toMatchObject({ status: "rejected", reason: "storageFull" })
+  })
+})

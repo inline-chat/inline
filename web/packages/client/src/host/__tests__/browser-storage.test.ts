@@ -230,6 +230,27 @@ describe("a replica that cannot be read", () => {
     expect(fs.holds("long long long")).toBe(false)
   })
 
+  it("starts over on a full disk too, where the erase cannot be marked first", async () => {
+    const { send } = await start()
+    expect((await send("kept"))?.status).toBe("accepted")
+    await nextWorker()
+    for (const directory of fs.directories()) {
+      for (const file of directory.children.values()) {
+        if ("bytes" in file) file.bytes.fill(7, 4096)
+      }
+    }
+    const { ui } = await start()
+    expect(ui.core(1)).toMatchObject({ phase: "failed", damaged: true })
+    // This worker's own copy of the module (`nextWorker`).
+    const { OpfsByteStore } = await import("../../media/store/opfs-byte-store")
+    const full = vi.spyOn(OpfsByteStore.prototype, "write").mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"))
+    ui.post({ kind: "session", action: "resetData" })
+    await ui.until(() => ui.core(1)?.phase === "ready", "ready again")
+    expect(full).toHaveBeenCalled()
+    expect(fs.holds("long long long")).toBe(false)
+    full.mockRestore()
+  })
+
   it("a pool that does not open is not called damaged, and nothing is erased then", async () => {
     const { send } = await start()
     expect((await send("kept"))?.status).toBe("accepted")

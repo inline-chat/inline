@@ -152,6 +152,8 @@ export class UploadEngine {
   readonly #running = new Map<string, Running>()
   /** Jobs being stopped; the scheduler leaves them alone until their owner decides their state. */
   readonly #stopping = new Set<string>()
+  /** Being cancelled: stopped for another reason meanwhile, they do not start again. */
+  readonly #cancelling = new Set<string>()
   readonly #retryTimers = new Map<string, unknown>()
   readonly #writes = new Map<string, Promise<void>>()
   readonly #waiters = new Map<string, Waiter[]>()
@@ -270,7 +272,8 @@ export class UploadEngine {
     this.#thumbnails.delete(id)
     const job = this.#jobs.get(id)
     if (!job || job.state === "complete" || job.state === "canceled") return
-    await this.#stop(id)
+    this.#cancelling.add(id)
+    await this.#stop(id).finally(() => this.#cancelling.delete(id))
     // The run may have completed while it was being stopped; a completion is never undone.
     if ((job.state as UploadJobState) === "complete") return
     job.state = "canceled"
@@ -368,7 +371,7 @@ export class UploadEngine {
     if (this.#closed || !this.#online) return
     for (const job of this.#jobs.values()) {
       if (this.#running.size >= this.#maxConcurrentJobs) return
-      if (this.#running.has(job.id) || this.#retryTimers.has(job.id) || this.#stopping.has(job.id)) continue
+      if (this.#running.has(job.id) || this.#retryTimers.has(job.id) || this.#stopping.has(job.id) || this.#cancelling.has(job.id)) continue
       // A paused job without a timer lost it to a restart or to going offline.
       if (RESUMABLE.has(job.state)) this.#launch(job)
     }

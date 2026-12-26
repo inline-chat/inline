@@ -62,6 +62,11 @@ export type AppModelOptions<S extends SignInModelLike> = {
    */
   readonly eraseAccountData?: (userId: UserID) => Promise<void>
   /**
+   * The account's sign-in cannot be read, so its session closes, and nothing
+   * is erased: save now what only this page has.
+   */
+  readonly keepAccount?: () => void
+  /**
    * Signs out here. The app passes `signOut` from `@inline/auth/flows` with
    * the API (server revoke, then `AuthStore.logout`), without its own
    * `eraseAccountData`: this model erases when the auth store reports the
@@ -141,7 +146,7 @@ export class AppModel<S extends SignInModelLike = SignInModelLike> {
 
     if (phase.kind === "signedIn") {
       if (target && target.userId === phase.session.userId) return
-      this.#endAccount(phase.session)
+      this.#endAccount(phase.session, state.status !== "storageUnavailable")
       return
     }
     if (target) {
@@ -178,17 +183,19 @@ export class AppModel<S extends SignInModelLike = SignInModelLike> {
     })
   }
 
-  #endAccount(session: AccountSession) {
+  /** Without `erase` the account was not signed out of, only not readable now: it stays on the device for the next start. */
+  #endAccount(session: AccountSession, erase: boolean) {
     const userId = session.userId
     this.#stopSessionWatch?.()
     this.#stopSessionWatch = undefined
+    if (!erase) this.#options.keepAccount?.()
     this.#phase.set({ kind: "signingOut", userId })
     // The session's end resolves when the core has erased the account's
     // storage (or the bounded wait ran out): a new sign-in must not open
     // storage that is still being erased.
-    const ended = Promise.resolve(session.end({ erase: true })).catch(() => {})
-    const erase = this.#options.eraseAccountData
-    const erased = erase ? erase(userId).catch(() => {}) : Promise.resolve()
+    const ended = erase ? Promise.resolve(session.end({ erase: true })).catch(() => {}) : session.dispose()
+    const eraseData = erase ? this.#options.eraseAccountData : undefined
+    const erased = eraseData ? eraseData(userId).catch(() => {}) : Promise.resolve()
     this.#pending = Promise.all([ended, erased]).then(() => {
       if (this.#disposed) return
       this.#phase.set({ kind: "signedOut", signIn: this.#options.createSignIn() })

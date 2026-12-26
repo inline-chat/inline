@@ -502,3 +502,12 @@ describe("defaultBackoffDelayMs", () => {
     for (let attempt = 1; attempt < 20; attempt++) expect(defaultBackoffDelayMs(attempt, () => 0.999999)).toBeLessThanOrEqual(13_000)
   })
 })
+
+it("a tab hidden right after the browser went offline still finds out that the connection is dead", async () => {
+  const context = createConnection({ wakeProbeTimeoutMs: 15, backgroundGraceMs: Number.POSITIVE_INFINITY })
+  await openConnection(context)
+  await context.manager.setNetworkAvailable(false)
+  await context.manager.setAppActive(false)
+  await vi.waitFor(() => expect(context.manager.state).not.toBe("open"))
+  await context.manager.stop()
+})

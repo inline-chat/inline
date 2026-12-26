@@ -364,7 +364,12 @@ const runRetrySend = async (
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
-  await account.realtime.remakeReplyThread(intent.chatId)
+  try {
+    await account.realtime.remakeReplyThread(intent.chatId)
+  } catch (error) {
+    report(rejectionFor(tx, error))
+    return
+  }
   const media = account.sends?.retry(tx, intent.chatId, intent.clientKey, report)
   if (media) return await media
   const local = localSend(account.db, BigInt(intent.clientKey))

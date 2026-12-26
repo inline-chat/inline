@@ -220,6 +220,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   readonly #role = signal<CoreRole | undefined>(undefined)
   readonly #signedOutReason = signal<SignedOutReason | undefined>(undefined)
   readonly #eraseIncomplete = signal(false)
+  /** Saves what only this page has of the session. */
+  #saveAll: (() => void) | undefined
   readonly #bootSnapshot = signal<BootSnapshotState>("none")
   /** The last sign-in the app model showed, while it may still be held. */
   readonly #lastSignIn = signal<S | undefined>(undefined)
@@ -269,6 +271,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
         ...(options.opener ? { opener: options.opener } : {}),
       },
       eraseAccountData: (userId) => this.#erase(userId),
+      keepAccount: () => this.#saveAll?.(),
       ...(options.signOut ? { signOut: options.signOut } : {}),
       platform: options.keyboardPlatform,
       onTypeToFocus: () => this.#shell?.typeToFocus(),
@@ -576,7 +579,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       session.flush()
       keptText.keep()
     }
-    disposers.push(platform.lifecycle.onPageHide(saveAll))
+    this.#saveAll = saveAll
+    disposers.push(platform.lifecycle.onPageHide(saveAll), () => (this.#saveAll = undefined))
     const visible = platform.lifecycle.visible
     if (visible) {
       disposers.push(

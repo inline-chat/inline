@@ -611,8 +611,17 @@ export class CoreHost implements CoreEndpoint {
   private async resetData() {
     const session = this.damaged
     if (!session || this.phase !== "failed") return
-    await writeEraseMarker(this.filesFor(session.userId), this.now())
     await this.unopenedStorage?.store.close().catch(() => undefined)
+    const files = this.filesFor(session.userId)
+    try {
+      await writeEraseMarker(files, this.now())
+    } catch (error) {
+      // A full disk has no room for the marker: erase now. Cut short, the data is still damaged and can be reset again.
+      this.log.warn("session.resetData.unmarked", { error })
+      const { openStorage, eraseStorage } = this.options
+      await eraseUnopenedStorage({ userId: session.userId, openStorage, ...(eraseStorage ? { eraseStorage } : {}) })
+      await eraseMediaFiles(files)
+    }
     await this.startSession(session)
   }
 

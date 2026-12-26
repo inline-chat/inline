@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { FakeOpfs } from "../../host/__tests__/fake-opfs"
 import { testBytes } from "../testing/transfer-server"
 import { OpfsByteStore } from "./opfs-byte-store"
@@ -56,4 +56,21 @@ describe.each([
     expect(await store.read("a/one")).toEqual(testBytes(10))
     expect(await store.list("a/")).toHaveLength(1)
   })
+})
+
+it("writes in place when the browser refuses the move, so neither the old file nor the new one is lost", async () => {
+  const fs = new FakeOpfs()
+  fs.streams = false
+  fs.moves = true
+  const getFile = fs.root.getFileHandle.bind(fs.root)
+  vi.spyOn(fs.root, "getFileHandle").mockImplementation(async (...args) => {
+    const file = await getFile(...args)
+    file.move = () => Promise.reject(new DOMException("locked", "NoModificationAllowedError"))
+    return file
+  })
+  const store = new OpfsByteStore(async () => fs.root as unknown as FileSystemDirectoryHandle)
+  await store.write("job", testBytes(10))
+  await store.write("job", testBytes(20))
+  expect(await store.read("job")).toEqual(testBytes(20))
+  expect([...fs.root.children.keys()]).toEqual(["job"])
 })

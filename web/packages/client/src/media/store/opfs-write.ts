@@ -41,7 +41,7 @@ const fill = async (handle: FileSystemFileHandle, data: Blob) => {
   }
 }
 
-/** Puts a file in the place of another one; false where the browser cannot move files. */
+/** Puts a file in the place of another one; false where the browser cannot move files, or not there. */
 export const moveOpfsFile = async (handle: FileSystemFileHandle, parent: FileSystemDirectoryHandle, name: string): Promise<boolean> => {
   const movable = handle as MovableFileHandle
   if (typeof movable.move !== "function") return false
@@ -50,10 +50,19 @@ export const moveOpfsFile = async (handle: FileSystemFileHandle, parent: FileSys
   } catch {
     // Not every browser moves over a file that is there.
     await parent.removeEntry(name).catch(() => undefined)
-    await movable.move(parent, name)
+    try {
+      await movable.move(parent, name)
+    } catch {
+      return false
+    }
   }
   return true
 }
+
+const DRAFT = ".writing"
+
+/** A write its worker did not live to finish. Whoever lists a folder before it writes to it removes these. */
+export const isUnfinishedWrite = (path: string): boolean => path.endsWith(DRAFT)
 
 /** Replaces the file: a reader sees the old bytes or all of the new ones. */
 export const writeOpfsFile = async (parent: FileSystemDirectoryHandle, name: string, data: Blob): Promise<void> => {
@@ -69,12 +78,13 @@ export const writeOpfsFile = async (parent: FileSystemDirectoryHandle, name: str
     }
     return
   }
-  const draft = `${name}.${crypto.randomUUID()}.writing`
+  const draft = `${name}.${crypto.randomUUID()}${DRAFT}`
   const written = await parent.getFileHandle(draft, { create: true })
   try {
     await fill(written, data)
     if (!(await moveOpfsFile(written, parent, name))) {
-      await fill(handle, data)
+      // Not `handle`: a move that failed may have taken its file away.
+      await fill(await parent.getFileHandle(name, { create: true }), data)
       await parent.removeEntry(draft)
     }
   } catch (error) {

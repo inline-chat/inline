@@ -44,6 +44,7 @@ import type { Db } from "../database"
 import { readBeforeRemoval, removeLocalMessage } from "../database/local-message"
 import { DbObjectKind, messageKey, MessageSendingStatus, type Message, type PendingTransaction } from "../database/models"
 import { decodeRecord, encodeRecord } from "../media/bytes"
+import { isUnfinishedWrite } from "../media/store/opfs-write"
 import type { ByteStore } from "../media/store/byte-store"
 import type { ImagePreparer } from "../media/image/prepare-image"
 import { withoutMetadata } from "../media/metadata"
@@ -169,6 +170,10 @@ export class AttachmentCoordinator implements MediaSendIntents {
   async resume() {
     const { store, media, now } = this.options
     for (const item of await store.list(this.root)) {
+      if (isUnfinishedWrite(item.path)) {
+        await store.remove(item.path).catch(() => undefined)
+        continue
+      }
       const bytes = await store.read(item.path)
       if (!bytes) continue
       try {
