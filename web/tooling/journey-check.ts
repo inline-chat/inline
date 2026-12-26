@@ -50,6 +50,15 @@ const actions = (page: Page) => {
   return { composer, bubble, row, holds, one, type }
 }
 
+/** The demo's server is in the page, so the browser's own offline switch does not cut it off: its own does. */
+const network = async (page: Page, online: boolean) => {
+  const result = await page.evaluate(
+    (online) => (globalThis as unknown as { __inlineDemo: { send(command: object): Promise<{ ok: boolean; error?: string }> } }).__inlineDemo.send({ kind: "network", online }),
+    online,
+  )
+  if (!result.ok) throw new Error(`The demo's network did not change: ${result.error}`)
+}
+
 type Actions = ReturnType<typeof actions>
 type Step = [name: string, run: (page: Page, act: Actions) => Promise<unknown>]
 
@@ -114,11 +123,14 @@ const steps: Step[] = [
     await page.keyboard.press("ControlOrMeta+A")
     await page.keyboard.press("Backspace")
     await holds("")
-    await page.context().setOffline(true)
+    await network(page, false)
     await type("from the train")
     await page.keyboard.press("Enter")
     await one("from the train")
-    await page.context().setOffline(false)
+    // Not sent: with a connection it would be by now.
+    await page.waitForTimeout(1000)
+    await page.locator("[data-message-bubble]", { hasText: "from the train" }).locator('[aria-label="Sending"]').waitFor({ timeout: PATIENCE })
+    await network(page, true)
     await page.waitForFunction(
       () => {
         const bubbles = Array.from(document.querySelectorAll("[data-message-bubble]"))
