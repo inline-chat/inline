@@ -115,7 +115,7 @@ export const viewerItems = (
 
 /** What the viewer's menu can do with a message. */
 export type ViewerActions = {
-  /** The message's own actions (`MessageActions.actionsFor`; tracked). */
+  /** The message's own actions (`messageRowActions`; tracked). */
   readonly actionsFor: (rowId: MessageRowId) => readonly MessageAction[]
   /** Go to the message, or undefined where it has no place yet. */
   readonly showInChat: (rowId: MessageRowId) => (() => void) | undefined

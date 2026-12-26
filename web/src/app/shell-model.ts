@@ -313,9 +313,10 @@ export class ShellModel {
             this.toasts.show({ title: "Couldn't attach", description: "Check your connection, then try again.", tone: "error", duration: 4000 }),
         })
       : undefined
-    this.mediaViewer = options.mediaViewerChunk
-      ? new MediaViewerHost(options.mediaViewerChunk, options.keyboard, {
-          actionsFor: this.messageActions.actionsFor,
+    const viewerChunk = options.mediaViewerChunk
+    this.mediaViewer = viewerChunk
+      ? new MediaViewerHost(viewerChunk, options.keyboard, {
+          actionsFor: (rowId) => viewerChunk.value.get()?.messageRowActions(this.session.actions, rowId) ?? [],
           showInChat: (rowId) => {
             const target = this.session.actions.target(rowId)
             const messageId = target?.messageId

@@ -3,6 +3,7 @@
  * or video opened (`MediaViewerHost.open`); nothing imports it statically.
  */
 
+export { messageRowActions } from "@inline/view/features"
 export { MediaViewer } from "./MediaViewer"
 export { MediaViewerModel, viewerItems } from "./media-viewer"
 
