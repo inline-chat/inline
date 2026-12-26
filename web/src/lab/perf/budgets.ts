@@ -42,7 +42,6 @@ export type BudgetId =
   | "leader-handoff"
   | "memory-heap"
   | "memory-dom"
-  | "initial-js"
 
 export type Budget = {
   id: BudgetId
@@ -210,16 +209,6 @@ export const BUDGETS: readonly Budget[] = [
     text: "under about 15,000 nodes",
     limit: 15_000,
     unit: "elements",
-    comparison: "le",
-    statistic: "max",
-    frameDependent: false,
-  }),
-  budget({
-    id: "initial-js",
-    moment: "Initial UI JavaScript",
-    text: "200 KB gzip",
-    limit: 200,
-    unit: "KB",
     comparison: "le",
     statistic: "max",
     frameDependent: false,

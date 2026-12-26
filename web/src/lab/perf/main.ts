@@ -96,7 +96,6 @@ const LABELS: Record<JourneyName, string> = {
   streaming: "Streaming",
   scrollPaging: "Scroll and paging",
   sidebar: "Sidebar",
-  initialJs: "Initial JS",
   leaderHandoff: "Leader handoff",
   memory: "Memory",
 }

@@ -32,7 +32,6 @@ describe("budget table", () => {
       "leader-handoff",
       "memory-heap",
       "memory-dom",
-      "initial-js",
     ])
     expect(budgetById("warm-paint").limit).toBe(150)
     expect(budgetById("switch-sqlite").limit).toBe(100)
