@@ -3,9 +3,9 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use inline_agent_bridge::harness::{
     AvailabilityMatrix, Catalog, CatalogFolder, CatalogMode, CatalogScope, ChildKind, CompatTier,
@@ -14,12 +14,12 @@ use inline_agent_bridge::harness::{
     InputReceipt, LiveWork, ModeId, Op, OpError, OpOutcome, OpenError, OpenMode, OpenSpec,
     QueueEntryId, QueueOp, QueuedInput, ReleaseOutcome, Released, RunState, RuntimeHealth,
     RuntimeInfo, SendError, Session, SessionKey, SessionPage, SessionQuery, SessionSummary,
-    SetupReason, UnavailableMcpServer,
+    SetupReason, TurnPhase, UnavailableMcpServer, WaitingOn,
 };
 use inline_agent_bridge::{
     DriverError, DriverFuture, DriverModelOption, DriverSettingOption, HostToolCall,
     HostToolConfiguration, HostToolResult, ProviderId, ProviderSessionId, SessionPageCursor,
-    TurnId,
+    TurnId, TurnOutcome,
 };
 use semver::Version;
 use serde_json::{Value, json};
@@ -64,12 +64,14 @@ pub struct CodexHarness {
     info: StdMutex<RuntimeInfo>,
     connection: AsyncMutex<Option<Arc<Connection>>>,
     host_tools: Arc<StdMutex<Option<HostToolConfiguration>>>,
+    sign_in: Arc<SignIn>,
 }
 
 struct Connection {
     peer: CodexPeer<CodexDriverWriter>,
     control: ProcessControl,
     sessions: StdMutex<HashMap<String, Weak<SessionInner>>>,
+    sign_in: Arc<SignIn>,
     availability: AvailabilityMatrix,
     /// Random per app-server process. Codex numbers its requests from 0 in
     /// each process; interaction ids carry this so a resumed thread's new
@@ -77,10 +79,107 @@ struct Connection {
     epoch: String,
 }
 
+/// The sign-in the app-server runs on. It keeps the one it started with,
+/// whatever the person signs in to since.
+struct SignIn {
+    file: Option<PathBuf>,
+    /// When the one the app-server started with was saved.
+    saved: StdMutex<Option<SystemTime>>,
+    /// The last turn failed because it was refused.
+    refused: AtomicBool,
+    /// The last turn failed because its usage ran out.
+    used_up: AtomicBool,
+}
+
+impl SignIn {
+    fn new(file: Option<PathBuf>) -> Self {
+        Self {
+            file,
+            saved: StdMutex::new(None),
+            refused: AtomicBool::new(false),
+            used_up: AtomicBool::new(false),
+        }
+    }
+
+    /// When the sign-in was last saved: a file here, unless Codex is set to
+    /// keep it in the keychain.
+    fn saved_now(&self) -> Option<SystemTime> {
+        let file = std::fs::metadata(self.file.as_ref()?).ok()?;
+        file.modified().ok()
+    }
+
+    /// An app-server runs on the sign-in saved then.
+    fn started(&self, saved: Option<SystemTime>) {
+        *self.saved.lock().expect("sign-in poisoned") = saved;
+        self.refused.store(false, Ordering::Relaxed);
+        self.used_up.store(false, Ordering::Relaxed);
+    }
+
+    fn note(&self, event: &Event) {
+        match event {
+            Event::State {
+                state:
+                    RunState::Waiting {
+                        on: WaitingOn::Limit { .. },
+                    },
+            } => self.used_up.store(true, Ordering::Relaxed),
+            Event::Turn {
+                phase: TurnPhase::Completed { outcome, .. },
+                ..
+            } => match outcome {
+                TurnOutcome::AuthenticationRequired => self.refused.store(true, Ordering::Relaxed),
+                TurnOutcome::Completed => {
+                    self.refused.store(false, Ordering::Relaxed);
+                    self.used_up.store(false, Ordering::Relaxed);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Whether a new app-server may do better. A limit alone is waited for
+    /// on this one, which keeps the commands it runs in the background.
+    fn is_outdated(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+            || self.used_up.load(Ordering::Relaxed)
+                && *self.saved.lock().expect("sign-in poisoned") != self.saved_now()
+    }
+}
+
+/// Where Codex keeps the sign-in. Only its date is read.
+fn sign_in_file() -> Option<PathBuf> {
+    let home = std::env::var_os("CODEX_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join(".codex")))?;
+    Some(home.join("auth.json"))
+}
+
 impl Connection {
     /// The process exited, or the peer closed (for example on a corrupt frame).
     fn closed(&self) -> bool {
         self.control.is_finished() || self.peer.is_closed()
+    }
+
+    fn open_sessions(&self) -> Vec<Arc<SessionInner>> {
+        self.sessions
+            .lock()
+            .expect("session map poisoned")
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    /// Ends the app-server to start another. Its threads are let go, not
+    /// lost: each opens again with its next input.
+    async fn retire(&self) {
+        for session in self.open_sessions() {
+            session.emit_all(vec![Event::State {
+                state: RunState::Released,
+            }]);
+        }
+        let _ = self.control.shutdown().await;
     }
 
     async fn request(&self, request: Request) -> Result<Value, PeerError> {
@@ -154,6 +253,7 @@ impl CodexHarness {
             info: StdMutex::new(info),
             connection: AsyncMutex::new(None),
             host_tools: Arc::new(StdMutex::new(None)),
+            sign_in: Arc::new(SignIn::new(sign_in_file())),
         }
     }
 
@@ -163,6 +263,7 @@ impl CodexHarness {
     }
 
     async fn open_once(&self, spec: &OpenSpec) -> Result<Arc<dyn Session>, OpenError> {
+        self.renew_sign_in().await;
         let connection = self.connection().await?;
         let Request { method, mut params } =
             super::delivery::open_request(spec, self.dynamic_tools());
@@ -270,6 +371,24 @@ impl CodexHarness {
         self.info.lock().expect("runtime info poisoned").health = health;
     }
 
+    /// Ends an app-server that needs another sign-in, unless a thread is
+    /// working: the next connection reads the sign-in as it is now.
+    async fn renew_sign_in(&self) {
+        let slot = self.connection.lock().await;
+        let Some(connection) = slot.as_ref().filter(|connection| !connection.closed()) else {
+            return;
+        };
+        if self.sign_in.is_outdated()
+            && !connection.open_sessions().iter().any(|it| it.is_working())
+        {
+            log::info!(
+                target: "inline_agent_driver_codex::harness",
+                "phase=restart_for_sign_in"
+            );
+            connection.retire().await;
+        }
+    }
+
     /// Connects, revalidating the executable and rebuilding the manifest.
     async fn connection(&self) -> Result<Arc<Connection>, OpenError> {
         let mut slot = self.connection.lock().await;
@@ -315,6 +434,7 @@ impl CodexHarness {
             return Err(OpenError::NeedsSetup(reason));
         }
 
+        let saved = self.sign_in.saved_now();
         let StdioProcess {
             peer,
             control,
@@ -394,10 +514,12 @@ impl CodexHarness {
             return Err(OpenError::NeedsSetup(reason));
         }
 
+        self.sign_in.started(saved);
         let connection = Arc::new(Connection {
             peer,
             control,
             sessions: StdMutex::new(HashMap::new()),
+            sign_in: self.sign_in.clone(),
             availability: manifest.availability,
             epoch: connection_epoch(),
         });
@@ -637,7 +759,13 @@ fn skill_options(response: &Value) -> Vec<DriverSettingOption> {
 
 impl HarnessDriver for CodexHarness {
     fn describe(&self) -> RuntimeInfo {
-        self.info.lock().expect("runtime info poisoned").clone()
+        let mut info = self.info.lock().expect("runtime info poisoned").clone();
+        if info.health == RuntimeHealth::Ready && self.sign_in.refused.load(Ordering::Relaxed) {
+            info.health = RuntimeHealth::NeedsSetup {
+                reason: SetupReason::SignIn,
+            };
+        }
+        info
     }
 
     fn models<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Vec<DriverModelOption>> {
@@ -1012,6 +1140,7 @@ struct SessionInner {
     queue: StdMutex<Vec<QueuedInput>>,
     /// Background terminals still running, from `thread/backgroundTerminals/list`.
     terminals: StdMutex<Vec<inline_agent_bridge::harness::ChildRef>>,
+    sign_in: Arc<SignIn>,
     connection: Weak<Connection>,
 }
 
@@ -1043,8 +1172,14 @@ impl SessionInner {
             mode: StdMutex::new(None),
             queue: StdMutex::new(Vec::new()),
             terminals: StdMutex::new(Vec::new()),
+            sign_in: connection.sign_in.clone(),
             connection: Arc::downgrade(connection),
         }))
+    }
+
+    fn is_working(&self) -> bool {
+        let mapper = self.mapper.lock().expect("mapper poisoned");
+        mapper.active_turn().is_some() || !mapper.running_children().is_empty()
     }
 
     fn restore_open_snapshot(&self, response: &Value, response_sequence: u64) {
@@ -1106,6 +1241,7 @@ impl SessionInner {
             if let Event::Queue { entries } = &event {
                 *self.queue.lock().expect("queue poisoned") = entries.clone();
             }
+            self.sign_in.note(&event);
             let released = matches!(
                 event,
                 Event::State {
@@ -1364,13 +1500,7 @@ async fn dispatch(
         let Some(connection) = connection.upgrade() else {
             return;
         };
-        let sessions: Vec<Arc<SessionInner>> = connection
-            .sessions
-            .lock()
-            .expect("session map poisoned")
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect();
+        let sessions = connection.open_sessions();
         match message {
             IncomingMessage::Notification {
                 method,
@@ -1524,14 +1654,7 @@ async fn dispatch(
             "phase=connection_lost process_exited={}",
             connection.control.is_finished()
         );
-        let sessions: Vec<Arc<SessionInner>> = connection
-            .sessions
-            .lock()
-            .expect("session map poisoned")
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect();
-        for session in sessions {
+        for session in connection.open_sessions() {
             let events = session
                 .mapper
                 .lock()
@@ -1810,6 +1933,10 @@ impl Session for CodexSession {
             .lock()
             .expect("mapper poisoned")
             .unavailable_mcp_servers()
+    }
+
+    fn reopen_first(&self) -> bool {
+        self.inner.sign_in.is_outdated() && !self.inner.is_working()
     }
 
     fn live_work(&self) -> LiveWork {
@@ -2683,6 +2810,112 @@ done
             run_one_turn(&harness, dir.path()).await,
             TurnOutcome::ConnectionLost
         );
+    }
+
+    /// Codex reads its sign-in when it starts, and keeps it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_sign_in_is_used_after_the_old_one_was_refused() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let sign_in = dir.path().join("fake-codex.auth");
+        std::fs::write(&sign_in, "old").expect("sign in");
+        let harness = fake_app_server(
+            dir.path(),
+            r#"[ -n "$auth" ] || auth=$(cat "$0.auth")
+      if [ "$auth" = old ]; then
+        printf '{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"failed","error":{"message":"expired","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}}}}}\n'
+      else
+        printf '{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"completed"}}}\n'
+      fi"#,
+        );
+        assert_eq!(
+            run_one_turn(&harness, dir.path()).await,
+            TurnOutcome::AuthenticationRequired
+        );
+        assert_eq!(
+            harness.describe().health,
+            RuntimeHealth::NeedsSetup {
+                reason: SetupReason::SignIn
+            }
+        );
+        std::fs::write(&sign_in, "new").expect("sign in again");
+        assert_eq!(
+            run_one_turn(&harness, dir.path()).await,
+            TurnOutcome::Completed
+        );
+        assert_eq!(harness.describe().health, RuntimeHealth::Ready);
+    }
+
+    #[test]
+    fn a_used_up_sign_in_is_kept_until_another_is_saved() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let file = dir.path().join("auth.json");
+        std::fs::write(&file, "").expect("sign in");
+        let sign_in = SignIn::new(Some(file.clone()));
+        sign_in.started(sign_in.saved_now());
+        let limit = Event::State {
+            state: RunState::Waiting {
+                on: WaitingOn::Limit { resets_at: None },
+            },
+        };
+        sign_in.note(&limit);
+        assert!(!sign_in.is_outdated(), "the same sign-in after the reset");
+        let later = SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .and_then(|file| file.set_modified(later))
+            .expect("sign in again");
+        assert!(sign_in.is_outdated());
+        sign_in.started(sign_in.saved_now());
+        assert!(!sign_in.is_outdated());
+        // Another sign-in changes nothing while this one works.
+        std::fs::remove_file(&file).expect("sign out");
+        assert!(!sign_in.is_outdated());
+    }
+
+    /// Whether a refused sign-in ends the app-server, and what its open thread
+    /// reports then.
+    #[cfg(unix)]
+    async fn after_a_refused_sign_in(working: bool) -> (bool, Vec<RunState>) {
+        use futures_util::StreamExt;
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let harness = fake_app_server(dir.path(), ":");
+        let session = harness.open(start_spec(dir.path())).await.expect("open");
+        if working {
+            session
+                .send(owner_input("in-1", "hello", Delivery::Turn))
+                .await
+                .expect("send");
+        }
+        let mut events = session.events();
+        harness.sign_in.refused.store(true, Ordering::Relaxed);
+        assert_eq!(session.reopen_first(), !working);
+        let connection = harness.connection().await.expect("connection");
+        harness.renew_sign_in().await;
+        let mut states = Vec::new();
+        while let Ok(Some(envelope)) =
+            tokio::time::timeout(Duration::from_millis(300), events.next()).await
+        {
+            if let Event::State { state } = envelope.event {
+                states.push(state);
+            }
+        }
+        (connection.closed(), states)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_sign_in_ends_no_thread_that_works() {
+        let (ended, states) = after_a_refused_sign_in(true).await;
+        assert!(
+            !ended && !states.contains(&RunState::Released),
+            "{states:?}"
+        );
+        // One that waits is let go, not lost: it opens again without a word.
+        let (ended, states) = after_a_refused_sign_in(false).await;
+        assert!(ended && states.contains(&RunState::Released), "{states:?}");
+        assert!(!states.contains(&RunState::Offline), "{states:?}");
     }
 
     #[cfg(unix)]

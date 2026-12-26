@@ -682,6 +682,7 @@ pub(crate) fn spawn(
         outbox_due: None,
         outbox_attempt: 0,
         replaced: Vec::new(),
+        reopened_for: None,
     };
     let task = tokio::spawn(actor.run(rx));
     WorkHandle {
@@ -921,6 +922,9 @@ struct Actor {
     /// Progress messages (chat, message) their answer replaced, until Inline
     /// has deleted them.
     replaced: Vec<(i64, i64)>,
+    /// The input the session was last opened again for. It runs next even if
+    /// that did not help: another thread may keep the old agent.
+    reopened_for: Option<InputId>,
 }
 
 impl Actor {
@@ -1546,10 +1550,16 @@ impl Actor {
             self.wait(&pending.id, false);
             self.close_folder_question(None).await;
             Box::pin(self.run_waiting()).await;
-        } else if self.held_session().is_some() {
+        } else if let Some(session) = self.held_session()
+            && (!session.reopen_first() || self.reopened_for.as_ref() == Some(&pending.id))
+        {
             self.deliver(pending).await;
         } else {
             self.wait(&pending.id, false);
+            if self.held_session().is_some() {
+                self.reopened_for = Some(pending.id);
+                self.event(HoldEvent::NativeReleased).await;
+            }
             self.event(HoldEvent::AcquireRequested).await;
         }
     }
@@ -6363,6 +6373,7 @@ pub(crate) mod recovery_tests {
             outbox_due: None,
             outbox_attempt: 0,
             replaced: Vec::new(),
+            reopened_for: None,
         }
     }
 

@@ -120,6 +120,8 @@ struct FakeSession {
     follow_up: Mutex<Option<String>>,
     /// It takes no input.
     refuses: std::sync::atomic::AtomicBool,
+    /// It has to be opened again before the next input.
+    reopen_first: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSession {
@@ -320,6 +322,10 @@ impl Session for FakeSession {
             }
         }
         Box::pin(async { Ok(OpOutcome::accepted()) })
+    }
+
+    fn reopen_first(&self) -> bool {
+        self.reopen_first.load(Ordering::SeqCst)
     }
 
     fn live_work(&self) -> LiveWork {
@@ -761,6 +767,7 @@ fn session_fixture_on(
         unread: Mutex::new(Vec::new()),
         follow_up: Mutex::new(None),
         refuses: Default::default(),
+        reopen_first: Default::default(),
     });
     let harness = Arc::new(FakeHarness {
         session,
@@ -4051,6 +4058,41 @@ async fn a_message_held_as_its_agent_exits_is_kept() {
     finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
     until(|| state(&runtime, &next) == Some(InputState::Accepted)).await;
     assert_eq!(harness.opened.lock().unwrap().len(), 2);
+}
+
+/// Codex keeps the sign-in it started with, so after a refused one the thread
+/// opens again before the next message. That runs once, and nothing is said.
+#[tokio::test]
+async fn a_session_that_no_longer_works_reopens_before_the_next_message() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (first, command) = input(&runtime, 720);
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    finish(
+        &harness,
+        inline_agent_bridge::TurnOutcome::AuthenticationRequired,
+    );
+    // It stays so, as while another thread keeps the old Codex: each message
+    // tries once.
+    harness.session.reopen_first.store(true, Ordering::SeqCst);
+    let (second, command) = input(&runtime, 721);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &second) == Some(InputState::Accepted)).await;
+    finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
+    let (third, command) = input(&runtime, 722);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &third) == Some(InputState::Accepted)).await;
+    assert_eq!(received_ids(&harness), [first, second, third]);
+    {
+        let opened = harness.opened.lock().unwrap();
+        assert_eq!(opened.len(), 3);
+        assert!(matches!(opened[1].mode, OpenMode::Resume { .. }));
+    }
+    assert_eq!(posted.lock().unwrap().containing("stopped"), 0);
+    assert_eq!(posted.lock().unwrap().containing("released"), 0);
 }
 
 /// Starts a turn that runs a command, and waits for its progress.

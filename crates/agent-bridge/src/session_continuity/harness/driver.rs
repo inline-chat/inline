@@ -145,6 +145,12 @@ pub trait Session: Send + Sync {
         Vec::new()
     }
 
+    /// The next input needs the session opened again first: what it runs on no
+    /// longer works, and opening it replaces that.
+    fn reopen_first(&self) -> bool {
+        false
+    }
+
     /// Lets the session go so another client can take it (Codex unsubscribe,
     /// Claude close stdin then wait). The caller confirms live work first.
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError>;
