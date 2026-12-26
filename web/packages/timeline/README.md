@@ -21,7 +21,7 @@ Not in this package yet: the view, message rendering, text selection across rows
 | `resizeDelta`, `structuralDelta` | The compensation sums. |
 | `@inline/timeline/testing`: `createFakeHost`, `SCROLL_ROUNDINGS` | A deterministic layout model with virtual time and frames for other packages' tests. `scrollRounding` (`round`, `floor`, `ceil`, `none`, `deferred`) and `devicePixelRatio` model how engines snap `scrollTop`. |
 
-Callbacks (`request`, `markRead`, `savePlace`, `trimmed`) are delivered after the controller's call has finished, never from inside it, so a core that answers synchronously re-enters `setItems` with the controller's state complete.
+Callbacks (`request`, `markRead`, `savePlace`, `trimmed`, `messageGone`) are delivered after the controller's call has finished, never from inside it, so a core that answers synchronously re-enters `setItems` with the controller's state complete.
 
 One controller per chat view model. `open` may be called again to reopen the same chat; `detach`/`attach` move it between elements, so a resident chat puts its reader back where they were.
 
@@ -121,6 +121,8 @@ The DOM host sets `overflow-anchor: none`, measures new rows in its mutation obs
 - `controller.first-frame.test.ts`: what a chat's first frame renders and that it has no gap, the rest coming in without moving anything, ended by scrolling and jumps; and random chats, places, pages and sizes that must land where rendering the whole window at once would.
 - `controller.jump.test.ts`: near and far jumps with timing, cancellation by input, re-aiming, out-of-window landings, missing targets, jump to latest in and out of the window, every mode transition.
 - `controller.rounding.test.ts`: the browser lab's operations (resize above, late media, prepend with the reader scrolling between pages, mixed) 100 times each with text-like fractional heights, under every `scrollTop` rounding policy (`round`, `floor`, `ceil`, `none`, `deferred`) at 1x and 2x: accumulated drift within one device pixel, every operation under 1 px.
+- `controller.scroll.test.ts`: movement without a known input, page keys from the composer, no trim while text is selected, a jump to a message that is gone.
+- `reply-returns.test.ts`: the scroll button goes back to the reply the reader jumped from first.
 - `controller.window.test.ts`: growth only after user movement, a few rows a frame that never run out, up and down, the place kept at the end of loaded history, trimming while idle and never while scrolling, read marking integration.
 - `gesture-offset.test.ts`: corrections held through drags and flings, when they settle, a fling stopped for a jump or at the first row, a page too busy to know where the list is.
 - `dom-host.test.ts`, `testing/fake-host.test.ts`: the hosts' contracts.

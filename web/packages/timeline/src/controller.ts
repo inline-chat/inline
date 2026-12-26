@@ -117,6 +117,8 @@ export type TimelineControllerOptions = {
   savePlace?: (place: SavedPlace | null) => void
   /** The rendered range was cut down to the rows around the reader. The core can let go of the loaded rows outside it. */
   trimmed?: () => void
+  /** The message a jump went to is no more; it landed on the nearest one. Not said of one that could not be reached. */
+  messageGone?: (messageId: MessageID) => void
 }
 
 export interface TimelineController {
@@ -1626,6 +1628,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       return
     }
     stopJumpWait()
+    if (pending.highlight) send(() => options.messageGone?.(id))
     // The message is gone: land on the nearest message instead, without a highlight. Mac: `nearestDisplayedMessageID`.
     let nearest: ItemKey | undefined
     let nearestId: MessageID | undefined

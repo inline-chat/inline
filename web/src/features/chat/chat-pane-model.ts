@@ -116,6 +116,8 @@ export type ChatPaneHooks = {
   readonly onChat?: (chat: OpenChat | undefined) => void
   /** The pane leaves a reply thread that is no more, for this chat (`followReplaced`). */
   readonly onReplaced?: (from: ChatID, to: ChatID) => void
+  /** The message of a link, a quote or a pin is gone. */
+  readonly onMessageGone?: () => void
 }
 
 export type ChatPaneOptions = {
@@ -253,6 +255,7 @@ export class OpenChat {
       request: (range) => model.request(range),
       markRead: (decision) => model.markRead(decision.maxId, { readsAll: decision.kind === "readAll" }),
       savePlace: (place) => this.#savePlace(place),
+      messageGone: () => options.hooks?.onMessageGone?.(),
       // The core keeps what the timeline draws and lets go of the rest, or a long visit would hold every page.
       trimmed: () => {
         const kept: RowKey[] = []

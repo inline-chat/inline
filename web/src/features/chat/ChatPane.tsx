@@ -110,6 +110,8 @@ export function ChatPane(props: ChatPaneProps) {
           if (chat) services.runtime.openChats.set(paneId, chat)
           else services.runtime.openChats.delete(paneId)
         },
+        // The words of the iOS app, whose lists say it too.
+        onMessageGone: () => void shell.toasts.show({ id: "message-gone", title: "Message unavailable", tone: "neutral", duration: 3000 }),
         onReplaced: (from, to) => shell.attachments?.move(from, to),
       },
     })
