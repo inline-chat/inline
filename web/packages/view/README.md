@@ -104,7 +104,7 @@ Platforms are an OS (`mac`, `windows`, `linux`) and a surface (`desktop` for Ele
 - A matched key gets `preventDefault`. An event already prevented is ignored.
 - A character typed outside any field, with no command bound, calls `onTypeToFocus` so the app can focus the composer, as the Mac app does.
 
-Letters match the character typed (layout-aware); Option on Mac and non-Latin layouts fall back to the physical key. Digits and punctuation match the physical key.
+Letters and punctuation match the character typed (layout-aware); Option on Mac and non-Latin layouts fall back to the physical key, and so does punctuation with Shift. Digits match the physical key.
 
 ### Reserved shortcuts
 
