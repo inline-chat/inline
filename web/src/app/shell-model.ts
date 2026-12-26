@@ -313,7 +313,18 @@ export class ShellModel {
             this.toasts.show({ title: "Couldn't attach", description: "Check your connection, then try again.", tone: "error", duration: 4000 }),
         })
       : undefined
-    this.mediaViewer = options.mediaViewerChunk ? new MediaViewerHost(options.mediaViewerChunk, options.keyboard) : undefined
+    this.mediaViewer = options.mediaViewerChunk
+      ? new MediaViewerHost(options.mediaViewerChunk, options.keyboard, {
+          actionsFor: this.messageActions.actionsFor,
+          showInChat: (rowId) => {
+            const target = this.session.actions.target(rowId)
+            const messageId = target?.messageId
+            return target && messageId !== undefined
+              ? () => void this.session.workspace.open({ kind: "message", chatId: target.chatId, messageId })
+              : undefined
+          },
+        })
+      : undefined
 
     this.#detach.push(
       this.messageActions.attach(),

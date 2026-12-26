@@ -9,7 +9,7 @@
 import type { MessageRow, MessageRowId } from "@inline/core-protocol"
 import { signal, type ReadSignal } from "@inline/reactive"
 import type { OpenMediaInput } from "../content/env"
-import type { MediaViewerModel, ViewerSources } from "./media-viewer"
+import type { MediaViewerModel, ViewerActions, ViewerSources } from "./media-viewer"
 import type { MediaViewerChunk } from "./media-viewer-chunk"
 
 /** The chunk as a loadable (`AppViews.mediaViewer`). */
@@ -36,13 +36,15 @@ export class MediaViewerHost {
   readonly #chunk: MediaViewerChunkSource
   readonly #viewer = signal<MediaViewerModel | undefined>(undefined)
   readonly #keyboard: ViewerKeyboard | undefined
+  readonly #actions: ViewerActions | undefined
   #popLayer: (() => void) | undefined
   #request = 0
   #disposed = false
 
-  constructor(chunk: MediaViewerChunkSource, keyboard?: ViewerKeyboard) {
+  constructor(chunk: MediaViewerChunkSource, keyboard?: ViewerKeyboard, actions?: ViewerActions) {
     this.#chunk = chunk
     this.#keyboard = keyboard
+    this.#actions = actions
     this.viewer = { get: () => this.#viewer.get(), peek: () => this.#viewer.peek() }
   }
 
@@ -59,6 +61,7 @@ export class MediaViewerHost {
         items,
         index,
         sources: request.sources,
+        ...(this.#actions ? { actions: this.#actions } : {}),
         ...(request.row ? { row: request.row } : {}),
         onClosed: () => {
           if (this.#viewer.peek() !== model) return

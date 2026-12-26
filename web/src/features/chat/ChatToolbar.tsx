@@ -178,7 +178,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
   )
 }
 
-function MoreIcon() {
+export function MoreIcon() {
   return (
     <svg width={15} height={15} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
       <circle cx="3.5" cy="8" r="1.3" />

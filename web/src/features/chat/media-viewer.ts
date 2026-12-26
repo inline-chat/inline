@@ -10,13 +10,19 @@
  * (`sources.hold`), so it is not dropped for being off the timeline. The
  * photos on either side are held too, so a step shows them at once. A photo
  * can be zoomed (`viewer-zoom.ts`); a video plays with the browser's controls.
+ *
+ * Its menu (the More button and a secondary click beside or on the media) is what the
+ * Mac offers for a photo or video outside its message: Show in Chat and
+ * Forward…, then Copy Image and Save. All but the first are the message's own
+ * actions, for the item shown.
  */
 
 import type { MessageRow, MessageRowId, PhotoInfo, VideoInfo } from "@inline/core-protocol"
 import { computed, effect, signal, type Dispose, type ReadSignal } from "@inline/reactive"
-import { DialogController } from "@inline/ui"
+import { DialogController, LazyContextMenu, type MenuKitSource } from "@inline/ui"
 import type { OpenMediaInput } from "../content/env"
 import type { MediaOwner, MediaSource, MediaSources } from "../content/sources"
+import { menuEntries, type MessageAction } from "../message/actions"
 import { ViewerZoom } from "./viewer-zoom"
 
 export type ViewerItem = {
@@ -107,12 +113,24 @@ export const viewerItems = (
   return { items: single ? [single] : [], index: 0 }
 }
 
+/** What the viewer's menu can do with a message. */
+export type ViewerActions = {
+  /** The message's own actions (`MessageActions.actionsFor`; tracked). */
+  readonly actionsFor: (rowId: MessageRowId) => readonly MessageAction[]
+  /** Go to the message, or undefined where it has no place yet. */
+  readonly showInChat: (rowId: MessageRowId) => (() => void) | undefined
+}
+
 export type MediaViewerOptions = {
   readonly items: readonly ViewerItem[]
   readonly index: number
   readonly sources: ViewerSources
   /** A message's row now (tracked): a photo opened while it was sending goes on as the sent message's. */
   readonly row?: (rowId: MessageRowId) => MessageRow | undefined
+  /** Without it the viewer has no menu. */
+  readonly actions?: ViewerActions
+  /** Where the menu's code comes from. Default the kit's shared menu chunk; tests pass their own. */
+  readonly menuKit?: MenuKitSource
   /** The dialog closed (Escape, the backdrop, the close button). */
   readonly onClosed?: () => void
   /** The dialog; tests without a DOM pass a stand-in. Default the kit's. */
@@ -160,6 +178,9 @@ export class MediaViewerModel {
   /** Zoom of the photo shown; each one starts as a whole. */
   readonly zoom = new ViewerZoom(() => this.current.peek()?.width ?? 0)
   readonly dialog: Pick<DialogController, "open" | "close" | "isOpen"> & Partial<Pick<DialogController, "content" | "surface">>
+  /** The actions for the item shown, in menu order; none where it has none. */
+  readonly actions: ReadSignal<readonly MessageAction[]>
+  readonly menu: LazyContextMenu
   readonly #index: ReturnType<typeof signal<number>>
   readonly #stop: Dispose
   readonly #stopBeside: Dispose
@@ -181,6 +202,16 @@ export class MediaViewerModel {
       if (item.kind === "video" && item.video) return sources.video(item.video, item.owner)
       if (item.photo) return sources.photo(item.photo, { width: item.width, height: item.height }, item.owner)
       return undefined
+    })
+    this.actions = computed(() => {
+      const item = this.current.get()
+      return item && options.actions ? this.#actionsOf(item, options.actions) : []
+    })
+    this.menu = new LazyContextMenu({
+      label: "Media actions",
+      ...(options.menuKit ? { kit: options.menuKit } : {}),
+      items: () => menuEntries(this.actions.get(), this.current.get()?.rowId ?? ("" as MessageRowId)),
+      shouldOpen: () => this.actions.peek().length > 0,
     })
     this.canPrevious = computed(() => this.#index.get() > 0)
     this.canNext = computed(() => this.#index.get() < this.items.length - 1)
@@ -210,6 +241,31 @@ export class MediaViewerModel {
         for (const release of releases) release()
       }
     })
+  }
+
+  #actionsOf(item: ViewerItem, from: ViewerActions): readonly MessageAction[] {
+    const show = from.showInChat(item.rowId)
+    const own = from.actionsFor(item.rowId)
+    const pick = (id: string, group: string, leaves = false): MessageAction[] =>
+      own
+        .filter((action) => action.id === id)
+        .map((action) => ({
+          ...action,
+          group,
+          // What goes on in the chat closes the viewer first, so focus is back there.
+          run: (invocation) => {
+            if (leaves) this.close()
+            action.run(invocation)
+          },
+        }))
+    return [
+      ...(show
+        ? [{ id: "showInChat", label: "Show in Chat", group: "message", enabled: true, run: () => (this.close(), show()) } satisfies MessageAction]
+        : []),
+      ...pick("forward", "message", true),
+      // Of the message's own media: a picture inside its text or a link preview is not what they would copy.
+      ...(item.owner && !item.owner.embedded ? [...pick("copyImage", "media"), ...pick("saveMedia", "media")] : []),
+    ]
   }
 
   open(): void {
@@ -254,6 +310,7 @@ export class MediaViewerModel {
     this.#disposed = true
     this.#stop()
     this.#stopBeside()
+    this.menu.dispose()
     this.dialog.close("action")
   }
 }
