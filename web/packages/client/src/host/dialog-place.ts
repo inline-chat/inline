@@ -55,6 +55,6 @@ export const dialogPlace = (
   const order = orderBetween(after, before)
   if (order === undefined) return undefined
   // With `pinned` the server also puts the chat in the sidebar: for one from the other lane, and one that was not in the list.
-  const stays = (dialog.pinned === true) === move.pinned && (move.pinned || dialog.open === true)
+  const stays = (dialog.pinned === true) === move.pinned && (move.pinned || dialog.open === true) && dialog.archived !== true
   return { ...(stays ? {} : { pinned: move.pinned }), ...(move.pinned ? { pinnedOrder: order } : { order }) }
 }

@@ -191,7 +191,7 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
     run: () => {
       // Leave the chat first when it is on screen (the Mac does): selected, it would stay in the list as a temporary row.
       if (item.selected) live.peek().open?.({ kind: "empty" })
-      if (item.temporary !== true) void send({ kind: "setDialogOpen", chatId, open: false }, "close the chat")
+      if (item.temporary !== true) session.closeChats([chatId])
     },
   }
   if (item.temporary === true) {
@@ -214,11 +214,7 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
     actions.push({
       id: "archive",
       label: archived ? "Unarchive" : "Archive",
-      run: intent(archived ? "unarchive the chat" : "archive the chat", {
-        kind: "setDialogArchived",
-        chatId,
-        archived: !archived,
-      }),
+      run: () => session.archiveChat(chatId, !archived),
     })
     actions.push({ kind: "separator", id: "settings" })
     const current = item.notificationMode ?? "default"

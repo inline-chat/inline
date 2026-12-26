@@ -148,8 +148,7 @@ export class ChatMenus {
         type: "item",
         id: "archive",
         label: archived ? "Unarchive" : "Archive",
-        onSelect: () =>
-          this.#run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
+        onSelect: () => session.actions.archiveChat(chatId, !archived),
       },
       ...(translation
         ? ([

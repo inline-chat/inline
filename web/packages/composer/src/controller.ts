@@ -809,8 +809,8 @@ export const createComposerController = (options: ComposerOptions) => {
         }
         return false
       case "undo":
-        undo()
-        return true
+        // Empty and with nothing to take back, the key is the app's (reopening a chat just closed).
+        return undo() || state.text.length > 0
       case "redo":
         redo()
         return true

@@ -44,6 +44,7 @@ it("marks every chat with something unseen read, and closes all but the pinned o
   item("Close All…").onSelect?.()
   expect(t.core.intentsOf("setDialogOpen")).toEqual([])
   asked[0]!.run()
+  await t.flush()
   expect(t.core.intentsOf("setDialogOpen")).toEqual(["2", "3", "4"].map((id) => ({ kind: "setDialogOpen", chatId: id, open: false })))
 })
 

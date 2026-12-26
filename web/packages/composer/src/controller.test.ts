@@ -1014,6 +1014,18 @@ describe("autocomplete", () => {
 })
 
 describe("DOM read-back", () => {
+  it("leaves undo to the app when it is empty and has nothing to take back", () => {
+    const { controller } = setup({ platform: "mac" })
+    const undo = () => controller.handleKeyDown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })
+    expect(undo()).toBe(false)
+    controller.insertText("hi")
+    expect(undo()).toBe(true)
+    expect(controller.doc.peek().text).toBe("")
+    expect(undo()).toBe(false)
+    controller.setDraft({ text: "kept", revision: 5 })
+    expect(undo()).toBe(true)
+  })
+
   it("coalesces typed characters into one undo step and keeps entities", () => {
     const { controller } = setup({ initial: { text: "ab", entities: [{ type: "bold", offset: 0, length: 2 }], revision: 1 } })
     controller.setSelection(collapsed(1))
