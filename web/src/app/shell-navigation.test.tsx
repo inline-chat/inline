@@ -247,14 +247,15 @@ describe("Escape on a page", () => {
     expect(shown()).toEqual(chat("5"))
   })
 
-  it("leaves a space's page alone: its invitation and group forms are only there", () => {
+  it("leaves a space's page alone: its invitation and group forms are only there. Its Back does leave", () => {
     show()
     open(chat("5"))
     const page: Destination = { kind: "space", spaceId: spaceId("3"), page: "members" }
     open(page)
-    expect(back()).toBeNull()
     escape()
     expect(shown()).toEqual(page)
+    update(() => back()!.click())
+    expect(shown()).toEqual(chat("5"))
   })
 
   it("does nothing while composing, under an open dialog, after another handler, or with the list showing on a phone", () => {

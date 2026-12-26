@@ -73,8 +73,8 @@ export const sidebarPaneSpec = {
 } as const
 
 /**
- * Pages opened over what the user was doing: Escape and the strip's Back leave
- * them, and leaving loses nothing. A space's page is not one: an invitation's
+ * Pages opened over what the user was doing: Escape leaves
+ * them, as the strip's Back does, and leaving loses nothing. A space's page is not one: an invitation's
  * address or a group being edited is only in the page.
  */
 const pageKinds: ReadonlySet<DestinationKind> = new Set([

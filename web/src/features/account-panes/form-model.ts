@@ -643,6 +643,8 @@ export class SpaceInvites {
   readonly invited = signal<readonly string[]>([])
   /** The space's members with their user rows: the owner, the admins, then the others, each as the core lists them. */
   readonly members: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>
+  /** The list is not all here: it is on its way, or could not be loaded. */
+  readonly membersMissing: ReadSignal<"loading" | "failed" | undefined>
   /** Role changes and removals (admins and the owner). */
   readonly memberForm: ActionForm
   readonly #unsubscribe: () => void
@@ -672,6 +674,11 @@ export class SpaceInvites {
         .map((member) => ({ member, user: store.rowByKey(rowKey("user", member.userId)).get() as UserRow | undefined }))
         .sort((left, right) => roleRank(left.member) - roleRank(right.member)),
     )
+    this.membersMissing = computed(() => {
+      const state = roster.resource.get()
+      if (state?.kind !== "roster" || state.complete) return undefined
+      return state.failed ? "failed" : "loading"
+    })
   }
 
   /** True after the server said the space has no invite link (an admin may create one). */
