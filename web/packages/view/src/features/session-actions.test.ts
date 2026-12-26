@@ -441,7 +441,7 @@ describe("sidebar row actions", () => {
     for (const waiting of [{ unreadMentionsCount: 1 }, { unreadReactionsCount: 2 }]) {
       const waits = item(s, waiting)
       await s.flush()
-      expect(s.session.actions.sidebarActionsFor(waits.peek()!).find((a) => a.id === "read")).toMatchObject({ label: "Mark as Read" })
+      expect(sidebarRowActions(s.session.actions, waits.peek()!).find((a) => a.id === "read")).toMatchObject({ label: "Mark as Read" })
     }
 
     const temporary = item(s, { open: false })
