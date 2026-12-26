@@ -34,6 +34,7 @@ import { Match, Show, Switch } from "solid-js"
 import { Problem } from "./Problem"
 import type { AppServices } from "./services"
 import type { LazySignIn } from "./signin-loader"
+import { loadAgain } from "./views"
 
 /** The gate, and in its place a way to start again if it, the sidebar or a layer over the panes throws. */
 export function App(props: { services: AppServices }) {
@@ -98,14 +99,9 @@ function SigningOutFrame(props: { services: AppServices }) {
 }
 
 function LoadFailed(props: { services: AppServices; failed: () => boolean; load: () => Promise<unknown> }) {
-  const again = async () => {
-    await props.load()
-    // After a deploy the host has only the new build's files, and nothing here is lost with a reload.
-    if (props.failed() && navigator.onLine) props.services.reload()
-  }
-  return (
-    <Problem text="Inline couldn't load. Check your connection and try again." action="Try Again" onAction={() => void again()} />
-  )
+  // Nothing is on screen yet that a reload could lose.
+  const again = () => void loadAgain({ failed: props.failed, load: props.load }, { reload: () => props.services.reload() })
+  return <Problem text="Inline couldn't load. Check your connection and try again." action="Try Again" onAction={again} />
 }
 
 function SignInGate(props: { services: AppServices; signIn: LazySignIn }) {

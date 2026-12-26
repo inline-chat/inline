@@ -76,7 +76,7 @@ function EmptyPane(props: PaneViewProps) {
 function ChatInfoPaneView(props: PaneViewProps) {
   const destination = () => destinationOf(props.destination, "chatInfo")
   return (
-    <ChunkPane title="Chat Info" leading={props.leading} trailing={props.trailing} chunk={props.services.views.chatInfo} failedText="Chat info couldn't load." scrolls>
+    <ChunkPane title="Chat Info" leading={props.leading} trailing={props.trailing} services={props.services} chunk={props.services.views.chatInfo} failedText="Chat info couldn't load." scrolls>
       {(chunk) => (
         <Show when={destination()?.chatId} keyed>
           {(chatId) => (
@@ -97,7 +97,7 @@ function ChatInfoPaneView(props: PaneViewProps) {
 /** Settings (`/settings/<page>`): its body, model included, is the settings chunk. */
 function SettingsPaneView(props: PaneViewProps) {
   return (
-    <ChunkPane title="Settings" leading={props.leading} trailing={props.trailing} chunk={props.services.views.settings} failedText="Settings couldn't load.">
+    <ChunkPane title="Settings" leading={props.leading} trailing={props.trailing} services={props.services} chunk={props.services.views.settings} failedText="Settings couldn't load.">
       {(chunk) => (
         <chunk.SettingsBody services={props.services} shell={props.shell} paneId={props.paneId} destination={props.destination} />
       )}
@@ -135,6 +135,7 @@ function AccountPaneView(props: PaneViewProps) {
       title={destinationTitle(props.destination)}
       leading={props.leading}
       trailing={props.trailing}
+      services={props.services}
       chunk={props.services.views.accountPanes}
       failedText="This page couldn't load."
     >

@@ -4,8 +4,10 @@ import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { App } from "./App"
+import { ChunkPane } from "./ChunkPane"
 import type { AppServices } from "./services"
 import { LazySignIn } from "./signin-loader"
+import { UnsavedWork } from "./unsaved-work"
 import { loadable } from "./views"
 
 let mounted: Mounted | undefined
@@ -79,5 +81,36 @@ describe.each([
     await tryAgain()
     expect(reload).not.toHaveBeenCalled()
     expect(alert()).toContain("Inline couldn't load.")
+  })
+})
+
+describe("a page whose code does not load", () => {
+  const page = async (work: UnsavedWork) => {
+    const reload = vi.fn()
+    const services = { runtime: { unsavedWork: work }, reload } as unknown as AppServices
+    const chunk = loadable<string>(failing)
+    mounted = mount(() => (
+      <ChunkPane title="Settings" leading={null} trailing={null} services={services} chunk={chunk} failedText="Settings couldn't load.">
+        {(body) => body}
+      </ChunkPane>
+    ))
+    await settled()
+    expect(alert()).toContain("Settings couldn't load.")
+    await tryAgain()
+    return reload
+  }
+
+  it("reloads when trying again does not help", async () => {
+    expect(await page(new UnsavedWork())).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks for the reload instead while something would be lost with it", async () => {
+    const work = new UnsavedWork()
+    work.register(() => true)
+    const reload = await page(work)
+    expect(reload).not.toHaveBeenCalled()
+    expect(alert()).toBe("Inline was updated. Reload to continue.Reload")
+    update(() => document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click())
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 })
