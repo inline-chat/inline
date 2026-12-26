@@ -5,32 +5,30 @@
  * the window has to say (`StatusSurfaces.tsx`), and one quiet row of buttons.
  */
 
-import { signal } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
-import { LazyContextMenu } from "@inline/ui"
-import { IconButton, keepFocus, LazyMenuContent } from "@inline/ui/solid"
+import { ContextMenuController } from "@inline/ui"
+import { IconButton, keepFocus, MenuContent } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { SIDEBAR_ITEM_SIZES } from "@inline/ui/theme"
 import { radius } from "@inline/ui/tokens/radius.stylex"
-import { Dynamic } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "./focus"
 import { BackIcon, BellIcon, ChevronIcon, GearIcon, PlusIcon, SearchIcon, SidebarIcon } from "./icons"
-import { menuKitWith } from "../features/chat/menu-kit"
 import { SidebarView } from "../features/sidebar"
 import { modeLabels, switchModes } from "../features/sidebar/labels"
+import { openChatsMenu } from "../features/sidebar/open-chats-menu"
 import type { PaneId } from "@inline/view"
+import { sidebarRowActions } from "@inline/view/features"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
 import { SidebarStatus } from "./StatusSurfaces"
 import { TitleStrip } from "./TitleStrip"
+import { UpdateButton } from "./UpdateButton"
 
 export function SidebarColumn(props: { services: AppServices; shell: ShellModel }) {
-  // A row's menu needs its list too, which comes with the content chunk.
-  const rowMenus = createModel(() => menuKitWith(props.services.views.content))
   return (
     <nav
       ref={attach(props.shell.sidebarElement)}
@@ -46,7 +44,11 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
             <SidebarToggle shell={props.shell} />
           </Show>
         }
-        trailing={<UpdateButton services={props.services} />}
+        trailing={
+          <Show when={props.services.update.get().status === "ready"}>
+            <UpdateButton services={props.services} />
+          </Show>
+        }
       >
         <ViewMenu services={props.services} shell={props.shell} />
       </TitleStrip>
@@ -56,8 +58,7 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           ready={props.shell.sidebarReady}
           failed={props.shell.sidebarFailed}
           onRetry={() => void props.shell.session.retrySync()}
-          actions={(item) => props.services.views.content.value.get()?.sidebarRowActions(props.shell.session.actions, item)}
-          menuKit={rowMenus}
+          actions={(item) => sidebarRowActions(props.shell.session.actions, item)}
           typingFor={props.shell.typingFor}
           handle={props.shell.sidebarHandle}
           density={props.services.appearance.sidebarItemSize.get()}
@@ -98,7 +99,7 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
   const menu = createModel(() => {
     const { sidebar } = props.shell.session
     const { appearance } = props.services
-    return new LazyContextMenu({
+    return new ContextMenuController({
       label: "View Options",
       items: () => [
         ...switchModes.map((mode) => ({
@@ -116,7 +117,7 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
           checked: appearance.sidebarItemSize.get() === size,
           onSelect: () => appearance.setSidebarItemSize(size),
         })),
-        ...(props.services.views.content.value.get()?.openChatsMenu(props.shell.session, (request) => props.shell.messageActions.ask(request)) ?? []),
+        ...openChatsMenu(props.shell.session, (request) => props.shell.messageActions.ask(request)),
       ],
     })
   })
@@ -132,7 +133,7 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
         <span>{modeLabels[props.shell.session.sidebar.mode.get()]}</span>
         <ChevronIcon />
       </button>
-      <LazyMenuContent menu={menu} />
+      <MenuContent menu={menu.menu} />
     </>
   )
 }
@@ -181,7 +182,7 @@ function NewButton(props: { shell: ShellModel }) {
   const menu = createModel(() => {
     const shell = props.shell
     const workspace = shell.session.workspace
-    return new LazyContextMenu({
+    return new ContextMenuController({
       label: "New",
       items: () => {
         // The account's spaces (Quick Search's local list once loaded): each opens its page (members, invites).
@@ -211,33 +212,8 @@ function NewButton(props: { shell: ShellModel }) {
         aria-haspopup="menu"
         onClick={(event) => menu.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
       />
-      <LazyMenuContent menu={menu} />
+      <MenuContent menu={menu.menu} />
     </>
-  )
-}
-
-/** `UpdateButton.tsx`, loaded once an update is ready. */
-const updateButton = signal<typeof import("./UpdateButton") | null>(null)
-let updateButtonRequested = false
-
-function UpdateButton(props: { services: AppServices }) {
-  const ready = () => {
-    const isReady = props.services.update.get().status === "ready"
-    if (isReady && !updateButtonRequested) {
-      updateButtonRequested = true
-      void import("./UpdateButton").then(
-        (module) => updateButton.set(module),
-        () => {
-          updateButtonRequested = false
-        },
-      )
-    }
-    return isReady
-  }
-  return (
-    <Show when={ready() ? updateButton.get() : null}>
-      {(module) => <Dynamic component={module().UpdateButton} services={props.services} />}
-    </Show>
   )
 }
 

@@ -1,10 +1,11 @@
 /**
- * What the composer learns about a photo or video before handing it to the
- * core: its size, a video's length, and the tiny preview a sending row
- * draws (`attachFile.preview`, `width`, `height`, `duration`), so a sending
- * photo is not a blank box and a sending video keeps its height when it
- * completes. Framework-free; the browser parts sit behind `AttachmentProber`
- * so tests inject a fake.
+ * What the composer learns about a video before handing it to the core: its
+ * size, its length, and the tiny preview a sending row draws
+ * (`attachFile.preview`, `width`, `height`, `duration`), so a sending video
+ * is not a blank box and keeps its height when it completes. A photo needs
+ * none of it: the core reads it in the worker (`prepareImage`).
+ * Framework-free; the browser parts sit behind `AttachmentProber` so tests
+ * inject a fake.
  *
  * - **Preview.** The server's stripped thumbnail, matched: at most 40 px on
  *   the long side, never enlarged, flattened on white, JPEG quality 20
@@ -17,8 +18,7 @@
  *   differ in what a canvas returns).
  * - **Off the first frame.** Probing starts a task after the file is added
  *   (the strip shows the attachment first) and runs one file at a time
- *   (`serialProber`): at most one decoded image is alive, and it is closed
- *   as soon as the preview is drawn.
+ *   (`serialProber`).
  * - **Bounded.** A video gets `VIDEO_PROBE_TIMEOUT_MS` for its metadata and
  *   first frame; anything the browser cannot decode gives what it has (or
  *   nothing) and the attachment goes on without it.
@@ -27,17 +27,15 @@
 export type AttachmentProbe = {
   readonly width?: number
   readonly height?: number
-  /** Seconds, for video. */
+  /** Seconds. */
   readonly duration?: number
   /** A complete tiny JPEG. */
   readonly preview?: Uint8Array
-  /** A video's poster: its frame as a JPEG inside `POSTER_MAX_SIDE`, uploaded as its thumbnail. */
+  /** The poster: a frame as a JPEG inside `POSTER_MAX_SIDE`, uploaded as its thumbnail. */
   readonly poster?: Blob
 }
 
-export type ProbeKind = "image" | "video"
-
-export type AttachmentProber = (file: Blob, kind: ProbeKind) => Promise<AttachmentProbe>
+export type AttachmentProber = (file: Blob) => Promise<AttachmentProbe>
 
 /** The server's stripped thumbnail: `STRIPPED_THUMBNAIL_MAX_DIMENSION`. */
 export const PREVIEW_MAX_SIDE = 40
@@ -60,10 +58,10 @@ export const previewSize = (width: number, height: number, maxSide = PREVIEW_MAX
 /** One probe at a time, in order, across every chat that shares the returned prober. */
 export const serialProber = (prober: AttachmentProber): AttachmentProber => {
   let tail: Promise<unknown> = Promise.resolve()
-  return (file, kind) => {
+  return (file) => {
     const run = tail.then(
-      () => prober(file, kind),
-      () => prober(file, kind),
+      () => prober(file),
+      () => prober(file),
     )
     tail = run.then(
       () => undefined,
@@ -119,23 +117,8 @@ const encodeJpeg = async (source: CanvasImageSource, width: number, height: numb
   return blob
 }
 
-const probeImage = async (file: Blob): Promise<AttachmentProbe> => {
-  if (typeof createImageBitmap !== "function") return {}
-  let bitmap: ImageBitmap | undefined
-  try {
-    // EXIF orientation applied (`imageOrientation: "from-image"` is the default).
-    bitmap = await createImageBitmap(file)
-    const { width, height } = bitmap
-    const preview = await encodePreview(bitmap, width, height)
-    return { width, height, ...(preview ? { preview } : {}) }
-  } catch {
-    return {}
-  } finally {
-    bitmap?.close()
-  }
-}
-
-const probeVideo = (file: Blob): Promise<AttachmentProbe> => {
+/** Decodes in the page, with a `<video>`. */
+export const browserAttachmentProber: AttachmentProber = (file) => {
   if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") return Promise.resolve({})
   return new Promise<AttachmentProbe>((resolve) => {
     const video = document.createElement("video")
@@ -190,6 +173,3 @@ const probeVideo = (file: Blob): Promise<AttachmentProbe> => {
     video.src = url
   })
 }
-
-/** Decodes in the page: `createImageBitmap` for images, a `<video>` for video. */
-export const browserAttachmentProber: AttachmentProber = (file, kind) => (kind === "image" ? probeImage(file) : probeVideo(file))

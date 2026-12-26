@@ -10,7 +10,6 @@
  * - Nothing here writes the scroll offset or measures layout.
  */
 
-import { signal } from "@inline/reactive"
 import { attach, Contained } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
 import type { ItemKey, TimelineItem } from "@inline/timeline"
@@ -22,11 +21,12 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { Dynamic, type JSX } from "@solidjs/web"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, For, Match, Show, Switch, type Accessor } from "solid-js"
 import type { NewerEdge as NewerEdgeState, OlderEdge as OlderEdgeState } from "./chrome"
 import { formatLatestCount, latestButtonLabel } from "./format"
+import { StickyLayer } from "./sticky"
 import type { TimelineSurface } from "./surface"
 
 /**
@@ -67,15 +67,12 @@ export type TimelineViewProps = {
 
 export function TimelineView(props: TimelineViewProps) {
   countRender("timeline:view")
-  loadSticky()
   // Resolved once: reading `props.floating` again would create its elements again.
   const floating = children(() => props.floating)
   return (
     <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.centered ? styles.centered : null, props.style)}>
       <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} onRetry={props.onRetry} />
-      <Show when={stickyModule.get()}>
-        {(sticky) => <Dynamic component={sticky().StickyLayer} surface={props.surface} render={props.stickyHeader} />}
-      </Show>
+      <StickyLayer surface={props.surface} render={props.stickyHeader} />
       <TimelineStatus surface={props.surface} empty={props.empty} onRetry={props.onRetry} />
       <LatestButton surface={props.surface} />
       <Show when={floating()}>
@@ -115,22 +112,6 @@ function TimelineScroller(props: {
         <NewerEdge surface={props.surface} onRetry={props.onRetry} />
       </div>
     </div>
-  )
-}
-
-/**
- * The sticky chrome (`sticky.tsx`) loads with the first list, after the
- * first paint: nothing in the first frame needs it, and the entry bundle has
- * no room for it. One load for the page; a failed load leaves lists without it.
- */
-const stickyModule = signal<typeof import("./sticky") | null>(null)
-let stickyRequested = false
-const loadSticky = () => {
-  if (stickyRequested) return
-  stickyRequested = true
-  void import("./sticky").then(
-    (module) => stickyModule.set(module),
-    () => {},
   )
 }
 

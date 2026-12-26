@@ -10,7 +10,6 @@ import * as stylex from "@stylexjs/stylex"
 import { Match, Switch } from "solid-js"
 import { CreateSpacePane, InvitePane, JoinPublicSpacePane, PageForms, SpacePane, UserPane } from "../features/account-panes"
 import { NewThreadPane } from "../features/new-thread/NewThreadPane"
-import { combinedSuggest } from "./emoji-session"
 import { InlineMark } from "./icons"
 import { destinationOf } from "./pane-registry"
 import type { AppServices } from "./services"
@@ -35,7 +34,7 @@ export function AccountPaneBody(props: { services: AppServices; shell: ShellMode
             options={{
               safeUrl: props.services.safeUrl,
               sendKey: props.services.preferences.sendKey,
-              suggest: combinedSuggest(() => [], props.shell.emoji),
+              suggest: (trigger) => (trigger.kind === "emoji" ? props.shell.emoji.suggest(trigger) : []),
             }}
             spellcheck={props.services.preferences.spellCheck.get()}
             centered={props.services.appearance.centeredChats}

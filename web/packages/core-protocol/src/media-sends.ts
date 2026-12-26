@@ -1,7 +1,6 @@
 /**
  * Sending attachments: their IDs, the intents of one send, album grouping,
- * and the optimistic row. A module of its own because only the attachment
- * code uses it, after the first paint (`later` in web/vite.config.ts).
+ * and the optimistic row.
  */
 
 import type { ChatID, MessageID, UserID } from "@inline/ids"

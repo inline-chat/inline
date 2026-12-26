@@ -13,7 +13,7 @@ import * as stylex from "@stylexjs/stylex"
 import type { MessageRow, MessageRowId, ReactionSummary } from "@inline/core-protocol"
 import type { MessageID, UserID } from "@inline/ids"
 import { type ReadSignal, signal } from "@inline/reactive"
-import type { TextDocument, ViaModel } from "@inline/chat-ui"
+import { highlightTextDocument, type TextDocument, type ViaModel } from "@inline/chat-ui"
 import { type MessageTextHandlers, MessageText } from "@inline/chat-ui/solid"
 import { Avatar, sx } from "@inline/ui/solid"
 import { PIN_ATTRIBUTE } from "../timeline/sticky-attributes"
@@ -27,14 +27,14 @@ import type { JSX } from "@solidjs/web"
 import { createMemo, For, Show } from "solid-js"
 import type { MessageActionsController } from "./actions"
 import type { ContentRenderOptions, ContentSlot, MessageRowContentSource } from "./content-slots"
-import type { FindRanges, HighlightText } from "./find"
+import type { FindRanges } from "./find"
 import { StateIcon } from "./icons"
 import { type BubbleKind, rowLayout } from "./layout"
 import type { MessageTimes, ReplyPresentation, SenderPresentation } from "./presentation"
 import { reactionChipLabel, type Reactor } from "../emoji/display"
 import type { EmojiEngine } from "../emoji/engine"
 import { orderReactions, reactionChipTooltip } from "./reactions"
-import type { QuickActionsProps } from "./QuickActions"
+import { QuickActions } from "./QuickActions"
 import { shownState, statePresentation } from "./state"
 import { outgoingTextClasses, textClasses } from "./text-classes"
 import { createMessageTextMemo } from "./text-memo"
@@ -68,8 +68,6 @@ export type MessageRowContext = {
   readonly handlers: MessageRowHandlers
   /** Hover and focus quick actions and the context menu. Without it, rows show neither. */
   readonly actions?: MessageActionsController
-  /** Draws the quick actions of the active row: `QuickActions`, which loads after the first paint. */
-  readonly quickActions?: () => ((props: QuickActionsProps) => JSX.Element) | undefined
   /**
    * Everything beyond the text (media, rich blocks, link previews, bot
    * buttons, the reply summary), in the slots of `content-slots.ts`.
@@ -90,8 +88,6 @@ export type MessageRowContext = {
    * undefined and do not update when the active match moves.
    */
   readonly highlightRangesFor?: (rowId: MessageRowId) => ReadSignal<FindRanges | undefined> | undefined
-  /** Marks those ranges in the text: chat-ui's `highlightTextDocument`, which loads with find. */
-  readonly highlightText?: () => HighlightText | undefined
   /**
    * Emoji names for the reaction chips' accessible names ("thumbs up, 3,
    * including you"): the emoji feature's `services.loader.engine`. Until it
@@ -155,7 +151,7 @@ export function MessageRowView(props: MessageRowViewProps) {
   const findRanges = () => props.context.highlightRangesFor?.(props.message.id)?.get()
   const marked = (document: TextDocument): TextDocument => {
     const ranges = findRanges()
-    return ranges ? (props.context.highlightText?.()?.(document, ranges) ?? document) : document
+    return ranges ? highlightTextDocument(document, ranges) : document
   }
 
   // Interned: the same object while the row's content shape is the same.
@@ -360,10 +356,8 @@ export function MessageRowView(props: MessageRowViewProps) {
           <Show when={layout().tail}>
             <Tail side={layout().side} bubble={bubble()} />
           </Show>
-          <Show when={active() ? props.context.quickActions?.() : undefined} keyed>
-            {(QuickActions) => (
-              <QuickActions rowId={props.message.id} controller={props.context.actions!} side={layout().side} inset={layout().reserveAvatar} />
-            )}
+          <Show when={active()}>
+            <QuickActions rowId={props.message.id} controller={props.context.actions!} side={layout().side} inset={layout().reserveAvatar} />
           </Show>
         </div>
         {/* Bot buttons, under the bubble. */}

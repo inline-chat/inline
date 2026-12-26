@@ -5,18 +5,16 @@
 
 import * as stylex from "@stylexjs/stylex"
 import { attach } from "@inline/reactive/solid"
-import { LazyMenuContent } from "@inline/ui/solid"
+import { MenuContent } from "@inline/ui/solid"
 import type { JSX } from "@solidjs/web"
 import type { MessageActionsController } from "./actions"
 
 /**
  * The shared context menu of a message list. Render it once, inside the
- * element the controller's `list` part is attached to or anywhere else. It
- * renders nothing until the menu's code has loaded (the first request, or
- * the app's warm-up), so the rows' first frame carries none of it.
+ * element the controller's `list` part is attached to or anywhere else.
  */
 export function MessageActionsMenu(props: { controller: MessageActionsController }) {
-  return <LazyMenuContent menu={props.controller.contextMenu} />
+  return <MenuContent menu={props.controller.contextMenu.menu} />
 }
 
 /**

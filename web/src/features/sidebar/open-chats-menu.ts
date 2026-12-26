@@ -1,7 +1,6 @@
 /**
  * What the list's menu does to every open chat at once (Mac: the open chats'
- * cleanup menu). Loaded with the content chunk; nothing here is on the first
- * frame.
+ * cleanup menu).
  *
  * Each chat goes through its own row's action, so one here means what it
  * means there: closing leaves the chat on screen first, and reading reads its

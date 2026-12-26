@@ -1,7 +1,7 @@
 /**
  * Keep what is typed while something that takes typing is still loading.
  *
- * Mod+F and Mod+K open features whose code loads on first use. Until their
+ * Mod+K opens Quick Search, whose code may still be on its way. Until its
  * field exists, focus is still in the composer, so the search text would go
  * into the message being written (and Enter would send it). Between the
  * shortcut and the field, this holds typed characters instead; whoever opens

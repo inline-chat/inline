@@ -17,9 +17,9 @@ import { rowKey, type ChatRow, type MemberRow, type UserRow } from "@inline/core
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDocument } from "@inline/platform"
 import { computed, effect, untracked, type ReadSignal, type Signal } from "@inline/reactive"
-import { attach, attachCurrent, createDerivedModel, createModel } from "@inline/reactive/solid"
-import { LazyContextMenu, type MenuEntry } from "@inline/ui"
-import { Avatar, Button, ChevronDownIcon, holdWhileBusy, IconButton, LazyMenuContent, sx, TextField, ThreadAvatar } from "@inline/ui/solid"
+import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
+import { ContextMenuController, type MenuEntry } from "@inline/ui"
+import { Avatar, Button, ChevronDownIcon, holdWhileBusy, IconButton, MenuContent, sx, TextField, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -31,7 +31,9 @@ import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
 import { canDeleteChat } from "../chat/chat-exit"
-import { type ComposerEmojiSource, ComposerEmojiSlot } from "../chat/composer-emoji"
+import type { EmojiServices } from "../emoji"
+import { ComposerEmojiPopover } from "../emoji/ComposerEmojiButton"
+import { ComposerEmojiPicker } from "../emoji/composer-picker"
 import { ChatExitLauncher } from "../chat/ChatExitDialog"
 import { AddPeopleBody } from "../chat-info"
 import { ConfirmDialog } from "./ConfirmDialog"
@@ -292,7 +294,7 @@ function ActionsMenu(props: {
   let button: HTMLElement | undefined
   // Rebuilt when the name (its label) changes, not on every change to the row (a memo); the items are read when the menu opens.
   const name = createMemo(() => props.name)
-  const menu = createDerivedModel(() => new LazyContextMenu({ label: `${name()} actions`, items: () => (button ? props.items(button) : []) }))
+  const menu = createDerivedModel(() => new ContextMenuController({ label: `${name()} actions`, items: () => (button ? props.items(button) : []) }))
   return (
     <>
       <Show when={!props.hidden}>
@@ -309,7 +311,9 @@ function ActionsMenu(props: {
           }}
         />
       </Show>
-      <LazyMenuContent menu={menu()} />
+      <Show when={menu()} keyed>
+        {(current) => <MenuContent menu={current.menu} />}
+      </Show>
     </>
   )
 }
@@ -712,7 +716,7 @@ export function ThreadSettings(
   props: Common & {
     chatId: ChatID
     draft: ThreadDraft
-    emoji?: ComposerEmojiSource | undefined
+    emoji: EmojiServices
     renaming: Signal<ChatID | undefined>
     /** The thread is deleted, and this pane with it: "Chat deleted". */
     onDeleted: (text: string) => void
@@ -747,24 +751,20 @@ export function ThreadSettings(
         {...stylex.attrs(styles.form, styles.secondaryForm)}
       >
         <h3 {...stylex.attrs(styles.subtitle)}>Thread</h3>
-        <Show when={props.emoji}>
-          {(emoji) => (
-            <div {...stylex.attrs(styles.actions, styles.start, styles.threadIconRow)}>
-              <ThreadIconButton
-                emoji={emoji()}
-                icon={draft().emoji.get()}
-                reply={placement().chat.get()?.parentMessageId !== undefined}
-                busy={busy()}
-                onChoose={(value) => draft().setEmoji(value)}
-              />
-              <Show when={draft().emoji.get()}>
-                <Button size="small" busy={busy()} onClick={() => draft().setEmoji("")}>
-                  Remove Icon
-                </Button>
-              </Show>
-            </div>
-          )}
-        </Show>
+        <div {...stylex.attrs(styles.actions, styles.start, styles.threadIconRow)}>
+          <ThreadIconButton
+            emoji={props.emoji}
+            icon={draft().emoji.get()}
+            reply={placement().chat.get()?.parentMessageId !== undefined}
+            busy={busy()}
+            onChoose={(value) => draft().setEmoji(value)}
+          />
+          <Show when={draft().emoji.get()}>
+            <Button size="small" busy={busy()} onClick={() => draft().setEmoji("")}>
+              Remove Icon
+            </Button>
+          </Show>
+        </div>
         <TextField
           ref={attach(titleField)}
           label="Title"
@@ -815,37 +815,30 @@ export function ThreadSettings(
 }
 
 /** Public or private, and which space (or Home): the Mac's thread visibility and Move Thread. */
-/** The thread's icon, which opens the emoji picker (Mac `EmojiTextFieldPicker`). The picker's code loads on the first press. */
+/** The thread's icon, which opens the emoji picker (Mac `EmojiTextFieldPicker`). */
 function ThreadIconButton(props: {
-  emoji: ComposerEmojiSource
+  emoji: EmojiServices
   icon: string
   reply: boolean
   busy: boolean
   onChoose: (emoji: string) => void
 }) {
   // The session's emoji is fixed for the signed-in shell's life.
-  const slot = createModel(() => new ComposerEmojiSlot({ emoji: props.emoji, insert: (value) => props.onChoose(value), placement: "bottom-start" }))
-  const chunk = () => (slot.picker.get() ? slot.chunk.get() : undefined)
+  const picker = createModel(() => new ComposerEmojiPicker({ services: props.emoji, onInsert: (value) => props.onChoose(value), placement: "bottom-start" }))
   return (
     <>
       <button
         type="button"
         // Held first: the picker's own click comes after.
-        ref={[attach(holdWhileBusy), attachCurrent(() => slot.picker.get()?.trigger)]}
+        ref={[attach(holdWhileBusy), attach(picker.trigger)]}
         aria-label="Thread icon"
         title="Choose an emoji for this thread"
         aria-disabled={props.busy ? "true" : undefined}
-        // Once the picker is there the press is its own.
-        onClick={() => {
-          if (!slot.picker.peek()) slot.request()
-        }}
         {...stylex.attrs(styles.threadIcon, props.busy && styles.busy)}
       >
         <ThreadAvatar size={56} emoji={props.icon} reply={props.reply} />
       </button>
-      <Show when={chunk()} keyed>
-        {(chunk) => <chunk.ComposerEmojiPopover controller={slot.picker.peek()!} />}
-      </Show>
+      <ComposerEmojiPopover controller={picker} />
     </>
   )
 }

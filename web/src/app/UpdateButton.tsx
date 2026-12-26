@@ -1,7 +1,6 @@
 /**
- * The update affordance in the sidebar's title strip. A chunk of its own:
- * it shows only once a new build is waiting, long after the first paint
- * (`SidebarColumn.tsx` loads it then).
+ * The update affordance in the sidebar's title strip, shown once a new build
+ * is waiting (`SidebarColumn.tsx`).
  */
 
 import { Button, IconButton } from "@inline/ui/solid"

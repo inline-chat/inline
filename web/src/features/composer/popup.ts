@@ -1,7 +1,7 @@
 /**
  * Where the autocomplete popup goes: at the trigger character, above it,
  * flipping below when there is no room, and following it while the message
- * grows. Part of the autocomplete chunk (`autocomplete-chunk.ts`).
+ * grows.
  */
 
 import { offsetToDomPoint } from "@inline/composer"

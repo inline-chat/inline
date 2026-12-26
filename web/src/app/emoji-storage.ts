@@ -1,9 +1,7 @@
 /**
  * Where an account's emoji usage (recents, reaction picks, skin tone) lives:
  * `localStorage` under `inline:emoji:<userId>:` before the Mac's key
- * (`USAGE_KEYS` in the emoji feature). Small and separate from
- * `emoji-session.ts` so the boot path's erase hook can use it without the
- * session class.
+ * (`USAGE_KEYS` in the emoji feature).
  */
 
 import type { UserID } from "@inline/ids"

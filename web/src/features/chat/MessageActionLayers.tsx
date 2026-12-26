@@ -1,11 +1,9 @@
 /**
  * The layers message actions open, rendered once in the shell: the reaction
- * picker (a popover over a few common emoji, anchored at the Add Reaction
- * button or the row) and the confirmation alert (a delete, a bot button
- * with a confirm step), whose words come from what it asks, and the Forward
- * picker. All are the kit's top-layer primitives, driven by `MessageLayers`. In the
- * layers chunk (`src/app/layers-chunk.ts`); the shell renders it once the
- * chunk and the controllers are there.
+ * picker (a popover anchored at the Add Reaction button or the row), the
+ * confirmation alert (a delete, a bot button with a confirm step), whose
+ * words come from what it asks, and the Forward picker. All are the kit's
+ * top-layer primitives, driven by `MessageLayers`.
  */
 
 import type { ReadSignal } from "@inline/reactive"
@@ -18,15 +16,16 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import type { MessageTarget } from "@inline/view/features"
 import type { ChatCandidate } from "@inline/view/quick-search"
-import { createMemo, createUniqueId, For, Show } from "solid-js"
-import type { SessionEmoji } from "../../app/emoji-session"
-import type { EmojiChunk, EmojiServices } from "../emoji"
+import { createUniqueId, For, Show } from "solid-js"
+import type { EmojiServices } from "../emoji"
+import { ReactionPickerController } from "../emoji/reaction-picker"
+import { reactionPickerPopoverStyle, ReactionPickerView } from "../emoji/ReactionPicker"
 import { ForwardList, forwardTitle } from "./forward-list"
-import { deleteConfirmText, QUICK_REACTIONS, reactionTarget, type MessageLayers } from "./message-layers"
+import { deleteConfirmText, reactionTarget, type MessageLayers } from "./message-layers"
 
 export function MessageActionLayers(props: {
   layers: MessageLayers
-  emoji?: SessionEmoji | undefined
+  emoji: EmojiServices
   /** Chats to forward to, in sidebar order (Quick Search's local list once it is loaded). */
   chats?: ReadSignal<readonly ChatCandidate[] | undefined>
 }) {
@@ -116,32 +115,17 @@ function ForwardPicker(props: {
   )
 }
 
-const noValue = { get: () => undefined, peek: () => undefined }
-
 /**
  * The emoji feature's reaction picker (the Mac's quick row from the message's
  * own emoji, learned picks and the default set, expanding to the full picker
- * in the same popover) once its code is there; the few common emoji before.
+ * in the same popover).
  */
-function ReactionPicker(props: { layers: MessageLayers; emoji?: SessionEmoji | undefined }) {
-  const ready = () => {
-    const services = (props.emoji?.services ?? noValue).get()
-    const pickers = (props.emoji?.pickers ?? noValue).get()
-    return services && pickers ? { services, pickers } : undefined
-  }
-  return (
-    <Show when={ready()} keyed fallback={<QuickReactionRow layers={props.layers} />}>
-      {(loaded) => <EmojiReactionPicker layers={props.layers} services={loaded.services} pickers={loaded.pickers} />}
-    </Show>
-  )
-}
-
-function EmojiReactionPicker(props: { layers: MessageLayers; services: EmojiServices; pickers: EmojiChunk }) {
-  // Keyed on `services` and `pickers` above; `layers` is the session's, fixed for the shell.
+function ReactionPicker(props: { layers: MessageLayers; emoji: EmojiServices }) {
+  // `layers` and `emoji` are the session's, fixed for the shell.
   const picker = createModel(
     () =>
-      new props.pickers.ReactionPickerController({
-        services: props.services,
+      new ReactionPickerController({
+        services: props.emoji,
         popover: props.layers.picker,
         target: props.layers.pickerTarget,
         describe: (value) => reactionTarget(value as MessageTarget),
@@ -150,33 +134,8 @@ function EmojiReactionPicker(props: { layers: MessageLayers; services: EmojiServ
       }),
   )
   return (
-    <PopoverContent controller={props.layers.picker} style={props.pickers.reactionPickerPopoverStyle}>
-      <props.pickers.ReactionPickerView controller={picker} />
-    </PopoverContent>
-  )
-}
-
-function QuickReactionRow(props: { layers: MessageLayers }) {
-  const mine = createMemo(
-    () => new Set(props.layers.pickerTarget.get()?.row.reactions?.filter((reaction) => reaction.mine).map((reaction) => reaction.emoji) ?? []),
-  )
-  return (
-    <PopoverContent controller={props.layers.picker} style={styles.picker}>
-      <div role="group" aria-label="Reactions" {...stylex.attrs(styles.row)}>
-        <For each={QUICK_REACTIONS}>
-          {(emoji) => (
-            <button
-              type="button"
-              aria-pressed={mine().has(emoji) ? "true" : "false"}
-              aria-label={mine().has(emoji) ? `Remove ${emoji}` : `React with ${emoji}`}
-              onClick={() => props.layers.choose(emoji)}
-              {...sx(styles.emoji, mine().has(emoji) && styles.mine)}
-            >
-              {emoji}
-            </button>
-          )}
-        </For>
-      </div>
+    <PopoverContent controller={props.layers.picker} style={reactionPickerPopoverStyle}>
+      <ReactionPickerView controller={picker} />
     </PopoverContent>
   )
 }
@@ -247,34 +206,5 @@ const styles = stylex.create({
     color: color.secondaryLabel,
     fontSize: font.sizeCallout,
     overflowWrap: "anywhere",
-  },
-  picker: {
-    minWidth: 0,
-    padding: space.xs,
-  },
-  row: {
-    display: "flex",
-    gap: space.xxs,
-  },
-  emoji: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    inlineSize: 32,
-    blockSize: 32,
-    padding: 0,
-    borderWidth: 0,
-    borderRadius: radius.control,
-    backgroundColor: {
-      default: "transparent",
-      ":hover": color.controlHover,
-    },
-    fontSize: 20,
-    lineHeight: 1,
-    cursor: "pointer",
-    outlineOffset: 1,
-  },
-  mine: {
-    backgroundColor: color.controlHover,
   },
 })

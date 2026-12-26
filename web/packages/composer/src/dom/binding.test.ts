@@ -1,10 +1,9 @@
 // @vitest-environment happy-dom
 import type { UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createComposerController, type ComposerOptions, type SendRequest } from "../controller"
 import { collapsed, docLines, type ComposerEntity } from "../model"
-import { loadPasteModule, type PasteModule } from "../clipboard"
 import { INTERNAL_MIME } from "../internal"
 import { attachComposer } from "./binding"
 import { domPointToOffset, offsetToDomPoint, readDomText, writeSelection } from "./selection"
@@ -498,9 +497,6 @@ describe("keys", () => {
 })
 
 describe("clipboard", () => {
-  // Rich text is read by a module that comes later; the test below that waits for one brings its own.
-  beforeAll(() => loadPasteModule())
-
   const clipboard = (type: string, data: Record<string, string>, files: File[] = []) => {
     const transfer = new DataTransfer()
     for (const [format, value] of Object.entries(data)) transfer.setData(format, value)
@@ -552,30 +548,12 @@ describe("clipboard", () => {
     expect(root.querySelector("script")).toBeNull()
   })
 
-  it("reads an HTML paste inside the event: its plain text is there at once and takes the formatting when the paste module arrives, before what was typed meanwhile", async () => {
-    let arrive!: (module: PasteModule) => void
-    const loadPaste = () => new Promise<PasteModule>((resolve) => (arrive = resolve))
-    const { root, controller } = mount({ text: "ab" }, { loadPaste })
-    setCaret(lines(root)[0]!.firstChild!, 1)
-    const event = clipboard("paste", { "text/html": "<b>X</b>", "text/plain": "X" })
-    expect(fire(root, event)).toBe(true)
-    // The event is over; its DataTransfer is gone.
-    event.clipboardData!.clearData()
-    expect(readDomText(root)).toBe("aXb")
-    expect(controller.hasLatePaste()).toBe(true)
-    // The user types at the caret, through the browser (read back from the DOM).
-    const text = lines(root)[0]!.firstChild!
-    text.nodeValue = "aXyzb"
-    setCaret(text, 4)
-    fire(root, new InputEvent("input", { inputType: "insertText", data: "z", bubbles: true }))
-    expect(controller.doc.peek()).toMatchObject({ text: "aXyzb", entities: [] })
-    arrive(await import("../paste"))
-    await controller.latePastes()
-    expect(controller.doc.peek().text).toBe("aXyzb")
-    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 1, length: 1 }])
-    // The caret stays after what was typed.
-    expect(controller.doc.peek().selection).toEqual({ anchor: 4, focus: 4 })
-    expect(readDomText(root)).toBe("aXyzb")
+  it("keeps the formatting of a long paste", () => {
+    const { root, controller } = mount({ text: "" })
+    const words = "word ".repeat(150_000)
+    fire(root, clipboard("paste", { "text/html": `<b>bold</b> ${words}`, "text/plain": `bold ${words}` }))
+    expect(controller.doc.peek().text.length).toBeGreaterThan(700_000)
+    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 0, length: 4 }])
   })
 
   it("round-trips a copy with a mention through paste", () => {

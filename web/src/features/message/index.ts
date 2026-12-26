@@ -39,8 +39,6 @@ export {
   type MessageRowViewProps,
 } from "./MessageRowView"
 export { MessageActionsMenu, MessageActionsRegion } from "./RowActions"
-// Not an export of the view itself: what this file names is in the first download.
-export type { QuickActionsProps } from "./QuickActions"
 export {
   FindHighlights,
   findOccurrences,

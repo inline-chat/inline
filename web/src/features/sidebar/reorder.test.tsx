@@ -12,7 +12,6 @@ import { SidebarModel, type SidebarItem, type SidebarPlace } from "@inline/view/
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { LINE_HEIGHT, listGap, rowTop } from "./geometry"
 import { placeAt, slotAt, withKeyAt } from "./reorder"
-import { sidebarReorder } from "./sidebar-controller"
 import { SidebarView } from "./SidebarView"
 
 const cid = (n: number) => String(n) as ChatID
@@ -116,12 +115,10 @@ describe("dragging a row", () => {
     update(() => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button: 0, buttons: 1, clientX: 60, clientY, ...init })))
 
   /** Press `n`'s row 10 px below its top; the result moves the pointer by whole rows from there. */
-  const press = async (n: number, init: PointerEventInit = {}) => {
+  const press = (n: number, init: PointerEventInit = {}) => {
     const top = LIST_TOP + y(n)
     row(n).getBoundingClientRect = () => new DOMRect(8, top, 224, 39)
     pointer("pointerdown", row(n), top + 10, init)
-    await sidebarReorder.load()
-    await Promise.resolve()
     return (rows: number, more: PointerEventInit = {}) => {
       pointer("pointermove", window, top + 10 + rows * 40, { ...init, ...more })
       frame()
@@ -144,7 +141,6 @@ describe("dragging a row", () => {
   const [two, three, four, five] = [2, 3, 4, 5].map((n) => dialog(n)) as [DialogRow, DialogRow, DialogRow, DialogRow]
 
   beforeEach(async () => {
-    await sidebarReorder.load()
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] })
     clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight")
     Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 400 })
@@ -189,7 +185,7 @@ describe("dragging a row", () => {
   })
 
   it("follows the pointer while the others make room, and lands where it is let go", async () => {
-    const move = await press(4)
+    const move = press(4)
     move(-0.7)
     expect(y(4)).toBe(top(3) - 28)
     expect(lifted()).toEqual([4])
@@ -234,27 +230,10 @@ describe("dragging a row", () => {
     await release()
   })
 
-  it("follows the last press when two come before the code for it is here", async () => {
-    vi.spyOn(sidebarReorder, "load").mockImplementation(() => arrived)
-    let arrive: (code: Awaited<ReturnType<typeof sidebarReorder.load>>) => void = () => {}
-    const arrived = new Promise<Awaited<ReturnType<typeof sidebarReorder.load>>>((resolve) => (arrive = resolve))
-    for (const n of [2, 4]) {
-      row(n).getBoundingClientRect = () => new DOMRect(8, LIST_TOP + top(n - 1), 224, 39)
-      pointer("pointerdown", row(n), LIST_TOP + top(n - 1) + 10)
-    }
-    arrive(await import("./reorder"))
-    await arrived
-    pointer("pointermove", window, LIST_TOP + top(3) + 10 - 20)
-    frame()
-    expect(lifted()).toEqual([4])
-    vi.restoreAllMocks()
-    await release()
-  })
-
   it("pins a chat put above the line, though the order stays the same, and unpins one put below it", async () => {
     const line = () => Number(/translateY\((-?[\d.]+)px\)/.exec(mounted.container.querySelector<HTMLElement>(".separator")!.style.transform)![1])
     expect(line()).toBe(rowTop(1, 40))
-    const move = await press(2)
+    const move = press(2)
     move(-0.3)
     // The line makes room below the chat it now stands under.
     expect(line()).toBe(rowTop(2, 40))
@@ -273,7 +252,7 @@ describe("dragging a row", () => {
     expect(line()).toBe(rowTop(1, 40))
     expect(y(2)).toBe(top(1))
 
-    const back = await press(1)
+    const back = press(1)
     back(0.3)
     await release()
     expect(moves[1]).toEqual({ chat: cid(1), place: { pinned: false, before: cid(2) } })
@@ -282,7 +261,7 @@ describe("dragging a row", () => {
   })
 
   it("keeps its place beside its neighbor when the list changes before the core has the move", async () => {
-    const move = await press(5)
+    const move = press(5)
     move(-2)
     await release()
     expect(shown()).toEqual([1, 2, 5, 3, 4])
@@ -292,13 +271,13 @@ describe("dragging a row", () => {
 
   it("goes back when the move is refused, and when it was let go where it was", async () => {
     answer = false
-    const move = await press(4)
+    const move = press(4)
     move(-2)
     await release()
     await later(400)
     expect(moves).toHaveLength(1)
     expect(shown()).toEqual([1, 2, 3, 4, 5])
-    const again = await press(4)
+    const again = press(4)
     again(-1)
     again(0.2)
     await release()
@@ -311,7 +290,7 @@ describe("dragging a row", () => {
   it("Escape puts it back and goes no further; letting go then does nothing", async () => {
     const heard = vi.fn()
     document.addEventListener("keydown", heard)
-    const move = await press(4)
+    const move = press(4)
     move(-2)
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
     update(() => document.body.dispatchEvent(escape))
@@ -327,13 +306,13 @@ describe("dragging a row", () => {
   })
 
   it("a press that hardly moves, a touch, a press with a modifier and one let go early lift nothing", async () => {
-    ;(await press(4))(0.05)
+    ;(press(4))(0.05)
     expect(lifted()).toEqual([])
     await release()
-    ;(await press(4, { pointerType: "touch" }))(-2)
-    ;(await press(4, { metaKey: true }))(-2)
+    ;(press(4, { pointerType: "touch" }))(-2)
+    ;(press(4, { metaKey: true }))(-2)
     expect(lifted()).toEqual([])
-    const move = await press(4)
+    const move = press(4)
     move(-2, { buttons: 0 })
     move(-2)
     expect(lifted()).toEqual([])
@@ -341,7 +320,7 @@ describe("dragging a row", () => {
   })
 
   it("ends when the chat leaves the list under it", async () => {
-    const move = await press(4)
+    const move = press(4)
     move(-2)
     deliver([one, two, three, five])
     frame()
@@ -353,7 +332,7 @@ describe("dragging a row", () => {
 
   it("scrolls near an end", async () => {
     const scroller = listbox().parentElement!
-    const move = await press(4)
+    const move = press(4)
     move(6.2)
     for (let i = 0; i < 9; i++) frame()
     expect(scroller.scrollTop).toBeGreaterThan(30)
@@ -363,7 +342,7 @@ describe("dragging a row", () => {
   it("is not offered in a list ordered by activity", async () => {
     update(() => model.setMode("all"))
     deliver([one, two, three, four, five])
-    ;(await press(4))(-2)
+    ;(press(4))(-2)
     expect(lifted()).toEqual([])
   })
 })

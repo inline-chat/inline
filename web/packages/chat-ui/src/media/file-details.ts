@@ -1,7 +1,5 @@
 /**
- * What only the finished file and voice rows draw. In a module of its own,
- * so it loads with the content chunk and not before the first paint
- * (`frame.ts` has what the first frame needs).
+ * What the file and voice rows draw beyond their `frame.ts` models.
  *
  * Mac parity:
  * - Waveform: `VoiceWaveformLayer.swift`.

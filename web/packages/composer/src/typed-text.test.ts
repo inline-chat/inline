@@ -3,7 +3,6 @@ import type { MessageID } from "@inline/ids"
 import { manualTime, signal, type Signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import { collapsed, createChatText, createComposerController, type ChatText, type ComposerController, type SendOutcome, type SendRequest } from "./index"
-import type { PasteModule } from "./clipboard"
 
 /**
  * A random person at the composers of two chats, over a scripted store: no
@@ -59,7 +58,6 @@ const run = async (seed: number, steps: number) => {
   const both = new Set<string>()
   const log: string[] = []
   let words = 0
-  let arrive: (() => void)[] = []
 
   /** `known`: the store has said which draft the chat has. Before that, there may be an older copy, or none. */
   const open = (chat: Chat, known = true) => {
@@ -88,11 +86,6 @@ const run = async (seed: number, steps: number) => {
         return outcome
       },
       chatText: chat.text,
-      // The module for rich text comes late; it keeps the words, and adds what the plain text has not.
-      loadPaste: () =>
-        new Promise<PasteModule>((resolve) =>
-          arrive.push(() => resolve({ sanitizePaste: (content: { html: string }) => ({ text: `• ${content.html}`, entities: [] }) } as unknown as PasteModule)),
-        ),
     })
     return { chat, composer, known }
   }
@@ -105,20 +98,6 @@ const run = async (seed: number, steps: number) => {
   let page = open(chats[0]!)
   page.composer.followStored(null)
 
-  /** Pasted without a plain text: not to be seen before the module is here. What they were pasted over goes only then. */
-  let unseen: { readonly word: string; readonly over: readonly string[] }[] = []
-  const pasted = new Set<ComposerController>()
-  const pasteArrives = async () => {
-    for (const resolve of arrive.splice(0)) resolve()
-    await Promise.all([...pasted].map((composer) => composer.latePastes()))
-    pasted.clear()
-    await settled()
-    for (const { word, over } of unseen) {
-      kept.add(word)
-      for (const gone of over) if (!text().includes(gone)) kept.delete(gone)
-    }
-    unseen = []
-  }
   const text = () => page.composer.doc.peek().text
   /** A place between words. */
   const place = () => {
@@ -210,17 +189,10 @@ const run = async (seed: number, steps: number) => {
     } else if (choice < 0.28) {
       say("compose")
       compose("ま", false)
-    } else if (choice < 0.32) {
-      const how = random()
-      const word = newWord()
-      say(`paste ${word}${how < 0.4 ? "" : how < 0.8 ? " with formatting" : " with only formatting"}`)
-      const over = wordsIn(text().slice(Math.min(selection.anchor, selection.focus), Math.max(selection.anchor, selection.focus)))
-      composer.paste({ ...(how < 0.8 ? { text: word } : {}), ...(how < 0.4 ? {} : { html: word }) })
-      pasted.add(composer)
-      if (!text().includes(word)) unseen.push({ word, over })
     } else if (choice < 0.36) {
-      say("the paste module arrives")
-      await pasteArrives()
+      const word = newWord()
+      say(`paste ${word}`)
+      composer.paste({ text: word })
     } else if (choice < 0.4) {
       const at = place()
       say(`caret ${at}`)
@@ -279,7 +251,7 @@ const run = async (seed: number, steps: number) => {
     }
     const now = wordsIn(text())
     if (removes) for (const word of before) if (!now.includes(word)) kept.delete(word)
-    // Words are kept from the moment they are in the composer (a paste may still wait for its module).
+    // Words are kept from the moment they are in the composer.
     if (page.composer === composer) for (const word of now) kept.add(word)
   }
 
@@ -295,7 +267,6 @@ const run = async (seed: number, steps: number) => {
       page.composer.cancelEdit()
     }
     page.composer.dispose()
-    await pasteArrives()
     check("at the end")
     while (queue.length > 0) await answer(false)
     check("at the end")

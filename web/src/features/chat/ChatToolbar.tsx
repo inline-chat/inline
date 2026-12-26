@@ -7,10 +7,10 @@
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import type { DialogRow, MemberRow, UserRow } from "@inline/core-protocol"
-import { computed, untracked, type ReadSignal } from "@inline/reactive"
+import { computed, type ReadSignal } from "@inline/reactive"
 import { createDerivedModel } from "@inline/reactive/solid"
-import { LazyContextMenu } from "@inline/ui"
-import { Avatar, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
+import { ContextMenuController } from "@inline/ui"
+import { Avatar, IconButton, MenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
@@ -18,36 +18,32 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import type { AccountSession, ChatModel } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
-import type { Loadable } from "../../app/views"
-import type { ChatMenuActions, ChatMenus } from "./chat-menus"
-import type { ContentChunk } from "./content-chunk"
-import { menuKitWith } from "./menu-kit"
+import { ChatMenuDialogs, ChatMenus, type ChatMenuActions } from "./chat-menus"
+import { NudgeButton } from "./NudgeButton"
 import { notificationMode, notificationModeLabel, type NotificationMode } from "./notification-modes"
 
 /**
  * The chat's people while its pane is open (a thread's roster; a direct chat has none to show), and the strip's two
- * menus: the bell's and "…". What they offer comes with the content chunk; one asked for sooner waits for it.
+ * menus: the bell's and "…".
  */
 class ToolbarModel {
   readonly people: ReadSignal<{ readonly users: readonly UserRow[]; readonly count: number }>
   readonly dialog: ReadSignal<DialogRow | undefined>
-  readonly notifications: LazyContextMenu
-  readonly more: LazyContextMenu
-  readonly #toolbar: ChatToolbarProps
-  #menus: ChatMenus | undefined
+  readonly menus: ChatMenus
+  readonly notifications: ContextMenuController
+  readonly more: ContextMenuController
   readonly #stopChat: () => void
 
   constructor(session: AccountSession, chat: ChatModel, roster: boolean, toolbar: ChatToolbarProps) {
     const chatId = chat.chatId
-    this.#toolbar = toolbar
     // The `chat` query brings the chat's dialog row and keeps it current, whatever the sidebar shows.
     const chatSub = session.client.subscribe({ kind: "chat", chatId })
     this.#stopChat = () => chatSub.unsubscribe()
     this.dialog = session.dialogFor(chatId)
     const store = session.client.store
-    const kit = menuKitWith(toolbar.content)
-    this.notifications = new LazyContextMenu({ label: "Notifications", kit, items: () => this.menus()?.notifications() ?? [] })
-    this.more = new LazyContextMenu({ label: "Chat actions", kit, items: () => this.menus()?.more() ?? [] })
+    this.menus = new ChatMenus({ session, chat, dialog: this.dialog, actions: toolbar })
+    this.notifications = new ContextMenuController({ label: "Notifications", items: () => this.menus.notifications() })
+    this.more = new ContextMenuController({ label: "Chat actions", items: () => this.menus.more() })
     if (!roster) {
       this.people = computed(() => ({ users: [], count: 0 }))
       return
@@ -67,24 +63,11 @@ class ToolbarModel {
     })
   }
 
-  /** The menus' lists and dialogs, once their code is here. */
-  menus(): ChatMenus | undefined {
-    const { chat, content, session } = this.#toolbar
-    const chunk = content.value.get()
-    return (this.#menus ??=
-      chunk && untracked(() => new chunk.ChatMenus({ session, chat, dialog: this.dialog, actions: this.#toolbar })))
-  }
-
-  /** The pointer or focus is on "…". */
-  nearMore(): void {
-    untracked(() => this.menus()?.followRole())
-  }
-
   dispose(): void {
     this.#stopChat()
     this.notifications.dispose()
     this.more.dispose()
-    this.#menus?.dispose()
+    this.menus.dispose()
   }
 }
 
@@ -92,8 +75,6 @@ type ChatToolbarProps = ChatMenuActions & {
   session: AccountSession
   chat: ChatModel
   isDirect: boolean
-  /** The content chunk: what the menus offer is part of it. */
-  content: Loadable<ContentChunk>
 }
 
 export function ChatToolbar(props: ChatToolbarProps) {
@@ -142,15 +123,9 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
           </Show>
         </span>
       </Show>
-      {/* The nudge's place, from the first frame; its button comes with the content chunk. */}
       <Show when={props.toolbar.isDirect && !peer()?.bot}>
         <span {...stylex.attrs(styles.nudge)}>
-          <Show when={props.toolbar.content.value.get()} keyed>
-            {(chunk) => {
-              const menus = untracked(() => model.menus()!)
-              return <chunk.NudgeButton menus={menus} />
-            }}
-          </Show>
+          <NudgeButton menus={model.menus} />
         </span>
       </Show>
       <IconButton
@@ -160,20 +135,18 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         aria-haspopup="menu"
         onClick={(event) => model.notifications.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
       />
-      <LazyMenuContent menu={model.notifications} />
+      <MenuContent menu={model.notifications.menu} />
       <IconButton
         label="More"
         icon={<MoreIcon />}
         size="small"
         aria-haspopup="menu"
-        onPointerEnter={() => model.nearMore()}
-        onFocus={() => model.nearMore()}
+        onPointerEnter={() => model.menus.followRole()}
+        onFocus={() => model.menus.followRole()}
         onClick={(event) => model.more.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
       />
-      <LazyMenuContent menu={model.more} />
-      <Show when={props.toolbar.content.value.get()} keyed>
-        {(chunk) => <chunk.ChatMenuDialogs menus={model.menus()!} />}
-      </Show>
+      <MenuContent menu={model.more.menu} />
+      <ChatMenuDialogs menus={model.menus} />
     </div>
   )
 }

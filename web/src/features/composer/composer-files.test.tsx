@@ -5,20 +5,17 @@ import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { button, hasButton, press, watchConsole } from "../../app/test-view"
 import { fakeBlobUrls, scriptedCore } from "../media/test-support"
-import * as autocompleteChunk from "./autocomplete-chunk"
 import { createComposerAttachments, withAttachments } from "./attachments"
 import { ComposerView } from "./ComposerView"
 import { createComposerModel, type ComposerModel } from "./model"
-import { attachmentStripChunk } from "./strip-chunk"
 
 let core: ReturnType<typeof scriptedCore>
 let model: ComposerModel
 let mounted: Mounted | undefined
 let watched: ReturnType<typeof watchConsole>
 
-beforeEach(async () => {
+beforeEach(() => {
   watched = watchConsole()
-  await attachmentStripChunk.load()
   core = scriptedCore()
   let nextId = 0
   const attachments = createComposerAttachments({
@@ -32,7 +29,7 @@ beforeEach(async () => {
     prober: false,
   })
   model = createComposerModel(
-    withAttachments({ clock: core.time, safeUrl: (url) => url, autocompleteChunk, send: () => ({ status: "accepted" }) }, attachments),
+    withAttachments({ clock: core.time, safeUrl: (url) => url, send: () => ({ status: "accepted" }) }, attachments),
   )
   mounted = mount(() => <ComposerView model={model} attachments={attachments} placeholder="Message Ada" />)
 })

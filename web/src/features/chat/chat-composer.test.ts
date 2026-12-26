@@ -7,16 +7,6 @@ import { UnsavedWork } from "../../app/unsaved-work"
 import { createChatComposer } from "./chat-composer"
 import type { OpenChat } from "./chat-pane-model"
 
-/** The text processing of a send loads as its own chunk: here, when the test says so. */
-const chunk = vi.hoisted(() => {
-  let arrive = () => {}
-  return { wait: new Promise<void>((resolve) => (arrive = resolve)), arrive: () => arrive() }
-})
-vi.mock("@inline/composer/outgoing", async (original) => {
-  await chunk.wait
-  return original()
-})
-
 /** The recorder's own code is tested beside it (`voice-message.ts`): here, only what the composer hands it. */
 const voiceMessages = vi.hoisted(() => [] as { takeReply?: () => string | undefined }[])
 vi.mock("./voice-message", () => ({
@@ -98,31 +88,23 @@ const attachments = {
 } as unknown as NonNullable<Parameters<typeof createChatComposer>[0]["attachments"]>
 
 describe("a chat's composer", () => {
-  it("has a message somewhere safe from the key press: as the draft while the code that sends it loads, and as unsaved work", async () => {
+  it("hands a message over with the key press, and counts it as unsaved work until it is answered", async () => {
     const s = setup()
     const { model } = s.open()
     model.composer.insertText("hello")
     const revision = model.composer.doc.peek().revision
     const sent = model.composer.send()
     expect(model.empty.peek()).toBe(true)
-    expect(s.log).toEqual([`draft ${revision} hello`])
+    expect(s.log).toEqual(["send hello"])
     expect(s.unsaved.has()).toBe(true)
 
-    chunk.arrive()
     await s.answer({ status: "accepted" })
     expect(await sent).toBe(true)
-    expect(s.log).toEqual([`draft ${revision} hello`, "send hello", `sent ${revision}`])
+    expect(s.log).toEqual(["send hello", `sent ${revision}`])
     expect(s.unsaved.has()).toBe(false)
-
-    // The code is here: the send's own commit is all it takes.
-    model.composer.insertText("again")
-    void model.composer.send()
-    await s.answer({ status: "accepted" })
-    expect(s.log.slice(3).map((line) => line.split(" ")[0])).toEqual(["send", "sent"])
   })
 
   it("gives a message refused after the chat was left to the composer that shows the chat again", async () => {
-    chunk.arrive()
     const s = setup()
     const first = s.open()
     first.model.composer.setReply({ messageId: "9" as MessageID })
@@ -144,7 +126,6 @@ describe("a chat's composer", () => {
       for (const save of s.saves.splice(0)) save()
     }
     const caption = async (s: ReturnType<typeof setup>, main: ReturnType<ReturnType<typeof setup>["open"]>) => {
-      chunk.arrive()
       main.model.composer.insertText("caption")
       await saved(s)
       void main.model.composer.send()
@@ -171,7 +152,6 @@ describe("a chat's composer", () => {
     })
 
     it("a refused text joins what was typed after it, whichever is answered first", async () => {
-      chunk.arrive()
       for (const savedFirst of [true, false]) {
         const s = setup()
         const side = s.open()
@@ -232,7 +212,6 @@ describe("a chat's composer", () => {
     })
 
     it("does not show a message that is on its way as the draft it was stored as", async () => {
-      chunk.arrive()
       const s = setup()
       s.stored.set({ text: "hello", revision: 3 })
       const first = s.open()
@@ -251,7 +230,6 @@ describe("a chat's composer", () => {
     })
 
     it("does not show a message with files either, and brings it back when it is refused", async () => {
-      chunk.arrive()
       for (const accepted of [true, false]) {
         const s = setup()
         s.stored.set({ text: "look", revision: 3 })
@@ -269,7 +247,6 @@ describe("a chat's composer", () => {
     })
 
     it("joins a message refused late to the newest text, not to what the chat had when it was sent", async () => {
-      chunk.arrive()
       const s = setup()
       const first = s.open()
       first.model.composer.insertText("refused")
@@ -300,7 +277,6 @@ describe("a chat's composer", () => {
   })
 
   it("keeps a text the server would refuse for its length, and says so; one at the limit goes", async () => {
-    chunk.arrive()
     const s = setup()
     const { model } = s.open()
     model.composer.insertText("a".repeat(100_001))
@@ -320,7 +296,6 @@ describe("a chat's composer", () => {
     const nine = { messageId: "9" as MessageID }
 
     it("is there again and goes with the send, and is not brought back once sent or cancelled", async () => {
-      chunk.arrive()
       const s = setup()
       const first = s.open()
       first.model.composer.setReply(nine)
@@ -343,7 +318,6 @@ describe("a chat's composer", () => {
     })
 
     it("comes back with a message that was refused after the chat was left", async () => {
-      chunk.arrive()
       const s = setup()
       const first = s.open()
       first.model.composer.setReply(nine)
@@ -355,7 +329,6 @@ describe("a chat's composer", () => {
     })
 
     it("goes with a message sent with files, which takes it when it is refused and not when it is accepted", async () => {
-      chunk.arrive()
       for (const [outcome, reply] of [
         [{ status: "accepted" }, null],
         [{ status: "rejected", reason: "storageFull" }, nine],
@@ -372,16 +345,13 @@ describe("a chat's composer", () => {
     })
 
     it("goes with a voice message, and is not there for the next message", async () => {
+      vi.stubGlobal("window", {})
       vi.stubGlobal("MediaRecorder", { isTypeSupported: () => true })
       vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => {} } })
       try {
         const s = setup()
         const { model } = s.open({ voice: {} as never })
         model.composer.setReply(nine)
-        expect(model.voice!.Controls.peek()).toBeUndefined()
-        await model.voice!.start()
-        // What the field shows while recording comes with the recorder, before it records.
-        expect(model.voice!.Controls.peek()).toBeDefined()
         expect(voiceMessages.at(-1)!.takeReply!()).toBe("9")
         expect(model.composer.reply.peek()).toBeNull()
         expect(voiceMessages.at(-1)!.takeReply!()).toBeUndefined()
@@ -403,7 +373,6 @@ describe("a chat's composer", () => {
     })
 
     it("with the chat in two panes, outlives the other pane, until that one sends", async () => {
-      chunk.arrive()
       const s = setup()
       const other = s.open()
       const left = s.open()
@@ -434,7 +403,6 @@ describe("a chat's composer", () => {
   })
 
   it("sends silently while Send as Silent is on, and edits as ever", async () => {
-    chunk.arrive()
     const s = setup()
     const { model } = s.open()
     const send = async (text: string) => {
@@ -502,7 +470,6 @@ describe("a chat's composer", () => {
     })
 
     it("is not there again when it was on its way, unless it was refused", async () => {
-      chunk.arrive()
       const s = setup()
       const sendAndLeave = () => {
         const composer = s.open()

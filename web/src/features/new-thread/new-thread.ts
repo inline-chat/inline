@@ -34,6 +34,7 @@ export class NewThread {
   /** A thread that was made but whose message was refused: the next try goes there, not into another new one. */
   #made: { readonly chatId: ChatID; readonly where: SpaceID | undefined; readonly people: string } | undefined
   #openedFor: SpaceID | undefined
+  #sending = 0
 
   constructor(private readonly session: AccountSession) {
     this.spaces = new SpacesList(session)
@@ -73,7 +74,8 @@ export class NewThread {
         this.#draft = text.trim() === "" ? undefined : { text, entities, revision }
       },
       send: async (request) => {
-        const sent = await this.#send(request)
+        this.#sending++
+        const sent = await this.#send(request).finally(() => this.#sending--)
         if (typeof sent !== "string") return sent
         onMade(sent)
         return { status: "accepted" }
@@ -83,7 +85,7 @@ export class NewThread {
 
   /** Something here that only this window has. */
   get unsaved(): boolean {
-    return this.#draft !== undefined || this.people.pickedIds.peek().length > 0
+    return this.#draft !== undefined || this.#sending > 0 || this.people.pickedIds.peek().length > 0
   }
 
   async #send(request: SendRequest): Promise<ChatID | Extract<SendOutcome, { status: "rejected" }>> {

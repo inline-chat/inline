@@ -101,7 +101,7 @@ export type MenuOpenOptions = {
   anchor?: Rect
   /**
    * Where focus returns on close, when known better than "what has focus
-   * now" (a context menu whose code loaded after the request).
+   * now".
    */
   returnFocus?: HTMLElement | null
   /**

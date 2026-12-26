@@ -17,7 +17,6 @@ export { escapeLeavesComposer, sendErrorText, sendShortcut, shouldFocusForKey } 
 export {
   ATTACHMENT_INFO_TIMEOUT_MS,
   type AttachmentDrafts,
-  type AttachmentLimits,
   type AttachmentsClient,
   type AttachmentStatus,
   attachmentSendErrorText,
@@ -26,9 +25,9 @@ export {
   createAttachmentDrafts,
   createComposerAttachments,
   MAX_ATTACHMENT_BYTES,
-  MAX_ATTACHMENTS,
   type PendingAttachment,
   withAttachments,
 } from "./attachments"
-export { AttachButton, AttachmentStrip, DropOverlay, useDropTarget } from "./AttachmentStrip"
+export { AttachButton, DropOverlay, useDropTarget } from "./AttachButton"
+export { AttachmentStrip } from "./AttachmentStrip"
 export { DropTarget, type DropTargetOptions } from "./drop-target"

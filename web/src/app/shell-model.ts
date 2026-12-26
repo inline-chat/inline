@@ -10,9 +10,9 @@
  * focus, restore focus after a removed element lost it).
  *
  * Per session it also owns: the find commands (Mod+F, Mod+G, Mod+Shift+G)
- * acting on the focused pane's `ChatFind`; the media layer (made from the
- * content chunk on first use, disposed with the session); the attachments
- * loader (`SessionAttachments`); and the media viewer (`MediaViewerHost`).
+ * acting on the focused pane's `ChatFind`; the media layer; the attachments
+ * (`SessionAttachments`); the file downloads; and the media viewer
+ * (`MediaViewerHost`).
  */
 
 import type { ChatID } from "@inline/ids"
@@ -27,13 +27,13 @@ import {
   type FocusRegion,
   type PaneId,
 } from "@inline/view"
-import { destinationChatId, type AccountSession, type MessageTarget } from "@inline/view/features"
+import { destinationChatId, messageRowActions, type AccountSession, type MessageTarget } from "@inline/view/features"
 import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
-import { SessionAttachments, type AttachmentsChunkSource } from "../features/chat/chat-attachments"
+import { SessionAttachments } from "../features/chat/chat-attachments"
 import type { ChatFind } from "../features/chat/chat-find"
-import type { FileDownloads } from "../features/chat/download"
+import { FileDownloads, messageFileBlob } from "../features/chat/download"
 import { MediaViewerHost, type MediaViewerChunkSource, type ViewerKeyboard } from "../features/chat/media-viewer-host"
-import { MessageActions, messageRowRect, type MessageLayersFactory } from "../features/chat/message-actions"
+import { MessageActions, messageRowRect } from "../features/chat/message-actions"
 import { registerFindCommands } from "../features/find/commands"
 import { chatSelectionText } from "../features/find/selection"
 import type { ComposerModel } from "../features/composer/model"
@@ -45,8 +45,9 @@ import { SidebarHandle } from "../features/sidebar/handle"
 import type { SidebarTypingSource } from "../features/sidebar/activity"
 import type { SidebarOpenEvent } from "../features/sidebar/sidebar-controller"
 import type { EmojiEngine } from "../features/emoji"
+import { createCoreMediaSources, type CoreMediaSources } from "../features/media/sources"
 import { createComposeActivityIndex, type ComposeActivityIndex } from "../features/typing/typing-model"
-import { SessionEmoji, type EmojiModules } from "./emoji-session"
+import { createSessionEmoji, type SessionEmoji } from "./emoji-session"
 import { focusWithoutScroll, regionOf } from "./focus"
 import { paneViewKind } from "./pane-registry"
 import { layoutStorageKey, type AppRuntime } from "./runtime"
@@ -133,22 +134,10 @@ export type ShellModelOptions = {
   readonly copyText?: (text: string) => Promise<boolean> | void
   /** This page's origin, for message links. Default the app's. */
   readonly origin?: string
-  /** The attachments model's chunk. Without it, composers take text only. */
-  readonly attachmentsChunk?: AttachmentsChunkSource
-  /** The attachment strip's view (`attachmentStripChunk.load`), started with the model on the first file. */
-  readonly attachmentStrip?: () => unknown
   /** The media viewer's chunk. Without it, photos do not open. */
   readonly mediaViewerChunk?: MediaViewerChunkSource
-  /**
-   * What message actions open above the page (the layers chunk's
-   * `MessageLayers`), made on first need or when warmed. Without it, nothing
-   * opens (tests that do not exercise it).
-   */
-  readonly messageLayers?: MessageLayersFactory
   /** The app's keyboard, for the viewer's modal layer. */
   readonly keyboard?: ViewerKeyboard
-  /** The emoji modules (`view-chunks.ts`). Without them, the reaction picker is the quick row and the composer has no `:` list. */
-  readonly emoji?: EmojiModules
 }
 
 /** A pane's find, while that pane shows a chat. */
@@ -182,12 +171,16 @@ export class ShellModel {
   readonly sidebarFailed: ReadSignal<boolean>
   /** The focused pane's find in chat, while it shows a chat: what Mod+F, Mod+G and Mod+Shift+G act on. */
   readonly findTarget: ReadSignal<ChatFind | undefined>
-  /** Attachments for the session's composers (the model loads on the first file). */
-  readonly attachments: SessionAttachments | undefined
+  /** Attachments for the session's composers. */
+  readonly attachments: SessionAttachments
+  /** The session's media layer: one set of subscriptions and object URLs shared by every pane. */
+  readonly mediaSources: CoreMediaSources
+  /** The session's file downloads: every place that saves a file shows the same ones. */
+  readonly downloads: FileDownloads
   /** The media viewer (its chunk loads on the first photo opened). */
   readonly mediaViewer: MediaViewerHost | undefined
-  /** Emoji for this account: the reaction picker, the composer's `:` list and button, recents (loaded after the first paint). */
-  readonly emoji: SessionEmoji | undefined
+  /** Emoji for this account: the reaction picker, the composer's `:` list and button, recents. */
+  readonly emoji: SessionEmoji
   /** The emoji table once loaded (reaction chips' names, `MessageRowContext.emojiEngine`); undefined before. */
   readonly emojiEngine: ReadSignal<EmojiEngine | undefined>
   /** Who is composing in each chat, for the sidebar's rows: one `composeActions` subscription for the session. */
@@ -204,8 +197,6 @@ export class ShellModel {
   readonly #detach: (() => void)[] = []
   readonly #quickSearch = signal<QuickSearchWiring | undefined>(undefined)
   readonly #finds = signal<ReadonlyMap<PaneId, PaneFind>>(new Map())
-  #media: { dispose(): void } | undefined
-  #downloads: FileDownloads | undefined
   #pageForms: { readonly unsaved: boolean; dispose(): void } | undefined
   #quickSearchLoad: Promise<QuickSearchWiring | undefined> | undefined
   /** What is typed while Quick Search loads for a Mod+K. */
@@ -248,10 +239,8 @@ export class ShellModel {
     const { sidebar, coreResource } = this.session
     this.sidebarReady = computed(() => sidebar.ready.get() && (!coreResource.get()?.firstLoad || sidebar.items.get().length > 0))
     this.sidebarFailed = computed(() => coreResource.get()?.firstLoad === "failed")
-    this.emoji = options.emoji
-      ? new SessionEmoji({ userId: options.session.userId, storage: options.runtime.storage, modules: options.emoji })
-      : undefined
-    this.emojiEngine = computed(() => this.emoji?.services.get()?.loader.engine.get())
+    this.emoji = createSessionEmoji(options.session.userId, storage)
+    this.emojiEngine = this.emoji.services.loader.engine
     this.composeActivity = createComposeActivityIndex({ client: options.session.client })
     this.typingFor = (item) => this.composeActivity.forChat(item.chatId)
     const doc = options.document
@@ -260,9 +249,6 @@ export class ShellModel {
       copyText: (text) => options.copyText?.(text),
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
       ...(options.origin !== undefined ? { origin: options.origin } : {}),
-      ...(options.messageLayers ? { layers: options.messageLayers } : {}),
-      // The emoji picker's code and data start loading with the first Add Reaction (if not warmed yet).
-      onOpenPicker: () => void this.emoji?.use().catch(() => undefined),
       open: (destination, intent) => void this.session.workspace.open(destination, intent ? { intent } : {}),
       renameThread: (chatId) => {
         this.renaming.set(chatId)
@@ -277,16 +263,13 @@ export class ShellModel {
             rowRect: (rowId: Parameters<typeof messageRowRect>[1]) => messageRowRect(doc, rowId),
             saveMedia: ({ rowId, row }: MessageTarget) => {
               const { media } = row
-              // The download code loads on first use (it is not on the first frame).
-              if (media) void import("../features/chat/download").then(({ FileDownloads }) => this.fileDownloads(FileDownloads).start(rowId, media))
+              if (media) void this.downloads.start(rowId, media)
             },
             copyImage: (target: MessageTarget) => {
               if (target.messageId === undefined) return
               const where = { chatId: target.chatId, messageId: target.messageId }
               // Written at once with the PNG promised (Safari needs the write inside the click).
-              const png = import("../features/chat/download")
-                .then(({ messageFileBlob }) => messageFileBlob(this.session.client, where))
-                .then((blob) => toPngBlob(blob))
+              const png = messageFileBlob(this.session.client, where).then((blob) => toPngBlob(blob))
               const view = doc.defaultView
               const env = { clipboard: view?.navigator.clipboard, ClipboardItem: view?.ClipboardItem } as ClipboardImageEnv
               void writeClipboardImage(env, png).then((copied) =>
@@ -303,20 +286,20 @@ export class ShellModel {
     })
 
     this.findTarget = computed(() => this.#finds.get().get(this.session.workspace.focusedPaneId.get())?.find)
-    this.attachments = options.attachmentsChunk
-      ? new SessionAttachments({
-          chunk: options.attachmentsChunk,
-          client: options.session.client,
-          userId: options.session.userId,
-          ...(options.attachmentStrip ? { loadStripView: options.attachmentStrip } : {}),
-          onLoadFailed: () =>
-            this.toasts.show({ title: "Couldn't attach", description: "Check your connection, then try again.", tone: "error", duration: 4000 }),
-        })
-      : undefined
+    this.attachments = new SessionAttachments({ client: options.session.client, userId: options.session.userId })
+    this.mediaSources = createCoreMediaSources({ client: options.session.client })
+    this.downloads = new FileDownloads({
+      client: options.session.client,
+      target: (rowId) => {
+        const target = this.session.actions.target(rowId)
+        return target?.messageId !== undefined ? { chatId: target.chatId, messageId: target.messageId } : undefined
+      },
+      toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
+    })
     const viewerChunk = options.mediaViewerChunk
     this.mediaViewer = viewerChunk
       ? new MediaViewerHost(viewerChunk, options.keyboard, {
-          actionsFor: (rowId) => viewerChunk.value.get()?.messageRowActions(this.session.actions, rowId) ?? [],
+          actionsFor: (rowId) => messageRowActions(this.session.actions, rowId),
           showInChat: (rowId) => {
             const target = this.session.actions.target(rowId)
             const messageId = target?.messageId
@@ -378,7 +361,7 @@ export class ShellModel {
           this.focusComposer()
         },
         restoreFocus: (byPointer) => this.restoreFocus(byPointer),
-        unsaved: () => (this.#pageForms?.unsaved ?? false) || (this.attachments?.unsaved ?? false) || [...this.#heldPages.values()].some((held) => held()),
+        unsaved: () => (this.#pageForms?.unsaved ?? false) || this.attachments.unsaved || [...this.#heldPages.values()].some((held) => held()),
       }),
     )
     // The address the app was opened at.
@@ -514,29 +497,6 @@ export class ShellModel {
       next.delete(paneId)
       this.#finds.set(next)
     }
-  }
-
-  /**
-   * The session's media layer, made on first use (the content chunk passes
-   * its factory) and disposed with the session: one set of subscriptions
-   * and object URLs shared by every pane.
-   */
-  mediaSources<T extends { dispose(): void }>(create: () => T): T {
-    if (!this.#media) this.#media = create()
-    return this.#media as T
-  }
-
-  /** The session's file downloads, made on first use by whoever has the code: every place that saves a file shows the same ones. */
-  fileDownloads(Downloads: typeof FileDownloads): FileDownloads {
-    this.#downloads ??= new Downloads({
-      client: this.session.client,
-      target: (rowId) => {
-        const target = this.session.actions.target(rowId)
-        return target?.messageId !== undefined ? { chatId: target.chatId, messageId: target.messageId } : undefined
-      },
-      toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
-    })
-    return this.#downloads
   }
 
   /**
@@ -697,10 +657,12 @@ export class ShellModel {
     // Focus is still in the composer until the palette is there: keep the search out of the message being written.
     let cancelled = false
     const settled = () => (this.#quickSearchTyping = undefined)
-    const held = this.holdTyping(() => {
+    const view = this.#options.document?.defaultView
+    const cancel = () => {
       cancelled = true
       settled()
-    })
+    }
+    const held = view ? holdTyping(view, cancel) : undefined
     this.#quickSearchTyping = held
     void this.loadQuickSearch().then((loaded) => {
       if (this.#disposed || cancelled) return
@@ -720,12 +682,6 @@ export class ShellModel {
         if (typed) loaded.model.setQuery(typed)
       })
     })
-  }
-
-  /** Hold what is typed until the field it is meant for exists. Undefined without a document (tests). */
-  holdTyping(onCancel: () => void): HeldTyping | undefined {
-    const view = this.#options.document?.defaultView
-    return view ? holdTyping(view, onCancel) : undefined
   }
 
   /**
@@ -754,13 +710,11 @@ export class ShellModel {
     this.#quickSearch.peek()?.dispose()
     this.#quickSearch.set(undefined)
     this.messageActions.dispose()
-    this.emoji?.dispose()
     this.composeActivity.dispose()
     this.mediaViewer?.dispose()
-    this.attachments?.dispose()
-    this.#downloads?.dispose()
-    this.#media?.dispose()
-    this.#media = undefined
+    this.attachments.dispose()
+    this.downloads.dispose()
+    this.mediaSources.dispose()
     this.#pageForms?.dispose()
     this.#pageForms = undefined
     this.#finds.set(new Map())

@@ -4,7 +4,7 @@
  * from, never was in, or that is gone. The server does not say which, so the
  * words lead with the common case, a private thread, and do not read like a
  * failure. Nothing here acts on the chat; Check Again asks whether the
- * account may see it by now. In the content chunk.
+ * account may see it by now.
  */
 
 import { Button } from "@inline/ui/solid"

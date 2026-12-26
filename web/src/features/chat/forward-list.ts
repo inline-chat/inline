@@ -1,6 +1,6 @@
 /**
  * The Forward dialog's list: its filter and the chat Return would send to,
- * which is always the one drawn as chosen. In the layers chunk.
+ * which is always the one drawn as chosen.
  */
 
 import type { ChatID } from "@inline/ids"

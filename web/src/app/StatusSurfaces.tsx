@@ -2,8 +2,7 @@
  * What the window has to say while it works (`status.ts` decides): one quiet
  * line above the sidebar's buttons, as on the Mac. Offline, catching up, a
  * chat that stopped updating (with Try Again), storage. The full-pane
- * screens (`StatusScreen.tsx`) and the update affordance (`UpdateButton.tsx`)
- * are chunks of their own.
+ * screens are `StatusScreen.tsx`, the update affordance `UpdateButton.tsx`.
  */
 
 import { Button } from "@inline/ui/solid"

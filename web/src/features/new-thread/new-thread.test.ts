@@ -50,6 +50,7 @@ describe("New Thread", () => {
     const sent = composer.send()
     await h.flush()
     expect(h.core.intentsOf("sendText")).toEqual([])
+    expect(thread.unsaved).toBe(true)
     await answer({ status: "confirmed", created: { chatId: chatId("9") } })
     await finish(sent)
     expect(h.core.intentsOf("sendText")).toMatchObject([{ chatId: "9", text: "Launch" }])

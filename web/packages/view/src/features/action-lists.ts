@@ -4,10 +4,8 @@
  * the Mac app (`InlineMac/Views/Message/MessageView.swift` `createMessageMenu`,
  * `Features/Sidebar/Collection/SidebarNativeRowView.swift`).
  *
- * A module of its own because nothing on the first frame reads a list: the app
- * loads it with the message content, right after the first paint, and a menu
- * asked for before then waits for it. What an action does stays in
- * `session-actions.ts`, which the keyboard commands run too.
+ * What an action does is in `session-actions.ts`, which the keyboard commands
+ * run too.
  */
 
 import type { ChatRow, Intent, MessageRow, MessageRowId } from "@inline/core-protocol"

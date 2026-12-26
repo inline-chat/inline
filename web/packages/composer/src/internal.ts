@@ -4,7 +4,7 @@ import { normalizeEntities, normalizeText, type ComposerEntity } from "./model"
  * The composer's own clipboard format, and the clipboard types every part of
  * the package shares. Small and synchronous on purpose: copy must write the
  * payload inside the `copy` event, and a paste of the composer's own content
- * needs no HTML parsing (`./paste`, loaded on first use).
+ * needs no HTML parsing (`./paste`).
  *
  * Provenance. Any web page can put `INTERNAL_MIME` on the clipboard in its
  * own copy handler, with a mention whose text names one person and whose ID
@@ -262,33 +262,4 @@ export const parseInternal = (raw: string, safeUrl: UrlPolicy): PastedContent | 
 export const readInternal = (raw: string, safeUrl: UrlPolicy, clipboard: InternalClipboard = documentClipboard): PastedContent | null => {
   const body = clipboard.verify(raw)
   return body === null ? null : parseInternal(body, safeUrl)
-}
-
-/**
- * Paste without HTML parsing, when that decides it: plain paste, the
- * composer's own verified payload, or no usable HTML. Returns `null` when the
- * HTML has to be parsed (`./paste`'s `sanitizePaste`, loaded on first use);
- * the result then equals what `sanitizePaste` returns.
- */
-export const quickPaste = (
-  content: ClipboardContent,
-  options: { safeUrl: UrlPolicy; plain?: boolean; clipboard?: InternalClipboard; maxHtmlLength?: number },
-): PastedContent | null => {
-  if (!options.plain && content.internal) {
-    const internal = readInternal(content.internal, options.safeUrl, options.clipboard)
-    if (internal) return internal
-  }
-  const usableHtml = !options.plain && content.html && content.html.length <= (options.maxHtmlLength ?? MAX_INTERNAL_LENGTH)
-  if (usableHtml) return null
-  return plainContent(content)
-}
-
-/** The plain-text fallback `sanitizePaste` ends with. */
-export const plainContent = (content: ClipboardContent): PastedContent => {
-  const plain = content.text ?? ""
-  if (plain === "" && content.html && !content.text) {
-    // HTML only, too big or unparseable: nothing safe to insert.
-    return { text: "", entities: [] }
-  }
-  return { text: normalizeText(plain).text, entities: [] }
 }

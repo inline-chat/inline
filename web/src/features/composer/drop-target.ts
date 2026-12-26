@@ -17,8 +17,6 @@ import { type ReadSignal, signal } from "@inline/reactive"
 export type DropTargetOptions = {
   /** Files dropped on the pane. */
   readonly onFiles: (files: readonly File[]) => void
-  /** False while the pane cannot take files (editing a message, no chat). Default always. */
-  readonly enabled?: () => boolean
 }
 
 /** The parts of a drag event the controller reads. */
@@ -34,12 +32,10 @@ const carriesFiles = (event: DragFacts): boolean => {
 export class DropTarget {
   readonly #active = signal(false)
   readonly #onFiles: (files: readonly File[]) => void
-  readonly #enabled: () => boolean
   #depth = 0
 
   constructor(options: DropTargetOptions) {
     this.#onFiles = options.onFiles
-    this.#enabled = options.enabled ?? (() => true)
   }
 
   /** True while files are dragged over the pane: show the overlay. */
@@ -55,13 +51,13 @@ export class DropTarget {
       this.#active.set(false)
     }
     const onEnter = (event: DragEvent) => {
-      if (!carriesFiles(event) || !this.#enabled()) return
+      if (!carriesFiles(event)) return
       event.preventDefault()
       this.#depth += 1
       this.#active.set(true)
     }
     const onOver = (event: DragEvent) => {
-      if (!carriesFiles(event) || !this.#enabled()) return
+      if (!carriesFiles(event)) return
       event.preventDefault()
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"
       if (!this.#active.peek()) this.#active.set(true)
@@ -73,7 +69,7 @@ export class DropTarget {
     }
     const onDrop = (event: DragEvent) => {
       reset()
-      if (!carriesFiles(event) || event.defaultPrevented || !this.#enabled()) return
+      if (!carriesFiles(event) || event.defaultPrevented) return
       event.preventDefault()
       const files = event.dataTransfer ? transferFiles(event.dataTransfer) : []
       if (files.length > 0) this.#onFiles(files)

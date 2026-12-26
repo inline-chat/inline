@@ -12,8 +12,8 @@
 
 import type { ComposerClassNames } from "@inline/composer"
 import { attach, createModel } from "@inline/reactive/solid"
-import { LazyContextMenu } from "@inline/ui"
-import { CloseIcon, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
+import { ContextMenuController } from "@inline/ui"
+import { CloseIcon, IconButton, MenuContent, sx } from "@inline/ui/solid"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -21,13 +21,16 @@ import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { Dynamic, type JSX } from "@solidjs/web"
+import type { JSX } from "@solidjs/web"
 import { children, createUniqueId, Show } from "solid-js"
-import { AttachButton, AttachmentStrip } from "./AttachmentStrip"
+import { AttachButton } from "./AttachButton"
+import { AttachmentStrip } from "./AttachmentStrip"
 import type { ComposerAttachments } from "./attachments"
+import { AutocompletePopup } from "./AutocompletePopup"
 import { composerSize } from "./composer.stylex"
 import { MicIcon, PendingIcon, SendIcon, SilentIcon } from "./icons"
 import type { ComposerModel } from "./model"
+import { RecordingControls } from "./RecordingControls"
 import { sendShortcut } from "./text"
 
 export type ComposerViewProps = {
@@ -47,8 +50,7 @@ export type ComposerViewProps = {
   attachments?: ComposerAttachments
   /**
    * What stands at the end of the field while there is nothing to send (the
-   * emoji button); Send takes its place, as on the Mac. The caller gives it
-   * Send's size from the first frame, so nothing moves when its code arrives.
+   * emoji button); Send takes its place, as on the Mac.
    */
   trailing?: JSX.Element
   /** Round buttons between the field and the microphone (the agent's stop button). Out of sight while recording. */
@@ -117,22 +119,8 @@ function Composer(props: ComposerViewProps) {
         <Show when={recording() ? undefined : props.model.voice}>{(voice) => <MicButton model={props.model} voice={voice()} />}</Show>
       </div>
       <ErrorLine model={props.model} id={errorId} />
-      <AutocompleteLayer model={props.model} />
+      <AutocompletePopup model={props.model} />
     </div>
-  )
-}
-
-/** The autocomplete popup, once its chunk (cursor and view) is here: loaded on the first trigger. */
-function AutocompleteLayer(props: { model: ComposerModel }) {
-  return (
-    <Show when={props.model.autocomplete.chunk.get()?.AutocompletePopup}>
-      {(Popup) => (
-        // Keyed: the popup attaches the cursor's listbox once.
-        <Show when={props.model.autocomplete.cursor.get()} keyed>
-          {(cursor) => <Dynamic component={Popup()} model={props.model} cursor={cursor} />}
-        </Show>
-      )}
-    </Show>
   )
 }
 
@@ -185,9 +173,8 @@ function FieldEnd(props: { model: ComposerModel; trailing?: JSX.Element }) {
       <Show when={!recording() && (ready() || !trailing())}>
         <SendButton model={props.model} />
       </Show>
-      {/* Here before a recording starts: its code comes with the recorder's. */}
-      <Show when={recording() ? props.model.voice?.Controls.get() : undefined} keyed>
-        {(Controls) => <Controls model={props.model} voice={props.model.voice!} />}
+      <Show when={recording() ? props.model.voice : undefined}>
+        {(voice) => <RecordingControls model={props.model} voice={voice()} />}
       </Show>
     </>
   )
@@ -203,7 +190,7 @@ function SendButton(props: { model: ComposerModel }) {
   const menu = createModel(() => {
     const toggle = props.model.silent
     if (!toggle) return undefined
-    return new LazyContextMenu({
+    return new ContextMenuController({
       label: "Send options",
       items: () => [
         {
@@ -240,7 +227,7 @@ function SendButton(props: { model: ComposerModel }) {
         }}
         style={[styles.send, canSend() || sending() ? styles.sendReady : styles.sendIdle]}
       />
-      {menu ? <LazyMenuContent menu={menu} /> : null}
+      {menu ? <MenuContent menu={menu.menu} /> : null}
     </>
   )
 }

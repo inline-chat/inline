@@ -33,19 +33,16 @@ import {
 } from "@inline/reactive"
 import {
   combineParts,
-  Lazy,
-  LazyContextMenu,
-  menuKit,
+  ContextMenuController,
   systemClock,
   Timer,
   type Clock,
   type MenuEntry,
-  type MenuKitSource,
   type Part,
 } from "@inline/ui"
 import { detectOS, type OpenIntent, type OS } from "@inline/view"
 import type { SidebarItem, SidebarMode, SidebarModel, SidebarPlace } from "@inline/view/features"
-import { toMenuEntries, type SidebarAction, type SidebarActions } from "./actions"
+import { toMenuEntries, type SidebarActions } from "./actions"
 import { sameActivityStatus, type SidebarActivityStatus, type SidebarTypingSource } from "./activity"
 import {
   contentHeight,
@@ -79,7 +76,7 @@ import {
   type OpenIntentMap,
 } from "./keyboard"
 import { LIST_LABEL } from "./labels"
-import type { Arrangement } from "./reorder"
+import { dragRow, type Arrangement } from "./reorder"
 import { assignSlots, enteringKeys, type SlotKeys } from "./slots"
 import { TitleTypeahead } from "./typeahead"
 
@@ -110,9 +107,6 @@ export type SidebarCallbacks = {
   readonly onMove?: (item: SidebarItem, place: SidebarPlace) => Promise<boolean>
 }
 
-/** Dragging rows: its code comes at the first press on one, or earlier when warmed. */
-export const sidebarReorder = new Lazy(() => import("./reorder"))
-
 export type SidebarControllerOptions = {
   readonly model: SidebarSource
   readonly density?: SidebarDensity
@@ -134,8 +128,6 @@ export type SidebarControllerOptions = {
   /** Assumed before the scroller is measured, so the first render covers a tall window. */
   readonly initialViewportHeight?: number
   readonly label?: string
-  /** Where the context menu's code comes from, and the code of `actions` when that loads too. Default the kit's shared menu chunk. */
-  readonly menuKit?: MenuKitSource
 }
 
 /** How long the pointer rests on a row before its chat loads: rows it only crosses load nothing. */
@@ -213,18 +205,14 @@ export class SidebarController {
   readonly contentHeight: ReadSignal<number>
   /** Prominent unread rows below the viewport. Tracking starts after the first paint. */
   readonly unreadBelow: ReadSignal<UnreadBelow>
-  /**
-   * The row menu. Its code (the kit's menu) loads on the first secondary
-   * click or when warmed; the request is kept until then.
-   */
-  readonly contextMenu: LazyContextMenu
+  /** The row menu. */
+  readonly contextMenu: ContextMenuController
   /** The row the context menu is open for. */
   readonly contextKey: ReadSignal<RowKey | undefined>
 
   #callbacks: SidebarCallbacks = {}
   readonly #activitySignals = new Map<RowKey, ReadSignal<SidebarActivityStatus | undefined>>()
   readonly #ready: ReadSignal<boolean>
-  readonly #menuKit: MenuKitSource
   readonly #scrollTop = signal(0)
   readonly #viewportHeight: Signal<number>
   readonly #focused = signal<RowKey | undefined>(undefined)
@@ -269,7 +257,6 @@ export class SidebarController {
     this.label = options.label ?? LIST_LABEL
     this.listId = `sidebar-list-${nextListId++}`
     this.#ready = options.ready ?? computed(() => true)
-    this.#menuKit = options.menuKit ?? menuKit
     this.#viewportHeight = signal(options.initialViewportHeight ?? 900)
     this.#typeahead = new TitleTypeahead(options.clock ? { clock: options.clock } : {})
     this.#unreadTimer = new Timer(options.clock ?? systemClock)
@@ -391,16 +378,13 @@ export class SidebarController {
       { equals: sameUnreadBelow },
     )
 
-    this.contextMenu = new LazyContextMenu({
+    this.contextMenu = new ContextMenuController({
       label: "Chat actions",
-      kit: this.#menuKit,
       items: () => this.#menuEntries(),
       shouldOpen: (event) => this.#shouldOpenMenu(event),
       onOpenChange: (open) => {
         if (!open) this.#contextKey.set(undefined)
       },
-      // The menu's code did not load: the request is dropped, so is the row's ring.
-      onLoadError: () => this.#contextKey.set(undefined),
     })
 
     // Position, number and tab-index every mounted row when the list, the
@@ -708,18 +692,7 @@ export class SidebarController {
   close(key: RowKey): boolean {
     const item = this.model.item(key).peek()
     if (!item || !untracked(() => this.closable(item))) return false
-    const actions = untracked(() => this.#callbacks.actions?.(item))
-    if (actions) return this.#runClose(actions)
-    // The list's code is on its way: the row closes when it is here.
-    void this.#menuKit.load().then(
-      () => this.#runClose(untracked(() => this.#callbacks.actions?.(item)) ?? []),
-      () => {},
-    )
-    return true
-  }
-
-  #runClose(actions: readonly SidebarAction[]): boolean {
-    const action = actions.find((entry) => entry.id === "close")
+    const action = untracked(() => this.#callbacks.actions?.(item))?.find((entry) => entry.id === "close")
     if (!action || (action.kind !== undefined && action.kind !== "action")) return false
     action.run()
     return true
@@ -732,7 +705,7 @@ export class SidebarController {
   targetMenu(key: RowKey): boolean {
     const actions = this.#callbacks.actions
     const item = this.model.item(key).peek()
-    if (!actions || !item || actions(item)?.length === 0) return false
+    if (!actions || !item || actions(item).length === 0) return false
     this.#contextKey.set(key)
     return true
   }
@@ -1100,10 +1073,8 @@ export class SidebarController {
       this.focusKey(key)
       this.activate(key, "here", "pointer")
     }
-    let lastPress: PointerEvent | undefined
     const onPointerDown = (event: PointerEvent) => {
       this.#endDrag?.()
-      lastPress = event
       const move = this.#callbacks.onMove
       const key = this.#keyFromTarget(event.target)
       const row = key !== undefined && this.#elementOf(key)
@@ -1124,12 +1095,7 @@ export class SidebarController {
         arrange: (arrangement: Arrangement | undefined) => this.#arranged.set(arrangement),
         move,
       }
-      void sidebarReorder.load().then(
-        (code) => {
-          if (this.#listbox === element && lastPress === event) this.#endDrag = code.dragRow(host, key, event, grab)
-        },
-        () => {},
-      )
+      this.#endDrag = dragRow(host, key, event, grab)
     }
     let resting: RowKey | undefined
     const restOn = (key: RowKey | undefined) => {
@@ -1219,6 +1185,6 @@ export class SidebarController {
     const item: SidebarItem | undefined = this.model.item(key).get()
     const actions = this.#callbacks.actions
     if (!item || !actions) return []
-    return toMenuEntries(untracked(() => actions(item)) ?? [])
+    return toMenuEntries(untracked(() => actions(item)))
   }
 }

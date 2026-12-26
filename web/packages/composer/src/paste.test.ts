@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "vitest"
-import { constantTimeEqual, createInternalClipboard, hmacSha256, sha256 } from "./internal"
-import { contentToHtml, defaultHtmlParser, parseInternal, sanitizePaste, serializeInternal, type PastedContent } from "./paste"
+import { constantTimeEqual, createInternalClipboard, hmacSha256, parseInternal, type PastedContent, serializeInternal, sha256 } from "./internal"
+import { contentToHtml, defaultHtmlParser, sanitizePaste } from "./paste"
 
 /** The test URL policy: http, https and mailto only. The app's real one lives in chat-ui. */
 const safeUrl = (raw: string): string | null => {
@@ -164,11 +164,6 @@ describe("sanitizePaste: plain text and fallbacks", () => {
 
   it("falls back to plain text when the HTML cannot be parsed", () => {
     expect(sanitizePaste({ html: "<b>x</b>", text: "plain" }, { safeUrl, parseHtml: () => null }).text).toBe("plain")
-  })
-
-  it("falls back to plain text for oversized HTML", () => {
-    const out = sanitizePaste({ html: `<b>${"x".repeat(100)}</b>`, text: "plain" }, { safeUrl, maxHtmlLength: 50 })
-    expect(out.text).toBe("plain")
   })
 
   it("falls back to plain text when the HTML has no text", () => {

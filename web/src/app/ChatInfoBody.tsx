@@ -7,9 +7,8 @@
  *
  * The media tabs use the session's media layer (`ShellModel.mediaSources`,
  * the same one the message lists use, so a thumbnail held by both is
- * fetched once; this chunk imports its factory, which the bundler shares
- * with the content chunk), open photos and videos in the app's viewer, and
- * save files through the downloads the message lists use.
+ * fetched once), open photos and videos in the app's viewer, and save files
+ * through the downloads the message lists use.
  */
 
 import type { ChatID } from "@inline/ids"
@@ -20,8 +19,6 @@ import { ChatInfoMissing, ChatInfoPane, createChatInfoModel, type ChatInfoModel 
 import { ThreadDraft, ThreadSettings } from "../features/account-panes"
 import type { ChatRow } from "@inline/core-protocol"
 import { createMemo, Show } from "solid-js"
-import { FileDownloads } from "../features/chat/download"
-import { createCoreMediaSources } from "../features/media/sources"
 import { chatInfoOptions } from "./chat-info-pane"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
@@ -48,9 +45,9 @@ export function ChatInfoBody(props: {
         toast,
         model: () => made,
         media: {
-          sources: () => shell.mediaSources(() => createCoreMediaSources({ client: session.client })),
+          sources: () => shell.mediaSources,
           ...(shell.mediaViewer ? { openMedia: (input, rows, sources) => void shell.mediaViewer?.open({ input, rows, sources }) } : {}),
-          downloads: shell.fileDownloads(FileDownloads),
+          downloads: shell.downloads,
           // App links open in the app, as in messages; others in a new tab through the platform's allowlist.
           openLink: (url) => {
             const destination = services.parseAppLink(url)
@@ -93,7 +90,7 @@ export function ChatInfoBody(props: {
               session={session()}
               chatId={props.chatId}
               draft={draft}
-              emoji={props.shell.emoji}
+              emoji={props.shell.emoji.services}
               renaming={props.shell.renaming}
               onDeleted={(title) => void props.shell.toasts.show({ duration: 4000, title })}
             />

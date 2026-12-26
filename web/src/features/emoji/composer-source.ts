@@ -40,7 +40,7 @@ import type { SkinTone } from "./tone"
 export type EmojiSuggestion = ComposerSuggestion & { readonly emoji: string; readonly info: EmojiInfo }
 
 export type EmojiSuggestOptions = {
-  readonly services: Pick<EmojiServices, "loader" | "usage" | "support">
+  readonly services: Pick<EmojiServices, "loader" | "usage" | "support" | "warm">
   /** Rows. Default 8. */
   readonly limit?: number
   /** Shortest query that searches. Default 1, as on the Mac. */
@@ -54,17 +54,12 @@ export type EmojiSuggest = {
   readonly suggest: (trigger: Trigger) => readonly EmojiSuggestion[]
   /** Rows for a query (the text after `:`). */
   rows(query: string): readonly EmojiSuggestion[]
-  /**
-   * Count an accepted row for frecency (`ComposeEmojiAutocompleteProvider.recordSelection`).
-   * Each row's `onAccept` already does this when the composer accepts it.
-   */
-  recordAccepted(emoji: string): void
 }
 
 const none: readonly EmojiSuggestion[] = Object.freeze([])
 
 export const createEmojiSuggest = (options: EmojiSuggestOptions): EmojiSuggest => {
-  const { loader, usage, support } = options.services
+  const { loader, usage, support, warm } = options.services
   const limit = options.limit ?? 8
   const minQueryLength = Math.max(1, options.minQueryLength ?? 1)
   const defer = options.defer ?? ((fn: () => void) => queueMicrotask(fn))
@@ -91,13 +86,16 @@ export const createEmojiSuggest = (options: EmojiSuggestOptions): EmojiSuggest =
     return suggestion
   }
 
+  let warmed = false
   const rows = (query: string): readonly EmojiSuggestion[] => {
     if (query.length < minQueryLength) return none
-    const engine = loader.engine.get()
-    if (!engine) {
-      if (loader.status.peek() === "idle") defer(() => void loader.load().catch(() => undefined))
-      return none
+    // Also with the table here already: the first use checks which emoji this device draws.
+    if (!warmed) {
+      warmed = true
+      defer(() => void warm().catch(() => (warmed = false)))
     }
+    const engine = loader.engine.get()
+    if (!engine) return none
     usage.revision.get()
     support.revision.get()
     const tone = usage.skinTone.get()
@@ -113,6 +111,5 @@ export const createEmojiSuggest = (options: EmojiSuggestOptions): EmojiSuggest =
   return {
     suggest: (trigger) => (trigger.kind === "emoji" ? rows(trigger.query) : none),
     rows,
-    recordAccepted: (emoji) => usage.record(emoji),
   }
 }

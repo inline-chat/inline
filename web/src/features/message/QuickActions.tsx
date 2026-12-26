@@ -1,8 +1,7 @@
 /**
  * The buttons a message shows while the pointer or the keyboard is on it
- * (Mac `MessageQuickActionsView`). Not part of the first download: rows get
- * them through `MessageRowContext.quickActions` once the content code is
- * there. State lives in `MessageActionsController` (actions.ts).
+ * (Mac `MessageQuickActionsView`). State lives in `MessageActionsController`
+ * (actions.ts).
  */
 
 import * as stylex from "@stylexjs/stylex"
@@ -22,7 +21,7 @@ const rectOf = (element: Element): Rect => {
   return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
 }
 
-export type QuickActionsProps = {
+type QuickActionsProps = {
   rowId: MessageRowId
   controller: MessageActionsController
   /** The bubble's side. */

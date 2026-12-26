@@ -15,8 +15,6 @@
  * (a bisection for the edge rows, then walks by item kind) and writing a
  * transform, once a frame at most. Nothing here moves the scroll offset or
  * changes a row's size, so the timeline's compensation never sees it.
- *
- * A chunk of its own (`TimelineView.tsx` loads it with the first list).
  */
 
 import { effect, signal, type ReadSignal } from "@inline/reactive"
@@ -280,7 +278,7 @@ export const createStickyChrome = (
 
 const dayOf = (item: TimelineItem): string | undefined => (item.kind === "unread" ? undefined : item.dayKey)
 
-/** The header over the list (`TimelineView` renders it once this chunk is here). `render` draws the day of a section. */
+/** The header over the list. `render` draws the day of a section. */
 export function StickyLayer(props: { surface: TimelineSurface; render: ((section: Accessor<TimelineItem>) => JSX.Element) | undefined }) {
   // The surface is fixed for the timeline's life, so the chrome is made once.
   // It subscribes to nothing until its part is attached; the part's cleanup lets go.

@@ -9,16 +9,15 @@
  * Query parameters set the starting state for screenshots:
  *   lab-messages.html?theme=dark&dir=rtl&counts=1
  *
- * `globalThis.__messageLab` is the lab: `state()` reads the row menu (code
- * loaded, waiting, open, items with `aria-label` and `aria-keyshortcuts`),
- * the reaction chips (name, tooltip, pressed) and the picker anchor;
- * `menuDelay = ms` then `rightClick(rowId)` checks a request made before the
- * menu's code arrives; `warmMenu()`, `loadEmojiNames()`, `closePicker()`.
+ * `globalThis.__messageLab` is the lab: `state()` reads the row menu (open,
+ * items with `aria-label` and `aria-keyshortcuts`), the reaction chips
+ * (name, tooltip, pressed) and the picker anchor; `rightClick(rowId)`,
+ * `loadEmojiNames()`, `closePicker()`.
  */
 
 import { attach } from "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
-import { highlightTextDocument, personPhoto } from "@inline/chat-ui"
+import { personPhoto } from "@inline/chat-ui"
 import type { MessageRow } from "@inline/core-protocol"
 import type { TimelineItem } from "@inline/timeline"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -40,7 +39,6 @@ import {
   slottedContent,
   UnreadLineRow,
 } from "../../features/message"
-import { QuickActions } from "../../features/message/QuickActions"
 import { createContentEnv, MessageContent } from "../../features/content"
 import { STREAM_ROW_ID, userById, VIEWER_ID } from "./fixtures"
 import { exposeLab, MessageLab } from "./lab-model"
@@ -175,10 +173,8 @@ const contextFor = (isDM: boolean): MessageRowContext => {
       isDM,
       handlers,
       actions: lab.actions,
-      quickActions: () => QuickActions,
       content,
       highlightRangesFor,
-      highlightText: () => highlightTextDocument,
       emojiEngine: lab.emoji.engine,
       viewerId: VIEWER_ID,
     }

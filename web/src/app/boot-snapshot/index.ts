@@ -15,8 +15,6 @@ export {
   type SnapshotProblem,
 } from "./format"
 export { eraseBootSnapshot, readBootSnapshot, writeBootSnapshot, type BootSnapshotRead, type SnapshotStorage } from "./storage"
-// `./capture` is a chunk of its own (`view-chunks.ts`): only its types here.
-export type { Capture, CaptureOptions, captureBootSnapshot } from "./capture"
 export { provisionalData } from "./restore"
 export { DeferredEndpoint } from "./deferred-endpoint"
 export { PENDING_TOKEN, hintedAuthStore } from "./hinted-auth"

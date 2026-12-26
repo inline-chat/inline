@@ -1,10 +1,7 @@
 /**
  * What message actions open above the page: the reaction picker, the
  * Forward picker and the confirmation alert (a delete, a bot button with a
- * confirm step), rendered once by `MessageActionLayers.tsx`. In the layers
- * chunk (`src/app/layers-chunk.ts`), with the kit's popover and dialog, warmed
- * right after the first paint; `MessageActions` holds what is asked before it
- * is here.
+ * confirm step), rendered once by `MessageActionLayers.tsx`.
  *
  * - Nothing runs until the user answers. Closing without an answer (Cancel,
  *   Escape, the session ending) declines.
@@ -21,58 +18,17 @@ import type { MessageTarget } from "@inline/view/features"
 import { albumTargets } from "./albums"
 import type { ConfirmRequest, MessageLayersHost, PickerAnchors } from "./message-actions"
 
-/** The few reactions the picker offers until the emoji picker's code is there (first use right after load). */
-export const QUICK_REACTIONS: readonly string[] = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "✅"]
-
 export const deleteConfirmText = {
   title: "Delete message?",
   description: "It will be deleted for everyone in this chat. This can't be undone.",
   confirmLabel: "Delete",
 } as const
 
-type LayerCallbacks = { pickerClosed(): void; confirmClosed(): void; forwardClosed(): void; anchor(): Rect | null }
-
-/** The kit's controllers for the layers. */
-export type LayerControllers = {
-  readonly picker: PopoverController
-  readonly confirm: DialogController
-  readonly forward: DialogController
-}
-
-const kitControllers = (callbacks: LayerCallbacks): LayerControllers => ({
-  picker: new PopoverController({
-    placement: "top-start",
-    offset: 6,
-    role: "dialog",
-    label: "Add reaction",
-    anchor: callbacks.anchor,
-    onOpenChange: (open) => {
-      if (!open) callbacks.pickerClosed()
-    },
-  }),
-  confirm: new DialogController({
-    role: "alertdialog",
-    label: "Confirm",
-    onOpenChange: (open) => {
-      if (!open) callbacks.confirmClosed()
-    },
-  }),
-  forward: new DialogController({
-    role: "dialog",
-    label: "Forward",
-    // The chat filter first, as on the Mac and in Telegram: type a name and press Return.
-    initialFocus: () => forwardSearchField(),
-    onOpenChange: (open) => {
-      if (!open) callbacks.forwardClosed()
-    },
-  }),
-})
-
 /** The Forward dialog's search field, once it is in the page. */
 const forwardSearchField = (): HTMLElement | null =>
   typeof document === "undefined" ? null : document.querySelector<HTMLElement>("input[data-forward-search]")
 
-export class MessageLayers implements LayerControllers {
+export class MessageLayers {
   readonly picker: PopoverController
   readonly confirm: DialogController
   readonly forward: DialogController
@@ -92,25 +48,40 @@ export class MessageLayers implements LayerControllers {
   /** The list holding the open picker's anchor. */
   #anchored: PickerAnchors | undefined
 
-  constructor(host: MessageLayersHost, controllers: (callbacks: LayerCallbacks) => LayerControllers = kitControllers) {
+  constructor(host: MessageLayersHost) {
     this.#host = host
-    const { picker, confirm, forward } = controllers({
-      pickerClosed: () => {
+    this.picker = new PopoverController({
+      placement: "top-start",
+      offset: 6,
+      role: "dialog",
+      label: "Add reaction",
+      anchor: () => this.#pickerAnchor,
+      onOpenChange: (open) => {
+        if (open) return
         this.#pickerTarget.set(undefined)
         this.#releaseAnchor()
       },
-      forwardClosed: () => this.#forwardTargets.set(undefined),
-      confirmClosed: () => {
+    })
+    this.confirm = new DialogController({
+      role: "alertdialog",
+      label: "Confirm",
+      onOpenChange: (open) => {
+        if (open) return
         // Closed without the confirm button (Cancel, Escape, the session ending): declined.
         const pending = this.#pending.peek()
         this.#pending.set(undefined)
         pending?.cancel?.()
       },
-      anchor: () => this.#pickerAnchor,
     })
-    this.picker = picker
-    this.confirm = confirm
-    this.forward = forward
+    this.forward = new DialogController({
+      role: "dialog",
+      label: "Forward",
+      // The chat filter first, as on the Mac and in Telegram: type a name and press Return.
+      initialFocus: () => forwardSearchField(),
+      onOpenChange: (open) => {
+        if (!open) this.#forwardTargets.set(undefined)
+      },
+    })
   }
 
   /** Ask in the confirmation alert; `run` on confirm, `cancel` otherwise. A new question replaces an open one (declining it). */

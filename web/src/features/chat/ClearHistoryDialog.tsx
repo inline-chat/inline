@@ -1,7 +1,6 @@
 /**
- * The "Delete History for Everyone" dialog (`clear-history.ts`). The toolbar
- * loads this module when Delete History is chosen and mounts
- * `ClearHistoryLauncher`, which opens the dialog at once.
+ * The "Delete History for Everyone" dialog (`clear-history.ts`).
+ * `ClearHistoryLauncher` opens it at once when it is mounted.
  */
 
 import type { ChatID } from "@inline/ids"

@@ -16,7 +16,7 @@
  *     the initial bundle), the sign-in model factory, the sign-out
  *  7. the runtime (`AppModel` and per-session wiring), the window keyboard,
  *     the focus guard, the appearance commands
- *  8. view chunks requested for the phase; work deferred until after the
+ *  8. the views that load on their own, the phase's requested; work deferred until after the
  *     first paint (`warmup.ts`); the services object
  *  9. in development, `globalThis.__inlineApp`
  */
@@ -48,7 +48,6 @@ import { AppRuntime } from "./runtime"
 import type { AppServices, AppViews } from "./services"
 import { createAuthFlows, LazySignIn } from "./signin-loader"
 import { queueAccountStorageSweep } from "./storage-sweep"
-import { chunkImporters, firstPaint, type ChunkName } from "./view-chunks"
 import { loadable } from "./views"
 import { logUncaught } from "./uncaught"
 import { Warmup } from "./warmup"
@@ -139,7 +138,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   // The service worker registers after the first paint (it is not needed to
   // paint, and registering competes with it). Its module is loaded then too.
   warmup.add(async () => {
-    const { registerServiceWorker } = await chunkImporters.serviceWorker()
+    const { registerServiceWorker } = await import("../sw/register")
     registerServiceWorker({
       enabled: import.meta.env.PROD,
       buildId: BUILD_ID,
@@ -148,11 +147,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       hasUnsavedWork: () => runtimeRef?.unsavedWork.has() ?? true,
       onError: (error) => log.warn("service worker", { error }),
     })
-  })
-  // Reads the screen for the next start: nothing is saved before the first paint.
-  let snapshotCapture: typeof import("./boot-snapshot/capture") | undefined
-  warmup.add(async () => {
-    snapshotCapture = await chunkImporters.snapshotCapture()
   })
 
   // Development only: a seeded demo account against a simulated server, no sign-in.
@@ -198,7 +192,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   window.addEventListener("storage", (event) => preferences.storageChanged(event))
 
   // The sign-in model, the API client and the sign-out flow load on first use.
-  const authFlows = createAuthFlows({ authStore, storage: () => browserStorage ?? null, load: chunkImporters.authFlows })
+  const authFlows = createAuthFlows({ authStore, storage: () => browserStorage ?? null })
   // The account's data is erased by the app model when the auth store reports the end,
   // so the flow's own erase hook is not passed.
   const signOut = demoUserId
@@ -287,7 +281,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     bootSnapshot: {
       ...(snapshotRead.kind === "snapshot" ? { initial: snapshotRead.snapshot } : {}),
       scheduler,
-      capture: () => snapshotCapture?.captureBootSnapshot,
       elapsed: () => performance.now(),
     },
     opener: (destination) => {
@@ -303,9 +296,9 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
         let ended = false
         let detach: (() => void) | undefined
         warmup.add(async () => {
-          const chunk = await chunkImporters.notifications()
+          const { attachMessageNotifications } = await import("./notifications-chunk")
           if (ended) return
-          detach = chunk.attachMessageNotifications({
+          detach = attachMessageNotifications({
             session,
             platform,
             role: current.role,
@@ -329,32 +322,21 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
   for (const spec of appearanceCommands(appearance)) runtime.app.registry.register(spec)
 
-  // The chunks (view-chunks.ts, which the bundle measurement reads too).
   const views: AppViews = {
-    signIn: loadable(() => chunkImporters.signIn().then((module) => module.SignInPage)),
-    shell: loadable(() => chunkImporters.shell().then((module) => module.Shell)),
-    quickSearch: loadable(chunkImporters.quickSearch),
-    settings: loadable(chunkImporters.settings),
-    accountPanes: loadable(chunkImporters.accountPanes),
-    content: loadable(chunkImporters.content),
-    find: loadable(chunkImporters.find),
-    mentions: loadable(chunkImporters.mentions),
-    attachments: loadable(chunkImporters.attachments),
-    chatInfo: loadable(chunkImporters.chatInfo),
-    mediaViewer: loadable(chunkImporters.mediaViewer),
-    layers: loadable(chunkImporters.layers),
+    signIn: loadable(() => import("./signin-chunk").then((module) => module.SignInPage)),
+    shell: loadable(() => import("./Shell").then((module) => module.Shell)),
+    quickSearch: loadable(() => import("./quick-search-chunk")),
+    settings: loadable(() => import("./settings-chunk")),
+    accountPanes: loadable(() => import("./account-panes-chunk")),
+    chatInfo: loadable(() => import("./chat-info-chunk")),
+    mediaViewer: loadable(() => import("../features/chat/media-viewer-chunk")),
   }
-  // What each phase needs before its first paint (`firstPaint`): the shell, or the sign-in
-  // screen and the flows (which `LazySignIn` also starts; the same load).
-  const firstPaintLoads: Partial<Record<ChunkName, () => Promise<unknown>>> = {
-    shell: () => views.shell.load(),
-    signIn: () => views.signIn.load(),
-    authFlows: () => authFlows().catch(() => undefined),
-  }
+  // The sign-in screen, and the flows (which `LazySignIn` also starts; the same load).
+  const loadSignIn = () => Promise.all([views.signIn.load(), authFlows().catch(() => undefined)])
   effect(() => {
-    const phase = runtime.app.phase.get()
-    if (phase.kind !== "signedIn" && phase.kind !== "signedOut") return
-    for (const name of firstPaint[phase.kind]) void firstPaintLoads[name]?.()
+    const { kind } = runtime.app.phase.get()
+    if (kind === "signedIn") void views.shell.load()
+    else if (kind === "signedOut") void loadSignIn()
   })
 
   const services: AppServices = {
@@ -406,7 +388,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     frames: browserFrames,
     nextFrame: (fn) => void requestAnimationFrame(() => fn()),
     codeLength: CODE_LENGTH,
-    emoji: { services: chunkImporters.emoji, pickers: chunkImporters.emojiPickers },
   }
 
   if (import.meta.env.DEV || __INLINE_DEMO__) {

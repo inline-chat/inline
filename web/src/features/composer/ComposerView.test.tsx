@@ -2,7 +2,7 @@
 /**
  * The composer view over the real model: the surface is attached, typing
  * updates only the placeholder and the send button (no component runs),
- * and the autocomplete popup appears with its chunk and follows the cursor.
+ * and the autocomplete popup appears and follows the cursor.
  * No untracked-read reports from Solid.
  */
 import type { SendOutcome } from "@inline/composer"
@@ -11,9 +11,7 @@ import { manualTime, signal } from "@inline/reactive"
 import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ComposerSuggestion } from "./autocomplete"
-import * as autocompleteChunk from "./autocomplete-chunk"
 import { ComposerView } from "./ComposerView"
-import { RecordingControls } from "./RecordingControls"
 import { createComposerModel, type ComposerModel } from "./model"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
@@ -51,7 +49,6 @@ type Voice = NonNullable<ComposerModel["voice"]>
 
 const createModel = (options: { voice?: Voice; accept?: boolean } = {}) =>
   (model = createComposerModel({
-    autocompleteChunk: autocompleteChunk,
     clock: manualTime(),
     safeUrl: (url) => url,
     platform: "mac",
@@ -157,7 +154,6 @@ describe("ComposerView", () => {
     const start = vi.fn(async () => state.set("recording"))
     const voice = {
       recorder: { state, elapsed: signal(2_400), level: signal(0) },
-      Controls: signal(RecordingControls),
       error: signal(null),
       start,
       cancel: () => state.set("idle"),

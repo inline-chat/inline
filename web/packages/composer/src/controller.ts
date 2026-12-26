@@ -52,17 +52,14 @@ import {
 } from "./model"
 import { createChatText, type ChatText, type DraftState, type Refused, type SavedDraft, type ShownComposer } from "./chat-text"
 import { keyCommand, type AutocompleteKey, type KeyInput, type Platform, type SendKey } from "./keys"
-import { loadPasteModule, pasteModuleIfLoaded, type PasteModule } from "./clipboard"
 import {
   documentClipboard,
-  plainContent,
-  quickPaste,
   type ClipboardContent,
   type HtmlParser,
   type InternalClipboard,
-  type PastedContent,
   type UrlPolicy,
 } from "./internal"
+import { sanitizePaste } from "./paste"
 
 /**
  * The composer controller: the document, its history and everything around
@@ -150,8 +147,6 @@ export type ComposerOptions = {
    * per browser so its tabs honor each other's copies.
    */
   clipboard?: InternalClipboard
-  /** Loads the HTML paste module. Default `loadPasteModule` (tests inject one). */
-  loadPaste?: () => Promise<PasteModule>
 }
 
 export type ComposerController = ReturnType<typeof createComposerController>
@@ -200,8 +195,6 @@ export const createComposerController = (options: ComposerOptions) => {
   let stored: number | null | undefined = left ? left.stored : options.storedKnown === false ? undefined : null
   /** The start of the document that came back from refused sends, in the order they were sent. */
   let returned = left?.returned ?? ""
-  /** Where the pastes stand that wait for the paste module. */
-  let latePlaces: { from: number; to: number }[] = []
   /** The revision of a text taken over while the message it was typed after is on its way: saved with the answer. */
   let held = left && left.saved !== left.doc.revision ? left.doc.revision : -1
   /** The message with files that is on its way: it keeps the composer until the answer. */
@@ -337,7 +330,7 @@ export const createComposerController = (options: ComposerOptions) => {
     }
     lastSaved = next.revision
     batch(() => {
-      newText()
+      history.set(emptyHistory())
       dismissed.set(null)
       setDoc(next, "model")
     })
@@ -378,7 +371,6 @@ export const createComposerController = (options: ComposerOptions) => {
     if (at !== undefined && next.text[at] !== before.text[at]) dismissed.set(null)
     doc.set(next)
     if (next.revision !== before.revision) {
-      if (latePlaces.length > 0) movePlaces(before, next)
       error.set(null)
       scheduleSave()
     }
@@ -458,8 +450,6 @@ export const createComposerController = (options: ComposerOptions) => {
     synced = current.revision
     sending.set(true)
     withFiles = current
-    // It goes as it is: a paste in it that waits for its formatting stays plain.
-    latePlaces = []
     const shownThen = [...chat.shown]
     const answered = wait()
     const outcome = await settled(request)
@@ -546,7 +536,7 @@ export const createComposerController = (options: ComposerOptions) => {
     lastSaved = cleared.revision
     synced = sent.revision
     returned = ""
-    newText()
+    history.set(emptyHistory())
     reply.set(null)
     dismissed.set(null)
     setDoc(cleared, "model")
@@ -685,7 +675,7 @@ export const createComposerController = (options: ComposerOptions) => {
     }
     lastSaved = next.revision
     batch(() => {
-      newText()
+      history.set(emptyHistory())
       dismissed.set(null)
       setDoc(next, "model")
     })
@@ -703,7 +693,7 @@ export const createComposerController = (options: ComposerOptions) => {
         : createDoc({ revision: current.revision + 1 })
       // Identical to the draft saved before the edit started. A message on its way with files was not saved.
       if (!sending.peek()) lastSaved = restored.revision
-      newText(saved?.history)
+      history.set(saved?.history ?? emptyHistory())
       setDoc(restored, "model")
     })
   }
@@ -717,7 +707,7 @@ export const createComposerController = (options: ComposerOptions) => {
     batch(() => {
       editing.set(target)
       reply.set(null)
-      newText()
+      history.set(emptyHistory())
       setDoc(createDoc({ text: content.text, entities: content.entities ?? [], revision: current.revision + 1 }), "model")
     })
   }
@@ -932,89 +922,17 @@ export const createComposerController = (options: ComposerOptions) => {
   }
 
   // -------------------------------------------------------------------------
-  // Paste and drop. Plain text and the composer's own payloads insert at once.
-  // HTML needs the paste module, loaded on first use: until it is here the
-  // paste is its plain text, which takes its formatting when the module
-  // arrives. Sent, or the chat left, before that, it goes as plain text.
+  // Paste and drop
 
   const clipboard = options.clipboard ?? documentClipboard
-  let pasteModule: PasteModule | null = options.loadPaste ? null : pasteModuleIfLoaded()
-  /** Late pastes, in the order they arrived. */
-  let lateQueue: Promise<void> = Promise.resolve()
-  let latePending = 0
 
-  const parseHtml = (module: PasteModule, content: ClipboardContent) =>
-    module.sanitizePaste(content, {
+  const parse = (content: ClipboardContent, plain = false) =>
+    sanitizePaste(content, {
       safeUrl: options.safeUrl,
+      plain,
       clipboard,
       ...(options.parseHtml ? { parseHtml: options.parseHtml } : {}),
     })
-
-  /** What can be inserted now. `late`: the plain text of HTML the module has to parse. */
-  const parseNow = (content: ClipboardContent, plain: boolean) => {
-    const quick = quickPaste(content, { safeUrl: options.safeUrl, plain, clipboard })
-    if (quick) return { parsed: quick, late: false }
-    pasteModule ??= options.loadPaste ? pasteModule : pasteModuleIfLoaded()
-    return pasteModule ? { parsed: parseHtml(pasteModule, content), late: false } : { parsed: plainContent({ text: content.text ?? "" }), late: true }
-  }
-
-  /** Follow the place of each late paste through a change; one that was changed itself, or went with its text, has none. */
-  const movePlaces = (before: DocState, next: DocState) => {
-    const change = diffText(before.text, next.text, next.selection.focus)
-    if (!change) return
-    const grow = next.text.length - before.text.length
-    latePlaces = latePlaces.filter((place) => {
-      // Typed where a paste with nothing to show yet belongs: that goes in front.
-      if (change.to <= place.from && (change.from < place.from || place.to > place.from)) {
-        place.from += grow
-        place.to += grow
-        return true
-      }
-      return change.from >= place.to
-    })
-  }
-
-  /** The text is another one from here: no late paste has a place in it. */
-  const newText = (steps: History = emptyHistory()) => {
-    history.set(steps)
-    latePlaces = []
-  }
-
-  /** The module formats the plain text at `place`. A paste without any goes in there, or if the place is gone where a refused message would. */
-  const insertLate = (content: ClipboardContent, place: Range) => {
-    const shown = !!content.text
-    latePlaces.push(place)
-    latePending++
-    const done = wait()
-    const module = (options.loadPaste ?? loadPasteModule)()
-    lateQueue = lateQueue
-      .then(() => module)
-      .then((module) => {
-        pasteModule = module
-        const placed = !disposed && latePlaces.includes(place)
-        latePlaces = latePlaces.filter((other) => other !== place)
-        if (shown && !placed) return
-        const parsed = parseHtml(module, content)
-        if (parsed.text === "") return
-        if (!placed) return putBackInChat(createDoc(parsed))
-        const now = doc.peek()
-        const inserted = replaceRange(now, place, parsed)
-        const grow = inserted.text.length - now.text.length
-        const keep = (offset: number) => (offset >= place.to ? offset + grow : offset <= place.from ? offset : place.from + parsed.text.length)
-        const next = setSelection(inserted, { anchor: keep(now.selection.anchor), focus: keep(now.selection.focus) })
-        // One step to undo: the paste itself.
-        if (shown) setDoc(next, "model")
-        else commit(next, "structural")
-      })
-      // The module could not load: the plain text is still the user's.
-      .catch(() => {
-        latePlaces = latePlaces.filter((other) => other !== place)
-      })
-      .finally(() => {
-        latePending--
-        done()
-      })
-  }
 
   /**
    * One address pasted over words links the words, as on the Mac. Another address is replaced
@@ -1034,23 +952,17 @@ export const createComposerController = (options: ComposerOptions) => {
     return url !== null && !fixed && edit((s) => setSelection(setLink(s, url), collapsed(to)), "structural")
   }
 
-  /** Returns true when the paste was taken (inserted now, or queued until the paste module arrives). */
+  /** Returns true when something was pasted. */
   const paste = (content: ClipboardContent, pasteOptions: { plain?: boolean } = {}) => {
     if (!pasteOptions.plain && content.text && linkSelection(content.text)) return true
-    const { parsed, late } = parseNow(content, pasteOptions.plain === true)
-    if (parsed.text !== "") edit((state) => insertContent(state, parsed), "structural")
-    else if (!late) return false
-    if (late) insertLate(content, pastedRange(parsed))
-    return true
+    const parsed = parse(content, pasteOptions.plain)
+    return parsed.text !== "" && edit((state) => insertContent(state, parsed), "structural")
   }
 
-  /** Where `parsed` was just inserted: before the caret. With nothing inserted, the selection. */
-  const pastedRange = (parsed: PastedContent): Range => {
-    const range = selectionRange(doc.peek().selection)
-    return { from: range.from - parsed.text.length, to: range.to }
-  }
-
-  const applyDrop = (parsed: PastedContent, at: number, moveFrom?: Range) => {
+  /** Insert text or content dropped at `at`; `moveFrom` when it was dragged from inside the composer. */
+  const drop = (content: ClipboardContent, at: number, moveFrom?: Range) => {
+    const parsed = parse(content)
+    if (parsed.text === "") return false
     let state = doc.peek()
     let target = at
     if (moveFrom) {
@@ -1062,16 +974,6 @@ export const createComposerController = (options: ComposerOptions) => {
     state = setSelection(state, collapsed(target))
     const point = selectionRange(state.selection)
     return commit(replaceRange(state, point, parsed), "structural")
-  }
-
-  /** Insert text or content dropped at `at`; `moveFrom` when it was dragged from inside the composer. */
-  const drop = (content: ClipboardContent, at: number, moveFrom?: Range) => {
-    const { parsed, late } = parseNow(content, false)
-    if (parsed.text !== "") {
-      if (!applyDrop(parsed, at, moveFrom)) return false
-      if (late) insertLate(content, pastedRange(parsed))
-    } else if (late) insertLate(content, { from: at, to: at })
-    return late || parsed.text !== ""
   }
 
   const dispose = () => {
@@ -1145,10 +1047,6 @@ export const createComposerController = (options: ComposerOptions) => {
     drop,
     /** The composer's own clipboard payload for this content (copy, cut, drag). */
     clipboardPayload: (content: { text: string; entities: readonly ComposerEntity[] }) => clipboard.serialize(content),
-    /** Pastes waiting for the paste module. */
-    hasLatePaste: () => latePending > 0,
-    /** Resolves when every late paste has been inserted (tests, the lab). */
-    latePastes: () => lateQueue,
     pasteFiles: (files: readonly File[]) => {
       if (files.length === 0 || !options.onFiles) return false
       options.onFiles(files)
@@ -1175,7 +1073,7 @@ export const createComposerController = (options: ComposerOptions) => {
         reply.set(null)
         error.set(null)
         dismissed.set(null)
-        newText()
+        history.set(emptyHistory())
         lastOrigin = "model"
         doc.set(next)
       })

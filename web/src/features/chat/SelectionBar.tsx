@@ -1,8 +1,7 @@
 /**
  * Several messages to forward or delete (Mac `MessageSelectionCoordinator`):
  * the selection of one chat's list and the bar that takes the composer's
- * place while it is on. Part of the content chunk: Select is in a message's
- * menu.
+ * place while it is on.
  */
 
 import type { MessageID } from "@inline/ids"

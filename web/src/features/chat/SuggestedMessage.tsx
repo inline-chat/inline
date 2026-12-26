@@ -1,8 +1,7 @@
 /**
  * A bot's suggested next message, where the empty composer's placeholder is
  * (Mac `ComposeSuggestionController`): Tab, or a tap on a touch screen, puts it
- * in the field to edit and send, Escape or typing drops it. Hidden while a sent message is edited. In
- * the content chunk: a suggestion comes from the server, after an agent's turn.
+ * in the field to edit and send, Escape or typing drops it. Hidden while a sent message is edited.
  */
 
 import type { ComposeSuggestionResource } from "@inline/core-protocol"

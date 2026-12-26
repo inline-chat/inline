@@ -6,16 +6,14 @@
  * One controller serves a whole list. It tracks which row is hovered or holds
  * focus by delegated events on the list element, exposes a per-row "active"
  * signal (so a hover change re-renders the two rows involved and nothing
- * else), and owns the single context menu, the UI kit's `LazyContextMenu`:
- * rows bind "open a menu here" through its small trigger, and the menu's code
- * (the kit's menu chunk) loads on the first request or when the app warms it.
+ * else), and owns the single context menu.
  * Mac: `MessageQuickActionsView` is one list-owned accessory;
  * `MessageView.createMessageMenu` builds the menu per message.
  */
 
 import type { MessageRowId } from "@inline/core-protocol"
 import { computed, type ReadSignal, signal } from "@inline/reactive"
-import { detectPlatform, LazyContextMenu, type MenuEntry, type MenuKitSource, type Part, type Rect } from "@inline/ui"
+import { ContextMenuController, detectPlatform, type MenuEntry, type Part, type Rect } from "@inline/ui"
 
 /** Icons the row views know how to draw. */
 export type MessageActionIcon =
@@ -63,10 +61,8 @@ export type MessageAction = {
 /**
  * The actions for a row, in menu order. Called while the menu is built (inside
  * a computed: signals it reads are tracked) and when a row becomes active.
- * Undefined while the list's code is on its way: a menu asked for then opens
- * when `menuKit` has it.
  */
-export type MessageActionsSource = (rowId: MessageRowId) => readonly MessageAction[] | undefined
+export type MessageActionsSource = (rowId: MessageRowId) => readonly MessageAction[]
 
 /** The attribute every message row carries, naming its row ID. */
 export const MESSAGE_ROW_ATTRIBUTE = "data-message-row"
@@ -101,8 +97,6 @@ export type MessageActionsOptions = {
   /** Accessible name of the context menu. Default "Message actions". */
   readonly label?: string
   readonly document?: Document
-  /** Where the menu's code comes from. Default the kit's shared menu chunk; tests pass their own. */
-  readonly menuKit?: MenuKitSource
 }
 
 /** The attribute a quick action button carries, naming its action ID. */
@@ -156,44 +150,36 @@ export class MessageActionsController {
   readonly focusedRowId: ReadSignal<MessageRowId | null> = this.#focused
   /** The reaction picker's anchor while one is open for a row (`setPickerAnchor`). */
   readonly pickerAnchor: ReadSignal<ReactionPickerAnchor | null> = this.#picker
-  /** The shared row menu. Its code loads on the first request (or `warmMenu()`); a request made meanwhile waits. */
-  readonly contextMenu: LazyContextMenu
+  /** The shared row menu. */
+  readonly contextMenu: ContextMenuController
 
   constructor(options: MessageActionsOptions) {
     this.#options = options
-    this.contextMenu = new LazyContextMenu({
+    this.contextMenu = new ContextMenuController({
       label: options.label ?? "Message actions",
       ...(options.document ? { document: options.document } : {}),
-      ...(options.menuKit ? { kit: options.menuKit } : {}),
       items: () => {
         const rowId = this.#menuRow.get()
-        return rowId === null ? [] : menuEntries(options.actionsFor(rowId) ?? [], rowId)
+        return rowId === null ? [] : menuEntries(options.actionsFor(rowId), rowId)
       },
       shouldOpen: (event) => {
         // Links keep the browser's menu (open in new tab, copy link); so do fields.
         if (isLinkOrEditable(event.target)) return false
         const rowId = rowIdOf(event.target)
         if (rowId === null) return false
-        if (options.actionsFor(rowId)?.length === 0) return false
+        if (options.actionsFor(rowId).length === 0) return false
         this.#menuRow.set(rowId)
         return true
       },
       onOpenChange: (open) => {
         if (!open) this.#menuRow.set(null)
       },
-      // The menu's code did not load: the request is dropped, so the row lets go.
-      onLoadError: () => this.#menuRow.set(null),
     })
-  }
-
-  /** Load the menu's code now (the idle lane), so the first secondary click opens synchronously. */
-  warmMenu(): Promise<void> {
-    return this.contextMenu.warm()
   }
 
   /** The actions for a row. */
   actionsFor(rowId: MessageRowId): readonly MessageAction[] {
-    return this.#options.actionsFor(rowId) ?? []
+    return this.#options.actionsFor(rowId)
   }
 
   /**
@@ -234,9 +220,10 @@ export class MessageActionsController {
 
   /** Open the row's menu at a rectangle. From a `button` (the "more" quick action), its next click closes it. */
   openMenu(rowId: MessageRowId, anchor: Rect, options: { keyboard?: boolean; button?: Element } = {}): void {
-    if (options.button && this.contextMenu.isOpenFrom(options.button)) return this.contextMenu.close()
-    if (this.#options.actionsFor(rowId)?.length === 0) return
-    this.contextMenu.close({ restoreFocus: false })
+    const { menu } = this.contextMenu
+    if (options.button && menu.isOpenFrom(options.button)) return menu.close()
+    if (this.#options.actionsFor(rowId).length === 0) return
+    menu.close({ restoreFocus: false })
     this.#menuRow.set(rowId)
     this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false, button: options.button ?? null })
   }

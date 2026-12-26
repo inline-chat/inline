@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import type { MessageRow, ReactionSummary } from "@inline/core-protocol"
-import { highlightTextDocument } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
@@ -11,7 +10,6 @@ import { MessageActionsController } from "./actions"
 import type { FindRanges } from "./find"
 import { type MessageRowContext, MessageRowSignalView } from "./MessageRowView"
 import { type MessageTimes, presentVia } from "./presentation"
-import { QuickActions } from "./QuickActions"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
 
@@ -117,7 +115,7 @@ describe("MessageRowSignalView", () => {
     const actions = new MessageActionsController({ actionsFor: () => [{ id: "react", label: "Add Reaction", icon: "react", quick: true, enabled: true, run: () => {} }] })
     const place = (row: Partial<MessageRow>, isDM: boolean) => {
       mounted?.unmount()
-      mounted = mount(() => <MessageRowSignalView row={signal<MessageRow | undefined>(message("Hello", row))} firstInGroup lastInGroup context={{ times, isDM, handlers: {}, actions, quickActions: () => QuickActions }} />)
+      mounted = mount(() => <MessageRowSignalView row={signal<MessageRow | undefined>(message("Hello", row))} firstInGroup lastInGroup context={{ times, isDM, handlers: {}, actions }} />)
       const bar = () => mounted!.container.querySelector("[data-message-bubble] [role=toolbar]")
       expect(bar()).toBeNull()
       update(() => actions.setHovered("7:1"))
@@ -134,18 +132,6 @@ describe("MessageRowSignalView", () => {
     actions.dispose()
   })
 
-  it("shows them as soon as their code is here, under a pointer that came first", () => {
-    const actions = new MessageActionsController({ actionsFor: () => [{ id: "react", label: "Add Reaction", icon: "react", quick: true, enabled: true, run: () => {} }] })
-    const code = signal<typeof QuickActions | undefined>(undefined)
-    mounted = mount(() => <MessageRowSignalView row={signal<MessageRow | undefined>(message("Hello"))} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {}, actions, quickActions: () => code.get() }} />)
-    const bar = () => mounted!.container.querySelector("[data-message-bubble] [role=toolbar]")
-    update(() => actions.setHovered("7:1"))
-    expect(bar()).toBeNull()
-    update(() => code.set(QuickActions))
-    expect(bar()).not.toBeNull()
-    actions.dispose()
-  })
-
   it("an equal row changes nothing in the DOM", () => {
     const row = signal<MessageRow | undefined>(message("Hello", { reactions: [reaction("👍", 1)] }))
     const context: MessageRowContext = { times, isDM: true, handlers: {} }
@@ -158,7 +144,7 @@ describe("MessageRowSignalView", () => {
   it("marks find ranges from the row's signal and drops them again", () => {
     const row = signal<MessageRow | undefined>(message("Hello world"))
     const ranges = signal<FindRanges | undefined>(undefined)
-    const context: MessageRowContext = { times, isDM: true, handlers: {}, highlightRangesFor: () => ranges, highlightText: () => highlightTextDocument }
+    const context: MessageRowContext = { times, isDM: true, handlers: {}, highlightRangesFor: () => ranges }
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
     const element = rowElement()
     expect(mounted.container.querySelector("mark")).toBeNull()
@@ -181,7 +167,7 @@ describe("MessageRowSignalView", () => {
     )
     const row = signal<MessageRow | undefined>(message("Hello"))
     const ranges = signal<FindRanges | undefined>(undefined)
-    const context: MessageRowContext = { times, isDM: true, handlers: {}, content, highlightRangesFor: () => ranges, highlightText: () => highlightTextDocument }
+    const context: MessageRowContext = { times, isDM: true, handlers: {}, content, highlightRangesFor: () => ranges }
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
     expect(mounted.container.querySelector("[data-slot=file]")).not.toBeNull()
     expect(mounted.container.querySelector("[data-slot=below]")).not.toBeNull()

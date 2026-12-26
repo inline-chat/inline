@@ -3,22 +3,17 @@
  * or at once on keyboard focus. Never on touch, never on pointer focus.
  * Escape hides it. Tooltips in one delay group open instantly while another
  * one was just showing, the way toolbar tooltips behave on macOS.
- *
- * Every icon button has one, and none is on the first frame: putting it on
- * screen (`show.ts`) comes with the menu kit chunk. One wanted before that is
- * here shows when it arrives, if it is still wanted.
  */
 
 import { effect, type ReadSignal, type Signal, signal, untracked } from "@inline/reactive"
-import { type MenuKit, menuKit } from "../context-menu/kit"
 import { type Clock, systemClock, Timer } from "../foundations/clock"
 import { type Dispose, disposeAll, listen, setAttr } from "../foundations/dom"
 import { createId } from "../foundations/id"
-import type { Lazy } from "../foundations/lazy"
 import { acquireModality } from "../foundations/modality"
 import type { Placement } from "../foundations/position"
 import type { Part } from "../foundations/parts"
 import { LAYER_ATTRIBUTE } from "../foundations/top-layer"
+import { showTooltip } from "./show"
 
 export type TooltipGroupOptions = {
   clock?: Clock
@@ -67,8 +62,6 @@ export type TooltipOptions = {
   placement?: Placement
   offset?: number
   arrowSize?: number
-  /** What puts it on screen (tests). Default the menu kit chunk, loaded on first need. */
-  kit?: Pick<Lazy<Pick<MenuKit, "showTooltip">>, "value" | "load">
 }
 
 export class TooltipController {
@@ -143,14 +136,13 @@ export class TooltipController {
       if (!element.hasAttribute("popover")) element.setAttribute("popover", "manual")
       let hide: Dispose | undefined
       const dispose = effect(() => {
-        const { kit = menuKit, placement, offset, arrowSize } = this.#options
+        const { placement, offset, arrowSize } = this.#options
         const open = this.#isOpen.get()
-        const loaded = open ? kit.value.get() : undefined
         untracked(() => {
           hide?.()
-          hide = loaded?.showTooltip(element, { anchor: () => this.#trigger, placement, offset, arrowSize, onDismiss: () => this.close() })
-          // One that cannot load is not worth a word: its text is the button's name too.
-          if (open && !loaded) kit.load().catch(() => {})
+          hide = open
+            ? showTooltip(element, { anchor: () => this.#trigger, placement, offset, arrowSize, onDismiss: () => this.close() })
+            : undefined
         })
       })
       return () => {

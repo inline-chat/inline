@@ -1,6 +1,5 @@
 /**
- * The end of the composer's field while a voice message is recorded. Loaded
- * with the recorder (`features/chat/voice-chunk.ts`), before it starts.
+ * The end of the composer's field while a voice message is recorded.
  */
 
 import { attach } from "@inline/reactive/solid"

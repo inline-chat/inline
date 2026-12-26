@@ -1,5 +1,4 @@
 import {
-  plainContent,
   readInternal,
   type ClipboardContent,
   type HtmlParser,
@@ -37,23 +36,7 @@ import { markKey, normalizeEntities, normalizeText, type ComposerEntity, type Ma
  * Text then goes through `normalizeText`: line endings become `\n`,
  * non-breaking spaces become spaces, control characters are removed, and the
  * zero-width non-joiner (U+200C) that Persian depends on is kept.
- *
- * Loaded on first use (`loadPasteModule` in `./clipboard`, or the subpath
- * `@inline/composer/paste`): the controller pastes the composer's own
- * payloads and plain text without it (`quickPaste`), and parses HTML late
- * when a paste arrives before this module does.
  */
-
-export {
-  INTERNAL_MIME,
-  parseInternal,
-  serializeInternal,
-  wroteInternal,
-  type ClipboardContent,
-  type HtmlParser,
-  type PastedContent,
-  type UrlPolicy,
-} from "./internal"
 
 export type PasteOptions = {
   /** The app's link allowlist (owned by `chat-ui`). */
@@ -62,8 +45,6 @@ export type PasteOptions = {
   plain?: boolean
   /** Defaults to `defaultHtmlParser`. */
   parseHtml?: HtmlParser
-  /** HTML longer than this falls back to plain text. Start: 512 KB. */
-  maxHtmlLength?: number
   /**
    * Recognizes the composer's own payloads (`./internal`). Default
    * `documentClipboard`: only this document's. The web app passes one keyed
@@ -71,8 +52,6 @@ export type PasteOptions = {
    */
   clipboard?: InternalClipboard
 }
-
-const MAX_HTML = 512 * 1024
 
 /** `Document.parseHTML` (the HTML Sanitizer API), which TypeScript's DOM types do not have yet. */
 type SafeParser = { parseHTML?: (html: string, options: { sanitizer: object }) => Document }
@@ -106,14 +85,14 @@ export const sanitizePaste = (content: ClipboardContent, options: PasteOptions):
     if (internal) return internal
   }
   const plain = content.text ?? ""
-  if (!options.plain && content.html && content.html.length <= (options.maxHtmlLength ?? MAX_HTML)) {
+  if (!options.plain && content.html) {
     const doc = (options.parseHtml ?? defaultHtmlParser)(content.html)
     if (doc) {
       const fromHtml = htmlDocumentToContent(doc, options.safeUrl)
       if (fromHtml.text.trim() !== "" || plain.trim() === "") return fromHtml
     }
   }
-  return plainContent(content)
+  return { text: normalizeText(plain).text, entities: [] }
 }
 
 // ---------------------------------------------------------------------------

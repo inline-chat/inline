@@ -33,7 +33,6 @@ export {
 } from "./foundations/focus"
 export { HoverIntent, type HoverIntentOptions, isPointInPolygon, type Point, safePolygon } from "./foundations/hover-intent"
 export { childId, createId } from "./foundations/id"
-export { Lazy } from "./foundations/lazy"
 export { ariaKeyShortcuts, ariaKeyShortcutsFromHint, type ShortcutCombo } from "./foundations/shortcuts"
 export { type AnchorSource, type PlaceOptions, placeLayer, trackLayer } from "./foundations/layer"
 export { hideLayer, LAYER_ATTRIBUTE, raiseLayer, showLayer } from "./foundations/top-layer"
@@ -62,8 +61,6 @@ export {
   defaultComboboxFilter,
 } from "./combobox/controller"
 export { ContextMenuController, type ContextMenuOptions } from "./context-menu/controller"
-export { loadMenuKit, type MenuKit, type MenuKitCore, menuKit } from "./context-menu/kit"
-export { LazyContextMenu, type LazyContextMenuOptions, type MenuKitSource } from "./context-menu/lazy"
 export {
   type ContextMenuInvocation,
   type ContextMenuRequestEvent,

@@ -4,15 +4,13 @@
  * reliably (`beforeunload` and `unload` are not), once per hide; and, so a
  * crash does not lose everything, in the idle lane at most every
  * `throttleMs` while something changed. Erases it when the core says the
- * replica is outdated, erased (signed out) or not kept. The code that reads
- * the screen comes after the first paint (`SaverOptions.capture`); erasing
- * never waits for it.
+ * replica is outdated, erased (signed out) or not kept.
  */
 
 import type { Dispose, IdleTask, ReadSignal } from "@inline/reactive"
 import { effect, scope, untracked, type Clock } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
-import type { Capture, captureBootSnapshot } from "./capture"
+import { captureBootSnapshot, type Capture } from "./capture"
 import { eraseBootSnapshot, writeBootSnapshot, type SnapshotStorage } from "./storage"
 
 /** Idle saves at most this often while the app is in use. */
@@ -40,8 +38,6 @@ export type SaverSession = Pick<
 export type SaverOptions = {
   readonly session: SaverSession
   readonly storage: SnapshotStorage | undefined
-  /** Reads the screen, once its code is here; until then nothing is saved and what is stored stays. */
-  readonly capture: () => typeof captureBootSnapshot | undefined
   readonly clock: Clock
   readonly idle: (task: IdleTask) => () => void
   /** `pagehide`. */
@@ -57,7 +53,7 @@ export type SaverOptions = {
 }
 
 export type BootSnapshotSaver = {
-  /** Save now (unless the core is not ready, or the code to read the screen is not here). */
+  /** Save now (unless the core is not ready). */
   save(reason: SaveReason): SaveResult | undefined
   /** The last save's result. */
   readonly last: SaveResult | undefined
@@ -81,10 +77,8 @@ export const attachBootSnapshotSaver = (options: SaverOptions): BootSnapshotSave
     const core = session.coreResource.peek()
     // Before the core is ready there is nothing newer than what is stored.
     if (core?.phase !== "ready" || core.storage === "memory") return undefined
-    const read = options.capture()
-    if (!read) return undefined
     const started = elapsed()
-    const capture = read(session, { now })
+    const capture = captureBootSnapshot(session, { now })
     dirty = false
     if (!capture) {
       eraseBootSnapshot(storage)

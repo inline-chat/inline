@@ -9,8 +9,7 @@ import { signal, ViewStore } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import type { MessageItem, TimelineItem } from "@inline/timeline"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { PreviewUrls } from "../content/preview-urls"
-import type { ChatContent } from "./chat-content"
+import { createContentEnv } from "../content"
 import { checkCalendarDay, createRenderItem } from "./ChatMessages"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
@@ -79,63 +78,36 @@ describe("createRenderItem", () => {
     expect(mounted.container.querySelector("[data-message-row]")).toBe(element)
   })
 
-  it("draws a file's card before the content chunk is here, its name cleaned", () => {
-    const message = {
-      ...row(""),
-      media: { kind: "document", document: { id: "5", fileName: "invoice\u202Efdp.exe", mimeType: "application/pdf", size: 2_048 } },
-    } as unknown as MessageRow
-    const none = { get: () => undefined, peek: () => undefined }
-    const content = { env: none, chunk: none, previews: new PreviewUrls() } as unknown as ChatContent
-    const render = renderItem({ content })
-    mounted = mount(() => render(() => ({ ...messageItem(""), row: message })))
-    const element = mounted.container.querySelector("[data-message-row]")
-    expect(element?.textContent).toContain("invoicefdp.exe")
-    expect(element?.textContent).toContain("2 KB")
-    expect(mounted.container.querySelector(".file .fileIcon")).not.toBeNull()
-  })
+  const photo = (id: string) => ({ kind: "photo", photo: { id, sizes: [{ type: "f", width: 1200, height: 800 }] } })
+  const album = (caption: string) =>
+    [photo("1"), photo("2"), { kind: "document", document: { id: "5", fileName: "Brief.pdf", mimeType: "application/pdf", size: 2_048 } }].map(
+      (item, index) => ({ ...row(index === 1 ? caption : ""), id: `7:${index}`, media: item }) as unknown as MessageRow,
+    )
 
-  it("draws an album as one message: a box for its pictures and a card for each file, then the album's own views", () => {
-    const photo = (id: string) => ({ kind: "photo", photo: { id, sizes: [{ type: "f", width: 1200, height: 800 }] } })
-    const media = [photo("1"), photo("2"), { kind: "document", document: { id: "5", fileName: "Brief.pdf", size: 2_048 } }]
-    const album = media.map((item, index) => ({ ...row(index === 1 ? "From the offsite" : ""), id: `7:${index}`, media: item }) as unknown as MessageRow)
-    const env = signal<unknown>(undefined)
-    const chunk = signal<unknown>(undefined)
-    const render = renderItem({ content: { env, chunk, previews: new PreviewUrls() } as unknown as ChatContent })
-    mounted = mount(() => render(() => ({ ...messageItem(""), row: album[0]!, album })))
+  it("draws an album as one message: its pictures, a card for each file and the caption", () => {
+    const rows = album("From the offsite")
+    const render = renderItem({ content: createContentEnv() })
+    mounted = mount(() => render(() => ({ ...messageItem(""), row: rows[0]!, album: rows })))
     const { container } = mounted
     expect(container.querySelectorAll("[data-message-row]")).toHaveLength(1)
-    expect([container.querySelectorAll(".media").length, container.querySelectorAll(".file").length]).toEqual([1, 1])
+    expect(container.querySelectorAll("[role=group][aria-label*=photo] button, button[aria-label*=hoto]")).toHaveLength(2)
     expect(container.textContent).toContain("Brief.pdf")
     expect(container.textContent).toContain("From the offsite")
-
-    const AlbumSlotView = (props: { rows: readonly MessageRow[]; slot: string }) => <i data-album={props.slot}>{props.rows.length}</i>
-    update(() => {
-      env.set({})
-      chunk.set({ AlbumSlotView })
-    })
-    expect([...container.querySelectorAll("[data-album]")].map((view) => [view.getAttribute("data-album"), view.textContent])).toEqual([["picture", "3"], ["file", "3"]])
-    expect(container.querySelector(".media, .file")).toBeNull()
   })
 
   it("keeps the other pictures and files of an album whose caption is translated", () => {
-    const photo = (id: string) => ({ kind: "photo", photo: { id, sizes: [{ type: "f", width: 1200, height: 800 }] } })
-    const media = [photo("1"), photo("2"), { kind: "document", document: { id: "5", fileName: "Brief.pdf", size: 2_048 } }]
-    const album = media.map((item, index) => ({ ...row(index === 1 ? "Vom Ausflug" : ""), id: `7:${index}`, media: item }) as unknown as MessageRow)
-    const views = {
-      AlbumSlotView: (props: { rows: readonly MessageRow[]; slot: string }) => <i data-album={props.slot}>{props.rows.length}</i>,
-      ContentSlotView: (props: { slot: string }) => <i data-single={props.slot} />,
-    }
-    const content = { env: signal({}), chunk: signal(views), previews: new PreviewUrls() } as unknown as ChatContent
+    const rows = album("Vom Ausflug")
     const version = signal(0)
     const translationOf = (message: MessageRow) =>
       version.peek() > 0 && message.text === "Vom Ausflug" ? { text: "From the trip", entities: [] } : undefined
-    const render = renderItem({ content, translation: { version, translationOf } as never })
-    mounted = mount(() => render(() => ({ ...messageItem(""), row: album[0]!, album })))
-    const drawn = () => [...mounted!.container.querySelectorAll("[data-album], [data-single]")].map((view) => view.outerHTML)
+    const render = renderItem({ content: createContentEnv(), translation: { version, translationOf } as never })
+    mounted = mount(() => render(() => ({ ...messageItem(""), row: rows[0]!, album: rows })))
+    const drawn = () => [...mounted!.container.querySelectorAll("button")]
     const before = drawn()
-    expect(before).toEqual(['<i data-album="picture">3</i>', '<i data-album="file">3</i>'])
+    expect(before.length).toBeGreaterThan(2)
     update(() => version.set(1))
     expect(mounted.container.textContent).toContain("From the trip")
+    expect(mounted.container.textContent).toContain("Brief.pdf")
     expect(drawn()).toEqual(before)
   })
 

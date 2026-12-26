@@ -1,20 +1,14 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeAll, describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test } from "vitest"
 import { createManualClock } from "../foundations/clock"
-import { Lazy } from "../foundations/lazy"
-import { LAYER_ATTRIBUTE } from "../foundations/top-layer"
 import { h, keydown, mount, pointer, press } from "../testing/dom"
 import { TooltipController, TooltipGroup } from "./controller"
-import { showTooltip } from "./show"
 
-const here = new Lazy(async () => ({ showTooltip }))
-beforeAll(() => here.load())
-
-const setup = (kit = here) => {
+const setup = () => {
   const clock = createManualClock()
   const group = new TooltipGroup({ clock, delay: 600, skipDelay: 400 })
   const make = (label: string) => {
-    const tooltip = new TooltipController({ group, kit })
+    const tooltip = new TooltipController({ group })
     const trigger = mount(h("button", {}, label))
     const content = mount(h("div", {}, `${label} tip`))
     tooltip.trigger.attach(trigger)
@@ -27,29 +21,6 @@ const setup = (kit = here) => {
 afterEach(() => document.body.replaceChildren())
 
 describe("tooltip", () => {
-  test("one wanted before its code is here shows when it arrives, unless the pointer left", async () => {
-    const shown: Element[] = []
-    const late = new Lazy(async () => ({
-      showTooltip: (...args: Parameters<typeof showTooltip>) => {
-        shown.push(args[0])
-        return showTooltip(...args)
-      },
-    }))
-    const { clock, a, b } = setup(late)
-    pointer(a.trigger, "pointerenter")
-    clock.advance(600)
-    pointer(a.trigger, "pointerleave")
-    pointer(b.trigger, "pointerenter")
-    clock.advance(600)
-    expect(b.tooltip.isOpen.peek()).toBe(true)
-    expect(shown).toEqual([])
-    await late.load()
-    expect(shown).toEqual([b.content])
-    expect(b.content.hasAttribute(LAYER_ATTRIBUTE)).toBe(true)
-    press("Escape")
-    expect(b.tooltip.isOpen.peek()).toBe(false)
-  })
-
   test("hover opens after the delay and leaving closes", () => {
     const { clock, a } = setup()
     expect(a.trigger.getAttribute("aria-describedby")).toBe(a.content.id)

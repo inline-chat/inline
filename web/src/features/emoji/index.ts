@@ -1,8 +1,6 @@
 /**
- * Emoji: the light half. Safe to import from code in the initial bundle:
- * nothing here imports the emoji table, the search engine, the pickers or
- * the UI kit's layers. The pickers are in `./chunk` (load it with
- * `import()`), and the table loads on first use through the services'
+ * Emoji: the services, the composer's `:` source and the pure helpers. The
+ * table with its search engine loads on its own, through the services'
  * loader. See README.md.
  */
 
@@ -16,7 +14,6 @@ export {
   createEmojiServices,
   importEmojiEngine,
   type EmojiEngineLoader,
-  type EmojiLoadStatus,
   type EmojiServices,
   type EmojiServicesOptions,
 } from "./services"
@@ -30,6 +27,3 @@ export {
   USAGE_KEYS,
   type KeyValueStore,
 } from "./usage"
-
-/** The pickers' chunk, for `import()`. */
-export type EmojiChunk = typeof import("./chunk")

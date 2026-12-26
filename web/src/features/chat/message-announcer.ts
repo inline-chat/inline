@@ -10,7 +10,7 @@
  * - Many at once (the connection came back) are one line: "12 new messages".
  * - A deleted message's line goes: the log can be read back.
  *
- * Framework-free; loaded with the content chunk.
+ * Framework-free.
  */
 
 import type { MessageRow, RowKey } from "@inline/core-protocol"

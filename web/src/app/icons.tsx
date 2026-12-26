@@ -23,18 +23,6 @@ export function UpdateIcon() {
   )
 }
 
-/** The composer's emoji button (a smiling face), the same glyph as the emoji feature's own button. */
-export function EmojiIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.3" />
-      <path d="M5.4 9.6c.6.9 1.5 1.4 2.6 1.4s2-.5 2.6-1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-      <circle cx="6" cy="6.6" r=".9" fill="currentColor" />
-      <circle cx="10" cy="6.6" r=".9" fill="currentColor" />
-    </svg>
-  )
-}
-
 /** The sidebar's New button (a plus). */
 export function PlusIcon() {
   return (

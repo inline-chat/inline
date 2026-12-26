@@ -1,8 +1,6 @@
 /**
  * What the menus of a chat's title strip and of its pinned bar offer, and the
- * dialogs their last items open. Part of the content chunk, which loads right
- * after the first paint: until then no menu is open, and one asked for sooner
- * waits for it (`menu-kit.ts`).
+ * dialogs their last items open.
  */
 
 import { memberRowId, type ChatRow, type DialogRow, type Intent, type MemberRow, type UserRow } from "@inline/core-protocol"
@@ -12,6 +10,8 @@ import type { MenuEntry } from "@inline/ui"
 import { toAppUrl } from "@inline/view"
 import { actionHandle, chatTitle, type AccountSession, type ChatModel, type PinnedBarState } from "@inline/view/features"
 import { Show } from "solid-js"
+import { ChatExitLauncher } from "./ChatExitDialog"
+import { ClearHistoryLauncher } from "./ClearHistoryDialog"
 import { chatExit, type ChatExit } from "./chat-exit"
 import type { ChatTranslation } from "./chat-translation"
 import { canClearHistory } from "./clear-history-rule"
@@ -43,9 +43,9 @@ export type ChatMenusOptions = {
 /** The menus of one title strip. Its lists are read in the menus' computeds: they follow the chat while open. */
 export class ChatMenus {
   readonly options: ChatMenusOptions
-  /** The dialog an item opened. Its code loads when it is chosen; each choice is a new object, and a fresh dialog. */
-  readonly clearing = signal<{ readonly chunk: typeof import("./ClearHistoryDialog") } | undefined>(undefined)
-  readonly exiting = signal<{ readonly chunk: typeof import("./ChatExitDialog"); readonly exit: ChatExit } | undefined>(undefined)
+  /** The dialog an item opened. Each choice is a new object, and a fresh dialog. */
+  readonly clearing = signal<object | undefined>(undefined)
+  readonly exiting = signal<{ readonly exit: ChatExit } | undefined>(undefined)
   readonly nudge: Nudge
   #stopSpace: Dispose | undefined
 
@@ -171,7 +171,7 @@ export class ChatMenus {
               id: "clearHistory",
               label: "Delete History…",
               destructive: true,
-              onSelect: () => void import("./ClearHistoryDialog").then((chunk) => this.clearing.set({ chunk })),
+              onSelect: () => this.clearing.set({}),
             },
           ]
         : []),
@@ -182,7 +182,7 @@ export class ChatMenus {
               id: "exit",
               label: exit === "delete" ? "Delete Chat…" : "Leave Chat…",
               destructive: true,
-              onSelect: () => void import("./ChatExitDialog").then((chunk) => this.exiting.set({ chunk, exit })),
+              onSelect: () => this.exiting.set({ exit }),
             },
           ]
         : []),
@@ -239,8 +239,8 @@ export function ChatMenuDialogs(props: { menus: ChatMenus }) {
   return (
     <>
       <Show when={props.menus.clearing.get()} keyed>
-        {({ chunk }) => (
-          <chunk.ClearHistoryLauncher
+        {(_request) => (
+          <ClearHistoryLauncher
             session={options().session}
             chatId={options().chat.chatId}
             chatTitle={props.menus.title()}
@@ -249,11 +249,11 @@ export function ChatMenuDialogs(props: { menus: ChatMenus }) {
         )}
       </Show>
       <Show when={props.menus.exiting.get()} keyed>
-        {({ chunk, exit }) => (
-          <chunk.ChatExitLauncher
+        {(exiting) => (
+          <ChatExitLauncher
             session={options().session}
             chatId={options().chat.chatId}
-            exit={exit}
+            exit={exiting.exit}
             chatTitle={props.menus.title()}
             onDone={(done) => options().actions.toast?.({ title: done, tone: "neutral" })}
           />

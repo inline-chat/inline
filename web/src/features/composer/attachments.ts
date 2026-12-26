@@ -18,8 +18,7 @@
  * - **Limits.** The server takes at most 500 MB a file (`MAX_FILE_SIZE`; the
  *   Mac's `MediaUploadLimits` for video and documents; photos are compressed
  *   by the core before the 40 MB photo limit applies). Empty files are
- *   refused. The Mac has no count limit; the web caps the strip at 20 files,
- *   so one drop of a folder's worth does not start hundreds of uploads.
+ *   refused. As on the Mac, any number of files.
  * - **Thumbnails** of raster images are object URLs of the file itself,
  *   revoked when the attachment leaves the strip or the model is disposed.
  *   Never for SVG or other types (`isPreviewableImage`).
@@ -60,21 +59,15 @@ import {
   type AttachmentProbe,
   type AttachmentProber,
   browserAttachmentProber,
-  type ProbeKind,
   serialProber,
 } from "./attachment-probe"
 import type { ComposerModelOptions } from "./model"
-import { attachmentStripChunk } from "./strip-chunk"
 import { sendErrorText } from "./text"
 
 /** The server's per-file limit (`server/src/config.ts` `MAX_FILE_SIZE`; Mac `MediaUploadLimits` for video and documents). */
 export const MAX_ATTACHMENT_BYTES = 500_000_000
-/** Web only: files the strip holds at once. */
-export const MAX_ATTACHMENTS = 20
 /** How long Send waits for the core to describe an attachment it staged. */
 export const ATTACHMENT_INFO_TIMEOUT_MS = 15_000
-
-export type AttachmentLimits = { readonly maxBytes: number; readonly maxCount: number }
 
 export type AttachmentStatus =
   /** Handed to the core; its bytes are being staged (photos are measured and compressed first). */
@@ -116,7 +109,6 @@ export type ComposerAttachmentsOptions = {
   readonly urls?: BlobUrlApi
   /** `now()` in milliseconds (message dates), and the timer for the info wait. */
   readonly clock?: Pick<Clock, "now" | "setTimeout" | "clearTimeout">
-  readonly limits?: Partial<AttachmentLimits>
   readonly newAttachmentId?: () => AttachmentId
   readonly newClientKey?: () => string
   /**
@@ -128,16 +120,14 @@ export type ComposerAttachmentsOptions = {
   readonly infoTimeoutMs?: number
   readonly locale?: string
   /**
-   * Measures photos and videos and makes their tiny preview before
-   * `attachFile` (`attachment-probe.ts`). Default: the browser's, one file at
-   * a time for the session (`createAttachmentDrafts` shares one). `false`:
-   * hand files over at once with no hints.
+   * Measures videos and makes their tiny preview and poster before
+   * `attachFile` (`attachment-probe.ts`); the core does the same for photos.
+   * Default: the browser's, one file at a time. `false`: hand files over at
+   * once with no hints.
    */
   readonly prober?: AttachmentProber | false
   /** How long `attachFile` waits for a probe. Default `ATTACHMENT_PROBE_TIMEOUT_MS`. */
   readonly probeTimeoutMs?: number
-  /** Loads the strip's view on the first file. Default `attachmentStripChunk.load` (in a page); `false` in tests. */
-  readonly loadView?: (() => void) | false
 }
 
 /** What the chat pane reports while sent attachments upload (`createComposeReporter().beginActivity`). */
@@ -159,11 +149,10 @@ export type ComposerAttachments = {
   /**
    * The strongest upload of a sent attachment still running (video, then
    * photo, then file), or null: what "Mo is sending a photo" says to the
-   * others. Attachments only sitting in the strip are not reported. Optional
-   * so other implementations (the chat feature's lazy one) can forward it.
+   * others. Attachments only sitting in the strip are not reported.
    */
-  readonly activity?: ReadSignal<UploadActivity | null>
-  /** Files pasted, dropped or picked, up to the limit. Refused ones are named in `notice`. */
+  readonly activity: ReadSignal<UploadActivity | null>
+  /** Files pasted, dropped or picked. Refused ones are named in `notice`. */
   add(files: readonly Blob[]): void
   /** The strip's remove control: forget it here and in the core. */
   remove(id: AttachmentId): void
@@ -190,7 +179,7 @@ export type WaitingFile = { readonly file: Blob; readonly sent?: { readonly id: 
 export type DraftAttachments = ComposerAttachments & {
   /** Let the files that wait here go to `take`. Those being sent stay for the answer, and go only if the core refused them. */
   handOver(take: (files: readonly WaitingFile[]) => void): void
-  /** Files another chat let go. They were taken there: none is refused, or over the count. */
+  /** Files another chat let go. They were taken there: none is refused. */
   receive(files: readonly WaitingFile[]): void
 }
 
@@ -262,18 +251,17 @@ const sameStatus = (a: AttachmentStatus, b: AttachmentStatus) =>
 
 const activityRank: Record<UploadActivity, number> = { uploadingVideo: 3, uploadingPhoto: 2, uploadingDocument: 1 }
 
-/** The `attachFile` fields a probe gives: size, length and preview. */
-export const attachHints = (
+/** The `attachFile` fields a video's probe gives: size, length, preview and poster. */
+const attachHints = (
   hints: AttachmentProbe | undefined,
-  kind: ProbeKind | undefined,
 ): { width?: number; height?: number; duration?: number; preview?: Uint8Array; thumbnail?: Blob } => {
-  if (!hints || !kind) return {}
+  if (!hints) return {}
   const sized = hints.width !== undefined && hints.height !== undefined && hints.width > 0 && hints.height > 0
   return {
     ...(sized ? { width: hints.width!, height: hints.height! } : {}),
-    ...(kind === "video" && hints.duration !== undefined ? { duration: hints.duration } : {}),
+    ...(hints.duration !== undefined ? { duration: hints.duration } : {}),
     ...(hints.preview && hints.preview.byteLength <= ATTACHMENT_PREVIEW_MAX_BYTES ? { preview: hints.preview } : {}),
-    ...(kind === "video" && hints.poster && hints.poster.size <= ATTACHMENT_THUMBNAIL_MAX_BYTES ? { thumbnail: hints.poster } : {}),
+    ...(hints.poster && hints.poster.size <= ATTACHMENT_THUMBNAIL_MAX_BYTES ? { thumbnail: hints.poster } : {}),
   }
 }
 
@@ -322,22 +310,12 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
     clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
   }
-  const limits: AttachmentLimits = {
-    maxBytes: options.limits?.maxBytes ?? MAX_ATTACHMENT_BYTES,
-    maxCount: options.limits?.maxCount ?? MAX_ATTACHMENTS,
-  }
   const makeId = options.newAttachmentId ?? newAttachmentId
   const makeClientKey = options.newClientKey ?? (() => newClientKey())
   const placeRows = options.placeRows ?? ((row: MessageRow) => ({ row }))
   const infoTimeoutMs = options.infoTimeoutMs ?? ATTACHMENT_INFO_TIMEOUT_MS
   const prober = options.prober === undefined ? sharedBrowserProber() : options.prober
   const probeTimeoutMs = options.probeTimeoutMs ?? ATTACHMENT_PROBE_TIMEOUT_MS
-  const loadView =
-    options.loadView === undefined
-      ? typeof document === "undefined"
-        ? undefined
-        : () => void attachmentStripChunk.load()
-      : options.loadView || undefined
 
   const items = signal<readonly Item[]>([])
   /** Sent attachments whose upload is still running (activity only). */
@@ -383,9 +361,8 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     release(item, false)
   }
 
-  /** Measure and preview a photo or video, bounded; `{}` when it cannot. */
-  const probe = (file: Blob, kind: ProbeKind): Promise<AttachmentProbe> => {
-    if (!prober) return Promise.resolve({})
+  /** Measure and preview a video, bounded; `{}` when it cannot. */
+  const probe = (file: Blob, prober: AttachmentProber): Promise<AttachmentProbe> => {
     return new Promise<AttachmentProbe>((resolve) => {
       let settled = false
       const done = (value: AttachmentProbe) => {
@@ -398,7 +375,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       // A task later: the strip shows the attachment before any decoding starts.
       clock.setTimeout(() => {
         if (settled) return
-        prober(file, kind).then(done, () => done({}))
+        prober(file).then(done, () => done({}))
       }, 0)
     })
   }
@@ -446,16 +423,14 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
         untracked(() => updateStatus(item, value))
       }),
     )
-    const probeKind: ProbeKind | undefined =
-      kind === "image" ? "image" : kind === "video" ? "video" : undefined
     const post = (hints: AttachmentProbe | undefined) => {
       if (item.released) return Promise.resolve(undefined)
       item.posted = true
-      if (kind === "video" && hints?.poster && !item.thumbnailRevoked) poster.set(urls.create(hints.poster))
-      return Promise.resolve(client.intent({ kind: "attachFile", attachmentId: id, file, fileName, mimeType, ...attachHints(hints, probeKind) }))
+      if (hints?.poster && !item.thumbnailRevoked) poster.set(urls.create(hints.poster))
+      return Promise.resolve(client.intent({ kind: "attachFile", attachmentId: id, file, fileName, mimeType, ...attachHints(hints) }))
     }
-    // Documents go at once; photos and videos after a short, bounded probe.
-    const posted = prober && probeKind ? probe(file, probeKind).then(post) : post(undefined)
+    // Everything goes at once, but a video after a short, bounded probe.
+    const posted = prober && kind === "video" ? probe(file, prober).then(post) : post(undefined)
     item.attached = posted.then(
       (result) => {
         if (item.released || !result) return
@@ -505,29 +480,23 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
 
   const add = (files: readonly Blob[]) => {
     if (disposed || files.length === 0) return
-    // The strip's view loads with the first file (a no-op once it is here).
-    loadView?.()
     const tooLarge: string[] = []
     const empty: string[] = []
     let folders = false
-    let overCount = 0
     const added: Item[] = []
-    const current = items.peek().length
     for (const file of files) {
       const name = fileNameOf(file)
       if (file.type === FOLDER_TYPE) folders = true
       else if (file.size === 0) empty.push(name)
-      else if (file.size > limits.maxBytes) tooLarge.push(name)
-      else if (current + added.length >= limits.maxCount) overCount += 1
+      else if (file.size > MAX_ATTACHMENT_BYTES) tooLarge.push(name)
       else added.push(start(file, makeId()))
     }
     const notes: string[] = []
-    if (tooLarge.length === 1) notes.push(`${quoted(tooLarge[0]!)} is too large. The upload limit is ${megabytes(limits.maxBytes)}.`)
-    else if (tooLarge.length > 1) notes.push(`${tooLarge.length} files are too large. The upload limit is ${megabytes(limits.maxBytes)}.`)
+    if (tooLarge.length === 1) notes.push(`${quoted(tooLarge[0]!)} is too large. The upload limit is ${megabytes(MAX_ATTACHMENT_BYTES)}.`)
+    else if (tooLarge.length > 1) notes.push(`${tooLarge.length} files are too large. The upload limit is ${megabytes(MAX_ATTACHMENT_BYTES)}.`)
     if (empty.length === 1) notes.push(`${quoted(empty[0]!)} is empty.`)
     else if (empty.length > 1) notes.push(`${empty.length} files are empty.`)
     if (folders) notes.push("Folders can’t be attached. Drop the files inside instead.")
-    if (overCount > 0) notes.push(`You can attach up to ${limits.maxCount} files at a time.`)
     batch(() => {
       notice.set(notes.length > 0 ? notes.join(" ") : null)
       if (added.length > 0) items.set([...items.peek(), ...added])
@@ -724,7 +693,6 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     },
     receive: (files) => {
       if (disposed || files.length === 0) return
-      loadView?.()
       const added = files.map(({ file, sent }) => {
         const item = start(file, sent?.id ?? makeId())
         if (sent) {

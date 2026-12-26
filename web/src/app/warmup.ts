@@ -1,6 +1,6 @@
 /**
  * Work that waits for the first paint: loading the code of surfaces the
- * first frame does not show (quick search, settings, message content, the
+ * first frame does not show (quick search, settings, chat info, the
  * service worker's registration). Each task is queued at boot and runs on
  * the idle lane, one per idle slice, once the window has painted (the shell,
  * the sign-in screen or the boot snapshot calls `painted()`), so none of it

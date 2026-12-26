@@ -12,9 +12,6 @@
  * which `SidebarController` applies to the list): the rows keep their
  * elements and move by `transform`. After the drop that lasts until the
  * core's own list has the chat there, or the move is refused.
- *
- * A chunk of its own (`view-chunks.ts`): the controller loads it at the first
- * press on a row, the shell before that, when it is idle.
  */
 
 import type { RowKey } from "@inline/core-protocol"

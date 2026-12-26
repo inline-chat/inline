@@ -10,7 +10,7 @@ import { rowKeyOf } from "@inline/core-protocol"
 import type { ChatID, DialogID, UserID } from "@inline/ids"
 import { computed, createScheduler, createStoreClient, effect, manualTime, signal, type ReadSignal } from "@inline/reactive"
 import { scriptedEndpoint } from "@inline/reactive/testing"
-import { ContextMenuController, createManualClock, Lazy, type MenuKitCore } from "@inline/ui"
+import { createManualClock } from "@inline/ui"
 import { Workspace } from "@inline/view"
 import { SidebarModel } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
@@ -56,8 +56,6 @@ const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean>; newThre
     overscan: 2,
     initialViewportHeight: 406,
     ...(options.newThread ? { newThread: true } : {}),
-    // The menu's code without its view: what the kit's chunk gives the controller.
-    menuKit: new Lazy<MenuKitCore>(async () => ({ ContextMenuController })),
     ...(options.ready === undefined ? {} : { ready: computed(() => ready.get()) }),
     ...(options.failed ? { failed: options.failed } : {}),
   })
@@ -384,33 +382,14 @@ describe("SidebarController", () => {
     expect(s.controller.unreadBelow.peek().target).toBeGreaterThan(14)
   })
 
-  it("before the list of actions is here: a menu waits for it, and the close button closes the chat when it comes", async () => {
+  it("supplies the context menu from the caller's actions for one row", () => {
     const s = setup()
-    const { rows, dialogs } = seed(3)
-    s.deliver(rows, dialogs)
-    s.time.frame()
-    const closed: string[] = []
-    let here = false
-    s.controller.setCallbacks({ actions: (item) => (here ? [{ id: "close", label: "Close", run: () => void closed.push(item.title) }] : undefined) })
-    expect(s.controller.targetMenu(rowKeyOf(dialogs[1]!))).toBe(true)
-    expect(s.controller.close(rowKeyOf(dialogs[0]!))).toBe(true)
-    expect(closed).toEqual([])
-    here = true
-    await s.controller.contextMenu.warm()
-    await Promise.resolve()
-    expect(closed).toEqual(["Chat 1"])
-    s.controller.dispose()
-  })
-
-  it("supplies the context menu from the caller's actions for one row", async () => {
-    const s = setup()
-    await s.controller.contextMenu.warm()
     const { rows, dialogs } = seed(5)
     s.deliver(rows, dialogs)
     expect(s.controller.targetMenu(keyOf(2))).toBe(false)
     const pinned: string[] = []
     s.controller.setCallbacks({ actions: (item) => basicActions(item, { togglePin: (it) => pinned.push(it.title) }) })
-    const entries = () => s.controller.contextMenu.controller.peek()?.menu.entries.peek() ?? []
+    const entries = () => s.controller.contextMenu.menu.entries.peek()
     expect(entries()).toEqual([])
     // What a secondary click on row 2 does (the DOM part finds the row).
     expect(s.controller.targetMenu(keyOf(2))).toBe(true)

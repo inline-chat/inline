@@ -15,8 +15,8 @@ import {
   type Line,
   type Range,
 } from "../model"
-import { pasteModuleIfLoaded } from "../clipboard"
 import { INTERNAL_MIME, type ClipboardContent } from "../internal"
+import { contentToHtml } from "../paste"
 import { transferFiles } from "./files"
 import { fillLine, isLineElement, lineMatchesDom, renderLine, type ComposerClassNames } from "./render"
 import { domPointToOffset, readDomText, readSelection, revealCaret, writeSelection } from "./selection"
@@ -457,8 +457,7 @@ export const attachComposer = (
   const writeSelected = (data: DataTransfer) => {
     const content = controller.selectedContent()
     data.setData("text/plain", content.text)
-    // The app has the module soon after its first paint; a copy cannot wait for it.
-    const html = pasteModuleIfLoaded()?.contentToHtml(content)
+    const html = contentToHtml(content)
     if (html) data.setData("text/html", html)
     data.setData(INTERNAL_MIME, controller.clipboardPayload(content))
   }

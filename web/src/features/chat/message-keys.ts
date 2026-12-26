@@ -23,8 +23,7 @@
  *
  * Rows do not update for any of it: the row that has the tab stop gets
  * `tabindex`, and its spoken name while it has focus. The scrolling is the
- * timeline controller's (`showRow`). Framework-free; loaded with the content
- * chunk.
+ * timeline controller's (`showRow`). Framework-free.
  */
 
 import type { MessageRowId } from "@inline/core-protocol"

@@ -24,7 +24,7 @@ export type ChatInfoToast = { readonly id?: string; readonly title: string; read
 
 /** What the pane hands the media tabs. */
 export type ChatInfoMediaInput = {
-  /** The session's media layer (`ShellModel.mediaSources` over `createCoreMediaSources`; made on first use, shared with the panes). */
+  /** The session's media layer (`ShellModel.mediaSources`, shared with the panes). */
   readonly sources: () => ChatInfoMediaOptions["sources"]
   /** The app's media viewer: the photo or video, the rows to step through (oldest first), the sources. */
   readonly openMedia?: (input: OpenMediaInput, rows: () => readonly MessageRow[], sources: ChatInfoMediaOptions["sources"]) => void

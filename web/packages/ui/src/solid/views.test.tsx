@@ -16,7 +16,7 @@ import { SplitViewController } from "../split-view/controller"
 import { TabsController } from "../tabs/controller"
 import { ToastQueue } from "../toast/controller"
 import { ComboboxController } from "../combobox/controller"
-import { LazyContextMenu } from "../context-menu/lazy"
+import { ContextMenuController } from "../context-menu/controller"
 import { PopoverController } from "../popover/controller"
 import { AppearanceController } from "../theme/controller"
 import { memoryAppearanceStorage } from "../theme/storage"
@@ -36,7 +36,6 @@ import { Combobox, Listbox, Tabs } from "./Collections"
 import { SplitView, ToastRegion, ToggleButton } from "./Controls"
 import { Avatar, Badge, Progress, ScrollArea, Separator } from "./Display"
 import { Kbd } from "./Kbd"
-import { LazyMenuContent } from "./LazyMenu"
 import { MenuContent } from "./Menu"
 import { Dialog, PopoverContent } from "./Overlays"
 import { Switch } from "./Switch"
@@ -418,12 +417,12 @@ describe("TextSizeStepper", () => {
   })
 })
 
-describe("Toggle, Combobox, Popover, lazy menu and display", () => {
+describe("Toggle, Combobox, Popover, context menu and display", () => {
   it("render without untracked reads and follow their controllers", () => {
     const toggle = new ToggleController({ kind: "switch" })
     const combobox = new ComboboxController({ items: () => [{ id: "a", label: "Alpha" }] })
     const popover = new PopoverController()
-    const lazy = new LazyContextMenu({ items: [] })
+    const context = new ContextMenuController({ items: [] })
     const [src, setSrc] = createSignal<string | undefined>(undefined)
     const root = show(() => (
       <>
@@ -433,7 +432,7 @@ describe("Toggle, Combobox, Popover, lazy menu and display", () => {
         <PopoverContent controller={popover} arrow>
           Hi
         </PopoverContent>
-        <LazyMenuContent menu={lazy} />
+        <MenuContent menu={context.menu} />
         <Avatar name="Ada Lovelace" src={src()} />
         <Separator orientation="vertical" />
         <ScrollArea label="List">Rows</ScrollArea>
@@ -445,7 +444,7 @@ describe("Toggle, Combobox, Popover, lazy menu and display", () => {
     expect(root.querySelector("img")?.getAttribute("src")).toBe("https://example.com/a.png")
     update(() => toggle.toggle())
     expect(root.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("true")
-    lazy.dispose()
+    context.dispose()
     combobox.dispose()
   })
 

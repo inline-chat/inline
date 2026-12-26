@@ -1,6 +1,6 @@
 /**
- * One open chat's mention models, made when the mentions chunk arrives
- * (`mentions-chunk.ts`; the static side is `chat-mentions.ts`): the
+ * One open chat's mention models, made at the first `@`
+ * (`chat-mentions.ts`): the
  * participants model, the `@` suggestions over it, and the rule-14 check
  * after a send (`mentions/README.md`, "Mention add policy").
  *

@@ -3,9 +3,7 @@
  * `ChatDestructiveAction`): the thread's creator deletes it for everyone;
  * anyone else in a private space thread leaves it. One question, in the
  * Mac's words, then the chat leaves every pane showing it.
- *
- * The toolbar loads this module when the item is chosen; `ChatExitLauncher`
- * opens at once when it is mounted.
+ * `ChatExitLauncher` opens at once when it is mounted.
  */
 
 import type { ChatID } from "@inline/ids"

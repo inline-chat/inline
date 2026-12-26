@@ -2,7 +2,7 @@
  * A message in words, for a screen reader: when it takes focus
  * (`message-keys.ts`) and when it arrives (`message-announcer.ts`). What the
  * row draws beyond text (a photo, a file, the state, reactions) is said.
- * Framework-free; loaded with the content chunk.
+ * Framework-free.
  */
 
 import { previewText, serviceFallbackText, type TimeFormatter } from "@inline/chat-ui"

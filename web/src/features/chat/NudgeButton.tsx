@@ -1,13 +1,12 @@
 /**
  * The title strip's Nudge button (Mac `NudgeButton`): a click sends a Nudge;
- * holding it for a moment, or its menu, asks about an Urgent Nudge. In the
- * content chunk; the strip keeps its place.
+ * holding it for a moment, or its menu, asks about an Urgent Nudge.
  */
 
 import { attach, createModel } from "@inline/reactive/solid"
 import { signal } from "@inline/reactive"
-import { LazyContextMenu } from "@inline/ui"
-import { IconButton, LazyMenuContent } from "@inline/ui/solid"
+import { ContextMenuController } from "@inline/ui"
+import { IconButton, MenuContent } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
@@ -17,7 +16,7 @@ import { NUDGE_HOLD } from "./nudge"
 export function NudgeButton(props: { menus: ChatMenus }) {
   // The strip builds this anew with its menus: they are fixed for its life.
   const nudge = props.menus.nudge
-  const menu = createModel(() => new LazyContextMenu({ label: "Nudge", items: () => props.menus.nudges() }))
+  const menu = createModel(() => new ContextMenuController({ label: "Nudge", items: () => props.menus.nudges() }))
   const hold = createModel(() => {
     const holding = signal(false)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -95,7 +94,7 @@ export function NudgeButton(props: { menus: ChatMenus }) {
           <circle cx={13} cy={13} r={12} pathLength={1} stroke="currentColor" stroke-width={2} stroke-linecap="round" {...stylex.attrs(styles.progress)} />
         </svg>
       </Show>
-      <LazyMenuContent menu={menu} />
+      <MenuContent menu={menu.menu} />
     </span>
   )
 }

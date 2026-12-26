@@ -3,9 +3,8 @@
  * to a region; a secondary click, the context menu key or Shift+F10 inside
  * it becomes a `ContextMenuInvocation` (where to anchor, whether it came from
  * the keyboard, where focus goes back), and the browser's own menu is
- * prevented at once. What opens is the caller's business: the real menu
- * (`ContextMenuController.openFor`), or `LazyContextMenu`, which loads the
- * menu's code first. No menu code is imported here.
+ * prevented at once. What opens is the caller's business
+ * (`ContextMenuController.openFor`).
  *
  * Long press on touch devices arrives as the platform's `contextmenu` event,
  * like a secondary click. Not on iPhone and iPad, where every browser is

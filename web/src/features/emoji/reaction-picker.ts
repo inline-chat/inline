@@ -214,7 +214,7 @@ export class ReactionPickerController {
     this.#full.peek()?.dispose()
     this.#full.set(undefined)
     // Warm the data so the full picker opens at once.
-    void this.#options.services.loader.load().catch(() => undefined)
+    void this.#options.services.warm().catch(() => undefined)
   }
 
   /**
@@ -286,7 +286,7 @@ export class ReactionPickerController {
     if (engine) this.#buildFull(query)
     else {
       this.#pendingQuery.set(query)
-      void this.#options.services.loader.load().catch(() => undefined)
+      void this.#options.services.warm().catch(() => undefined)
     }
   }
 

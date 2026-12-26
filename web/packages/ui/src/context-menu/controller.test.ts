@@ -2,7 +2,7 @@
 import { effect } from "@inline/reactive"
 import { afterEach, describe, expect, test } from "vitest"
 import { openLayerCount } from "../foundations/dismiss"
-import { h, mount, pointer, press } from "../testing/dom"
+import { click, h, keydown, mount, pointer, press, setRect } from "../testing/dom"
 import { ContextMenuController } from "./controller"
 
 const selected: string[] = []
@@ -114,5 +114,93 @@ describe("context menu", () => {
     const event = contextmenu(target, 10, 10)
     expect(event.defaultPrevented).toBe(false)
     expect(menu.menu.isOpen.peek()).toBe(false)
+  })
+
+  test("Shift+F10 opens from keydown, and the platform's contextmenu for the same key is not a second request", () => {
+    const { menu, target } = setup()
+    target.focus()
+    const down = keydown(target, "F10", { shiftKey: true })
+    expect(down.defaultPrevented).toBe(true)
+    const event = contextmenu(target, 0, 0)
+    expect(event.defaultPrevented).toBe(true)
+    expect(openLayerCount(document)).toBe(1)
+    expect(document.activeElement?.textContent).toBe("reply")
+    menu.dispose()
+  })
+
+  test("openAt opens at a rectangle, as from the keyboard when asked, and focus returns", () => {
+    const { menu, target } = setup()
+    target.focus()
+    menu.openAt({ x: 5, y: 6, width: 20, height: 10 }, { keyboard: true })
+    expect(menu.menu.highlightedId.peek()).toBe("reply")
+    press("Escape")
+    expect(document.activeElement).toBe(target)
+    menu.dispose()
+  })
+
+  describe("opened from a button", () => {
+    /** Two buttons on one menu, wired as the app's are; a mouse press on either leaves focus alone. */
+    const withButtons = () => {
+      const t = setup()
+      const button = (x: number) => {
+        const element = mount(h("button"))
+        setRect(element, x, 10, 24, 24)
+        element.addEventListener("click", (event) => t.menu.toggleFrom(element, { keyboard: event.detail === 0 }))
+        return element
+      }
+      const mouse = (target: Element) => {
+        pointer(target, "pointerdown")
+        pointer(target, "pointerup")
+        click(target)
+      }
+      return { ...t, isOpen: t.menu.menu.isOpen, first: button(10), second: button(200), mouse }
+    }
+
+    test("a click on the button closes the menu it opened, focus goes back, and the next click opens it again", () => {
+      const { menu, isOpen, target, first, mouse } = withButtons()
+      target.focus()
+      mouse(first)
+      expect(isOpen.peek()).toBe(true)
+      expect(document.activeElement).not.toBe(target)
+      mouse(first)
+      expect(isOpen.peek()).toBe(false)
+      expect(document.activeElement).toBe(target)
+      expect(openLayerCount(document)).toBe(0)
+      mouse(first)
+      expect(isOpen.peek()).toBe(true)
+      menu.dispose()
+    })
+
+    test("a press on the button that never becomes a click leaves the menu open; a press elsewhere closes it", () => {
+      const { menu, isOpen, target, first, mouse } = withButtons()
+      mouse(first)
+      pointer(first, "pointerdown")
+      expect(isOpen.peek()).toBe(true)
+      pointer(target, "pointerdown")
+      expect(isOpen.peek()).toBe(false)
+      menu.dispose()
+    })
+
+    test("another button moves the menu to itself, and a second click there closes it", () => {
+      const { menu, isOpen, content, first, second, mouse } = withButtons()
+      mouse(first)
+      mouse(second)
+      expect(isOpen.peek()).toBe(true)
+      expect(content.style.left).toBe("200px")
+      mouse(second)
+      expect(isOpen.peek()).toBe(false)
+      menu.dispose()
+    })
+
+    test("a menu opened by a secondary click is not the button's: a click on the button opens it there", () => {
+      const { menu, isOpen, content, target, first, mouse } = withButtons()
+      mouse(first)
+      pointer(target, "pointerdown", { button: 2 })
+      contextmenu(target, 40, 50)
+      mouse(first)
+      expect(isOpen.peek()).toBe(true)
+      expect(content.style.left).toBe("10px")
+      menu.dispose()
+    })
   })
 })

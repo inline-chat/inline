@@ -8,13 +8,14 @@ import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
-import type { ComposerEmojiSource } from "../chat/composer-emoji"
+import { createEmojiServices } from "../emoji"
 import { ThreadDraft } from "./form-model"
 import { BotsSection, OtherDevices, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
 
 const me = userId("1")
 const ada = userId("2")
 const team = spaceId("7")
+const emoji = createEmojiServices()
 
 let h: TestHarness
 let session: AccountSession
@@ -95,7 +96,7 @@ describe("a thread's settings", () => {
   const id = chatId("10")
   const renaming = signal<ChatID | undefined>(undefined)
   const deleted: string[] = []
-  const open = async (chat: Partial<ChatRow> = {}, emoji?: ComposerEmojiSource) => {
+  const open = async (chat: Partial<ChatRow> = {}) => {
     deleted.length = 0
     const row: ChatRow = { kind: "chat", id, title: "Launch week", createdBy: me, ...chat }
     h.core.setChat(row)
@@ -173,7 +174,7 @@ describe("a thread's settings", () => {
   })
 
   it("holds the icon and the place while they are saved, without disabling them, which would drop the focus", async () => {
-    const draft = await open({ spaceId: team, isPublic: false }, { services: signal(undefined), pickers: signal(undefined), use: async () => {} })
+    const draft = await open({ spaceId: team, isPublic: false })
     const place = () => document.querySelector<HTMLSelectElement>('select[name="space"]')!
     const icon = () => document.querySelector<HTMLButtonElement>('button[aria-label="Thread icon"]')!
     const state = (element: HTMLSelectElement | HTMLButtonElement) => [element.disabled, element.getAttribute("aria-disabled")]
@@ -416,7 +417,7 @@ describe("the focus around a form inside a page", () => {
     h.core.setChat({ kind: "chat", id, title: "Plan", createdBy: me, spaceId: team, isPublic: true })
     h.core.setSpaceMembers(team, [{ userId: me, role: "owner" }, { userId: ada }])
     session.client.subscribe({ kind: "chat", chatId: id })
-    await show(() => <ThreadSettings session={session} chatId={id} draft={new ThreadDraft(session, id)} renaming={signal<ChatID | undefined>(undefined)} onDeleted={() => {}} />)
+    await show(() => <ThreadSettings session={session} chatId={id} draft={new ThreadDraft(session, id)} renaming={signal<ChatID | undefined>(undefined)} emoji={emoji} onDeleted={() => {}} />)
     await click("Make Private…")
     expect((document.activeElement as HTMLInputElement).value).toBe(ada)
     await click("Cancel")

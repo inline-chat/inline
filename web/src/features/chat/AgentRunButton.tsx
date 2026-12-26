@@ -1,8 +1,7 @@
 /**
  * The round stop button beside the field while an agent's turn runs in the
  * chat (Mac `ComposeAgentRunButton`). Sending stays available: a message to a
- * working agent steers it. In the content chunk: few chats have an agent at
- * work, and the state itself comes from the server after the first frame.
+ * working agent steers it.
  */
 
 import type { AgentWork, AgentWorkResource, MessageRow, UserRow } from "@inline/core-protocol"

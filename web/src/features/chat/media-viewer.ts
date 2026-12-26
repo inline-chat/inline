@@ -19,7 +19,7 @@
 
 import type { MessageRow, MessageRowId, PhotoInfo, VideoInfo } from "@inline/core-protocol"
 import { computed, effect, signal, type Dispose, type ReadSignal } from "@inline/reactive"
-import { DialogController, LazyContextMenu, type MenuKitSource } from "@inline/ui"
+import { ContextMenuController, DialogController } from "@inline/ui"
 import type { OpenMediaInput } from "../content/env"
 import type { MediaOwner, MediaSource, MediaSources } from "../content/sources"
 import { menuEntries, type MessageAction } from "../message/actions"
@@ -131,8 +131,6 @@ export type MediaViewerOptions = {
   readonly row?: (rowId: MessageRowId) => MessageRow | undefined
   /** Without it the viewer has no menu. */
   readonly actions?: ViewerActions
-  /** Where the menu's code comes from. Default the kit's shared menu chunk; tests pass their own. */
-  readonly menuKit?: MenuKitSource
   /** The dialog closed (Escape, the backdrop, the close button). */
   readonly onClosed?: () => void
   /** The dialog; tests without a DOM pass a stand-in. Default the kit's. */
@@ -182,7 +180,7 @@ export class MediaViewerModel {
   readonly dialog: Pick<DialogController, "open" | "close" | "isOpen"> & Partial<Pick<DialogController, "content" | "surface">>
   /** The actions for the item shown, in menu order; none where it has none. */
   readonly actions: ReadSignal<readonly MessageAction[]>
-  readonly menu: LazyContextMenu
+  readonly menu: ContextMenuController
   readonly #index: ReturnType<typeof signal<number>>
   readonly #stop: Dispose
   readonly #stopBeside: Dispose
@@ -209,9 +207,8 @@ export class MediaViewerModel {
       const item = this.current.get()
       return item && options.actions ? this.#actionsOf(item, options.actions) : []
     })
-    this.menu = new LazyContextMenu({
+    this.menu = new ContextMenuController({
       label: "Media actions",
-      ...(options.menuKit ? { kit: options.menuKit } : {}),
       items: () => menuEntries(this.actions.get(), this.current.get()?.rowId ?? ("" as MessageRowId)),
       shouldOpen: () => this.actions.peek().length > 0,
     })

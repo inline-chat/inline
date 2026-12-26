@@ -1,7 +1,6 @@
 /**
  * The full-pane status screens (`status.ts` decides which): outdated,
- * superseded, failed, signed out and signing out. Rare, so a chunk of its
- * own (`Shell.tsx` loads it when one shows), out of the first paint's code.
+ * superseded, failed, signed out and signing out.
  */
 
 import { Button } from "@inline/ui/solid"

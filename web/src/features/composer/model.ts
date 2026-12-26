@@ -29,12 +29,10 @@ import { eventKey } from "@inline/view"
 import {
   createComposerAutocomplete,
   type ComposerAutocomplete,
-  type ComposerAutocompleteOptions,
   type SuggestFn,
 } from "./autocomplete"
 import type { ComposerAttachments } from "./attachments"
 import { appClipboard } from "./clipboard-key"
-import type { RecordingControls } from "./RecordingControls"
 import { escapeLeavesComposer, isPlainEscape, pageKey, sendErrorText } from "./text"
 
 /** What a banner shows about the message being replied to or edited. */
@@ -67,8 +65,6 @@ export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "
   onPageKey?: (direction: "up" | "down") => void
   /** Words for a rejected send's reason. Default `sendErrorText`. */
   errorText?: (reason: string, editing: boolean) => string
-  /** The autocomplete chunk, already loaded (tests, labs), or its loader. Default: loaded on the first trigger. */
-  autocompleteChunk?: ComposerAutocompleteOptions["chunk"]
   /** "Send as Silent" for this composer (Mac compose menu); the host adds it to each send. */
   silent?: SilentToggle
   /** Voice messages: the microphone where Send is while the composer is empty. */
@@ -83,8 +79,6 @@ export type VoiceControl = {
     readonly elapsed: ReadSignal<number>
     readonly level: ReadSignal<number>
   }
-  /** What the end of the field shows while recording: here before `state` first leaves "idle". */
-  readonly Controls: ReadSignal<typeof RecordingControls | undefined>
   readonly error: ReadSignal<string | null>
   start(): Promise<void>
   cancel(): void
@@ -174,7 +168,6 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     onEscapeEmpty,
     onPageKey,
     errorText: errorTextOption,
-    autocompleteChunk,
     silent,
     voice,
     ...rest
@@ -205,7 +198,6 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     focused,
     accept: (item) => composer.acceptAutocomplete(item),
     ...(suggest ? { suggest } : {}),
-    ...(autocompleteChunk ? { chunk: autocompleteChunk } : {}),
   })
   const list = autocomplete
 
@@ -246,6 +238,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
         eventKey,
       })
       element.setAttribute("aria-autocomplete", "list")
+      element.setAttribute("aria-controls", list.listbox.id)
 
       // A press in the editor: the browser puts the caret where it landed.
       let pressed = false
@@ -312,9 +305,6 @@ const build = (options: ComposerModelOptions): ComposerModel => {
       focused.set(element.ownerDocument.activeElement === element)
 
       const stopAria = effect(() => {
-        // The list exists once the autocomplete chunk is here (the first trigger).
-        const cursor = list.cursor.get()
-        if (cursor) element.setAttribute("aria-controls", cursor.listbox.id)
         const active = list.activeDescendant.get()
         if (active === null) element.removeAttribute("aria-activedescendant")
         else element.setAttribute("aria-activedescendant", active)

@@ -1,6 +1,5 @@
 /**
  * Boxes for the images inside a rich message: one image, and an album strip.
- * Apart from `layout.ts` because only the content chunk draws them.
  */
 
 import type { MessageRow } from "@inline/core-protocol"

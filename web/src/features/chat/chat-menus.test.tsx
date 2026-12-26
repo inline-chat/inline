@@ -3,14 +3,11 @@
 import type { ChatRow, DialogRow, QueryDescriptor } from "@inline/core-protocol"
 import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type DialogID, type MessageID } from "@inline/ids"
 import { computed, signal, type ReadSignal } from "@inline/reactive"
-import type { MenuEntry, MenuKitCore } from "@inline/ui"
+import type { MenuEntry } from "@inline/ui"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { Loadable } from "../../app/views"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import { ChatMenus, pinnedEntries, type ChatMenuActions } from "./chat-menus"
-import type { ContentChunk } from "./content-chunk"
-import { menuKitWith } from "./menu-kit"
 
 const me = toUserId("1")
 const other = toUserId("2")
@@ -170,27 +167,5 @@ describe("the pinned bar's menu", () => {
     expect(actions.unpin).toHaveBeenCalledTimes(1)
     actions.ask.mock.calls[0]![0].run()
     expect(actions.unpin).toHaveBeenLastCalledWith([id(1), id(2)])
-  })
-})
-
-describe("a menu whose entries come with the content", () => {
-  it("waits for them, and says so when they cannot load", async () => {
-    const value = signal<ContentChunk | undefined>(undefined)
-    let arrive = (_: ContentChunk | undefined) => {}
-    const content: Pick<Loadable<ContentChunk>, "value" | "load"> = { value, load: () => new Promise((resolve) => (arrive = resolve)) }
-    const kit = menuKitWith(content)
-    expect(kit.peek()).toBeUndefined()
-    let loaded: MenuKitCore | undefined
-    const opening = kit.load().then((core) => (loaded = core))
-    await vi.dynamicImportSettled()
-    expect(loaded).toBeUndefined()
-    const chunk = {} as ContentChunk
-    value.set(chunk)
-    arrive(chunk)
-    await opening
-    expect(kit.peek()).toBe(loaded)
-    const failing = kit.load()
-    arrive(undefined)
-    await expect(failing).rejects.toThrow()
   })
 })

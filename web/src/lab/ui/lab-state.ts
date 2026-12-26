@@ -12,23 +12,16 @@
  *     a screen reader reads, once per toast).
  *   - `menu()`: the open menu's items with their accessible name
  *     (`aria-label`), `aria-keyshortcuts` and visible text.
- *   - `lazyMenu()`: the lazy context menu demo: waiting, open, loaded.
  *
  * `globalThis.__uiLabControl`:
  *   - `openDialog(name)`, `closeDialogs()`.
  *   - `toast(input?)`, `toastLong()`, `clearToasts()`, `setToastAnchor("window" | "container")`.
- *   - `setLazyMenuDelay(ms)`: how long the lazy demo's first load takes.
- *   - `openLazyMenuAt(x, y)`: a secondary click on the demo target at a point.
  */
 
 import { type ReadSignal, signal } from "@inline/reactive"
 import {
   createSheet,
   DialogController,
-  Lazy,
-  LazyContextMenu,
-  loadMenuKit,
-  type MenuKitCore,
   type Rect,
   type ToastInput,
   ToastQueue,
@@ -78,27 +71,6 @@ const LONG_DESCRIPTION =
   "The file is larger than this workspace allows. Ask an admin to raise the limit, or share a link to it instead; " +
   "a_very_long_unbroken_identifier_that_must_wrap_inside_the_toast_without_widening_it.pdf"
 
-// MARK: Lazy menu
-
-let lazyDelay = 800
-const labKit = new Lazy<MenuKitCore>(
-  () =>
-    new Promise((resolve, reject) => {
-      setTimeout(() => void loadMenuKit().then(resolve, reject), lazyDelay)
-    }),
-)
-
-export const labLazyMenu = new LazyContextMenu({
-  label: "Lazy demo",
-  kit: labKit,
-  items: [
-    { type: "item", id: "edit", label: "Edit", shortcut: "⌘E" },
-    { type: "item", id: "copy", label: "Copy Text", shortcut: "⌘C" },
-    { type: "separator", id: "s" },
-    { type: "item", id: "delete", label: "Delete", shortcut: "⌘⌫", destructive: true },
-  ],
-})
-
 // MARK: Globals
 
 const state = {
@@ -134,12 +106,6 @@ const state = {
       })),
     }
   },
-  lazyMenu: () => ({
-    delay: lazyDelay,
-    loaded: labKit.peek() !== undefined,
-    waiting: labLazyMenu.waiting.peek(),
-    open: labLazyMenu.isOpen.peek(),
-  }),
 }
 
 const control = {
@@ -152,17 +118,6 @@ const control = {
     labToasts.show({ title: "Could not upload quarterly-report-final-final.pdf", description: LONG_DESCRIPTION, tone: "warning", duration: Infinity }),
   clearToasts: () => labToasts.clear(),
   setToastAnchor: (anchor: "window" | "container") => toastAnchor.set(anchor),
-  setLazyMenuDelay: (ms: number) => {
-    lazyDelay = ms
-  },
-  openLazyMenuAt: (x: number, y: number) => {
-    const target = document.querySelector("[data-lab-lazy-target]")
-    if (!target) return false
-    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 2, pointerType: "mouse", clientX: x, clientY: y }))
-    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: x, clientY: y })
-    target.dispatchEvent(event)
-    return event.defaultPrevented
-  },
 }
 
 Object.assign(globalThis, { __uiLab: state, __uiLabControl: control })

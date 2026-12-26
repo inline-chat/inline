@@ -8,8 +8,7 @@
 import type { ReadSignal } from "@inline/reactive"
 import { attach, createDerivedModel } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
-import type { MenuKitSource } from "@inline/ui"
-import { Button, LazyMenuContent, sx } from "@inline/ui/solid"
+import { Button, MenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -47,8 +46,6 @@ export type SidebarViewProps = {
   onRetry?: () => void
   /** Row actions for the context menu. Without it, secondary click shows the browser's menu. */
   actions?: SidebarActions
-  /** Where the context menu's code comes from (`SidebarControllerOptions`). Keep it stable. */
-  menuKit?: MenuKitSource
   /**
    * Who is composing in each row's chat: a signal per item, or undefined.
    * `(item) => activityIndex.forChat(item.chatId)` with the typing feature's
@@ -108,7 +105,6 @@ export function SidebarView(props: SidebarViewProps) {
       ...(props.handle ? { handle: props.handle } : {}),
       ...(props.os ? { os: props.os } : {}),
       ...(props.label ? { label: props.label } : {}),
-      ...(props.menuKit ? { menuKit: props.menuKit } : {}),
     })
     built.setCallbacks(callbacks)
     return built
@@ -170,7 +166,7 @@ function SidebarBody(props: {
         </Show>
       </div>
       <UnreadBelowButton controller={props.controller} />
-      <LazyMenuContent menu={props.controller.contextMenu} />
+      <MenuContent menu={props.controller.contextMenu.menu} />
     </div>
   )
 }

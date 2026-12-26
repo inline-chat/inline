@@ -1,15 +1,13 @@
 /**
  * The autocomplete list's keyboard cursor: the UI kit's `ListboxController`
  * in its passive form (focus stays in the editor, which points at the active
- * row with `aria-activedescendant`). Part of the autocomplete chunk
- * (`autocomplete-chunk.ts`), loaded on the first `@`, `:` or `/`: plain
- * typing never needs it.
+ * row with `aria-activedescendant`).
  */
 
 import type { AutocompleteKey, Trigger } from "@inline/composer"
 import { computed, effect, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { ListboxController, type ListboxOption } from "@inline/ui"
-import type { AutocompleteCursor, ComposerSuggestion } from "./autocomplete"
+import type { ComposerSuggestion } from "./autocomplete"
 
 export type AutocompleteCursorOptions = {
   readonly suggestions: ReadSignal<readonly ComposerSuggestion[]>
@@ -22,7 +20,7 @@ export type AutocompleteCursorOptions = {
 
 const triggerKey = (trigger: Trigger | null) => (trigger ? `${trigger.kind}:${trigger.range.from}:${trigger.query}` : null)
 
-export const createAutocompleteCursor = (options: AutocompleteCursorOptions): AutocompleteCursor => {
+export const createAutocompleteCursor = (options: AutocompleteCursorOptions) => {
   const listOptions = computed<readonly ListboxOption[]>(() =>
     options.suggestions.get().map((s) => ({ id: s.id, label: s.title, textValue: s.title })),
   )

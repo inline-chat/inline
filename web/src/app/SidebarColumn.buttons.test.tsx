@@ -3,7 +3,7 @@
 import { chatId, spaceId, userId } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
-import { createManualClock, loadMenuKit, ToastQueue } from "@inline/ui"
+import { createManualClock, ToastQueue } from "@inline/ui"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../features/chat-info/testing"
@@ -34,8 +34,6 @@ const sidebarItemSize = signal<"compact" | "standard">("compact")
 
 beforeEach(async () => {
   watched = watchConsole()
-  // The menus' code comes on the first press; here it is there already.
-  await loadMenuKit()
   openSearch.mockReset()
   requestPermission.mockReset()
   asksNotifications.set(false)
@@ -59,7 +57,6 @@ beforeEach(async () => {
   const services = {
     appearance: { sidebarItemSize, unreadBadgeStyle: signal("dot"), setSidebarItemSize: (size: "compact" | "standard") => sidebarItemSize.set(size) },
     update: signal({ status: "current" }),
-    views: { content: { value: signal(undefined) } },
     notificationPrompt: signal({ showPrompt: asksNotifications, permission: signal("default"), requestPermission }),
   } as unknown as AppServices
   mounted = mount(() => <SidebarColumn services={services} shell={shell} />)

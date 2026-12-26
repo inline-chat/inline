@@ -29,11 +29,11 @@ const drag = (type: string, target: EventTarget, options: { files?: File[]; type
   return event
 }
 
-const setup = (enabled = () => true) => {
+const setup = () => {
   const pane = node()
   const child = node(pane)
   const dropped: File[][] = []
-  const target = new DropTarget({ onFiles: (files) => dropped.push([...files]), enabled })
+  const target = new DropTarget({ onFiles: (files) => dropped.push([...files]) })
   const detach = target.attach(pane as unknown as HTMLElement)
   return { pane, child, target, dropped, detach }
 }
@@ -77,15 +77,9 @@ describe("DropTarget", () => {
     expect(dropped).toEqual([])
   })
 
-  it("does nothing while disabled, and resets when the drag leaves or is cancelled", () => {
-    let enabled = false
-    const { pane, target, dropped, detach } = setup(() => enabled)
+  it("resets when the drag leaves or is cancelled", () => {
+    const { pane, target, detach } = setup()
     const files = [new File(["x"], "a.png", { type: "image/png" })]
-    drag("dragenter", pane, { files })
-    drag("drop", pane, { files })
-    expect(target.active.peek()).toBe(false)
-    expect(dropped).toEqual([])
-    enabled = true
     drag("dragenter", pane, { files })
     drag("dragleave", pane, { files })
     expect(target.active.peek()).toBe(false)

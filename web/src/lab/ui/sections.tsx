@@ -14,7 +14,7 @@ import {
   TabsController,
   ToggleController,
 } from "@inline/ui"
-import { Avatar, Badge, Button, CheckIcon, ChevronIcon, CloseIcon, Combobox, ContextMenuArea, Dialog, IconButton, Kbd, LazyMenuContent, Listbox, MenuButton, PopoverContent, Progress, ScrollArea, Separator, SplitView, Switch, sx, Tabs, TextField, ThreadAvatar, ToastRegion, ToggleButton } from "@inline/ui/solid"
+import { Avatar, Badge, Button, CheckIcon, ChevronIcon, CloseIcon, Combobox, ContextMenuArea, Dialog, IconButton, Kbd, Listbox, MenuButton, PopoverContent, Progress, ScrollArea, Separator, SplitView, Switch, sx, Tabs, TextField, ThreadAvatar, ToastRegion, ToggleButton } from "@inline/ui/solid"
 import * as stylex from "@stylexjs/stylex"
 import type { JSX } from "@solidjs/web"
 import { For, Repeat, Show } from "solid-js"
@@ -22,7 +22,7 @@ import { color } from "../../../packages/ui/src/tokens/color.stylex"
 import { font } from "../../../packages/ui/src/tokens/font.stylex"
 import { radius } from "../../../packages/ui/src/tokens/radius.stylex"
 import { space } from "../../../packages/ui/src/tokens/space.stylex"
-import { labDialogs, labLazyMenu, labToastAnchor, labToasts, setLabToastAnchor } from "./lab-state"
+import { labDialogs, labToastAnchor, labToasts, setLabToastAnchor } from "./lab-state"
 
 // MARK: Layout helpers
 
@@ -382,29 +382,7 @@ export function MenusSection() {
           </div>
         </ContextMenuArea>
       </State>
-      <State
-        label="Lazy context menu: the menu's code loads on the first request (delay set by __uiLabControl.setLazyMenuDelay); the browser's menu never shows meanwhile"
-        wide
-      >
-        <LazyMenuArea />
-      </State>
     </>
-  )
-}
-
-function LazyMenuArea() {
-  return (
-    <div ref={attach(labLazyMenu.target)} {...stylex.attrs(styles.contextArea)}>
-      <div
-        tabindex={0}
-        data-lab-lazy-target=""
-        aria-busy={labLazyMenu.waiting.get() ? "true" : undefined}
-        {...stylex.attrs(styles.contextTarget)}
-      >
-        {labLazyMenu.waiting.get() ? "Loading the menu…" : "Right-click this row (lazy menu)"}
-      </div>
-      <LazyMenuContent menu={labLazyMenu} />
-    </div>
   )
 }
 

@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 /** Where focus is after a message's menu closes. */
-import { ContextMenuController, Lazy, type MenuKitCore } from "@inline/ui"
 import { afterEach, describe, expect, it } from "vitest"
 import { MESSAGE_ROW_ATTRIBUTE, MessageActionsController } from "./actions"
 
@@ -10,7 +9,7 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-const setup = async () => {
+const setup = () => {
   const element = (tag: string, into: Element) => into.appendChild(document.createElement(tag))
   const composer = element("div", document.body)
   composer.tabIndex = 0
@@ -22,10 +21,8 @@ const setup = async () => {
   const text = element("p", row)
   const controller = new MessageActionsController({
     actionsFor: () => [{ id: "copy", label: "Copy Text", enabled: true, run: () => {} }],
-    menuKit: new Lazy<MenuKitCore>(async () => ({ ContextMenuController })),
   })
-  await controller.warmMenu()
-  const menu = controller.contextMenu.controller.peek()!
+  const menu = controller.contextMenu
   const content = element("div", document.body)
   cleanup.push(controller.list.attach(list) as () => void, menu.content.attach(content) as () => void, () => controller.dispose())
   /** A press as the browser makes it: unless prevented, focus moves to the list. */
@@ -50,8 +47,8 @@ const setup = async () => {
 }
 
 describe("focus after a message menu", () => {
-  it("returns to the composer from a menu opened with the mouse, closed or used", async () => {
-    const t = await setup()
+  it("returns to the composer from a menu opened with the mouse, closed or used", () => {
+    const t = setup()
     t.composer.focus()
     t.rightClick()
     expect(t.menu.isOpen.peek()).toBe(true)
@@ -62,15 +59,15 @@ describe("focus after a message menu", () => {
     expect(document.activeElement).toBe(t.composer)
   })
 
-  it("leaves the main button alone, so dragging selects text", async () => {
-    const t = await setup()
+  it("leaves the main button alone, so dragging selects text", () => {
+    const t = setup()
     t.composer.focus()
     expect(t.press({ button: 0 }).defaultPrevented).toBe(false)
     expect(document.activeElement).toBe(t.list)
   })
 
-  it("returns to the focused message from a menu opened with the keyboard", async () => {
-    const t = await setup()
+  it("returns to the focused message from a menu opened with the keyboard", () => {
+    const t = setup()
     t.row.focus()
     t.row.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }))
     expect(t.menu.isOpen.peek()).toBe(true)
@@ -78,8 +75,8 @@ describe("focus after a message menu", () => {
     expect(document.activeElement).toBe(t.row)
   })
 
-  it("More Actions again closes the menu it opened, and focus returns to the composer", async () => {
-    const t = await setup()
+  it("More Actions again closes the menu it opened, and focus returns to the composer", () => {
+    const t = setup()
     t.composer.focus()
     t.clickMore()
     expect(t.menu.isOpen.peek()).toBe(true)

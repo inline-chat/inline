@@ -12,7 +12,7 @@
  */
 
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
-import { ChevronIcon, CloseIcon, IconButton, LazyMenuContent, Progress, sx } from "@inline/ui/solid"
+import { ChevronIcon, CloseIcon, IconButton, MenuContent, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -87,7 +87,7 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
           <StepButton model={props.model} step="next" />
         </div>
       </div>
-      <LazyMenuContent menu={props.model.menu} />
+      <MenuContent menu={props.model.menu.menu} />
     </dialog>
   )
 }

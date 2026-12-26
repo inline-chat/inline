@@ -1,29 +1,25 @@
+import type { Trigger } from "@inline/composer"
 import type { ChatRow, ComposeActivity, Entity, FindInChatHit, QueryDescriptor, SubId, UserRow } from "@inline/core-protocol"
 import { chatId as toChatId, messageId as toMessageId, userId as toUserId, type ChatID, type MessageID, type SpaceID } from "@inline/ids"
-import { computed, signal, type ReadSignal } from "@inline/reactive"
+import { computed } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
 import { AccountSession, actionHandle } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { combinedSuggest, type EmojiModules } from "../../app/emoji-session"
 import { wireSessionQuickSearch } from "../../app/quick-search-session"
 import { ShellModel } from "../../app/shell-model"
 import { memoryStorage } from "../../app/test-fixtures"
 import { UnsavedWork } from "../../app/unsaved-work"
 import { testHarness, type TestHarness } from "../chat-info/testing"
-import * as emojiLight from "../emoji"
-import type { EmojiChunk } from "../emoji"
 import { findCommandIds } from "../find/commands"
-import { FindInChatModel } from "../find/find-model"
-import { coreFindSource, coreServerFindSource } from "../find/find-source"
 import { createComposeReporter } from "../typing/outgoing"
 import { createChatComposer } from "./chat-composer"
 import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
-import { ComposerEmojiSlot } from "./composer-emoji"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
-import type { FindChunk } from "./find-chunk"
 import type { ConfirmRequest } from "./message-actions"
-import * as mentionsChunk from "./mentions-chunk"
+
+/** A lone `@`, which asks for the chat's people. */
+const at: Trigger = { kind: "mention", query: "", range: { from: 0, to: 1 } }
 
 /** A name as it appears inside a typing sentence: isolated for bidirectional text. */
 const N = (name: string) => `\u2068${name}\u2069`
@@ -32,7 +28,7 @@ const N = (name: string) => `\u2068${name}\u2069`
  * What this pass mounted in the chat pane, at the pane's level, over the
  * real session, store client and the feature models (a scripted core that
  * answers chats, users, participants, compose activity and intents):
- * find in chat per chat (created on the first Mod+F, disposed with the
+ * find in chat per chat (disposed with the
  * chat, its jump reaching the timeline and the row highlight), the
  * composer's real `@` suggestions and the rule-14 notice, the header's
  * subtitle priority with typing, and this user's typing reported from the
@@ -51,20 +47,6 @@ const users: UserRow[] = [
 const thread: ChatRow = { kind: "chat", id: cid(100), title: "Launch" }
 const direct: ChatRow = { kind: "chat", id: cid(200), peerUserId: uid(2) }
 const botChat: ChatRow = { kind: "chat", id: cid(300), peerUserId: uid(7) }
-
-const chunkOf = <T>(module: T) => {
-  const value = signal<T | undefined>(undefined)
-  let loads = 0
-  return {
-    value: value as ReadSignal<T | undefined>,
-    load: async () => {
-      loads += 1
-      value.set(module)
-      return module
-    },
-    loads: () => loads,
-  }
-}
 
 const flushAll = async (h: TestHarness) => {
   for (let i = 0; i < 4; i++) {
@@ -155,17 +137,12 @@ const answerFind = (s: { h: TestHarness }, hits: FindInChatHit[]) => {
 }
 
 describe("find in chat in the pane", () => {
-  const findChunk = () =>
-    chunkOf({ FindInChatModel, coreFindSource, coreServerFindSource, FindBar: (() => null) as unknown as FindChunk["FindBar"] } as FindChunk)
-
-  it("creates the model on the first Mod+F for the focused pane's chat, and disposes it with the chat", async () => {
+  it("opens on Mod+F for the focused pane's chat, and goes with the chat", async () => {
     const s = await setup()
     const chat = await s.open(thread.id)
-    const chunk = findChunk()
     const jumps: MessageID[] = []
     const find = new ChatFind({
       chatId: chat.chatId,
-      chunk,
       client: s.session.client,
       clock: s.h.time,
       jumpTo: (messageId) => {
@@ -176,133 +153,38 @@ describe("find in chat in the pane", () => {
     })
     const unregister = s.shell.registerFind(s.paneId, find, () => null)
     expect(s.shell.findTarget.peek()).toBe(find)
-    // Nothing loads before the first use.
-    expect(chunk.loads()).toBe(0)
-    expect(find.model.peek()).toBeUndefined()
+    expect(find.isOpen.peek()).toBe(false)
     expect(s.session.registry.isEnabled(findCommandIds.find)).toBe(true)
 
     expect(s.session.registry.run(findCommandIds.find)).toBe(true)
     await flushAll(s.h)
-    const model = find.model.peek()
-    expect(model).toBeInstanceOf(FindInChatModel)
-    expect(model?.chatId).toBe(thread.id)
+    const { model } = find
+    expect(model.chatId).toBe(thread.id)
     expect(find.isOpen.peek()).toBe(true)
-    expect(chunk.loads()).toBe(1)
 
     // A search, its answer, and a step: the jump reaches the timeline and the row's highlight.
-    model!.setText("launch")
+    model.setText("launch")
     s.h.time.advance(120)
     await flushAll(s.h)
     answerFind(s, [hit12])
     await flushAll(s.h)
-    model!.setShowsResults(false)
-    model!.next()
+    model.setShowsResults(false)
+    model.next()
     expect(jumps).toEqual([toMessageId("12")])
     expect(find.active.peek()).toEqual({ messageId: toMessageId("12"), ranges: [[0, 6]] })
     // No row in the store for it: ranges are clipped to an empty text, so the row shows none.
     expect(find.highlights.rangesFor(`${thread.id}:12`).peek()).toBeUndefined()
 
     // Closing clears the highlight.
-    model!.close()
+    model.close()
     expect(find.active.peek()).toBeUndefined()
 
     // Leaving the chat disposes the model.
     unregister()
     find.dispose()
-    expect(find.model.peek()).toBeUndefined()
-    expect(model!.isOpen.peek()).toBe(false)
+    expect(model.isOpen.peek()).toBe(false)
     expect(s.shell.findTarget.peek()).toBeUndefined()
     expect(s.session.registry.isEnabled(findCommandIds.find)).toBe(false)
-  })
-
-  describe("while its code loads", () => {
-    /** Find for the thread, with a chunk that arrives on demand and typing held by a stand-in. */
-    const loadingFind = async () => {
-      const s = await setup()
-      const chat = await s.open(thread.id)
-      const value = signal<FindChunk | undefined>(undefined)
-      let arrive!: (chunk: FindChunk | undefined) => void
-      const chunk = {
-        value,
-        load: () =>
-          new Promise<FindChunk | undefined>((resolve) => {
-            arrive = (loaded) => {
-              value.set(loaded)
-              resolve(loaded)
-            }
-          }),
-      }
-      const holds: { typed: string; released: boolean; cancel: () => void }[] = []
-      const failures: string[] = []
-      const find = new ChatFind({
-        chatId: chat.chatId,
-        chunk,
-        client: s.session.client,
-        clock: s.h.time,
-        jumpTo: () => {},
-        peekMessage: () => undefined,
-        holdTyping: (cancel) => {
-          const hold = { typed: "", released: false, cancel }
-          holds.push(hold)
-          return {
-            release: () => {
-              hold.released = true
-              return hold.typed
-            },
-          }
-        },
-        onUnavailable: () => failures.push("find"),
-      })
-      const answer = async (loaded: FindChunk | undefined) => {
-        arrive(loaded)
-        await flushAll(s.h)
-      }
-      const arrived = await findChunk().load()
-      return { ...s, find, holds, failures, arrive: () => answer(arrived), fail: () => answer(undefined) }
-    }
-
-    it("searches for what was typed since Mod+F, with the caret after it", async () => {
-      const s = await loadingFind()
-      s.find.open({ seed: "selected text" })
-      s.holds[0]!.typed = "depl"
-      // Mod+F again while it loads: the same open, still holding.
-      s.find.open()
-      expect(s.holds).toHaveLength(1)
-      await s.arrive()
-      const model = s.find.model.peek()!
-      expect(model.text.peek()).toBe("depl")
-      expect(model.focusSelectsText).toBe(false)
-      expect(s.holds[0]!.released).toBe(true)
-      // From here on it is an ordinary open: the selection seeds, and focus selects.
-      s.find.open({ seed: "launch" })
-      expect(model.text.peek()).toBe("launch")
-      expect(model.focusSelectsText).toBe(true)
-      s.find.dispose()
-    })
-
-    it("does not open once the reader moved on, and opens again when asked", async () => {
-      const s = await loadingFind()
-      s.find.open()
-      s.holds[0]!.cancel()
-      await s.arrive()
-      expect(s.find.isOpen.peek()).toBe(false)
-      s.find.open()
-      expect(s.find.isOpen.peek()).toBe(true)
-      s.find.dispose()
-    })
-
-    it("stops holding and says so when the code does not load, or when the chat closes", async () => {
-      const s = await loadingFind()
-      s.find.open()
-      await s.fail()
-      expect(s.holds[0]!.released).toBe(true)
-      expect(s.failures).toEqual(["find"])
-      s.find.open()
-      s.find.dispose()
-      expect(s.holds[1]!.released).toBe(true)
-      await s.arrive()
-      expect(s.find.model.peek()).toBeUndefined()
-    })
   })
 
   it("puts the active match's ranges on its row, clipped to its text, and clears them on close", async () => {
@@ -311,7 +193,6 @@ describe("find in chat in the pane", () => {
     const rowId = `${thread.id}:12`
     const find = new ChatFind({
       chatId: chat.chatId,
-      chunk: findChunk(),
       client: s.session.client,
       clock: s.h.time,
       jumpTo: () => {},
@@ -324,7 +205,7 @@ describe("find in chat in the pane", () => {
     await flushAll(s.h)
     answerFind(s, [{ ...hit12, text: "the launch", ranges: [[4, 10], [8, 40]] }])
     await flushAll(s.h)
-    const model = find.model.peek()!
+    const { model } = find
     expect(model.text.peek()).toBe("launch")
     model.setShowsResults(false)
     model.next()
@@ -341,7 +222,6 @@ describe("server search", () => {
     const chat = await s.open(thread.id)
     const find = new ChatFind({
       chatId: chat.chatId,
-      chunk: chunkOf({ FindInChatModel, coreFindSource, coreServerFindSource, FindBar: (() => null) as unknown as FindChunk["FindBar"] } as FindChunk),
       client: s.session.client,
       clock: s.h.time,
       jumpTo: () => {},
@@ -379,7 +259,7 @@ describe("server search", () => {
       })
     }
     await flushAll(s.h)
-    const model = find.model.peek()!
+    const { model } = find
     expect(model.hits.peek().map((hit) => [hit.messageId, hit.remote === true])).toEqual([
       [toMessageId("12"), false],
       [toMessageId("4"), true],
@@ -392,7 +272,6 @@ describe("server search", () => {
     const chat = await s.open(thread.id)
     const find = new ChatFind({
       chatId: chat.chatId,
-      chunk: chunkOf({ FindInChatModel, coreFindSource, coreServerFindSource, FindBar: (() => null) as unknown as FindChunk["FindBar"] } as FindChunk),
       client: s.session.client,
       clock: s.h.time,
       // The pane's: the timeline brings the message into view, asking the core for its window when it is not loaded.
@@ -418,7 +297,7 @@ describe("server search", () => {
       ],
     })
     await flushAll(s.h)
-    const model = find.model.peek()!
+    const { model } = find
     expect(model.hits.peek().map((hit) => hit.remote === true)).toEqual([true])
     model.setShowsResults(false)
     model.next()
@@ -456,28 +335,25 @@ describe("mentions in the composer", () => {
       ...extra,
     })
 
-  it("gives the composer real suggestions, loading the mention models on the first @", async () => {
+  it("gives the composer real suggestions, asking for the chat's people at the first @", async () => {
     const s = await setup()
     s.h.core.setParticipants(thread.id, [me, uid(2), uid(3)], { complete: true })
     const chat = await s.open(thread.id)
-    const chunk = chunkOf(mentionsChunk)
     const mentions = new ChatMentions({
       chatId: chat.chatId,
       viewerId: me,
       client: s.session.client,
       chat: chat.model,
-      chunk,
       notify: () => {},
     })
     const composer = composerFor(chat, s, { suggest: mentions.suggest })
     const titles = computed(() => composer.model.autocomplete.suggestions.get().map((row) => row.title))
     expect(titles.get()).toEqual([])
-    expect(chunk.loads()).toBe(0)
+    expect(mentions.models.peek()).toBeUndefined()
 
     composer.model.composer.insertText("@")
     expect(titles.get()).toEqual([])
     await flushAll(s.h)
-    expect(chunk.loads()).toBe(1)
     expect(titles.get()).toEqual(expect.arrayContaining(["Ada Lovelace", "Alan Turing"]))
     expect(titles.get()).not.toContain("1")
 
@@ -486,7 +362,7 @@ describe("mentions in the composer", () => {
 
     composer.dispose()
     mentions.dispose()
-    expect(mentions.loaded.peek()).toBeUndefined()
+    expect(mentions.models.peek()).toBeUndefined()
   })
 
   it("says so when a send mentions someone outside the private thread (rule 14)", async () => {
@@ -499,19 +375,18 @@ describe("mentions in the composer", () => {
       viewerId: me,
       client: s.session.client,
       chat: chat.model,
-      chunk: chunkOf(mentionsChunk),
       notify: (notice) => void notices.push(notice),
       nameOf: (userId) => users.find((user) => user.id === userId)?.firstName,
     })
-    await mentions.load()
+    mentions.suggest(at)
     await flushAll(s.h)
     const mention = (userId: string): Entity => ({ type: "mention", offset: 0, length: 4, userId: toUserId(userId) }) as Entity
 
     // Someone with access: nothing to say.
-    expect(await mentions.afterSend([mention("2")])).toEqual({ kind: "none" })
+    expect(mentions.afterSend([mention("2")])).toEqual({ kind: "none" })
     expect(notices).toEqual([])
     // Someone outside, with no way to add them wired: the decision, and a notice.
-    const decision = await mentions.afterSend([mention("3")])
+    const decision = mentions.afterSend([mention("3")])
     expect(decision.kind === "prompt" || decision.kind === "autoAdd").toBe(true)
     expect(notices).toEqual([expect.objectContaining({ title: "Alan isn't in this thread" })])
     mentions.dispose()
@@ -532,7 +407,6 @@ describe("mentions in the composer", () => {
       viewerId: me,
       client: s.session.client,
       chat: open.model,
-      chunk: chunkOf(mentionsChunk),
       notify: (notice) => void notices.push(notice),
       nameOf: (userId) => users.find((user) => user.id === userId)?.firstName,
       addParticipants: (userIds) =>
@@ -547,7 +421,7 @@ describe("mentions in the composer", () => {
         }),
       ask: (request) => void asked.push(request),
     })
-    await mentions.load()
+    mentions.suggest(at)
     await flushAll(s.h)
     return { s, mentions, notices, asked, intents }
   }
@@ -555,7 +429,7 @@ describe("mentions in the composer", () => {
 
   it("asks before adding someone a send mentioned outside the private thread, and adds them on confirm (rule 14, prompt)", async () => {
     const r = await ruleFourteen(thread)
-    expect(await r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)] })
     expect(r.asked).toEqual([expect.objectContaining({ title: "Add Alan to this thread?", confirmLabel: "Add", destructive: false })])
     // Nothing is posted until the user answers.
     expect(r.intents("addChatParticipants")).toEqual([])
@@ -569,7 +443,7 @@ describe("mentions in the composer", () => {
 
   it("adds at once with Undo when the sender may remove people, and asks nothing twice while the add is on its way (rule 14, auto-add)", async () => {
     const r = await ruleFourteen({ ...thread, createdBy: me })
-    expect(await r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
     await flushAll(r.s.h)
     expect(r.asked).toEqual([])
     expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [uid(3)] }])
@@ -588,7 +462,7 @@ describe("mentions in the composer", () => {
     expect(subOf(r.s.h, "spaceMembers")).toBeDefined()
     r.s.h.core.setSpaceMembers(space, [{ userId: me, role: "admin" }, { userId: uid(2) }, { userId: uid(3) }])
     await flushAll(r.s.h)
-    expect(await r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
     await flushAll(r.s.h)
     expect(r.asked).toEqual([])
     expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [uid(3)] }])
@@ -601,15 +475,16 @@ describe("mentions in the composer", () => {
     const r = await ruleFourteen({ ...thread, spaceId: space, createdBy: uid(2) })
     r.s.h.core.setSpaceMembers(space, [{ userId: me, role: "member" }, { userId: uid(2) }, { userId: uid(3) }])
     await flushAll(r.s.h)
-    expect(await r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)] })
     r.mentions.dispose()
   })
 
   it("leaves people an add is on its way for out of the next decision, and says so when the add is refused", async () => {
     const r = await ruleFourteen({ ...thread, createdBy: me }, "hold")
-    await r.mentions.afterSend([mentionOf("3")])
-    expect(await r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "none" })
+    r.mentions.afterSend([mentionOf("3")])
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "none" })
     expect(r.intents("addChatParticipants")).toHaveLength(1)
+    await flushAll(r.s.h)
     r.s.h.core.settleHeld("rejected", "server")
     await flushAll(r.s.h)
     expect(r.notices.at(-1)).toMatchObject({ title: "Couldn't add them to this thread", tone: "error" })
@@ -618,129 +493,32 @@ describe("mentions in the composer", () => {
 })
 
 describe("emoji in the pane", () => {
-  /** The real emoji light half and table; the pickers' chunk is a stand-in (views). A drawability check without a canvas. */
-  const emojiModules = (): EmojiModules => ({
-    services: async () => ({
-      createEmojiSuggest: emojiLight.createEmojiSuggest,
-      createEmojiServices: (options) =>
-        emojiLight.createEmojiServices({ ...options, support: emojiLight.createEmojiSupport({ probe: () => undefined, schedule: () => {} } as never) }),
-    }),
-    pickers: async () => ({}) as EmojiChunk,
-  })
-  /**
-   * Flush the core and let dynamic imports land. With `ready`, keep going until it holds (up to
-   * 5 s): the emoji data and chunks load through dynamic imports, which a cold CI runner can take
-   * longer than a fixed number of turns to resolve.
-   */
-  const settle = async (s: { h: TestHarness }, ready?: () => boolean) => {
-    const deadline = Date.now() + 5_000
-    for (let i = 0; i < 30 || (ready !== undefined && !ready() && Date.now() < deadline); i++) {
-      await flushAll(s.h)
-      await new Promise((resolve) => setTimeout(resolve, i < 30 ? 0 : 10))
-    }
-  }
-
-  it("lists emoji for `:` and people for `@` in one composer, and the first Add Reaction loads the emoji picker", async () => {
+  it("lists emoji for `:` and people for `@` in one composer", async () => {
     const s = await setup()
     s.h.core.setParticipants(thread.id, [me, uid(2), uid(3)], { complete: true })
     const chat = await s.open(thread.id)
-    // One shell per session: this one with emoji.
-    s.shell.dispose()
-    const shell = new ShellModel({
-      runtime: { storage: memoryStorage(), attachShell: () => () => {} },
-      session: s.session,
-      toasts: new ToastQueue({ clock: createManualClock() }),
-      nextFrame: (fn) => void fn(),
-      emoji: emojiModules(),
-    })
-    const mentions = new ChatMentions({ chatId: chat.chatId, viewerId: me, client: s.session.client, chat: chat.model, chunk: chunkOf(mentionsChunk), notify: () => {} })
+    const mentions = new ChatMentions({ chatId: chat.chatId, viewerId: me, client: s.session.client, chat: chat.model, notify: () => {} })
     const composer = createChatComposer({
       chat,
       paneId: s.paneId,
       safeUrl: (url) => url,
-      shell,
+      shell: s.shell,
       unsaved: new UnsavedWork(),
       focusTimeline: () => {},
-      suggest: combinedSuggest(mentions.suggest, shell.emoji),
+      suggest: (trigger) => (trigger.kind === "emoji" ? s.shell.emoji.suggest(trigger) : mentions.suggest(trigger)),
     })
     const titles = computed(() => composer.model.autocomplete.suggestions.get().map((row) => row.title))
-    expect(shell.emoji?.services.peek()).toBeUndefined()
 
     composer.model.composer.insertText(":thumbsup")
     expect(titles.get()).toEqual([])
-    await settle(s, () => titles.get().length > 0)
-    expect(titles.get()[0]).toBe(":thumbsup:")
+    // The table comes through a dynamic import, which a cold machine takes its time over.
+    await vi.waitFor(() => expect(titles.get()[0]).toBe(":thumbsup:"), { timeout: 5_000 })
 
     composer.model.composer.insertText(" @")
-    await settle(s, () => titles.get().includes("Alan Turing"))
+    await flushAll(s.h)
     expect(titles.get()).toEqual(expect.arrayContaining(["Ada Lovelace", "Alan Turing"]))
-
     composer.dispose()
     mentions.dispose()
-    shell.dispose()
-    // Add Reaction before the warm-up: the picker's code starts loading with it.
-    const fresh = new ShellModel({ runtime: { storage: memoryStorage(), attachShell: () => () => {} }, session: s.session, emoji: emojiModules() })
-    const target = { chatId: thread.id, rowId: `${thread.id}:1`, messageId: toMessageId("1"), row: { text: "hi" } } as never
-    fresh.messageActions.hooks().openReactionPicker?.(target)
-    await settle(s, () => fresh.emoji?.services.peek() !== undefined)
-    expect(fresh.emoji?.services.peek()).toBeDefined()
-    expect(fresh.emoji?.pickers.peek()).toBeDefined()
-    fresh.dispose()
-  })
-
-  it("names reaction chips once the table is warmed (the rows' `emojiEngine`)", async () => {
-    const s = await setup()
-    s.shell.dispose()
-    const shell = new ShellModel({ runtime: { storage: memoryStorage(), attachShell: () => () => {} }, session: s.session, emoji: emojiModules() })
-    expect(shell.emojiEngine.peek()).toBeUndefined()
-    await shell.emoji?.warmData()
-    await settle(s, () => shell.emojiEngine.peek() !== undefined)
-    expect(shell.emojiEngine.peek()?.lookup("👍")?.label).toBe("thumbs up")
-    shell.dispose()
-  })
-
-  it("the composer's emoji button: a stand-in until the pickers are here, which loads them and opens the picker; a choice goes in at the caret", async () => {
-    const s = await setup()
-    const chat = await s.open(thread.id)
-    const opened: string[] = []
-    let onInsert: ((emoji: string) => void) | undefined
-    class FakeComposerPicker {
-      constructor(options: { onInsert: (emoji: string) => void }) {
-        onInsert = options.onInsert
-      }
-      open() {
-        opened.push("open")
-      }
-      dispose() {}
-    }
-    const modules: EmojiModules = { ...emojiModules(), pickers: async () => ({ ComposerEmojiPicker: FakeComposerPicker }) as unknown as EmojiChunk }
-    s.shell.dispose()
-    const shell = new ShellModel({ runtime: { storage: memoryStorage(), attachShell: () => () => {} }, session: s.session, emoji: modules })
-    const composer = createChatComposer({
-      chat,
-      paneId: s.paneId,
-      safeUrl: (url) => url,
-      shell,
-      unsaved: new UnsavedWork(),
-      focusTimeline: () => {},
-    })
-    const slot = new ComposerEmojiSlot({
-      emoji: shell.emoji!,
-      insert: (value) => {
-        composer.model.composer.insertText(value)
-        composer.model.focus()
-      },
-    })
-    expect(slot.picker.peek()).toBeUndefined()
-    slot.request()
-    await settle(s, () => slot.picker.peek() !== undefined)
-    expect(slot.picker.peek()).toBeInstanceOf(FakeComposerPicker)
-    expect(opened).toEqual(["open"])
-    onInsert?.("🎉")
-    expect(composer.model.composer.doc.peek().text).toBe("🎉")
-    slot.dispose()
-    composer.dispose()
-    shell.dispose()
   })
 })
 

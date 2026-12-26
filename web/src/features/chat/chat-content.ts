@@ -1,51 +1,31 @@
 /**
- * Message content for one pane's message list, behind a dynamic import.
+ * Message content for one pane's message list: the content environment
+ * (`createContentEnv`) the views in `web/src/features/content/` draw from.
  *
- * The content views (media, rich blocks, forms, agent cards, attachments,
- * buttons, service rows: `web/src/features/content/`) are not needed to
- * paint the signed-in shell, so they are their own chunk
- * (`content-chunk.tsx`), preloaded right after the shell's first paint
- * (`Shell.tsx`) and loaded on first use otherwise. Until it arrives a row's
- * content slots render a placeholder that keeps the row's final size where
- * the size is known from the row alone (photos and videos, from
- * `mediaModel`'s box) and paints the blurred preview the row carries
- * (`previews`, the same object URLs the content view then uses, so nothing
- * flashes when it takes over); the rest of the content appears with the
- * chunk, and the timeline keeps the reader's place while it does. The shell
- * loads the chunk right after its first paint (a frame, then a task), not on
- * the idle lane: content that is on the device paints with its row.
+ * One `ChatContent` per pane (the pane outlives chat switches), so the
+ * environment's identity is stable; its handlers act on whichever chat the
+ * pane shows when they fire. Framework-free.
  *
- * One `ChatContent` per pane (the pane outlives chat switches): the content
- * environment (`createContentEnv`) is created once when the chunk is there,
- * so its identity is stable, and its handlers act on whichever chat the pane
- * shows when they fire. Framework-free.
- *
- * - **Media**: the session's real media layer (`createCoreMediaSources`,
- *   from the chunk, one per session: `mediaSources`) instead of the CDN
- *   stand-in, and a visibility controller per pane on the timeline's scroll
- *   container (`scroller`), so held media subscribes when it first shows and
- *   media near the viewport is hinted to the core.
- * - **Handlers and names** (`content-handlers.ts`, in the chunk): bot
- *   buttons to the session's `invokeAction`, forms to the chat model's
- *   `submitForm`, photos and videos to the media viewer, links, replies,
- *   compose. The options below are what they act through.
+ * - **Media**: the session's real media layer (`createCoreMediaSources`, one
+ *   per session: `mediaSources`) instead of the CDN stand-in, and a
+ *   visibility controller per pane on the timeline's scroll container
+ *   (`scroller`), so held media subscribes when it first shows and media near
+ *   the viewport is hinted to the core.
+ * - **Handlers and names** (`content-handlers.ts`): bot buttons to the
+ *   session's `invokeAction`, forms to the chat model's `submitForm`, photos
+ *   and videos to the media viewer, links, replies, compose. The options
+ *   below are what they act through.
  */
 
 import type { FormSubmissionValue, MessageRowId, rowKey } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
-import { effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+import type { Dispose } from "@inline/reactive"
 import type { ToastTone } from "@inline/ui"
 import type { Destination, OpenIntent } from "@inline/view"
 import type { ActionHandle } from "@inline/view/features"
-import type { ContentEnv, MediaSources, OpenMediaInput, RowDownloads } from "../content"
-import { PreviewUrls } from "../content/preview-urls"
-import type { ContentChunk } from "./content-chunk"
+import { createContentEnv, type ContentEnv, type MediaSources, type OpenMediaInput, type RowDownloads } from "../content"
+import { contentHandlers, contentNames } from "./content-handlers"
 import type { ConfirmRequest } from "./message-actions"
-
-/** The chunk as a loadable (`AppViews.content`). */
-export type ContentChunkSource = {
-  readonly value: ReadSignal<ContentChunk | undefined>
-}
 
 /** A timeline's visibility hints (`MediaVisibility` fits). */
 export type ContentVisibility = { attach(container: Element): Dispose; dispose(): void }
@@ -56,7 +36,6 @@ export type PaneMediaSources = MediaSources & { createVisibility?(): ContentVisi
 export type ContentToast = { readonly title: string; readonly description?: string; readonly tone?: ToastTone }
 
 export type ChatContentOptions = {
-  readonly chunk: ContentChunkSource
   /** The session's rows, for names (`store.peekRow`). */
   readonly peekRow: (key: ReturnType<typeof rowKey>) => unknown
   readonly userId: UserID
@@ -72,8 +51,8 @@ export type ChatContentOptions = {
   readonly copyText: (text: string) => void
   /** Put text in the pane's composer without sending (prompt suggestions, compose buttons). */
   readonly compose?: (text: string) => void
-  /** The session's media layer, made from the chunk once per session. Default: the CDN stand-in. */
-  readonly mediaSources?: (chunk: ContentChunk) => PaneMediaSources
+  /** The session's media layer. Default: the CDN stand-in. */
+  readonly mediaSources?: PaneMediaSources
   /** A bot button's callback (`session.actions.invokeAction` for the row). */
   readonly invokeAction?: (rowId: MessageRowId, actionId: string) => ActionHandle | undefined
   /** A form's submit (`ChatModel.submitForm` for the row). */
@@ -84,48 +63,42 @@ export type ChatContentOptions = {
   readonly toast?: (toast: ContentToast) => void
   /** Open the media viewer at this media, over the media layer the content uses. */
   readonly openMedia?: (input: OpenMediaInput, sources: MediaSources) => void
-  /** The session's file downloads, made from the chunk once per session. */
-  readonly downloads?: (chunk: ContentChunk) => RowDownloads
+  /** The session's file downloads. */
+  readonly downloads?: RowDownloads
 }
 
 export class ChatContent {
-  /** The chunk, once loaded. */
-  readonly chunk: ReadSignal<ContentChunk | undefined>
-  /** The list's content environment, once the chunk is there. Stable from then on. */
-  readonly env: ReadSignal<ContentEnv | undefined>
-  /** The rows' blurred previews as object URLs: the placeholders use them before the chunk, the content view after. */
-  readonly previews: PreviewUrls
-  readonly #options: ChatContentOptions
-  readonly #env = signal<ContentEnv | undefined>(undefined)
-  #sources: PaneMediaSources | undefined
-  #visibility: ContentVisibility | undefined
+  /** The list's content environment: the same object for the pane's life. */
+  readonly env: ContentEnv
+  readonly #visibility: ContentVisibility | undefined
   #scroller: Element | undefined
   #detachVisibility: Dispose | undefined
-  readonly #stop: Dispose
   #disposed = false
 
   constructor(options: ChatContentOptions) {
-    this.#options = options
-    this.chunk = options.chunk.value
-    this.previews = new PreviewUrls()
-    this.env = { get: () => this.#env.get(), peek: () => this.#env.peek() }
-    this.#stop = effect(() => {
-      const chunk = options.chunk.value.get()
-      if (chunk) untracked(() => this.#create(chunk))
+    const sources = options.mediaSources
+    this.env = createContentEnv({
+      handlers: contentHandlers(options, () => this.env.sources),
+      names: contentNames(options.peekRow),
+      me: options.userId,
+      downloads: options.downloads,
+      ...(sources ? { sources } : {}),
     })
+    this.#visibility = sources?.createVisibility?.()
   }
 
   /**
    * Part for the timeline's scroll container (the element whose viewport
    * decides what is visible): the media layer's visibility hints for this
-   * pane attach to it once the chunk is there.
+   * pane attach to it.
    */
   readonly scroller = (element: Element): Dispose => {
+    this.#detachVisibility?.()
     this.#scroller = element
-    this.#attachVisibility()
+    this.#detachVisibility = this.#visibility?.attach(element)
     return () => {
       // The chat's list left the pane, and with it the controls of a voice note that plays.
-      this.#env.peek()?.playback.stop()
+      this.env.playback.stop()
       if (this.#scroller !== element) return
       this.#scroller = undefined
       this.#detachVisibility?.()
@@ -136,38 +109,9 @@ export class ChatContent {
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
-    this.#stop()
     this.#detachVisibility?.()
     this.#visibility?.dispose()
-    this.previews.dispose()
-    this.#env.peek()?.playback.dispose()
-    this.#env.set(undefined)
-  }
-
-  #create(chunk: ContentChunk): void {
-    if (this.#disposed || this.#env.peek()) return
-    const sources = this.#options.mediaSources?.(chunk)
-    this.#sources = sources
-    // The handlers and names are part of the chunk (`content-handlers.ts`): nothing calls them before it is here.
-    this.#env.set(
-      chunk.createContentEnv({
-        handlers: chunk.contentHandlers(this.#options, () => this.#env.peek()?.sources ?? this.#sources),
-        names: chunk.contentNames(this.#options.peekRow),
-        me: this.#options.userId,
-        previews: this.previews,
-        downloads: this.#options.downloads?.(chunk),
-        ...(sources ? { sources } : {}),
-      }),
-    )
-    this.#visibility = sources?.createVisibility?.()
-    this.#attachVisibility()
-  }
-
-  #attachVisibility(): void {
-    const visibility = this.#visibility
-    const scroller = this.#scroller
-    if (!visibility || !scroller) return
-    this.#detachVisibility?.()
-    this.#detachVisibility = visibility.attach(scroller)
+    this.env.previews.dispose()
+    this.env.playback.dispose()
   }
 }
