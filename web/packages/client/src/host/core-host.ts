@@ -39,7 +39,6 @@ import { DbObjectKind, type MessageKey } from "../database/models"
 import type { QueryEnv } from "../queries/compute"
 import { plainEqual } from "../queries/diff"
 import { QueryContext } from "../queries/context"
-import { isPositiveId, isValidQuery } from "../queries/validate"
 import type { Transport } from "../realtime/transport/transport"
 import {
   AccountCore,
@@ -49,7 +48,6 @@ import {
   type HostStorage,
 } from "./account-core"
 import { handledQuery } from "../queries/compute"
-import { isMediaRef } from "../queries/validate"
 import { isDamaged } from "../database/sqlite/errors"
 import { hasErrorNamed } from "./errors"
 import { runIntent } from "./intents"
@@ -135,7 +133,10 @@ export class HostContext implements CoreEndpoint {
     private readonly onClose: (context: HostContext) => void,
     private readonly log: Log,
   ) {
-    this.queries = new QueryContext((message) => this.emit(message))
+    this.queries = new QueryContext(
+      (message) => this.emit(message),
+      (error) => this.log.error("query.failed", { error }),
+    )
   }
 
   post(command: Command): void {
@@ -354,7 +355,6 @@ export class CoreHost implements CoreEndpoint {
   // Commands
 
   private handle(context: HostContext, command: Command) {
-    if (command == null || typeof command !== "object") return
     switch (command.kind) {
       case "hello":
         context.emit({
@@ -377,7 +377,6 @@ export class CoreHost implements CoreEndpoint {
         this.applySignal(command.signal, context)
         return
       case "subscribe":
-        if (!Number.isSafeInteger(command.sub)) return
         this.subscribeQuery(context, command.sub, command.query)
         return
       case "unsubscribe":
@@ -394,16 +393,9 @@ export class CoreHost implements CoreEndpoint {
         context.queries.requestSnapshot()
         this.scheduleFlush()
         return
-      default: {
-        // TODO(contract): trimWindow. Not in `core-protocol` yet; the
-        // rich-content agent is adding `{ kind: "trimWindow"; sub; keep }`.
-        const untyped = command as { kind?: unknown; sub?: unknown; keep?: unknown }
-        if (untyped.kind === "trimWindow") {
-          this.trimWindow(context, untyped.sub as SubId, untyped.keep)
-          return
-        }
-        this.log.warn("command.unknown", {})
-      }
+      case "trimWindow":
+        this.trimWindow(context, command.sub, command.keep)
+        return
     }
   }
 
@@ -449,15 +441,6 @@ export class CoreHost implements CoreEndpoint {
 
   private async startSession(session: SessionInfo) {
     if (this.shutdownTask) return
-    if (
-      session == null ||
-      typeof session.token !== "string" ||
-      session.token.length === 0 ||
-      !isPositiveId(session.userId)
-    ) {
-      this.log.warn("session.invalid", {})
-      return
-    }
     if (this.account?.userId === session.userId) return
     if (this.account) await this.stopAccount({ erase: false, revoked: false })
 
@@ -776,17 +759,14 @@ export class CoreHost implements CoreEndpoint {
   }
 
   private applySignal(signal: BrowserSignal, context: HostContext) {
-    if (signal == null || typeof signal !== "object") return
     const connection = this.account?.realtime.connection
     let task: Promise<void> | undefined
     switch (signal.kind) {
       case "online":
-        if (typeof signal.online !== "boolean") return
         this.facts.online = signal.online
         task = connection?.setNetworkAvailable(signal.online)
         break
       case "visibility": {
-        if (typeof signal.visible !== "boolean") return
         // Active while any tab is visible: one tab going to the background
         // must not count for the tab still in use.
         this.visibility.set(context.id, signal.visible)
@@ -814,12 +794,8 @@ export class CoreHost implements CoreEndpoint {
 
   private subscribeQuery(context: HostContext, sub: SubId, query: QueryDescriptor) {
     this.releaseLease(context, sub)
-    const valid = isValidQuery(query)
-    context.queries.subscribe(sub, query, valid ? {} : { invalid: true }, false)
-    if (!valid) {
-      this.log.warn("subscribe.invalid", {})
-      context.queries.setReady(sub, true)
-    } else if (query.kind === "core" || this.phase !== "starting") {
+    context.queries.subscribe(sub, query, {}, false)
+    if (query.kind === "core" || this.phase !== "starting") {
       if (this.phase === "ready" && query.kind !== "core") this.activate(context, sub, query)
       else context.queries.setReady(sub, true)
     }
@@ -828,6 +804,15 @@ export class CoreHost implements CoreEndpoint {
 
   /** Make a subscription ready against the running account. */
   private activate(context: HostContext, sub: SubId, query: QueryDescriptor) {
+    try {
+      this.open(context, sub, query)
+    } catch (error) {
+      this.log.error("subscribe.failed", { error })
+      context.queries.setReady(sub, true)
+    }
+  }
+
+  private open(context: HostContext, sub: SubId, query: QueryDescriptor) {
     const account = this.account
     if (query.kind === "newMessages" && account) {
       // The feed lists only what arrives after this point.
@@ -932,7 +917,7 @@ export class CoreHost implements CoreEndpoint {
     }
   }
 
-  private ensure(context: HostContext, sub: SubId, range: unknown) {
+  private ensure(context: HostContext, sub: SubId, range: EnsureRange) {
     const query = context.queries.query(sub)
     const account = this.account
     if (query?.kind === "chatMedia" && account && this.phase === "ready") {
@@ -942,41 +927,25 @@ export class CoreHost implements CoreEndpoint {
       return
     }
     if (query?.kind !== "chatWindow") return
-    const valid =
-      range === "older" ||
-      range === "newer" ||
-      range === "latest" ||
-      (range != null &&
-        typeof range === "object" &&
-        isPositiveId((range as { around?: unknown }).around))
-    if (!valid) return
     const key = this.leaseKey(context, sub)
     if (!account || this.phase !== "ready" || !this.leases.get(key)?.opened) {
-      this.wanted.set(key, range as EnsureRange)
+      this.wanted.set(key, range)
       return
     }
     context.queries.keep(sub, undefined)
     this.scheduleFlush()
     void this.track(
-      account.windows.ensure(query.chatId, range as EnsureRange).catch((error: unknown) => {
+      account.windows.ensure(query.chatId, range).catch((error: unknown) => {
         this.log.warn("window.ensure.failed", { error })
       }),
     )
   }
 
-  private trimWindow(context: HostContext, sub: SubId, keep: unknown) {
+  private trimWindow(context: HostContext, sub: SubId, bounds: { from?: MessageID; to?: MessageID }) {
     const query = context.queries.query(sub)
     const account = this.account
     if (query?.kind !== "chatWindow" || !account || this.phase !== "ready") return
     if (!this.leases.get(this.leaseKey(context, sub))?.opened) return
-    const range = keep as { from?: unknown; to?: unknown } | null
-    if (!range) return
-    const { from, to } = range
-    if ((from !== undefined && !isPositiveId(from)) || (to !== undefined && !isPositiveId(to))) return
-    const bounds = {
-      ...(from !== undefined ? { from: from as MessageID } : {}),
-      ...(to !== undefined ? { to: to as MessageID } : {}),
-    }
     // Another window's reader may be among the rows this one lets go of.
     if (account.windows.shared(query.chatId)) {
       context.queries.keep(sub, bounds)
@@ -988,7 +957,6 @@ export class CoreHost implements CoreEndpoint {
   // Intents
 
   private intent(context: HostContext, tx: TxId, intent: Intent) {
-    if (typeof tx !== "string" || tx.length === 0) return
     if (this.signingOut && !this.intents.has(tx)) {
       // Signing out: nothing more is written for this account.
       context.queries.settle({ tx, status: "rejected", reason: "notSignedIn" })
@@ -1028,13 +996,8 @@ export class CoreHost implements CoreEndpoint {
           })
           return
         }
-        if (intent?.kind === "mediaHints") {
-          const refs = Array.isArray(intent.nearby) ? intent.nearby.slice(0, 500) : undefined
-          if (!refs || !refs.every(isMediaRef)) {
-            report({ tx, status: "rejected", reason: "invalid" })
-            return
-          }
-          account.media?.setNearby(context.id, refs)
+        if (intent.kind === "mediaHints") {
+          account.media?.setNearby(context.id, intent.nearby)
           report({ tx, status: "confirmed" })
           return
         }

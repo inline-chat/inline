@@ -63,7 +63,10 @@ export class QueryContext {
   /** A context's first message is a snapshot, so it never merges into stale state. */
   private snapshotRequested = true
 
-  constructor(private readonly output: (message: CoreMessage) => void) {}
+  constructor(
+    private readonly output: (message: CoreMessage) => void,
+    private readonly failed: (error: unknown) => void,
+  ) {}
 
   get currentRevision(): Revision {
     return this.revision
@@ -180,7 +183,7 @@ export class QueryContext {
         changes.some((change) => affects(state.deps!, change))
       if (!affected) continue
       state.stale = false
-      const result = computeQuery(state.query, env, state.facts)
+      const result = this.compute(state, env)
       state.deps = result.deps
 
       let kept = 0
@@ -264,6 +267,16 @@ export class QueryContext {
     }
     this.revision = patch.revision
     this.output({ kind: "patch", patch })
+  }
+
+  /** A query that cannot be answered is empty: the others in the patch are not held up by it. */
+  private compute({ query, facts }: Subscription, env: QueryEnv) {
+    try {
+      return computeQuery(query, env, facts)
+    } catch (error) {
+      this.failed(error)
+      return computeQuery(query, { ...env, account: null }, facts)
+    }
   }
 
   private hold(sub: SubId, key: RowKey, row: Row, upserts: Map<RowKey, Row>) {

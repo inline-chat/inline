@@ -159,12 +159,4 @@ describe("chatMedia", () => {
     expect(ids(mh, 6)).toEqual([4])
     expect(ids(mh, 7)).toEqual([])
   })
-
-  it("rejects a malformed descriptor without asking the server", async () => {
-    const mh = await boot()
-    mh.ui.subscribeTo(5, { kind: "chatMedia", chatId: chat, filter: "everything" as never })
-    await mh.until(() => media(mh, 5) != null, "result")
-    expect(mh.ui.list(5)).toEqual([])
-    expect(searches(mh)).toBe(0)
-  })
 })

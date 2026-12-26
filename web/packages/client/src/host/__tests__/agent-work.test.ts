@@ -198,8 +198,6 @@ describe("what agents do in a chat", () => {
     expect(await mh.final("stop")).toMatchObject({ status: "confirmed", answer: { kind: "toast", text: "Nothing to stop" } })
     const sent = mh.extraRpcs.flatMap(({ input }) => (input.oneofKind === "controlAgentSession" ? [input.controlAgentSession] : []))
     expect(sent).toEqual([{ agentSessionId: 7n, op: AgentSessionControl.STOP }])
-    mh.intent("bad", { kind: "stopAgent", chatId: chat, sessionId: "x" })
-    expect(await mh.final("bad")).toMatchObject({ status: "rejected", reason: "invalid" })
   })
 
   it("says why when the account may not stop it", async () => {

@@ -19,6 +19,7 @@ import { toBigInt } from "./helpers"
 
 export type CreateChatContext = {
   title?: string
+  placeholderTitle?: string
   spaceId?: SpaceID
   description?: string
   emoji?: string
@@ -60,9 +61,10 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
   }
 
   input(context: CreateChatContext) {
-    const title = context.title?.trim()
+    const title = context.title?.trim() || undefined
     const payload: CreateChatInput = {
-      title: title || undefined,
+      title,
+      placeholderTitle: title ? undefined : context.placeholderTitle?.trim() || undefined,
       spaceId: toBigInt(context.spaceId),
       description: context.description,
       emoji: context.emoji,
@@ -90,7 +92,7 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
     const title = this.context.title?.trim() || undefined
     insertPendingThread(db, {
       id: reservedChatId,
-      title,
+      title: title ?? (this.context.placeholderTitle?.trim() || undefined),
       spaceId,
       description,
       emoji,

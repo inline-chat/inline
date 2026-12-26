@@ -7,7 +7,7 @@ import { forwardMessages } from "./forward-messages"
 import { invokeMessageAction } from "./invoke-message-action"
 
 describe("product message transactions", () => {
-  it("encodes bounded forward and bot-action requests", () => {
+  it("encodes forward and bot-action requests", () => {
     const forward = forwardMessages({
       fromChatId: chatId(10),
       fromPeerId: { type: { oneofKind: "chat", chat: { chatId: 10n } } },
@@ -18,10 +18,6 @@ describe("product message transactions", () => {
       oneofKind: "forwardMessages",
       forwardMessages: { messageIds: [30n] },
     })
-    expect(() => forwardMessages({
-      fromChatId: chatId(10),
-      messageIds: [],
-    })).toThrow(TypeError)
 
     const action = invokeMessageAction({
       chatId: chatId(10),

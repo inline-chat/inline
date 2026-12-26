@@ -21,15 +21,12 @@ import type { Log } from "@inline/log"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
 import { displayName } from "../queries/membership"
-import { isPositiveId } from "../queries/validate"
 import type { ReplicaView } from "../queries/view"
 import { createMessageSearch, type MessageSearch, type MessageSearchHit, type MessageSearchIndexStatus } from "../search"
 
 type SearchQuery = Extract<QueryDescriptor, { kind: "searchMessages" | "findInChat" | "countMessages" }>
 
 type Running = { controller: AbortController; resource: SearchResource }
-
-const MAX_QUERY = 512
 
 export type HostSearchOptions = {
   db: Db
@@ -41,10 +38,6 @@ export type HostSearchOptions = {
   startDelayMs: number
   log: Log
 }
-
-const optionalCursor = (value: unknown) => value === undefined || (typeof value === "string" && value.length <= 256)
-const optionalLimit = (value: unknown) =>
-  value === undefined || (Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 100)
 
 export class HostSearch {
   readonly engine: MessageSearch | undefined
@@ -98,7 +91,6 @@ export class HostSearch {
       this.options.onChange(handle)
     }
     if (!this.engine || this.stopped) return fail("unavailable")
-    if (!this.valid(query)) return fail("invalid")
     void this.run(query, running.controller.signal).then(
       (resource) => {
         if (running.controller.signal.aborted || this.running.get(handle) !== running) return
@@ -133,27 +125,6 @@ export class HostSearch {
   }
 
   // -------------------------------------------------------------------------
-
-  private valid(query: SearchQuery): boolean {
-    const request = query.request as Record<string, unknown>
-    if (typeof request.query !== "string" || request.query.length > MAX_QUERY) return false
-    if (!optionalCursor(request.cursor) || !optionalLimit(request.limit)) return false
-    switch (query.kind) {
-      case "searchMessages":
-        return (
-          (request.spaceId === undefined || isPositiveId(request.spaceId)) &&
-          (request.includeArchived === undefined || typeof request.includeArchived === "boolean") &&
-          (request.sort === undefined || request.sort === "newest" || request.sort === "relevance")
-        )
-      case "findInChat":
-        return (
-          isPositiveId(request.chatId) &&
-          (request.direction === undefined || request.direction === "older" || request.direction === "newer")
-        )
-      case "countMessages":
-        return request.chatId === undefined || isPositiveId(request.chatId)
-    }
-  }
 
   private async run(query: SearchQuery, signal: AbortSignal): Promise<SearchResource> {
     const engine = this.engine!

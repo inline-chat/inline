@@ -59,6 +59,8 @@ export type MessageActionAnswer = {
 
 export type CreateThreadInput = {
   title?: string
+  /** What an untitled thread is called until the server names it (`CreateChatInput.placeholderTitle`). */
+  placeholderTitle?: string
   emoji?: string
   isPublic: boolean
   spaceId?: SpaceID

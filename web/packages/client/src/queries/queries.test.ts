@@ -16,7 +16,6 @@ import { QueryContext } from "./context"
 import { diffList, plainEqual } from "./diff"
 import { entitiesFromProtocol, entitiesToProtocol, messageRow } from "./rows"
 import { sortSidebar, type SidebarEntry } from "./sidebar"
-import { isValidQuery } from "./validate"
 import { CommittedView } from "./view"
 
 const dialog = (id: number, extra: Partial<Dialog> = {}): Dialog => ({
@@ -175,16 +174,6 @@ describe("rows", () => {
   })
 })
 
-describe("query validation", () => {
-  it("accepts well-formed descriptors and refuses the rest", () => {
-    expect(isValidQuery({ kind: "chatWindow", chatId: "5", anchor: { around: "3" } })).toBe(true)
-    expect(isValidQuery({ kind: "chatWindow", chatId: "05", anchor: "latest" })).toBe(false)
-    expect(isValidQuery({ kind: "sidebar", mode: "everything" })).toBe(false)
-    expect(isValidQuery({ kind: "user", userId: 5 })).toBe(false)
-    expect(isValidQuery(null)).toBe(false)
-  })
-})
-
 describe("QueryContext", () => {
   const core: CoreResource = {
     kind: "core",
@@ -213,10 +202,11 @@ describe("QueryContext", () => {
     }
     const env: QueryEnv = { core, account }
     const messages: CoreMessage[] = []
-    const context = new QueryContext((message) => messages.push(message))
+    const failures: unknown[] = []
+    const context = new QueryContext((message) => messages.push(message), (error) => failures.push(error))
     /** Changes committed since the last call. */
     const changes = () => collected.splice(0)
-    return { db, env, messages, context, changes }
+    return { db, env, messages, failures, context, changes }
   }
 
   const addDialog = (db: Db, id: ChatID, title: string, date: number) => {
@@ -334,6 +324,24 @@ describe("QueryContext", () => {
     const after = compute()
     expect([...after.keys()]).toEqual([...before.keys()])
     expect([...after.keys()].filter((key) => after.get(key) !== before.get(key))).toEqual([rowKey("chat", "1")])
+  })
+
+  it("answers the others when one query cannot be, and leaves that one empty", () => {
+    const { db, env, messages, failures, context } = setup()
+    addDialog(db, chatId(1), "One", 10)
+    env.account!.draftFor = () => {
+      throw new SyntaxError("Cannot convert x to a BigInt")
+    }
+    context.subscribe(1, { kind: "draft", chatId: "x" as ChatID }, {}, true)
+    context.subscribe(2, { kind: "sidebar", mode: "all" }, {}, true)
+    context.publish(env, [], false)
+    const [first] = messages
+    const lists = first?.kind === "snapshot" ? first.snapshot.lists : []
+    expect(lists.map((list) => [list.sub, "keys" in list ? list.keys : undefined])).toEqual([
+      [1, []],
+      [2, [rowKey("dialog", "1")]],
+    ])
+    expect(failures).toHaveLength(1)
   })
 
   it("leaves a subscription out until it is ready, and settles intents in the next patch", () => {

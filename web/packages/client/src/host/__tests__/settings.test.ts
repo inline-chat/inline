@@ -286,16 +286,6 @@ describe("outbox-backed dialog intents", () => {
     expect(mh.ui.state.rows.get(rowKey("dialog", dialog(mh).id))).toBeDefined()
   })
 
-  it("rejects malformed settings as data", async () => {
-    const { mh } = await boot()
-    mh.intent("bad1", { kind: "updateUserSettings", patch: { notifications: { mode: "loud" as never } } })
-    mh.intent("bad2", { kind: "setDialogNotifications", chatId: chat, mode: "sometimes" as never })
-    mh.intent("bad3", { kind: "setDialogArchived", chatId: chat, archived: "yes" as never })
-    for (const tx of ["bad1", "bad2", "bad3"]) {
-      expect(await mh.final(tx)).toMatchObject({ status: "rejected", reason: "invalid" })
-    }
-  })
-
   it("lists dialog folders pinned first, then by order", async () => {
     const mh = new ModelHost()
     running.push(mh)

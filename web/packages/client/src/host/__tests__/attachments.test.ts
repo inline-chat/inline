@@ -513,14 +513,14 @@ describe("sendMedia", () => {
     expect(await uploadsLeft(mh)).toBe(0)
   })
 
-  it("rejects a send that names no staged attachment, and malformed attachments, as data", async () => {
+  it("rejects a send that names no staged attachment, and an empty file, as data", async () => {
     const mh = await boot()
     mh.intent("s", { kind: "sendMedia", chatId: chat, clientKey: newClientKey(), attachmentId: attachmentId() })
     expect(await mh.final("s")).toMatchObject({ status: "rejected", reason: "invalid" })
     mh.intent("a", {
       kind: "attachFile",
-      attachmentId: "nope",
-      file: new Blob(["x"]),
+      attachmentId: attachmentId(),
+      file: new Blob([]),
       fileName: "x",
       mimeType: "text/plain",
     })

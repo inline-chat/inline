@@ -88,12 +88,6 @@ describe("outgoing compose actions", () => {
     expect(sent(mh).at(-1)).toBeNull()
     expect(sent(mh)).toHaveLength(5)
   })
-
-  it("rejects an unknown action as data", async () => {
-    const mh = await boot()
-    mh.intent("x", { kind: "composeAction", chatId: chat, action: "dancing" as never })
-    expect(await mh.final("x")).toMatchObject({ status: "rejected", reason: "invalid" })
-  })
 })
 
 describe("incoming compose actions", () => {

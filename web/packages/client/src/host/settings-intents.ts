@@ -13,11 +13,9 @@
  * after a lost acknowledgement or a dropped connection, and `accepted` only
  * after the commit that holds it and its optimistic rows.
  */
-import type { IntentResult, TxId, UserSettingsPatch as ProtocolSettingsPatch } from "@inline/core-protocol"
-import type { Intent } from "@inline/core-protocol"
+import type { Intent, IntentResult, TxId } from "@inline/core-protocol"
 import type { AuthStore } from "../auth"
 import type { Db } from "../database"
-import type { NotificationMode } from "../database/models"
 import type { RealtimeClient } from "../realtime/realtime"
 import {
   markAsUnread,
@@ -47,7 +45,7 @@ import {
   UpdateUserSettingsTransaction,
   type UpdateUserSettingsContext,
 } from "../realtime/transactions/update-user-settings"
-import { readUserSettings, type UserSettingsPatch } from "../realtime/updates/settings"
+import { readUserSettings } from "../realtime/updates/settings"
 import { dialogPlace } from "./dialog-place"
 import { commitHostWork, sendHostWork, type HostRecordPayload } from "./durable"
 import { rejectionReason } from "./errors"
@@ -88,65 +86,6 @@ export type SettingsAccount = {
 }
 
 type Report = (result: IntentResult) => void
-
-const ACCOUNT_MODES = new Set<NotificationMode>(["all", "none", "mentions", "importantOnly", "onlyMentions"])
-
-const isBool = (value: unknown) => value === undefined || typeof value === "boolean"
-const isText = (value: unknown, max = 4096) =>
-  value === undefined || (typeof value === "string" && value.length <= max)
-
-/** A settings patch from the protocol, checked field by field; undefined when malformed. */
-export const settingsPatch = (patch: ProtocolSettingsPatch | undefined): UserSettingsPatch | undefined => {
-  if (patch == null || typeof patch !== "object") return undefined
-  const out: UserSettingsPatch = {}
-  const { notifications, privacy, compose, messageGestures } = patch
-  if (notifications !== undefined) {
-    if (notifications == null || typeof notifications !== "object") return undefined
-    if (notifications.mode !== undefined && !ACCOUNT_MODES.has(notifications.mode)) return undefined
-    if (
-      !isBool(notifications.silent) ||
-      !isBool(notifications.zenModeRequiresMention) ||
-      !isBool(notifications.zenModeUsesDefaultRules) ||
-      !isBool(notifications.disableDmNotifications) ||
-      !isBool(notifications.reactions) ||
-      !isText(notifications.zenModeCustomRules, 16_384)
-    ) {
-      return undefined
-    }
-    out.notifications = { ...notifications }
-  }
-  if (privacy !== undefined) {
-    if (
-      privacy == null ||
-      !isBool(privacy.shareTimeZone) ||
-      !isBool(privacy.appearInGlobalSearch) ||
-      !isBool(privacy.transcribeVoiceMessages)
-    ) {
-      return undefined
-    }
-    out.privacy = {
-      ...(privacy.shareTimeZone !== undefined ? { shareTimeZone: privacy.shareTimeZone } : {}),
-      ...(privacy.appearInGlobalSearch !== undefined ? { appearInGlobalSearch: privacy.appearInGlobalSearch } : {}),
-      ...(privacy.transcribeVoiceMessages !== undefined ? { transcribeVoiceMessages: privacy.transcribeVoiceMessages } : {}),
-    }
-  }
-  if (compose !== undefined) {
-    if (compose == null || !isBool(compose.replacePastedLinksWithTitles)) return undefined
-    out.compose = { ...compose }
-  }
-  if (messageGestures !== undefined) {
-    if (
-      messageGestures == null ||
-      !isText(messageGestures.doubleTapAction, 64) ||
-      !isText(messageGestures.holdAction, 64) ||
-      !isText(messageGestures.swipeToReplyDirection, 64)
-    ) {
-      return undefined
-    }
-    out.messageGestures = { ...messageGestures }
-  }
-  return Object.keys(out).length > 0 ? out : undefined
-}
 
 /** Rebuild a host record's transaction after a restart. */
 export const decodeSettingsRecord = (payload: HostRecordPayload): Transaction | undefined => {
@@ -235,10 +174,8 @@ export const runSettingsIntent = async (
   report: Report,
   now: number,
 ): Promise<void> => {
-  const invalid = () => report({ tx, status: "rejected", reason: "invalid" })
   if (intent.kind === "updateUserSettings") {
-    const patch = settingsPatch(intent.patch)
-    if (!patch) return invalid()
+    const patch = { ...intent.patch }
     // The server takes what this group leaves out as its default, so a change to one of them goes with the others.
     if (patch.notifications) patch.notifications = { ...readUserSettings(account.db)?.notifications, ...patch.notifications }
     return runHostDurable(account, tx, "userSettings", updateUserSettings(patch), report, now)
@@ -246,7 +183,6 @@ export const runSettingsIntent = async (
   const peerId = inputPeerForChat(account.db, intent.chatId)
   switch (intent.kind) {
     case "setDialogNotifications": {
-      if (!["all", "mentions", "none", "default"].includes(intent.mode)) return invalid()
       const mode = intent.mode === "default" ? undefined : intent.mode
       return runHostDurable(
         account,
@@ -258,7 +194,6 @@ export const runSettingsIntent = async (
       )
     }
     case "setDialogArchived":
-      if (typeof intent.archived !== "boolean") return invalid()
       return runHostDurable(
         account,
         tx,
@@ -268,7 +203,6 @@ export const runSettingsIntent = async (
         now,
       )
     case "setDialogTranslation":
-      if (typeof intent.enabled !== "boolean") return invalid()
       return runHostDurable(
         account,
         tx,
@@ -280,14 +214,13 @@ export const runSettingsIntent = async (
     case "readAll":
       return runHostDurable(account, tx, "readAll", readDialog({ peerId, ...(intent.keepActivity ? { keepActivity: true } : {}) }), report, now)
     case "setDialogFollow":
-      if (!["relevance", "following", "unfollowed"].includes(intent.mode)) return invalid()
       return runOutbox(account, tx, updateDialogFollowMode({ peerId, selection: intent.mode }), report)
     case "setDialogPinned":
-      if (typeof intent.pinned !== "boolean") return invalid()
       return runOutbox(account, tx, updateDialogOrder({ peerId, pinned: intent.pinned }), report)
     case "moveDialog": {
       const place = dialogPlace(account.db, intent)
-      return place ? runOutbox(account, tx, updateDialogOrder({ peerId, ...place }), report) : invalid()
+      if (!place) return report({ tx, status: "rejected", reason: "invalid" })
+      return runOutbox(account, tx, updateDialogOrder({ peerId, ...place }), report)
     }
     case "markUnread":
       return runOutbox(account, tx, markAsUnread({ peerId }), report)

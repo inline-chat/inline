@@ -146,29 +146,6 @@ describe("a thread made with a reserved ID", () => {
     vi.unstubAllGlobals()
   })
 
-  it("rejects malformed create input before consuming a reservation", async () => {
-    const transport = new MockTransport()
-    const db = new Db({ autoHydrate: false })
-    db.insert(reservation())
-    const client = new RealtimeClient({
-      auth: new AuthStore(),
-      db,
-      transport,
-      sync: false,
-    })
-
-    await expect(
-      client.createThread({
-        isPublic: false,
-        participants: [],
-      }),
-    ).rejects.toThrow("Invalid Inline create-thread input")
-    expect(
-      db.get(db.ref(DbObjectKind.ReservedChatID, chatId(901))),
-    ).toBeDefined()
-    expect(transport.sent).toEqual([])
-  })
-
   it("is made before it is opened in the inbox, which waits until the answer is applied", async () => {
     const transport = new MockTransport()
     const auth = new AuthStore()

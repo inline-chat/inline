@@ -432,16 +432,8 @@ describe("bot buttons and forms", () => {
     })
   })
 
-  it("rejects a malformed form and any action offline, as data", async () => {
+  it("rejects any action offline, as data", async () => {
     const mh = await boot()
-    mh.intent("f1", {
-      kind: "submitForm",
-      chatId: chat,
-      messageId: makeMessageId(2),
-      formId: "survey",
-      values: [{ fieldId: "x", value: { kind: "number", value: Number.NaN } }],
-    })
-    expect(await mh.final("f1")).toMatchObject({ status: "rejected", reason: "invalid" })
     mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
     await mh.until(() => mh.ui.core(1)?.connection === "waitingForNetwork", "offline")
     mh.intent("b1", { kind: "invokeAction", chatId: chat, messageId: makeMessageId(1), actionId: "approve" })

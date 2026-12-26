@@ -18,7 +18,6 @@ export {
   entitiesFromProtocol,
   entitiesToProtocol,
   isServerMessageId,
-  isValidEntityList,
   messageRow,
   spaceRow,
   userRow,
@@ -30,7 +29,6 @@ export {
   type SidebarEntry,
   type SidebarMode,
 } from "./sidebar"
-export { isPositiveId, isValidQuery } from "./validate"
 export { CommittedView, VIEW_KINDS, type ReplicaView, type ViewKind } from "./view"
 export {
   compareFolders,
@@ -45,4 +43,3 @@ export {
   spaceMemberRow,
   userGroupRow,
 } from "./membership"
-export { isMediaRef } from "./validate"

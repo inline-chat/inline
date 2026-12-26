@@ -29,7 +29,6 @@ import {
 } from "@inline-chat/protocol/core"
 import {
   ACTION_ANSWER_TIMEOUT_MS,
-  isClientKey,
   receivedMessageRowId,
   rowKey,
   sentMessageRowId,
@@ -72,8 +71,7 @@ import {
   type TransactionError,
 } from "../realtime/transactions"
 import { submitMessageForm } from "../realtime/transactions/submit-message-form"
-import { entitiesToProtocol, isValidEntityList } from "../queries/rows"
-import { isPositiveId } from "../queries/validate"
+import { entitiesToProtocol } from "../queries/rows"
 import type { AuthStore } from "../auth"
 import type { ComposeActionKind } from "@inline/core-protocol"
 import { consumeDraft, saveDraft } from "./drafts"
@@ -246,15 +244,6 @@ const SUPPORTED = new Set<Intent["kind"]>([
   ...ACCOUNT_ACTION_INTENTS,
 ])
 
-const COMPOSE_ACTIONS = new Set<string>([
-  "typing",
-  "uploadingPhoto",
-  "uploadingDocument",
-  "uploadingVideo",
-  "recordingVoice",
-  "working",
-])
-
 /**
  * Run one intent to its final result, reporting `accepted` on the way. The
  * promise settles when the outcome is known (a send waits for the server).
@@ -262,10 +251,6 @@ const COMPOSE_ACTIONS = new Set<string>([
  */
 export const runIntent = async (options: RunIntentOptions): Promise<void> => {
   const { account, tx, report } = options
-  if (options.intent == null || typeof options.intent !== "object") {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   const intent = account.threads.redirect(options.intent)
   if (!SUPPORTED.has(intent.kind)) {
     report(result(tx, "rejected", { reason: "unsupported" }))
@@ -301,10 +286,6 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
   if (intent.kind === "mediaHints") {
     // Handled by the host, which knows the context; nothing reaches here.
     report(result(tx, "confirmed"))
-    return
-  }
-  if (!("chatId" in intent) || !isPositiveId(intent.chatId)) {
-    report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
   if (SETTINGS_INTENTS.has(intent.kind)) {
@@ -343,15 +324,10 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
       account.dismissSuggestion?.(intent.chatId)
       report(result(tx, "confirmed"))
       return
-    case "composeAction": {
-      if (intent.action !== null && !COMPOSE_ACTIONS.has(intent.action)) {
-        report(result(tx, "rejected", { reason: "invalid" }))
-        return
-      }
+    case "composeAction":
       account.setComposeAction?.(intent.chatId, intent.action)
       report(result(tx, "confirmed"))
       return
-    }
   }
 }
 
@@ -362,10 +338,6 @@ const runRetrySend = async (
   intent: Extract<Intent, { kind: "retrySend" }>,
   report: IntentReport,
 ) => {
-  if (!isClientKey(intent.clientKey)) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   try {
     await account.realtime.remakeReplyThread(intent.chatId)
   } catch (error) {
@@ -399,15 +371,6 @@ const runSaveDraft = async (
   report: IntentReport,
   now: number,
 ) => {
-  if (
-    typeof intent.text !== "string" ||
-    !Number.isSafeInteger(intent.revision) ||
-    (intent.entities != null && !isValidEntityList(intent.entities)) ||
-    (intent.unseen != null && (typeof intent.unseen.from !== "string" || typeof (intent.unseen.saved ?? "") !== "string"))
-  ) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   try {
     await saveDraft(
       account.db,
@@ -437,15 +400,7 @@ const runSend = async (
   report: IntentReport,
   now: number,
 ) => {
-  if (
-    !isClientKey(intent.clientKey) ||
-    typeof intent.text !== "string" ||
-    (intent.text.trim().length === 0 && !intent.entities?.length) ||
-    (intent.entities != null && !isValidEntityList(intent.entities)) ||
-    (intent.replyToMessageId != null && !isPositiveId(intent.replyToMessageId)) ||
-    (intent.date != null && (!Number.isSafeInteger(intent.date) || intent.date < 0)) ||
-    (intent.draftRevision != null && !Number.isSafeInteger(intent.draftRevision))
-  ) {
+  if (isEmpty(intent)) {
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
@@ -533,20 +488,10 @@ const runDialogIntent = async (
   report: IntentReport,
 ) => {
   const peerId = inputPeerForChat(account.db, intent.chatId)
-  let transaction: Transaction
-  if (intent.kind === "markRead") {
-    if (!isPositiveId(intent.maxId)) {
-      report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
-    transaction = readMessages({ peerId, maxId: intent.maxId })
-  } else {
-    if (typeof intent.open !== "boolean") {
-      report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
-    transaction = updateDialogOpen({ peerId, open: intent.open })
-  }
+  const transaction =
+    intent.kind === "markRead"
+      ? readMessages({ peerId, maxId: intent.maxId })
+      : updateDialogOpen({ peerId, open: intent.open })
   await executeAccepted(account.realtime, transaction, tx, undefined, report)
 }
 
@@ -573,12 +518,7 @@ const runEdit = async (
   report: IntentReport,
   now: number,
 ) => {
-  if (
-    !isPositiveId(intent.messageId) ||
-    typeof intent.text !== "string" ||
-    (intent.text.trim().length === 0 && !intent.entities?.length) ||
-    (intent.entities != null && !isValidEntityList(intent.entities))
-  ) {
+  if (isEmpty(intent)) {
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
@@ -625,16 +565,6 @@ const runReact = async (
   intent: Extract<Intent, { kind: "react" }>,
   report: IntentReport,
 ) => {
-  if (
-    !isPositiveId(intent.messageId) ||
-    typeof intent.emoji !== "string" ||
-    intent.emoji.length === 0 ||
-    intent.emoji.length > 64 ||
-    (intent.action !== "add" && intent.action !== "remove")
-  ) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   const context = {
     chatId: intent.chatId,
     messageId: intent.messageId,
@@ -656,42 +586,22 @@ const runReact = async (
 // ---------------------------------------------------------------------------
 // Bot buttons and forms (transient: a bot interaction is not replay-safe)
 
-const isActionId = (value: unknown): value is string =>
-  typeof value === "string" && value.trim().length > 0 && value.length <= 256
-
-const formValue = (value: unknown): MessageFormValue | undefined => {
-  if (value == null || typeof value !== "object") return undefined
-  const { fieldId, value: answer } = value as FormSubmissionValue
-  if (typeof fieldId !== "string" || fieldId.length === 0 || answer == null) return undefined
+const formValue = ({ fieldId, value: answer }: FormSubmissionValue): MessageFormValue => {
   const base = { fieldId, redacted: false }
   switch (answer.kind) {
     case "text":
-      return typeof answer.text === "string" ? { ...base, value: { oneofKind: "text", text: answer.text } } : undefined
+      return { ...base, value: { oneofKind: "text", text: answer.text } }
     case "toggle":
-      return typeof answer.value === "boolean"
-        ? { ...base, value: { oneofKind: "toggle", toggle: answer.value } }
-        : undefined
+      return { ...base, value: { oneofKind: "toggle", toggle: answer.value } }
     case "number":
-      return Number.isFinite(answer.value)
-        ? { ...base, value: { oneofKind: "number", number: answer.value } }
-        : undefined
-    case "selection":
-      return Array.isArray(answer.optionIds) &&
-        answer.optionIds.every((id) => typeof id === "string") &&
-        (answer.otherText == null || typeof answer.otherText === "string")
-        ? {
-            ...base,
-            value: {
-              oneofKind: "selection",
-              selection: {
-                optionIds: [...answer.optionIds],
-                ...(answer.otherText != null ? { otherText: answer.otherText } : {}),
-              },
-            },
-          }
-        : undefined
-    default:
-      return undefined
+      return { ...base, value: { oneofKind: "number", number: answer.value } }
+    case "selection": {
+      const { optionIds, otherText } = answer
+      return {
+        ...base,
+        value: { oneofKind: "selection", selection: { optionIds: [...optionIds], ...(otherText != null ? { otherText } : {}) } },
+      }
+    }
   }
 }
 
@@ -701,37 +611,12 @@ const runMessageAction = async (
   intent: Extract<Intent, { kind: "invokeAction" | "submitForm" }>,
   report: IntentReport,
 ) => {
-  if (!isPositiveId(intent.messageId)) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   const peerId = inputPeerForChat(account.db, intent.chatId)
-  let transaction: Transaction
-  if (intent.kind === "invokeAction") {
-    if (!isActionId(intent.actionId)) {
-      report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
-    transaction = invokeMessageAction({
-      chatId: intent.chatId,
-      messageId: intent.messageId,
-      peerId,
-      actionId: intent.actionId,
-    })
-  } else {
-    const values = Array.isArray(intent.values) ? intent.values.map(formValue) : [undefined]
-    if (!isActionId(intent.formId) || values.some((value) => value === undefined)) {
-      report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
-    transaction = submitMessageForm({
-      chatId: intent.chatId,
-      messageId: intent.messageId,
-      peerId,
-      formId: intent.formId.trim(),
-      form: { values: values as MessageFormValue[] },
-    })
-  }
+  const about = { chatId: intent.chatId, messageId: intent.messageId, peerId }
+  const transaction =
+    intent.kind === "invokeAction"
+      ? invokeMessageAction({ ...about, actionId: intent.actionId })
+      : submitMessageForm({ ...about, formId: intent.formId.trim(), form: { values: intent.values.map(formValue) } })
   const rows = [messageRowKey(account, intent.chatId, intent.messageId)]
   let accepted = false
   try {
@@ -770,22 +655,10 @@ const runDelete = async (
   intent: Extract<Intent, { kind: "deleteMessages" }>,
   report: IntentReport,
 ) => {
-  const messageIds: unknown = intent.messageIds ?? []
-  const clientKeys: unknown = intent.clientKeys ?? []
-  if (
-    !Array.isArray(messageIds) ||
-    !Array.isArray(clientKeys) ||
-    !messageIds.every(isPositiveId) ||
-    !clientKeys.every(isClientKey) ||
-    messageIds.length + clientKeys.length === 0
-  ) {
-    report(result(tx, "rejected", { reason: "invalid" }))
-    return
-  }
   const chatId = intent.chatId
   const targets: DeleteTarget[] = []
-  const serverIds = new Set<MessageID>(messageIds as MessageID[])
-  for (const clientKey of clientKeys as string[]) {
+  const serverIds = new Set<MessageID>(intent.messageIds)
+  for (const clientKey of intent.clientKeys ?? []) {
     const media = account.sends?.cancel(chatId, clientKey)
     if (media) {
       targets.push({ kind: "media", clientKey, outcome: media })
@@ -927,6 +800,9 @@ const cancelSend = async (
 
 const rejectionFor = (tx: TxId, error: unknown): IntentResult =>
   result(tx, "rejected", { reason: rejectionReason(error) })
+
+/** Nothing to say: no text, and no entity that stands for something without it. */
+const isEmpty = ({ text, entities }: { text: string; entities?: readonly unknown[] }) => text.trim().length === 0 && !entities?.length
 
 /** The resident local send with this random ID (stored under its temporary key until it lands). */
 const localSend = (db: Db, randomId: bigint): Message | undefined =>

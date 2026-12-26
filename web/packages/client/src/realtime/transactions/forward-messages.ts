@@ -26,13 +26,6 @@ export class ForwardMessagesTransaction
   readonly context: ForwardMessagesContext
 
   constructor(context: ForwardMessagesContext) {
-    if (
-      BigInt(context.fromChatId) <= 0n ||
-      context.messageIds.length === 0 ||
-      context.messageIds.some((id) => BigInt(id) <= 0n)
-    ) {
-      throw new TypeError("Invalid Inline forward request")
-    }
     this.context = {
       ...context,
       messageIds: [...new Set(context.messageIds)],

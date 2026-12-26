@@ -26,19 +26,8 @@ export type SubmitMessageFormContext = {
 export class SubmitMessageFormTransaction implements Transaction<SubmitMessageFormContext> {
   readonly method = Method.INVOKE_MESSAGE_ACTION
   readonly kind = Mutation({ transient: true })
-  readonly context: SubmitMessageFormContext
 
-  constructor(context: SubmitMessageFormContext) {
-    if (
-      BigInt(context.chatId) <= 0n ||
-      BigInt(context.messageId) <= 0n ||
-      !context.formId.trim() ||
-      context.formId.length > 256
-    ) {
-      throw new TypeError("Invalid Inline form submission")
-    }
-    this.context = context
-  }
+  constructor(readonly context: SubmitMessageFormContext) {}
 
   input(context: SubmitMessageFormContext): RpcCall["input"] {
     return {

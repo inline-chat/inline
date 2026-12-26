@@ -213,14 +213,12 @@ describe("media subscriptions", () => {
     expect(mediaOf(mh.ui, 10)).toEqual({ kind: "media", state: "absent" })
   })
 
-  it("warms nearby files from hints, within the auto-download limits, and refuses malformed hints", async () => {
+  it("warms nearby files from hints, within the auto-download limits", async () => {
     const { mh, ids } = await boot(1)
     mh.intent("h", { kind: "mediaHints", nearby: [ref(ids[0]!)] })
     expect((await mh.final("h")).status).toBe("confirmed")
     const media = (mh.host as unknown as { account: { media: { core: import("../../media").MediaCore } } }).account.media.core
     await mh.until(() => media.cache.has({ fileUniqueId: "photo-0-file", variant: "c" }), "warmed")
-    mh.intent("bad", { kind: "mediaHints", nearby: [{ kind: "message" } as never] })
-    expect(await mh.final("bad")).toMatchObject({ status: "rejected", reason: "invalid" })
   })
 
   it("answers a malformed media reference as an empty subscription", async () => {

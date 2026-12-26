@@ -163,14 +163,10 @@ describe("addChatParticipants", () => {
     expect(mh.model.chats.get(10n)!.participants).toEqual([1n, 2n, 3n])
   })
 
-  it("refuses malformed input before committing anything", async () => {
+  it("a bad ID is a refusal, and nothing of it stays", async () => {
     const mh = await boot()
-    mh.intent("none", { kind: "addChatParticipants", chatId: chat, userIds: [] })
     mh.intent("bad", { kind: "addChatParticipants", chatId: chat, userIds: ["x" as never] })
-    mh.intent("both", { kind: "removeChatParticipant", chatId: chat, userId: bea, groupId: "5" })
-    for (const tx of ["none", "bad", "both"]) {
-      expect(await mh.final(tx)).toMatchObject({ status: "rejected", reason: "invalid" })
-    }
+    expect(await mh.final("bad")).toMatchObject({ status: "rejected" })
     expect(await hostRecords(mh)).toBe(0)
   })
 })

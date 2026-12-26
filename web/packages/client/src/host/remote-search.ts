@@ -20,7 +20,6 @@ import type {
 import { messageId as makeMessageId, userId as makeUserId, type ChatID } from "@inline/ids"
 import type { Log } from "@inline/log"
 import type { Db } from "../database"
-import { isPositiveId } from "../queries/validate"
 import type { RealtimeClient } from "../realtime/realtime"
 import { TransactionFailure } from "../realtime/transactions"
 import { searchMessages } from "../realtime/transactions/search-messages"
@@ -31,8 +30,6 @@ import { inputPeerForChat } from "./peers"
 type RemoteQuery = Extract<QueryDescriptor, { kind: "searchServerMessages" | "searchUsers" }>
 
 type Running = { live: boolean; resource: RemoteSearchResource }
-
-const MAX_QUERY = 512
 
 export type HostRemoteSearchOptions = {
   db: Db
@@ -56,25 +53,6 @@ export const searchUserRow = (user: ProtocolUser): UserRow => ({
   ...(user.profilePhoto?.transparent !== undefined ? { photoTransparent: user.profilePhoto.transparent } : {}),
 })
 
-const limitWithin = (value: unknown, max: number) =>
-  value === undefined || (Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= max)
-
-export const isValidRemoteSearch = (query: RemoteQuery): boolean => {
-  const request = query.request as Record<string, unknown> | null
-  if (request == null || typeof request !== "object") return false
-  if (typeof request.query !== "string" || request.query.length > MAX_QUERY) return false
-  if (query.kind === "searchUsers") {
-    return request.query.trim().replace(/^@/, "").length >= 2 && limitWithin(request.limit, 20)
-  }
-  return (
-    isPositiveId(request.chatId) &&
-    isSearchableQuery(request.query) &&
-    (request.offsetId === undefined || isPositiveId(request.offsetId)) &&
-    (request.countOnly === undefined || typeof request.countOnly === "boolean") &&
-    limitWithin(request.limit, 100)
-  )
-}
-
 export class HostRemoteSearch {
   private readonly running = new Map<number, Running>()
   private stopped = false
@@ -94,7 +72,7 @@ export class HostRemoteSearch {
       this.options.onChange(handle)
     }
     if (this.stopped) return fail("unavailable")
-    if (!isValidRemoteSearch(query)) return fail("invalid")
+    if (query.kind === "searchServerMessages" && !isSearchableQuery(query.request.query)) return fail("invalid")
     if (!this.options.online()) return fail("offline")
     void this.options.track(
       this.run(query).then(

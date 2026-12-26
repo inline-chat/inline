@@ -24,7 +24,6 @@ import {
   DbObjectKind,
   type UserGroupID,
 } from "../database/models"
-import { isPositiveId } from "../queries/validate"
 import type { RealtimeClient } from "../realtime/realtime"
 import { TransactionFailure, type Transaction } from "../realtime/transactions"
 import {
@@ -83,33 +82,18 @@ export const runParticipantIntent = async (
   report: Report,
   now: number,
 ): Promise<void> => {
-  const invalid = () => report({ tx, status: "rejected", reason: "invalid" })
   const chatId = intent.chatId
   const date = Math.floor(now / 1000)
   const records: HostWork[] = []
   if (intent.kind === "addChatParticipants") {
-    const userIds: unknown = intent.userIds ?? []
-    const groupIds: unknown = intent.groupIds ?? []
-    if (
-      !Array.isArray(userIds) ||
-      !Array.isArray(groupIds) ||
-      !userIds.every(isPositiveId) ||
-      !groupIds.every(isPositiveId) ||
-      userIds.length + groupIds.length === 0
-    ) {
-      return invalid()
-    }
-    for (const userId of new Set(userIds as UserID[])) {
+    for (const userId of new Set(intent.userIds)) {
       records.push({ kind: ADD, transaction: new AddChatParticipantTransaction({ chatId, date, userId }) })
     }
-    for (const groupId of new Set(groupIds as UserGroupID[])) {
+    for (const groupId of new Set(intent.groupIds as UserGroupID[] | undefined)) {
       records.push({ kind: ADD, transaction: new AddChatParticipantTransaction({ chatId, date, groupId }) })
     }
   } else {
     const { userId, groupId } = intent
-    if ((userId == null) === (groupId == null)) return invalid()
-    if (userId != null && !isPositiveId(userId)) return invalid()
-    if (groupId != null && !isPositiveId(groupId)) return invalid()
     records.push({
       kind: REMOVE,
       transaction: new RemoveChatParticipantTransaction(

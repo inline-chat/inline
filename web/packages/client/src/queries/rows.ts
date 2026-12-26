@@ -360,18 +360,3 @@ export const entitiesToProtocol = (
     }),
   }
 }
-
-/** Validate entities that arrived over the protocol. */
-export const isValidEntityList = (value: unknown): value is Entity[] =>
-  Array.isArray(value) &&
-  value.every(
-    (entity) =>
-      entity != null &&
-      typeof entity === "object" &&
-      typeof (entity as Entity).type === "string" &&
-      (entity as Entity).type in protocolTypeByEntity &&
-      Number.isSafeInteger((entity as Entity).offset) &&
-      (entity as Entity).offset >= 0 &&
-      Number.isSafeInteger((entity as Entity).length) &&
-      (entity as Entity).length >= 0,
-  )

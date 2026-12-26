@@ -307,7 +307,7 @@ describe("CoreHost", () => {
     ui.post({
       kind: "intent",
       tx: "bad",
-      intent: { kind: "sendText", chatId: thread, clientKey: "01", text: "x" },
+      intent: { kind: "sendText", chatId: thread, clientKey: "not a number", text: "x" },
     })
     await ui.until(() => ui.result("bad") != null, "bad result")
     expect(ui.result("bad")).toMatchObject({ status: "rejected", reason: "invalid" })

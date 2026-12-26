@@ -136,8 +136,6 @@ export type SubscriptionFacts = {
   unreadBoundary?: MessageID
   /** The messages this `chatWindow` still wants, when its rows are also another window's and stay in memory. */
   keep?: { from?: MessageID; to?: MessageID }
-  /** The descriptor failed validation; the subscription stays empty. */
-  invalid?: boolean
   /** For `newMessages`: the feed sequence the subscription started at. */
   since?: number
   /** For queries the host answers itself (media, search): the handle of their state. */
@@ -331,7 +329,7 @@ export const computeQuery = (
     return { rows: noRows, resource: env.core, deps: { ...emptyDeps(), core: true } }
   }
   const account = env.account
-  if (!account || facts.invalid) {
+  if (!account) {
     if (query.kind === "chatWindow") {
       return { ...emptyList(), resource: emptyWindow() }
     }
@@ -357,7 +355,7 @@ export const computeQuery = (
       return {
         rows: noRows,
         deps: emptyDeps(),
-        resource: { kind: "remoteSearch", status: "failed", reason: facts.invalid ? "invalid" : "unavailable" },
+        resource: { kind: "remoteSearch", status: "failed", reason: "unavailable" },
       }
     }
     if (handledQuery(query)) {

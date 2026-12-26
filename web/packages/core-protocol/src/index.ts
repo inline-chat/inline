@@ -678,10 +678,16 @@ export type Intent =
    * with `offline`. `confirmed` carries what it made in `created` (a chat,
    * a space) or a `link`.
    */
-  /** A new thread, at home or in a space; `created.chatId`. */
+  /**
+   * A new thread, at home or in a space; `created.chatId`, already with `accepted` when it can open before the
+   * server has made it: also offline, with what is written in it waiting. `confirmed` once the server has it, or
+   * when the connection ends first.
+   */
   | {
       kind: "createThread"
-      title: string
+      title?: string
+      /** Without a `title`: what it is called until the server names it. */
+      placeholderTitle?: string
       emoji?: string
       spaceId?: SpaceID
       participantIds?: UserID[]
