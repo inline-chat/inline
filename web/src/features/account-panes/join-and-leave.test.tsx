@@ -72,7 +72,7 @@ describe("joining a space", () => {
     await show(() => <InvitePane session={session} token={invitation} />)
     await click("Join Space")
     expect(sent("joinSpaceByInvite")).toEqual([{ kind: "joinSpaceByInvite", token: invitation }])
-    expect(button("Joining…").disabled).toBe(true)
+    expect(button("Joining…").getAttribute("aria-disabled")).toBe("true")
     await refuse("Not now.")
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("Not now.")
     expect(at().kind).toBe("invite")

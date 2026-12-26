@@ -16,7 +16,7 @@ import type { DemoAccount } from "./demo-account"
 import { inputPeerChatId } from "./server-model/protocol"
 import type { RpcOutcome } from "./server-model"
 
-const SESSION_ID = 501n
+export const AGENT_AT_WORK = 501n
 
 export type DemoAgentTurnHost = {
   readonly account: DemoAccount
@@ -45,7 +45,7 @@ export class DemoAgentTurn {
       case "controlAgentSession": {
         const { agentSessionId, op } = input.controlAgentSession
         const chatId = this.host.account.agentAtWork
-        if (chatId === undefined || agentSessionId !== SESSION_ID || op !== AgentSessionControl.STOP) {
+        if (chatId === undefined || agentSessionId !== AGENT_AT_WORK || op !== AgentSessionControl.STOP) {
           return { error: { code: RpcError_Code.BAD_REQUEST, message: "session" } }
         }
         if (this.runState === AgentRunState.WORKING) {
@@ -82,7 +82,7 @@ export class DemoAgentTurn {
 
   private session(chatId: bigint): AgentSession {
     return AgentSession.create({
-      id: SESSION_ID,
+      id: AGENT_AT_WORK,
       peerId: { type: { oneofKind: "chat", chat: { chatId } } },
       botUserId: this.host.account.agentUserId,
       state: { runState: this.runState, revision: this.revision, updatedAt: BigInt(this.host.now()), startedAt: this.startedAt },

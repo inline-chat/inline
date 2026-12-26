@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
+  AgentSessionControl,
   GetChatHistoryMode,
   GetChatsInput,
   Member_Role,
@@ -19,6 +20,7 @@ import {
 import { describe, expect, it } from "vitest"
 import { sha256 } from "../media/bytes"
 import { createDemoAccount } from "./demo-account"
+import { AGENT_AT_WORK } from "./demo-agent-turn"
 import { demoPng } from "./demo-bytes"
 import { isDemoPersistedState } from "./demo-persisted-state"
 import { DemoServerModel } from "./demo-server-model"
@@ -102,6 +104,7 @@ const CALLS: Record<string, (world: World) => Input> = {
   CANCEL_UPLOAD: ({ upload }) => ({ oneofKind: "cancelUpload", cancelUpload: { uploadId: upload().uploadId } }),
   CHANGE_USERNAME: () => ({ oneofKind: "changeUsername", changeUsername: { username: "somebody" } }),
   CLEAR_CHAT_HISTORY: ({ chat }) => ({ oneofKind: "clearChatHistory", clearChatHistory: { target: { oneofKind: "peerId", peerId: chatInputPeer(chat("Launch week")) }, keepLastDays: 0, deleteReplyThreads: false } }),
+  CONTROL_AGENT_SESSION: () => ({ oneofKind: "controlAgentSession", controlAgentSession: { agentSessionId: AGENT_AT_WORK, op: AgentSessionControl.STOP } }),
   CREATE_BOT: () => ({ oneofKind: "createBot", createBot: { name: "Rota", username: "rota_bot" } }),
   CREATE_CHAT: () => ({ oneofKind: "createChat", createChat: { title: "New", isPublic: false, participants: [] } }),
   CREATE_SPACE: () => ({ oneofKind: "createSpace", createSpace: { name: "Allotment" } }),
@@ -126,6 +129,7 @@ const CALLS: Record<string, (world: World) => Input> = {
   },
   FINISH_UPLOAD: ({ upload }) => ({ oneofKind: "finishUpload", finishUpload: { uploadId: upload().uploadId } }),
   FORWARD_MESSAGES: ({ chat }) => ({ oneofKind: "forwardMessages", forwardMessages: { fromPeerId: chatInputPeer(chat("Launch week")), toPeerId: chatInputPeer(chat("Lunch")), messageIds: [250n] } }),
+  GET_AGENT_SESSION_STATES: ({ chat }) => ({ oneofKind: "getAgentSessionStates", getAgentSessionStates: { peerId: chatInputPeer(chat("Checkout is slow in Safari")) } }),
   GET_CHAT: ({ chat }) => ({ oneofKind: "getChat", getChat: { peerId: chatInputPeer(chat("Lunch")), includeRecentMessages: false } }),
   GET_CHATS: () => ({ oneofKind: "getChats", getChats: GetChatsInput.create({}) }),
   GET_CHAT_HISTORY: ({ chat }) => ({ oneofKind: "getChatHistory", getChatHistory: { peerId: chatInputPeer(chat("Lunch")), mode: GetChatHistoryMode.HISTORY_MODE_LATEST } }),

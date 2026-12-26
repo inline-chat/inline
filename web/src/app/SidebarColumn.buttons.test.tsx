@@ -59,6 +59,7 @@ beforeEach(async () => {
   const services = {
     appearance: { sidebarItemSize, unreadBadgeStyle: signal("dot"), setSidebarItemSize: (size: "compact" | "standard") => sidebarItemSize.set(size) },
     update: signal({ status: "current" }),
+    views: { content: { value: signal(undefined) } },
     notificationPrompt: signal({ showPrompt: asksNotifications, permission: signal("default"), requestPermission }),
   } as unknown as AppServices
   mounted = mount(() => <SidebarColumn services={services} shell={shell} />)
@@ -94,11 +95,11 @@ it("Settings and Notifications open their pages, once the browser was asked abou
   expect(shown()).toEqual({ kind: "settings" })
   press("Notifications")
   expect(shown()).toEqual({ kind: "settings", page: "notifications" })
-  session.workspace.open({ kind: "allChats" })
+  session.workspace.open({ kind: "newThread" })
   update(() => asksNotifications.set(true))
   press("Turn On Notifications")
   expect(requestPermission).toHaveBeenCalledOnce()
-  expect(shown()).toEqual({ kind: "allChats" })
+  expect(shown()).toEqual({ kind: "newThread" })
 })
 
 it("New has a thread, a message, each space and a new space", async () => {
