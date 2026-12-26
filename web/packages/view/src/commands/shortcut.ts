@@ -8,8 +8,9 @@
  * Keys are matched layout-aware where that is safe: a letter is matched by
  * the character it types (so Dvorak users press the key labelled K), falling
  * back to the physical key when a modifier turns the character into
- * something else (Option on Mac) or the layout is not Latin. Digits and
- * punctuation are matched by physical key, so `Shift+1` is not `!`.
+ * something else (Option on Mac) or the layout is not Latin. Punctuation is
+ * matched the same way, but by physical key with Shift too. Digits are
+ * matched by physical key, so `Shift+1` is not `!`.
  */
 
 import type { OS } from "./platform"
@@ -221,10 +222,12 @@ export const eventKey = (event: KeyEventLike): string | undefined => {
   if (legacy) return legacy
   if (namedKeys.has(key) || isFunctionKey(key)) return key
   if (key.length === 1 && /^[a-z]$/i.test(key)) return key.toLowerCase()
-  const letter = /^Key([A-Z])$/.exec(code)
-  if (letter?.[1]) return letter[1].toLowerCase()
   const digit = /^Digit(\d)$/.exec(code)
   if (digit?.[1]) return digit[1]
+  // AZERTY and Dvorak have the comma on another key. Not the apostrophe: no shortcut uses it, and Hebrew types it with W.
+  if (!event.shiftKey && !event.altKey && key !== "'" && punctuation.has(key)) return key
+  const letter = /^Key([A-Z])$/.exec(code)
+  if (letter?.[1]) return letter[1].toLowerCase()
   const punct = codeToKey[code]
   if (punct) return punct
   if (key.length === 1) return /^\d$/.test(key) ? key : key.toLowerCase()
