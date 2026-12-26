@@ -251,6 +251,8 @@ export class AccountSession {
   readonly sidebar: SidebarModel
   /** Prominent unread chats across every non-archived chat, for the badge (rule 9). */
   readonly badgeCount: ReadSignal<number>
+  /** The account's chats are here and there is none, in no list the sidebar shows. */
+  readonly hasNoChats: ReadSignal<boolean>
   readonly chats: ChatCache
   /** True when the session started from a boot snapshot (`AccountConnection.provisional`). */
   readonly restoredFromSnapshot: boolean
@@ -361,6 +363,8 @@ export class AccountSession {
       ...(options.sidebarHooks ? { hooks: options.sidebarHooks } : {}),
     })
     this.badgeCount = this.#badgeSidebar.prominentUnreadCount
+    const all = this.#badgeSidebar
+    this.hasNoChats = computed(() => all.ready.get() && all.items.get().length === 0 && this.sidebar.items.get().length === 0)
 
     this.chats = new ChatCache({
       capacity: options.residentChats ?? defaultResidentChats,

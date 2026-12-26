@@ -147,6 +147,7 @@ describe("AccountSession", () => {
     // Not open, so not in the inbox, but still counted.
     expect(s.session.sidebar.items.peek()).toEqual([])
     expect(s.session.badgeCount.peek()).toBe(1)
+    expect(s.session.hasNoChats.peek()).toBe(false)
     const lease = s.session.openChat(cid(1))
     expect(lease.model.readState.peek()).toEqual({ unreadCount: 3, readMaxId: mid(4) })
     lease.release()

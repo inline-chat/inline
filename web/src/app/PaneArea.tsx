@@ -45,8 +45,8 @@ function ChatPaneView(props: PaneViewProps) {
 
 function EmptyPane(props: PaneViewProps) {
   const workspace = () => props.shell.session.workspace
-  // A new account has nothing yet: say what to do first.
-  const fresh = () => props.shell.sidebarReady.get() && props.shell.session.sidebar.items.get().length === 0
+  // A new account has nothing yet: say what to do first. The list on screen can be empty in any account (Archive).
+  const fresh = () => props.shell.sidebarReady.get() && props.shell.session.hasNoChats.get()
   return (
     <div {...stylex.attrs(styles.pane)}>
       <TitleStrip leading={props.leading} trailing={props.trailing} />
