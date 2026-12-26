@@ -198,17 +198,7 @@ export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean
           )}
         </For>
       </div>
-      <Show when={matches().length === 0}>
-        <p {...stylex.attrs(styles.listStatus)}>
-          {picker().loading.get()
-            ? "Loading people…"
-            : query()
-              ? "No one matches."
-              : picker().searchesServer.get()
-                ? "Type a name to find people."
-                : "Everyone here is already in this chat."}
-        </p>
-      </Show>
+      <Show when={picker().emptyText.get()}>{(text) => <p {...stylex.attrs(styles.listStatus)}>{text()}</p>}</Show>
       <Show when={!props.embedded}>
         <div {...stylex.attrs(styles.addActions)}>
           <Button size="small" onClick={() => picker().close()}>

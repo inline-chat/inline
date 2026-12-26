@@ -317,13 +317,15 @@ export class FakeChatCore {
         return { keys: groups.map(rowKeyOf), rows: groups }
       }
       case "sidebar": {
-        // Every dialog, with its chat: enough for models that read a dialog row.
+        // Every dialog, with its chat and other person: enough for models that read a dialog row.
         const dialogs = [...this.#dialogs.values()].filter((row) => (query.mode === "archived") === row.archived || query.mode === "all")
         const rows: Row[] = []
         for (const dialog of dialogs) {
           rows.push(dialog)
           const chat = this.#chats.get(dialog.chatId)
           if (chat) rows.push(chat)
+          const peer = dialog.peerUserId && this.#users.get(dialog.peerUserId)
+          if (peer) rows.push(peer)
         }
         return { keys: dialogs.map(rowKeyOf), rows }
       }
