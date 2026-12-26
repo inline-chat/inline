@@ -1,5 +1,4 @@
-import type { SendOutcome } from "@inline/composer"
-import type { SendRequest } from "@inline/composer"
+import type { SendOutcome, SendRequest } from "@inline/composer"
 import { ATTACHMENT_PREVIEW_MAX_BYTES, type AttachmentInfo, type MessageRow, rowKey, sentMessageRowId } from "@inline/core-protocol"
 import { type ChatID, messageId, type UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
