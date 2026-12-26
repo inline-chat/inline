@@ -6,16 +6,18 @@ import {
 import { ProtocolClient } from "../client/protocol-client"
 import { MockTransport } from "../transport/mock-transport"
 import { ConnectionManager, defaultBackoffDelayMs } from "./connection-manager"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+beforeEach(() => void vi.useFakeTimers())
+afterEach(() => void vi.useRealTimers())
 
 const waitFor = async (
   predicate: () => boolean,
   timeoutMs = 300,
 ) => {
-  const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
+  for (let waited = 0; waited < timeoutMs; waited += 1) {
     if (predicate()) return
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    await vi.advanceTimersByTimeAsync(1)
   }
   throw new Error("Timed out waiting for connection state")
 }
@@ -115,7 +117,7 @@ describe("ConnectionManager", () => {
 
     expect(context.manager.state).toBe("backoff")
     expect(starts).toHaveBeenCalledTimes(1)
-    await new Promise((resolve) => setTimeout(resolve, 15))
+    await vi.advanceTimersByTimeAsync(15)
     expect(starts).toHaveBeenCalledTimes(1)
 
     await waitFor(() => starts.mock.calls.length === 2)
@@ -200,7 +202,7 @@ describe("ConnectionManager", () => {
         context.manager.state ===
         "waitingForConstraints",
     )
-    await new Promise((resolve) => setTimeout(resolve, 15))
+    await vi.advanceTimersByTimeAsync(15)
 
     expect(context.manager.constraints.authAvailable).toBe(
       false,
@@ -243,7 +245,7 @@ describe("ConnectionManager", () => {
     await context.transport.disconnect("offline")
     await waitFor(() => context.manager.state === "backoff")
     await context.manager.stop()
-    await new Promise((resolve) => setTimeout(resolve, 45))
+    await vi.advanceTimersByTimeAsync(45)
 
     expect(starts).toHaveBeenCalledTimes(1)
     expect(context.manager.state).toBe("stopped")
@@ -257,7 +259,7 @@ describe("ConnectionManager", () => {
     await context.transport.disconnect("network")
     await waitFor(() => context.manager.state === "backoff")
     await context.manager.setNetworkAvailable(false)
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await vi.advanceTimersByTimeAsync(50)
     expect(starts).toHaveBeenCalledTimes(1)
     // The browser can be wrong: it is tried all the same.
     await waitFor(() => starts.mock.calls.length === 2)
@@ -277,7 +279,7 @@ describe("ConnectionManager", () => {
 
     await context.manager.setNetworkAvailable(false)
     await answerPing(context)
-    await new Promise((resolve) => setTimeout(resolve, 60))
+    await vi.advanceTimersByTimeAsync(60)
     expect(context.manager.state).toBe("open")
     expect(starts).toHaveBeenCalledTimes(1)
     await context.manager.stop()
@@ -303,11 +305,11 @@ describe("ConnectionManager", () => {
     await openConnection(context)
 
     await context.manager.setAppActive(false)
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    await vi.advanceTimersByTimeAsync(5)
     expect(context.manager.state).toBe("open")
 
     await context.manager.setAppActive(true)
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await vi.advanceTimersByTimeAsync(25)
     expect(context.manager.state).toBe("open")
     expect(context.transport.state).toBe("connected")
     await context.manager.stop()
@@ -344,7 +346,7 @@ describe("ConnectionManager", () => {
     await openConnection(context)
 
     await context.manager.setAppActive(false)
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.advanceTimersByTimeAsync(30)
     expect(context.manager.state).toBe("open")
     expect(context.transport.state).toBe("connected")
 
@@ -389,7 +391,7 @@ describe("ConnectionManager", () => {
         },
       }),
     )
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await vi.advanceTimersByTimeAsync(25)
 
     expect(context.manager.state).toBe("open")
     expect(starts).toHaveBeenCalledTimes(1)
@@ -452,7 +454,7 @@ describe("ConnectionManager", () => {
     await context.manager.setAppActive(false)
     clock += 2_000
     await context.manager.setAppActive(true)
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.advanceTimersByTimeAsync(20)
     expect(context.transport.sent.filter((message) => message.body.oneofKind === "ping").length).toBe(pingsBefore)
     expect(context.manager.state).toBe("open")
     await context.manager.stop()

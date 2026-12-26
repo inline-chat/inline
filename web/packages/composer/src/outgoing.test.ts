@@ -114,8 +114,10 @@ describe("prepareOutgoingText", () => {
 
   it("stays fast on a long line of unclosed markers", () => {
     const started = performance.now()
-    prepareOutgoingText("** ".repeat(30_000))
-    expect(performance.now() - started).toBeLessThan(500)
+    // Reading each marker's line to its end takes many times the limit.
+    prepareOutgoingText("** ".repeat(100_000))
+    prepareOutgoingText("**a ".repeat(100_000))
+    expect(performance.now() - started).toBeLessThan(4_000)
   })
 
   it("marks bot commands as the mac does, not paths", () => {

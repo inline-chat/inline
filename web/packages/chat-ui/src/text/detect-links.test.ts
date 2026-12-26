@@ -53,13 +53,14 @@ describe("links without an entity", () => {
 
   it("scans long tokens that never become a link quickly", () => {
     const started = performance.now()
-    expect(found("a".repeat(50_000))).toEqual([])
-    expect(found("a.".repeat(25_000) + "!")).toEqual([])
-    expect(found("a-".repeat(25_000) + "://")).toEqual([])
-    expect(performance.now() - started).toBeLessThan(1_000)
+    expect(found("a".repeat(200_000))).toEqual([])
+    expect(found("a.".repeat(100_000) + "!")).toEqual([])
+    expect(found("a-".repeat(100_000) + "://")).toEqual([])
+    expect(performance.now() - started).toBeLessThan(4_000)
   })
 
-  // The time grows with the length of the text, not with its square.
+  // The time grows with the length of the text, not with its square: that takes a minute here,
+  // so the limits below can leave a busy machine all the room it needs.
   it.each([
     ["closing brackets", "https://a" + ")".repeat(100_000), "https://a"],
     ["dots", "https://a" + ".".repeat(100_000) + "b", "https://a" + ".".repeat(100_000) + "b"],
@@ -67,7 +68,7 @@ describe("links without an entity", () => {
   ])("ends a link quickly after a long run of %s", (_what, text, link) => {
     const started = performance.now()
     expect(found(text)).toEqual([link])
-    expect(performance.now() - started).toBeLessThan(500)
+    expect(performance.now() - started).toBeLessThan(4_000)
   })
 
   it("keeps a bracket the link opened, however many close", () => {
@@ -78,10 +79,10 @@ describe("links without an entity", () => {
   })
 
   it("leaves a bare domain inside a link with a scheme alone, in a message full of both", () => {
-    const text = "https://a.co/b.io c.io ".repeat(4_000)
+    const text = "https://a.co/b.io c.io ".repeat(60_000)
     const started = performance.now()
-    expect(found(text)).toEqual(Array.from({ length: 4_000 }, () => ["https://a.co/b.io", "c.io"]).flat())
-    expect(performance.now() - started).toBeLessThan(500)
+    expect(found(text)).toEqual(Array.from({ length: 60_000 }, () => ["https://a.co/b.io", "c.io"]).flat())
+    expect(performance.now() - started).toBeLessThan(4_000)
   })
 })
 
