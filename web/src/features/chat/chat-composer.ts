@@ -326,7 +326,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       closed = true
       const { editing, doc, sending, reply } = model.composer
       const edit = editing.peek()
-      if (edit && !sending.peek()) {
+      if (edit) {
         const { text, entities } = doc.peek()
         chat.model.keepUnfinishedEdit({ messageId: edit.messageId, text, entities })
       }

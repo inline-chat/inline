@@ -83,6 +83,12 @@ const setup = () => {
   return { log, unsaved, drafts, open, answer }
 }
 
+/** What the composer asks of the chat's attachments, with a file always there. */
+const attachments = {
+  model: { hasAttachments: signal(true), wrapSend: (send: unknown) => send, add: () => {} },
+  session: { errorText: () => undefined, registerWindow: () => () => {} },
+} as unknown as NonNullable<Parameters<typeof createChatComposer>[0]["attachments"]>
+
 describe("a chat's composer", () => {
   it("has a message somewhere safe from the key press: as the draft while the code that sends it loads, and as unsaved work", async () => {
     const s = setup()
@@ -178,11 +184,6 @@ describe("a chat's composer", () => {
 
     it("goes with a message sent with files, which takes it when it is refused and not when it is accepted", async () => {
       chunk.arrive()
-      // What the composer asks of the chat's attachments, with a file always there.
-      const attachments = {
-        model: { hasAttachments: signal(true), wrapSend: (send: unknown) => send, add: () => {} },
-        session: { errorText: () => undefined, registerWindow: () => () => {} },
-      } as unknown as NonNullable<Parameters<typeof createChatComposer>[0]["attachments"]>
       for (const [outcome, reply] of [
         [{ status: "accepted" }, null],
         [{ status: "rejected", reason: "storageFull" }, nine],
@@ -242,6 +243,19 @@ describe("a chat's composer", () => {
       await s.answer({ status: "accepted" })
       expect(s.open().model.composer.reply.peek()).toBeNull()
     })
+  })
+
+  it("keeps an unfinished edit of a chat that was left while a message with files is on its way", () => {
+    const s = setup()
+    const first = s.open({ attachments })
+    first.model.composer.insertText("look")
+    void first.model.composer.send()
+    first.model.composer.startEdit({ messageId: "4" as MessageID }, { text: "old words" })
+    first.model.composer.insertText(" and new ones")
+    first.dispose()
+    const { composer } = s.open().model
+    expect(composer.editing.peek()).toEqual({ messageId: "4" })
+    expect(composer.doc.peek().text).toBe("old words and new ones")
   })
 
   it("sends silently while Send as Silent is on, and edits as ever", async () => {
