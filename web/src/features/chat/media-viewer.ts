@@ -119,6 +119,8 @@ export type ViewerActions = {
   readonly actionsFor: (rowId: MessageRowId) => readonly MessageAction[]
   /** Go to the message, or undefined where it has no place yet. */
   readonly showInChat: (rowId: MessageRowId) => (() => void) | undefined
+  /** Forward this one message: the row's own action is for the whole album. */
+  readonly forward?: (rowId: MessageRowId) => void
 }
 
 export type MediaViewerOptions = {
@@ -255,7 +257,8 @@ export class MediaViewerModel {
           // What goes on in the chat closes the viewer first, so focus is back there.
           run: (invocation) => {
             if (leaves) this.close()
-            action.run(invocation)
+            if (id === "forward" && from.forward) from.forward(item.rowId)
+            else action.run(invocation)
           },
         }))
     return [

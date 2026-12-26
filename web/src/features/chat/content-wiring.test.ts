@@ -650,6 +650,19 @@ describe("files waiting in a strip are unsaved work", () => {
     s.shell.dispose()
   })
 
+  it("and so is a page that is held for its own changes, a thread's new title", () => {
+    const s = open()
+    let edited = true
+    const letGo = s.shell.holdPage(s.shell.session.workspace.focusedPaneId.peek(), () => edited)
+    expect(s.unsaved.has()).toBe(true)
+    edited = false
+    expect(s.unsaved.has()).toBe(false)
+    edited = true
+    letGo()
+    expect(s.unsaved.has()).toBe(false)
+    s.shell.dispose()
+  })
+
   it("of a thread that turned out to be another chat, in that one's composer, also one open before any file came", async () => {
     const s = open()
     const other = s.shell.attachments!.forChat("5" as ChatID)

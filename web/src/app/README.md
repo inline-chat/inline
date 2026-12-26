@@ -31,7 +31,7 @@ The running program: boot, the sign-in gate, the window, and the wiring that tur
 | `perf.ts` | Boot and chat-switch marks and measures; the rows-to-screen stage marks (`stageNames`). |
 | `focus.ts` | Window keydown into the keyboard dispatcher, focus regions (`data-focus-region`), the focus guard: when the focused element goes away, is hidden or can no longer be used, focus moves to the open dialog, else to the composer (on a phone only when the user was typing in it), else the message list, else the pane itself (Settings), else, with nothing open, the sidebar (the empty pane while that is hidden). |
 | `kept-text.ts` | Messages and drafts the core had not taken when the page went away: kept in `localStorage`, sent again at the next start, erased with the account. |
-| `unsaved-work.ts` | Sends in flight (from the key press), non-empty composers, files waiting in any chat, unfinished edits and replies, drafts the disk refused, `pagehide` flushers. |
+| `unsaved-work.ts` | Sends in flight (from the key press), non-empty composers, files waiting in any chat, unfinished edits and replies, a page held for its own changes, drafts the disk refused, `pagehide` flushers. |
 | `diagnostics.ts` | The redacted diagnostics text (Copy Diagnostics on the failure screen). |
 | `views.ts` | `loadable(import)`: code splitting without Solid's `lazy` (the gate and panes show a chunk's component once its signal has it). |
 | `services.ts` | `AppServices`, the one stable prop the views get (runtime, view chunks, appearance, platform, preferences, warmup, clipboard, ...). |

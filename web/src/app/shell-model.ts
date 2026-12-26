@@ -324,6 +324,10 @@ export class ShellModel {
               ? () => void this.session.workspace.open({ kind: "message", chatId: target.chatId, messageId })
               : undefined
           },
+          forward: (rowId) => {
+            const target = this.session.actions.target(rowId)
+            if (target) this.messageActions.startForward([target])
+          },
         })
       : undefined
 
@@ -374,7 +378,7 @@ export class ShellModel {
           this.focusComposer()
         },
         restoreFocus: (byPointer) => this.restoreFocus(byPointer),
-        unsaved: () => (this.#pageForms?.unsaved ?? false) || (this.attachments?.unsaved ?? false),
+        unsaved: () => (this.#pageForms?.unsaved ?? false) || (this.attachments?.unsaved ?? false) || [...this.#heldPages.values()].some((held) => held()),
       }),
     )
     // The address the app was opened at.
@@ -405,7 +409,7 @@ export class ShellModel {
 
   readonly #heldPages = new Map<PaneId, () => boolean>()
 
-  /** Escape leaves the pane's page alone while `unsaved` returns true, wherever the focus is. */
+  /** While `unsaved` returns true, Escape leaves the pane's page alone, wherever the focus is, and the tab does not reload by itself. */
   holdPage(paneId: PaneId, unsaved: () => boolean): Dispose {
     this.#heldPages.set(paneId, unsaved)
     return () => {

@@ -156,9 +156,9 @@ export class MessageLayers implements LayerControllers {
     })
   }
 
-  /** Open the Forward picker for messages of one chat. `after` runs once they are sent on. */
+  /** Open the Forward picker for exactly these messages of one chat. `after` runs once they are sent on. */
   startForward(targets: readonly MessageTarget[], after?: () => void): void {
-    this.#forwardTargets.set(targets.flatMap((target) => albumTargets(target, this.#host.actions)))
+    this.#forwardTargets.set(targets)
     this.#afterForward = after
     this.forward.open()
   }

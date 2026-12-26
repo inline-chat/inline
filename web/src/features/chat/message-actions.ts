@@ -335,7 +335,7 @@ export class MessageActions {
             ? { title: answer.title, description: answer.text, tone: "neutral" }
             : { title: answer.text, tone: "neutral" },
         ),
-      ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward([target]) } : {}),
+      ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward(albumTargets(target, options.session.actions)) } : {}),
       select: (target: MessageTarget) => {
         const selection = this.#touchedSelection(target.chatId)
         for (const member of albumTargets(target, options.session.actions)) selection?.begin(member.rowId)

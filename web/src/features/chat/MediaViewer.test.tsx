@@ -3,7 +3,7 @@ import type { PhotoInfo } from "@inline/core-protocol"
 import type { PhotoID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { listShownPhoto } from "../content/shown-photos"
 import type { MediaSource, MediaSourceState } from "../content/sources"
 import type { MessageAction } from "../message/actions"
@@ -96,7 +96,7 @@ describe("MediaViewer", () => {
   })
 
   describe("its menu", () => {
-    const setup = (owner: ViewerItem["owner"]) => {
+    const setup = (owner: ViewerItem["owner"], forward?: (rowId: string) => void) => {
       const calls: string[] = []
       const action = (id: string): MessageAction => ({ id, label: id, enabled: true, run: ({ rowId }) => void calls.push(`${id} ${rowId}`) })
       const model = new MediaViewerModel({
@@ -106,6 +106,7 @@ describe("MediaViewer", () => {
         actions: {
           actionsFor: () => ["reply", "forward", "copyImage", "saveMedia", "delete"].map(action),
           showInChat: (rowId) => () => void calls.push(`show ${rowId}`),
+          ...(forward ? { forward } : {}),
         },
       })
       cleanups.push(() => model.dispose())
@@ -130,6 +131,15 @@ describe("MediaViewer", () => {
       run("showInChat")
       expect(model.dialog.isOpen.peek()).toBe(false)
       expect(calls).toEqual(["saveMedia 5:b", "copyImage 5:b", "forward 5:b", "show 5:b"])
+    })
+
+    it("forwards the photo shown, not the album its bubble stands for", () => {
+      const one = vi.fn()
+      const { model, calls, run } = setup(owner, one)
+      run("forward")
+      expect(model.dialog.isOpen.peek()).toBe(false)
+      expect(one).toHaveBeenCalledWith("5:a")
+      expect(calls).toEqual([])
     })
 
     it("does not offer the message's own file for a picture inside its text", () => {
