@@ -141,6 +141,13 @@ const rpcError = (code: RpcError_Code, message: string): RpcOutcome => ({
   error: { code, message },
 })
 
+/** How far the sending device's clock may be from the server's and still date the message, in seconds. */
+const SEND_DATE_WINDOW = 120
+
+/** The device dates its own message; a date too far from the server's clock is replaced by it (`resolveMessageDate`). */
+const sentDate = (sendDate: bigint | undefined, now: number) =>
+  sendDate && Math.abs(Number(sendDate) - now) <= SEND_DATE_WINDOW ? Number(sendDate) : now
+
 export class ServerModel {
   readonly selfUserId: bigint
   readonly users = new Map<bigint, ModelUser>()
@@ -1461,7 +1468,7 @@ export class ServerModel {
       chatId,
       fromId: this.selfUserId,
       text: input.message ?? "",
-      date: BigInt(this.now()),
+      date: BigInt(sentDate(input.temporarySendDate, this.now())),
       ...(randomId != null ? { randomId } : {}),
       ...(input.replyToMsgId != null ? { replyToMsgId: input.replyToMsgId } : {}),
       reactions: [],

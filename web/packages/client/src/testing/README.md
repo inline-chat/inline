@@ -70,7 +70,7 @@ A fake server end for `Transport`. Every frame crosses a real protobuf encode an
 - a page of the account's history asked for again and again is refused for a while (off with `limitsRepeats`);
 - marks as unread, reads, archiving and `chatMoved` are pushed without a sequence, though they are journaled with one;
 - discovery pushes `chatHasNewUpdates` / `spaceHasNewUpdates` for buckets changed at or after the date, before its result;
-- `sendMessage` is idempotent by random ID; a retry answers with `updateMessageId` only;
+- `sendMessage` is idempotent by random ID; a retry answers with `updateMessageId` only. The message has the sending device's date when that is within two minutes of the model's clock, else the model's;
 - `readMessages` journals a user-bucket `updateReadMaxId` with the count at that moment and answers without a sequence; the sending session gets no push of its own send;
 - reactions are realtime only, as on the server.
 
