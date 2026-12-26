@@ -31,8 +31,13 @@ struct PlanSettingsView: View {
                 Text(status(account))
                   .font(.subheadline)
                   .foregroundStyle(account.hasSubscription && BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
+                if let payment = BillingFormat.creditPayment(account) {
+                  Text(payment)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
                 if account.hasWallet {
-                  Text("Credit: \(BillingFormat.wallet(account.wallet))")
+                  Text("Credit: \(BillingFormat.credit(account))")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 }
@@ -82,9 +87,14 @@ struct PlanSettingsView: View {
           .font(.subheadline)
           .foregroundStyle(BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
       }
+      if let payment = BillingFormat.creditPayment(account) {
+        Text(payment)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+      }
     }
     if account.hasWallet {
-      LabeledContent("Credit", value: BillingFormat.wallet(account.wallet))
+      LabeledContent("Credit", value: BillingFormat.credit(account))
     }
   }
 
