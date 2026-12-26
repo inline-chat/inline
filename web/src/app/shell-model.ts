@@ -608,7 +608,8 @@ export class ShellModel {
 
   toggleSidebar(): void {
     if (this.narrow.peek()) {
-      this.narrowShowsList.set(!this.narrowShowsList.peek())
+      // With nothing open there is no chat to show instead of the list.
+      this.narrowShowsList.set(!this.narrowShowsList.peek() || this.session.workspace.focusedDestination.peek().kind === "empty")
       return
     }
     const willCollapse = !this.sidebarCollapsed.peek()

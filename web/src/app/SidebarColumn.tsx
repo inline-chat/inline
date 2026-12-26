@@ -41,7 +41,12 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
     >
       <TitleStrip
         tone="sidebar"
-        leading={<SidebarToggle shell={props.shell} />}
+        leading={
+          // On a phone with nothing open there is no chat to show.
+          <Show when={!props.shell.narrow.get() || props.shell.session.workspace.focusedDestination.get().kind !== "empty"}>
+            <SidebarToggle shell={props.shell} />
+          </Show>
+        }
         trailing={<UpdateButton services={props.services} />}
       >
         <ViewMenu services={props.services} shell={props.shell} />
