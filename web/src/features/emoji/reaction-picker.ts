@@ -90,6 +90,7 @@ export class ReactionPickerController {
   readonly #counts = signal<ReadonlyMap<string, number>>(new Map())
   readonly #ownsPopover: boolean
   readonly #menuTarget = signal<string | undefined>(undefined)
+  readonly #prepared = signal(false)
 
   /**
    * "Remove from Suggestions" on a learned quick reaction (secondary click,
@@ -151,9 +152,9 @@ export class ReactionPickerController {
         messageText: target.text,
         tone: usage.skinTone.get(),
         mine: target.mine,
-        // Checked now (a few canvas draws, kept for the page's life): the
-        // row skips what this platform cannot draw and takes the next one.
-        supported: (emoji: string) => support.check(emoji),
+        // Checked when the picker first opens (a few canvas draws, kept for the
+        // page's life): the row skips what this platform cannot draw and takes the next one.
+        supported: (emoji: string) => (this.#prepared.get() ? support.check(emoji) : support.isSupported(emoji)),
         ...(engine ? { toneTemplate: (emoji: string) => engine.lookup(emoji)?.tone } : {}),
       })
     })
@@ -206,6 +207,7 @@ export class ReactionPickerController {
 
   /** Fill the row for a message. Call when the picker opens (the popover's open). */
   prepare(target: ReactionPickerTarget = {}): void {
+    this.#prepared.set(true)
     this.#counts.set(this.#options.services.usage.reactionCounts())
     this.#target.set({ text: target.messageText ?? null, mine: new Set(target.mine ?? []) })
     this.#mode.set("quick")
