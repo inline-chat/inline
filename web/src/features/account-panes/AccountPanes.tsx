@@ -229,7 +229,7 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
       <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form)}>
         <TextField
           ref={attach(focusOnMount)}
-          label="Space name"
+          label="Space Name"
           name="name"
           maxlength={100}
           autocomplete="organization"
@@ -250,7 +250,7 @@ export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
       <JoinForm form={props.form.joinForm} onSubmit={join}>
         <h2 {...stylex.attrs(styles.subtitle)}>Have an invite link?</h2>
         <TextField
-          label="Invite link"
+          label="Invite Link"
           name="link"
           placeholder="https://inline.chat/invite/…"
           autocomplete="off"
@@ -495,7 +495,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
           {/* The server gives a link and takes invitations from admins only. */}
           <Show when={canManage()}>
             <section {...stylex.attrs(styles.form)}>
-              <h2 {...stylex.attrs(styles.subtitle)}>Invite link</h2>
+              <h2 {...stylex.attrs(styles.subtitle)}>Invite Link</h2>
               <Show
                 when={model.link.get()}
                 fallback={
@@ -530,7 +530,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
               <ErrorText form={model.form} />
             </section>
             <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
-              <h2 {...stylex.attrs(styles.subtitle)}>Invite by email</h2>
+              <h2 {...stylex.attrs(styles.subtitle)}>Invite by Email</h2>
               <TextField label="Email" name="email" type="email" autocomplete="off" readonly={sending()} onInput={() => model.emailForm.clearError()} />
               <ErrorText form={model.emailForm} />
               <Show when={model.invited.get().length > 0}>
@@ -1488,7 +1488,7 @@ export function ProfileEditor(props: Common) {
         </div>
         <ErrorText form={photo} />
         <TextField
-          label="First name"
+          label="First Name"
           name="firstName"
           defaultValue={me()?.firstName ?? ""}
           maxlength={64}
@@ -1496,7 +1496,7 @@ export function ProfileEditor(props: Common) {
           disabled={busy()}
           onInput={() => form.clearError()}
         />
-        <TextField label="Last name" name="lastName" defaultValue={me()?.lastName ?? ""} maxlength={64} autocomplete="family-name" disabled={busy()} onInput={() => form.clearError()} />
+        <TextField label="Last Name" name="lastName" defaultValue={me()?.lastName ?? ""} maxlength={64} autocomplete="family-name" disabled={busy()} onInput={() => form.clearError()} />
         <TextField
           label="Username"
           name="username"
