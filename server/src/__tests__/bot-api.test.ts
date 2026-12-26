@@ -5,6 +5,8 @@ import { users } from "@in/server/db/schema/users"
 import { generateToken, hashToken } from "@in/server/utils/auth"
 import { SessionsModel } from "@in/server/db/models/sessions"
 import { MessageModel } from "@in/server/db/models/messages"
+import { messageAttachments, reactions, urlPreview } from "@in/server/db/schema"
+import { encryptMessage } from "@in/server/modules/encryption/encryptMessage"
 import { setupTestLifecycle, testUtils } from "./setup"
 
 const app = useLiveHttpApp()
@@ -779,6 +781,73 @@ describe("Bot HTTP API", () => {
     expect(canonicalMarkdownJson.ok).toBe(true)
     expect(canonicalMarkdownJson.result.message.text).toBe("canonical **markdown** flag")
     expect(canonicalMarkdownJson.result.message.entities).toBeUndefined()
+  })
+
+  it("returns reactions and link previews on the messages a bot reads", async () => {
+    const { bot, token } = await createBotSession("readerbot")
+    const human = (await testUtils.createUser("reader-human@example.com"))!
+    const chat = (await testUtils.createPrivateChat(bot, human))!
+    const sent = await testUtils.createTestMessage({
+      messageId: 1,
+      chatId: chat.id,
+      fromId: human.id,
+      text: "see https://example.com",
+    })
+    await testUtils.createTestMessage({ messageId: 2, chatId: chat.id, fromId: human.id, text: "plain, see above" })
+    await db.insert(reactions).values([
+      { messageId: 1, chatId: chat.id, userId: human.id, emoji: "👍" },
+      { messageId: 1, chatId: chat.id, userId: bot.id, emoji: "👍" },
+      { messageId: 1, chatId: chat.id, userId: human.id, emoji: "👎" },
+    ])
+    const url = encryptMessage("https://example.com")
+    const title = encryptMessage("Example")
+    const [preview] = await db
+      .insert(urlPreview)
+      .values({
+        url: url.encrypted,
+        urlIv: url.iv,
+        urlTag: url.authTag,
+        title: title.encrypted,
+        titleIv: title.iv,
+        titleTag: title.authTag,
+        date: new Date(),
+      })
+      .returning()
+    await db.insert(messageAttachments).values({ messageId: sent.globalId, urlPreviewId: BigInt(preview!.id) })
+
+    const read = async (method: string, body: Record<string, unknown>) => {
+      const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }
+      const response = await app.handle(
+        method === "getChatHistory"
+          ? new Request(`http://localhost/bot/${method}?chat_id=${chat.id}`, { headers })
+          : new Request(`http://localhost/bot/${method}`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ chat_id: chat.id, ...body }),
+            }),
+      )
+      expect(response.status).toBe(200)
+      return (await response.json()).result.messages as Array<Record<string, unknown>>
+    }
+    for (const [method, body] of [
+      ["getChatHistory", {}],
+      ["getMessages", { message_ids: [1, 2] }],
+      ["searchMessages", { query: "see" }],
+    ] as const) {
+      const messages = await read(method, body)
+      const first = messages.find((message) => message["message_id"] === 1)!
+      expect(first["attachments"]).toEqual([{ type: "url_preview", url: "https://example.com", title: "Example" }])
+      expect(first["reactions"]).toHaveLength(2)
+      expect(first["reactions"]).toEqual(
+        expect.arrayContaining([
+          { emoji: "👍", count: 2, chosen: true },
+          { emoji: "👎", count: 1, chosen: false },
+        ]),
+      )
+      const plain = messages.find((message) => message["message_id"] === 2)!
+      expect(plain).not.toHaveProperty("attachments")
+      expect(plain).not.toHaveProperty("reactions")
+    }
   })
 
   it("parses inline markdown mention links on sendMessage by default", async () => {

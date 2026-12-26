@@ -1,6 +1,7 @@
 import type {
   BotActivationReason,
   BotAgent,
+  BotAttachment,
   BotEventChat,
   BotEventMessage,
   BotFile,
@@ -9,6 +10,7 @@ import type {
   BotMedia,
   BotMessageAction,
   BotMessageActionOptions,
+  BotMessageReaction,
   BotPeerId,
   BotReaction,
   BotUser,
@@ -250,6 +252,36 @@ export const encodeBotMedia = (message: DbFullMessage): BotMedia | undefined => 
   }
   if (message.mediaType === "nudge") return { type: "nudge" }
   return undefined
+}
+
+/** Link previews. Other attachments have no Bot API type. */
+export const encodeBotAttachments = (attachments: DbFullMessage["messageAttachments"]): BotAttachment[] | undefined => {
+  const previews = (attachments ?? []).flatMap<BotAttachment>(({ linkEmbed }) =>
+    linkEmbed?.url
+      ? [{
+          type: "url_preview",
+          url: linkEmbed.url,
+          title: linkEmbed.title ?? undefined,
+          description: linkEmbed.description ?? undefined,
+          image: photoFile(linkEmbed.photo ?? null),
+        }]
+      : [],
+  )
+  return previews.length > 0 ? previews : undefined
+}
+
+/** One entry per emoji. */
+export const encodeBotReactions = (
+  reactions: ReadonlyArray<{ emoji: string; userId: number | bigint }> | undefined,
+  botUserId: number,
+): BotMessageReaction[] | undefined => {
+  const byEmoji = new Map<string, BotMessageReaction>()
+  for (const { emoji, userId } of reactions ?? []) {
+    const entry = byEmoji.get(emoji)
+    const chosen = Number(userId) === botUserId
+    byEmoji.set(emoji, { emoji, count: (entry?.count ?? 0) + 1, chosen: chosen || entry?.chosen === true })
+  }
+  return byEmoji.size > 0 ? [...byEmoji.values()] : undefined
 }
 
 async function loadUsers(ids: number[]): Promise<Map<number, BotUserJson>> {
