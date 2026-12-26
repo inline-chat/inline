@@ -17,9 +17,9 @@ import { rowKey, type ChatRow, type MemberRow, type UserRow } from "@inline/core
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDocument } from "@inline/platform"
 import { computed, effect, untracked, type ReadSignal, type Signal } from "@inline/reactive"
-import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
+import { attach, attachCurrent, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
-import { Avatar, Button, ChevronDownIcon, IconButton, LazyMenuContent, sx, TextField } from "@inline/ui/solid"
+import { Avatar, Button, ChevronDownIcon, IconButton, LazyMenuContent, sx, TextField, ThreadAvatar } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -31,10 +31,11 @@ import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
 import { canDeleteChat } from "../chat/chat-exit"
+import { type ComposerEmojiSource, ComposerEmojiSlot } from "../chat/composer-emoji"
 import { ChatExitLauncher } from "../chat/ChatExitDialog"
 import { AddPeopleBody } from "../chat-info"
 import { ConfirmDialog } from "./ConfirmDialog"
-import { ActionForm, BotList, Confirmation, DeviceList, type ServerList, SpaceGroups, SpaceInvites, ThreadPlacement, UserProfile } from "./form-model"
+import { ActionForm, BotList, Confirmation, DeviceList, type ServerList, SpaceGroups, SpaceInvites, type ThreadDraft, ThreadPlacement, UserProfile } from "./form-model"
 import { type FormSubmitEvent, InlineForm, InlineForms, submitKeepingFocus } from "./InlineForm"
 import type { CreateSpaceForm, NewThreadForm } from "./page-forms"
 
@@ -772,33 +773,29 @@ export function DeviceSessions(props: Common) {
 // ---------------------------------------------------------------------------
 // Thread settings (chat info): rename, emoji, delete
 
-/** `renaming`: the thread Rename Thread was picked for. Its title field takes focus, its text selected. */
+/**
+ * `draft`: chat info's, so it is here again after another tab.
+ * `renaming`: the thread Rename Thread was picked for. Its title field takes
+ * focus, its text selected. `emoji`: the session's, for the icon's picker.
+ */
 export function ThreadSettings(
   props: Common & {
     chatId: ChatID
-    title: string
-    emoji?: string | undefined
+    draft: ThreadDraft
+    emoji?: ComposerEmojiSource | undefined
     renaming: Signal<ChatID | undefined>
     /** The thread is deleted, and this pane with it: "Chat deleted". */
     onDeleted: (text: string) => void
   },
 ) {
-  const form = createModel(() => new ActionForm(props.session))
-  const busy = () => form.busy.get()
+  const draft = () => props.draft
+  const busy = () => draft().form.busy.get()
   // Chat info can move to another chat while this stays: a new chat builds a new model.
   const chatId = createMemo(() => props.chatId)
   const placement = createDerivedModel(() => new ThreadPlacement(props.session, chatId()))
   const deletable = () => canDeleteChat(placement().chat.get(), props.session.userId, placement().role.get())
   // View-local: Delete Chat's alert, a fresh one each time it is asked for.
   const [deleting, setDeleting] = createSignal<object | undefined>(undefined)
-  const submit = async (event: FormSubmitEvent) => {
-    event.preventDefault()
-    const element = event.currentTarget
-    const title = value(element, "title").trim()
-    if (!title) return form.fail("Give the thread a title.")
-    const emoji = value(element, "emoji").trim()
-    await form.run({ kind: "updateChatInfo", chatId: props.chatId, title, emoji }, "rename the thread")
-  }
   const titleField = (input: HTMLInputElement) => {
     const { chatId, renaming } = props
     return effect(() => {
@@ -812,34 +809,58 @@ export function ThreadSettings(
   }
   return (
     <>
-      {/* A new title or emoji from anywhere makes a new form, so the fields show it. */}
-      <Show when={`${props.title}:${props.emoji ?? ""}`} keyed>
-        <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
-          <h3 {...stylex.attrs(styles.subtitle)}>Thread</h3>
-          <TextField
-            ref={attach(titleField)}
-            label="Title"
-            name="title"
-            defaultValue={props.title}
-            maxlength={200}
-            autocomplete="off"
-            disabled={busy()}
-            onInput={() => form.clearError()}
-          />
-          <TextField label="Emoji" name="emoji" defaultValue={props.emoji ?? ""} maxlength={8} autocomplete="off" disabled={busy()} style={styles.short} />
-          <ErrorText form={form} />
-          <div {...stylex.attrs(styles.actions, styles.start)}>
-            <Button type="submit" disabled={busy()}>
-              {busy() ? "Saving…" : "Save"}
-            </Button>
-            <Show when={form.done.get()}>
-              <span role="status" {...stylex.attrs(styles.description)}>
-                Saved
-              </span>
-            </Show>
-          </div>
-        </form>
-      </Show>
+      <form
+        onSubmit={(event: FormSubmitEvent) => {
+          event.preventDefault()
+          void submitKeepingFocus(event.currentTarget, () => draft().save())
+        }}
+        {...stylex.attrs(styles.form, styles.secondaryForm)}
+      >
+        <h3 {...stylex.attrs(styles.subtitle)}>Thread</h3>
+        <Show when={props.emoji}>
+          {(emoji) => (
+            <div {...stylex.attrs(styles.actions, styles.start, styles.threadIconRow)}>
+              <ThreadIconButton
+                emoji={emoji()}
+                icon={draft().emoji.get()}
+                reply={placement().chat.get()?.parentMessageId !== undefined}
+                disabled={busy()}
+                onChoose={(value) => draft().setEmoji(value)}
+              />
+              <Show when={draft().emoji.get()}>
+                <Button size="small" disabled={busy()} onClick={() => draft().setEmoji("")}>
+                  Remove Icon
+                </Button>
+              </Show>
+            </div>
+          )}
+        </Show>
+        <TextField
+          ref={attach(titleField)}
+          label="Title"
+          name="title"
+          // What the text is compared with before Escape may leave the page.
+          defaultValue={draft().saved.get().title}
+          value={draft().title.get()}
+          maxlength={200}
+          autocomplete="off"
+          disabled={busy()}
+          onInput={(event) => draft().setTitle(event.currentTarget.value)}
+        />
+        {/* The icon in the same comparison: a button has no value. */}
+        <input hidden name="emoji" readonly tabindex={-1} defaultValue={draft().saved.get().emoji} value={draft().emoji.get()} />
+        <ErrorText form={draft().form} />
+        <div {...stylex.attrs(styles.actions, styles.start)}>
+          <Button type="submit" disabled={busy() || !draft().savable.get()}>
+            {busy() ? "Saving…" : "Save"}
+          </Button>
+          <Show when={draft().form.done.get()}>
+            <span role="status" {...stylex.attrs(styles.description)}>
+              Saved
+            </span>
+          </Show>
+        </div>
+      </form>
       <ThreadPlacementForm session={props.session} model={placement()} />
       <Show when={deletable()}>
         <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
@@ -856,7 +877,7 @@ export function ThreadSettings(
             session={props.session}
             chatId={props.chatId}
             exit="delete"
-            chatTitle={props.title.trim() || "New thread"}
+            chatTitle={draft().saved.get().title.trim() || "New thread"}
             onDone={(text) => props.onDeleted(text)}
           />
         )}
@@ -866,6 +887,40 @@ export function ThreadSettings(
 }
 
 /** Public or private, and which space (or Home): the Mac's thread visibility and Move Thread. */
+/** The thread's icon, which opens the emoji picker (Mac `EmojiTextFieldPicker`). The picker's code loads on the first press. */
+function ThreadIconButton(props: {
+  emoji: ComposerEmojiSource
+  icon: string
+  reply: boolean
+  disabled: boolean
+  onChoose: (emoji: string) => void
+}) {
+  // The session's emoji is fixed for the signed-in shell's life.
+  const slot = createModel(() => new ComposerEmojiSlot({ emoji: props.emoji, insert: (value) => props.onChoose(value), placement: "bottom-start" }))
+  const chunk = () => (slot.picker.get() ? slot.chunk.get() : undefined)
+  return (
+    <>
+      <button
+        type="button"
+        ref={attachCurrent(() => slot.picker.get()?.trigger)}
+        aria-label="Thread icon"
+        title="Choose an emoji for this thread"
+        disabled={props.disabled}
+        // Once the picker is there the press is its own.
+        onClick={() => {
+          if (!slot.picker.peek()) slot.request()
+        }}
+        {...stylex.attrs(styles.threadIcon)}
+      >
+        <ThreadAvatar size={56} emoji={props.icon} reply={props.reply} />
+      </button>
+      <Show when={chunk()} keyed>
+        {(chunk) => <chunk.ComposerEmojiPopover controller={slot.picker.peek()!} />}
+      </Show>
+    </>
+  )
+}
+
 function ThreadPlacementForm(props: Common & { model: ThreadPlacement }) {
   const model = () => props.model
   const chat = () => model().chat.get()
@@ -1489,7 +1544,20 @@ const styles = stylex.create({
     borderBlockStartStyle: "solid",
     borderBlockStartColor: color.separator,
   },
-  short: { maxInlineSize: 160 },
+  // Room for the icon's focus ring.
+  threadIconRow: { gap: space.lg },
+  threadIcon: {
+    display: "flex",
+    padding: 0,
+    borderWidth: 0,
+    borderStyle: "none",
+    borderRadius: radius.pill,
+    backgroundColor: "transparent",
+    cursor: "default",
+    opacity: { default: 1, ":hover": 0.8, ":disabled": 0.5 },
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: "2px",
+  },
   field: { display: "flex", flexDirection: "column", gap: space.xs },
   // As the kit's text field labels itself.
   label: { fontSize: font.sizeCallout, fontWeight: font.weightMedium, color: color.secondaryLabel },

@@ -226,6 +226,66 @@ export class ThreadPlacement {
   }
 }
 
+/**
+ * A thread's title and icon while somebody edits them (Mac Edit Thread). Chat
+ * info keeps it: its form is gone while another tab shows. What was not
+ * touched follows the thread; what was stays when somebody else renames it.
+ */
+export class ThreadDraft {
+  readonly form: ActionForm
+  readonly title: ReadSignal<string>
+  /** Empty for none. */
+  readonly emoji: ReadSignal<string>
+  /** What the thread has now. */
+  readonly saved: ReadSignal<{ readonly title: string; readonly emoji: string }>
+  /** Whether Save has something to save. A thread keeps some title, as on the Mac. */
+  readonly savable: ReadSignal<boolean>
+  readonly #title = signal<string | undefined>(undefined)
+  readonly #emoji = signal<string | undefined>(undefined)
+
+  constructor(
+    session: AccountSession,
+    private readonly chatId: ChatID,
+  ) {
+    this.form = new ActionForm(session)
+    const row = session.client.store.row("chat", chatId)
+    this.saved = computed(() => {
+      const chat = row.get() as ChatRow | undefined
+      return { title: chat?.title ?? "", emoji: chat?.emoji ?? "" }
+    })
+    this.title = computed(() => this.#title.get() ?? this.saved.get().title)
+    this.emoji = computed(() => this.#emoji.get() ?? this.saved.get().emoji)
+    this.savable = computed(() => {
+      const saved = this.saved.get()
+      const title = this.title.get().trim()
+      return title !== "" && (title !== saved.title || this.emoji.get() !== saved.emoji)
+    })
+  }
+
+  setTitle(text: string): void {
+    this.form.clearError()
+    this.#title.set(text)
+  }
+
+  setEmoji(emoji: string): void {
+    this.form.clearError()
+    this.#emoji.set(emoji)
+  }
+
+  async save(): Promise<boolean> {
+    if (!this.savable.peek()) return false
+    const intent = { kind: "updateChatInfo", chatId: this.chatId, title: this.title.peek().trim(), emoji: this.emoji.peek() } as const
+    if (!(await this.form.run(intent, "rename the thread"))) return false
+    this.#title.set(undefined)
+    this.#emoji.set(undefined)
+    return true
+  }
+
+  dispose(): void {
+    this.form.dispose()
+  }
+}
+
 /** A space's user groups (Mac User Groups settings): listed, created, edited and deleted by admins. */
 export class SpaceGroups {
   readonly form: ActionForm

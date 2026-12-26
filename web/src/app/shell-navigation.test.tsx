@@ -420,7 +420,7 @@ describe("a form the app could not send", () => {
     update(() => button(submit).click())
     await h.flush()
     expect(document.querySelector("[role=alert]")?.textContent).toBeTruthy()
-    expect(document.activeElement).toBe(find(`input[name="${name}"]`))
+    await vi.waitFor(() => expect(document.activeElement).toBe(find(`input[name="${name}"]`)))
   })
 
   it("gives the cursor back after the server refused it", async () => {
@@ -436,7 +436,7 @@ describe("a form the app could not send", () => {
     update(() => {})
     await h.flush()
     expect(document.querySelector("[role=alert]")?.textContent).toBeTruthy()
-    expect(document.activeElement).toBe(find('input[name="title"]'))
+    await vi.waitFor(() => expect(document.activeElement).toBe(find('input[name="title"]')))
   })
 })
 
@@ -494,23 +494,35 @@ describe("Rename Thread", () => {
     expect(document.activeElement).toBe(title())
   })
 
-  it("Escape in a field left as it was does not take the page away with what was typed in another", async () => {
+  it("Escape does not take the page away with a new title or icon that was not saved", async () => {
     h.core.setChat({ kind: "chat", id: chatId("5"), title: "Ops", emoji: "🚢" })
     mounted = mount(() => <PaneArea services={info} shell={shell} />)
     open(chat("5"))
     await rename()
     type('input[name="title"]', "Shipping")
-    const emoji = find<HTMLInputElement>('input[name="emoji"]')
-    for (const text of ["🚢", ""]) {
-      type('input[name="emoji"]', text)
-      escape(emoji)
-      expect([shown().kind, title().value]).toEqual(["chatInfo", "Shipping"])
-    }
-    // Both as they came: nothing would be lost.
+    escape(title())
+    expect([shown().kind, title().value]).toEqual(["chatInfo", "Shipping"])
     type('input[name="title"]', "Ops")
+    // What the icon's button writes.
+    type('input[name="emoji"]', "🎈")
+    escape(title())
+    expect(shown().kind).toBe("chatInfo")
+    // Both as they came: nothing would be lost.
     type('input[name="emoji"]', "🚢")
-    escape(emoji)
+    escape(title())
     expect(shown().kind).toBe("chat")
+  })
+
+  it("keeps a half-typed title while another tab shows", async () => {
+    mounted = mount(() => <PaneArea services={info} shell={shell} />)
+    open(chat("5"))
+    await rename()
+    type('input[name="title"]', "Shipping")
+    const tabs = () => [...document.querySelectorAll<HTMLElement>('[role="tab"]')]
+    update(() => tabs()[0]!.click())
+    expect(document.querySelector('input[name="title"]')).toBeNull()
+    update(() => tabs().at(-1)!.click())
+    expect(title().value).toBe("Shipping")
   })
 
   it("does not take focus when chat info opens for something else later", async () => {

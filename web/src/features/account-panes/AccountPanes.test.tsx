@@ -8,6 +8,7 @@ import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
+import { ThreadDraft } from "./form-model"
 import { BotsSection, DeviceSessions, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
 
 const me = userId("1")
@@ -84,10 +85,45 @@ describe("a thread's settings", () => {
     const row: ChatRow = { kind: "chat", id, title: "Launch week", createdBy: me, ...chat }
     h.core.setChat(row)
     session.client.subscribe({ kind: "chat", chatId: id })
-    await show(() => (
-      <ThreadSettings session={session} chatId={id} title={row.title ?? ""} renaming={renaming} onDeleted={(text) => deleted.push(text)} />
-    ))
+    const draft = new ThreadDraft(session, id)
+    await show(() => <ThreadSettings session={session} chatId={id} draft={draft} renaming={renaming} onDeleted={(text) => deleted.push(text)} />)
+    return draft
   }
+
+  it("saves a title or icon only when there is something to save, and says Saved until the next change", async () => {
+    const draft = await open({ emoji: "🚀" })
+    const title = () => document.querySelector<HTMLInputElement>('input[name="title"]')!
+    const type = (text: string) =>
+      update(() => {
+        title().value = text
+        title().dispatchEvent(new InputEvent("input", { bubbles: true }))
+      })
+    expect(button("Save").disabled).toBe(true)
+    type("  ")
+    expect(button("Save").disabled).toBe(true)
+    type("Launch day")
+    expect(button("Save").disabled).toBe(false)
+    await press(button("Save"))
+    expect(sent("updateChatInfo")).toEqual([{ kind: "updateChatInfo", chatId: id, title: "Launch day", emoji: "🚀" }])
+    h.core.setChat({ kind: "chat", id, title: "Launch day", emoji: "🚀", createdBy: me })
+    await answer({ status: "confirmed" })
+    await settle()
+    expect(document.querySelector('[role="status"]')?.textContent).toContain("Saved")
+    expect(button("Save").disabled).toBe(true)
+    update(() => draft.setEmoji(""))
+    expect(document.querySelector('[role="status"]')).toBeNull()
+    await press(button("Save"))
+    expect(sent("updateChatInfo").at(-1)).toMatchObject({ title: "Launch day", emoji: "" })
+  })
+
+  it("keeps a half-typed title when somebody else renames the thread, and follows the rest", async () => {
+    const draft = await open({ emoji: "🚀" })
+    update(() => draft.setTitle("Launch d"))
+    h.core.setChat({ kind: "chat", id, title: "Liftoff", emoji: "🎈", createdBy: me })
+    await settle()
+    expect(document.querySelector<HTMLInputElement>('input[name="title"]')!.value).toBe("Launch d")
+    expect(draft.emoji.peek()).toBe("🎈")
+  })
 
   it("deletes the thread only after the alert, however fast its button is pressed", async () => {
     await open()
@@ -212,6 +248,12 @@ describe("the focus around a form inside a page", () => {
       input(name).value = text
       input(name).dispatchEvent(new InputEvent("input", { bubbles: true }))
     })
+  /** Where the focus goes once a form's result is on the page. */
+  const focused = (expected: () => Element) =>
+    vi.waitFor(() => {
+      update(() => {})
+      expect(document.activeElement).toBe(expected())
+    })
   /** What a press by mouse does: the focus, then the click. */
   const click = async (text: string) => {
     button(text).focus()
@@ -225,7 +267,7 @@ describe("the focus around a form inside a page", () => {
     expect(document.activeElement).toBe(input("name"))
     await click("Create Group")
     expect(document.body.textContent).toContain("Give the group a name.")
-    expect(document.activeElement).toBe(input("name"))
+    await focused(() => input("name"))
     type("name", "design")
     expect(document.body.textContent).not.toContain("Give the group a name.")
     type("name", "")
@@ -237,11 +279,11 @@ describe("the focus around a form inside a page", () => {
     type("name", "design")
     await click("Create Group")
     await answer({ status: "rejected", reason: "server", message: "Not now." })
-    expect(document.activeElement).toBe(input("name"))
+    await focused(() => input("name"))
     await click("Create Group")
     await answer({ status: "confirmed" })
     await settle()
-    expect(document.activeElement).toBe(button("New Group…"))
+    await focused(() => button("New Group…"))
   })
 
   it("is the first field of a new bot, whose refusal goes with the form", async () => {
@@ -262,7 +304,7 @@ describe("the focus around a form inside a page", () => {
     h.core.setChat({ kind: "chat", id, title: "Plan", createdBy: me, spaceId: team, isPublic: true })
     h.core.setSpaceMembers(team, [{ userId: me, role: "owner" }, { userId: ada }])
     session.client.subscribe({ kind: "chat", chatId: id })
-    await show(() => <ThreadSettings session={session} chatId={id} title="Plan" renaming={signal<ChatID | undefined>(undefined)} onDeleted={() => {}} />)
+    await show(() => <ThreadSettings session={session} chatId={id} draft={new ThreadDraft(session, id)} renaming={signal<ChatID | undefined>(undefined)} onDeleted={() => {}} />)
     await click("Make Private…")
     expect((document.activeElement as HTMLInputElement).value).toBe(ada)
     await click("Cancel")
@@ -274,10 +316,10 @@ describe("the focus around a form inside a page", () => {
     await show(() => <ProfileEditor session={session} />)
     await click("Save")
     await answer({ status: "rejected", reason: "server", message: "Not now." })
-    expect(document.activeElement).toBe(input("firstName"))
+    await focused(() => input("firstName"))
     await click("Save")
     await answer({ status: "confirmed" })
-    expect(document.activeElement).toBe(button("Save"))
+    await focused(() => button("Save"))
   })
 })
 

@@ -12,6 +12,7 @@
  */
 
 import { effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+import type { Placement } from "@inline/ui"
 import type { EmojiChunk, EmojiServices } from "../emoji"
 import type { ComposerEmojiPicker } from "../emoji/composer-picker"
 
@@ -26,6 +27,8 @@ export type ComposerEmojiSlotOptions = {
   readonly emoji: ComposerEmojiSource
   /** Put the emoji at the caret and focus the editor. */
   readonly insert: (emoji: string) => void
+  /** Default the picker's own: above the composer's button. */
+  readonly placement?: Placement
   /** The next frame, for the picker waiting on its button's layout. Default the picker's own. */
   readonly frame?: (callback: () => void) => void
 }
@@ -52,6 +55,7 @@ export class ComposerEmojiSlot {
         const picker = new chunk.ComposerEmojiPicker({
           services,
           onInsert: (value) => options.insert(value),
+          ...(options.placement ? { placement: options.placement } : {}),
           ...(options.frame ? { frame: options.frame } : {}),
         })
         this.#picker.set(picker)

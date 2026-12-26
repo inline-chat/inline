@@ -35,10 +35,15 @@ const focusIsLoose = (form: HTMLFormElement): boolean => {
 export const submitKeepingFocus = async <T,>(form: HTMLFormElement, run: () => Promise<T>): Promise<T> => {
   const held = document.activeElement
   const result = await run()
-  if (!form.isConnected || !focusIsLoose(form)) return result
-  const own = held instanceof HTMLElement && form.contains(held) && !held.matches(":disabled") ? held : undefined
-  const target = !result && !(own instanceof HTMLInputElement) ? (firstField(form) ?? own) : own
-  target?.focus()
+  // Once the page shows the result: until then the fields and the button are still disabled.
+  setTimeout(() => {
+    if (!form.isConnected || !focusIsLoose(form)) return
+    const own = held instanceof HTMLElement && form.contains(held) ? held : undefined
+    // A press that focused nothing (a button in Safari) has nothing to go back to.
+    if (result && !own) return
+    const back = own && !own.matches(":disabled") && (result || own instanceof HTMLInputElement) ? own : (firstField(form) ?? own)
+    back?.focus()
+  })
   return result
 }
 
