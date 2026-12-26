@@ -126,6 +126,20 @@ describe("message commands", () => {
     expect(s.calls.at(-1)).toMatchObject({ hook: "copyText", value: "from me" })
   })
 
+  it("offers what is selected in the message first, with the shortcut that then copies it", async () => {
+    const s = await setup()
+    let copies = 0
+    const copyItems = () =>
+      messageRowActions(s.session.actions, own.id).flatMap(({ id, label, shortcut }) => (id.startsWith("copy") && id !== "copyLink" ? [[label, shortcut !== undefined]] : []))
+    s.session.attachActions(s.hooks)
+    expect(copyItems()).toEqual([["Copy Text", true]])
+    s.session.attachActions({ ...s.hooks, selection: () => ({ text: "me", copy: () => copies++ }) })
+    expect(copyItems()).toEqual([["Copy Selected Text", true], ["Copy Text", false]])
+    const [first] = messageRowActions(s.session.actions, own.id)
+    first!.run({ rowId: own.id, via: "menu" })
+    expect(copies).toBe(1)
+  })
+
   it("runs the focused message's command: delete posts the intent, reply calls the view", async () => {
     const s = await setup()
     s.session.attachActions(s.hooks)

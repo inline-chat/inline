@@ -37,6 +37,7 @@ import { FileDownloads, messageFileBlob } from "../features/chat/download"
 import { MediaViewerHost, type MediaViewerChunkSource, type ViewerKeyboard } from "../features/chat/media-viewer-host"
 import { MessageActions, messageRowRect } from "../features/chat/message-actions"
 import { registerFindCommands } from "../features/find/commands"
+import { selectedContent, toClip } from "../features/chat/clipboard"
 import { chatSelectionText } from "../features/find/selection"
 import type { ComposerModel } from "../features/composer/model"
 import { type HeldTyping, holdTyping } from "../features/composer/hold-typing"
@@ -133,7 +134,7 @@ export type ShellModelOptions = {
   /** The document, for type anywhere to focus the composer. Omitted in tests. */
   readonly document?: Document
   /** Write text to the clipboard (Copy Text, Copy Message Link). */
-  readonly copyText?: (text: string) => Promise<boolean> | void
+  readonly copyText?: (text: string, html?: string) => Promise<boolean> | void
   /** This page's origin, for message links. Default the app's. */
   readonly origin?: string
   /** Whether reply threads open beside the chat (`preferences.replyThreadsInSidePane`). */
@@ -255,7 +256,7 @@ export class ShellModel {
     const doc = options.document
     this.messageActions = new MessageActions({
       session: this.session,
-      copyText: (text) => options.copyText?.(text),
+      copyText: (text, html) => options.copyText?.(text, html),
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
       ...(options.origin !== undefined ? { origin: options.origin } : {}),
       open: (destination, intent) => {
@@ -291,8 +292,13 @@ export class ShellModel {
                 }),
               )
             },
-            selectedTextIn: (rowId: Parameters<typeof messageRowRect>[1]) =>
-              chatSelectionText(doc, doc.querySelector(`[data-message-row="${CSS.escape(rowId)}"]`)),
+            selectedTextIn: (rowId: Parameters<typeof messageRowRect>[1]) => {
+              const row = doc.querySelector<HTMLElement>(`[data-message-row="${CSS.escape(rowId)}"]`)
+              const text = chatSelectionText(doc, row)?.trim()
+              if (!row || !text) return undefined
+              const content = selectedContent(row)
+              return { text, clip: content ? toClip(content) : { text, html: "" } }
+            },
           }
         : {}),
     })

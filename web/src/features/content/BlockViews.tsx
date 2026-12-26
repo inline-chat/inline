@@ -241,7 +241,7 @@ function ListView(props: { block: ListBlock; nested: boolean; ctx: RowContent })
       <For each={props.block.items} keyed={(item) => item.key}>
         {(item) => (
           // Each item reads in its own direction, with its marker on that side.
-          <li dir={blocksDirection(item().children) ?? props.block.dir} {...stylex.attrs(styles.listItem)}>
+          <li data-marker={item().markerText} dir={blocksDirection(item().children) ?? props.block.dir} {...stylex.attrs(styles.listItem)}>
             <ListMark item={item()} digits={digits()} />
             <div {...stylex.attrs(styles.listBody)}>
               <RichBlocks blocks={item().children} place="listItem" ctx={props.ctx} />
@@ -258,17 +258,17 @@ function ListMark(props: { item: ListItem; digits: number }) {
   return (
     <Switch
       fallback={
-        <span aria-hidden="true" {...stylex.attrs(styles.marker)}>
+        <span data-list-mark aria-hidden="true" {...stylex.attrs(styles.marker)}>
           <span {...stylex.attrs(styles.dot)} />
         </span>
       }
     >
       <Match when={props.item.marker.kind === "number"}>
-        <span {...sx(styles.markerNumber, dynamic.digits(props.digits))}>{props.item.markerText}</span>
+        <span data-list-mark {...sx(styles.markerNumber, dynamic.digits(props.digits))}>{props.item.markerText}</span>
       </Match>
       <Match when={task()}>
         {(task) => (
-          <span role="img" aria-label={task().checked ? "Done" : "Not done"} {...stylex.attrs(styles.marker)}>
+          <span data-list-mark role="img" aria-label={task().checked ? "Done" : "Not done"} {...stylex.attrs(styles.marker)}>
             <span {...stylex.attrs(styles.taskBox)}>
               <TaskBox checked={task().checked} />
             </span>

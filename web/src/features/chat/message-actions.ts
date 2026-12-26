@@ -37,6 +37,7 @@ import type { UserID } from "@inline/ids"
 import type { ActionHooks, ActionNotice, MessageTarget, SessionActions } from "@inline/view/features"
 import { replaceRange, type DocState } from "@inline/composer"
 import { albumTargets } from "./albums"
+import { type Clip, rowContent, rowsContent, toClip } from "./clipboard"
 import { MessageLayers } from "./message-layers"
 import type { MessageSelection } from "./message-selection"
 
@@ -67,8 +68,8 @@ export type MessageActionsOptions = {
       Partial<Pick<SessionActions, "forwardTo" | "deleteMany">>
     attachActions(hooks: ActionHooks): () => void
   }
-  /** Write text to the clipboard. */
-  readonly copyText: (text: string) => Promise<boolean> | void
+  /** Write text to the clipboard, and `html` for apps that take formatting. */
+  readonly copyText: (text: string, html?: string) => Promise<boolean> | void
   /** Show a toast. */
   readonly toast: (input: { id?: string; title: string; description?: string; tone?: ToastTone; duration?: number }) => void
   /** The page's origin for message links. Default the app's. */
@@ -79,8 +80,8 @@ export type MessageActionsOptions = {
   readonly saveMedia?: (target: MessageTarget) => void
   /** Put a message's photo on the clipboard, from the click. */
   readonly copyImage?: (target: MessageTarget) => void
-  /** The text selected inside a message row, or undefined (Quote is offered only then). */
-  readonly selectedTextIn?: (rowId: MessageRowId) => string | undefined
+  /** The text selected inside a message row, or undefined (Quote and Copy Selected Text are offered only then). */
+  readonly selectedTextIn?: (rowId: MessageRowId) => { readonly text: string; readonly clip: Clip } | undefined
   /** The rectangle of a message row on screen, to anchor the picker when the menu (not a button) opened it. */
   readonly rowRect?: (rowId: MessageRowId) => Rect | null
   /** Go somewhere (Reply in Thread, Open in New Tab). Without it the actions are left out. */
@@ -211,6 +212,23 @@ export class MessageActions {
     }
   }
 
+  copy({ text, html }: Clip): Promise<boolean> | void {
+    return this.#options.copyText(text, html)
+  }
+
+  /** Copy several messages, in the order given, and say so as the Mac does. */
+  copyMany(rows: readonly MessageRow[], nameOf: (row: MessageRow) => string): void {
+    const words = rows.filter((row) => rowContent(row).text.trim())
+    if (words.length === 0) return
+    void Promise.resolve(this.copy(toClip(rowsContent(words, nameOf)))).then((copied) =>
+      this.#options.toast(
+        copied === false
+          ? { id: "copied-messages", title: "Couldn't copy the messages", tone: "error", duration: 3000 }
+          : { id: "copied-messages", title: words.length === 1 ? "Copied message" : `Copied ${words.length} messages`, tone: "success", duration: 3000 },
+      ),
+    )
+  }
+
   /** The hooks `session.attachActions` takes. */
   hooks(): ActionHooks {
     const options = this.#options
@@ -228,7 +246,10 @@ export class MessageActions {
         ),
       ...(options.selectedTextIn
         ? {
-            selectedText: (target: MessageTarget) => options.selectedTextIn?.(target.rowId)?.trim() || undefined,
+            selection: (target: MessageTarget) => {
+              const selected = options.selectedTextIn?.(target.rowId)
+              return selected && { text: selected.text, copy: () => this.copy(selected.clip) }
+            },
             quote: (target: MessageTarget, markdown: string) =>
               this.#withComposer(target, (composer, messageId) => {
                 composer.composer.cancelEdit?.()
@@ -239,7 +260,7 @@ export class MessageActions {
         : {}),
       ...(options.saveMedia ? { saveMedia: options.saveMedia } : {}),
       ...(options.copyImage ? { copyImage: options.copyImage } : {}),
-      copyText: (text) => void options.copyText(text),
+      copyText: (_text, target) => this.copy(toClip(rowContent(target.row))),
       copyLink: (destination: Destination) =>
         void Promise.resolve(options.copyText(toAppUrl(destination, options.origin ?? "https://app.inline.chat"))).then((copied) =>
           options.toast(

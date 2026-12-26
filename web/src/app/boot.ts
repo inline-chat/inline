@@ -27,7 +27,7 @@ import { safeLink } from "@inline/chat-ui"
 import { getApiBaseUrl, getServerUrl } from "@inline/config"
 import type { UserID } from "@inline/ids"
 import { Log, LogRingBuffer } from "@inline/log"
-import { createWebPlatform, writeClipboardText, type ClipboardDocument } from "@inline/platform"
+import { createWebPlatform, writeClipboardText, type ClipboardDocument, type ClipboardEnv } from "@inline/platform"
 import { browserClock, browserScheduler, effect, signal } from "@inline/reactive"
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
 import { dismissTopLayer } from "@inline/ui"
@@ -380,13 +380,15 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     },
     openExternal: (url) => void platform.links.openExternal(url),
     // The Clipboard API, or a selected textarea where it is refused (platform `writeClipboardText`, after tweb).
-    copyText: (text) =>
+    copyText: (text, html) =>
       writeClipboardText(
         {
-          ...(navigator.clipboard ? { clipboard: navigator.clipboard } : {}),
+          ...(navigator.clipboard ? { clipboard: navigator.clipboard as NonNullable<ClipboardEnv["clipboard"]> } : {}),
+          ...(typeof ClipboardItem === "undefined" ? {} : { ClipboardItem: ClipboardItem as NonNullable<ClipboardEnv["ClipboardItem"]> }),
           document: document as unknown as ClipboardDocument,
         },
         text,
+        html,
       ),
     parseAppLink: (href) => parseLink(href),
     safeUrl: (url) => safeLink(url, { bareDomain: true })?.href ?? null,
