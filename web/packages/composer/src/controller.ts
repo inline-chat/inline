@@ -298,6 +298,15 @@ export const createComposerController = (options: ComposerOptions) => {
     }
   }
 
+  /** `**bold**` just closed: bold, as a step of its own. */
+  const runShortcut = () => {
+    const now = doc.peek()
+    const bolded = now.text.charCodeAt(now.selection.focus - 1) === 42 ? applyBoldShortcut(now) : now
+    if (bolded === now) return
+    history.set(record(history.peek(), now, bolded, "structural", clock.now(), options.history))
+    setDoc(bolded, "model")
+  }
+
   /** Apply an edit, record it in the history, and run the bold shortcut after typing. */
   const commit = (next: DocState, kind: EditKind, origin: "dom" | "model" = "model") => {
     const before = doc.peek()
@@ -305,13 +314,7 @@ export const createComposerController = (options: ComposerOptions) => {
     batch(() => {
       history.set(record(history.peek(), before, next, kind, clock.now(), options.history))
       setDoc(next, origin)
-      if (kind === "typing" && next.text.charCodeAt(next.selection.focus - 1) === 42) {
-        const bolded = applyBoldShortcut(next)
-        if (bolded !== next) {
-          history.set(record(history.peek(), next, bolded, "structural", clock.now(), options.history))
-          setDoc(bolded, "model")
-        }
-      }
+      if (kind === "typing") runShortcut()
     })
     return true
   }
@@ -721,13 +724,32 @@ export const createComposerController = (options: ComposerOptions) => {
    * Read back a change the browser made to the text (typing, IME, spelling
    * correction). The model decides entities; the binding re-renders a line
    * only if the browser's DOM differs from what the model renders.
+   *
+   * `composing`: an input method still holds the text and will change it again.
    */
-  const applyDomText = (text: string, selection: Selection) => {
-    const before = doc.peek()
+  const applyDomText = (text: string, selection: Selection, composing = false) => {
+    const now = doc.peek()
+    // Changed by something else since: what follows is measured from there.
+    if (composition && composition.revision !== now.revision) composition = null
+    const held = composition
+    composition = null
+    if (held && text === now.text) {
+      selectFromDom(selection)
+      if (composing) composition = held
+      else batch(runShortcut)
+      return
+    }
+    const before = held?.before ?? now
     const caret = selection.anchor === selection.focus ? selection.focus : undefined
     const change = diffText(before.text, text, caret)
     if (!change) {
-      selectFromDom(selection)
+      if (held) {
+        // Composed and taken away again: as if nothing was typed.
+        batch(() => {
+          history.set(held.history)
+          setDoc(setSelection({ ...before, revision: now.revision + 1 }, selection), "dom")
+        })
+      } else selectFromDom(selection)
       return
     }
     const range = expandRange(before, { from: change.from, to: change.to })
@@ -745,8 +767,24 @@ export const createComposerController = (options: ComposerOptions) => {
         : change.from === change.to && !change.inserted.includes("\n")
           ? "typing"
           : "structural"
-    commit(next, kind, "dom")
+    if (!held && !composing) {
+      commit(next, kind, "dom")
+      return
+    }
+    const steps = held?.history ?? history.peek()
+    batch(() => {
+      history.set(record(steps, before, next, kind, clock.now(), options.history))
+      setDoc({ ...next, revision: now.revision + 1 }, "dom")
+      if (!composing && kind === "typing") runShortcut()
+    })
+    if (composing) composition = { before, history: steps, revision: now.revision + 1 }
   }
+
+  /**
+   * What the text was before the input method started on it. An input method changes a word many times;
+   * each change is measured from here, so the word takes the format at the caret and is one step to undo.
+   */
+  let composition: { readonly before: DocState; readonly history: History; readonly revision: number } | null = null
 
   const setSelectionKeepingPending = (state: DocState, selection: Selection, keep: boolean): DocState => {
     const moved = setSelection(state, selection)

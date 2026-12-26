@@ -108,7 +108,7 @@ export type ComposerModel = {
   readonly autocomplete: ComposerAutocomplete
   readonly platform: Platform
   readonly sendKey: ReadSignal<SendKey>
-  /** No text in the model and no composition in progress: show the placeholder. */
+  /** No text, also none an input method still holds: show the placeholder. */
   readonly empty: ReadSignal<boolean>
   readonly focused: ReadSignal<boolean>
   readonly banner: ReadSignal<ComposerBanner | null>
@@ -173,7 +173,6 @@ const build = (options: ComposerModelOptions): ComposerModel => {
   const sendKey: ReadSignal<SendKey> = isSignal<SendKey>(sendKeyOption) ? sendKeyOption : signal<SendKey>(sendKeyOption ?? "enter")
 
   const focused = signal(false)
-  const composing = signal(false)
   let surfaceElement: HTMLElement | null = null
 
   // The autocomplete is created after the controller it reads; the key hook reaches it lazily.
@@ -195,7 +194,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
   })
   const list = autocomplete
 
-  const empty = computed(() => composer.doc.get().text.length === 0 && !composing.get())
+  const empty = computed(() => composer.doc.get().text.length === 0)
 
   const banner = computed<ComposerBanner | null>(
     () => {
@@ -252,8 +251,6 @@ const build = (options: ComposerModelOptions): ComposerModel => {
         focused.set(false)
         pressed = false
       }
-      const onCompositionStart = () => composing.set(true)
-      const onCompositionEnd = () => composing.set(false)
       // Registered after the binding's own keydown, so it sees what the binding took.
       const onKeyDown = (event: KeyboardEvent) => {
         if (!onEscapeEmpty) return
@@ -289,8 +286,6 @@ const build = (options: ComposerModelOptions): ComposerModel => {
       element.addEventListener("mousedown", onMouseDown)
       element.addEventListener("focus", onFocus)
       element.addEventListener("blur", onBlur)
-      element.addEventListener("compositionstart", onCompositionStart)
-      element.addEventListener("compositionend", onCompositionEnd)
       element.addEventListener("keydown", onKeyDown)
       focused.set(element.ownerDocument.activeElement === element)
 
@@ -310,13 +305,10 @@ const build = (options: ComposerModelOptions): ComposerModel => {
         element.removeEventListener("mousedown", onMouseDown)
         element.removeEventListener("focus", onFocus)
         element.removeEventListener("blur", onBlur)
-        element.removeEventListener("compositionstart", onCompositionStart)
-        element.removeEventListener("compositionend", onCompositionEnd)
         element.removeEventListener("keydown", onKeyDown)
         detach()
         if (surfaceElement === element) surfaceElement = null
         focused.set(false)
-        composing.set(false)
       }
     },
   })

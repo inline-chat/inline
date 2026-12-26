@@ -29,8 +29,9 @@ import { domPointToOffset, readDomText, readSelection, writeSelection } from "./
  *   paste, drop, undo and redo) are taken in `beforeinput` or `keydown`,
  *   applied to the model, and the affected lines re-rendered;
  * - plain typing and IME composition are left to the browser and read back
- *   from the DOM on `input` and by a mutation observer. Nothing is rendered
- *   and no key is handled while a composition is in progress.
+ *   from the DOM on `input` and by a mutation observer. While a composition
+ *   is in progress nothing is rendered and no key is handled. A change to the
+ *   document that is not its own (Send, a picked suggestion) ends it.
  */
 
 export type AttachOptions = {
@@ -107,6 +108,9 @@ export const attachComposer = (
   const classNames = options.classNames ?? {}
   let composing = false
   let renderDeferred = false
+  /** The document as the composition in progress left it. */
+  let composed: DocState | null = null
+  let ending = false
   let plainNextPaste = false
   let dragSource: Range | null = null
   let detached = false
@@ -185,10 +189,26 @@ export const attachComposer = (
     return changed
   }
 
+  /** Take the text from the input method: a new focus is what makes every browser drop what it was composing. */
+  const endComposition = () => {
+    // First, so that the events of the two moves read nothing back.
+    composing = false
+    if (!isFocused()) return
+    ending = true
+    root.blur()
+    root.focus({ preventScroll: true })
+    ending = false
+  }
+
   const render = (state: DocState) => {
     if (composing) {
       renderDeferred = true
-      return
+      const shown = composed ?? rendered
+      if (controller.lastChangeFromDom() || (shown?.text === state.text && shown.entities === state.entities)) {
+        composed = state
+        return
+      }
+      endComposition()
     }
     renderDeferred = false
     const fromDom = controller.lastChangeFromDom()
@@ -216,14 +236,18 @@ export const attachComposer = (
 
   const readBack = () => {
     observer.takeRecords()
-    if (composing || detached) return
+    if (detached || ending) return
     const text = readDomText(root)
     const selection = readSelection(root) ?? controller.doc.peek().selection
+    if (composing) {
+      controller.applyDomText(text, selection, true)
+      return
+    }
     const state = controller.doc.peek()
     if (text === state.text) {
-      controller.setSelection(selection)
+      controller.applyDomText(text, selection)
       // Same text, different structure (a browser-made <b>, a split node): fix it.
-      if (reconcile(docLines(state))) {
+      if (reconcile(docLines(controller.doc.peek()))) {
         observer.takeRecords()
         if (isFocused()) writeSelection(root, controller.doc.peek().selection)
       }
@@ -326,16 +350,19 @@ export const attachComposer = (
     return { from: Math.min(from, to), to: Math.max(from, to) }
   }
 
-  const onInput = () => {
-    if (!composing) readBack()
-  }
+  // Also during a composition: the word an input method still holds is part of the message
+  // (keyboards on Android hold every word). Send, the draft and the lists go by the model.
+  const onInput = () => readBack()
 
   const onCompositionStart = () => {
+    syncSelection()
     composing = true
+    composed = null
   }
 
   const onCompositionEnd = () => {
     composing = false
+    if (ending) return
     readBack()
     if (renderDeferred) render(controller.doc.peek())
   }
@@ -461,6 +488,11 @@ export const attachComposer = (
     root.focus({ preventScroll: true })
   }
 
+  /** The browser ends a composition before it says the field was left. One that did not: end it here. */
+  const onBlur = () => {
+    if (composing) onCompositionEnd()
+  }
+
   const onVisibilityChange = () => {
     if (doc.visibilityState === "hidden") controller.flushDraft()
   }
@@ -470,6 +502,7 @@ export const attachComposer = (
   root.addEventListener("input", onInput)
   root.addEventListener("compositionstart", onCompositionStart)
   root.addEventListener("compositionend", onCompositionEnd)
+  root.addEventListener("blur", onBlur)
   root.addEventListener("keydown", onKeyDown)
   root.addEventListener("paste", onPaste)
   root.addEventListener("copy", onCopy)
@@ -498,6 +531,7 @@ export const attachComposer = (
     root.removeEventListener("input", onInput)
     root.removeEventListener("compositionstart", onCompositionStart)
     root.removeEventListener("compositionend", onCompositionEnd)
+    root.removeEventListener("blur", onBlur)
     root.removeEventListener("keydown", onKeyDown)
     root.removeEventListener("paste", onPaste)
     root.removeEventListener("copy", onCopy)

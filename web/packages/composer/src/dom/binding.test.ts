@@ -225,21 +225,126 @@ describe("read-back of browser typing", () => {
     expect([...root.childNodes].every((n) => (n as Element).hasAttribute?.("data-line"))).toBe(true)
   })
 
-  it("leaves a composition alone until it ends", () => {
+  /** The browser's own change during a composition: the text it shows now, the caret, and `input`. */
+  const compose = (root: HTMLElement, node: Text, text: string, caret = text.length) => {
+    node.data = text
+    setCaret(node, caret)
+    fire(root, new Event("input", { bubbles: true }))
+  }
+
+  it("reads a composition into the model as it is typed, and renders nothing until it ends", () => {
     const { root, controller } = mount({ text: "a" })
     const text = lines(root)[0]!.firstChild as Text
+    setCaret(text, 1)
     fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
-    text.data = "aにほ"
-    setCaret(text, 3)
-    fire(root, new Event("input", { bubbles: true }))
-    expect(controller.doc.peek().text).toBe("a")
-    // A model change during the composition is not rendered yet.
+    compose(root, text, "aにほ")
+    expect(controller.doc.peek().text).toBe("aにほ")
     expect(fire(root, key("Enter", { isComposing: true }))).toBe(false)
-    text.data = "a日本"
-    setCaret(text, 3)
+    compose(root, text, "a日本")
     fire(root, new CompositionEvent("compositionend", { bubbles: true, data: "日本" }))
     expect(controller.doc.peek().text).toBe("a日本")
     expect(controller.doc.peek().selection).toEqual(collapsed(3))
+    expect(lines(root)[0]!.firstChild).toBe(text)
+    // The whole word is one step, however many times the input method changed it.
+    controller.undo()
+    expect(controller.doc.peek().text).toBe("a")
+    expect(controller.canUndo.peek()).toBe(false)
+  })
+
+  it("sends, saves and suggests with the word being composed", async () => {
+    const { root, controller, sent, saves } = mount({ text: "" })
+    const line = lines(root)[0]!
+    const text = document.createTextNode("")
+    line.prepend(text)
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "@mo")
+    expect(controller.canSend.peek()).toBe(true)
+    expect(controller.autocomplete.peek()).toMatchObject({ kind: "mention", query: "mo" })
+    fire(window, new Event("pagehide"))
+    expect(saves).toEqual(["@mo"])
+    await controller.send()
+    expect(sent.map((s) => s.text)).toEqual(["@mo"])
+  })
+
+  it("Send during a composition ends it: the sent text is not read back", async () => {
+    const { root, controller, sent } = mount({ text: "hello " })
+    const text = lines(root)[0]!.firstChild as Text
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "hello world")
+    const sending = controller.send()
+    expect(readDomText(root)).toBe("")
+    expect(document.activeElement).toBe(root)
+    // What the browser says late about the old composition.
+    fire(root, new Event("input", { bubbles: true }))
+    fire(root, new CompositionEvent("compositionend", { bubbles: true, data: "world" }))
+    await sending
+    expect(sent.map((s) => s.text)).toEqual(["hello world"])
+    expect(controller.doc.peek().text).toBe("")
+    expect(readDomText(root)).toBe("")
+    // The next word composes as usual.
+    const next = document.createTextNode("")
+    lines(root)[0]!.prepend(next)
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, next, "次")
+    expect(controller.doc.peek().text).toBe("次")
+  })
+
+  it("a change made elsewhere during a composition is kept, not typed over", () => {
+    const { root, controller } = mount({ text: "" })
+    const text = document.createTextNode("")
+    lines(root)[0]!.prepend(text)
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "に")
+    controller.takeBack({ ...controller.doc.peek(), text: "refused", entities: [] }, undefined, "failed")
+    expect(readDomText(root)).toBe("refused\nに")
+    fire(root, new CompositionEvent("compositionend", { bubbles: true, data: "に" }))
+    expect(controller.doc.peek().text).toBe("refused\nに")
+  })
+
+  it("keeps a pending format through a composition, and a cancelled one leaves no step", () => {
+    const { root, controller } = mount({ text: "ab" })
+    const text = lines(root)[0]!.firstChild as Text
+    setCaret(text, 2)
+    fire(document, new Event("selectionchange"))
+    controller.toggleMark("bold")
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "abに")
+    compose(root, text, "ab日本")
+    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 2, length: 2 }])
+    fire(root, new CompositionEvent("compositionend", { bubbles: true }))
+    expect(root.querySelector("[data-marks]")?.textContent).toBe("日本")
+
+    const other = mount({ text: "x" })
+    const node = lines(other.root)[0]!.firstChild as Text
+    setCaret(node, 1)
+    fire(other.root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(other.root, node, "xに")
+    compose(other.root, node, "x")
+    fire(other.root, new CompositionEvent("compositionend", { bubbles: true }))
+    expect(other.controller.doc.peek().text).toBe("x")
+    expect(other.controller.canUndo.peek()).toBe(false)
+  })
+
+  it("the bold shortcut waits for the end of the composition", () => {
+    const { root, controller } = mount({ text: "**b*" })
+    const text = lines(root)[0]!.firstChild as Text
+    setCaret(text, 4)
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "**b**")
+    expect(controller.doc.peek().text).toBe("**b**")
+    fire(root, new CompositionEvent("compositionend", { bubbles: true }))
+    expect(controller.doc.peek().text).toBe("b")
+    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 0, length: 1 }])
+  })
+
+  it("leaving the field ends a composition the browser did not end", () => {
+    const { root, controller } = mount({ text: "a" })
+    const text = lines(root)[0]!.firstChild as Text
+    fire(root, new CompositionEvent("compositionstart", { bubbles: true }))
+    compose(root, text, "ab")
+    root.blur()
+    controller.insertText("c")
+    expect(readDomText(root)).toBe("abc")
   })
 })
 
