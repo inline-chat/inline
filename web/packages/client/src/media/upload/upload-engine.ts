@@ -317,7 +317,8 @@ export class UploadEngine {
     if (this.#online === online) return
     this.#online = online
     if (!online) {
-      for (const id of Array.from(this.#running.keys())) void this.#stop(id)
+      // Online again before a run has ended: nothing starts while its job is stopping, so it does here.
+      for (const id of Array.from(this.#running.keys())) void this.#stop(id).finally(() => this.#pump())
       for (const id of Array.from(this.#retryTimers.keys())) this.#clearRetry(id)
       return
     }
@@ -457,7 +458,7 @@ export class UploadEngine {
     }
     job.state = "paused"
     job.failure = { code: error instanceof MediaError ? error.code : "transport", message: error.message, retryable: true }
-    await this.#persist(job)
+    await this.#persistOutcome(job)
     this.#emit({ type: "upload-state", jobId: job.id, state: "paused", failure: job.failure })
     const delay = Math.min(JOB_RETRY_BASE_MS * 2 ** (job.attempts - 1), JOB_RETRY_MAX_MS)
     const timer = this.#clock.setTimeout(() => {
@@ -530,7 +531,6 @@ export class UploadEngine {
   async #create(job: UploadJobRecord, signal: AbortSignal): Promise<UploadComplete | undefined> {
     const thumbnail = this.#thumbnails.get(job.id)
     if (thumbnail) {
-      this.#thumbnails.delete(job.id)
       let timer: unknown
       let onAbort: (() => void) | undefined
       try {
@@ -550,6 +550,8 @@ export class UploadEngine {
           job.thumbnailFileUniqueId = fileUniqueId
           job.thumbnailNamedAt = this.#clock.now()
         }
+        // Not before: a run that is stopped while it waits leaves it to the next one.
+        this.#thumbnails.delete(job.id)
       } finally {
         this.#clock.clearTimeout(timer)
         if (onAbort) signal.removeEventListener("abort", onAbort)
@@ -783,9 +785,14 @@ export class UploadEngine {
       message: error.message,
       retryable: retryable || (error instanceof MediaError && !error.terminal),
     }
-    await this.#persist(job)
+    await this.#persistOutcome(job)
     this.#emit({ type: "upload-state", jobId: job.id, state: "failed", failure: job.failure })
     this.#settleWaiters(job.id, error instanceof MediaError ? error : new MediaError("retryable", error.message))
+  }
+
+  /** That a run failed counts also when the disk does not take it: a restart goes on from the older row. */
+  #persistOutcome(job: UploadJobRecord): Promise<void> {
+    return this.#persist(job).catch((error: unknown) => this.#log.warn("upload outcome not stored", { error }))
   }
 
   /** A server upload that is gone cannot be reused: the next create must not find it again. */
