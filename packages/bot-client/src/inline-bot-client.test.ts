@@ -642,6 +642,24 @@ describe("InlineBotClient", () => {
     expect(seenBody?.get("type")).toBe("document")
   })
 
+  it("sends a file's own name unless another is given", async () => {
+    const names: string[] = []
+    const client = new InlineBotClient({
+      token: "t",
+      fetch: (async (_input, init) => {
+        const wire = await new Response(init?.body).text()
+        names.push(/name="file"; filename="([^"]*)"/.exec(wire)?.[1] ?? "")
+        return new Response(JSON.stringify({ ok: true, result: { file: { file_id: "INP_example" } } }))
+      }) as typeof fetch,
+    })
+    const report = new File(["report"], "Q3 report.pdf", { type: "application/pdf" })
+    await client.uploadFile({ type: "document", file: report })
+    await client.uploadFile({ type: "document", file: report, file_name: "renamed.pdf" })
+    await client.uploadFile({ type: "document", file: new Blob(["report"]) })
+    await client.uploadFile({ type: "photo", file: new Blob(["photo"]) })
+    expect(names).toEqual(["Q3 report.pdf", "renamed.pdf", "upload.bin", "upload.jpg"])
+  })
+
   it("uses global fetch when no fetch implementation is provided", async () => {
     const fetchMock = vi.fn(async () => {
       return new Response(JSON.stringify({ ok: true, result: { user: { id: 1, is_bot: true } } }), {
