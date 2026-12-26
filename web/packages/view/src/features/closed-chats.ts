@@ -4,8 +4,8 @@
  *
  * An archived chat keeps its pin and its place, so taking that back is only
  * unarchiving it. A closed one loses its place: what was around it is
- * remembered, and it goes back between the nearest of those that are still
- * there.
+ * remembered, and it goes back below the nearest of those above it that is
+ * still there.
  */
 
 import type { DialogRow, Intent } from "@inline/core-protocol"
@@ -103,6 +103,25 @@ export class ClosedChats {
     return this.#undoing
   }
 
+  /** Below the nearest one that was above it, and above what comes after that one now. */
+  #gap({ above, below }: NonNullable<ClosedChat["place"]>, pinned: boolean): { after?: ChatID | undefined; before?: ChatID | undefined } {
+    const { dialog, lane } = this.#options
+    const listed = lane?.(pinned)
+    if (listed) {
+      const after = above.findLast((id) => listed.includes(id))
+      return { after, before: listed[after === undefined ? 0 : listed.indexOf(after) + 1] }
+    }
+    // Another list shows: by the orders of those that were around it.
+    const orderOf = (id: ChatID) => {
+      const row = dialog(id)
+      return row && (row.pinned === true) === pinned && (pinned || row.open) ? (pinned ? row.pinnedOrder : row.order) : undefined
+    }
+    const after = above.findLast((id) => orderOf(id) !== undefined)
+    const from = after === undefined ? "" : orderOf(after)!
+    const next = [...above, ...below].filter((id) => (orderOf(id) ?? "") > from)
+    return { after, before: next.sort((left, right) => (orderOf(left)! < orderOf(right)! ? -1 : 1))[0] }
+  }
+
   async #takeBack(entry: Entry): Promise<void> {
     const { dialog, send } = this.#options
     await entry.sent
@@ -115,12 +134,7 @@ export class ClosedChats {
       // Opened again since: it is where the person put it.
       if (!row || row.open || row.pinned) continue
       if (place) {
-        const isThere = (id: ChatID) => {
-          const other = dialog(id)
-          return other !== undefined && (other.pinned === true) === pinned && (pinned || other.open === true)
-        }
-        const after = place.above.findLast(isThere)
-        const before = place.below.find(isThere)
+        const { after, before } = this.#gap(place, pinned)
         const moved = await this.#options.try({
           kind: "moveDialog", chatId, pinned, ...(after === undefined ? {} : { after }), ...(before === undefined ? {} : { before }),
         })
