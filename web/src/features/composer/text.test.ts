@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { escapeLeavesComposer, isTypingKey, sendErrorText, sendShortcut, shouldFocusForKey, type KeyFacts } from "./text"
+import { escapeLeavesComposer, isTypingKey, pageKey, sendErrorText, sendShortcut, shouldFocusForKey, type KeyFacts } from "./text"
 
 const key = (k: string, mods: Partial<KeyFacts & { shiftKey: boolean }> = {}) => ({
   key: k,
@@ -87,5 +87,16 @@ describe("Escape in the composer", () => {
     expect(escapeLeavesComposer(key("Escape", { keyCode: 229 }), { empty: true })).toBe(false)
     expect(escapeLeavesComposer(key("Escape", { shiftKey: true }), { empty: true })).toBe(false)
     expect(escapeLeavesComposer(key("Enter"), { empty: true })).toBe(false)
+  })
+})
+
+describe("page keys", () => {
+  it("are the list's only without a modifier, a composition or someone who took them first", () => {
+    expect(pageKey(key("PageUp"))).toBe("up")
+    expect(pageKey(key("PageDown"))).toBe("down")
+    expect(pageKey(key("End"))).toBeUndefined()
+    for (const facts of [{ shiftKey: true }, { altKey: true }, { metaKey: true }, { ctrlKey: true }, { isComposing: true }, { defaultPrevented: true }]) {
+      expect(pageKey(key("PageUp", facts))).toBeUndefined()
+    }
   })
 })

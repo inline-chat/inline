@@ -13,6 +13,7 @@ import {
   GROW_ROWS,
   MIN_CORRECTION_PX,
   OFFSET_ROUNDING_TOLERANCE_PX,
+  PAGE_SHARE,
   REST_DELAY_MS,
   REST_ROWS_PER_FRAME,
   SCROLL_IDLE_MS,
@@ -150,6 +151,8 @@ export interface TimelineController {
   jumpDown(): void
   /** The arrow keys moved to a rendered row: bring it into view, at once. `travel` is the way they went. */
   showRow(key: ItemKey, travel: "up" | "down"): void
+  /** Page Up or Page Down where the list does not have focus (the composer): most of a view, at once. */
+  scrollPage(direction: "up" | "down"): void
   /** The user sent a message from this chat's composer. */
   userSent(): void
   /** The connection to the server was lost. */
@@ -1847,6 +1850,16 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     acceptMove(host.scrollOffset(), true)
   }
 
+  const scrollPage = (direction: "up" | "down") => {
+    if (disposed || hidden.peek()) return
+    onInput({ kind: "input", source: "key", direction })
+    const { offset, viewportHeight, max } = geometry()
+    const { top, bottom } = host.insets()
+    const page = PAGE_SHARE * (viewportHeight - top - bottom)
+    host.setScrollOffset(clamp(offset + (direction === "up" ? -page : page), 0, max))
+    acceptMove(host.scrollOffset(), true)
+  }
+
   const controller: TimelineController = {
     mode,
     items: itemsSignal,
@@ -1869,6 +1882,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     jumpToLatest: guard(jumpToLatest),
     jumpDown: guard(jumpDown),
     showRow: guard(showRow),
+    scrollPage: guard(scrollPage),
     userSent: guard(() => {
       if (unreadFetch) {
         fallbackToLatest()

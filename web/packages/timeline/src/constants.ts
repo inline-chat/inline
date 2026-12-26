@@ -124,6 +124,9 @@ export const UNREAD_FETCH_IDLE_GIVE_UP_MS = 3000
 // ---------------------------------------------------------------------------
 // Jumps
 
+/** Page Up and Page Down from the composer move this much of the uncovered view, so the last lines stay in sight. */
+export const PAGE_SHARE = 0.9
+
 /** A jump farther than this many viewports travels in two phases. Mac: `scrollToMessage`, `distance > viewportHeight * 2`. */
 export const FAR_JUMP_VIEWPORTS = 2
 /** Far jump phase 1: ease in to half a viewport short of the target. Mac: 0.3 s, `.easeIn`. */

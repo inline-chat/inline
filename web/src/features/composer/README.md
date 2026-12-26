@@ -41,6 +41,7 @@ const model = createModel(
 | `describeMessage` | no | `{ senderName?, text }` for the reply and edit banners, or null while unknown (the banner still shows and dismisses). |
 | `onEditLast` | no | Up arrow in an empty composer. |
 | `onEscapeEmpty` | no | Escape in an empty composer: hand focus to the message list. |
+| `onPageKey` | no | Page Up or Page Down, unmodified, with no popup open and nothing to scroll in the field: move the message list. |
 | `errorText` | no | Words for a rejection reason; default `sendErrorText`. |
 | `autocompleteChunk` | no | The autocomplete chunk already loaded (`{ createAutocompleteCursor }` in tests and labs), or its loader. Default: `loadAutocompleteChunk` on the first trigger in a page. |
 | `clipboard` | no | The composer's own clipboard payloads. Default `appClipboard` (`clipboard-key.ts`): tagged with this browser's key, so a copy in one tab of the app pastes with its mentions and formatting in another. |

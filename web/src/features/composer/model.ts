@@ -34,7 +34,7 @@ import {
 } from "./autocomplete"
 import type { ComposerAttachments } from "./attachments"
 import { appClipboard } from "./clipboard-key"
-import { escapeLeavesComposer, isPlainEscape, sendErrorText } from "./text"
+import { escapeLeavesComposer, isPlainEscape, pageKey, sendErrorText } from "./text"
 
 /** What a banner shows about the message being replied to or edited. */
 export type MessagePreview = {
@@ -62,6 +62,8 @@ export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "
   describeMessage?: (messageId: MessageID) => MessagePreview | null
   /** Escape in an empty composer: move focus to the message list. */
   onEscapeEmpty?: () => void
+  /** Page Up or Page Down with nothing to scroll in the field itself: move the message list. */
+  onPageKey?: (direction: "up" | "down") => void
   /** Words for a rejected send's reason. Default `sendErrorText`. */
   errorText?: (reason: string, editing: boolean) => string
   /** The autocomplete chunk, already loaded (tests, labs), or its loader. Default: loaded on the first trigger. */
@@ -167,6 +169,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     suggest,
     describeMessage,
     onEscapeEmpty,
+    onPageKey,
     errorText: errorTextOption,
     autocompleteChunk,
     silent,
@@ -263,6 +266,12 @@ const build = (options: ComposerModelOptions): ComposerModel => {
       }
       // Registered after the binding's own keydown, so it sees what the binding took.
       const onKeyDown = (event: KeyboardEvent) => {
+        const page = pageKey(event)
+        if (page && onPageKey && !composer.autocomplete.peek() && element.scrollHeight <= element.clientHeight) {
+          event.preventDefault()
+          onPageKey(page)
+          return
+        }
         if (!onEscapeEmpty) return
         if (!escapeLeavesComposer(event, { empty: composer.doc.peek().text.length === 0 })) return
         event.preventDefault()

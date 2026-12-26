@@ -105,3 +105,9 @@ export const isPlainEscape = (event: KeyFacts & { shiftKey: boolean }): boolean 
  */
 export const escapeLeavesComposer = (event: KeyFacts & { shiftKey: boolean }, context: { empty: boolean }): boolean =>
   context.empty && isPlainEscape(event)
+
+/** The way an unmodified Page Up or Page Down goes, that nothing took first. */
+export const pageKey = (event: KeyFacts & { shiftKey: boolean }): "up" | "down" | undefined => {
+  if (event.defaultPrevented || isComposingEvent(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return undefined
+  return event.key === "PageUp" ? "up" : event.key === "PageDown" ? "down" : undefined
+}

@@ -46,6 +46,8 @@ export type ChatComposerDeps = {
   readonly unsaved: Pick<UnsavedWork, "register" | "onFlush" | "track">
   /** Escape in an empty composer: focus the message list. */
   readonly focusTimeline: () => void
+  /** Page Up and Page Down in the composer: move the message list. */
+  readonly pageTimeline?: (direction: "up" | "down") => void
   /** The send key preference (`preferences.sendKey`), followed live. Default Enter. */
   readonly sendKey?: ReadSignal<SendKey>
   /** Voice messages: the client and viewer to send them as (`VoiceMessage`). Absent: no microphone button. */
@@ -219,6 +221,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     ...(deps.suggest ? { suggest: deps.suggest } : {}),
     onEditLast,
     onEscapeEmpty: deps.focusTimeline,
+    ...(deps.pageTimeline ? { onPageKey: deps.pageTimeline } : {}),
   }
   const attachments = deps.attachments
   const withFiles = attachments ? attachmentOptions(attachments.model, attachments.session, base) : base

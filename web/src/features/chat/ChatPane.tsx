@@ -252,6 +252,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
       shell,
       unsaved: services.runtime.unsavedWork,
       focusTimeline: () => void surface.focus(),
+      pageTimeline: (direction) => chat.timeline.scrollPage(direction),
       sendKey: services.preferences.sendKey,
       actions: shell.messageActions,
       peekRow: (key) => session.client.store.peekRow(key),
