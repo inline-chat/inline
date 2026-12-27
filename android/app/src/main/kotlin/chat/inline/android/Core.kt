@@ -109,7 +109,8 @@ class Core(private val context: Application) {
         if (Build.VERSION.SDK_INT >= 31) context.getSystemService(UiModeManager::class.java).setApplicationNightMode(when (new) { null -> UiModeManager.MODE_NIGHT_AUTO; true -> UiModeManager.MODE_NIGHT_YES; false -> UiModeManager.MODE_NIGHT_NO })
     }
     /** What the server knows this version as. */
-    val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+    /** Numbers alone don't say how they are read, so it starts with a sign that does. */
+    val version = "\u200E${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     private val secrets by lazy { Secrets(context) }
     private val conditions = MutableStateFlow(Conditions(null, false))
     private val _state = MutableStateFlow<State>(State.Starting)
