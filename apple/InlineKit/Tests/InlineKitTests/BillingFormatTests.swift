@@ -113,6 +113,79 @@ struct BillingFormatTests {
       $0.status = "active"
     }
     #expect(BillingFormat.status(comp) == "Provided by Inline")
+    let credit = BillingSubscription.with {
+      $0.plan = "business"
+      $0.funding = "wallet"
+      $0.status = "active"
+      $0.seats = 5
+      $0.paidThrough = 1_804_680_000
+    }
+    #expect(BillingFormat.summary(credit).hasPrefix("Business · Paid from credit through "))
+    #expect(BillingFormat.summary(credit).hasSuffix(" · 5 seats"))
+  }
+
+  @Test func aCreditPlanShowsItsPriceNextPaymentAndHowLongTheCreditLasts() {
+    let now = Date(timeIntervalSince1970: 1_804_248_000)
+    var account = BillingAccount.with {
+      $0.isPro = true
+      $0.subscription = .with {
+        $0.plan = "business"
+        $0.interval = "month"
+        $0.funding = "wallet"
+        $0.status = "active"
+        $0.seats = 5
+        $0.paidThrough = 1_804_680_000
+        $0.renewalUsdCents = 15_000
+      }
+      $0.wallet = .with {
+        $0.btcSats = 3_000_000
+        $0.coversUntil = 1_813_492_800
+      }
+    }
+    #expect(BillingFormat.summary(account.subscription) == "Business · $150 a month · 5 seats")
+    #expect(BillingFormat.creditPayment(account, now: now)?.hasPrefix("Next payment from credit on ") == true)
+    #expect(BillingFormat.credit(account).hasPrefix("0.03 BTC · Lasts until about "))
+
+    // Used up: no payment is coming, so say when the plan ends instead.
+    account.wallet = .with {
+      $0.btcSats = 0
+      $0.coversUntil = 1_804_680_000
+    }
+    #expect(BillingFormat.creditPayment(account, now: now)?.hasPrefix("Ends ") == true)
+    #expect(BillingFormat.credit(account) == "0 BTC")
+
+    // No bitcoin price right now, so no estimate.
+    account.wallet = .with { $0.btcSats = 3_000_000 }
+    #expect(BillingFormat.creditPayment(account, now: now)?.hasPrefix("Next payment ") == true)
+    #expect(BillingFormat.credit(account) == "0.03 BTC")
+
+    // A date that has passed, or a plan that is over, promises nothing.
+    #expect(BillingFormat.creditPayment(account, now: now.addingTimeInterval(7 * 86_400)) == nil)
+    account.isPro = false
+    #expect(BillingFormat.creditPayment(account, now: now) == nil)
+    account.isPro = true
+
+    account.subscription.funding = "stripe"
+    #expect(BillingFormat.creditPayment(account, now: now) == nil)
+  }
+
+  @Test func aFailedCardKeepsThePlanInView() {
+    var account = BillingAccount.with {
+      $0.subscription = .with {
+        $0.plan = "pro"
+        $0.funding = "stripe"
+        $0.status = "past_due"
+        $0.canManage = true
+      }
+    }
+    #expect(BillingFormat.showsPlan(account))
+    #expect(BillingFormat.status(account.subscription).contains("Update your card"))
+    account.subscription.canManage = false
+    #expect(BillingFormat.showsPlan(account))
+    #expect(BillingFormat.status(account.subscription).contains("The payer needs to update their card"))
+    account.subscription.status = "incomplete"
+    #expect(!BillingFormat.showsPlan(account))
+    #expect(!BillingFormat.showsPlan(BillingAccount()))
   }
 
   @Test func seatReviewMatchesTheServerWireFormat() throws {

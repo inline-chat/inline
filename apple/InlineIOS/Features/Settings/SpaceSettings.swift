@@ -141,6 +141,7 @@ struct SpaceSettingsView: View {
     let title = isCreator ? "Delete Space" : "Leave Space"
     let message = isCreator
       ? "Are you sure you want to delete this space? This action cannot be undone."
+        + (viewModel.space?.isPro == true ? " \(BillingFormat.deletingSpaceEndsPlan)" : "")
       : "Are you sure you want to leave this space?"
 
     let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)

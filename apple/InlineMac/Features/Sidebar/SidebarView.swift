@@ -131,7 +131,7 @@ struct SidebarView: View {
           performSpaceAction(pending)
         }
       } message: { pending in
-        Text(pending.action.confirmationMessage(spaceName: pending.space.displayName))
+        Text(pending.action.confirmationMessage(for: pending.space))
       }
       .sheet(item: $sidebarRenameItem) { item in
         RenameChatSheet(peer: item.peerId, initialTitle: item.title)
@@ -3942,10 +3942,12 @@ private enum SidebarSpaceDestructiveAction {
     }
   }
 
-  func confirmationMessage(spaceName: String) -> String {
-    switch self {
+  func confirmationMessage(for space: Space) -> String {
+    let spaceName = space.displayName
+    return switch self {
     case .delete:
       String(localized: "Delete \"\(spaceName)\"? This removes the space and its chats from your sidebar.")
+        + (space.isPro ? " \(BillingFormat.deletingSpaceEndsPlan)" : "")
     case .leave:
       String(localized: "Leave \"\(spaceName)\"? This removes the space and its chats from your sidebar.")
     }

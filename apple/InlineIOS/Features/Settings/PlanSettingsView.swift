@@ -31,8 +31,13 @@ struct PlanSettingsView: View {
                 Text(status(account))
                   .font(.subheadline)
                   .foregroundStyle(account.hasSubscription && BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
+                if let payment = BillingFormat.creditPayment(account) {
+                  Text(payment)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
                 if account.hasWallet {
-                  Text("Credit: \(BillingFormat.wallet(account.wallet))")
+                  Text("Credit: \(BillingFormat.credit(account))")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 }
@@ -72,24 +77,29 @@ struct PlanSettingsView: View {
   private func accountRows(_ account: BillingAccount) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       HStack(spacing: 5) {
-        Text(account.isPro && account.hasSubscription ? BillingFormat.planName(account.subscription.plan) : String(localized: "Free"))
+        Text(BillingFormat.showsPlan(account) ? BillingFormat.planName(account.subscription.plan) : String(localized: "Free"))
         if account.isPro, let badge = UserBadgeKind(rawValue: account.subscription.plan) {
           UserBadgeView(badge, size: 16)
         }
       }
-      if account.isPro, account.hasSubscription {
+      if BillingFormat.showsPlan(account) {
         Text(BillingFormat.status(account.subscription))
           .font(.subheadline)
           .foregroundStyle(BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
       }
+      if let payment = BillingFormat.creditPayment(account) {
+        Text(payment)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+      }
     }
     if account.hasWallet {
-      LabeledContent("Credit", value: BillingFormat.wallet(account.wallet))
+      LabeledContent("Credit", value: BillingFormat.credit(account))
     }
   }
 
   private func status(_ account: BillingAccount) -> String {
-    guard account.isPro, account.hasSubscription else { return String(localized: "Free") }
+    guard BillingFormat.showsPlan(account) else { return String(localized: "Free") }
     return BillingFormat.summary(account.subscription)
   }
 }
