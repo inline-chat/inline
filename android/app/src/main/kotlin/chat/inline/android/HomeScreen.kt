@@ -75,7 +75,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
     val words = LocalWords.current; val scope = rememberCoroutineScope(); val shown by inline.lists.shown.collectAsStateWithLifecycle(); val account = inline.account
-    var tab by rememberSaveable { mutableIntStateOf(0) }; var query by rememberSaveable { mutableStateOf("") }; val all = rememberLazyListState(); val open = rememberLazyListState(); val found = rememberLazyListState()
+    var tab by rememberSaveable { mutableIntStateOf(0) }; var query by rememberSaveable { mutableStateOf("") }; val all = rememberLazyListState(); val open = rememberLazyListState(); val found = rememberLazyListState(); var asked by remember { mutableIntStateOf(0) }
     BackHandler(tab != 0) { tab = 0 }
     var making by remember { mutableStateOf(false) }
     fun make() {
@@ -84,11 +84,11 @@ fun HomeScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
         scope.launch { try { way.go(Place.Chat(account.create(shown.space?.id))) } catch (_: CallFailed) { core.notices.show(words[R.string.no_connection]) } finally { making = false } }
     }
     Screen(
-        bar = { if (tab == SEARCH) SearchField(query, { query = it }, words[R.string.search_hint], words[R.string.clear]) else HomeBar(shown, account, { inline.lists.space.value = it }, way) },
+        bar = { if (tab == SEARCH) SearchField(query, { query = it }, words[R.string.search_hint], words[R.string.clear], asked = asked) else HomeBar(shown, account, { inline.lists.space.value = it }, way) },
         bottomRoom = TabBarHeight + 26.dp,
         bottom = {
             val tabs = listOf(Tab(Icons.Chats, words[R.string.all_chats]), Tab(Icons.Open, words[R.string.open], shown.count), Tab(Icons.Search, words[R.string.search]))
-            TabBar(tabs, tab, Icons.Compose, words[R.string.new_thread], ::make) { if (it == tab) scope.launch { listOf(all, open, found)[it].animateScrollToItem(0) } else tab = it }
+            TabBar(tabs, tab, Icons.Compose, words[R.string.new_thread], ::make) { if (it == SEARCH) asked++; if (it == tab) scope.launch { listOf(all, open, found)[it].animateScrollToItem(0) } else tab = it }
         },
     ) { padding ->
         when (tab) {

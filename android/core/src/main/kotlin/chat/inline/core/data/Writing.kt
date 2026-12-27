@@ -344,7 +344,7 @@ internal class Writing(private val tables: Tables, private val me: Long, private
 
         update.new_chat?.let { new -> new.user?.let { put(it) }; new.chat?.let { put(it, maxOf(it.seq ?: 0, update.seq ?: 0)) } }
         update.chat_moved?.chat?.let { put(it, maxOf(it.seq ?: 0, update.seq ?: 0)) }
-        update.chat_info?.let { new -> change(new.chat_id) { it.copy(title = new.title ?: it.title, emoji = new.emoji ?: it.emoji, untitled = new.untitled ?: it.untitled) } }
+        update.chat_info?.let { new -> change(new.chat_id) { it.copy(title = new.title ?: it.title, emoji = new.emoji?.ifEmpty { null } ?: it.emoji.takeIf { new.emoji == null }, untitled = new.untitled ?: it.untitled) } }
         update.chat_visibility?.let { new -> change(new.chat_id) { it.copy(is_public = new.is_public) } }
         update.delete_chat?.let { removeChat(chatOf(it.peer_id) ?: return) }
         // A thread in the chat can still be ours, when we were added to the thread itself. Only the server can tell.

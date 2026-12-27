@@ -31,6 +31,7 @@ import chat.inline.ui.Avatar
 import chat.inline.ui.Empty
 import chat.inline.ui.Face
 import chat.inline.ui.FaceRow
+import chat.inline.ui.HideKeyboard
 import chat.inline.ui.Icons
 import chat.inline.ui.Inline
 import chat.inline.ui.SectionTitle
@@ -66,6 +67,7 @@ fun SearchResults(query: String, inline: Core.State.SignedIn, lines: List<ChatLi
     val chats = remember(asked, lines) { if (asked.isEmpty()) emptyList() else find(asked, lines) }; val titles = remember(lines) { lines.associateBy { it.id } }; val now = results
     if (asked.isEmpty()) return Empty(Icons.Search, words[R.string.search_empty], Modifier.fillMaxSize().imePadding(), words[R.string.search_empty_under])
     if (chats.isEmpty() && !busy && now != null && now.people.isEmpty() && now.messages.isEmpty()) return Empty(Icons.Search, words[if (now.failed) R.string.no_connection else R.string.nothing_found], Modifier.fillMaxSize().imePadding())
+    HideKeyboard(list)
     LazyColumn(Modifier.fillMaxSize().imePadding(), list, contentPadding = padding) {
         part(chats, words[R.string.chats]) {
             items(if (more) chats else chats.take(FEW), key = { "chat ${it.id}" }) { line -> FaceRow(line.face, line.title, under = line.text, size = 38.dp, side = 24.dp, onTap = { onOpen(line.id, null) }) }

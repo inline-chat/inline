@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +48,7 @@ import chat.inline.ui.Empty
 import chat.inline.ui.Face
 import chat.inline.ui.FaceRow
 import chat.inline.ui.FormField
+import chat.inline.ui.HideKeyboard
 import chat.inline.ui.Icon
 import chat.inline.ui.Icons
 import chat.inline.ui.Inline
@@ -71,7 +73,7 @@ fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
     var members by remember(chat) { mutableStateOf(account.members(chat)) }; var editing by remember { mutableStateOf(false) }; var title by remember { mutableStateOf("") }; var emoji by remember { mutableStateOf("") }; var more by remember { mutableStateOf(false) }; var doomed by remember { mutableStateOf(false) }
     val one = listed; val direct = one?.person != null
     LaunchedEffect(chat, one == null, direct) { if (one != null && !direct) quietly { members = account.askMembers(chat) } }
-    fun save() { val name = title.trim(); val sign = emoji.trim().ifEmpty { null }; if (name.isEmpty()) return; editing = false; if (name != one?.chat?.title || sign != one.chat.emoji) inline.act { rename(chat, name, sign) } }
+    fun save() { val name = title.trim(); val sign = emoji.trim(); if (name.isEmpty()) return; editing = false; if (name != one?.chat?.title || sign != one.chat.emoji.orEmpty()) inline.act { rename(chat, name, sign) } }
     Screen(background = Inline.colors.ground, bar = {
         if (editing) TitleBar("", words[R.string.cancel], { editing = false }, Icons.Close) { TextButton(words[R.string.save], enabled = title.isNotBlank(), onTap = ::save) }
         else TitleBar("", words[R.string.back], way::back) {
@@ -155,10 +157,11 @@ fun AddScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
     }
     // The ones the person talks to, until they look for someone.
     var known by remember { mutableStateOf(emptyList<User>()) }; LaunchedEffect(shown.ready) { known = account.chats.first().mapNotNull { it.person } }
-    Screen(bar = { RoundButton(Icons.Back, words[R.string.back], onTap = way::back); SearchField(query, { query = it }, words[R.string.find_people], words[R.string.clear], Modifier.weight(1f), busy) }) { room ->
+    Screen(bar = { RoundButton(Icons.Back, words[R.string.back], onTap = way::back); SearchField(query, { query = it }, words[R.string.find_people], words[R.string.clear], Modifier.weight(1f), busy, asked = 1) }) { room ->
         val people = found ?: known
         if (asked.isNotEmpty() && !busy && people.isEmpty()) return@Screen Empty(Icons.People, words[R.string.nobody_found], Modifier.fillMaxSize().imePadding())
-        LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = room) {
+        val list = rememberLazyListState(); HideKeyboard(list)
+        LazyColumn(Modifier.fillMaxSize().imePadding(), list, contentPadding = room) {
             itemsIndexed(people, key = { _, it -> it.id }) { i, person ->
                 val inside = person.id in here
                 FaceRow(person.face(), words.name(person), under = person.username?.ifBlank { null }?.let { "@$it" }, line = i < people.size - 1, onTap = if (inside) null else { { here = here + person.id; inline.act { try { add(chat, person.id); askMembers(chat) } catch (failed: CallFailed) { here = here - person.id; throw failed } } } }) {

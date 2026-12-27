@@ -263,7 +263,8 @@ class Account(
         }
     }
 
-    suspend fun rename(chat: Long, title: String, emoji: String?) = wish(Wish(chat, info = { it.copy(title = title, emoji = emoji ?: it.emoji, untitled = false) }), Bucket.Chat(chat)) {
+    /** [emoji]: empty for none. */
+    suspend fun rename(chat: Long, title: String, emoji: String) = wish(Wish(chat, info = { it.copy(title = title, emoji = emoji.ifEmpty { null }, untitled = false) }), Bucket.Chat(chat)) {
         engine.call(RpcCall(Method.UPDATE_CHAT_INFO, updateChatInfo = UpdateChatInfoInput(chat, title, emoji))); emptyList()
     }
 
