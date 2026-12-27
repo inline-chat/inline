@@ -7,7 +7,7 @@ import chat.inline.core.data.Listed
 import chat.inline.core.data.Store
 import chat.inline.core.engine.Conditions
 import chat.inline.core.engine.Connection
-import chat.inline.core.engine.KotlinEngine
+import chat.inline.core.engine.Engine
 import chat.inline.core.engine.Link
 import chat.inline.core.engine.PlainTransport
 import chat.inline.protocol.ConnectionInit
@@ -50,7 +50,7 @@ class LiveTest {
         val conditions = MutableStateFlow(Conditions(1, true)); val problems = ArrayList<Throwable>()
         val hello = ConnectionInit(token = session.token, build_number = device.build, layer = 2, client_version = device.app, os_version = device.os, device_id = device.id, client_type = "android", time_zone = device.timeZone)
         val connection = Connection(PlainTransport(http, server.replaceFirst("http", "ws") + "/realtime"), hello, conditions, System::currentTimeMillis)
-        val account = Account(store, KotlinEngine(connection, store, { problems += it }), problem = { problems += it })
+        val account = Account(store, Engine(connection, store, { problems += it }), problem = { problems += it })
         val job = launch(Dispatchers.Default) { account.run() }
         return Phone(account, conditions, problems) { job.cancelAndJoin(); store.close() }
     }

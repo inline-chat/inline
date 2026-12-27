@@ -6,7 +6,7 @@ import chat.inline.core.data.Lines
 import chat.inline.core.data.Store
 import chat.inline.core.engine.Conditions
 import chat.inline.core.engine.Connection
-import chat.inline.core.engine.KotlinEngine
+import chat.inline.core.engine.Engine
 import chat.inline.core.engine.Ledger
 import chat.inline.core.engine.Transport
 import chat.inline.fixtures.PretendServer
@@ -44,7 +44,7 @@ class World(val test: TestScope, seed: Int = 1) {
     fun start(ledger: (Store) -> Ledger = { it }, transport: Transport = server) {
         store = Store(database)
         val connection = Connection(transport, ConnectionInit(token = "t"), conditions, clock, random)
-        account = Account(store, KotlinEngine(connection, ledger(store), { problems += it }, dispatcher), clock, random, { problems += it })
+        account = Account(store, Engine(connection, ledger(store), { problems += it }, dispatcher), clock, random, { problems += it })
         running = test.backgroundScope.launch(dispatcher) { account.run() }
     }
 
