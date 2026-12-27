@@ -18,7 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.Dp
-import androidx.core.graphics.ColorUtils
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** What stands for a person, a thread or a space where there is no photo. [seed] picks the color and is the name for people, so that everyone has the same one on all their devices. */
 @Immutable data class Face(val kind: Kind, val seed: String, val sign: String, /** Goes over it once it is here. */ val photo: Any? = null) {
@@ -83,7 +84,12 @@ class FacePaint(private val dark: Boolean) {
         canvas.drawRoundRect(a, size * 0.31f, b, size * 0.66f, round, round, edge)
         canvas.drawLine(size * 0.4f, size * 0.44f, size * 0.6f, size * 0.44f, edge); canvas.drawLine(size * 0.4f, size * 0.54f, size * 0.52f, size * 0.54f, edge)
     }
-    private fun brighter(color: Int, by: Float): Int { val hsl = FloatArray(3); ColorUtils.colorToHSL(color, hsl); hsl[2] = (hsl[2] + by).coerceAtMost(1f); return ColorUtils.HSLToColor(hsl) }
+    /** The same hue, as full as before. */
+    private fun brighter(color: Int, by: Float): Int {
+        val parts = floatArrayOf((color shr 16 and 0xFF) / 255f, (color shr 8 and 0xFF) / 255f, (color and 0xFF) / 255f); val low = parts.min(); val wide = parts.max() - low
+        val light = low + wide / 2; val new = (light + by).coerceAtMost(1f); val full = if (wide == 0f) 0f else wide / (1 - abs(2 * light - 1)) * (1 - abs(2 * new - 1))
+        return parts.fold(0xFF) { all, part -> all shl 8 or ((new - full / 2 + (if (wide == 0f) 0f else (part - low) / wide) * full) * 255).roundToInt().coerceIn(0, 255) }
+    }
 }
 
 @Composable

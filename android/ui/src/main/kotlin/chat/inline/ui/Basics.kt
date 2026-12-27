@@ -15,6 +15,7 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -58,6 +59,13 @@ fun Text(text: AnnotatedString, modifier: Modifier = Modifier, style: TextStyle 
 fun Modifier.tap(shape: Shape = RectangleShape, inset: Dp = 0.dp, enabled: Boolean = true, role: Role? = Role.Button, label: String? = null, onLong: (() -> Unit)? = null, onLongLabel: String? = null, onTap: () -> Unit): Modifier {
     val color = Inline.colors.press; val source = remember { MutableInteractionSource() }
     return combinedClickable(source, remember(color, shape, inset) { Press(color, shape, inset) }, enabled, label, role, onLongLabel, onLong, onClick = onTap)
+}
+
+/** The same for what is on or off. */
+@Composable
+internal fun Modifier.turn(on: Boolean, onChange: (Boolean) -> Unit): Modifier {
+    val color = Inline.colors.press; val source = remember { MutableInteractionSource() }
+    return toggleable(on, source, remember(color) { Press(color, RectangleShape, 0.dp) }, role = Role.Switch, onValueChange = onChange)
 }
 
 private data class Press(val color: Color, val shape: Shape, val inset: Dp) : IndicationNodeFactory {

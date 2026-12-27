@@ -17,12 +17,12 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
-import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import chat.inline.ui.Pictures
+import chat.inline.ui.faded
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -46,8 +46,8 @@ interface TimelineActions {
     fun touch(row: Row, spot: Spot) {}
 }
 
-/** The field for writing, and where its text starts. In pixels of the window. */
-class Sent(val field: androidx.compose.ui.geometry.Rect, val text: Offset)
+/** The field for writing, and the room for text in it. In pixels of the window. */
+class Sent(val field: androidx.compose.ui.geometry.Rect, val text: androidx.compose.ui.geometry.Rect)
 
 /** A message that was lifted out of the list, to be drawn above it. */
 class Held internal constructor(val row: Row, /** Its bubble in the window. */ val place: androidx.compose.ui.geometry.Rect, private val paint: (Canvas) -> Unit) {
@@ -272,18 +272,20 @@ internal class MessageList(context: Context, private val actions: TimelineAction
                 while (!top.measured!!.row.first && i < seen.size && seen[i].measured!!.row.let { it.face != null && it.kind == Row.Kind.Message }) top = seen[i++]
                 val floor = height - paddingBottom - dp(6f); val end = if (measured.row.last) low.y + (low.bubble ?: measured.bubble).bottom else floor; val start = top.measured!!.let { if (it.row.first) top.y + it.bubble.top else Float.NEGATIVE_INFINITY }
                 val size = dp(28f); val y = max(min(end, floor) - size, min(start, end - size))
-                if (low.alpha < 1f) canvas.saveLayerAlpha(0f, y, dp(40f), y + size, (low.alpha * 255).toInt())
-                drawing.faces.draw(canvas, face, face.photo?.let { photos.of(it, size.toInt()) }, dp(8f), y, size)
+                val x = if (drawing.rtl) width - dp(8f) - size else dp(8f)
+                if (low.alpha < 1f) canvas.saveLayerAlpha(x, y, x + size, y + size, (low.alpha * 255).toInt())
+                drawing.faces.draw(canvas, face, face.photo?.let { photos.of(it, size.toInt()) }, x, y, size)
                 if (low.alpha < 1f) canvas.restore()
             }
         }
 
         /** The arrow beside a message that is pulled to answer it. */
         private fun mark(canvas: Canvas, view: RowView, measured: Measured) {
-            val on = min(1f, -view.translationX / PULL / density); val x = width - dp(28f); val y = view.y + (measured.bubble.top + measured.bubble.bottom) / 2; val size = dp(16f) * on
-            fill.color = ColorUtils.setAlphaComponent(0xFF787880.toInt(), (on * 0x33).toInt()); canvas.drawCircle(x, y, size, fill)
+            val rtl = by?.rtl == true; val on = min(1f, abs(view.translationX) / PULL / density); val x = if (rtl) dp(28f) else width - dp(28f); val y = view.y + (measured.bubble.top + measured.bubble.bottom) / 2; val size = dp(16f) * on
+            val saved = canvas.save(); if (rtl) canvas.scale(-1f, 1f, x, y)
+            fill.color = 0x787880.faded((on * 0x33).toInt()); canvas.drawCircle(x, y, size, fill)
             sign.color = by?.colors?.text?.toArgb() ?: 0; sign.alpha = (on * 200).toInt(); sign.strokeWidth = dp(1.7f); val u = dp(1f) * on
-            canvas.drawLine(x - 6 * u, y - u, x - 2 * u, y - 5 * u, sign); canvas.drawLine(x - 6 * u, y - u, x - 2 * u, y + 3 * u, sign); canvas.drawLine(x - 6 * u, y - u, x + 2 * u, y - u, sign); canvas.drawArc(x - 2 * u, y - u, x + 6 * u, y + 7 * u, -90f, 90f, false, sign)
+            canvas.drawLine(x - 6 * u, y - u, x - 2 * u, y - 5 * u, sign); canvas.drawLine(x - 6 * u, y - u, x - 2 * u, y + 3 * u, sign); canvas.drawLine(x - 6 * u, y - u, x + 2 * u, y - u, sign); canvas.drawArc(x - 2 * u, y - u, x + 6 * u, y + 7 * u, -90f, 90f, false, sign); canvas.restoreToCount(saved)
         }
 
         override fun onDrawOver(canvas: Canvas, list: RecyclerView, state: State) = day.draw(canvas)
@@ -306,7 +308,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
                 if (row.day.isNotEmpty() && view.y + view.height > y && view.y < top) { top = view.y; text = row.day }
             }
             if (text.isEmpty()) return
-            name.textSize = dp(12f) * resources.configuration.fontScale; val wide = name.measureText(text) / 2 + dp(10f); val high = dp(11f) * resources.configuration.fontScale; val x = width / 2f
+            name.textSize = drawing.sp(12f); val wide = name.measureText(text) / 2 + dp(10f); val high = drawing.sp(11f); val x = width / 2f
             fill.color = drawing.colors.raised.toArgb(); fill.alpha = (alpha * 235).toInt(); canvas.drawRoundRect(x - wide, y - high, x + wide, y + high, high, high, fill)
             sign.color = drawing.colors.edge.toArgb(); sign.alpha = (sign.alpha * alpha).toInt(); sign.strokeWidth = dp(0.7f); canvas.drawRoundRect(x - wide, y - high, x + wide, y + high, high, high, sign)
             name.color = drawing.colors.quiet.toArgb(); name.alpha = (name.alpha * alpha).toInt(); canvas.drawText(text, x, y - (name.ascent() + name.descent()) / 2, name)
@@ -341,15 +343,16 @@ internal class MessageList(context: Context, private val actions: TimelineAction
 
     private fun touch(view: RowView, spot: Spot?) { val row = view.measured?.row ?: return; if (row.failed) actions.retry(row) else if (spot != null) actions.touch(row, spot) }
 
-    /** A message pulled to the left is answered. */
+    /** A message pulled to the left is answered, or to the right where that is the way back. */
     private inner class Pull : SimpleOnItemTouchListener() {
         private val slop = ViewConfiguration.get(context).scaledTouchSlop; private var view: RowView? = null; private var from = Offset.Zero; private var active = false; private var far = false
+        private val way get() = if (by?.rtl == true) -1 else 1
         override fun onInterceptTouchEvent(list: RecyclerView, event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { active = false; from = Offset(event.x, event.y); view = (findChildViewUnder(event.x, event.y) as? RowView)?.takeIf { it.measured?.row?.let { row -> row.id > 0 && row.kind == Row.Kind.Message } == true } }
                 MotionEvent.ACTION_POINTER_DOWN -> view = null
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.x - from.x; val dy = abs(event.y - from.y)
+                    val dx = (event.x - from.x) * way; val dy = abs(event.y - from.y)
                     if (dy > slop || dx > slop) view = null
                     if (view != null && -dx > slop && -dx > 1.7f * dy && scrollState == SCROLL_STATE_IDLE) { active = true; far = false; from = Offset(event.x, event.y); parent.requestDisallowInterceptTouchEvent(true); return true }
                 }
@@ -360,7 +363,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
             val view = view ?: return; if (!active) return
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
-                    val by = max(0f, from.x - event.x); val edge = dp(PULL); view.translationX = -(if (by < edge) by else edge + (by - edge) * 0.2f); invalidate()
+                    val by = max(0f, (from.x - event.x) * way); val edge = dp(PULL); view.translationX = -(if (by < edge) by else edge + (by - edge) * 0.2f) * way; invalidate()
                     if (by > edge != far) { far = by > edge; view.performHapticFeedback(if (far) HapticFeedbackConstants.GESTURE_START else HapticFeedbackConstants.GESTURE_END) }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {

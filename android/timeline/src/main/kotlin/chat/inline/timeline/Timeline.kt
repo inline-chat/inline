@@ -19,6 +19,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
 import chat.inline.ui.Inline
 import chat.inline.ui.LocalPictures
@@ -45,7 +47,8 @@ import kotlinx.coroutines.flow.filter
 @Composable
 fun Timeline(rows: Flow<List<Row>>, padding: PaddingValues, state: TimelineState, actions: TimelineActions, modifier: Modifier = Modifier) {
     val density = LocalDensity.current; val colors = Inline.colors; val pictures by rememberUpdatedState(LocalPictures.current); val work = rememberCoroutineScope()
-    val drawing = remember(colors, density) { Drawing(colors, density.density, density.fontScale) }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val drawing = remember(colors, density, rtl) { Drawing(colors, density, rtl) }
     var width by remember { mutableIntStateOf(0) }
     LaunchedEffect(state.list, drawing, rows) {
         val list = state.list ?: return@LaunchedEffect

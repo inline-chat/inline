@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -19,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.text.NumberFormat
 
 /** The one thing to do on a screen, over its whole width. */
 @Composable
@@ -42,4 +44,4 @@ fun RoundButton(icon: Icons, label: String, modifier: Modifier = Modifier, size:
 /** A number on something: how many are new. */
 @Composable
 fun Badge(count: Int, modifier: Modifier = Modifier, color: Color = Inline.colors.accent) =
-    Box(modifier.defaultMinSize(18.dp, 18.dp).background(color, CircleShape).padding(horizontal = 5.dp), Alignment.Center) { Text(if (count > 999) "999+" else "$count", style = Type.tiny.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Color.White, lines = 1) }
+    Box(modifier.defaultMinSize(18.dp, 18.dp).background(color, CircleShape).padding(horizontal = 5.dp), Alignment.Center) { Text(remember(count) { NumberFormat.getIntegerInstance().format(minOf(count, 999)) + if (count > 999) "+" else "" }, style = Type.tiny.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Color.White, lines = 1) }

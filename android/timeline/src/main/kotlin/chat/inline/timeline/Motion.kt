@@ -101,8 +101,10 @@ internal class Motion(private val list: RecyclerView, /** Goes by the same clock
     /** From the field, with the words where they were written, into the bubble. It is drawn above everything, as the field isn't part of the list. */
     private fun Move.fly(row: RowView, from: Sent) {
         val bubble = row.measured?.bubble ?: return; val dp = row.resources.displayMetrics.density
-        val at = IntArray(2).also { list.getLocationInWindow(it) }; val start = from.text.y - 8 * dp
-        down.push(start - at[1] - row.top - bubble.top); left.push(from.text.x - 12 * dp - at[0] - bubble.left); right.push(from.field.right - at[0] - bubble.right); bottom.push(from.field.bottom - start - bubble.bottom + bubble.top)
+        val at = IntArray(2).also { list.getLocationInWindow(it) }; val start = from.text.top - 8 * dp
+        // The words are at the side of the field from which they are read.
+        val far = row.measured?.parts?.any { it is Text && it.text.rtl } == true
+        down.push(start - at[1] - row.top - bubble.top); left.push((if (far) from.field.left else from.text.left - 12 * dp) - at[0] - bubble.left); right.push((if (far) from.text.right + 12 * dp else from.field.right) - at[0] - bubble.right); bottom.push(from.field.bottom - start - bubble.bottom + bubble.top)
         over = Over(row).also { (list.rootView as? ViewGroup)?.overlay?.add(it) }; row.away = true
     }
 

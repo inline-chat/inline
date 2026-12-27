@@ -2,9 +2,8 @@ package chat.inline.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -13,6 +12,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -51,12 +51,14 @@ import androidx.compose.ui.unit.sp
 
 /** The sizes text comes in. The phone's own font a size smaller than on the iPhone looks as large. */
 object Type {
-    val large = TextStyle(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
-    val title = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
-    val name = TextStyle(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
-    val body = TextStyle(fontSize = 16.sp, lineHeight = 21.sp)
-    val small = TextStyle(fontSize = 14.sp, lineHeight = 18.sp)
-    val tiny = TextStyle(fontSize = 12.sp, lineHeight = 15.sp)
+    /** Text goes the way it is written, whatever the phone's language is. */
+    private val base = TextStyle(textDirection = TextDirection.Content)
+    val large = base.copy(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+    val title = base.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
+    val name = base.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
+    val body = base.copy(fontSize = 16.sp, lineHeight = 21.sp)
+    val small = base.copy(fontSize = 14.sp, lineHeight = 18.sp)
+    val tiny = base.copy(fontSize = 12.sp, lineHeight = 15.sp)
 }
 
 /** Corners. A bubble has 18. */
@@ -67,6 +69,12 @@ object Shapes {
     val field = RoundedCornerShape(21.dp)
 }
 
+/** [by] of the way from one color to another, as Android's own drawing has them. */
+fun blend(from: Int, to: Int, by: Float): Int { var all = 0; for (shift in intArrayOf(24, 16, 8, 0)) all = all or ((((from ushr shift and 0xFF) * (1 - by) + (to ushr shift and 0xFF) * by).toInt()) shl shift); return all }
+/** The same color, seen through: 0 is nothing of it, 255 all. */
+fun Int.faded(alpha: Int): Int = this and 0xFFFFFF or (alpha shl 24)
+
+private val selection = TextSelectionColors(Colors.Light.accent, Colors.Light.accent.copy(alpha = 0.3f))
 private val LocalColors = staticCompositionLocalOf { Colors.Light }
 
 object Inline {
@@ -76,12 +84,5 @@ object Inline {
 @Composable
 fun InlineTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val colors = if (dark) Colors.Dark else Colors.Light
-    val base = if (dark) darkColorScheme() else lightColorScheme()
-    // Google's own parts, where we use them.
-    val scheme = base.copy(
-        primary = colors.accent, onPrimary = Color.White, secondary = colors.accent, background = colors.background, onBackground = colors.text, surface = colors.background, onSurface = colors.text,
-        surfaceVariant = colors.fill, onSurfaceVariant = colors.quiet, surfaceContainerLowest = colors.background, surfaceContainerLow = if (dark) colors.card else colors.ground, surfaceContainer = colors.card,
-        surfaceContainerHigh = colors.card, surfaceContainerHighest = colors.fill, outline = colors.quiet, outlineVariant = colors.line, error = colors.danger, onError = Color.White,
-    )
-    CompositionLocalProvider(LocalColors provides colors) { MaterialTheme(scheme, content = content) }
+    CompositionLocalProvider(LocalColors provides colors, LocalTextSelectionColors provides selection, content = content)
 }

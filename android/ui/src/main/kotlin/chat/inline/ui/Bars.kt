@@ -52,7 +52,8 @@ val BarHeight = 60.dp
 fun Screen(bar: @Composable RowScope.() -> Unit, modifier: Modifier = Modifier, background: Color = Inline.colors.background, bottomRoom: Dp = 0.dp, bottom: @Composable BoxScope.() -> Unit = { Foot(background) }, content: @Composable (PaddingValues) -> Unit) {
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(); val below = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Box(modifier.fillMaxSize().background(background)) {
-        content(PaddingValues(top = top + BarHeight, bottom = below + bottomRoom))
+        // Held sideways, a phone has its camera and its buttons at the sides.
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) { content(PaddingValues(top = top + BarHeight, bottom = below + bottomRoom)) }
         Fade(top + BarHeight + 12.dp, background)
         TopBar(content = bar)
         bottom()
