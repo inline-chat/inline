@@ -186,8 +186,8 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       } else {
         richView?.isHidden = true
       }
-      // A streaming message keeps drawing at the pacer's count, which runs ahead of the plan
-      // within the planned line. Rich rows attach too, so the stream's end reaches them.
+      // A streaming message keeps drawing at the pacer's count, which the plan runs a little ahead of.
+      // Rich rows attach too, so the stream's end reaches them.
       let pacer = MessageStreamPacer.shared
       let pacedLength = pacer.isStreaming(content.message.id) && (layout.text != nil || layout.rich != nil)
         ? pacer.revealedLength(for: content.message.id)
@@ -195,9 +195,10 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       if pacedLength != nil {
         pacer.attach(self, to: content.message.id)
       }
-      if layout.rich != nil {
-        // Only a plan that mapped the count has a frontier to draw at.
-        richView?.reveal(layout.revealedLength == nil ? nil : pacedLength ?? layout.revealedLength)
+      if let rich = layout.rich {
+        // Only a plan that maps the count has a frontier to draw at, also when it is ahead and hides nothing itself.
+        let isMapped = layout.revealedLength != nil || rich.mapsRevealedCount
+        richView?.reveal(isMapped ? pacedLength ?? layout.revealedLength : nil)
       } else {
         textView.revealedLength = pacedLength ?? layout.revealedLength
       }
@@ -614,16 +615,16 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
 
   // MARK: - Streaming
 
-  /// Draws the first `length` characters. Entering a line past the planned ones asks the host
-  /// to replan, so the bubble and row grow a line at a time.
-  func reveal(_ length: Int) {
+  /// Draws the first `length` characters. A planned length (a little ahead of the text) past the lines
+  /// there is room for asks the host to replan, so the bubble and row grow a line at a time.
+  func reveal(_ length: Int, planned plannedLength: Int) {
     guard let layout, let message = content?.message else { return }
     if let rich = layout.rich {
       // Rich bodies grow a line inside the frontier text, or a node at a time; the plan says
       // at which count it goes stale. Without a mapping it shows whole and waits for the end.
-      guard layout.revealedLength != nil else { return }
+      guard layout.revealedLength != nil || rich.mapsRevealedCount else { return }
       richView?.reveal(length)
-      guard let limit = rich.revealLimit, length >= limit, requestedRevealLine != limit else { return }
+      guard let limit = rich.revealLimit, plannedLength >= limit, requestedRevealLine != limit else { return }
       requestedRevealLine = limit
       onRevealLineChange?(message)
       return
@@ -631,7 +632,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     guard let text = layout.text else { return }
     textView.revealedLength = length
     let planned = Self.lineIndex(of: layout.revealedLength ?? text.length, in: text)
-    let current = Self.lineIndex(of: length, in: text)
+    let current = Self.lineIndex(of: plannedLength, in: text)
     guard current > planned, requestedRevealLine != current else { return }
     requestedRevealLine = current
     onRevealLineChange?(message)

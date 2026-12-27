@@ -861,7 +861,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     _ row: ChatRow, _ message: FullMessage, _ grouping: ChatRowGrouping, isThreadAnchor: Bool, width: CGFloat
   ) -> Plan? {
     let pacer = MessageStreamPacer.shared
-    let streamLength = pacer.revealedLength(for: message.id)
+    let streamLength = pacer.plannedLength(for: message.id)
     // A cached plan means the kind is supported; checking that walks the message, so it comes after.
     if let plan = plans[row.id], plan.revision == row.revision, plan.environment == environmentRevision,
        abs(plan.width - width) < 0.5, plan.streamLength == streamLength

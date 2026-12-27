@@ -137,18 +137,18 @@ final class MessageRichView: UIView {
     }
   }
 
-  /// Draws the frontier text node up to `length` characters of the message's flat text while it
-  /// streams; nil draws everything. Only the node the plan marked as the frontier changes; the
-  /// host replans when the count passes the plan's `revealLimit`.
+  /// Draws the text nodes up to `length` characters of the message's flat text while it streams;
+  /// nil draws everything. The host replans before the count gets to the plan's `revealLimit`.
   func reveal(_ length: Int?) {
     guard let layout else { return }
-    for placed in layout.nodes where placed.revealedLength != nil {
+    // The plan runs a little ahead of the text, so nodes it shows whole can still be on their way.
+    for placed in layout.nodes {
       guard case let .text(text, _) = placed.node, let source = placed.sourceRange,
             let view = views[Key(path: placed.path, kind: Self.kind(of: placed.node))] as? MessageTextView
       else { continue }
       view.revealedLength = length.flatMap { length in
         let local = max(0, length - source.lowerBound)
-        return local < text.length ? local : nil
+        return local < min(text.length, source.count) ? local : nil
       }
     }
   }

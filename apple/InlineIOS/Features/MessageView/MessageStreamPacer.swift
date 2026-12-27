@@ -19,6 +19,9 @@ final class MessageStreamPacer {
   static let idleInterval: CFTimeInterval = 1.6
   /// How quickly the remaining text appears once edits stop.
   static let catchUpDuration: CFTimeInterval = 0.3
+  /// How long before the text reaches a line its row makes room for it: the time a row takes to grow
+  /// (`TimelineTiming.streamingLine`), so new text never runs under a reaction still on its way down.
+  static let lineLead: CFTimeInterval = 0.15
 
   private struct Stream {
     var revealed: Double
@@ -26,6 +29,8 @@ final class MessageStreamPacer {
     var lastArrival: CFTimeInterval
     /// Smoothed time between edits.
     var arrivalGap: CFTimeInterval
+    /// Characters the row is planned for.
+    var planned: Int
   }
 
   private var streams: [Int64: Stream] = [:]
@@ -40,6 +45,11 @@ final class MessageStreamPacer {
   /// Characters to show for `messageID`, or nil when it isn't streaming.
   func revealedLength(for messageID: Int64) -> Int? {
     streams[messageID].map { Int($0.revealed) }
+  }
+
+  /// Characters to plan the row of `messageID` for, a little ahead of the ones shown; nil when it isn't streaming.
+  func plannedLength(for messageID: Int64) -> Int? {
+    streams[messageID]?.planned
   }
 
   func isStreaming(_ messageID: Int64) -> Bool {
@@ -69,7 +79,8 @@ final class MessageStreamPacer {
         revealed: Double((oldText as NSString).length),
         target: newLength,
         lastArrival: now,
-        arrivalGap: 0.25
+        arrivalGap: 0.25,
+        planned: (oldText as NSString).length
       )
     }
     startTicking()
@@ -108,6 +119,9 @@ final class MessageStreamPacer {
         let window = idle > stream.arrivalGap * 1.5 ? Self.catchUpDuration : max(0.12, stream.arrivalGap)
         let speed = max(Self.minimumCharactersPerSecond, remaining / window)
         stream.revealed = min(Double(stream.target), stream.revealed + speed * elapsed)
+        // Short of the end until the text is there, so the row knows it is still streaming.
+        let ahead = min(stream.target - 1, Int(stream.revealed + speed * Self.lineLead))
+        stream.planned = max(stream.planned, ahead, Int(stream.revealed))
         streams[id] = stream
       }
       // A reused cell may show another message by now.
@@ -115,7 +129,7 @@ final class MessageStreamPacer {
       if stream.revealed >= Double(stream.target), idle >= Self.idleInterval {
         finished.append(id)
       } else {
-        view?.reveal(Int(stream.revealed))
+        view?.reveal(Int(stream.revealed), planned: stream.planned)
       }
     }
     for id in finished {
