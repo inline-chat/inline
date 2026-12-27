@@ -14,8 +14,12 @@ import chat.inline.protocol.User
 
 /** What one commit changed. Screens get these after it, and read again only what they can't take from here. */
 class Commit {
-    /** Something the chat list shows. */
-    var list = false
+    /** Its number. What is read after it has it in it. */
+    var at = 0L
+    /** Something the lists show that isn't about single chats: people and spaces, or all of it. */
+    var lists = false
+    /** The chats that the lists have to read again. */
+    val listed = HashSet<Long>()
     /** Someone is new here or has changed. */
     var people = false
     val chats = HashMap<Long, ChatChange>()
@@ -67,10 +71,10 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         // Some are only an ID. Others say who someone is, and leave out the rest.
         if (before != null && user.min == true && user.first_name == null && user.last_name == null && user.username == null) return
         val content = (full?.copy(first_name = user.first_name, last_name = user.last_name, username = user.username, badge = user.badge, bot = user.bot, bot_info = user.bot_info, profile_photo = user.profile_photo) ?: user).encode()
-        if (before?.contentEquals(content) != true) { tables.put(UserRow(user.id, content)); commit.list = true; commit.people = true }
+        if (before?.contentEquals(content) != true) { tables.put(UserRow(user.id, content)); commit.lists = true; commit.people = true }
     }
 
-    suspend fun put(space: Space) { tables.put(SpaceRow(space.id, space.encode())); commit.list = true }
+    suspend fun put(space: Space) { tables.put(SpaceRow(space.id, space.encode())); commit.lists = true }
 
     // ---- chats ----
 
@@ -84,22 +88,22 @@ internal class Writing(private val tables: Tables, private val me: Long, private
     /** Keeps what we know about the chat's messages: that the server has newer ones doesn't mean that we do. */
     private suspend fun write(chat: Chat, stored: ChatRow?) {
         tables.put(ChatRow(chat.id, chat.peer_id?.user?.user_id, chat.parent_chat_id, chat.space_id, chat.date ?: 0, stored?.newest, stored?.heldFrom, chat.encode()))
-        commit.list = true
+        commit.listed += chat.id
     }
 
     private suspend fun change(id: Long, how: (Chat) -> Chat) { tables.chat(id)?.let { write(how(Chat.ADAPTER.decode(it.content)), it) } }
 
     /** Which messages of the chat are stored. */
-    suspend fun hold(chat: Long, how: suspend (ChatRow) -> ChatRow) { tables.chat(chat)?.let { tables.put(how(it)); commit.list = true } }
+    suspend fun hold(chat: Long, how: suspend (ChatRow) -> ChatRow) { tables.chat(chat)?.let { tables.put(how(it)); commit.listed += chat } }
 
     /** With the threads in it, which nobody but the chat leads to. What was written and not sent yet stays: the chat can come back. */
     suspend fun removeChat(id: Long) {
         for (thread in tables.children(id)) if (thread != id) removeChat(thread)
         tables.removeMessages(id, Long.MAX_VALUE); tables.removeDialog(id); tables.removeChat(id); forget(Bucket.Chat(id))
-        commit.list = true; commit.chat(id).all = true
+        commit.listed += id; commit.chat(id).all = true
     }
 
-    private suspend fun removeSpace(id: Long) { tables.removeSpace(id); forget(Bucket.Space(id)); commit.list = true }
+    private suspend fun removeSpace(id: Long) { tables.removeSpace(id); forget(Bucket.Space(id)); commit.lists = true }
     suspend fun forget(bucket: Bucket) { tables.forget(bucket.kind, bucket.number); gone += bucket; unclear -= bucket }
 
     /** The chat became ours, or may have, and so did the threads in it: the server's list has to be read from there on. A later start knows that too. */
@@ -150,7 +154,7 @@ internal class Writing(private val tables: Tables, private val me: Long, private
     private suspend fun write(chat: Long, dialog: Dialog, asOf: Long) {
         // The chat's ID stays with it: not every dialog the server sends names its chat.
         val whole = dialog.copy(chat_id = chat); val listed = dialog.chat_list_hidden != true
-        tables.put(DialogRow(chat, listed, listed && dialog.open_ == true && dialog.archived != true, dialog.pinned == true, asOf, whole.encode())); commit.list = true; touched += Bucket.Chat(chat)
+        tables.put(DialogRow(chat, listed, listed && dialog.open_ == true && dialog.archived != true, dialog.pinned == true, asOf, whole.encode())); commit.listed += chat; touched += Bucket.Chat(chat)
         if (listed && position(chat) == null) unclear += Bucket.Chat(chat)
     }
 
@@ -210,7 +214,7 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         if (stored != null && stored.random == random && stored.content.contentEquals(content)) return
         tables.put(MessageRow(chat, message.id, message.date, random, message.counts, content))
         commit.chat(chat).messages[message.id] = Line(random ?: message.id, message)
-        if (tables.chat(chat)?.newest == message.id) commit.list = true
+        if (tables.chat(chat)?.newest == message.id) commit.listed += chat
     }
 
     private suspend fun change(chat: Long, id: Long, how: (Message) -> Message) {
@@ -364,7 +368,11 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         update.dialog_folder?.dialogs?.forEach { put(it, 0) }
         update.unread_activity?.let { new -> changeDialog(new.peer_id) { it.copy(unread_mentions_count = new.unread_mentions_count, unread_reactions_count = new.unread_reactions_count) } }
 
+        update.dialog_notification_settings?.let { new -> changeDialog(new.peer_id) { it.copy(notification_settings = new.notification_settings) } }
+        update.dialog_follow_mode?.let { new -> changeDialog(new.peer_id) { it.copy(follow_mode = new.follow_mode) } }
+
         update.updated_user?.user?.let { put(it) }
+        update.space_profile?.let { new -> tables.space(new.space_id)?.let { put(Space.ADAPTER.decode(it).copy(photo_file_unique_id = new.photo_file_unique_id, photo_url = new.photo_url, is_pro = new.is_pro)) } }
         update.join_space?.space?.let { put(it); if (tables.position(1, it.id) == null) unclear += Bucket.Space(it.id) }
         // Leaving a space takes its chats along. The server doesn't name them.
         update.space_member_delete?.let { left ->

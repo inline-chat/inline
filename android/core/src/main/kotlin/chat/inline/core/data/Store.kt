@@ -10,6 +10,7 @@ import chat.inline.core.engine.Stored
 import chat.inline.core.engine.peer
 import chat.inline.protocol.Chat
 import chat.inline.protocol.Dialog
+import chat.inline.protocol.DialogNotificationSettings
 import chat.inline.protocol.GetChatHistoryResult
 import chat.inline.protocol.GetChatResult
 import chat.inline.protocol.GetChatsResult
@@ -41,8 +42,25 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
-/** One line of the main list, or a chat by itself. */
-data class Listed(val chat: Chat, val dialog: Dialog, val newest: Message?, val person: User?)
+/** A chat as the lists show it. */
+data class Listed(val chat: Chat, val dialog: Dialog, val newest: Message?, val person: User?) {
+    val id get() = chat.id
+    val archived get() = dialog.archived == true
+    /** The person keeps it in their main list. */
+    val open get() = dialog.open_ == true && !archived
+    val pinned get() = dialog.pinned == true
+    val unread get() = (dialog.unread_count ?: 0) > 0 || dialog.unread_mark == true
+    val muted get() = dialog.notification_settings?.mode == DialogNotificationSettings.Mode.MODE_NONE
+    /** Seconds since 1970 of the last thing that happened in it. */
+    val date get() = newest?.date ?: chat.date ?: 0
+}
+
+/** The pinned ones first, in the person's own order. Then by what happened last. */
+internal val ORDER: Comparator<Listed> = compareByDescending<Listed> { it.pinned }
+    .thenBy(nullsLast()) { if (it.pinned) it.dialog.pinned_order else null }.thenByDescending { it.date }.thenByDescending { it.id }
+
+/** Read from the database, with every commit up to number [at] in it. */
+internal class Seen<T>(val at: Long, val value: T)
 
 /** One message on screen. [key] stays the same from sending to sent. */
 data class Line(val key: Long, val message: Message, val sending: Sending? = null)
@@ -62,6 +80,9 @@ class Store(
     private val tables = database.tables()
     private val writing = Mutex()
     private val commits = MutableSharedFlow<Commit>(extraBufferCapacity = 256)
+    /** The number of the last commit. */
+    @Volatile internal var at = 0L
+        private set
     @Volatile private var me = 0L
     @Volatile private var closed = false
     private val busy = Semaphore(MOST_AT_ONCE)
@@ -91,7 +112,7 @@ class Store(
             writing.withLock {
                 var done: Writing? = null
                 val result = database.withWriteTransaction { Writing(tables, me, asked).also { done = it }.work() }
-                commits.emit(done!!.commit); if (done.commit.people) people.update { it + 1 }
+                done!!.commit.at = ++at; commits.emit(done.commit); if (done.commit.people) people.update { it + 1 }
                 result
             }
         }
@@ -231,6 +252,9 @@ class Store(
         tables.put(OutgoingRow(random, if (failed) row.place else tables.nextPlace(), row.chat, row.date, null, failed, row.content)); commit.chat(row.chat).outgoing = true
     }
 
+    /** Not if it was sent meanwhile. */
+    internal suspend fun discard(random: Long) = write { tables.sending(random)?.takeIf { it.message == null }?.let { tables.removeOutgoing(random); commit.chat(it.chat).outgoing = true } }
+
     /** How the server wants to hear of a chat: a direct one by the person in it, or our other devices don't find it by what it tells them. */
     internal suspend fun peer(chat: Long): InputPeer = whileOpen { tables.chat(chat) }?.person?.let { InputPeer(user = InputPeerUser(it)) } ?: Bucket.Chat(chat).peer()
 
@@ -245,45 +269,60 @@ class Store(
     }
 
     /** Says that there may be something to send: now, and after every change to what is on its way. */
-    internal val outgoingChanges: Flow<Unit> = commits.onSubscription { emit(Commit().also { it.chat(0).outgoing = true }) }.filter { c -> c.chats.values.any { it.outgoing } }.map { }.conflate()
+    internal val outgoingChanges: Flow<Unit> = changes { chat(0).outgoing = true }.filter { c -> c.chats.values.any { it.outgoing } }.map { }.conflate()
 
     // ---- for the screens ----
 
-    private fun lists(): Flow<Commit> = commits.onSubscription { emit(Commit().also { it.list = true }) }.filter { it.list }.conflate()
+    /** What changes, and before that a commit that says everything did. */
+    private fun changes(all: Commit.() -> Unit) = commits.onSubscription { emit(Commit().also { it.at = at; it.all() }) }
 
-    /** The main list: the chats the person keeps open. Others are stored too, such as those they closed. */
-    fun list(): Flow<List<Listed>> = flow {
-        // Most rows are what they were the last time.
-        var before = emptyMap<Long, Pair<ListedRow, Listed>>()
-        lists().collect {
-            val now = whileOpen { tables.list() }.map { row -> before[row.id]?.takeIf { it.first.same(row) } ?: (row to row.decode()) }
-            before = now.associateBy { it.first.id }
-            emit(now.map { it.second })
+    /** Every chat that the server's list names. The screens pick theirs. After a change only the chats that it is about are read again. */
+    internal fun list(): Flow<Seen<List<Listed>>> = flow {
+        val all = HashMap<Long, Pair<ListedRow, Listed>>()
+        changes { lists = true }.filter { it.lists || it.listed.isNotEmpty() }.collect { commit ->
+            // Most rows are what they were the last time.
+            fun keep(row: ListedRow) { if (all[row.id]?.first?.same(row) != true) all[row.id] = row to row.decode() }
+            if (commit.lists) { val rows = whileOpen { tables.list() }; all.keys.retainAll(rows.mapTo(HashSet()) { it.id }); rows.forEach(::keep) }
+            else for (id in commit.listed) whileOpen { tables.one(id) }.let { if (it?.listed == true) keep(it) else all -= id }
+            emit(Seen(commit.at, all.values.map { it.second }.sortedWith(ORDER)))
         }
-    }.distinctUntilChanged().flowOn(work)
+    }.flowOn(work).conflate()
 
-    /** One chat as in the list, also if it isn't there. Null while it isn't known. */
-    fun chat(id: Long): Flow<Listed?> = lists().map { whileOpen { tables.one(id) }?.decode() }.distinctUntilChanged().flowOn(work)
+    /** One chat as in the lists, also if it isn't there. Null while it isn't known. */
+    internal fun chat(id: Long): Flow<Seen<Listed?>> = changes { lists = true }.filter { it.lists || id in it.listed }.map { commit -> Seen(commit.at, whileOpen { tables.one(id) }?.decode()) }.flowOn(work).conflate()
+
+    val spaces: Flow<List<Space>> = changes { lists = true }.filter { it.lists }.conflate().map { whileOpen { tables.allSpaces() }.map { Space.ADAPTER.decode(it.content) } }.distinctUntilChanged().flowOn(work)
+    /** Whose account this is. */
+    val self: Flow<User?> = changes { lists = true }.filter { it.lists }.conflate().map { whileOpen { tables.account()?.let { tables.user(it.user) } }?.let(User.ADAPTER::decode) }.distinctUntilChanged().flowOn(work)
+
+    /** The chat with someone, if it is here. */
+    internal suspend fun direct(person: Long): Long? = whileOpen { tables.direct(person) }
+    /** From which message on all of them are here, and how many there are from [message] on. */
+    internal suspend fun heldFrom(chat: Long): Long? = whileOpen { tables.chat(chat)?.heldFrom }
+    internal suspend fun count(chat: Long, message: Long): Int = whileOpen { tables.count(chat, message) }
+    internal suspend fun has(chat: Long, message: Long): Boolean = whileOpen { tables.message(chat, message) != null }
+
+    internal suspend fun messages(chat: Long, ids: Set<Long>): Map<Long, Message> = whileOpen { tables.messages(chat, ids) }.associate { it.id to Message.ADAPTER.decode(it.content) }
 
     internal suspend fun put(users: List<User>) = write { users.forEach { put(it) } }
     suspend fun users(ids: Set<Long>): Map<Long, User> = whileOpen { tables.users(ids) }.associate { it.id to User.ADAPTER.decode(it.content) }
 
     /** Says so whenever the message that the list shows is all there is of the chat. */
-    internal fun bare(chat: Long): Flow<Unit> = commits.onSubscription { emit(Commit().also { it.chat(chat).all = true }) }.filter { chat in it.chats }.conflate()
+    internal fun bare(chat: Long): Flow<Unit> = changes { chat(chat).all = true }.filter { chat in it.chats }.conflate()
         .filter { whileOpen { tables.position(2, chat) != null && tables.chat(chat)?.heldFrom == null } }.map { }
 
     /** The newest [limit] messages, again after each change. A change to a few messages is merged in and not read back. */
-    fun lines(chat: Long, limit: Int): Flow<Lines> = flow {
+    internal fun lines(chat: Long, limit: Int): Flow<Seen<Lines>> = flow {
         var now: Lines? = null; var outgoing = emptyList<Line>()
-        commits.onSubscription { emit(Commit().also { it.chat(chat).all = true }) }.filter { chat in it.chats }.collect { commit ->
+        changes { chat(chat).all = true }.filter { chat in it.chats }.collect { commit ->
             val change = commit.chats.getValue(chat)
             val merged = if (change.all || change.outgoing) null else now?.merge(change.messages, limit)
             if (merged != null) now = merged
             // What was on its way and what is stored belong together: a message moves from one to the other.
             else whileOpen { database.withReadTransaction { now = read(chat, limit); outgoing = tables.outgoing(chat).map { it.line(me) } } }
-            emit(now!!.copy(lines = outgoing + now!!.lines))
+            emit(Seen(commit.at, now!!.copy(lines = outgoing + now!!.lines)))
         }
-    }.distinctUntilChanged().flowOn(work)
+    }.flowOn(work)
 
     private suspend fun read(chat: Long, limit: Int): Lines {
         val row = tables.chat(chat)

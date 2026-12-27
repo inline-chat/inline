@@ -32,6 +32,7 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
 
     private val rooms = LinkedHashMap<Long, Room>()
     private val users = LinkedHashMap<Long, User>().also { it[me.id] = me }
+    private val spaces = LinkedHashMap<Long, Space>()
     private val account = ArrayList<Update>()
     private val sent = HashMap<Long, Pair<Long, Long>>()
     private val pipes = LinkedHashSet<Line>()
@@ -65,6 +66,16 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         rooms[id] = Room(Chat(id = id, title = title, peer_id = peer, date = seconds(), space_id = space, parent_chat_id = parent), Dialog(peer = peer, chat_id = id, open_ = if (open) true else null, unread_count = 0)).also { it.met = open }
     }
     fun person(user: User) = synchronized(this) { users[user.id] = user }
+    fun space(id: Long, name: String) = synchronized(this) { spaces[id] = Space(id = id, name = name, seq = 0) }
+    /** How the chat is before anyone looks. */
+    fun set(chat: Long, info: (Chat) -> Chat = { it }, dialog: (Dialog) -> Dialog = { it }) = synchronized(this) { val room = rooms.getValue(chat); room.chat = info(room.chat); room.dialog = dialog(room.dialog); room.count(); if (room.dialog.open_ != null || room.dialog.archived != null) room.met = true }
+    /** Puts something on a message that the made-up ones don't have. */
+    fun change(chat: Long, id: Long, how: (Message) -> Message) = synchronized(this) { val room = rooms.getValue(chat); room.messages[id] = how(room.messages.getValue(id)) }
+    /** Someone types, or stopped. */
+    fun types(chat: Long, who: Long, on: Boolean = true) = synchronized(this) { push(Update(update_compose_action = UpdateComposeAction(who, rooms.getValue(chat).chat.peer_id, if (on) UpdateComposeAction.ComposeAction.TYPING else UpdateComposeAction.ComposeAction.NONE))) }
+    /** What the account told the others last. */
+    var typing: UpdateComposeAction.ComposeAction? = null
+        private set
 
     fun post(chat: Long, from: Long, text: String, blocks: BlockContent? = null, date: Long? = null): Message = synchronized(this) {
         val room = rooms.getValue(chat); val id = ++room.lastId
@@ -142,14 +153,22 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
     fun openElsewhere(chat: Long, open: Boolean = true) = synchronized(this) { rooms[chat]?.let { push(open(it, open)) } }
 
     private fun read(room: Room, upTo: Long): Update? {
-        if (upTo <= (room.dialog.read_max_id ?: 0)) return null
+        val marked = room.dialog.unread_mark == true; room.dialog = room.dialog.copy(unread_mark = false)
+        if (upTo <= (room.dialog.read_max_id ?: 0)) return if (marked) mark(room, false) else null
         room.dialog = room.dialog.copy(read_max_id = upTo); room.count()
         return changeAccount(Update(update_read_max_id = UpdateReadMaxId(room.chat.peer_id, upTo, room.dialog.unread_count ?: 0)))
     }
+    /** It is among the account's changes, but the live copy has no number. */
+    private fun mark(room: Room, unread: Boolean): Update { room.dialog = room.dialog.copy(unread_mark = unread); return changeAccount(Update(mark_as_unread = UpdateMarkAsUnread(room.chat.peer_id, unread))).copy(seq = null) }
     fun archiveElsewhere(chat: Long, archived: Boolean = true) = synchronized(this) { val room = rooms.getValue(chat); room.dialog = room.dialog.copy(archived = archived); push(changeAccount(Update(dialog_archived = UpdateDialogArchived(room.chat.peer_id, archived)))) }
 
     /** Closing is told in the same way. */
-    private fun open(room: Room, open: Boolean): Update { room.met = true; room.dialog = room.dialog.copy(open_ = open, archived = if (open) false else room.dialog.archived); return changeAccount(Update(chat_open = UpdateChatOpen(room.now(), room.dialog))) }
+    private fun open(room: Room, open: Boolean): Update { room.met = true; room.dialog = room.dialog.copy(open_ = open, archived = if (open) false else room.dialog.archived); return told(room) }
+    private fun told(room: Room) = changeAccount(Update(chat_open = UpdateChatOpen(room.now(), room.dialog)))
+    fun pinElsewhere(chat: Long, pinned: Boolean = true) = synchronized(this) { rooms[chat]?.let { pin(it, pinned); push(told(it)) } }
+    private fun pin(room: Room, pinned: Boolean) { room.met = true; room.dialog = if (pinned) room.dialog.copy(pinned = true, open_ = true, archived = false, pinned_order = "a%09d".format(room.chat.id)) else room.dialog.copy(pinned = false) }
+    fun muteElsewhere(chat: Long, muted: Boolean = true) = synchronized(this) { push(mute(rooms.getValue(chat), DialogNotificationSettings(DialogNotificationSettings.Mode.MODE_NONE).takeIf { muted })) }
+    private fun mute(room: Room, setting: DialogNotificationSettings?): Update { room.dialog = room.dialog.copy(notification_settings = setting); return changeAccount(Update(dialog_notification_settings = UpdateDialogNotificationSettings(room.chat.peer_id, setting))) }
 
     /** We were removed from the chat: it is no longer ours to read. */
     fun removeFrom(chat: Long, exceptFrom: Long? = null) = synchronized(this) { val kept = exceptFrom?.let { rooms[it] }; left[chat] = leave(chat); kept?.let { rooms[it.chat.id] = it }; push(changeAccount(Update(user_removed_from_chat = UpdateUserRemovedFromChat(chat)))) }
@@ -218,7 +237,10 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
     /** Every chat that is ours. */
     fun ours() = synchronized(this) { rooms.keys.toSet() }
     fun title(chat: Long) = synchronized(this) { rooms.getValue(chat).chat.title }
+    fun emoji(chat: Long) = synchronized(this) { rooms.getValue(chat).chat.emoji }
     fun unread(chat: Long) = synchronized(this) { rooms.getValue(chat).dialog.unread_count }
+    fun dialog(chat: Long) = synchronized(this) { rooms.getValue(chat).dialog }
+    fun chatIds() = synchronized(this) { rooms.keys.toList() }
     fun disconnect() = synchronized(this) { pipes.toList().forEach { it.close() } }
     fun revoke() = synchronized(this) { pipes.toList().forEach { it.give(ServerProtocolMessage(connection_error = ConnectionError(ConnectionError.Reason.SESSION_REVOKED))); it.close() } }
 
@@ -267,9 +289,9 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         Method.GET_CHATS -> {
             // The real one doesn't name chats without a dialog either, when it is asked for pages. Of the people it names only those that the list shows.
             val input = call.getChats!!; val all = rooms.values.filter { it.met && it.chat.id > (input.offset?.chat_id ?: 0) }.sortedBy { it.chat.id }; val page = all.take(input.limit ?: all.size)
-            RpcResult(getChats = GetChatsResult(page.map { it.dialog }, page.map { it.now() }, emptyList(), named(page.flatMap { listOf(it.now().last_msg_id?.let(it.messages::get)?.from_id, it.with()) }), page.mapNotNull { it.messages[it.now().last_msg_id ?: 0]?.copy(attachments = null) }, next_offset = if (page.size < all.size) ChatListOffset(page.last().chat.id) else null))
+            RpcResult(getChats = GetChatsResult(page.map { it.dialog }, page.map { it.now() }, page.mapNotNull { spaces[it.chat.space_id] }.distinct(), named(page.flatMap { listOf(it.now().last_msg_id?.let(it.messages::get)?.from_id, it.with()) }), page.mapNotNull { it.messages[it.now().last_msg_id ?: 0]?.copy(attachments = null) }, next_offset = if (page.size < all.size) ChatListOffset(page.last().chat.id) else null))
         }
-        Method.GET_CHAT -> room(call.getChat!!.peer_id)?.let { it.met = true; RpcResult(getChat = GetChatResult(chat = it.now(), dialog = it.dialog, messages = if (call.getChat!!.include_recent_messages) it.messages.values.toList().takeLast(100).reversed() else emptyList(), user = users[it.with()])) }
+        Method.GET_CHAT -> (room(call.getChat!!.peer_id) ?: call.getChat!!.peer_id?.user?.let { users[it.user_id] }?.let { with -> val id = (rooms.keys.maxOrNull() ?: 0) + 1; chat(id, "", with); rooms[id] })?.let { it.met = true; RpcResult(getChat = GetChatResult(chat = it.now(), dialog = it.dialog, messages = if (call.getChat!!.include_recent_messages) it.messages.values.toList().takeLast(100).reversed() else emptyList(), user = users[it.with()])) }
         Method.GET_CHAT_HISTORY -> {
             val input = call.getChatHistory!!
             room(input.peer_id)?.let { RpcResult(getChatHistory = GetChatHistoryResult(it.messages.headMap(input.before_id ?: Long.MAX_VALUE).values.toList().takeLast(input.limit ?: 50).reversed(), seq = it.changes.size.toLong())) }
@@ -307,7 +329,55 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
             val input = call.readMessages!!; readAs = input.peer_id
             room(input.peer_id)?.let { room -> RpcResult(readMessages = ReadMessagesResult(listOfNotNull(read(room, input.max_id ?: room.lastId)))) }
         }
+        Method.UPDATE_DIALOG_OPEN -> room(call.updateDialogOpen!!.peer_id)?.let { open(it, call.updateDialogOpen!!.open_); RpcResult(updateDialogOpen = UpdateDialogOpenResult(it.now(), it.dialog, users[it.with()])) }
+        Method.UPDATE_DIALOG_ORDER -> room(call.updateDialogOrder!!.peer_id)?.let { room -> call.updateDialogOrder!!.pinned?.let { pin(room, it); told(room) }; RpcResult(updateDialogOrder = UpdateDialogOrderResult(room.now(), room.dialog, users[room.with()])) }
+        Method.UPDATE_DIALOG_ARCHIVED -> room(call.updateDialogArchived!!.peer_id)?.let { room ->
+            val archived = call.updateDialogArchived!!.archived; val same = (room.dialog.archived == true) == archived; room.dialog = room.dialog.copy(archived = archived)
+            RpcResult(updateDialogArchived = UpdateDialogArchivedResult(if (same) emptyList() else listOf(changeAccount(Update(dialog_archived = UpdateDialogArchived(room.chat.peer_id, archived))))))
+        }
+        Method.MARK_AS_UNREAD -> room(call.markAsUnread!!.peer_id)?.let { RpcResult(markAsUnread = MarkAsUnreadResult(if (it.dialog.unread_mark == true) emptyList() else listOf(mark(it, true)))) }
+        Method.UPDATE_DIALOG_NOTIFICATION_SETTINGS -> { val input = call.updateDialogNotificationSettings!!; room(input.peer_id)?.let { RpcResult(updateDialogNotificationSettings = UpdateDialogNotificationSettingsResult(listOf(mute(it, input.notification_settings)))) } }
+        Method.UPDATE_DIALOG_FOLLOW_MODE -> { val input = call.updateDialogFollowMode!!; room(input.peer_id)?.let { room -> room.dialog = room.dialog.copy(follow_mode = input.follow_mode); RpcResult(updateDialogFollowMode = UpdateDialogFollowModeResult(listOf(changeAccount(Update(dialog_follow_mode = UpdateDialogFollowMode(room.chat.peer_id, input.follow_mode)))))) } }
+        Method.EDIT_MESSAGE -> { val input = call.editMessage!!; room(input.peer_id)?.let { room -> room.messages[input.message_id]?.let { old ->
+            val new = old.copy(message = input.text, block_content = null, edit_date = seconds(), rev = (old.rev ?: 0) + 1); room.messages[old.id] = new; RpcResult(editMessage = EditMessageResult(listOf(room.change(Update(edit_message = UpdateEditMessage(new))))))
+        } } }
+        Method.DELETE_MESSAGES -> { val input = call.deleteMessages!!; room(input.peer_id)?.let { room -> input.message_ids.forEach { room.messages -= it }; room.findNewest(); room.count(); RpcResult(deleteMessages = DeleteMessagesResult(listOf(room.change(Update(delete_messages = UpdateDeleteMessages(input.message_ids, room.chat.peer_id)))))) } }
+        Method.ADD_REACTION -> call.addReaction!!.let { input -> room(input.peer_id)?.let { room -> room.messages[input.message_id]?.let { old ->
+            val new = Reaction(input.emoji, me.id, old.id, room.chat.id, seconds()); room.messages[old.id] = old.copy(reactions = MessageReactions(old.reactions?.reactions.orEmpty().filterNot { it.user_id == me.id && it.emoji == new.emoji } + new)); RpcResult(addReaction = AddReactionResult(listOf(Update(update_reaction = UpdateReaction(new)))))
+        } } }
+        Method.DELETE_REACTION -> call.deleteReaction!!.let { input -> room(input.peer_id)?.let { room -> room.messages[input.message_id]?.let { old ->
+            room.messages[old.id] = old.copy(reactions = MessageReactions(old.reactions?.reactions.orEmpty().filterNot { it.user_id == me.id && it.emoji == input.emoji }).takeIf { it.reactions.isNotEmpty() }); RpcResult(deleteReaction = DeleteReactionResult(listOf(Update(delete_reaction = UpdateDeleteReaction(emoji = input.emoji, chat_id = room.chat.id, message_id = old.id, user_id = me.id)))))
+        } } }
+        Method.CREATE_CHAT -> { val input = call.createChat!!; val room = make(input.title, input.space_id); RpcResult(createChat = CreateChatResult(room.now(), room.dialog)) }
+        Method.CREATE_SUBTHREAD -> { val input = call.createSubthread!!; rooms[input.parent_chat_id]?.let { parent ->
+            val room = make(null, parent.chat.space_id); room.chat = room.chat.copy(parent_chat_id = parent.chat.id, parent_message_id = input.parent_message_id, untitled = null, title = "Re: ${parent.messages[input.parent_message_id]?.message?.take(30)}")
+            val anchor = parent.messages[input.parent_message_id]?.copy(replies = MessageReplies(room.chat.id)); anchor?.let { parent.messages[it.id] = it }; RpcResult(createSubthread = CreateSubthreadResult(room.now(), room.dialog, anchor))
+        } }
+        Method.UPDATE_CHAT_INFO -> { val input = call.updateChatInfo!!; rooms[input.chat_id]?.let { room -> room.chat = room.chat.copy(title = input.title ?: room.chat.title, emoji = input.emoji ?: room.chat.emoji, untitled = false); room.change(Update(chat_info = UpdateChatInfo(room.chat.id, title = input.title, emoji = input.emoji, untitled = false))); RpcResult(updateChatInfo = UpdateChatInfoResult(room.now())) } }
+        Method.DELETE_CHAT -> room(call.deleteChat!!.peer_id)?.let { leave(it.chat.id); RpcResult(deleteChat = DeleteChatResult()) }
+        Method.GET_CHAT_PARTICIPANTS -> rooms[call.getChatParticipants!!.chat_id]?.let { room -> val who = members[room.chat.id] ?: (room.messages.values.map { it.from_id } + me.id).toSet(); RpcResult(getChatParticipants = GetChatParticipantsResult(who.map { ChatParticipant(it, room.chat.date ?: 0) }, named(who.toList()))) }
+        Method.ADD_CHAT_PARTICIPANT -> call.addChatParticipant!!.let { input -> rooms[input.chat_id]?.let { room -> members[room.chat.id] = (members[room.chat.id] ?: setOf(me.id)) + input.user_id!!; RpcResult(addChatParticipant = AddChatParticipantResult(ChatParticipant(input.user_id!!, seconds()))) } }
+        Method.REMOVE_CHAT_PARTICIPANT -> call.removeChatParticipant!!.let { input -> rooms[input.chat_id]?.let { room -> members[room.chat.id] = (members[room.chat.id] ?: setOf(me.id)) - input.user_id!!; RpcResult(removeChatParticipant = RemoveChatParticipantResult()) } }
+        Method.SEARCH_USERS -> RpcResult(searchUsers = SearchUsersResult(call.searchUsers!!.query.trim().let { words -> users.values.filter { it.id != me.id && ("${it.first_name} ${it.last_name.orEmpty()} ${it.username.orEmpty()}").contains(words, ignoreCase = true) }.map { it.copy(min = true) } }))
+        Method.SEARCH_MESSAGES_GLOBAL -> call.searchMessagesGlobal!!.let { input -> val words = input.query.trim(); val within = input.peer_id?.let(::room)
+            RpcResult(searchMessagesGlobal = SearchMessagesGlobalResult(rooms.values.filter { within == null || it === within }.flatMap { room -> room.messages.values.filter { it.message.orEmpty().contains(words, ignoreCase = true) } }.sortedByDescending { it.date }.take(input.limit ?: 20).map {
+                val at = it.message!!.indexOf(words, ignoreCase = true); GlobalMessageSearchHit(it.peer_id, it.chat_id, it.id, it.date, it.from_id, listOf(GlobalSearchExcerpt(GlobalSearchExcerpt.Field.BODY, it.message!!, listOf(GlobalSearchExcerpt.Range(at, words.length)))))
+            }))
+        }
+        Method.UPDATE_PROFILE -> call.updateProfile!!.let { input -> val new = users.getValue(me.id).copy(first_name = input.first_name, last_name = input.last_name); users[me.id] = new; RpcResult(updateProfile = UpdateProfileResult(new)) }
+        Method.GET_SESSIONS -> RpcResult(getSessions = GetSessionsResult(sessions.toList()))
+        Method.REVOKE_SESSION -> { sessions.removeAll { it.id == call.revokeSession!!.session_id }; RpcResult(revokeSession = RevokeSessionResult(revoked = true)) }
+        Method.SEND_COMPOSE_ACTION -> { typing = call.sendComposeAction!!.action; RpcResult(sendComposeAction = SendComposeActionResult()) }
         else -> null
+    }
+
+    /** Who is in a chat, where that isn't simply everyone who wrote. */
+    val members = HashMap<Long, Set<Long>>()
+    val sessions = ArrayList<AccountSession>()
+    /** Threads aren't in the main list until someone opens them. */
+    private fun make(title: String?, space: Long?): Room {
+        val id = (rooms.keys.maxOrNull() ?: 0) + 1; val peer = Peer(chat = PeerChat(id)); members[id] = setOf(me.id)
+        return Room(Chat(id = id, title = title ?: "Untitled", untitled = if (title == null) true else null, peer_id = peer, date = seconds(), space_id = space, created_by = me.id), Dialog(peer = peer, chat_id = id, unread_count = 0)).also { rooms[id] = it }
     }
 
     /** A change that is read later has the message as it is then. One of a message that is gone is only a number. */

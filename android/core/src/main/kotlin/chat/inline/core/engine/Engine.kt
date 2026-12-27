@@ -5,13 +5,18 @@ import chat.inline.protocol.RpcError
 import chat.inline.protocol.RpcResult
 import chat.inline.protocol.Update
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -28,6 +33,10 @@ class Engine(
 ) {
     val link: StateFlow<Link> get() = connection.link
 
+    private val _passing = MutableSharedFlow<Update>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    /** What is true only for a moment and never stored: who is typing, and who is here. */
+    val passing: SharedFlow<Update> = _passing.asSharedFlow()
+
     /** Works until it is cancelled, or until the server ends the session ([Link.Refused]). */
     suspend fun run() = withContext(thread) {
         coroutineScope {
@@ -37,9 +46,14 @@ class Engine(
                 for (event in connection.events) try {
                     when (event) {
                         Connection.Event.Opened -> sync.opened()
-                        is Connection.Event.Pushed -> sync.pushed(event.updates)
+                        is Connection.Event.Pushed -> {
+                            val (passing, changes) = event.updates.partition { it.update_compose_action != null || it.update_user_status != null }
+                            for (update in passing) _passing.tryEmit(update)
+                            if (changes.isNotEmpty()) sync.pushed(changes)
+                        }
                         is Connection.Event.Needed -> sync.need(event.chat, event.changed)
                         is Connection.Event.Turn -> event.came.complete(Unit)
+                        is Connection.Event.Settle -> sync.settle(event.bucket, event.look, event.came)
                     }
                 } catch (cancelled: CancellationException) { throw cancelled } catch (trouble: Exception) {
                     // Such as a full disk. What wasn't stored has not moved a position, so starting over finds it again.
@@ -57,6 +71,18 @@ class Engine(
 
     /** Updates that came inside the answer to a call of ours. The server doesn't push those to us as well. */
     fun answered(updates: List<Update>) { if (updates.isNotEmpty()) connection.events.trySend(Connection.Event.Pushed(updates)) }
+
+    /** The same, and returns once they were handled. */
+    suspend fun stored(updates: List<Update>) { answered(updates); CompletableDeferred<Unit>().also { connection.events.send(Connection.Event.Turn(it)) }.await() }
+
+    /**
+     * The same for a change in this bucket, and returns once it is stored. An answer that doesn't say under which number
+     * the change is can be older than one that was pushed meanwhile. So that isn't used: the bucket itself has it in order.
+     */
+    suspend fun changed(bucket: Bucket, updates: List<Update>) {
+        val numbered = updates.isNotEmpty() && updates.all { (it.seq ?: 0) > 0 }; if (numbered) answered(updates)
+        CompletableDeferred<Unit>().also { connection.events.send(Connection.Event.Settle(bucket, look = !numbered, it)) }.await()
+    }
 
     /** Someone wants this chat: reads it if it isn't kept level yet, such as one opened from a link. With [changed], also what is new in it: something happened there that we didn't hear of. */
     fun need(chat: Long, changed: Boolean = false) { connection.events.trySend(Connection.Event.Needed(chat, changed)) }

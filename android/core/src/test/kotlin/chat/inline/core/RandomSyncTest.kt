@@ -5,6 +5,7 @@ import chat.inline.core.engine.CallFailed
 import chat.inline.core.engine.Link
 import chat.inline.core.engine.Refusal
 import chat.inline.fixtures.person
+import chat.inline.protocol.Dialog
 import chat.inline.protocol.Method
 import chat.inline.protocol.RpcError
 import kotlinx.coroutines.Job
@@ -41,7 +42,7 @@ class RandomSyncTest {
         start()
         repeat(120) { step ->
             val chat = chats.random(dice); val ids = there.getValue(chat)
-            when (dice.nextInt(44)) {
+            when (dice.nextInt(54)) {
                 in 0..5 -> ids += server.post(chat, if (dice.nextInt(5) == 0) 1 else BOB, "s$step").id
                 6, 7 -> ids.randomOrNull(dice)?.let { server.edit(chat, it, "e$step") }
                 8 -> ids.randomOrNull(dice)?.let { server.delete(chat, it); ids -= it }
@@ -81,6 +82,18 @@ class RandomSyncTest {
                 // The server says nothing of a direct chat that was started elsewhere until something is written in it.
                 33 -> if (dice.nextInt(3) == 0) { val new = 300L + step; server.chat(new, "", with = person(new, "P$step")); chats += new; there[new] = arrayListOf(server.post(new, if (dice.nextBoolean()) 1 else new, "s$step").id) }
                 31 -> server.archiveElsewhere(chat, dice.nextBoolean())
+                41 -> server.pinElsewhere(chat, dice.nextBoolean())
+                42 -> server.muteElsewhere(chat, dice.nextBoolean())
+                // What the person does here, also while there is no connection. Those that come to nothing must leave nothing behind.
+                in 43..49 -> {
+                    val id = ids.randomOrNull(dice); val on = dice.nextBoolean(); val kind = dice.nextInt(9)
+                    test.backgroundScope.launch { try { when (kind) {
+                        0 -> account.open(chat, on); 1 -> account.archive(chat, on); 2 -> account.pin(chat, on); 3 -> account.mute(chat, on); 4 -> account.follow(chat, on)
+                        5 -> account.unread(chat); 6 -> account.rename(chat, "h$step", null)
+                        7 -> id?.let { account.react(chat, it, "c", on) }
+                        else -> id?.let { account.edit(chat, it, "h$step") }
+                    } } catch (_: CallFailed) {} }
+                }
                 // Its thread goes with it and comes back with it. What waits to be sent there would fail for good.
                 32 -> if (store.toSend().none { it == 20L || it == 22L }) { server.removeFrom(20); delay(dice.nextLong(3_000)); server.addAgain(20) }
                 else -> delay(dice.nextLong(20_000))
@@ -101,6 +114,8 @@ class RandomSyncTest {
             assertTrue(lines.complete, "chat $chat isn't complete"); assertEquals(emptyList(), lines.lines.filter { it.sending != null }.map { "${it.sending} ${it.message.message} ${store.named().find { row -> row.random == it.key }?.message}" }, "still sending in $chat, on the server: ${server.messages(chat).takeLast(30)}, here from ${lines.from}: ${lines.lines.map { it.message.id }}")
             assertEquals(server.messages(chat), lines.lines.map { it.message.id to it.message.message }.reversed())
             assertEquals(server.unread(chat), unread(chat), "unread in $chat")
+            fun known(it: Dialog) = listOf(it.pinned == true, it.archived == true, it.open_ == true, it.unread_mark == true, it.notification_settings?.mode, it.follow_mode)
+            assertEquals(known(server.dialog(chat)), known(dialog(chat)), "what is set for $chat")
             assertEquals(server.title(chat), account.chat(chat).first()?.chat?.title); assertEquals(server.newest(chat), account.chat(chat).first()?.newest?.id, "what the list shows of $chat")
             // Nobody repeats a reaction that was missed. They come with the newest page, which is read again for whoever opens the chat.
             assertEquals(server.reactions(chat).entries.toList().takeLast(50).associate { it.toPair() }, lines.lines.take(50).associate { it.message.id to it.message.reactions?.reactions.orEmpty().map { r -> r.user_id to r.emoji }.toSet() })
