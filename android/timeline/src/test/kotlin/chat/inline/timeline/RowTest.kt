@@ -37,6 +37,7 @@ class RowTest {
 
     @Test fun `a screen reader says all of it, and who wrote it`() {
         assertEquals("Sara, You: hi, Photo, hello, 👍 2, 10:00", Row(1, pieces = listOf(Piece("hello")), sender = "Sara", quote = Quote(2, "You", "hi", ""), picture = Picture("", 1, 1, "Photo"), reactions = listOf(Reaction("👍", 2, false)), time = "10:00").spoken)
+        assertEquals("hello, 10:00, Failed to send", Row(1, out = true, pieces = listOf(Piece("hello")), time = "10:00", state = Row.State.Failed, unsent = "Failed to send").spoken)
         // The second of several has no name on it.
         assertEquals("Kenji, hello", Row(1, pieces = listOf(Piece("hello")), face = Face.person("Kenji", "", "")).spoken)
     }

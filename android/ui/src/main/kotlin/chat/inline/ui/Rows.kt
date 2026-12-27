@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -111,7 +112,7 @@ private fun Switch(on: Boolean) {
 
 /** One of several that exclude each other. */
 @Composable
-fun ChoiceRow(title: String, chosen: Boolean, last: Boolean = false, onTap: () -> Unit) = CardRow(title, last = last, onTap = onTap) { if (chosen) Icon(Icons.Check, null, size = 20.dp, color = Inline.colors.accent) }
+fun ChoiceRow(title: String, chosen: Boolean, last: Boolean = false, onTap: () -> Unit) = CardRow(title, Modifier.semantics { selected = chosen }, last = last, onTap = onTap) { if (chosen) Icon(Icons.Check, null, size = 20.dp, color = Inline.colors.accent) }
 
 /** What can be done with what a page is about, side by side. */
 @Composable

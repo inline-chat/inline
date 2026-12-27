@@ -181,7 +181,12 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
     private fun message(row: Row, width: Int, before: Measured?): Measured {
         val ink = ink(row); val lent = before?.parts.orEmpty().filterIsInstance<Text>(); val lane = width - dp(16f) - if (row.face != null) dp(31f) else 0f
         val pad = dp(12f); val top = above(row); val parts = ArrayList<Part>(row.pieces.size + 5); name(row, width)?.let { parts += it }
-        var inner = min(lane * 0.9f, dp(600f)) - 2 * pad; var used = 0f; var y = top + dp(8f)
+        // A picture fills the bubble up to a thin edge, and what is above and below it is as wide.
+        val across = row.picture?.let { picture ->
+            val most = min(min(lane * 0.9f, dp(280f)), dp(600f)) - dp(2f); val by = min(1f, min(most / dp(picture.width.toFloat()), dp(400f) / dp(picture.height.toFloat())))
+            (dp(picture.width.toFloat()) * by).coerceIn(min(dp(180f), most), most)
+        }
+        val inner = (if (across != null) across + dp(2f) else min(lane * 0.9f, dp(600f))) - 2 * pad; var used = if (across != null) inner else 0f; var y = top + dp(8f)
 
         row.quote?.let { quote ->
             val color = if (row.out) WHITE else Face.color(quote.seed); val name = build(quote.name, quoteInk(color).first, (inner - dp(18f)).toInt(), 1); val text = build(quote.text, ink.line, (inner - dp(18f)).toInt(), 1)
@@ -189,11 +194,9 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
             parts += Quoted(quote, name, text, y - dp(1f), high); used = max(used, max(name.wide, text.wide) + dp(18f)); y += high + dp(5f)
         }
         row.picture?.let { picture ->
-            // It fills the bubble up to a thin edge.
-            val most = min(min(lane * 0.9f, dp(280f)), dp(600f)) - dp(2f); val by = min(1f, min(most / dp(picture.width.toFloat()), dp(400f) / dp(picture.height.toFloat())))
-            val wide = (dp(picture.width.toFloat()) * by).coerceIn(min(dp(180f), most), most); val high = (wide * picture.height / picture.width.coerceAtLeast(1)).coerceIn(dp(60f), dp(400f))
+            val wide = across!!; val high = (wide * picture.height / picture.width.coerceAtLeast(1)).coerceIn(dp(60f), dp(400f))
             if (parts.none { it is Quoted }) y = top + dp(1f)
-            parts += Pictured(picture, wide, y, high, picture.length?.let { build(it, white, dp(100f).toInt(), 1) }); inner = wide + dp(2f) - 2 * pad; used = inner; y += high + dp(7f)
+            parts += Pictured(picture, wide, y, high, picture.length?.let { build(it, white, dp(100f).toInt(), 1) }); y += high + dp(7f)
         }
         row.file?.let { file ->
             val room = (inner - dp(50f)).toInt(); val title = build(file.title, ink.more, room, 1); val under = build(file.under, ink.small, room, 1); val high = dp(40f)

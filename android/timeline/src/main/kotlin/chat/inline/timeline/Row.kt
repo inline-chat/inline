@@ -23,6 +23,8 @@ import chat.inline.ui.Face
     /** The day it was written, shown while someone scrolls. */
     val day: String = "",
     val state: State? = null,
+    /** Why it isn't with the others yet, for a screen reader. */
+    val unsent: String? = null,
     val quote: Quote? = null,
     val picture: Picture? = null,
     val file: Attached? = null,
@@ -46,7 +48,7 @@ import chat.inline.ui.Face
     }
 
     /** For a screen reader. */
-    val spoken: String get() = (listOf(sender ?: face?.seed, quote?.let { "${it.name}: ${it.text}" }, picture?.title, file?.title) + pieces.map { listOfNotNull(it.lead, it.text).joinToString(" ") } + reactions.map { "${it.emoji} ${it.count}" } + replies?.text + time).filterNot { it.isNullOrBlank() }.joinToString(", ")
+    val spoken: String get() = (listOf(sender ?: face?.seed, quote?.let { "${it.name}: ${it.text}" }, picture?.title, file?.title) + pieces.map { listOfNotNull(it.lead, it.text).joinToString(" ") } + reactions.map { "${it.emoji} ${it.count}" } + replies?.text + time + unsent).filterNot { it.isNullOrBlank() }.joinToString(", ")
 }
 
 /** Text that is measured by itself. While an answer grows, only the last piece changes. */

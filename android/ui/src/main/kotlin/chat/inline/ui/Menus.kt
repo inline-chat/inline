@@ -35,6 +35,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -57,7 +61,7 @@ fun Choices(all: List<Choice>, modifier: Modifier = Modifier, onChosen: () -> Un
     Column(modifier.widthIn(200.dp, 290.dp).width(IntrinsicSize.Max).floating(Shapes.menu).clip(Shapes.menu).verticalScroll(rememberScrollState()).padding(vertical = 7.dp)) {
         for (one in all) {
             if (one.apart) Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 5.dp).height(0.7.dp).background(colors.line))
-            Row(Modifier.fillMaxWidth().tap(Shapes.button, inset = 7.dp) { onChosen(); one.onTap() }.defaultMinSize(minHeight = 44.dp).padding(horizontal = 18.dp, vertical = 8.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().then(if (one.chosen) Modifier.semantics { selected = true } else Modifier).tap(Shapes.button, inset = 7.dp) { onChosen(); one.onTap() }.defaultMinSize(minHeight = 44.dp).padding(horizontal = 18.dp, vertical = 8.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
                 val color = if (one.danger) colors.danger else colors.text
                 one.icon?.let { Icon(it, null, size = 21.dp, color = color) }
                 Text(one.title, Modifier.weight(1f), color = color, lines = 1)
@@ -120,7 +124,7 @@ fun NoticePlace(notices: Notices, modifier: Modifier = Modifier) {
     Row(
         modifier.graphicsLayer { alpha = shown.value; translationY = (1 - shown.value) * 24.dp.toPx() }.widthIn(max = 420.dp).background(if (dark) Color(0xFF3A3A3C) else Color(0xF21C1C1E), Shapes.field).defaultMinSize(minHeight = 44.dp).padding(start = 18.dp, end = if (notice.undo == null) 18.dp else 4.dp),
         Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
-    ) { Text(notice.text, Modifier.weight(1f, fill = false).padding(vertical = 10.dp), Type.small, Color.White, 2); notice.undo?.let { TextButton(it, color = Color(0xFF5AC8FA)) { notice.answer.complete(true) } } }
+    ) { Text(notice.text, Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 10.dp), Type.small, Color.White, 2); notice.undo?.let { TextButton(it, color = Color(0xFF5AC8FA)) { notice.answer.complete(true) } } }
 }
 
 /** What lies under something that is shown above everything. A tap on it closes that. */

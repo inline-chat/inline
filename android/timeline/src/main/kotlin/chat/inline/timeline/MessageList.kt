@@ -64,6 +64,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
         override fun onLayoutCompleted(state: State) { super.onLayoutCompleted(state); down = false; motion.begin(); look() }
     }
     private val rows = Rows()
+    private val under = Under()
     private var by: Drawing? = null
     var skin: Skin? = null
         private set
@@ -88,7 +89,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
         setHasFixedSize(true); clipToPadding = false
         // A bubble that gets smaller is still larger than its row for a moment.
         clipChildren = false
-        addItemDecoration(Under())
+        addItemDecoration(under)
         addOnItemTouchListener(Pull())
         addOnScrollListener(object : OnScrollListener() {
             private var asked = 0
@@ -253,6 +254,9 @@ internal class MessageList(context: Context, private val actions: TimelineAction
 
     private inner class Under : ItemDecoration() {
         private val seen = ArrayList<RowView>()
+        /** Where faces are right now, from top to bottom. */
+        private val shown = ArrayList<ClosedFloatingPointRange<Float>>()
+        fun face(y: Float) = shown.any { y in it }
         override fun onDraw(canvas: Canvas, list: RecyclerView, state: State) {
             val skin = skin ?: return; seen.clear()
             // Also those that are on their way out, which the layout doesn't know any more.
@@ -266,13 +270,13 @@ internal class MessageList(context: Context, private val actions: TimelineAction
 
         /** Beside the last of several messages by the same person, and in sight as long as one of them is. */
         private fun faces(canvas: Canvas) {
-            val drawing = by ?: return; seen.sortByDescending { it.y }; var i = 0
+            val drawing = by ?: return; seen.sortByDescending { it.y }; shown.clear(); var i = 0
             while (i < seen.size) {
                 val low = seen[i++]; val measured = low.measured!!; val face = measured.row.face ?: continue; var top = low
                 while (!top.measured!!.row.first && i < seen.size && seen[i].measured!!.row.let { it.face != null && it.kind == Row.Kind.Message }) top = seen[i++]
                 val floor = height - paddingBottom - dp(6f); val end = if (measured.row.last) low.y + (low.bubble ?: measured.bubble).bottom else floor; val start = top.measured!!.let { if (it.row.first) top.y + it.bubble.top else Float.NEGATIVE_INFINITY }
                 val size = dp(28f); val y = max(min(end, floor) - size, min(start, end - size))
-                val x = if (drawing.rtl) width - dp(8f) - size else dp(8f)
+                val x = if (drawing.rtl) width - dp(8f) - size else dp(8f); shown += (y - dp(6f))..(y + size + dp(6f))
                 if (low.alpha < 1f) canvas.saveLayerAlpha(x, y, x + size, y + size, (low.alpha * 255).toInt())
                 drawing.faces.draw(canvas, face, face.photo?.let { photos.of(it, size.toInt()) }, x, y, size)
                 if (low.alpha < 1f) canvas.restore()
@@ -377,7 +381,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
     private inner class Rows : Adapter<Holder>() {
         var all = emptyList<Measured>()
         override fun getItemCount() = all.size
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(RowView(parent.context, photos, ::touch, ::hold) { actions.touch(it.first, it.second) }.apply { layoutParams = LayoutParams(-1, -2) })
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(RowView(parent.context, photos, ::touch, ::hold, under::face) { actions.touch(it.first, it.second) }.apply { layoutParams = LayoutParams(-1, -2) })
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val measured = all[position]; val view = holder.view
             view.drawing = by; view.measured = shown(measured); view.hidden = held == measured.row.key; paces[measured.row.key]?.let { view.letters = it.letters }
@@ -399,7 +403,7 @@ internal fun wentOut(old: List<Row>, new: List<Row>): Boolean {
     return first.here && old.none { it.key == first.key && (!it.failed || first.failed) } && new.indexOfFirst { it.key == last.key } > 0
 }
 
-internal class RowView(context: Context, private val photos: Drawing.Photos, private val onTouch: (RowView, Spot?) -> Unit, private val onHold: (RowView) -> Boolean, private val onLink: (Pair<Row, Spot>) -> Unit) : View(context) {
+internal class RowView(context: Context, private val photos: Drawing.Photos, private val onTouch: (RowView, Spot?) -> Unit, private val onHold: (RowView) -> Boolean, /** Whether a face is drawn at that height of the list. */ private val onFace: (Float) -> Boolean, private val onLink: (Pair<Row, Spot>) -> Unit) : View(context) {
     var drawing: Drawing? = null
         set(value) { if (field !== value) { field = value; invalidate() } }
     /** While it is on its way to its own size. */
@@ -436,7 +440,7 @@ internal class RowView(context: Context, private val photos: Drawing.Photos, pri
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val measured = measured ?: return false; val drawing = drawing ?: return false
-            spot = drawing.spot(measured, event.x, event.y)
+            spot = drawing.spot(measured, event.x, event.y).takeUnless { it == Spot.Face && !onFace(y + event.y) }
             // Beside the bubble is nothing to touch.
             if (spot == null && !drawing.touches(measured, event.x, event.y)) return false
         }
