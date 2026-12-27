@@ -1299,11 +1299,24 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
       }
       scheduleLingerSweep(after: timing.duration)
     }
+    // A change without its own motion while an earlier one still moves (rows landing during "go to latest"): the rows
+    // it pushed out of the placed ones are still being passed, so they stay where they are until that motion ends.
+    let passingEnd = animates || change.isDisjoint ? nil : contentMotionEnd(at: now)
+    if let passingEnd, let first = layout.placements.first, let last = layout.placements.last {
+      let top = first.y + origin
+      let bottom = last.maxY + origin
+      for (id, slot) in slots where !placed.contains(id) {
+        guard slot.y + slot.height <= top + 0.5 || slot.y >= bottom - 0.5 else { continue }
+        slots[id] = nil
+        lingering[id] = (slot, passingEnd)
+      }
+      scheduleLingerSweep(after: passingEnd - now)
+    }
 
     let leaving = Set(change.removed.map(\.id))
     // Rows leaving the data animate out, unless a far jump's slide carries them (a jump that replaced the loaded window:
     // the old screen is no longer in the data, and still slides out).
-    if carousel == nil {
+    if carousel == nil, passingEnd == nil {
       for id in leaving { if let entry = lingering.removeValue(forKey: id) { slots[id] = entry.slot } }
     }
     for (id, slot) in slots where !placed.contains(id) {
@@ -1623,6 +1636,11 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+
+  /// When the content's running motion ends; nil at rest.
+  func contentMotionEnd(at now: CFTimeInterval) -> CFTimeInterval? {
+    contentTracks.filter { $0.timing.remaining(at: now - $0.start) > 0 }.map { $0.start + $0.timing.duration }.max()
   }
 
   func scheduleLingerSweep(after delay: CFTimeInterval) {

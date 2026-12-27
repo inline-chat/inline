@@ -227,6 +227,8 @@ public final class TimelineListView<ID: Hashable & Sendable>: UIView {
   private var slots: [ID: Slot] = [:]
   /// Rows no longer in the placed window that an animation still shows.
   private var lingering: [ID: (slot: Slot, expiry: CFTimeInterval)] = [:]
+  /// When the last animated change's motion ends.
+  private var contentMovesUntil: CFTimeInterval = 0
   /// Retired slots, hidden but still in the hierarchy with the row view they last held. Adding a view
   /// to a window walks its whole subtree, so a row the host hands back again comes back here.
   private var slotPool: [Slot] = []
@@ -676,9 +678,25 @@ public final class TimelineListView<ID: Hashable & Sendable>: UIView {
       }
       scheduleLingerSweep(after: timing.duration)
     }
+    // A change without its own motion while an earlier one still moves (rows landing during "go to latest"): the rows
+    // it pushed out of the placed ones are still being passed, so they stay where they are until that motion ends.
+    let passes = !animates && !change.isDisjoint && now < contentMovesUntil
+    if passes, let first = layout.placements.first, let last = layout.placements.last {
+      let top = first.y + origin
+      let bottom = last.maxY + origin
+      for (id, slot) in slots where !placed.contains(id) {
+        guard slot.y + slot.height <= top + 0.5 || slot.y >= bottom - 0.5 else { continue }
+        slots[id] = nil
+        lingering[id] = (slot, contentMovesUntil)
+      }
+      scheduleLingerSweep(after: contentMovesUntil - now)
+    }
+    if animates { contentMovesUntil = max(contentMovesUntil, now + timing.duration) }
 
     let leaving = Set(change.removed.map(\.id))
-    for id in leaving { if let entry = lingering.removeValue(forKey: id) { slots[id] = entry.slot } }
+    if !passes {
+      for id in leaving { if let entry = lingering.removeValue(forKey: id) { slots[id] = entry.slot } }
+    }
     for (id, slot) in slots where !placed.contains(id) {
       slots[id] = nil
       if animates, carousel == nil, leaving.contains(id) {
