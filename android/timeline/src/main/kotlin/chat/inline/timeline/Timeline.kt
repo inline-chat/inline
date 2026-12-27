@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -205,7 +206,8 @@ private fun DrawnList(shown: Shown, drawing: Drawing, padding: PaddingValues, on
             with(density) { list.setPadding(0, padding.calculateTopPadding().roundToPx(), 0, padding.calculateBottomPadding().roundToPx()) }
         },
         onRelease = { shown.adapter = null },
-        modifier = modifier,
+        // Compose lets a view draw past its edges, and the rows would show behind the field for writing.
+        modifier = modifier.clipToBounds(),
     )
 }
 
