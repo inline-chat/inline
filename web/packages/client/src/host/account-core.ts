@@ -287,6 +287,7 @@ export class AccountCore implements QueryAccount {
               options.onState()
               this.prefetchHistory()
             },
+            onAccountRepaired: () => this.windows.proveAgain(),
           })
         : undefined
     this.realtime = new RealtimeClient({

@@ -19,6 +19,7 @@ import { READS } from "../transactions/asked"
 import { chatIdForPeer } from "../transactions/dialog-for-peer"
 import { getChats } from "../transactions/get-chats"
 import { getMe } from "../transactions/get-me"
+import { getUserSettings } from "../transactions/get-user-settings"
 import {
   upsertChat,
   upsertDialog,
@@ -115,6 +116,8 @@ export type SyncEngineOptions = {
    * account was made, which the lists would go through one page at a time.
    */
   startFromSnapshot?: boolean
+  /** The account was read again as it is now, over what was here: no chat's messages are known to be complete. */
+  onAccountRepaired?: () => void
 }
 
 type BucketWork = {
@@ -210,6 +213,7 @@ export class SyncEngine {
   private readonly discoveryRetryDelayMs: number
   private readonly onCatchUpChanged?: () => void
   private readonly startFromSnapshot: boolean
+  private readonly onAccountRepaired?: () => void
   private readonly maxRetryAttempts: number
   private readonly onBucketStalled?: (stall: SyncBucketStall) => void
   private readonly workById = new Map<string, BucketWork>()
@@ -264,6 +268,7 @@ export class SyncEngine {
     this.discoveryRetryDelayMs = options.discoveryRetryDelayMs ?? 30_000
     this.onCatchUpChanged = options.onCatchUpChanged
     this.startFromSnapshot = options.startFromSnapshot ?? false
+    this.onAccountRepaired = options.onAccountRepaired
   }
 
   /**
@@ -968,7 +973,7 @@ export class SyncEngine {
   /**
    * The user bucket's snapshot, as `Sync.repairUserBucket` in the Swift
    * engine builds it: a checkpoint of the user sequence taken first, then
-   * the chat list and the current user. The cursor moves to the checkpoint,
+   * the chat list, the current user and their settings. The cursor moves to the checkpoint,
    * so updates that land while the snapshot is fetched are replayed after
    * it (replay is idempotent). The list is complete: a space or chat that was
    * here before and is not in it was lost during the gap (InlineKit's
@@ -978,7 +983,9 @@ export class SyncEngine {
    * two is newer the list does not say. No record may: both can be from before
    * the checkpoint. A list asked for now does, so it is read again.
    *
-   * Not repaired yet: user settings (no model on the web).
+   * On a device that was never read (`targetSeq` 0) there is nothing to
+   * repair: a chat opened meanwhile keeps what its own page proved, and the
+   * settings are asked for by who shows them.
    */
   private async repairUserBucket(
     targetSeq: number,
@@ -1013,7 +1020,8 @@ export class SyncEngine {
     const listed = this.listedCatalog()
     const catalog = getChats()
     const asked = changeRevision(this.db)
-    const [chatsResult, meResult] = await Promise.all([
+    const settings = targetSeq > 0 ? getUserSettings() : undefined
+    const [chatsResult, meResult, settingsResult] = await Promise.all([
       this.readChatList(),
       this.limiter.run(() =>
         this.client.callRpc(
@@ -1022,6 +1030,7 @@ export class SyncEngine {
           { timeoutMs: rpcTimeoutMs },
         ),
       ),
+      settings && this.limiter.run(() => this.client.callRpc(settings.method, settings.input(), { timeoutMs: rpcTimeoutMs })),
     ])
     if (!meResult || meResult.oneofKind !== "getMe") {
       throw new SnapshotRepairRequired("getMe repair failed")
@@ -1031,11 +1040,12 @@ export class SyncEngine {
     await this.commitRepair(key, next, changeRevision(this.db), () => {
       catalog.apply(chatsResult, this.db, asked)
       getMe().apply(meResult, this.db)
+      settings?.apply(settingsResult, this.db)
       // A catalog proves no history interval, and the user bucket's gap may
       // have hidden chat-bucket work: every chat's coverage starts over
       // (InlineKit's root repair does the same).
       for (const chat of chatsResult.getChats.chats) {
-        this.db.resetHistoryCoverage(chatId(chat.id))
+        if (targetSeq > 0) this.db.resetHistoryCoverage(chatId(chat.id))
         listed.chats.delete(chatId(chat.id))
       }
       for (const space of chatsResult.getChats.spaces) listed.spaces.delete(spaceId(space.id))
@@ -1047,6 +1057,7 @@ export class SyncEngine {
       const result = await this.readChatList()
       await this.commitRepair(key, next, changeRevision(this.db), () => catalog.apply(result, this.db, since))
     }
+    if (targetSeq > 0) this.onAccountRepaired?.()
     this.log.debug("sync.bucket.repaired", {
       bucketKind: key.kind,
       chatCount: chatsResult.getChats.chats.length,
@@ -1475,10 +1486,14 @@ export class SyncEngine {
     }, this.discoveryConfirmDelayMs)
   }
 
-  /** Through when things are applied here. Not yet the date to ask from: see `storeHeldDate`. */
+  /**
+   * Through when things are applied here. Not yet the date to ask from: see
+   * `storeHeldDate`. One that could not be stored fails nothing: what it is
+   * for is stored already, and an older date only asks for more.
+   */
   private noteAppliedDate(date: number) {
     this.heldDate = Math.max(this.heldDate, date)
-    return this.storeHeldDate()
+    return this.storeHeldDate().catch((error: unknown) => this.log.warn("sync.date.not_stored", { error }))
   }
 
   /**
@@ -1487,12 +1502,17 @@ export class SyncEngine {
    * known in memory only. So the date waits until discovery has answered on
    * this connection and no bucket is being read, retried or stalled.
    */
-  private storeHeldDate() {
-    if (this.heldDate <= 0 || !this.discoveryAnswered || this.discoveryRound) return this.globalStateTask
-    for (const work of this.workById.values()) if (isUnfinished(work)) return this.globalStateTask
+  private async storeHeldDate() {
+    if (this.heldDate <= 0 || !this.discoveryAnswered || this.discoveryRound) return
+    for (const work of this.workById.values()) if (isUnfinished(work)) return
     const date = this.heldDate
     this.heldDate = 0
-    return this.advanceSyncDate(date)
+    try {
+      await this.advanceSyncDate(date)
+    } catch (error) {
+      this.heldDate = Math.max(this.heldDate, date)
+      throw error
+    }
   }
 
   private advanceSyncDate(date: number) {
