@@ -15,9 +15,10 @@ internal class Wish(
     /** Null: it is deleted. */
     val message: ((Message) -> Message?)? = null,
     val messages: Set<Long> = emptySet(),
-) {
     /** The commit that stored it. What was read before that still needs it, and what is newer knows better. */
-    @Volatile var stored = Long.MAX_VALUE
+    val stored: Long = Long.MAX_VALUE,
+) {
+    fun stored(at: Long) = Wish(chat, dialog, info, message, messages, at)
 }
 
 private fun List<Wish>.of(chat: Long, at: Long) = filter { it.chat == chat && at < it.stored }

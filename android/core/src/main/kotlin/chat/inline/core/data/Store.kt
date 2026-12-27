@@ -245,6 +245,9 @@ class Store(
     internal suspend fun toSend(): List<Long> = whileOpen { tables.toSend() }
     internal suspend fun toSend(chat: Long): OutgoingRow? = whileOpen { tables.toSend(chat) }
 
+    /** Nobody threw it away, and it isn't sent. */
+    internal suspend fun waits(random: Long): Boolean = whileOpen { tables.sending(random) }?.let { it.message == null && !it.failed } == true
+
     /** Tried in vain, or to be tried again as the newest one. Not if it was sent meanwhile. */
     internal suspend fun failed(random: Long, failed: Boolean) = write {
         val row = tables.sending(random) ?: return@write

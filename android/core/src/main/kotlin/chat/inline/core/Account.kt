@@ -30,7 +30,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 /** Someone does something in a chat right now. */
@@ -173,13 +176,15 @@ class Account(
 
     /** Gets everything back to a message. How many there are from it on, or null if it is gone. */
     suspend fun reach(chat: Long, message: Long): Int? {
-        // Someone else brings the newest ones.
-        repeat(100) {
+        var last: Long? = null; var still = 0
+        while (true) {
             val from = store.heldFrom(chat)
-            if (from == null) delay(100) else if (from <= message) return if (store.has(chat, message)) store.count(chat, message) else null
-            else older(chat, from, MOST_MESSAGES)
+            if (from != null && from <= message) return if (store.has(chat, message)) store.count(chat, message) else null
+            // Nothing new for ten seconds: that says nothing about the message.
+            if (from != last) { last = from; still = 0 } else { if (++still > 100) throw ConnectionLost(); delay(100) }
+            // Without any, someone else is bringing the newest ones.
+            if (from != null) older(chat, from, MOST_MESSAGES)
         }
-        return null
     }
 
     // ---- who does what right now ----
@@ -210,11 +215,24 @@ class Account(
     // ---- what the person does with a chat ----
     // All of it shows at once. These return when it is stored, and throw when it came to nothing: then everything is as it was.
 
+    private val turns = ConcurrentHashMap<Long, Mutex>()
+
     /** [bucket] is where the change is kept. Null: nowhere, such as a reaction. */
     private suspend fun wish(wish: Wish, bucket: Bucket?, ask: suspend () -> List<Update>) {
         // Those that are stored aren't needed any more once every screen has read it.
         wishes.update { it.filter { old -> old.stored > store.at - 50 } + wish }
-        try { val updates = ask(); if (bucket != null) engine.changed(bucket, updates) else engine.stored(updates); wish.stored = store.at } catch (trouble: Throwable) { wishes.update { it - wish }; throw trouble }
+        try {
+            val began = clock()
+            // In the order they were done, or the first of two opposite ones could reach the server last.
+            val updates = turns.getOrPut(wish.chat) { Mutex() }.withLock {
+                // The one before it may have waited for a connection in vain, and this one with it.
+                if (engine.link.value != Link.Online && clock() - began >= WAITED_ENOUGH) throw ConnectionLost()
+                ask()
+            }
+            if (bucket != null) engine.changed(bucket, updates) else engine.stored(updates)
+            // As a new one: whoever read the stored change before this hears that it isn't needed any more.
+            val stored = wish.stored(store.at); wishes.update { all -> all.map { if (it === wish) stored else it } }
+        } catch (trouble: Throwable) { wishes.update { it - wish }; throw trouble }
     }
 
     /** How the store takes a chat and its dialog as they are now. */
@@ -283,11 +301,17 @@ class Account(
         return chat
     }
 
-    /** One that was made, never named, and never written in goes again when the person leaves it. */
-    suspend fun tidy(chat: Long) {
-        val now = store.chat(chat).first().value ?: return
-        val empty = now.chat.untitled == true && now.chat.parent_message_id == null && now.newest == null && now.chat.created_by == store.self.first()?.id && store.heldFrom(chat) == 0L && store.lines(chat, 1).first().value.lines.isEmpty()
-        if (empty) delete(chat)
+    /** One that was made, never named, and never written in goes again when the person leaves it. [begun]: something is written that wasn't sent. */
+    suspend fun tidy(chat: Long, begun: () -> Boolean = { false }) {
+        if (begun() || !empty(chat)) return
+        // Someone else can have written in it, and this phone doesn't know yet. Only the server can say that it is empty.
+        val there = engine.call(RpcCall(Method.GET_CHAT, getChat = GetChatInput(store.peer(chat))), again = false).getChat?.chat ?: return
+        if ((there.last_msg_id ?: 0L) == 0L && !begun() && empty(chat)) delete(chat)
+    }
+
+    private suspend fun empty(chat: Long): Boolean {
+        val now = store.chat(chat).first().value ?: return false
+        return now.chat.untitled == true && now.chat.parent_message_id == null && now.newest == null && now.chat.created_by == store.self.first()?.id && store.heldFrom(chat) == 0L && store.lines(chat, 1).first().value.lines.isEmpty()
     }
 
     /** The chat with someone. The server makes one if there is none. */
@@ -339,10 +363,10 @@ class Account(
 
     // ---- looking for something ----
 
-    suspend fun people(words: String): List<User> = engine.call(RpcCall(Method.SEARCH_USERS, searchUsers = SearchUsersInput(words, limit = 20))).searchUsers!!.users.also { found -> store.put(found.map { it.copy(min = true) }) }
+    suspend fun people(words: String): List<User> = engine.call(RpcCall(Method.SEARCH_USERS, searchUsers = SearchUsersInput(words, limit = 20))).searchUsers!!.users.distinctBy { it.id }.also { found -> store.put(found.map { it.copy(min = true) }) }
 
     suspend fun messages(words: String, chat: Long? = null): List<Found> =
-        engine.call(RpcCall(Method.SEARCH_MESSAGES_GLOBAL, searchMessagesGlobal = SearchMessagesGlobalInput(words, peer_id = chat?.let { store.peer(it) }, limit = 30, include_archived = true))).searchMessagesGlobal!!.hits.map { hit ->
+        engine.call(RpcCall(Method.SEARCH_MESSAGES_GLOBAL, searchMessagesGlobal = SearchMessagesGlobalInput(words, peer_id = chat?.let { store.peer(it) }, limit = 30, include_archived = true))).searchMessagesGlobal!!.hits.distinctBy { it.chat_id to it.message_id }.map { hit ->
             val part = hit.excerpts.firstOrNull(); Found(hit.chat_id, hit.message_id, hit.from_user_id, hit.date, part?.text.orEmpty(), part?.highlights.orEmpty().map { it.offset until it.offset + it.length })
         }
 
@@ -377,8 +401,10 @@ class Account(
         while (true) {
             try {
                 engine.link.first { it == Link.Online }
-                // Sending the same number twice is one message, so a lost answer is no reason to hold back.
-                val updates = engine.call(RpcCall(Method.SEND_MESSAGE, sendMessage = SendMessageInput.ADAPTER.decode(row.content))).sendMessage?.updates.orEmpty()
+                // It can have been thrown away while there was no connection.
+                if (!store.waits(row.random)) return
+                // Sending the same number twice is one message, so a lost answer is no reason to hold back. Each time only after another look above.
+                val updates = engine.call(RpcCall(Method.SEND_MESSAGE, sendMessage = SendMessageInput.ADAPTER.decode(row.content)), again = false).sendMessage?.updates.orEmpty()
                 val named = updates.filter { it.update_message_id?.random_id == row.random }
                 if (named.isEmpty()) return stubbornly { store.failed(row.random, true) }
                 store.store(listOf(Step(null, 0, 0, named)))
@@ -428,5 +454,6 @@ class Account(
         const val MOST_MESSAGES = 100
         const val MESSAGE_COMES_BACK = 10_000L
         const val STILL_DOING = 6_000L
+        const val WAITED_ENOUGH = 30_000L
     }
 }

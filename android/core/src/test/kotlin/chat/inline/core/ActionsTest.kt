@@ -65,6 +65,33 @@ class ActionsTest {
         assertTrue(team().pinned); assertNull(trouble); wait(70); assertFalse(team().pinned); assertTrue(trouble is ConnectionLost)
     }
 
+    @Test fun `what is done one after the other reaches the server in that order`() = world {
+        start(); wait(); val answers = ArrayList<() -> Unit>(); server.later = { answers += it }
+        fun asked() = server.calls.count { it == Method.UPDATE_DIALOG_ORDER }
+        test.backgroundScope.launch { account.pin(TEAM, true) }; wait(1); test.backgroundScope.launch { account.pin(TEAM, false) }; wait(1)
+        // The second one shows at once, and is asked when the first has its answer.
+        assertFalse(team().pinned); assertEquals(1, asked())
+        server.later = { it() }; answers.toList().forEach { it() }; wait(); assertEquals(2, asked()); assertFalse(team().pinned); assertEquals(false, server.dialog(TEAM).pinned)
+    }
+
+    @Test fun `several without a connection are all taken back after a minute`() = world {
+        start(); wait(); away(); val troubles = ArrayList<CallFailed>()
+        repeat(3) { i -> test.backgroundScope.launch { try { account.pin(TEAM, i % 2 == 0) } catch (failed: CallFailed) { troubles += failed } } }
+        wait(); assertTrue(team().pinned); wait(70); assertEquals(3, troubles.size); assertFalse(team().pinned)
+    }
+
+    @Test fun `what was thrown away without a connection isn't sent`() = world {
+        start(); wait(); away(); account.send(TEAM, "no"); account.send(TEAM, "yes"); wait()
+        account.discard(lines(TEAM).lines.single { it.message.message == "no" }.key); wait(90); back(10)
+        assertEquals(listOf("yes"), server.messages(TEAM).map { it.second }); assertEquals(listOf("yes"), texts(TEAM))
+    }
+
+    @Test fun `whoever looks at a message sees what the server made of an edit`() = world {
+        val mine = server.post(TEAM, server.me.id, "helo"); start(); wait(); test.backgroundScope.launch { account.watch(TEAM) }; wait()
+        val seen = ArrayList<Long?>(); test.backgroundScope.launch { account.lines(TEAM, 50).collect { seen += it.lines.last().message.edit_date } }; wait(); assertNull(seen.last())
+        account.edit(TEAM, mine.id, "hello"); wait(); assertTrue(seen.last() != null)
+    }
+
     @Test fun `messages are edited, deleted and answered with an emoji at once`() = world {
         val mine = server.post(TEAM, server.me.id, "helo"); val hi = server.post(TEAM, BOB, "hi"); start(); wait(); test.backgroundScope.launch { account.watch(TEAM) }; wait()
         assertEquals(listOf("hello", "hi").let { it to it }, quickly({ account.edit(TEAM, mine.id, "hello") }) { texts(TEAM) })
@@ -84,6 +111,17 @@ class ActionsTest {
         val named = account.create(); test.backgroundScope.launch { account.watch(named) }; wait(); account.rename(named, "Plans", "🗓️"); account.tidy(named); assertEquals("Plans", account.chat(named).first()?.chat?.title); assertEquals("🗓️", server.emoji(named))
         account.rename(named, "Plans", ""); assertEquals(null to null, account.chat(named).first()?.chat?.emoji to server.emoji(named)?.ifEmpty { null })
         assertTrue(problems.isEmpty(), problems.toString())
+    }
+
+    @Test fun `a new thread stays when something is in it that isn't here yet`() = world {
+        start(); wait(); val new = account.create(); test.backgroundScope.launch { account.watch(new) }; wait(); account.tidy(new) { true }; assertTrue(new in server.ours())
+        away(); server.post(new, BOB, "hi"); val tidying = test.backgroundScope.launch { account.tidy(new) }; wait(); back(10)
+        assertTrue(tidying.isCompleted); assertTrue(new in server.ours()); assertEquals(listOf("hi"), texts(new))
+    }
+
+    @Test fun `without a connection nobody says that a message is deleted`() = world {
+        val old = server.post(TEAM, BOB, "old"); repeat(3) { server.post(TEAM, BOB, "line $it") }; start(); wait(); away()
+        assertFailsWith<ConnectionLost> { account.reach(TEAM, old.id) }
     }
 
     @Test fun `one finds people and what was written, and gets there`() = world {
