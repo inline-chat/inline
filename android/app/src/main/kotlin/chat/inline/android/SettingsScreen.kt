@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import chat.inline.core.engine.Link
 import chat.inline.protocol.AccountSession
 import chat.inline.ui.Avatar
 import chat.inline.ui.Card
@@ -103,7 +104,8 @@ fun MeScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
 @Composable
 fun DevicesScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
     val words = LocalWords.current; val account = inline.account; var all by remember { mutableStateOf<List<AccountSession>?>(null) }; var failed by remember { mutableStateOf(false) }; var ending by remember { mutableStateOf<AccountSession?>(null) }
-    LaunchedEffect(Unit) { failed = !quietly { all = account.sessions() } }
+    // Again when the connection is back, until they are there.
+    val link by account.link.collectAsStateWithLifecycle(); LaunchedEffect(link) { if (all == null && (link == Link.Online || !failed)) { failed = false; failed = !quietly { all = account.sessions() } } }
     Cards(words[R.string.devices], way::back) {
         val now = all
         if (failed) Text(words[R.string.no_connection], Modifier.padding(40.dp), color = Inline.colors.quiet, align = TextAlign.Center)
