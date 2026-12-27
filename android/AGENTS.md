@@ -2,8 +2,9 @@
 
 ## Scope
 
-- `android/` is the native Android app. It is early: signing in, the chat list, reading and sending text work. Nothing is released.
+- `android/` is the native Android app. It is early: signing in, chats, threads, search, info, settings and everything one does with a message in text work. Nothing is released.
 - Kotlin and Jetpack Compose, Android 11 and later (`minSdk` 30). The database, networking and lists are the platform's own or ours, never a cross-platform toolkit.
+- **It looks like our iPhone app**, number by number where that has a number, with what Android people expect where the two differ: the back gesture, the phone's own keyboard, text sizes and languages. Every part of the look is our own, in `:ui`. No blur and no light effects.
 - The stack is decided (December 27, 2026): Compose for screens, a message list we draw ourselves in a RecyclerView, Room with our own change signals, Wire, and connection and sync in Kotlin. Why, with measurements: `../../secret-sauce/.context/2026-12-26-android-stack-decision.md` (private, path from `android/`).
 
 ## Setup
@@ -30,20 +31,24 @@ From the repository root, `bun run android <command>`:
 
 `bun run android run -Pinline.server=https://…` builds the debug app for another server.
 
+The debug app has two made-up languages, which show what isn't ready for real ones: `en-XA` is long, `ar-XB` goes from right to left. `adb shell cmd locale set-app-locales chat.inline.android.debug --locales ar-XB` turns one on, and the same without a language turns it off.
+
 ## Modules
 
 | Module | What it is |
 | --- | --- |
 | `:protocol` | Kotlin classes made by Wire from `../proto/core.proto` while building. Nothing is checked in. |
 | `:core` | Everything that isn't a screen: connection, sync, database, sending, signing in. Plain Kotlin without Android, so its tests need no phone. `src/testFixtures` has a pretend server, which the demo account uses too. |
+| `:ui` | Our UI library: colors, text sizes, bars, buttons, rows, fields, menus, questions, notices, swipes, faces. It knows nothing about chats. The debug and demo apps show all of it under Settings, Parts. |
 | `:timeline` | The message list. It gets finished `Row`s and knows neither the core nor the protocol. |
-| `:app` | Screens in Compose, the phone's network state, the key store. |
+| `:app` | Screens in Compose, the phone's network state, the key store, and all words (`Words`). |
 
 Dependencies are passed by hand: `App` makes one `Core`, which makes one `Account` for whoever is signed in. There is no injection framework.
 
 Inside `:core`:
 
 - `Account` is all the app sees: flows to show, and suspending functions to do something.
+- What a person does to a chat or a message is a `Wish`: it shows at once, laid over what the database says, and is taken back when the server says no. The database only ever has what the server said.
 - `engine/Engine` talks to the server and decides what to ask. It never stores: what must be kept goes to the `Ledger`, which commits changes together with the position they belong to.
 - `engine/secure` is Realtime V3: our own encryption inside TLS, with a key per phone. `ChoosingTransport` uses it once the phone has keys and Realtime V2 until then, and gets the keys while V2 is connected. `SecureTransport` opens a connection and `Talk` is the conversation on it; `Handshake`, `Record` and `Carrier` are the bytes. Nothing above `Transport` knows which one is used. The app's log says it (`realtime: V3`).
 - `engine/Sync` finds the chats that became ours by going through the server's list, since no change names the threads in them. It stores them with their newest message only; opening a chat brings the rest. A direct chat started on another device isn't announced as one: it is found by the first message or change that names its person.
@@ -61,13 +66,14 @@ Inside `:core`:
 - **Motion** (`Motion`): RecyclerView says where each row was and where it is now, and every row, bubble edge and new line goes there on the iPhone app's spring, by one clock. Layout is always the final one. Nothing waits for an animation, and a change in the middle of one adds to it.
 - **Sending**: the row starts as the field for writing, with the words where they were written, and becomes the bubble. The field is cleared when the list takes the words (`take`), so they are never gone in between.
 - **Growing answers** (`Pace`): an edit that adds to a message is shown letter by letter at the speed the edits come in, and the bubble grows a line at a time. Any other edit shows at once.
+- **Right to left**: `Drawing` works everything out as if the phone were read from left to right, and turns it around (`turned`) when it draws and when it is touched. Text goes the way it is written, whatever the phone's language is. The time and its check mark keep their order.
 - With "Remove animations" on in the phone's settings, all of it is off.
 - Rows reach the list straight from the database's flow and not by way of a screen's state, which costs 40 ms.
 
 ## Rules
 
 - **What is on the phone shows in the first frame.** No spinner for something that is stored. Screens read the database and never wait for the network.
-- **The main list is the iPhone's inbox**: chats that are open and neither archived nor hidden. A chat nobody opened stays out, or the list fills up with every thread of a space. The app doesn't ask the server for such a chat by itself either, because that adds it to the person's lists on all devices.
+- **Open is the iPhone's inbox**: chats that are open and neither archived nor hidden. All Chats has the others too, and archived ones in a place of their own. The app never asks the server by itself for a chat that isn't in the person's lists, because that adds it to them on all devices.
 - **One transaction.** A change and the position that says it is stored are committed together. Never move a position without its changes.
 - **Kotlin owns the database**, and the connection and sync. What replaces a part of the engine hands bytes over and stores nothing. The keys for V3 go through `Keys`, which the app keeps.
 - **Sending is durable.** Once Send is tapped the message reaches `outgoing`, also when the screen goes away, and leaves it in the transaction that stores the server's version. It keeps one key all the way, so its row never blinks.
@@ -75,7 +81,8 @@ Inside `:core`:
 - **Links** open only `https`, `http` and `mailto`: whoever writes a message picks the address.
 - **Secrets**: the session token and the keys for V3 are sealed with a key from the Android key store and never go to a log, an error's text or a backup. Keys are kept before they are used, and nothing is kept after signing out.
 - **V3 does what the iPhone app does**, also about when to go back to V2. Anything a server sends that isn't exactly right ends the connection. A check that is missing is a hole, so take none out without the same change in the other clients.
-- A new dependency, permission or use of Google's services is for the maintainer to decide.
+- **As few libraries as possible, our own code first.** What we use: Compose's foundation without Material, Navigation 3, RecyclerView, Room, SQLite, Wire, OkHttp, coroutines. A new one, a permission or a use of Google's services is for the maintainer to decide.
+- **No words in the code.** They are in `strings.xml`, with a note where a translator can't know what is meant. Numbers, dates and sizes go through `Words`, and rows use start and end instead of left and right.
 - No protocol or server change from here without asking. Name one that would help and go on without it.
 
 ## Database
@@ -101,7 +108,7 @@ Inside `:core`:
 
 ## Tests
 
-- `AccountTest`: what a person does, against the pretend server. `TroubleTest`: networks, disks and servers that fail. `StoreTest`: the rules in `Writing`. `NetworkTest`: real sockets. `RowsTest` (in `:app`): messages to rows. `RowTest` and `MotionTest` (in `:timeline`): when the list moves, how, and links for a screen reader.
+- `AccountTest` and `ActionsTest`: what a person does, against the pretend server. `TroubleTest`: networks, disks and servers that fail. `StoreTest`: the rules in `Writing`. `NetworkTest`: real sockets. `RowsTest` and `ScreensTest` (in `:app`): messages to rows, and what the lists show. `RowTest` and `MotionTest` (in `:timeline`): when the list moves, how, and links for a screen reader.
 - `RandomSyncTest` lets things happen in any order while the connection fails in every way we know, and then compares both sides. After touching sync, storage or sending, run more rounds: `INLINE_SEEDS=2000 bun run android test '*RandomSyncTest*'`. A failure names its seed, and `INLINE_FIRST=7 INLINE_SEEDS=7` runs that one again. `INLINE_THREADS=2` leaves room for others on a busy computer. A new kind of change belongs in it.
 - `PretendServer` behaves like the real one, including what that leaves out. When the two differ, fix the pretend one first and let a test fail.
 - `bun run verify run android-core` plays a new person on a phone against the real server with a scratch database, once over Realtime V2 and once over V3. `VERIFY_DB=<name>` uses another database, for when a sibling worktree has newer migrations. CI doesn't run it.
@@ -110,8 +117,6 @@ Inside `:core`:
 
 ## Not here yet
 
-Photos, files and voice (shown as a word), link previews, mentions that open, pinned messages, members, folders, drafts, translation, search, notifications, signing in with a phone number or Google, picking a username, bare addresses like `inline.chat` as links, date lines, a real icon.
+Sending photos, files and voice, playing voice and video in the app, link previews, mentions that open, pinned messages, forwarding, folders, translation, notifications, links that open the app, signing in with a phone number or Google, bare addresses like `inline.chat` as links, other languages than English.
 
 **Realtime V3 for everyone.** The app can do it and asks for keys, but the server gives them to iPhone and Mac sessions only (`server/src/modules/inlineProtocol/upgradeSession.ts`). Until it takes `android` too, the app stays on V2.
-
-There is no way yet to open or close a chat, or to find one that isn't in the main list: archived ones, closed ones, and threads of a space that the person never opened. They belong in a place of their own, not in the main list.
