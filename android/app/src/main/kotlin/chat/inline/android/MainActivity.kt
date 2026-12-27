@@ -2,29 +2,47 @@ package chat.inline.android
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
-import chat.inline.timeline.Look
+import chat.inline.ui.Inline
+import chat.inline.ui.InlineTheme
+import chat.inline.ui.LocalPictures
+import chat.inline.ui.NoticePlace
+import chat.inline.ui.TabBarHeight
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -35,49 +53,88 @@ class MainActivity : ComponentActivity() {
         // For scripts: opens the made-up account if there is no other and a chat in it. Does nothing in release builds.
         if (savedInstanceState == null && demo != null && intent.getBooleanExtra("demo", false)) lifecycleScope.launch { demo?.invoke(core) }
         val first = if (demo != null) intent.getLongExtra("chat", 0).takeIf { it != 0L } else null
-        setContent { Theme { Root(core, first) } }
-    }
-}
-
-private data object ChatsKey : NavKey
-private data class ChatKey(val id: Long) : NavKey
-
-@Composable
-private fun Root(core: Core, first: Long?) {
-    val state by core.state.collectAsStateWithLifecycle()
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        when (val now = state) {
-            Core.State.Starting -> Unit
-            Core.State.SignedOut -> SignInScreen(core)
-            Core.State.Nameless -> NameScreen(core)
-            is Core.State.SignedIn -> SignedIn(core, now, first)
+        setContent {
+            val chosen by core.dark.collectAsStateWithLifecycle(); val dark = chosen ?: isSystemInDarkTheme(); val words by core.words.collectAsStateWithLifecycle()
+            // The clock and the phone's own buttons are on top of our background, without one of theirs.
+            DisposableEffect(dark) { (if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)).let { enableEdgeToEdge(it, it) }; onDispose {} }
+            InlineTheme(dark) { CompositionLocalProvider(LocalWords provides words, LocalPictures provides core.photos) { Root(core, first) } }
         }
     }
 }
 
+val LocalWords = staticCompositionLocalOf<Words> { error("there are no words") }
+
+/** A page. As text it survives turning the phone, and Android ending the app in the background. */
+sealed interface Place : NavKey {
+    data object Home : Place
+    data object Archive : Place
+    data class Chat(val id: Long, /** To go to in it. */ val message: Long? = null) : Place
+    data class Info(val chat: Long) : Place
+    data class Add(val chat: Long) : Place
+    data object Settings : Place
+    data object Me : Place
+    data object Look : Place
+    data object Devices : Place
+    data object Parts : Place
+
+    companion object {
+        private val plain = listOf(Home, Archive, Settings, Me, Look, Devices, Parts)
+        fun text(it: Place) = when (it) { is Chat -> "chat ${it.id}"; is Info -> "info ${it.chat}"; is Add -> "add ${it.chat}"; else -> it.toString() }
+        fun of(text: String): Place? { val id = text.substringAfter(' ', "").toLongOrNull() ?: 0; return when (text.substringBefore(' ')) { "chat" -> Chat(id); "info" -> Info(id); "add" -> Add(id); else -> plain.find { it.toString() == text } } }
+    }
+}
+
+/** The pages that lie over each other. */
+@Stable class Way(first: List<Place>) {
+    val places = mutableStateListOf<Place>().apply { addAll(first.ifEmpty { listOf(Place.Home) }) }
+    fun go(to: Place) {
+        // A chat that is open further down is the same one.
+        val at = if (to is Place.Chat) places.indexOfFirst { it is Place.Chat && it.id == to.id } else places.indexOf(to)
+        if (at < 0) places += to else { if (at < places.size - 1) places.removeRange(at + 1, places.size); if (places[at] != to) places[at] = to }
+    }
+    fun back() { if (places.size > 1) places.removeAt(places.size - 1) }
+    /** Back to the lists, such as when a chat is gone. */
+    fun home() { if (places.size > 1) places.removeRange(1, places.size) }
+    companion object { val saver = listSaver<Way, String>({ way -> way.places.map(Place::text) }, { Way(it.mapNotNull(Place::of)) }) }
+}
+
 @Composable
-private fun SignedIn(core: Core, state: Core.State.SignedIn, first: Long?) {
-    val account = state.account
-    // Survives turning the phone, and Android ending the app in the background.
-    var open by rememberSaveable(account) { mutableStateOf(first) }
-    val keys = remember(open) { listOfNotNull(ChatsKey, open?.let(::ChatKey)) }
+private fun Root(core: Core, first: Long?) {
+    val state by core.state.collectAsStateWithLifecycle()
+    Box(Modifier.fillMaxSize().background(Inline.colors.background)) {
+        when (val now = state) {
+            Core.State.Starting -> Unit
+            Core.State.SignedOut -> SignInScreen(core)
+            Core.State.Nameless -> NameScreen(core)
+            is Core.State.SignedIn -> Pages(core, now, first)
+        }
+        NoticePlace(core.notices, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(horizontal = 16.dp).padding(bottom = TabBarHeight + 22.dp))
+    }
+}
+
+/** As fast as a message flies: it settles without swinging. */
+private val glide = spring(1f, 555f, IntOffset.VisibilityThreshold)
+
+@Composable
+private fun Pages(core: Core, inline: Core.State.SignedIn, first: Long?) {
+    val way = rememberSaveable(inline.account, saver = Way.saver) { Way(listOfNotNull(Place.Home, first?.let { Place.Chat(it) })) }
+    val side = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+    // The page below moves a little, too.
+    val back = ContentTransform(slideInHorizontally(glide) { -side * it / 4 }, slideOutHorizontally(glide) { side * it }, targetContentZIndex = -1f)
     NavDisplay(
-        backStack = keys,
-        onBack = { open = null },
+        backStack = way.places, onBack = way::back,
+        transitionSpec = { slideInHorizontally(glide) { side * it } togetherWith slideOutHorizontally(glide) { -side * it / 4 } }, popTransitionSpec = { back }, predictivePopTransitionSpec = { back },
         entryProvider = entryProvider {
-            entry<ChatsKey> { ChatsScreen(core, account, state.chats) { open = it } }
-            entry<ChatKey> { ChatScreen(account, it.id) { open = null } }
+            entry<Place.Home> { HomeScreen(core, inline, way) }
+            entry<Place.Archive> { ArchiveScreen(inline, way) }
+            entry<Place.Chat>(clazzContentKey = { "chat ${it.id}" }) { ChatScreen(core, inline, it.id, it.message, way) }
+            entry<Place.Info> { InfoScreen(inline, it.chat, way) }
+            entry<Place.Add> { AddScreen(inline, it.chat, way) }
+            entry<Place.Settings> { SettingsScreen(core, inline, way) }
+            entry<Place.Me> { MeScreen(core, inline, way) }
+            entry<Place.Look> { LookScreen(core, way) }
+            entry<Place.Devices> { DevicesScreen(core, inline, way) }
+            entry<Place.Parts> { parts?.invoke(way::back) }
         },
     )
 }
-
-@Composable
-private fun Theme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme(); val look = look(dark)
-    val background = Color(look.background); val surface = Color(look.incoming); val text = Color(look.text); val quiet = Color(look.quiet); val accent = Color(look.name)
-    val scheme = if (dark) darkColorScheme(primary = accent, background = background, surface = background, surfaceContainer = surface, surfaceVariant = surface, onBackground = text, onSurface = text, onSurfaceVariant = quiet, onPrimary = background)
-    else lightColorScheme(primary = accent, background = background, surface = background, surfaceContainer = surface, surfaceVariant = surface, onBackground = text, onSurface = text, onSurfaceVariant = quiet)
-    MaterialTheme(scheme, content = content)
-}
-
-fun look(dark: Boolean) = if (dark) Look.Dark else Look.Light

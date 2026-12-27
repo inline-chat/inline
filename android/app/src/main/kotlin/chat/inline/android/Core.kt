@@ -2,6 +2,7 @@ package chat.inline.android
 
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
@@ -18,15 +19,17 @@ import chat.inline.core.Session
 import chat.inline.core.SignIn
 import chat.inline.core.SignInFailed
 import chat.inline.core.data.InlineDatabase
-import chat.inline.core.data.Listed
 import chat.inline.core.data.Store
+import chat.inline.core.engine.CallFailed
 import chat.inline.core.engine.Conditions
 import chat.inline.core.engine.Connection
+import chat.inline.core.engine.ConnectionLost
 import chat.inline.core.engine.Engine
 import chat.inline.core.engine.Link
 import chat.inline.core.engine.PlainTransport
 import chat.inline.core.engine.Transport
 import chat.inline.protocol.ConnectionInit
+import chat.inline.ui.Notices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,8 +41,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -52,6 +53,7 @@ import java.util.UUID
 class InlineApp : Application() {
     val core by lazy { Core(this) }
     override fun onCreate() { super.onCreate(); core.start() }
+    override fun onConfigurationChanged(new: Configuration) { super.onConfigurationChanged(new); core.reword() }
 }
 
 /** Everything that lives as long as the app does, put together by hand. */
@@ -61,12 +63,31 @@ class Core(private val context: Context) {
         data object SignedOut : State
         /** Signed in to a new account, which needs a name first. */
         data object Nameless : State
-        class SignedIn(val account: Account, /** As it was last, at once. */ val chats: StateFlow<List<Listed>>) : State
+        class SignedIn(val account: Account, val lists: Lists, val drafts: Drafts, private val work: CoroutineScope, private val core: Core) : State {
+            /** Does something that goes on also when its screen is gone. If it comes to nothing, it says so. */
+            fun act(work: suspend Account.() -> Unit): Job = this.work.launch {
+                try { account.work() } catch (failed: CallFailed) { core.notices.show(core.words.value[if (failed is ConnectionLost) R.string.no_connection else R.string.refused]) }
+            }
+            /** The same, for what can be taken back. */
+            fun act(done: Int, undo: suspend Account.() -> Unit, work: suspend Account.() -> Unit) {
+                val doing = act(work)
+                this.work.launch { val words = core.words.value; if (core.notices.show(words[done], words[R.string.undo])) { doing.join(); act(undo) } }
+            }
+        }
     }
     private class Open(val account: Account, val store: Store, /** Everything that runs for it. */ val work: CoroutineScope)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val http = OkHttpClient()
+    private val http = OkHttpClient.Builder().apply { madeUpPictures?.let(::addInterceptor) }.build()
+    val words = MutableStateFlow(Words(context))
+    val notices = Notices()
+    val photos = Photos(context.cacheDir, http, scope)
+    private val settings by lazy { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    /** Light or dark, whatever the phone is. Null: as the phone. */
+    val dark by lazy { MutableStateFlow(if (settings.contains("dark")) settings.getBoolean("dark", false) else null) }
+    fun dark(new: Boolean?) { dark.value = new; settings.edit { if (new == null) remove("dark") else putBoolean("dark", new) } }
+    /** What the server knows this version as. */
+    val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     private val secrets by lazy { Secrets(context) }
     private val conditions = MutableStateFlow(Conditions(null, false))
     private val _state = MutableStateFlow<State>(State.Starting)
@@ -153,11 +174,14 @@ class Core(private val context: Context) {
             if (account.link.value == Link.Refused) scope.launch { change { if (open?.account === account) leave(toEnd = false) } }
         }
         open = Open(account, store, work)
-        _state.value = State.SignedIn(account, account.chats.stateIn(work, SharingStarted.WhileSubscribed(), emptyList()))
+        val drafts = Drafts(context.getSharedPreferences(if (name == null) "drafts-demo" else DRAFTS, Context.MODE_PRIVATE))
+        _state.value = State.SignedIn(account, Lists(account, drafts.all, words, work), drafts, work, this)
     }
 
     /** Ends the session and removes everything of the account from the phone. */
     suspend fun signOut() = change { leave(toEnd = true) }
+    /** For a screen that is gone when it is done. */
+    fun leave() { scope.launch { signOut() } }
 
     private suspend fun leave(toEnd: Boolean) {
         val old = open; val real = session != null
@@ -171,6 +195,7 @@ class Core(private val context: Context) {
 
     private fun removeDatabases(but: Long? = null) {
         // With the files SQLite and Room keep beside them.
+        if (but == null) { context.deleteSharedPreferences(DRAFTS); photos.clear() }
         for (name in context.databaseList()) if (name.startsWith("account-") && !name.startsWith("account-$but.db")) context.getDatabasePath(name).delete()
     }
 
@@ -183,10 +208,14 @@ class Core(private val context: Context) {
             override fun onLost(network: Network) = conditions.update { if (it.network == network.networkHandle) it.copy(network = null) else it }
         })
         ProcessLifecycleOwner.get().lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) reword()
             if (event == Lifecycle.Event.ON_START) conditions.update { it.copy(visible = true) }
             if (event == Lifecycle.Event.ON_STOP) conditions.update { it.copy(visible = false) }
         })
     }
 
-    private companion object { const val LAYER = 2 }
+    /** The phone's language or its clock is another one now. */
+    fun reword() { val new = Words(context); if (new.times != words.value.times || new.locale != words.value.locale) words.value = new }
+
+    private companion object { const val LAYER = 2; const val DRAFTS = "drafts" }
 }
