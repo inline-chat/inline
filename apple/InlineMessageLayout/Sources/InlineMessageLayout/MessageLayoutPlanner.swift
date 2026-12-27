@@ -169,10 +169,17 @@ public enum MessageLayoutPlanner {
 
     if isEmoji {
       placement = .overlay
-      reactionsTop = flow.isEmpty ? 0 : text.size.height + m.emojiReactionsSpacing
       contentWidth = grid.ceil(max(text.size.width, flow.size.width, footerWidth))
-      footerTop = max(0, text.size.height - footerHeight)
-      contentHeight = flow.isEmpty ? text.size.height : reactionsTop + flow.size.height
+      // The pill takes a corner of the last emoji. One that would hide the emoji (a "Sent via" label, the time at the
+      // largest text sizes or on small emoji) goes under them.
+      let lastWidth = text.lastLine?.width ?? 0
+      let reachesLast = lastWidth + footerWidth > contentWidth
+      let hidesLast = footerWidth >= lastWidth || footerHeight > (text.lastLine?.frame.height ?? 0) * 0.4
+      let isUnder = reachesLast && hidesLast
+      footerTop = isUnder ? text.size.height + m.timeRowSpacing : max(0, text.size.height - footerHeight)
+      let emojiBottom = isUnder ? footerTop + footerHeight : text.size.height
+      reactionsTop = flow.isEmpty ? 0 : emojiBottom + m.emojiReactionsSpacing
+      contentHeight = flow.isEmpty ? emojiBottom : reactionsTop + flow.size.height
       alignedText = text.aligned(toWidth: text.size.width)
     } else if overlaysMedia {
       placement = .overlay

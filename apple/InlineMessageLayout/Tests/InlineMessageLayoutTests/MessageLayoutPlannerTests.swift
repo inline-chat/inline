@@ -215,6 +215,25 @@ struct MessageLayoutPlannerTests {
     #expect(time.width >= layout.time.size.width + metrics.timeOverlayPadding.width * 2)
   }
 
+  @Test("A label or time that would hide large emoji goes under them, above the reactions", arguments: [false, true])
+  func emojiUnderPill(outgoing: Bool) throws {
+    var via = Fixtures.message(
+      "😀", outgoing: outgoing, reactions: [.init(id: "👍", size: CGSize(width: 52, height: 26))], emoji: true
+    )
+    via.footer.time = Fixtures.text("Sent via Claude Code · 10:04", font: Fixtures.font(11))
+    var large = Fixtures.message("😀😀", outgoing: outgoing, emoji: true)
+    large.footer.time = Fixtures.text("10:04", font: Fixtures.font(32))
+    for input in [via, large] {
+      let layout = MessageLayoutPlanner.layout(input)
+      let text = try #require(layout.frame(.text))
+      let time = try #require(layout.frame(.time))
+      #expect(layout.timePlacement == .overlay)
+      #expect(time.minY >= text.maxY)
+      #expect(time.maxY <= layout.size.height)
+      if let reaction = layout.frame(.reaction("👍")) { #expect(reaction.minY >= time.maxY) }
+    }
+  }
+
   @Test("A reserved footer keeps the same geometry and only hides the time")
   func reservedFooter() {
     let visible = MessageLayoutPlanner.layout(Fixtures.message("Streaming"))
