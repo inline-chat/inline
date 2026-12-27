@@ -47,10 +47,14 @@ class VectorsTest {
     @Test fun `a handshake with a changed answer fails`() = runBlocking {
         val vector = all.at("handshakeTranscripts").at("temporary"); val server = ServerKey(vector.hex("rsaModulusHex"), vector.hex("rsaExponentHex"))
         val answers = vector.list("responseHex").map { it.jsonPrimitive.content.hexToByteArray() }
-        for (step in 0..2) for (at in answers[step].indices step if (step == 1) 37 else 1) {
-            var now = 0; val changed = answers[step].copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() }
-            // The number to split and the server's own nonce are not vouched for: with another one the vector's dice don't fit any more, or the next answer doesn't.
-            assertFailsWith<Throwable>("step $step, byte $at") { agree(listOf(server), true, Known(vector)) { val i = now++; if (i == step) changed else answers[i] } }
+        suspend fun with(step: Int, answer: ByteArray) { var now = 0; agree(listOf(server), true, Known(vector)) { val i = now++; if (i == step) answer else answers[i] } }
+        for (step in 0..2) {
+            for (at in answers[step].indices step if (step == 1) 37 else 1) {
+                val changed = answers[step].copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() }
+                // The number to split and the server's own nonce are not vouched for: with another one the vector's dice don't fit any more, or the next answer doesn't.
+                if (step == 0) assertFailsWith<Throwable>("byte $at") { with(step, changed) } else assertFailsWith<Broken>("step $step, byte $at") { with(step, changed) }
+            }
+            for (size in answers[step].indices step if (step == 1) 37 else 1) assertFailsWith<Broken>("step $step, $size bytes") { with(step, answers[step].copyOf(size)) }
         }
     }
 
