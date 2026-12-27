@@ -17,7 +17,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -54,7 +54,7 @@ fun SwipeRow(right: Swipe?, left: Swipe?, modifier: Modifier = Modifier, content
         gone.animateTo(to, spring(1f, 555f)); if (swipe?.leaves == true) { swipe.onDone(); gone.snapTo(0f) }
     })) {
         val shown = way(gone.value)
-        if (shown != null) Box(Modifier.matchParentSize().drawBehind { val x = gone.value; drawRect(shown.color, Offset(if (x > 0) 0f else size.width + x, 0f), Size(abs(x), size.height)) }, if (gone.value > 0) Alignment.CenterStart else Alignment.CenterEnd) {
+        if (shown != null) Box(Modifier.matchParentSize().drawBehind { val x = gone.value; drawRect(shown.color, Offset(if (x > 0) 0f else size.width + x, 0f), Size(abs(x), size.height)) }, if (gone.value > 0) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight) {
             Icon(shown.icon, null, Modifier.padding(horizontal = 26.dp).graphicsLayer { val on = (abs(gone.value) / (FAR * width)).coerceIn(0f, 1f); alpha = on; scaleX = 0.6f + 0.4f * on; scaleY = scaleX }, color = Color.White)
         }
         // Its own background, or the color behind would show through.
