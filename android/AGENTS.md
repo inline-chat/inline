@@ -4,8 +4,7 @@
 
 - `android/` is the native Android app. It is early: signing in, the chat list, reading and sending text work. Nothing is released.
 - Kotlin and Jetpack Compose, Android 11 and later (`minSdk` 30). The database, networking and lists are the platform's own or ours, never a cross-platform toolkit.
-- Two choices are still open on purpose, and the code keeps both sides swappable: which message list, and whether connection and sync stay in Kotlin or come from the shared Rust core. See [Open choices](#open-choices).
-- Why this stack, with measurements: `../../secret-sauce/.context/2026-12-26-android-stack-decision.md` (private, path from `android/`).
+- The stack is decided (December 27, 2026): Compose for screens, a message list we draw ourselves in a RecyclerView, Room with our own change signals, Wire, and connection and sync in Kotlin. Why, with measurements: `../../secret-sauce/.context/2026-12-26-android-stack-decision.md` (private, path from `android/`).
 
 ## Setup
 
@@ -13,7 +12,7 @@
 2. Android's command line tools at `~/Library/Android/sdk/cmdline-tools/latest`, then with its `sdkmanager`: `platform-tools`, `platforms;android-37.2`. Google asks you to accept its licence; that is for a person to do. Android Studio is optional.
 3. For a virtual phone also `emulator` and `system-images;android-37.0;google_apis;arm64-v8a`, then `avdmanager create avd -n inline -d pixel_9a -k "system-images;android-37.0;google_apis;arm64-v8a"`. 2 GB of memory and 6 GB of storage in its `config.ini` are enough (`hw.ramSize`, `disk.dataPartition.size`).
 
-All of it takes about 10 GB. On a real phone: turn on Developer options, USB debugging, connect it, and allow this computer on its screen. Xiaomi phones also need "Install via USB", and "USB debugging (Security settings)" for `compare`. They ask about each new app, and refuse it by themselves after 10 seconds.
+All of it takes about 10 GB. On a real phone: turn on Developer options, USB debugging, connect it, and allow this computer on its screen. Xiaomi phones also need "Install via USB", and "USB debugging (Security settings)" for `speed`. They ask about each new app, and refuse it by themselves after 10 seconds.
 
 ## Commands
 
@@ -25,7 +24,7 @@ From the repository root, `bun run android <command>`:
 | `check` | What CI runs: all tests, lint, debug and release builds. Waits its turn in the build line. |
 | `run` | Installs and opens the debug app, which talks to a server on this computer (port 8000). |
 | `run demo` | The same with a release build and a made-up account. Judge speed only with this one. |
-| `compare` | Scrolls the made-up chat in each of the app's lists and prints what the frames cost. Only a real phone's numbers count. |
+| `speed` | Scrolls a made-up chat, sends a message and lets an agent answer, and prints how even the pictures were that reached the screen. Only a real phone's numbers count. |
 | `emulator`, `stop` | Starts the virtual phone without a window; stops it and Gradle. |
 | `shot <file.png>`, `log` | A picture of the screen; the app's log. |
 
@@ -52,12 +51,24 @@ Inside `:core`:
 - Messages come without the people who wrote them. `Account.users` asks the server for those that aren't here, and `Account.people` says when to look again. A name that isn't known yet keeps its place in the row.
 - `heldFrom` in `chat` says from where on every message is stored, and nothing else may be shown as a history without gaps. Null: there is only the message the list shows. More can come after that one, since the list leaves out what was said in a call.
 
+## The message list
+
+`MessageList` is a RecyclerView. Of it we use the recycling and the layout from the bottom; the drawing, the animations and the rules for where the list stands are ours.
+
+- **Bottom first.** The newest message is item 0 and layout starts there, so a long chat costs as much to open as a short one, and older messages are added at the far end without moving anything.
+- **Where it stands after a change** (`change`, `place`): at the newest message it stays there, and sending goes there. Anywhere else the lowest row that shows more than a sliver keeps its top edge, so an answer grows below what is being read. The Mac app has the same rule.
+- **Motion** (`Motion`): RecyclerView says where each row was and where it is now, and every row, bubble edge and new line goes there on the iPhone app's spring, by one clock. Layout is always the final one. Nothing waits for an animation, and a change in the middle of one adds to it.
+- **Sending**: the row starts as the field for writing, with the words where they were written, and becomes the bubble. The field is cleared when the list takes the words (`take`), so they are never gone in between.
+- **Growing answers** (`Pace`): an edit that adds to a message is shown letter by letter at the speed the edits come in, and the bubble grows a line at a time. Any other edit shows at once.
+- With "Remove animations" on in the phone's settings, all of it is off.
+- Rows reach the list straight from the database's flow and not by way of a screen's state, which costs 40 ms.
+
 ## Rules
 
 - **What is on the phone shows in the first frame.** No spinner for something that is stored. Screens read the database and never wait for the network.
 - **The main list is the iPhone's inbox**: chats that are open and neither archived nor hidden. A chat nobody opened stays out, or the list fills up with every thread of a space. The app doesn't ask the server for such a chat by itself either, because that adds it to the person's lists on all devices.
 - **One transaction.** A change and the position that says it is stored are committed together. Never move a position without its changes.
-- **Kotlin owns the database**, whichever engine is used.
+- **Kotlin owns the database**, and the connection and sync. What replaces a part of the engine, such as an encryption written in Rust, hands bytes over and stores nothing.
 - **Sending is durable.** Once Send is tapped the message reaches `outgoing`, also when the screen goes away, and leaves it in the transaction that stores the server's version. It keeps one key all the way, so its row never blinks.
 - **No slow rows.** Text is measured off the main thread, and a row is one view or one drawing. No nested layouts per message.
 - **Links** open only `https`, `http` and `mailto`: whoever writes a message picks the address.
@@ -88,20 +99,16 @@ Inside `:core`:
 
 ## Tests
 
-- `AccountTest`: what a person does, against the pretend server. `TroubleTest`: networks, disks and servers that fail. `StoreTest`: the rules in `Writing`. `NetworkTest`: real sockets. `RowsTest` (in `:app`): messages to rows. `RowTest` (in `:timeline`): when a list moves, and links for a screen reader.
+- `AccountTest`: what a person does, against the pretend server. `TroubleTest`: networks, disks and servers that fail. `StoreTest`: the rules in `Writing`. `NetworkTest`: real sockets. `RowsTest` (in `:app`): messages to rows. `RowTest` and `MotionTest` (in `:timeline`): when the list moves, how, and links for a screen reader.
 - `RandomSyncTest` lets things happen in any order while the connection fails in every way we know, and then compares both sides. After touching sync, storage or sending, run more rounds: `INLINE_SEEDS=2000 bun run android test '*RandomSyncTest*'`. A failure names its seed, and `INLINE_FIRST=7 INLINE_SEEDS=7` runs that one again. `INLINE_THREADS=2` leaves room for others on a busy computer. A new kind of change belongs in it.
 - `PretendServer` behaves like the real one, including what that leaves out. When the two differ, fix the pretend one first and let a test fail.
 - `bun run verify run android-core` plays a new person on a phone against the real server with a scratch database. `VERIFY_DB=<name>` uses another database, for when a sibling worktree has newer migrations. CI doesn't run it.
 - Look at UI changes on a phone: light and dark, turned, large text, a right-to-left message, and offline.
 
-## Open choices
-
-- **Message list.** `ListKind` picks one of three with the same rows: `Drawn` (RecyclerView, we draw each row), `DrawnInCompose` (Compose's list, the same drawing) and `Compose` (Compose alone). Debug and demo builds switch between them with the button at the top right of a chat. When one is picked, delete the others with `ListKind`.
-- **Engine.** `KotlinEngine` is in use. The shared Rust core (`crates/core-abi`, parked in [PR 332](https://github.com/inline-chat/inline/pull/332)) would be a second class behind `Engine`; `Account` and `Store` don't change. It must hand over the server's bytes as they came, since its own objects drop fields they don't know.
-- **Encryption.** The app speaks Realtime V2 over TLS. Realtime V3's own encryption would come as another `Transport`.
-
 ## Not here yet
 
 Photos, files and voice (shown as a word), link previews, mentions that open, pinned messages, members, folders, drafts, translation, search, notifications, signing in with a phone number or Google, picking a username, bare addresses like `inline.chat` as links, date lines, a real icon.
+
+**Realtime V3.** The app connects with Realtime V2, a bearer token inside TLS. The iPhone, Mac and web apps and the CLI have V3, with an encryption of its own and a key per device, and the server prefers it. It would be another `Transport`; nothing above that changes.
 
 There is no way yet to open or close a chat, or to find one that isn't in the main list: archived ones, closed ones, and threads of a space that the person never opened. They belong in a place of their own, not in the main list.

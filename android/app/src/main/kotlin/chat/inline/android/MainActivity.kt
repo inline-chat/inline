@@ -24,7 +24,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
-import chat.inline.timeline.ListKind
 import chat.inline.timeline.Look
 import kotlinx.coroutines.launch
 
@@ -33,11 +32,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val core = (application as InlineApp).core
-        // For scripts: opens the made-up account if there is no other, a chat in it and one of the lists. Does nothing in release builds.
+        // For scripts: opens the made-up account if there is no other and a chat in it. Does nothing in release builds.
         if (savedInstanceState == null && demo != null && intent.getBooleanExtra("demo", false)) lifecycleScope.launch { demo?.invoke(core) }
         val first = if (demo != null) intent.getLongExtra("chat", 0).takeIf { it != 0L } else null
-        val kind = intent.getStringExtra("list")?.let { name -> ListKind.entries.find { it.name == name } } ?: ListKind.Drawn
-        setContent { Theme { Root(core, first, kind) } }
+        setContent { Theme { Root(core, first) } }
     }
 }
 
@@ -45,31 +43,30 @@ private data object ChatsKey : NavKey
 private data class ChatKey(val id: Long) : NavKey
 
 @Composable
-private fun Root(core: Core, first: Long?, firstKind: ListKind) {
+private fun Root(core: Core, first: Long?) {
     val state by core.state.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         when (val now = state) {
             Core.State.Starting -> Unit
             Core.State.SignedOut -> SignInScreen(core)
             Core.State.Nameless -> NameScreen(core)
-            is Core.State.SignedIn -> SignedIn(core, now, first, firstKind)
+            is Core.State.SignedIn -> SignedIn(core, now, first)
         }
     }
 }
 
 @Composable
-private fun SignedIn(core: Core, state: Core.State.SignedIn, first: Long?, firstKind: ListKind) {
+private fun SignedIn(core: Core, state: Core.State.SignedIn, first: Long?) {
     val account = state.account
     // Survives turning the phone, and Android ending the app in the background.
     var open by rememberSaveable(account) { mutableStateOf(first) }
-    var kind by rememberSaveable { mutableStateOf(firstKind) }
     val keys = remember(open) { listOfNotNull(ChatsKey, open?.let(::ChatKey)) }
     NavDisplay(
         backStack = keys,
         onBack = { open = null },
         entryProvider = entryProvider {
             entry<ChatsKey> { ChatsScreen(core, account, state.chats) { open = it } }
-            entry<ChatKey> { ChatScreen(account, it.id, kind, { new -> kind = new }) { open = null } }
+            entry<ChatKey> { ChatScreen(account, it.id) { open = null } }
         },
     )
 }
