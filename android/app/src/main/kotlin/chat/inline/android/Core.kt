@@ -22,7 +22,7 @@ import chat.inline.core.data.Listed
 import chat.inline.core.data.Store
 import chat.inline.core.engine.Conditions
 import chat.inline.core.engine.Connection
-import chat.inline.core.engine.KotlinEngine
+import chat.inline.core.engine.Engine
 import chat.inline.core.engine.Link
 import chat.inline.core.engine.PlainTransport
 import chat.inline.core.engine.Transport
@@ -136,7 +136,7 @@ class Core(private val context: Context) {
 
     /** An account with a server of its own inside the app. Debug and demo builds only, and never instead of a real one. */
     suspend fun openDemo(server: () -> Transport) = change {
-        // `bun run android compare` looks for this line: it would measure some other chat.
+        // `bun run android speed` looks for this line: it would measure some other chat.
         if (session != null) Log.w("Inline", "the made-up account stays closed: someone is signed in")
         else if (open == null) open(null, server(), ConnectionInit(token = "demo"))
     }
@@ -146,7 +146,7 @@ class Core(private val context: Context) {
         val store = Store(InlineDatabase.open(builder, Dispatchers.IO), Dispatchers.Default)
         val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
         val problem = { trouble: Throwable -> Log.w("Inline", "${trouble.javaClass.simpleName}: ${trouble.message}"); Unit }
-        val account = Account(store, KotlinEngine(connection, store, problem), problem = problem)
+        val account = Account(store, Engine(connection, store, problem), problem = problem)
         val work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
         work.launch {
             account.run()
