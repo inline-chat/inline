@@ -17,4 +17,4 @@ android {
 }
 
 rootProject.name = "inline-android"
-include(":protocol", ":core", ":timeline", ":app")
+include(":protocol", ":core", ":ui", ":timeline", ":app")
