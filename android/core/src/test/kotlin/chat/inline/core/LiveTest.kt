@@ -128,7 +128,8 @@ class LiveTest {
 
         // Bob starts a chat with us that has two threads. We open the threads somewhere else. The chat opens when he mentions us in it.
         account.send(chat, "ready $mark"); val threads = setOf("Detail $mark", "Loose $mark"); val all = threads + "Plan $mark"
-        fun here(chats: List<Listed>) = chats.filter { it.chat.id != chat }.mapNotNull { it.chat.title }.toSet()
+        fun titles(chats: List<Listed>) = chats.filter { it.id != chat }.mapNotNull { it.chat.title }.toSet()
+        fun here(chats: List<Listed>) = titles(chats.filter { it.open })
         account.chats.until("the threads, and not the chat that nobody opened") { here(it) == threads }; account.send(chat, "threads there $mark")
         val plan = account.chats.until("the chat") { here(it) == all }.single { it.chat.title == "Plan $mark" }.chat.id
         // Someone we don't know wrote in it, and gets a name.
@@ -136,11 +137,11 @@ class LiveTest {
         repeat(100) { if (account.users(setOf(carol)).isEmpty()) delay(100) }; assertEquals("Carol", account.users(setOf(carol))[carol]?.first_name)
         looking.cancel(); account.send(chat, "all there $mark")
         // He takes us out of the chat, and adds us again: nobody mentions the threads.
-        account.chats.until("all of them to go") { here(it).isEmpty() }; account.send(chat, "all gone $mark")
+        account.chats.until("all of them to go") { titles(it).isEmpty() }; account.send(chat, "all gone $mark")
         account.chats.until("all of them to come back") { chats -> here(chats) == all && chats.all { it.newest != null } }; account.send(chat, "all back $mark")
-        account.chats.until("the chat to be closed") { here(it) == threads }; account.send(chat, "closed $mark")
+        account.chats.until("the chat to be closed") { here(it) == threads && titles(it) == all }; account.send(chat, "closed $mark")
         val guest = threads + "Guest $mark"; account.chats.until("the thread in a chat of others") { here(it) == guest }; account.send(chat, "guest here $mark")
-        account.chats.until("that thread to go") { here(it) == threads }; account.send(chat, "guest gone $mark")
+        account.chats.until("that thread to go") { here(it) == threads && "Guest $mark" !in titles(it) }; account.send(chat, "guest gone $mark")
         account.chats.until("that thread to come back") { here(it) == guest }; account.send(chat, "guest back $mark")
         account.lines(chat, 100).until("the last word to be sent") { lines -> lines.lines.none { it.sending != null } }; val texts = account.lines(chat, 100).first().texts()
 
