@@ -12,8 +12,8 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.io.IOException
 
-/** Protobuf over a WebSocket inside TLS: the server's `/realtime`, which the web app uses too. */
-class PlainTransport(private val http: OkHttpClient, private val url: String) : Transport {
+/** Protobuf over a WebSocket inside TLS: the server's `/realtime`. [hear] gets every message before anyone else. */
+class PlainTransport(private val http: OkHttpClient, private val url: String, private val hear: (ServerProtocolMessage) -> Unit = {}) : Transport {
     override suspend fun open(): Pipe {
         val opened = CompletableDeferred<Unit>()
         val incoming = Channel<ServerProtocolMessage>(Channel.UNLIMITED)
@@ -21,7 +21,7 @@ class PlainTransport(private val http: OkHttpClient, private val url: String) : 
             override fun onOpen(webSocket: WebSocket, response: Response) { opened.complete(Unit) }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 // Something we can't read is a broken connection, not a message to skip: an update could be lost with it.
-                try { incoming.trySend(ServerProtocolMessage.ADAPTER.decode(bytes)) } catch (_: IOException) { webSocket.cancel(); incoming.close() }
+                try { ServerProtocolMessage.ADAPTER.decode(bytes).let { hear(it); incoming.trySend(it) } } catch (_: IOException) { webSocket.cancel(); incoming.close() }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); incoming.close() }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
