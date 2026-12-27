@@ -60,7 +60,11 @@ install() {
   local kind=$1 task=Debug; shift
   [ "$kind" = demo ] && task=Demo
   in_line "$ROOT/android/gradlew" -p "$ROOT/android" --console=plain -q ":app:assemble$task" "$@"
-  adb install -r "$ROOT/android/app/build/outputs/apk/$kind/app-$kind.apk" | tail -1
+  local said
+  said=$(adb install -r "$ROOT/android/app/build/outputs/apk/$kind/app-$kind.apk" 2>&1) || case $said in
+    *USER_RESTRICTED*) die "the phone didn't let the app in. Xiaomi phones need \"Install via USB\" on in Developer options, and a tap on Install on their screen within 10 seconds" ;;
+    *) die "$said" ;;
+  esac
 }
 
 command=${1:-help}; [ $# -gt 0 ] && shift
