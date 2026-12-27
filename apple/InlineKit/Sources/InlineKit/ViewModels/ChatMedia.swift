@@ -75,15 +75,24 @@ public final class ChatMediaViewModel: ChatResourceWindow<MediaMessage>, @unchec
     rows
   }
 
-  public init(db: AppDatabase, chatId: Int64, peer: Peer, excludeStickerMedia: Bool = false) {
+  /// - Parameter newestID: Start at this message instead of the latest media.
+  public init(
+    db: AppDatabase,
+    chatId: Int64,
+    peer: Peer,
+    excludeStickerMedia: Bool = false,
+    newestID: Int64? = nil
+  ) {
     super.init(
       db: db,
       chatId: chatId,
       peer: peer,
       scope: .media,
+      newestID: newestID,
       fetchRows: { db, limit in
         try MediaMessage.queryRequest(excludingStickers: excludeStickerMedia)
           .filter(Message.Columns.chatId == chatId)
+          .filter(Message.Columns.messageId <= newestID ?? .max)
           .order(Message.Columns.messageId.desc)
           .limit(limit)
           .fetchAll(db)
@@ -98,6 +107,29 @@ public final class ChatMediaViewModel: ChatResourceWindow<MediaMessage>, @unchec
   override public func rowsDidChange() {
     groupedMediaMessages = Self.dayGroups(rows, date: \.message.date, messageID: \.message.messageId)
       .map { MediaMessageGroup(date: $0.date, messages: $0.rows) }
+  }
+}
+
+public extension MediaMessage {
+  /// Media that has loaded right after a message, up to the first gap. Nil when nothing is
+  /// missing between the message and the latest one.
+  static func loadedNeighbors(
+    _ db: Database,
+    chatId: Int64,
+    after messageId: Int64,
+    limit: Int = 50
+  ) throws -> [MediaMessage]? {
+    let loadedThrough = try MessageHistoryCoverageStore.loadedThrough(
+      db, chatId: chatId, scope: .media, after: messageId
+    )
+    guard loadedThrough < MessageHistoryHole.positiveMessageIDMax else { return nil }
+    return try queryRequest(excludingStickers: true)
+      .filter(Message.Columns.chatId == chatId)
+      .filter(Message.Columns.messageId > messageId && Message.Columns.messageId <= loadedThrough)
+      .order(Message.Columns.messageId)
+      .limit(limit)
+      .fetchAll(db)
+      .filter { $0.kind != nil }
   }
 }
 

@@ -38,6 +38,19 @@ public enum MessageHistoryCoverageStore {
       .fetchAll(db)
   }
 
+  /// The newest message ID up to which history after `messageId` has loaded without a gap.
+  /// `messageId` itself when what follows it hasn't loaded.
+  public static func loadedThrough(
+    _ db: Database,
+    chatId: Int64,
+    scope: MessageHistoryScope = .timeline,
+    after messageId: Int64
+  ) throws -> Int64 {
+    let nextHole = try holes(db, chatId: chatId, scope: scope).first { $0.upperId > messageId }
+    guard let nextHole else { return MessageHistoryHole.positiveMessageIDMax }
+    return max(messageId, nextHole.lowerId - 1)
+  }
+
   public static func invalidate(_ db: Database, chatId: Int64, scope: MessageHistoryScope = .timeline) throws {
     try MessageHistoryHole
       .filter(MessageHistoryHole.Columns.chatId == chatId && MessageHistoryHole.Columns.scope == scope.rawValue)
