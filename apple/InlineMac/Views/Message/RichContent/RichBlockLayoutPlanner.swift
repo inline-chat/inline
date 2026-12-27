@@ -973,8 +973,12 @@ final class RichBlockLayoutPlanner {
             text.disclosure = decoration.value
             nodes[index].kind = .text(text)
           }
-          nodes[index].frame.size.width = min(width, nodes[index].frame.width + decoration.reservedWidth)
-          recordMeasuredFrame(nodes[index].frame)
+          var frame = nodes[index].frame
+          frame.size.width = min(width, frame.width + decoration.reservedWidth)
+          frame.origin.x = x
+          recordMeasuredFrame(frame)
+          if trailingAnchoredMinX[index] != nil { frame.origin.x = x + width - frame.width }
+          nodes[index].frame = frame
         }
         guard expanded, !disclosure.children.isEmpty else { return true }
         height += blockSpacing
@@ -1525,11 +1529,10 @@ final class RichBlockLayoutPlanner {
         width: compactWidth,
         height: max(measuredHeight + inset * 2, baseFontSize + inset * 2)
       )
-      // Right-to-left prose hugs the trailing edge. It measures as if leading, so a short
-      // line doesn't widen the bubble; `normalizeFlexibleFrames` moves it with the edge.
-      let trailingAnchored = isRTL && !singleLine
+      // Right-to-left prose and section titles hug the trailing edge. They measure as if leading, so a
+      // short line doesn't widen the bubble; `normalizeFlexibleFrames` moves them with the edge.
       var frame = leadingFrame
-      if trailingAnchored {
+      if isRTL {
         frame.origin.x = x + width - compactWidth
         trailingAnchoredMinX[nodes.count] = x
       }

@@ -220,7 +220,8 @@ final class ServiceMessageViewAppKit: NSView, MessageTableRenderableView, NSMenu
   private func updateText() {
     textView.setSegments(
       ServiceMessageRowLayout.segments(for: fullMessage),
-      leading: fullMessage.message.isGridTranscript
+      leading: fullMessage.message.isGridTranscript,
+      isLocalized: fullMessage.serviceDisplaySegments != nil
     )
     needsLayout = true
     needsDisplay = true
@@ -335,7 +336,7 @@ private final class ServiceMessageTextView: NSView {
     fatalError("init(coder:) has not been implemented")
   }
 
-  func setSegments(_ segments: [MessageServiceDisplaySegment], leading: Bool) {
+  func setSegments(_ segments: [MessageServiceDisplaySegment], leading: Bool, isLocalized: Bool) {
     let text = NSMutableAttributedString()
     var runs: [LinkRun] = []
 
@@ -343,7 +344,7 @@ private final class ServiceMessageTextView: NSView {
       let start = text.length
       text.append(NSAttributedString(
         string: segment.text,
-        attributes: Self.attributes(for: segment.tone, leading: leading)
+        attributes: Self.attributes(for: segment.tone, leading: leading, isLocalized: isLocalized)
       ))
 
       if let link = segment.link {
@@ -429,11 +430,17 @@ private final class ServiceMessageTextView: NSView {
 
   private static func attributes(
     for tone: MessageServiceDisplaySegment.Tone,
-    leading: Bool
+    leading: Bool,
+    isLocalized: Bool
   ) -> [NSAttributedString.Key: Any] {
     let paragraphStyle = NSMutableParagraphStyle()
     paragraphStyle.alignment = leading ? .left : .center
     paragraphStyle.lineBreakMode = .byCharWrapping
+    if isLocalized {
+      // The sentence is in the app's language; a name in another script at its start doesn't turn it around.
+      let isRightToLeft = NSApplication.shared.userInterfaceLayoutDirection == .rightToLeft
+      paragraphStyle.baseWritingDirection = isRightToLeft ? .rightToLeft : .leftToRight
+    }
 
     return [
       .font: ServiceMessageViewAppKit.font,
