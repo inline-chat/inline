@@ -1,25 +1,46 @@
 package chat.inline.android
 
 import chat.inline.core.data.Line
+import chat.inline.core.data.Lines
 import chat.inline.core.data.Sending
 import chat.inline.fixtures.Written
 import chat.inline.protocol.Block
 import chat.inline.protocol.BlockContent
 import chat.inline.protocol.BlockWidget
+import chat.inline.protocol.Document
 import chat.inline.protocol.Message
+import chat.inline.protocol.MessageDocument
 import chat.inline.protocol.MessageEntities
 import chat.inline.protocol.MessageEntity
+import chat.inline.protocol.MessageMedia
+import chat.inline.protocol.MessageNudge
+import chat.inline.protocol.MessagePhoto
+import chat.inline.protocol.MessageReactions
+import chat.inline.protocol.Photo
+import chat.inline.protocol.PhotoSize
+import chat.inline.protocol.Reaction
+import chat.inline.protocol.User
+import chat.inline.timeline.Attached
 import chat.inline.timeline.Mark
 import chat.inline.timeline.Piece
+import chat.inline.timeline.Row
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class RowsTest {
-    private val words = Words("sending", "not sent", "photo", "video", "voice", "file", "unknown", "nobody") { "t$it" }
-    private fun one(message: Message) = rows(listOf(Line(1, message)), null, words).single()
+    private val today = LocalDate.of(2026, 12, 27)
+    /** At a time of [today], or some days before it. */
+    private fun at(hour: Int, minute: Int = 0, daysAgo: Long = 0) = today.minusDays(daysAgo).atTime(hour, minute).atZone(ZoneId.systemDefault()).toEpochSecond()
+    private fun rows(lines: List<Line>, complete: Boolean = false, around: Around = Around(1, direct = false, today = today)) = Rows(words).of(Lines(lines, if (complete) 0 else 1, more = false), around)
+    private fun one(message: Message, around: Around = Around(1, direct = true, today = today)) = rows(listOf(Line(1, message)), around = around).single()
+    private fun by(id: Long, who: Long, date: Long = at(10), change: Message.() -> Message = { this }) = Line(id, Message(id = id, from_id = who, message = "$id", date = date, out_ = who == 1L).change())
+    private val people = mapOf(2L to User(id = 2, first_name = "Sara"), 3L to User(id = 3, first_name = "Kenji", last_name = "Ito"))
     private fun marked(text: String, type: MessageEntity.Type, offset: Long, length: Long) = Message(message = text, entities = MessageEntities(listOf(MessageEntity(type = type, offset = offset, length = length))))
 
     @Test fun `blocks cut the text and the marks in it`() {
@@ -32,17 +53,10 @@ class RowsTest {
         )
     }
 
-    @Test fun `a message whose writer has no name yet doesn't seem to be from the one before`() {
-        // Newest first.
-        val lines = listOf(3L, 3L, 2L, 1L, 2L).mapIndexed { i, who -> Line(10L - i, Message(id = 10L - i, from_id = who, message = "x", out_ = who == 1L)) }
-        assertEquals(listOf(null, " ", "Bob", null, "Bob"), rows(lines, mapOf(2L to "Bob"), words).map { it.sender }); assertEquals("x, t0", rows(lines, mapOf(2L to "Bob"), words)[1].spoken)
-        assertEquals(setOf<String?>(null), rows(lines, null, words).map { it.sender }.toSet())
-    }
-
     @Test fun `a block from the future shows the whole text`() {
         val blocks = BlockContent(listOf(Block(widget = BlockWidget())))
         assertEquals(listOf(Piece("all of it")), one(Message(message = "all of it", block_content = blocks)).pieces)
-        assertEquals("unknown", one(Message(block_content = blocks)).pieces.single().text)
+        assertEquals("unknown_content", one(Message(block_content = blocks)).pieces.single().text)
     }
 
     @Test fun `marks outside the text do no harm`() {
@@ -67,13 +81,74 @@ class RowsTest {
         assertEquals(emptyList(), links("https://a.b", MessageEntity(type = MessageEntity.Type.TYPE_CODE, offset = 0, length = 11)))
     }
 
-    @Test fun `a name stands on the first of several`() {
-        fun by(id: Long, who: Long) = Line(id, Message(id = id, from_id = who, message = "$id", date = id))
-        val rows = rows(listOf(by(4, 2), by(3, 2), by(2, 3), by(1, 2)), mapOf(2L to "Sara", 3L to "Kenji"), words)
-        assertEquals(listOf(null, "Sara", "Kenji", "Sara"), rows.map { it.sender }); assertEquals("t4", rows.first().note)
-        assertNull(rows(listOf(by(1, 2)), null, words).single().sender)
-        val failed = rows(listOf(Line(9, Message(message = "x", out_ = true), Sending.Failed)), emptyMap(), words).single(); assertEquals("not sent", failed.note); assertTrue(failed.failed)
-        // Its key stays when it was sent, and says that it was written here.
-        assertTrue(failed.here); assertTrue(one(Message(id = 7, out_ = true)).here); assertFalse(rows(listOf(by(1, 2)), emptyMap(), words).single().here)
+    @Test fun `a name stands on the first of several, and a face beside the last`() {
+        val rows = rows(listOf(by(5, 1), by(4, 2), by(3, 2), by(2, 3), by(1, 2)), around = Around(1, direct = false, people = people, today = today))
+        assertEquals(listOf(null, null, "Sara", "Kenji Ito", "Sara"), rows.map { it.sender }); assertEquals(listOf(true, false, true, true, true), rows.map { it.first }); assertEquals(listOf(true, true, false, true, true), rows.map { it.last })
+        assertEquals(listOf(null, "Sara", "Sara", "Kenji", "Sara"), rows.map { it.face?.seed?.substringBefore(' ') })
+        // Between two people nobody has to be told who writes.
+        assertTrue(rows(listOf(by(4, 2), by(3, 1)), around = Around(1, direct = true, people = people, today = today)).all { it.sender == null && it.face == null })
+    }
+
+    @Test fun `a message whose writer has no name yet doesn't seem to be from the one before`() {
+        val rows = rows(listOf(by(5, 3), by(4, 3), by(3, 2), by(2, 1), by(1, 2)), around = Around(1, direct = false, people = people - 3L, today = today))
+        assertEquals(listOf(null, " ", "Sara", null, "Sara"), rows.map { it.sender })
+    }
+
+    @Test fun `several of one person hold together for five minutes and a day`() {
+        fun apart(newer: Long, older: Long) = rows(listOf(by(2, 2, newer), by(1, 2, older)))[0].first
+        assertFalse(apart(at(10, 5), at(10))); assertTrue(apart(at(10, 6), at(10))); assertTrue(apart(at(0, 1), at(23, 59, 1)))
+    }
+
+    @Test fun `each day has its line, and the oldest one only when nothing is before it`() {
+        val lines = listOf(by(4, 2, at(9)), by(3, 2, at(8)), by(2, 2, at(12, 0, 1)), by(1, 2, at(12, 0, 5)))
+        fun shape(rows: List<Row>) = rows.map { if (it.kind == Row.Kind.Day) it.time else it.key.toString() }
+        assertEquals(listOf("4", "3", "today", "2", "yesterday", "1"), shape(rows(lines))); assertEquals(listOf("4", "3", "today", "2", "yesterday", "1", "Tuesday, Dec 22"), shape(rows(lines, complete = true)))
+        // The rows of the list are told apart by their keys, also when someone's clock was wrong.
+        val wrong = rows(listOf(by(3, 2, at(9)), by(2, 2, at(9, 0, 1)), by(1, 2, at(9))), complete = true); assertEquals(wrong.size, wrong.map { it.key }.toSet().size)
+    }
+
+    @Test fun `what is new begins under a line`() {
+        fun line(read: Long, complete: Boolean = false, vararg lines: Line) = rows(lines.toList(), complete, Around(1, direct = false, read = read, today = today)).let { all -> all.indexOfFirst { it.kind == Row.Kind.Unread }.let { if (it < 0) null else all[it - 1].id } }
+        assertEquals(3L, line(2, false, by(4, 2), by(3, 2), by(2, 2))); assertNull(line(4, false, by(4, 2), by(3, 2)))
+        // One's own message isn't new to oneself, and the first new one may not be here yet.
+        assertEquals(4L, line(2, false, by(4, 2), by(3, 1), by(2, 2))); assertNull(line(1, false, by(4, 2), by(3, 2))); assertEquals(3L, line(0, true, by(4, 2), by(3, 2)))
+    }
+
+    @Test fun `what isn't sent says so, and keeps its key when it is`() {
+        val failed = one(Message(message = "x", out_ = true)).copy(); assertEquals(Row.State.Sent, failed.state)
+        val rows = rows(listOf(Line(9, Message(message = "x", out_ = true), Sending.Failed), Line(8, Message(message = "y", out_ = true), Sending.OnItsWay), Line(7, Message(id = 20, message = "z", out_ = true)), by(6, 2)))
+        assertEquals(listOf(Row.State.Failed, Row.State.Sending, Row.State.Sent, null), rows.filter { it.kind == Row.Kind.Message }.map { it.state }); assertEquals(listOf(true, true, true, false), rows.filter { it.kind == Row.Kind.Message }.map { it.here })
+    }
+
+    @Test fun `an answer says what it answers`() {
+        fun quote(quotes: Map<Long, Message?>, own: String? = null) = one(Message(id = 5, message = "x", reply_to_msg_id = 3, reply_quote = own), Around(1, direct = false, people = people, quotes = quotes, today = today)).quote!!.let { it.name to it.text }
+        assertEquals("Sara" to "hello there", quote(mapOf(3L to Message(id = 3, from_id = 2, message = "hello\n there")))); assertEquals("you" to "photo", quote(mapOf(3L to Message(id = 3, from_id = 1, media = MessageMedia(photo = MessagePhoto())))))
+        // Gone, and still asked for.
+        assertEquals("deleted_message" to " ", quote(mapOf(3L to null))); assertEquals(" " to " ", quote(emptyMap())); assertEquals("Sara" to "only this", quote(mapOf(3L to Message(id = 3, from_id = 2, message = "all of it, and only this")), "only this"))
+    }
+
+    @Test fun `the same emoji of several people is counted`() {
+        val all = MessageReactions(listOf(Reaction(emoji = "👍", user_id = 1), Reaction(emoji = "🔥", user_id = 2), Reaction(emoji = "👍", user_id = 2)))
+        val shown = one(Message(id = 5, message = "x", reactions = all), Around(1, direct = false, people = people + (1L to User(id = 1, first_name = "Me")), today = today)).reactions
+        assertEquals(listOf(Triple("👍", 2, true), Triple("🔥", 1, false)), shown.map { Triple(it.emoji, it.count, it.mine) }); assertEquals(listOf(2, 1), shown.map { it.faces.size })
+    }
+
+    @Test fun `media is shown, or named`() {
+        val photo = Photo(id = 1, sizes = listOf(PhotoSize(type = "b", w = 100, h = 50, cdn_url = "https://a/s"), PhotoSize(type = "f", w = 800, h = 400, cdn_url = "https://a/l")))
+        val seen = one(Message(id = 1, media = MessageMedia(photo = MessagePhoto(photo)))); assertEquals(800 to 400, seen.picture!!.let { it.width to it.height }); assertTrue(seen.pieces.isEmpty())
+        val file = one(Message(id = 1, message = "see", media = MessageMedia(document = MessageDocument(Document(file_name = "plan.pdf", size = 2_400_000, cdn_url = "https://a/f"))))); assertEquals(Attached("plan.pdf", "2.4 MB", "https://a/f"), file.file); assertEquals("see", file.pieces.single().text)
+        assertNull(one(Message(id = 1, media = MessageMedia(document = MessageDocument(Document(file_name = "x", cdn_url = "intent://x"))))).file!!.link)
+        assertEquals("unknown_content", one(Message(id = 1)).pieces.single().text); assertEquals("👋", one(Message(id = 1, media = MessageMedia(nudge = MessageNudge()))).pieces.single().text)
+    }
+
+    @Test fun `a thread begins with what it is about`() {
+        val rows = rows(listOf(by(1, 2)), true, Around(1, direct = false, people = people, about = Message(id = 77, from_id = 3, message = "the question", date = at(9), out_ = false), today = today))
+        assertEquals(listOf("1", null, null, "the question"), rows.map { it.pieces.firstOrNull()?.text }); assertEquals(0, rows.last().id); assertEquals("replies_begin", rows[2].time)
+    }
+
+    @Test fun `a message that didn't change is not made again`() {
+        val made = Rows(words); val lines = listOf(by(2, 2), by(1, 2)); fun pieces(lines: List<Line>) = made.of(Lines(lines, 1, more = false), Around(1, direct = false, today = today)).map { it.pieces }
+        val first = pieces(lines); val then = pieces(listOf(by(3, 2)) + lines); assertSame(first[0], then[1]); assertSame(first[1], then[2])
+        assertEquals("new", pieces(listOf(by(2, 2) { copy(message = "new") }, lines[1]))[0].single().text)
     }
 }

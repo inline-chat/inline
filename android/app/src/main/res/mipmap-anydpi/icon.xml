@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A stand-in until there is a drawn icon for Android. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/icon_background" />
-    <foreground android:drawable="@drawable/icon_line" />
+    <background android:drawable="@drawable/icon_ground" />
+    <foreground android:drawable="@drawable/icon_mark" />
     <monochrome android:drawable="@drawable/icon_line" />
 </adaptive-icon>

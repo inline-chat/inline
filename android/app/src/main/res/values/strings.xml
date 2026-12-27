@@ -1,34 +1,167 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Inline</string>
+
+    <!-- Everywhere -->
     <string name="back">Back</string>
+    <string name="close">Close</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="edit">Edit</string>
+    <string name="delete">Delete</string>
+    <string name="copy">Copy</string>
+    <string name="add">Add</string>
+    <string name="remove">Remove</string>
+    <string name="clear">Clear</string>
+    <string name="more">More</string>
+    <string name="undo">Undo</string>
+    <string name="open">Open</string>
+    <string name="untitled">New thread</string>
+    <string name="nobody">Unknown</string>
+    <string name="you">You</string>
+    <string name="today">Today</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="online">Online</string>
+    <string name="last_seen">Last seen %1$s</string>
     <string name="connecting">Connecting…</string>
     <string name="offline">Waiting for a network</string>
-    <string name="sign_out">Sign out</string>
-    <string name="untitled">Untitled</string>
+    <string name="no_connection">Can’t reach Inline right now.</string>
+    <string name="refused">That didn’t work.</string>
+
+    <!-- The lists -->
+    <string name="home">Home</string>
+    <string name="choose_space">Choose a space</string>
+    <string name="all_chats">All Chats</string>
+    <string name="chats">Chats</string>
+    <string name="search">Search</string>
+    <string name="new_thread">New thread</string>
+    <string name="archived_chats">Archived Chats</string>
+    <string name="pinned">Pinned</string>
+    <string name="open_chats">Open</string>
+    <string name="no_chats">No chats yet</string>
+    <string name="no_chats_under">Start a thread, or search for someone.</string>
+    <string name="no_open_chats">Nothing open</string>
+    <string name="no_open_chats_under">Chats with something new, and those you keep open, are here.</string>
+    <string name="no_archived_chats">No archived chats</string>
+    <string name="mark_read">Read</string>
+    <string name="mark_unread">Unread</string>
+    <string name="unread">Unread</string>
+    <string name="pin">Pin</string>
+    <string name="unpin">Unpin</string>
+    <string name="mute">Mute</string>
+    <string name="unmute">Unmute</string>
+    <string name="muted">Muted</string>
+    <string name="keep_open">Keep open</string>
+    <string name="archive">Archive</string>
+    <string name="unarchive">Unarchive</string>
+    <string name="archived">Chat archived</string>
+    <string name="closed">Chat closed</string>
+    <string name="draft">Draft</string>
+    <string name="typing">typing…</string>
+    <string name="is_typing">%1$s is typing…</string>
+    <plurals name="are_typing"><item quantity="one">%1$d person is typing…</item><item quantity="other">%1$d people are typing…</item></plurals>
+
+    <!-- Search -->
+    <string name="search_hint">Search chats, messages, and people</string>
+    <string name="search_empty">Search Inline</string>
+    <string name="search_empty_under">Chats, messages, and people.</string>
+    <string name="nothing_found">Nothing found</string>
+    <string name="show_more">Show more</string>
+    <string name="messages">Messages</string>
+    <string name="people">People</string>
+
+    <!-- A chat -->
     <string name="message">Message</string>
     <string name="send">Send</string>
-    <string name="sending">Sending…</string>
-    <string name="not_sent">Not sent. Tap to try again.</string>
+    <string name="info">Info</string>
+    <string name="to_newest">To the newest message</string>
+    <string name="new_messages">Unread messages</string>
+    <string name="reply">Reply</string>
+    <string name="reply_in_thread">Reply in thread</string>
+    <string name="edit_message">Edit message</string>
+    <string name="try_again">Try again</string>
+    <string name="dont_send">Don’t send</string>
+    <string name="delete_message">Delete message?</string>
+    <string name="delete_message_under">It’s deleted for everyone in this chat.</string>
+    <string name="deleted_message">Deleted message</string>
+    <string name="forwarded">Forwarded</string>
+    <string name="via">Sent via %1$s · %2$s</string>
+    <string name="photo">Photo</string>
+    <string name="sticker">Sticker</string>
+    <string name="video">Video</string>
+    <string name="voice">Voice message</string>
+    <string name="file">File</string>
+    <string name="unknown_content">Update Inline to see this message.</string>
+    <string name="linked">This thread was linked in another chat</string>
+    <string name="linked_from">This thread was linked in %1$s</string>
+    <string name="pinned_a_message">A message was pinned</string>
+    <string name="auto_delete_off">Messages are no longer deleted by themselves</string>
+    <plurals name="auto_delete"><item quantity="one">Messages are deleted after %1$d day</item><item quantity="other">Messages are deleted after %1$d days</item></plurals>
+    <string name="no_replies">No replies yet</string>
+    <string name="replies_begin">Replies</string>
+    <plurals name="replies"><item quantity="one">%1$d reply</item><item quantity="other">%1$d replies</item></plurals>
+
+    <!-- About a chat -->
+    <string name="bot">Bot</string>
+    <string name="private_thread">Private thread</string>
+    <string name="public_thread">Everyone in %1$s</string>
+    <string name="reply_thread">Reply thread</string>
+    <string name="thread_name">Name of the thread</string>
+    <string name="follow">Follow</string>
+    <string name="unfollow">Unfollow</string>
+    <string name="add_people">Add people</string>
+    <string name="find_people">Name, username, or email</string>
+    <string name="nobody_found">Nobody found</string>
+    <string name="is_in">Is in this thread</string>
+    <string name="name_you">%1$s (you)</string>
+    <string name="send_message">Send a message</string>
+    <string name="delete_thread">Delete thread</string>
+    <string name="delete_thread_question">Delete this thread?</string>
+    <string name="delete_thread_under">The thread and all its messages are deleted for everyone.</string>
+    <plurals name="members"><item quantity="one">%1$d member</item><item quantity="other">%1$d members</item></plurals>
+    <plurals name="people"><item quantity="one">%1$d person</item><item quantity="other">%1$d people</item></plurals>
+
+    <!-- Settings -->
+    <string name="settings">Settings</string>
+    <string name="account">Account</string>
+    <string name="look">Appearance</string>
+    <string name="look_phone">System</string>
+    <string name="look_light">Light</string>
+    <string name="look_dark">Dark</string>
+    <string name="devices">Devices</string>
+    <string name="this_phone">This phone</string>
+    <string name="other_devices">Other devices</string>
+    <string name="other_devices_under">Tap one to sign it out.</string>
+    <string name="end_question">Sign out %1$s?</string>
+    <string name="end_under">Someone who uses it has to sign in again.</string>
+    <string name="help">Help</string>
+    <string name="version">Version</string>
+    <string name="username">Username</string>
+    <string name="sign_out">Sign out</string>
+    <string name="sign_out_question">Sign out of Inline?</string>
+    <string name="sign_out_under">Your chats stay on your other devices. Drafts on this phone are lost.</string>
+
+    <!-- Signing in -->
+    <string name="welcome">Welcome to Inline</string>
+    <string name="welcome_under">The interface for multiplayer work</string>
+    <string name="start">Get started</string>
+    <string name="with_email">Sign in with email</string>
+    <string name="with_email_under">We’ll send you a code. If you’re new, this makes your account.</string>
+    <string name="your_email">Your email</string>
     <string name="email">Email</string>
+    <string name="enter_code">Enter the code</string>
     <string name="code">Code</string>
     <string name="invite">Invite code</string>
+    <string name="code_sent">We sent it to %1$s.</string>
+    <string name="other_email">Use another email</string>
     <string name="your_name">What should people call you?</string>
     <string name="first_name">First name</string>
     <string name="last_name">Last name (optional)</string>
     <string name="next">Continue</string>
-    <string name="code_sent">We sent a code to %1$s.</string>
-    <string name="other_email">Use another email</string>
     <string name="wrong_code">That code isn’t right.</string>
     <string name="wrong_email">That doesn’t look like an email address.</string>
     <string name="wrong_invite">That invite code doesn’t work.</string>
     <string name="too_often">Too many tries. Wait a little.</string>
     <string name="unreachable">Can’t reach Inline. Check your connection.</string>
     <string name="did_not_work">That didn’t work (%1$s).</string>
-    <string name="photo">Photo</string>
-    <string name="video">Video</string>
-    <string name="voice">Voice message</string>
-    <string name="file">File</string>
-    <string name="unknown_content">Update Inline to see this message.</string>
-    <string name="nobody">Unknown</string>
 </resources>
