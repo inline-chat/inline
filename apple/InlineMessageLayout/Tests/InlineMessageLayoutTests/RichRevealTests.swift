@@ -142,12 +142,28 @@ struct RichRevealTests {
     let message = Self.message()
     let unmapped = MessageLayoutPlanner.layout(Self.input(message, revealed: 3, sources: false))
     #expect(unmapped.revealedLength == nil)
+    #expect(unmapped.rich?.mapsRevealedCount == false)
     #expect(unmapped.rich?.nodes.count == MessageLayoutPlanner.layout(Self.input(message, revealed: nil)).rich?.nodes.count)
 
     var shuffled = message
     shuffled.sources[RichPath([0])] = 200 ..< 210
     let unordered = MessageLayoutPlanner.layout(Self.input(shuffled, revealed: 3))
     #expect(unordered.revealedLength == nil)
+    #expect(unordered.rich?.mapsRevealedCount == false)
+  }
+
+  /// The plan runs a little ahead of the drawn text, so it can be whole while a paragraph is still on its way.
+  @Test("A plan that hides nothing still maps the count")
+  func wholePlanMaps() throws {
+    let message = Self.message()
+    var ending = message
+    ending.blocks.removeLast()
+    ending.sources = message.sources.filter { $0.key.components.count == 1 }
+    let codeStart = try #require(message.sources[RichPath([1])]).lowerBound
+    let layout = MessageLayoutPlanner.layout(Self.input(ending, revealed: codeStart + 1))
+    #expect(layout.revealedLength == nil)
+    #expect(layout.rich?.nodes.count == 2)
+    #expect(layout.rich?.mapsRevealedCount == true)
   }
 
   @Test("A quote's rail ends under its revealed children")

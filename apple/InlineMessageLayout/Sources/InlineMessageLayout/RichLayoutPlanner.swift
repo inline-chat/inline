@@ -612,6 +612,12 @@ private extension RichBlock {
 // MARK: - Streaming reveal
 
 public extension RichLayout {
+  /// Whether a count of revealed characters can be drawn on this layout: its nodes have sources, in the text's order.
+  var mapsRevealedCount: Bool {
+    let starts = nodes.compactMap { $0.sourceRange?.lowerBound }
+    return !starts.isEmpty && zip(starts, starts.dropFirst()).allSatisfy { $0 <= $1 }
+  }
+
   /// The content as shown while a message streams, with the first `count` characters of the
   /// message's flat text revealed.
   ///
@@ -624,16 +630,9 @@ public extension RichLayout {
   /// Nil when nothing would be hidden, or when the nodes have no sources or have them out of
   /// order; the caller then shows everything.
   func revealing(_ count: Int, grid: PixelGrid, metrics: RichLayoutMetrics = .init()) -> RichLayout? {
+    guard mapsRevealedCount, let lastSourced = nodes.lastIndex(where: { $0.sourceRange != nil }) else { return nil }
     // The count at which each node shows.
-    var thresholds = [Int?](repeating: nil, count: nodes.count)
-    var lastStart = Int.min
-    for (index, placed) in nodes.enumerated() {
-      guard let range = placed.sourceRange else { continue }
-      guard range.lowerBound >= lastStart else { return nil }
-      lastStart = range.lowerBound
-      thresholds[index] = range.lowerBound + min(1, range.count)
-    }
-    guard let lastSourced = nodes.lastIndex(where: { $0.sourceRange != nil }) else { return nil }
+    var thresholds = nodes.map { placed in placed.sourceRange.map { $0.lowerBound + min(1, $0.count) } }
     var next: Int?
     for index in nodes.indices.reversed() {
       if let threshold = thresholds[index] { next = threshold } else { thresholds[index] = next }
