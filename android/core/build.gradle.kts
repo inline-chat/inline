@@ -18,7 +18,6 @@ dependencies {
     api(libs.coroutines.core)
     implementation(libs.sqlite.bundled)
     api(libs.okhttp)
-    implementation(libs.serialization.json)
     ksp(libs.room.compiler)
 
     testFixturesImplementation(libs.coroutines.core)

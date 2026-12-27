@@ -1,11 +1,8 @@
 package chat.inline.core.engine.secure
 
+import chat.inline.core.NotJson
+import chat.inline.core.readJson
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -54,10 +51,10 @@ internal suspend fun serverKeys(http: OkHttpClient, server: String, debug: Boole
 }
 
 internal fun readServerKeys(text: String): List<ServerKey> {
-    val said = try { Json.parseToJsonElement(text) as? JsonObject } catch (_: IllegalArgumentException) { null } ?: throw Broken("no list of keys")
-    fun JsonObject.text(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
+    val said = try { readJson(text) as? Map<*, *> } catch (_: NotJson) { null } ?: throw Broken("no list of keys")
+    fun Map<*, *>.text(name: String) = this[name]?.takeIf { it is String || it is Long }?.toString()
     need(said.text("protocol") == "Inline Protocol" && said.text("protocolVersion") == "1" && said.text("applicationContract") == "Realtime V3" && said.text("applicationContractVersion") == "3", "another protocol")
     need(said.text("status") == "ready" && said.text("websocketPath") == "/realtime/v3", "a server without V3")
-    val keys = (said["rsaPublicKeyRing"] as? JsonArray).orEmpty().map { it as? JsonObject ?: throw Broken("no key") }
+    val keys = (said["rsaPublicKeyRing"] as? List<*>).orEmpty().map { it as? Map<*, *> ?: throw Broken("no key") }
     return keys.map { key(it.text("modulus").orEmpty(), it.text("exponent").orEmpty(), it.text("fingerprint").orEmpty()) }.also { need(it.isNotEmpty(), "no key") }
 }
