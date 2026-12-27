@@ -70,6 +70,16 @@ final class HarnessUITests: XCTestCase {
   var composer: XCUIElement { app.textViews.firstMatch }
   var keyboardUp: Bool { app.keyboards.count > 0 }
 
+  /// Sends what the composer holds; fails when there is nothing to send with (three tests once passed without sending
+  /// after the button's name changed).
+  func tapSend(file: StaticString = #filePath, line: UInt = #line) {
+    let send = app.buttons["Send"]
+    guard send.exists else {
+      return XCTFail("no send button; buttons: \(app.buttons.allElementsBoundByIndex.map { $0.label })", file: file, line: line)
+    }
+    send.tap()
+  }
+
   func openKeyboard() {
     if composer.waitForExistence(timeout: 5) { composer.tap() }
     Thread.sleep(forTimeInterval: 1.2)
@@ -85,9 +95,15 @@ final class HarnessUITests: XCTestCase {
     let first = app.buttons["Receive"].firstMatch
     if !found || !button.isHittable, first.exists {
       let top = first.frame
-      let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: top.midX, dy: top.midY + 320))
+      // With the keyboard open the menu is much shorter: the fling stays inside what shows of it.
+      let menu = app.collectionViews.containing(.button, identifier: "Receive").allElementsBoundByIndex
+        .map { $0.frame }.filter { $0.contains(CGPoint(x: top.midX, y: top.midY)) }.min { $0.height < $1.height }
+      let travel = min(280, max(80, (menu?.height ?? 400) * 0.6))
+      let from = min(top.midY + 320, (menu?.maxY ?? .infinity) - 24)
+      print("[UITEST] menu \(menu ?? .null) first \(top) fling from \(Int(from)) by \(Int(travel))")
+      let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: top.midX, dy: from))
       for _ in 0 ..< 4 where !found || !button.isHittable {
-        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -280)), withVelocity: .fast,
+        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -travel)), withVelocity: .fast,
                     thenHoldForDuration: 0)
         Thread.sleep(forTimeInterval: 0.6)
         found = button.waitForExistence(timeout: 1)
@@ -172,10 +188,8 @@ final class HarnessUITests: XCTestCase {
     // Send from the composer.
     composer.typeText("Sent on the SE")
     Thread.sleep(forTimeInterval: 0.5)
-    // The composer's send button is labelled by its arrow. `typeText` types as a hardware keyboard,
-    // so the software keyboard is down while it runs.
-    let send = app.buttons["Up"]
-    if send.exists { send.tap() } else { print("[UITEST] no send button; buttons=\(app.buttons.allElementsBoundByIndex.map { $0.label })") }
+    // `typeText` types as a hardware keyboard, so the software keyboard is down while it runs.
+    tapSend()
     Thread.sleep(forTimeInterval: 1.5)
     shot("kb-sent")
     // Close by tapping the list, then reopen quickly and close again mid-animation.
@@ -410,8 +424,7 @@ final class HarnessUITests: XCTestCase {
     openKeyboard()
     composer.typeText("Flight check on the SE")
     Thread.sleep(forTimeInterval: 0.5)
-    let send = app.buttons["Up"]
-    if send.exists { send.tap() } else { print("[UITEST] no send button") }
+    tapSend()
     Thread.sleep(forTimeInterval: 0.05)
     shot("flight-composer-mid")
     Thread.sleep(forTimeInterval: 1.5)
@@ -423,8 +436,7 @@ final class HarnessUITests: XCTestCase {
     shot("flight-reply-bar")
     composer.typeText("Reply flight")
     Thread.sleep(forTimeInterval: 0.5)
-    print("[UITEST] send exists=\(send.exists) hittable=\(send.exists && send.isHittable)")
-    if send.exists { send.tap() }
+    tapSend()
     Thread.sleep(forTimeInterval: 0.05)
     shot("flight-reply-mid")
     Thread.sleep(forTimeInterval: 1.5)
@@ -645,7 +657,9 @@ final class HarnessUITests: XCTestCase {
           if let range = label.range(of: #", \d{1,2}:\d{2}( [AP]M)?$"#, options: .regularExpression) {
             label.removeSubrange(range)
           }
-          if frame.height > 0, frame.minY > top, frame.maxY <= bottom, prefix.map(label.contains) ?? true {
+          // The old list's avatars show their letter as a text of its own, level with the group's newest message.
+          let isAvatarLetter = label.count == 1 && frame.maxX < 50
+          if frame.height > 0, frame.minY > top, frame.maxY <= bottom, !isAvatarLetter, prefix.map(label.contains) ?? true {
             out.append((label, frame))
           }
         }
@@ -666,10 +680,9 @@ final class HarnessUITests: XCTestCase {
   func testSendBurstKeyboardUp() {
     launch()
     openKeyboard()
-    let send = app.buttons["Up"]
     for i in 1 ... 8 {
       composer.typeText("Burst \(i)")
-      if send.exists { send.tap() } else { print("[UITEST] no send button at \(i)") }
+      tapSend()
     }
     Thread.sleep(forTimeInterval: 0.3)
     shot("burst-mid")
@@ -913,8 +926,7 @@ final class HarnessUITests: XCTestCase {
     openKeyboard()
     shot("land-kb")
     composer.typeText("Landscape send")
-    let send = app.buttons["Up"]
-    if send.exists { send.tap() }
+    tapSend()
     Thread.sleep(forTimeInterval: 1.5)
     shot("land-sent")
     let texts = visibleTexts("land-sent")
@@ -1113,7 +1125,7 @@ final class HarnessUITests: XCTestCase {
     shot("far-history")
     openKeyboard()
     composer.typeText("Sent from far up")
-    app.buttons["Up"].tap()
+    tapSend()
     Thread.sleep(forTimeInterval: 2)
     shot("far-sent")
     let texts = visibleTexts("far-sent")
