@@ -40,6 +40,9 @@ jobs:
             android/**/*.gradle.kts
             android/gradle/libs.versions.toml
             android/gradle/wrapper/gradle-wrapper.properties
+      # It runs before everything else, and nobody can read it in a review. The sum is the one Gradle gives for its version.
+      - name: Check Gradle's own starter
+        run: echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  android/gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
       # The same as `bun run android check`. Gradle fetches the Android platform itself when the runner lacks it.
       - name: Test, lint and build
         working-directory: android
