@@ -43,11 +43,12 @@ class ChoosingTransport internal constructor(
     private var upgradeAgain = Long.MIN_VALUE
 
     override suspend fun open(): Pipe {
-        val kept = keys.load()?.takeIf { it.session != null }
+        val kept = try { keys.load()?.takeIf { it.session != null } } catch (_: IOException) { note("the keys can't be read now"); null }
         if (kept != null && !(wantsPlain ?: kept.plain) && ticks() >= secureAgain) try {
-            var answered = false
-            val pipe = withTimeoutOrNull(IN_TIME) { secure.open(kept).also { answered = true } }
-            if (pipe != null) { note("V3"); return pipe }
+            // Kept out here: time can run out just as it opened.
+            var pipe: Pipe? = null; var answered = false
+            try { withTimeoutOrNull(IN_TIME) { pipe = secure.open(kept); answered = true } } catch (cancelled: CancellationException) { pipe?.close(); throw cancelled }
+            pipe?.let { note("V3"); return it }
             if (answered) { wantsPlain = true; remember(); note("the server asks for V2") } else fallBack("too slow")
         } catch (_: SessionOver) { return over() } catch (trouble: IOException) { fallBack("${trouble.javaClass.simpleName}: ${trouble.message}") }
         return plain.open().also { note("V2") }
@@ -58,9 +59,9 @@ class ChoosingTransport internal constructor(
     /** Runs beside the connection, as long as that. After V2 has welcomed us it gets the keys for V3, which the next connection uses. */
     suspend fun prepare() {
         for (welcome in welcomes) {
-            if (keys.load()?.session != null) { remember(); continue }
-            if (ticks() < upgradeAgain) continue
             try {
+                if (keys.load()?.session != null) { remember(); continue }
+                if (ticks() < upgradeAgain) continue
                 withTimeoutOrNull(UPGRADE_IN) { secure.upgrade(session.user, session.token, wantsPlain == true); note("keys for V3") } ?: note("no keys for V3: too slow")
             } catch (declined: Declined) { note("no keys for V3: ${declined.message}") } catch (trouble: IOException) { note("no keys for V3, ${trouble.javaClass.simpleName}: ${trouble.message}") }
             upgradeAgain = ticks() + LATER
@@ -69,8 +70,8 @@ class ChoosingTransport internal constructor(
 
     /** So that the next start goes by it too. */
     private suspend fun remember() {
-        val kept = keys.load() ?: return; val plain = wantsPlain ?: return
-        if (kept.plain != plain) try { keys.keep(kept.with(plain = plain)) } catch (_: IOException) {}
+        val plain = wantsPlain ?: return
+        try { keys.load()?.takeIf { it.plain != plain }?.let { keys.keep(it.with(plain = plain)) } } catch (_: IOException) {}
     }
 
     /** Not a failure to connect: the server answered, and it was the last answer. */

@@ -1,7 +1,9 @@
 package chat.inline.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
@@ -13,6 +15,7 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -22,9 +25,9 @@ import javax.crypto.spec.GCMParameterSpec
 class Secrets(context: Context) {
     private val kept = context.getSharedPreferences("session", Context.MODE_PRIVATE)
 
-    private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(NAME, null) as SecretKey?)?.let { return it }
+    private fun key(): SecretKey? = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(NAME, null) as SecretKey?
+    /** Only for writing: a new one opens nothing that is there. */
+    private fun newKey(): SecretKey {
         val spec = KeyGenParameterSpec.Builder(NAME, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build()
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(spec) }.generateKey()
@@ -32,30 +35,41 @@ class Secrets(context: Context) {
 
     /** [name] in the open, and the [secret], which opens under this name only. Throws a GeneralSecurityException when the phone can't. */
     private fun seal(name: String, secret: ByteArray): String = try {
-        val cipher = Cipher.getInstance(HOW).apply { init(Cipher.ENCRYPT_MODE, key()); updateAAD(name.toByteArray()) }
+        val cipher = Cipher.getInstance(HOW).apply { init(Cipher.ENCRYPT_MODE, key() ?: newKey()); updateAAD(name.toByteArray()) }
         "$name:" + Base64.encodeToString(cipher.iv + cipher.doFinal(secret), Base64.NO_WRAP)
     } catch (e: ProviderException) { throw GeneralSecurityException(e) }
 
-    /** Null when the key is gone, as after some system updates, or doesn't answer right now. */
+    /** Null when nothing opens it ever again: the key is gone, as after some system updates, or is another one. Throws an IOException when the Keystore doesn't answer right now. */
     private fun unseal(sealed: String): ByteArray? = try {
-        val bytes = Base64.decode(sealed.substringAfter(":"), Base64.NO_WRAP)
-        val cipher = Cipher.getInstance(HOW).apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12)); updateAAD(sealed.substringBefore(":").toByteArray()) }
-        cipher.doFinal(bytes, 12, bytes.size - 12)
-    } catch (_: GeneralSecurityException) { null } catch (_: ProviderException) { null } catch (_: IllegalArgumentException) { null }
+        val key = key(); val bytes = Base64.decode(sealed.substringAfter(":"), Base64.NO_WRAP)
+        if (key == null || bytes.size < 28) null else Cipher.getInstance(HOW).run { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12)); updateAAD(sealed.substringBefore(":").toByteArray()); doFinal(bytes, 12, bytes.size - 12) }
+    } catch (_: AEADBadTagException) { null } catch (_: KeyPermanentlyInvalidatedException) { null } catch (_: IllegalArgumentException) { null
+    } catch (trouble: GeneralSecurityException) { throw IOException("the Keystore doesn't answer", trouble) } catch (trouble: ProviderException) { throw IOException("the Keystore doesn't answer", trouble) }
 
-    private fun open(sealed: String): Session? = unseal(sealed)?.let { Session(sealed.substringBefore(":").toLong(), String(it), kept.getBoolean("named", true)) }
+    /** On disk when it returns. Otherwise it throws, and everything is as before: nobody goes by what is gone after the next start. */
+    private fun write(change: SharedPreferences.Editor.() -> Unit) {
+        val before = kept.all
+        if (kept.edit().also(change).commit()) return
+        kept.edit(commit = true) {
+            clear()
+            for ((name, value) in before) when (value) { is String -> putString(name, value); is Boolean -> putBoolean(name, value); is Set<*> -> putStringSet(name, value.map { "$it" }.toSet()) }
+        }
+        throw IOException("not written")
+    }
+
+    private fun open(sealed: String): Session? = try { unseal(sealed) } catch (_: IOException) { null }?.let { Session(sealed.substringBefore(":").toLong(), String(it), kept.getBoolean("named", true)) }
 
     /** Throws when the phone can't keep it. */
     @Synchronized fun keep(session: Session) {
         val sealed = seal("${session.user}", session.token.toByteArray())
-        if (!kept.edit().putString("now", sealed).putBoolean("named", session.named).remove("keys").commit()) throw IOException("not written")
+        write { putString("now", sealed); putBoolean("named", session.named); remove("keys") }
     }
 
     /** Null also when one is kept that can't be read: then signing in again is the way back. */
     fun session(): Session? = kept.getString("now", null)?.let(::open)
     val isEmpty get() = !kept.contains("now")
 
-    /** [toEnd]: the server still has to hear that it is over. */
+    /** [toEnd]: the server still has to hear that it is over. For this start of the app it is forgotten also when the disk is full, and the server ends it. */
     @Synchronized fun forget(toEnd: Boolean) = kept.edit(commit = true) {
         val now = kept.getString("now", null)
         remove("now"); remove("named"); remove("keys")
@@ -72,7 +86,7 @@ class Secrets(context: Context) {
             val sealed = try { seal("keys-${new.user}", new.bytes()) } catch (e: GeneralSecurityException) { throw IOException("not sealed", e) }
             synchronized(this@Secrets) {
                 if (isOver) throw CancellationException("signed out")
-                if (!kept.edit().putString("keys", sealed).commit()) throw IOException("not written")
+                write { putString("keys", sealed) }
             }
         }
     }

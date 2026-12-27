@@ -39,9 +39,9 @@ class SecureKeys internal constructor(
 
 /** Where the keys of one session are kept on the phone. */
 interface Keys {
-    /** Null when there are none, or they can't be read. */
+    /** Null when there are none, or what is there can't be opened ever again. Throws an [IOException] when the phone can't say right now: they are still there then, and must not be replaced. */
     suspend fun load(): SecureKeys?
 
-    /** Returns when they are kept. Throws an [IOException] when the phone can't, and a CancellationException once the session was ended here: nothing may be written after that. */
+    /** Returns when they are kept. Throws an [IOException] when the phone can't, and what was kept before stays. Throws a CancellationException once the session was ended here: nothing may be written after that. */
     suspend fun keep(new: SecureKeys)
 }

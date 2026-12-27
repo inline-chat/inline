@@ -14,6 +14,7 @@ import chat.inline.protocol.RealtimeV3Update
 import chat.inline.protocol.RpcCall
 import chat.inline.protocol.ServerProtocolMessage
 import chat.inline.protocol.TransportPreference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
@@ -32,12 +33,19 @@ internal class SecureTransport(
     private suspend fun line(heard: (RealtimeV3Update) -> Unit = {}) = Line.open(http, url, dice, ticks, heard)
 
     /** Null when the server wants this session on V2. The pipe has everything the server sent, beginning with its welcome. */
-    suspend fun open(kept: SecureKeys): Pipe? = withContext(Dispatchers.Default) {
+    suspend fun open(kept: SecureKeys): Pipe? {
+        var line: Line? = null
+        // On the way back here it can be too late for whoever asked. Then nobody has the line, and it would stay open.
+        return try { withContext(Dispatchers.Default) { open(kept) { line = it } } } catch (cancelled: CancellationException) { line?.close(); throw cancelled }
+    }
+
+    private suspend fun open(kept: SecureKeys, made: (Line) -> Unit): Pipe? {
         val messages = Channel<ServerProtocolMessage>(Channel.UNLIMITED); var welcomed = false
         // What comes before the welcome is found by asking what is new, as after every connection.
         fun hear(update: RealtimeV3Update) { if (welcomed) messages.trySend(ServerProtocolMessage(message = update.message)) }
         val line = stored(kept, ::hear) ?: fresh(kept, ::hear)
-        line.orClose {
+        made(line)
+        return line.orClose {
             // This is also what makes the server send us updates. The token stays here: the key says who we are.
             val welcome = wait<ConnectionOpen> { answer ->
                 talk!!.invoke(RealtimeV3Request(connection_init = ConnectionInit())) { said ->

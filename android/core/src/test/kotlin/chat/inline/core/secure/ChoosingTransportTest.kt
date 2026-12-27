@@ -16,6 +16,7 @@ import chat.inline.protocol.ServerProtocolMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -24,6 +25,8 @@ import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -44,9 +47,9 @@ class ChoosingTransportTest {
     private val ticks = { System.nanoTime() / 1_000_000 + skipped }
 
     private class Notebook : Keys {
-        @Volatile var page: ByteArray? = null; @Volatile var full = false; @Volatile var signedOut = false
+        @Volatile var page: ByteArray? = null; @Volatile var full = false; @Volatile var signedOut = false; @Volatile var closed = false
         val now get() = page?.let(SecureKeys::from)
-        override suspend fun load() = now
+        override suspend fun load() = if (closed) throw IOException("not now") else now
         override suspend fun keep(new: SecureKeys) { if (signedOut) throw CancellationException("signed out"); if (full) throw IOException("full"); page = new.bytes() }
     }
 
@@ -171,6 +174,21 @@ class ChoosingTransportTest {
     @Test fun `a server that says nothing gets six seconds`() = play {
         val phone = upgraded(); server.silent = true; val start = System.nanoTime(); phone.open().greet().close()
         assertEquals(listOf("V3 failed, too slow", "V2"), notes); assertTrue((System.nanoTime() - start) / 1_000_000 in 5_900..8_000)
+    }
+
+    @Test fun `keys that can't be read for a moment are left alone`() = play {
+        val phone = upgraded(); val before = kept.page; kept.closed = true; val beside = launch(Dispatchers.Default) { phone.prepare() }
+        phone.open().greet().close(); until("no") { notes.any { it.startsWith("no keys for V3, IOException") } }; assertEquals(listOf("the keys can't be read now", "V2"), notes.take(2)); assertEquals(listOf("V2 token"), server.log)
+        kept.closed = false; assertContentEquals(before, kept.page); phone.open().greet().close(); assertEquals("V3", notes.last()); beside.cancel()
+    }
+
+    @Test fun `a connection that nobody waits for any more doesn't stay open`() = play {
+        val phone = upgraded(); until("end of the first") { server.open.get() == 0 }
+        // Whoever asks is held up until the connection is there, and doesn't want it any more by then.
+        val asker = Executors.newSingleThreadExecutor(); val later = CountDownLatch(1)
+        val asking = launch(asker.asCoroutineDispatcher()) { phone.open() }; asker.execute { later.await() }
+        until("connection") { "V3 open" in server.log }; delay(200); assertEquals(1, server.open.get()); asking.cancel(); later.countDown(); asking.join()
+        until("end") { server.open.get() == 0 }; asker.shutdown()
     }
 
     @Test fun `nothing is kept or used after signing out`() = play {

@@ -171,7 +171,7 @@ internal class Talk(
 
         fun response(body: ByteArray): RealtimeV3Response = when (body.int(0)) {
             APP_RESULT -> RealtimeV3Response.ADAPTER.decode(Reader(body, 4).run { sized().also { end() } })
-            // 503: too busy, nothing was done. 504: it was too late to tell. For whoever asked both are trouble that passes.
+            // 503: too busy, nothing was done. 504: too late to tell whether it was.
             ERROR -> { val code = Reader(body, 4).int(); RealtimeV3Response(rpc_error = RpcError(error_code = RpcError.Code.INTERNAL_ERROR, message = "HTTP $code", code = code)) }
             else -> throw Broken("no answer to this")
         }
