@@ -2,8 +2,8 @@ package chat.inline.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -43,16 +44,21 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
+/** The words say which way they are read, and the phone's language says on which side they stand. */
+@Composable
+private fun side(align: TextAlign) = if (align != TextAlign.Unspecified) align else if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
+
 @Composable
 fun Text(text: String, modifier: Modifier = Modifier, style: TextStyle = Type.body, color: Color = Inline.colors.text, lines: Int = Int.MAX_VALUE, align: TextAlign = TextAlign.Unspecified) =
-    BasicText(text, modifier, style.copy(color = color, textAlign = align), overflow = TextOverflow.Ellipsis, maxLines = lines)
+    BasicText(text, modifier, style.copy(color = color, textAlign = side(align)), overflow = TextOverflow.Ellipsis, maxLines = lines)
 
 @Composable
 fun Text(text: AnnotatedString, modifier: Modifier = Modifier, style: TextStyle = Type.body, color: Color = Inline.colors.text, lines: Int = Int.MAX_VALUE, align: TextAlign = TextAlign.Unspecified) =
-    BasicText(text, modifier, style.copy(color = color, textAlign = align), overflow = TextOverflow.Ellipsis, maxLines = lines)
+    BasicText(text, modifier, style.copy(color = color, textAlign = side(align)), overflow = TextOverflow.Ellipsis, maxLines = lines)
 
 /** Something to tap. What a finger is on turns a little grey, in [shape], and [inset] keeps that away from the edges. */
 @Composable
