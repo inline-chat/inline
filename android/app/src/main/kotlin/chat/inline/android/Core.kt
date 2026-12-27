@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -26,8 +27,8 @@ import chat.inline.core.engine.Connection
 import chat.inline.core.engine.ConnectionLost
 import chat.inline.core.engine.Engine
 import chat.inline.core.engine.Link
-import chat.inline.core.engine.PlainTransport
 import chat.inline.core.engine.Transport
+import chat.inline.core.engine.secure.ChoosingTransport
 import chat.inline.protocol.ConnectionInit
 import chat.inline.ui.Notices
 import kotlinx.coroutines.CoroutineScope
@@ -152,7 +153,8 @@ class Core(private val context: Context) {
             token = new.token, build_number = device.build, layer = LAYER, client_version = device.app, os_version = device.os, device_id = device.id, device_name = device.name,
             client_type = "android", time_zone = device.timeZone,
         )
-        open("account-${new.user}", PlainTransport(http, BuildConfig.SERVER.replaceFirst("http", "ws") + "/realtime"), hello)
+        val transport = ChoosingTransport(http, BuildConfig.SERVER, new, secrets.keys(), BuildConfig.DEBUG, { Log.i("Inline", "realtime: $it") }, SystemClock::elapsedRealtime)
+        open("account-${new.user}", transport, hello, transport::prepare)
     }
 
     /** An account with a server of its own inside the app. Debug and demo builds only, and never instead of a real one. */
@@ -162,7 +164,7 @@ class Core(private val context: Context) {
         else if (open == null) open(null, server(), ConnectionInit(token = "demo"))
     }
 
-    private fun open(name: String?, transport: Transport, hello: ConnectionInit) {
+    private fun open(name: String?, transport: Transport, hello: ConnectionInit, beside: suspend () -> Unit = {}) {
         val builder = if (name == null) Room.inMemoryDatabaseBuilder<InlineDatabase>(context) else Room.databaseBuilder<InlineDatabase>(context, "$name.db")
         val store = Store(InlineDatabase.open(builder, Dispatchers.IO), Dispatchers.Default)
         val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
@@ -173,6 +175,7 @@ class Core(private val context: Context) {
             account.run()
             if (account.link.value == Link.Refused) scope.launch { change { if (open?.account === account) leave(toEnd = false) } }
         }
+        work.launch { beside() }
         open = Open(account, store, work)
         val drafts = Drafts(context.getSharedPreferences(if (name == null) "drafts-demo" else DRAFTS, Context.MODE_PRIVATE))
         _state.value = State.SignedIn(account, Lists(account, drafts.all, words, work), drafts, work, this)
