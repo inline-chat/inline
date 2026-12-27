@@ -609,6 +609,11 @@ class UIMessageView: UIView {
     let paragraphStyle = NSMutableParagraphStyle()
     paragraphStyle.alignment = .center
     paragraphStyle.lineBreakMode = .byWordWrapping
+    if fullMessage.serviceDisplaySegments != nil {
+      // The sentence is in the app's language; a name in another script at its start doesn't turn it around.
+      let isRightToLeft = UIApplication.shared.userInterfaceLayoutDirection == .rightToLeft
+      paragraphStyle.baseWritingDirection = isRightToLeft ? .rightToLeft : .leftToRight
+    }
 
     var attributes: [NSAttributedString.Key: Any] = [
       .font: serviceLabel.font ?? UIFont.preferredFont(forTextStyle: .caption1),
