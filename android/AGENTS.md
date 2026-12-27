@@ -78,6 +78,7 @@ Inside `:core`:
 - **Kotlin owns the database**, and the connection and sync. What replaces a part of the engine hands bytes over and stores nothing. The keys for V3 go through `Keys`, which the app keeps.
 - **Sending is durable.** Once Send is tapped the message reaches `outgoing`, also when the screen goes away, and leaves it in the transaction that stores the server's version. It keeps one key all the way, so its row never blinks.
 - **No slow rows.** Text is measured off the main thread, and a row is one view or one drawing. No nested layouts per message.
+- **`{ save() }`, never `::save`,** for a function inside a composable. Two such references count as equal also when what they hold has changed, so Compose keeps the first one, and a button does what was right a moment ago.
 - **Links** open only `https`, `http` and `mailto`: whoever writes a message picks the address.
 - **Secrets**: the session token and the keys for V3 are sealed with a key from the Android key store and never go to a log, an error's text or a backup. Keys are kept before they are used, and nothing is kept after signing out.
 - **V3 does what the iPhone app does**, also about when to go back to V2. Anything a server sends that isn't exactly right ends the connection. A check that is missing is a hole, so take none out without the same change in the other clients.

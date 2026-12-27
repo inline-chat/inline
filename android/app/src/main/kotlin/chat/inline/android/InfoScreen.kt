@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.inline.core.Member
 import chat.inline.core.data.Listed
-import chat.inline.core.engine.CallFailed
+import chat.inline.core.engine.Link
 import chat.inline.protocol.DialogFollowMode
 import chat.inline.protocol.User
 import chat.inline.ui.ActionTile
@@ -69,13 +69,13 @@ import kotlinx.coroutines.launch
 /** What a chat is, who is in it, and what can be done with all of it. */
 @Composable
 fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
-    val words = LocalWords.current; val account = inline.account; val listed by remember(chat) { account.chat(chat) }.collectAsStateWithLifecycle(null); val me by account.self.collectAsStateWithLifecycle(null)
+    val words = LocalWords.current; val account = inline.account; val listed by remember(chat) { account.chat(chat) }.collectAsStateWithLifecycle(null); val me by account.self.collectAsStateWithLifecycle(null); val link by account.link.collectAsStateWithLifecycle()
     var members by remember(chat) { mutableStateOf(account.members(chat)) }; var editing by remember { mutableStateOf(false) }; var title by remember { mutableStateOf("") }; var emoji by remember { mutableStateOf("") }; var more by remember { mutableStateOf(false) }; var doomed by remember { mutableStateOf(false) }
     val one = listed; val direct = one?.person != null
-    LaunchedEffect(chat, one == null, direct) { if (one != null && !direct) quietly { members = account.askMembers(chat) } }
+    LaunchedEffect(chat, one == null, direct, link) { if (one != null && !direct && link == Link.Online) quietly { members = account.askMembers(chat) } }
     fun save() { val name = title.trim(); val sign = emoji.trim(); if (name.isEmpty()) return; editing = false; if (name != one?.chat?.title || sign != one.chat.emoji.orEmpty()) inline.act { rename(chat, name, sign) } }
     Screen(background = Inline.colors.ground, bar = {
-        if (editing) TitleBar("", words[R.string.cancel], { editing = false }, Icons.Close) { TextButton(words[R.string.save], enabled = title.isNotBlank(), onTap = ::save) }
+        if (editing) TitleBar("", words[R.string.cancel], { editing = false }, Icons.Close) { TextButton(words[R.string.save], enabled = title.isNotBlank(), onTap = { save() }) }
         else TitleBar("", words[R.string.back], way::back) {
             if (one != null && !direct) {
                 TextButton(words[R.string.edit]) { title = if (one.chat.untitled == true) "" else one.chat.title; emoji = one.chat.emoji.orEmpty(); editing = true }
@@ -90,8 +90,8 @@ fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
         if (one != null) Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(room).padding(bottom = 24.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
             Avatar(if (editing) Face.thread(emoji, title) else one.face(), 92.dp, Modifier.padding(top = 4.dp))
             if (editing) Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
-                FormField(emoji, { emoji = lastSign(it) }, "🙂", Modifier.width(72.dp), onDone = ::save)
-                FormField(title, { title = it.take(150) }, words[R.string.thread_name], Modifier.weight(1f), keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), onDone = ::save)
+                FormField(emoji, { emoji = lastSign(it) }, "🙂", Modifier.width(72.dp), onDone = { save() })
+                FormField(title, { title = it.take(150) }, words[R.string.thread_name], Modifier.weight(1f), keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), onDone = { save() })
             } else {
                 Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
                     Text(one.title(words), Modifier.semantics { heading() }, Type.title.copy(fontSize = 22.sp), align = TextAlign.Center, lines = 3)
@@ -136,7 +136,7 @@ private fun Members(inline: Core.State.SignedIn, one: Listed, members: List<Memb
             val person = member.person; val self = person.id == me?.id; var menu by remember { mutableStateOf(false) }
             Box {
                 FaceRow(person.face(), if (self) words.with(R.string.name_you, words.name(person)) else words.name(person), under = person.username?.ifBlank { null }?.let { "@$it" }, size = 36.dp, line = i < members.size - 1, onLong = if (self) null else { { menu = true } }, onTap = if (self) null else { { scope.launch { quietly { way.go(Place.Chat(account.direct(person.id))) } } } })
-                Menu(menu, { menu = false }, listOf(Choice(words[R.string.send_message], Icons.Chats) { scope.launch { quietly { way.go(Place.Chat(account.direct(person.id))) } } }, Choice(words[R.string.remove], Icons.Leave, danger = true, apart = true) { scope.launch { inline.act { remove(one.id, person.id); onGone(person.id) } } }))
+                Menu(menu, { menu = false }, listOf(Choice(words[R.string.send_message], Icons.Chats) { scope.launch { inline.attempt { way.go(Place.Chat(direct(person.id))) } } }, Choice(words[R.string.remove], Icons.Leave, danger = true, apart = true) { scope.launch { inline.act { remove(one.id, person.id); onGone(person.id) } } }))
             }
         }
         if (members == null) Box(Modifier.fillMaxWidth().padding(18.dp), Alignment.Center) { Spinner(color = Inline.colors.quiet) }
@@ -153,10 +153,10 @@ fun AddScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
     var here by remember { mutableStateOf(account.members(chat).orEmpty().mapTo(HashSet<Long>()) { it.person.id }.toSet()) }; val shown by inline.lists.shown.collectAsStateWithLifecycle(); val asked = query.trim()
     LaunchedEffect(asked) {
         if (asked.isEmpty()) { found = null; busy = false; return@LaunchedEffect }
-        busy = true; delay(220); found = try { account.people(asked) } catch (_: CallFailed) { emptyList() }; busy = false
+        busy = true; delay(220); var all = emptyList<User>(); quietly { all = account.people(asked) }; found = all; busy = false
     }
     // The ones the person talks to, until they look for someone.
-    var known by remember { mutableStateOf(emptyList<User>()) }; LaunchedEffect(shown.ready) { known = account.chats.first().mapNotNull { it.person } }
+    var known by remember { mutableStateOf(emptyList<User>()) }; LaunchedEffect(shown.ready) { known = account.chats.first().mapNotNull { it.person }.distinctBy { it.id } }
     Screen(bar = { RoundButton(Icons.Back, words[R.string.back], onTap = way::back); SearchField(query, { query = it }, words[R.string.find_people], words[R.string.clear], Modifier.weight(1f), busy, asked = 1) }) { room ->
         val people = found ?: known
         if (asked.isNotEmpty() && !busy && people.isEmpty()) return@Screen Empty(Icons.People, words[R.string.nobody_found], Modifier.fillMaxSize().imePadding())
@@ -164,7 +164,7 @@ fun AddScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
         LazyColumn(Modifier.fillMaxSize().imePadding(), list, contentPadding = room) {
             itemsIndexed(people, key = { _, it -> it.id }) { i, person ->
                 val inside = person.id in here
-                FaceRow(person.face(), words.name(person), under = person.username?.ifBlank { null }?.let { "@$it" }, line = i < people.size - 1, onTap = if (inside) null else { { here = here + person.id; inline.act { try { add(chat, person.id); askMembers(chat) } catch (failed: CallFailed) { here = here - person.id; throw failed } } } }) {
+                FaceRow(person.face(), words.name(person), under = person.username?.ifBlank { null }?.let { "@$it" }, line = i < people.size - 1, onTap = if (inside) null else { { here = here + person.id; inline.act { try { add(chat, person.id); askMembers(chat) } catch (failed: Exception) { here = here - person.id; throw failed } } } }) {
                     if (inside) Icon(Icons.Check, words[R.string.is_in], size = 22.dp, color = Inline.colors.accent) else Icon(Icons.Plus, words[R.string.add], size = 22.dp, color = Inline.colors.quiet)
                 }
             }

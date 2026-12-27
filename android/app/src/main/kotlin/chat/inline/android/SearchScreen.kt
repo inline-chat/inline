@@ -25,7 +25,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import chat.inline.core.Found
-import chat.inline.core.engine.CallFailed
 import chat.inline.protocol.User
 import chat.inline.ui.Avatar
 import chat.inline.ui.Empty
@@ -40,6 +39,7 @@ import chat.inline.ui.Text
 import chat.inline.ui.TextButton
 import chat.inline.ui.Type
 import chat.inline.ui.tap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -61,7 +61,7 @@ fun SearchResults(query: String, inline: Core.State.SignedIn, lines: List<ChatLi
         busy = true; delay(220)
         results = try {
             coroutineScope { val people = async { account.people(asked) }; val messages = async { account.messages(asked) }; val found = messages.await(); Results(people.await(), found, account.users(found.mapTo(HashSet()) { it.from })) }
-        } catch (_: CallFailed) { Results(emptyList(), emptyList(), emptyMap(), failed = true) }
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { Results(emptyList(), emptyList(), emptyMap(), failed = true) }
         busy = false
     }
     val chats = remember(asked, lines) { if (asked.isEmpty()) emptyList() else find(asked, lines) }; val titles = remember(lines) { lines.associateBy { it.id } }; val now = results
@@ -74,7 +74,7 @@ fun SearchResults(query: String, inline: Core.State.SignedIn, lines: List<ChatLi
             if (!more && chats.size > FEW) item(key = "more") { TextButton(words[R.string.show_more], Modifier.padding(start = 10.dp)) { more = true } }
         }
         part(now?.people.orEmpty(), words[R.string.people]) {
-            items(now!!.people, key = { "person ${it.id}" }) { user -> FaceRow(user.face(), words.name(user), under = user.username?.ifBlank { null }?.let { "@$it" }, size = 38.dp, side = 24.dp, onTap = { scope.launch { try { onOpen(account.direct(user.id), null) } catch (_: CallFailed) {} } }) }
+            items(now!!.people, key = { "person ${it.id}" }) { user -> FaceRow(user.face(), words.name(user), under = user.username?.ifBlank { null }?.let { "@$it" }, size = 38.dp, side = 24.dp, onTap = { scope.launch { inline.attempt { onOpen(direct(user.id), null) } } }) }
         }
         part(now?.messages.orEmpty(), words[R.string.messages]) {
             items(now!!.messages, key = { "message ${it.chat} ${it.message}" }) { found -> val line = titles[found.chat]; FoundRow(found, line?.face ?: Unknown, line?.title ?: words[R.string.untitled], now.names[found.from], words) { onOpen(found.chat, found.message) } }

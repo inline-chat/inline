@@ -27,7 +27,6 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import chat.inline.core.engine.CallFailed
 import chat.inline.protocol.AccountSession
 import chat.inline.ui.Avatar
 import chat.inline.ui.Card
@@ -89,11 +88,11 @@ fun MeScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
     val user = me; var first by rememberSaveable(user?.first_name) { mutableStateOf(user?.first_name.orEmpty()) }; var last by rememberSaveable(user?.last_name) { mutableStateOf(user?.last_name.orEmpty()) }
     val changed = user != null && first.isNotBlank() && (first.trim() != user.first_name.orEmpty() || last.trim() != user.last_name.orEmpty())
     fun save() { if (!changed || saving) return; saving = true; scope.launch { inline.act { rename(first.trim(), last.trim()) }.join(); saving = false } }
-    Cards(words[R.string.account], way::back, action = { if (saving) Spinner(Modifier.padding(12.dp)) else if (changed) TextButton(words[R.string.save], onTap = ::save) }) {
+    Cards(words[R.string.account], way::back, action = { if (saving) Spinner(Modifier.padding(12.dp)) else if (changed) TextButton(words[R.string.save], onTap = { save() }) }) {
         if (user != null) {
             Avatar(user.face(), 92.dp)
             val name = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Done)
-            Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) { FormField(first, { first = it }, words[R.string.first_name], keyboard = name, onDone = ::save); FormField(last, { last = it }, words[R.string.last_name], keyboard = name, onDone = ::save) }
+            Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) { FormField(first, { first = it }, words[R.string.first_name], keyboard = name, onDone = { save() }); FormField(last, { last = it }, words[R.string.last_name], keyboard = name, onDone = { save() }) }
             Card { user.email?.let { CardRow(words[R.string.email], value = it, last = user.username == null) }; user.username?.let { CardRow(words[R.string.username], value = "@$it", last = true) } }
         }
         Card { CardRow(words[R.string.sign_out], icon = { Icon(Icons.Leave, null, color = Inline.colors.danger) }, color = Inline.colors.danger, last = true, onTap = { leaving = true }) }
@@ -104,7 +103,7 @@ fun MeScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
 @Composable
 fun DevicesScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
     val words = LocalWords.current; val account = inline.account; var all by remember { mutableStateOf<List<AccountSession>?>(null) }; var failed by remember { mutableStateOf(false) }; var ending by remember { mutableStateOf<AccountSession?>(null) }
-    LaunchedEffect(Unit) { try { all = account.sessions() } catch (_: CallFailed) { failed = true } }
+    LaunchedEffect(Unit) { failed = !quietly { all = account.sessions() } }
     Cards(words[R.string.devices], way::back) {
         val now = all
         if (failed) Text(words[R.string.no_connection], Modifier.padding(40.dp), color = Inline.colors.quiet, align = TextAlign.Center)

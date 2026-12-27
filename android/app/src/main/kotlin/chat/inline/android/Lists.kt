@@ -49,7 +49,7 @@ class Lists(private val account: Account, drafts: StateFlow<Map<Long, String>>, 
 
     private suspend fun make(it: Said): Shown {
         val people = account.people.value; val now = Triple(it.words, it.today, people); if (by != now) { made.clear(); by = now }
-        val names = it.chats.filter { chat -> chat.person == null && made[chat.id]?.from !== chat }.mapNotNullTo(HashSet()) { chat -> chat.newest?.from_id }.let { ids -> if (ids.isEmpty()) emptyMap() else account.users(ids) }
+        val names = it.chats.filter { chat -> chat.person == null && made[chat.id]?.takeIf { was -> was.from === chat && was.draft == it.drafts[chat.id] } == null }.mapNotNullTo(HashSet()) { chat -> chat.newest?.from_id }.let { ids -> if (ids.isEmpty()) emptyMap() else account.users(ids) }
         made.keys.retainAll(it.chats.mapTo(HashSet()) { it.id })
         val lines = it.chats.map { chat ->
             val draft = it.drafts[chat.id]; made[chat.id]?.takeIf { was -> was.from === chat && was.draft == draft }?.line ?: line(chat, draft, names, it.words, it.today).also { line -> made[chat.id] = Made(chat, draft, line) }

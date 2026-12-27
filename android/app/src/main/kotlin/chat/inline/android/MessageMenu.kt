@@ -97,10 +97,10 @@ fun MessageMenu(held: Held, choices: List<Choice>, onEmoji: (String, Boolean) ->
         Choices(choices) { closing = true }
         if (emoji) EmojiBar(row) { sign, on -> closing = true; onEmoji(sign, on) }
     }, Modifier.fillMaxSize()) { parts, room ->
-        val gap = 8.dp.roundToPx(); val top = head.getTop(this) + gap; val bottom = room.maxHeight - foot.getBottom(this) - gap; val loose = Constraints(maxWidth = room.maxWidth - 2 * gap, maxHeight = bottom - top)
+        val gap = 8.dp.roundToPx(); val top = head.getTop(this) + gap; val bottom = room.maxHeight - foot.getBottom(this) - gap; val loose = Constraints(maxWidth = max(0, room.maxWidth - 2 * gap), maxHeight = max(0, bottom - top))
         val bar = parts.getOrNull(2)?.measure(loose); val above = bar?.let { it.height + gap } ?: 0; val menu = parts[1].measure(loose.copy(maxHeight = max(0, bottom - top - above - 60.dp.roundToPx()))); val below = menu.height + gap
         // One that is longer than what is left shows as much as fits.
-        val place = held.place; val high = min(place.height.roundToInt(), bottom - top - above - below); val to = place.top.coerceIn((top + above).toFloat(), max(top + above, bottom - below - high).toFloat())
+        val place = held.place; val high = min(place.height.roundToInt(), max(0, bottom - top - above - below)); val to = place.top.coerceIn((top + above).toFloat(), max(top + above, bottom - below - high).toFloat())
         val on = shown.value; val message = parts[0].measure(Constraints.fixed(place.width.roundToInt(), lerp(place.height, high.toFloat(), on.coerceIn(0f, 1f)).roundToInt()))
         val right = row.out != (layoutDirection == LayoutDirection.Rtl)
         fun side(width: Int) = (if (right) place.right.roundToInt() - width else place.left.roundToInt()).coerceIn(gap, max(gap, room.maxWidth - gap - width))

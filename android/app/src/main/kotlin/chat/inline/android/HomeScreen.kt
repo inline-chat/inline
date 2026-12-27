@@ -44,7 +44,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.inline.core.Account
 import chat.inline.core.Doing
-import chat.inline.core.engine.CallFailed
 import chat.inline.core.engine.Link
 import chat.inline.ui.Avatar
 import chat.inline.ui.Choice
@@ -81,14 +80,14 @@ fun HomeScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
     fun make() {
         if (making) return
         making = true
-        scope.launch { try { way.go(Place.Chat(account.create(shown.space?.id))) } catch (_: CallFailed) { core.notices.show(words[R.string.no_connection]) } finally { making = false } }
+        scope.launch { try { inline.attempt { way.go(Place.Chat(create(shown.space?.id))) } } finally { making = false } }
     }
     Screen(
         bar = { if (tab == SEARCH) SearchField(query, { query = it }, words[R.string.search_hint], words[R.string.clear], asked = asked) else HomeBar(shown, account, { inline.lists.space.value = it }, way) },
         bottomRoom = TabBarHeight + 26.dp,
         bottom = {
             val tabs = listOf(Tab(Icons.Chats, words[R.string.all_chats]), Tab(Icons.Open, words[R.string.open], shown.count), Tab(Icons.Search, words[R.string.search]))
-            TabBar(tabs, tab, Icons.Compose, words[R.string.new_thread], ::make) { if (it == SEARCH) asked++; if (it == tab) scope.launch { listOf(all, open, found)[it].animateScrollToItem(0) } else tab = it }
+            TabBar(tabs, tab, Icons.Compose, words[R.string.new_thread], { make() }) { if (it == SEARCH) asked++; if (it == tab) scope.launch { listOf(all, open, found)[it].animateScrollToItem(0) } else tab = it }
         },
     ) { padding ->
         when (tab) {
@@ -153,21 +152,21 @@ private fun ChatEntry(item: Item.Chat, kind: Kind, doing: List<Doing>?, inline: 
     fun close() = inline.act(R.string.closed, { open(id, true); if (line.pinned) pin(id, true) }) { open(id, false) }
     fun archive() = inline.act(R.string.archived, { archive(id, false) }) { archive(id, true) }
     fun restore() { inline.act { archive(id, false) } }
-    val read = Swipe(Icons.Unread, words[if (line.unread) R.string.mark_read else R.string.mark_unread], Tile.Blue, onDone = ::read)
-    val other = when (kind) {
-        Kind.All -> Swipe(Icons.Archive, words[R.string.archive], Tile.Red, leaves = true, onDone = ::archive)
-        Kind.Open -> Swipe(Icons.Close, words[R.string.close], Tile.Grey, leaves = true, onDone = ::close)
-        Kind.Archived -> Swipe(Icons.Archive, words[R.string.unarchive], Tile.Blue, leaves = true, onDone = ::restore)
+    val right = Swipe(Icons.Unread, words[if (line.unread) R.string.mark_read else R.string.mark_unread], Tile.Blue, onDone = { read() })
+    val left = when (kind) {
+        Kind.All -> Swipe(Icons.Archive, words[R.string.archive], Tile.Red, leaves = true, onDone = { archive() })
+        Kind.Open -> Swipe(Icons.Close, words[R.string.close], Tile.Grey, leaves = true, onDone = { close() })
+        Kind.Archived -> Swipe(Icons.Archive, words[R.string.unarchive], Tile.Blue, leaves = true, onDone = { restore() })
     }
-    SwipeRow(read, other, modifier) {
+    SwipeRow(right, left, modifier) {
         ChatRow(line, doing, !item.last, { menu = true }, onTap)
         val choices = buildList {
-            add(Choice(read.title, Icons.Unread, onTap = ::read))
-            if (kind != Kind.Archived) add(Choice(words[if (line.pinned) R.string.unpin else R.string.pin], if (line.pinned) Icons.Unpin else Icons.Pin, onTap = ::pin))
+            add(Choice(right.title, Icons.Unread, onTap = { read() }))
+            if (kind != Kind.Archived) add(Choice(words[if (line.pinned) R.string.unpin else R.string.pin], if (line.pinned) Icons.Unpin else Icons.Pin, onTap = { pin() }))
             add(Choice(words[if (line.muted) R.string.unmute else R.string.mute], if (line.muted) Icons.Bell else Icons.Mute) { inline.act { mute(id, !line.muted) } })
-            if (kind == Kind.Archived) add(Choice(words[R.string.unarchive], Icons.Archive, apart = true, onTap = ::restore)) else {
-                add(if (line.open) Choice(words[R.string.close], Icons.Close, apart = true, onTap = ::close) else Choice(words[R.string.keep_open], Icons.Open, apart = true) { inline.act { open(id, true) } })
-                add(Choice(words[R.string.archive], Icons.Archive, onTap = ::archive))
+            if (kind == Kind.Archived) add(Choice(words[R.string.unarchive], Icons.Archive, apart = true, onTap = { restore() })) else {
+                add(if (line.open) Choice(words[R.string.close], Icons.Close, apart = true, onTap = { close() }) else Choice(words[R.string.keep_open], Icons.Open, apart = true) { inline.act { open(id, true) } })
+                add(Choice(words[R.string.archive], Icons.Archive, onTap = { archive() }))
             }
         }
         Menu(menu, { menu = false }, choices)
