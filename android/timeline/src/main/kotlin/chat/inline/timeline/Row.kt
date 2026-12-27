@@ -2,7 +2,7 @@ package chat.inline.timeline
 
 import androidx.compose.runtime.Immutable
 
-/** A message as a list shows it. Newest first in every list. */
+/** A message as the list shows it. Newest first. */
 @Immutable data class Row(
     /** Stays the same from sending to sent. */
     val key: Long,
@@ -19,7 +19,7 @@ import androidx.compose.runtime.Immutable
     /** The links as actions for a screen reader: the words of each, and where it goes. */
     internal val links: List<Pair<String, String>> get() {
         val all = pieces.flatMap { piece -> piece.marks.mapNotNull { mark -> mark.link?.let { piece.text.substring(mark.start, mark.end) to it } } }.distinct()
-        // Android tells the actions of a row apart by their words, and Compose throws at the 32nd.
+        // Android tells the actions of a row apart by their words, and has room for 32 of them.
         return all.take(31).map { (words, to) -> (if (all.count { it.first == words } > 1) "$words, $to" else words) to to }
     }
 

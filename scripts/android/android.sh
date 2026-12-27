@@ -13,7 +13,7 @@ Usage: bun run android <command>
   run [debug|demo]       Build, install and open the app on the connected phone.
                          debug: talks to a server on this computer (port 8000). Default.
                          demo: the release build with a made-up account beside signing in. Use it to judge speed.
-  compare [rounds]       Scrolls the made-up chat in each of the app's lists and prints what the frames cost. About 3 minutes.
+  speed [rounds]         Scrolls a made-up chat, lets an agent answer in another, and prints how even that was. About 2 minutes.
   emulator               Start the virtual phone without a window and wait until it is up.
   shot <file.png>        A picture of the phone's screen.
   log                    Follow the app's log.
@@ -88,9 +88,9 @@ case $command in
     adb shell am start -n "chat.inline.android.$kind/chat.inline.android.MainActivity" >/dev/null
     echo "open on $(adb shell getprop ro.product.model | tr -d '\r') ($ANDROID_SERIAL)"
     ;;
-  compare)
+  speed)
     setup; pick_phone; install demo
-    bun "$ROOT/scripts/android/compare.ts" "$@"
+    bun "$ROOT/scripts/android/speed.ts" "$@"
     ;;
   emulator)
     setup
