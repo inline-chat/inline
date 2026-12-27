@@ -2069,7 +2069,7 @@ struct MessagesListArgs {
     #[arg(
         long,
         value_name = "TIME",
-        help = "Filter this fetched page until time (e.g., today, 1d ago, 2024-01-20)"
+        help = "Filter this fetched page until time; a day counts to its end (e.g., today, 1d ago, 2024-01-20)"
     )]
     until: Option<String>,
 
@@ -2177,7 +2177,7 @@ struct MessagesSearchArgs {
     #[arg(
         long,
         value_name = "TIME",
-        help = "Only messages until TIME (e.g., today, 1d ago)"
+        help = "Only messages until TIME; a day counts to its end (e.g., today, 1d ago)"
     )]
     until: Option<String>,
 
@@ -2716,7 +2716,7 @@ struct MessagesExportArgs {
     #[arg(
         long,
         value_name = "TIME",
-        help = "Only messages until this time (e.g., today, 1d, 2024-01-20)"
+        help = "Only messages until this time; a day counts to its end (e.g., today, 1d, 2024-01-20)"
     )]
     until: Option<String>,
 }
@@ -2794,7 +2794,7 @@ struct MessagesTranscriptArgs {
     #[arg(
         long,
         value_name = "TIME",
-        help = "Only messages until this time (e.g., today, 1d, 2024-01-20)"
+        help = "Only messages until this time; a day counts to its end (e.g., today, 1d, 2024-01-20)"
     )]
     until: Option<String>,
 }
