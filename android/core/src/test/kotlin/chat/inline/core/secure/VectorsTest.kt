@@ -1,13 +1,8 @@
 package chat.inline.core.secure
 
 import chat.inline.core.engine.secure.*
+import chat.inline.core.readJson
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -17,36 +12,37 @@ import kotlin.test.assertNull
 
 /** The same inputs and outputs that the TypeScript, Swift and Rust clients are tested with, read from where they are. */
 class VectorsTest {
-    private val all = Json.parseToJsonElement(File(System.getProperty("inline.vectors")).readText()) as JsonObject
-    private fun JsonElement?.at(name: String) = (this as JsonObject).getValue(name)
-    private fun JsonElement?.hex(name: String) = at(name).jsonPrimitive.content.hexToByteArray()
-    private fun JsonElement?.list(name: String) = (at(name) as JsonArray).toList()
+    private val all = readJson(File(System.getProperty("inline.vectors")).readText())
+    private fun Any?.at(name: String) = (this as Map<*, *>).let { check(name in it) { "no $name" }; it[name] }
+    private fun Any?.hex(name: String) = at(name).toString().hexToByteArray()
+    private fun Any?.list(name: String) = (at(name) as List<*>)
+    private fun Any?.long() = toString().toLong()
     private fun count(size: Int, from: Int = 0) = ByteArray(size) { (from + it).toByte() }
     private fun assertSame(right: ByteArray, made: ByteArray, what: String? = null) = assertEquals(right.toHexString(), made.toHexString(), what)
 
     /** Hands out what the vector's client drew, and complains when we want another amount. */
-    private class Known(vector: JsonElement) : (Int) -> ByteArray {
-        private val left = ArrayDeque(((vector as JsonObject).getValue("clientRandomCalls") as JsonArray).map { (it as JsonObject).getValue("hex").jsonPrimitive.content.hexToByteArray() })
+    private class Known(vector: Any?) : (Int) -> ByteArray {
+        private val left = ArrayDeque(((vector as Map<*, *>)["clientRandomCalls"] as List<*>).map { "${(it as Map<*, *>)["hex"]}".hexToByteArray() })
         val used get() = left.isEmpty()
         override fun invoke(size: Int) = left.removeFirst().also { assertEquals(it.size, size) }
     }
 
     @Test fun `whole handshakes`() = runBlocking {
-        for ((name, vector) in all.at("handshakeTranscripts") as JsonObject) {
-            val server = ServerKey(vector.hex("rsaModulusHex"), vector.hex("rsaExponentHex")); assertEquals(vector.at("rsaFingerprint").jsonPrimitive.long, server.fingerprint)
-            val asked = vector.list("requestHex").map { it.jsonPrimitive.content }; val answers = vector.list("responseHex").map { it.jsonPrimitive.content.hexToByteArray() }
-            var step = 0; val known = Known(vector); val temporary = vector.at("temporary").jsonPrimitive.content == "true"
+        for ((name, vector) in all.at("handshakeTranscripts") as Map<*, *>) {
+            val server = ServerKey(vector.hex("rsaModulusHex"), vector.hex("rsaExponentHex")); assertEquals(vector.at("rsaFingerprint").long(), server.fingerprint)
+            val asked = vector.list("requestHex").map { it.toString() }; val answers = vector.list("responseHex").map { it.toString().hexToByteArray() }
+            var step = 0; val known = Known(vector); val temporary = vector.at("temporary").toString() == "true"
             val made = agree(listOf(server), temporary, known) { body -> assertEquals(asked[step], body.toHexString(), "$name, step $step"); answers[step++] }
             assertEquals(3, step); assertEquals(true, known.used)
             assertSame(vector.hex("authKeyHex"), made.key.bytes); assertSame(vector.hex("authKeyIdHex"), made.key.id)
-            assertEquals(vector.at("serverSalt").jsonPrimitive.long, made.salt); assertEquals((vector as JsonObject)["expiresAt"]?.jsonPrimitive?.long, made.expires?.toLong())
+            assertEquals(vector.at("serverSalt").long(), made.salt); assertEquals((vector as Map<*, *>)["expiresAt"]?.long(), made.expires?.toLong())
         }
     }
 
     /** Each byte of each answer is there for a reason: with any of them changed there is no key. */
     @Test fun `a handshake with a changed answer fails`() = runBlocking {
         val vector = all.at("handshakeTranscripts").at("temporary"); val server = ServerKey(vector.hex("rsaModulusHex"), vector.hex("rsaExponentHex"))
-        val answers = vector.list("responseHex").map { it.jsonPrimitive.content.hexToByteArray() }
+        val answers = vector.list("responseHex").map { it.toString().hexToByteArray() }
         suspend fun with(step: Int, answer: ByteArray) { var now = 0; agree(listOf(server), true, Known(vector)) { val i = now++; if (i == step) answer else answers[i] } }
         for (step in 0..2) {
             for (at in answers[step].indices step if (step == 1) 37 else 1) {
