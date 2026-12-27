@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -153,9 +154,10 @@ private fun Pages(core: Core, inline: Core.State.SignedIn, first: Long?) {
     val way = rememberSaveable(inline.account, saver = Way.saver) { Way(listOfNotNull(Place.Home, first?.let { Place.Chat(it) })) }
     val side = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     // Deleted while someone is in it, or they were taken out of it. When everything is read anew it can be away for a moment.
-    val chat = way.chat; val words = LocalWords.current
+    // Leaving the chat ends what is started for it, so what is said about it is started for all pages.
+    val chat = way.chat; val words = LocalWords.current; val scope = rememberCoroutineScope()
     LaunchedEffect(chat, inline.account) {
-        if (chat != null) inline.account.chat(chat).map { it != null }.distinctUntilChanged().dropWhile { !it }.collectLatest { there -> if (!there) { delay(2_000); way.without(chat); core.notices.show(words[R.string.chat_gone]) } }
+        if (chat != null) inline.account.chat(chat).map { it != null }.distinctUntilChanged().dropWhile { !it }.collectLatest { there -> if (!there) { delay(2_000); scope.launch { core.notices.show(words[R.string.chat_gone]) }; way.without(chat) } }
     }
     // The page below moves a little, too.
     val back = ContentTransform(slideInHorizontally(glide) { -side * it / 4 }, slideOutHorizontally(glide) { side * it }, targetContentZIndex = -1f)
