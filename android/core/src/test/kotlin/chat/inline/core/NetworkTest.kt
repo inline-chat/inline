@@ -1,10 +1,20 @@
 package chat.inline.core
 
+import chat.inline.core.engine.Conditions
+import chat.inline.core.engine.Connection
+import chat.inline.core.engine.NoAnswer
 import chat.inline.core.engine.PlainTransport
+import chat.inline.core.engine.Refusal
 import chat.inline.protocol.ClientMessage
 import chat.inline.protocol.ConnectionInit
 import chat.inline.protocol.ConnectionOpen
+import chat.inline.protocol.Method
+import chat.inline.protocol.RpcCall
+import chat.inline.protocol.RpcError
 import chat.inline.protocol.ServerProtocolMessage
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
@@ -45,6 +55,20 @@ class NetworkTest {
         })
         val pipe = transport.open(); assertTrue(pipe.send(ClientMessage(id = 1, seq = 1, connection_init = ConnectionInit("secret"))))
         assertEquals(5, pipe.incoming.receive().id); assertTrue(pipe.incoming.receiveCatching().isClosed)
+    }
+
+    @Test fun `a server that can't tell whether it was done hasn't refused it`() = run {
+        socket(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                val asked = ClientMessage.ADAPTER.decode(bytes)
+                webSocket.send((if (asked.rpc_call == null) ServerProtocolMessage(connection_open = ConnectionOpen()) else ServerProtocolMessage(rpc_error = RpcError(asked.id, RpcError.Code.INTERNAL_ERROR, "", if (asked.rpc_call!!.method == Method.GET_ME) 504 else 503))).encodeByteString())
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+        })
+        coroutineScope {
+            val connection = Connection(transport, ConnectionInit("secret"), MutableStateFlow(Conditions(1, true)), System::currentTimeMillis); val running = launch { connection.run() }
+            assertFailsWith<NoAnswer> { connection.call(RpcCall(Method.GET_ME), again = false) }; assertTrue(assertFailsWith<Refusal> { connection.call(RpcCall(Method.GET_CHATS), again = false) }.passing); running.cancel()
+        }
     }
 
     @Test fun `something unreadable ends the connection`() = run {

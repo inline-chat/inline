@@ -9,6 +9,7 @@ import chat.inline.protocol.RpcCall
 import chat.inline.protocol.RpcResult
 import chat.inline.protocol.ServerProtocolMessage
 import chat.inline.protocol.Update
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
@@ -127,7 +128,10 @@ class Connection(
     }
 
     private suspend fun converse(): End {
-        val pipe = try { withTimeoutOrNull(PATIENCE) { transport.open() } } catch (_: IOException) { null } ?: return End.Lost(0)
+        var opened: Pipe? = null
+        // It can open just as the time is over or nobody wants it any more.
+        try { withTimeoutOrNull(PATIENCE) { opened = transport.open() } } catch (_: IOException) {} catch (cancelled: CancellationException) { opened?.close(); throw cancelled }
+        val pipe = opened ?: return End.Lost(0)
         var openedAt = 0L
         try {
             pipe.send(ClientMessage(id = nextId(), seq = sent.incrementAndGet(), connection_init = hello))
@@ -188,7 +192,8 @@ class Connection(
     private suspend fun receive(message: ServerProtocolMessage) {
         (message.rpc_result?.req_msg_id ?: message.rpc_error?.req_msg_id)?.let { owed -= it }
         message.rpc_result?.let { calls.remove(it.req_msg_id)?.complete(it) }
-        message.rpc_error?.let { calls.remove(it.req_msg_id)?.completeExceptionally(Refusal(it.error_code, it.message, it.retry_after_seconds)) }
+        // 504: the server gave up waiting for itself, and can't say whether it was done.
+        message.rpc_error?.let { calls.remove(it.req_msg_id)?.completeExceptionally(if (it.code == 504) NoAnswer() else Refusal(it.error_code, it.message, it.retry_after_seconds)) }
         message.message?.update?.let { events.send(Event.Pushed(it.updates)) }
     }
 

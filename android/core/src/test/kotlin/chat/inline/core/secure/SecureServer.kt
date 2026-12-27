@@ -31,6 +31,7 @@ import java.security.interfaces.RSAPrivateKey
 import java.security.interfaces.RSAPublicKey
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** The server's side of V3 and as much of V2 as is needed to start from, with switches for what can go wrong. */
@@ -51,6 +52,8 @@ internal class SecureServer {
     @Volatile var ahead = 0L
     @Volatile var salt = 4711L
     private val lines = CopyOnWriteArrayList<Line>()
+    /** Connections under V3 that are open now. */
+    val open = AtomicInteger()
 
     init {
         web.dispatcher = object : Dispatcher() {
@@ -85,8 +88,11 @@ internal class SecureServer {
         private var session = 0L; private var last = 0L; private var said = 0; private var temporary = false; private var agreedAt = 0
         private var nonce = ByteArray(0); private val mine = dice(16); private var secret = ByteArray(0); private val exponent = dice(256).number
 
-        override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) { socket = webSocket; lines += this }
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+        override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) { socket = webSocket; lines += this; open.incrementAndGet() }
+        private val over = AtomicBoolean()
+        private fun over() { if (over.compareAndSet(false, true)) open.decrementAndGet() }
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); over() }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) = over()
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
             if (silent) return
             val frame = bytes.toByteArray(); val on = carrier
