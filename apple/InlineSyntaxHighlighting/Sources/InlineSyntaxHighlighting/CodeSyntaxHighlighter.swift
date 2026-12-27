@@ -1,4 +1,5 @@
 import Foundation
+import ScannerStateGuard
 import SwiftTreeSitter
 import Synchronization
 import TreeSitterBash
@@ -180,17 +181,21 @@ public actor CodeSyntaxHighlighter {
     }
   }
 
+  // Unguarded, a message with deeply nested YAML or many shell heredocs closes the app.
+  private nonisolated(unsafe) static let yamlGrammar = scanner_state_guard_yaml(tree_sitter_yaml())!
+  private nonisolated(unsafe) static let bashGrammar = scanner_state_guard_bash(tree_sitter_bash())!
+
   private static func makeConfiguration(for language: LanguageKind) throws -> LanguageConfiguration {
     let definition: (pointer: OpaquePointer, name: String, bundle: String) = switch language {
       case .swift: (tree_sitter_swift(), "Swift", "TreeSitterSwift_TreeSitterSwift")
       case .typeScript: (tree_sitter_typescript(), "TypeScript", "TreeSitterTypeScript_TreeSitterTypeScript")
       case .tsx: (tree_sitter_tsx(), "TSX", "TreeSitterTypeScript_TreeSitterTSX")
       case .python: (tree_sitter_python(), "Python", "TreeSitterPython_TreeSitterPython")
-      case .bash: (tree_sitter_bash(), "Bash", "TreeSitterBash_TreeSitterBash")
+      case .bash: (bashGrammar, "Bash", "TreeSitterBash_TreeSitterBash")
       case .html: (tree_sitter_html(), "HTML", "TreeSitterHTML_TreeSitterHTML")
       case .css: (tree_sitter_css(), "CSS", "TreeSitterCSS_TreeSitterCSS")
       case .json: (tree_sitter_json(), "JSON", "TreeSitterJSON_TreeSitterJSON")
-      case .yaml: (tree_sitter_yaml(), "YAML", "TreeSitterYAML_TreeSitterYAML")
+      case .yaml: (yamlGrammar, "YAML", "TreeSitterYAML_TreeSitterYAML")
       case .go: (tree_sitter_go(), "Go", "TreeSitterGo_TreeSitterGo")
       case .rust: (tree_sitter_rust(), "Rust", "TreeSitterRust_TreeSitterRust")
     }
