@@ -282,10 +282,17 @@ final class StaticMediaGallerySource: MediaGallerySource {
 ///
 /// The tapped message is shown at once. Newer media arrives first because the window
 /// starts at the latest page; older pages load until the tapped message is reached and
-/// again whenever the user nears the oldest loaded page.
+/// again whenever the user nears the oldest loaded page. After a jump that can take many
+/// pages, so a second window starts at the tapped message and its neighbors show meanwhile.
 @MainActor
 final class ChatMediaGallerySource: MediaGallerySource {
   private let viewModel: ChatMediaViewModel
+  /// From the tapped message back. Used only when history is missing between it and the latest.
+  private let olderNeighbors: ChatMediaViewModel
+  /// Loaded media right after the tapped message.
+  private var newerNeighbors: [MediaMessage] = []
+  private let db: AppDatabase
+  private let chatId: Int64
   private let peer: Peer
   private let anchor: MediaGalleryItem
   private var refreshingIds = Set<Int64>()
@@ -294,11 +301,13 @@ final class ChatMediaGallerySource: MediaGallerySource {
   private var removedIds = Set<Int64>()
   private var anchorLoaded = false
   private var isLoadingMore = false
+  private var isLoadingOlderNeighbors = false
   private var currentIndex = 0
   /// The chat's media count from the server, and pages removed here since it arrived.
   private var serverTotal: Int?
   private var removedSinceCount = 0
   private var countTask: Task<Void, Never>?
+  private var neighborsTask: Task<Void, Never>?
 
   private(set) var items: [MediaGalleryItem]
   var onChange: (() -> Void)?
@@ -309,6 +318,11 @@ final class ChatMediaGallerySource: MediaGallerySource {
 
   init(chatId: Int64, peer: Peer, anchor: MediaGalleryItem, db: AppDatabase = .shared) {
     viewModel = ChatMediaViewModel(db: db, chatId: chatId, peer: peer, excludeStickerMedia: true)
+    olderNeighbors = ChatMediaViewModel(
+      db: db, chatId: chatId, peer: peer, excludeStickerMedia: true, newestID: anchor.id
+    )
+    self.db = db
+    self.chatId = chatId
     self.peer = peer
     self.anchor = anchor
     items = [anchor]
@@ -334,6 +348,7 @@ final class ChatMediaGallerySource: MediaGallerySource {
       }
       .store(in: &cancellables)
     Task { await viewModel.loadInitial() }
+    neighborsTask = Task { [weak self] in await self?.loadNeighbors() }
     countTask = Task { [weak self, viewModel] in
       do {
         let total = try await viewModel.countRemote()
@@ -363,8 +378,38 @@ final class ChatMediaGallerySource: MediaGallerySource {
 
   func stop() {
     countTask?.cancel()
+    neighborsTask?.cancel()
     cancellables.removeAll()
     viewModel.deactivate()
+    olderNeighbors.deactivate()
+  }
+
+  private func loadNeighbors() async {
+    let chatId = chatId
+    let anchorId = anchor.id
+    do {
+      let newer = try await db.reader.read { db in
+        try MediaMessage.loadedNeighbors(db, chatId: chatId, after: anchorId)
+      }
+      // Nothing missing: the window reaches the tapped message from the cache.
+      guard let newer, !Task.isCancelled else { return }
+      newerNeighbors = newer
+      rebuild(viewModel.rows)
+    } catch {
+      Log.shared.warning("Gallery failed to read media near the opened one: \(error.localizedDescription)")
+      return
+    }
+    olderNeighbors.$rows.map { _ in () }
+      .merge(with: olderNeighbors.$loadState.removeDuplicates().map { _ in () })
+      .sink { [weak self] in
+        // `@Published` emits before the value changes; read the rows on the next turn.
+        DispatchQueue.main.async {
+          guard let self else { return }
+          self.rebuild(self.viewModel.rows)
+        }
+      }
+      .store(in: &cancellables)
+    await olderNeighbors.loadInitial()
   }
 
   func pageDidChange(to index: Int) {
@@ -435,9 +480,14 @@ final class ChatMediaGallerySource: MediaGallerySource {
     }
     // The window pages back from the latest media. Until it reaches the anchor, what it holds
     // is newer than a gap of unloaded items, so the page after the anchor wouldn't be its
-    // neighbor. Show only the anchor until then.
+    // neighbor. Show only the anchor and what loaded next to it until then.
     if !anchorLoaded {
       byId = byId.filter { $0.key == anchor.id }
+    }
+    for row in olderNeighbors.rowsBeforeFirstGap + newerNeighbors where !removedIds.contains(row.message.messageId) {
+      guard byId[row.message.messageId] == nil,
+            let item = MediaGalleryItem(message: row.message, photo: row.photo, video: row.video) else { continue }
+      byId[item.id] = item
     }
 
     let next = byId.values.sorted { $0.id < $1.id }
@@ -450,6 +500,7 @@ final class ChatMediaGallerySource: MediaGallerySource {
   }
 
   private func loadMoreIfNeeded() {
+    if !anchorLoaded, currentIndex < prefetchDistance { loadOlderNeighbors() }
     guard !isLoadingMore, viewModel.hasMore, viewModel.loadState != .failed, viewModel.loadState != .loading
     else { return }
     let nearOldest = currentIndex < prefetchDistance
@@ -459,6 +510,16 @@ final class ChatMediaGallerySource: MediaGallerySource {
     Task { [weak self] in
       await self?.viewModel.loadMore()
       self?.isLoadingMore = false
+      self?.loadMoreIfNeeded()
+    }
+  }
+
+  private func loadOlderNeighbors() {
+    guard !isLoadingOlderNeighbors, olderNeighbors.loadState == .idle, olderNeighbors.hasMore else { return }
+    isLoadingOlderNeighbors = true
+    Task { [weak self] in
+      await self?.olderNeighbors.loadMore()
+      self?.isLoadingOlderNeighbors = false
       self?.loadMoreIfNeeded()
     }
   }
