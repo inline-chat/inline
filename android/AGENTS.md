@@ -13,7 +13,7 @@
 2. Android's command line tools at `~/Library/Android/sdk/cmdline-tools/latest`, then with its `sdkmanager`: `platform-tools`, `platforms;android-37.2`. Google asks you to accept its licence; that is for a person to do. Android Studio is optional.
 3. For a virtual phone also `emulator` and `system-images;android-37.0;google_apis;arm64-v8a`, then `avdmanager create avd -n inline -d pixel_9a -k "system-images;android-37.0;google_apis;arm64-v8a"`. 2 GB of memory and 6 GB of storage in its `config.ini` are enough (`hw.ramSize`, `disk.dataPartition.size`).
 
-All of it takes about 10 GB. On a real phone: turn on Developer options, USB debugging, connect it, and allow this computer on its screen.
+All of it takes about 10 GB. On a real phone: turn on Developer options, USB debugging, connect it, and allow this computer on its screen. Xiaomi phones also need "Install via USB", and "USB debugging (Security settings)" for `compare`. They ask about each new app, and refuse it by themselves after 10 seconds.
 
 ## Commands
 
