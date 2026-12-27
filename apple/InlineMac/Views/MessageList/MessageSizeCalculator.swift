@@ -899,7 +899,7 @@ class MessageSizeCalculator {
     var photoSize: CGSize?
     var videoSize: CGSize?
     let isTextOnly: Bool = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReplyThreadSummary
-    let emojiInfo: (count: Int, isAllEmojis: Bool) = isTextOnly ? text.emojiInfo : (0, false)
+    let emojiInfo: (count: Int, isAllEmojis: Bool) = isTextOnly && text.isAllEmojis ? text.emojiInfo : (0, false)
     // TODO: remove has reply once we confirm reply embed style looks good with emojis
     let emojiMessage =
       !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
@@ -1973,7 +1973,8 @@ class MessageSizeCalculator {
 
     let isTextOnly = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReplyThreadSummary
     let canUseEmojiTextSizing = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReply && !hasForwardHeader
-    let emojiInfo: (count: Int, isAllEmojis: Bool) = canUseEmojiTextSizing ? text.emojiInfo : (0, false)
+    let emojiInfo: (count: Int, isAllEmojis: Bool) = canUseEmojiTextSizing && text.isAllEmojis
+      ? text.emojiInfo : (0, false)
     let emojiMessage =
       !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
       emojiInfo.isAllEmojis && emojiInfo.count > 0

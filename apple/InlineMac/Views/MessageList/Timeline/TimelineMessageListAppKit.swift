@@ -89,7 +89,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     guard !first else { return }
     lastWidthChange = CACurrentMediaTime()
     resizeSettle?.cancel()
-    let work = DispatchWorkItem { [weak self] in self?.replanAfterLiveResize() }
+    let work = DispatchWorkItem { [weak self] in
+      self?.replanAfterLiveResize()
+      self?.schedulePlanPrefetch()
+    }
     resizeSettle = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: work)
   }
@@ -2709,10 +2712,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   /// After a layout: prepare plans for the rows the list may need next, in slices between frames.
   private func schedulePlanPrefetch() {
-    // During a live resize every width is gone a frame later and plans are keyed by it: preparing rows ahead re-planned
-    // up to 80 rows a step for nothing (a fifth of the list's resize time in the harness). The end of the resize
-    // schedules it again.
-    guard !prefetchScheduled, !isDisposed, !view.inLiveResize else { return }
+    // During a resize every width is gone a frame later and plans are keyed by it: rows prepared ahead would be
+    // re-planned on every step for nothing. Any change of width counts, not only `inLiveResize`. `noteWidthChange`
+    // schedules it again when the width settles.
+    guard !prefetchScheduled, !isDisposed, !isResizing else { return }
     if let first = list.timelineLayout.placements.first {
       if first.index != lastPlacedFirstIndex { movingTowardsOlder = first.index < lastPlacedFirstIndex }
       lastPlacedFirstIndex = first.index
