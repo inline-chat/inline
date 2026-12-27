@@ -6,8 +6,8 @@ plugins {
 android { namespace = "chat.inline.timeline" }
 
 dependencies {
-    implementation(platform(libs.compose.bom))
-    implementation(libs.compose.foundation)
+    // Colors, faces and icons.
+    implementation(project(":ui"))
     implementation(libs.recyclerview)
 
     testImplementation(kotlin("test-junit"))
