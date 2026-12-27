@@ -122,6 +122,6 @@ private fun name(it: AccountSession) = it.device_name?.ifBlank { null } ?: when 
 
 @Composable
 private fun Session(it: AccountSession, words: Words, last: Boolean, onTap: (() -> Unit)?) {
-    val place = listOfNotNull(it.city?.ifBlank { null }, it.country?.ifBlank { null }).joinToString(", "); val seen = if (it.current) null else words.times.short(it.last_active_at, java.time.LocalDate.now())
-    CardRow(name(it), icon = { Icon(Icons.Device, null, color = Inline.colors.quiet) }, under = listOfNotNull(it.client_version?.ifBlank { null }?.let { v -> "Inline $v" }, place.ifEmpty { null }, seen).joinToString(" · "), last = last, onTap = onTap)
+    val place = listOfNotNull(it.city?.ifBlank { null }, it.country?.ifBlank { null }).let { if (it.size == 2) words.with(R.string.place, it[0], it[1]) else it.firstOrNull().orEmpty() }; val seen = if (it.current) null else words.times.short(it.last_active_at, java.time.LocalDate.now())
+    CardRow(name(it), icon = { Icon(Icons.Device, null, color = Inline.colors.quiet) }, under = listOfNotNull(it.client_version?.ifBlank { null }?.let { v -> words.with(R.string.inline_version, v) }, place.ifEmpty { null }, seen).joinToString(" · "), last = last, onTap = onTap)
 }

@@ -1,7 +1,9 @@
 package chat.inline.android
 
 import android.content.Context
+import android.text.BidiFormatter
 import android.text.format.DateFormat
+import android.text.format.Formatter
 import chat.inline.protocol.Message
 import chat.inline.protocol.MessageService
 import chat.inline.protocol.User
@@ -46,9 +48,12 @@ class Times(private val locale: Locale, private val day24: Boolean, private val 
 }
 
 /** What lists and messages say in the phone's language. */
-class Words(val times: Times, val locale: Locale, private val say: (Int, Array<out Any>) -> String, private val many: (Int, Int) -> String) {
+class Words(val times: Times, val locale: Locale, private val say: (Int, Array<out Any>) -> String, private val many: (Int, Int) -> String, private val sized: (Long) -> String) {
     constructor(context: Context) : this(context.resources.configuration.locales[0], context)
-    private constructor(locale: Locale, context: Context) : this(Times(locale, DateFormat.is24HourFormat(context)) { DateFormat.getBestDateTimePattern(locale, it) }, locale, { id, with -> context.resources.getString(id, *with) }, { id, count -> context.resources.getQuantityString(id, count, count) })
+    private constructor(locale: Locale, context: Context) : this(Times(locale, DateFormat.is24HourFormat(context)) { DateFormat.getBestDateTimePattern(locale, it) }, locale, { id, with ->
+        // A name that is written the other way stays in one piece, with the words around it where they are.
+        context.resources.getString(id, *Array(with.size) { i -> with[i].let { if (it is String) BidiFormatter.getInstance(locale).unicodeWrap(it) else it } })
+    }, { id, count -> context.resources.getQuantityString(id, count, count) }, { Formatter.formatShortFileSize(context, it) })
 
     operator fun get(id: Int): String = say(id, emptyArray())
     fun with(id: Int, vararg with: Any): String = say(id, with)
@@ -56,7 +61,7 @@ class Words(val times: Times, val locale: Locale, private val say: (Int, Array<o
 
     fun name(user: User?): String = user?.fullName()?.ifEmpty { null } ?: this[R.string.nobody]
     fun day(day: LocalDate, today: LocalDate): String = when (day) { today -> this[R.string.today]; today.minusDays(1) -> this[R.string.yesterday]; else -> times.day(day, today) }
-    fun size(bytes: Int): String = when { bytes < 1_000 -> "$bytes B"; bytes < 1_000_000 -> "${bytes / 1_000} KB"; else -> String.format(locale, "%.1f MB", bytes / 1_000_000f) }
+    fun size(bytes: Int): String = sized(bytes.toLong())
     fun length(seconds: Int): String = String.format(locale, "%d:%02d", seconds / 60, seconds % 60)
 
     /** A message in one line. */

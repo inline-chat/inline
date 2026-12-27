@@ -136,7 +136,7 @@ class RowsTest {
     @Test fun `media is shown, or named`() {
         val photo = Photo(id = 1, sizes = listOf(PhotoSize(type = "b", w = 100, h = 50, cdn_url = "https://a/s"), PhotoSize(type = "f", w = 800, h = 400, cdn_url = "https://a/l")))
         val seen = one(Message(id = 1, media = MessageMedia(photo = MessagePhoto(photo)))); assertEquals(800 to 400, seen.picture!!.let { it.width to it.height }); assertTrue(seen.pieces.isEmpty())
-        val file = one(Message(id = 1, message = "see", media = MessageMedia(document = MessageDocument(Document(file_name = "plan.pdf", size = 2_400_000, cdn_url = "https://a/f"))))); assertEquals(Attached("plan.pdf", "2.4 MB", "https://a/f"), file.file); assertEquals("see", file.pieces.single().text)
+        val file = one(Message(id = 1, message = "see", media = MessageMedia(document = MessageDocument(Document(file_name = "plan.pdf", size = 2_400_000, cdn_url = "https://a/f"))))); assertEquals(Attached("plan.pdf", "2400000 bytes", "https://a/f"), file.file); assertEquals("see", file.pieces.single().text)
         assertNull(one(Message(id = 1, media = MessageMedia(document = MessageDocument(Document(file_name = "x", cdn_url = "intent://x"))))).file!!.link)
         assertEquals("unknown_content", one(Message(id = 1)).pieces.single().text); assertEquals("👋", one(Message(id = 1, media = MessageMedia(nudge = MessageNudge()))).pieces.single().text)
     }

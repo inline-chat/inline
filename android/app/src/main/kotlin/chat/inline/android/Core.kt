@@ -1,17 +1,17 @@
 package chat.inline.android
 
+import android.app.Activity
 import android.app.Application
+import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
+import android.os.Bundle
+import android.os.StrictMode
 import android.os.SystemClock
 import android.util.Log
-import androidx.core.content.edit
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.room3.Room
 import chat.inline.core.Account
 import chat.inline.core.CodeSent
@@ -31,6 +31,7 @@ import chat.inline.core.engine.Transport
 import chat.inline.core.engine.secure.ChoosingTransport
 import chat.inline.protocol.ConnectionInit
 import chat.inline.ui.Notices
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,12 +54,17 @@ import java.util.UUID
 
 class InlineApp : Application() {
     val core by lazy { Core(this) }
-    override fun onCreate() { super.onCreate(); core.start() }
+    override fun onCreate() {
+        super.onCreate()
+        // Writes to the log what is slow on the main thread and what is left open.
+        if (BuildConfig.DEBUG) StrictMode.enableDefaults()
+        core.start()
+    }
     override fun onConfigurationChanged(new: Configuration) { super.onConfigurationChanged(new); core.reword() }
 }
 
 /** Everything that lives as long as the app does, put together by hand. */
-class Core(private val context: Context) {
+class Core(private val context: Application) {
     sealed interface State {
         data object Starting : State
         data object SignedOut : State
@@ -79,20 +85,31 @@ class Core(private val context: Context) {
     private class Open(val account: Account, val store: Store, /** Everything that runs for it. */ val work: CoroutineScope)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val http = OkHttpClient.Builder().apply { madeUpPictures?.let(::addInterceptor) }.build()
+    // Takes long to make, since it reads the phone's certificates. The first screen doesn't need it.
+    private val http by lazy { OkHttpClient.Builder().apply { madeUpPictures?.let(::addInterceptor) }.build() }
     val words = MutableStateFlow(Words(context))
     val notices = Notices()
-    val photos = Photos(context.cacheDir, http, scope)
+    val photos = Photos({ context.cacheDir }, { http }, scope)
     private val settings by lazy { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     /** Light or dark, whatever the phone is. Null: as the phone. */
-    val dark by lazy { MutableStateFlow(if (settings.contains("dark")) settings.getBoolean("dark", false) else null) }
-    fun dark(new: Boolean?) { dark.value = new; settings.edit { if (new == null) remove("dark") else putBoolean("dark", new) } }
+    val dark by lazy {
+        // The first picture needs it, so there is no way around waiting for the disk.
+        val before = StrictMode.allowThreadDiskReads()
+        try { MutableStateFlow(if (settings.contains("dark")) settings.getBoolean("dark", false) else null) } finally { StrictMode.setThreadPolicy(before) }
+    }
+    fun dark(new: Boolean?) {
+        dark.value = new; settings.edit { if (new == null) remove("dark") else putBoolean("dark", new) }
+        // For the phone's own part, which is what is seen until the app is there.
+        if (Build.VERSION.SDK_INT >= 31) context.getSystemService(UiModeManager::class.java).setApplicationNightMode(when (new) { null -> UiModeManager.MODE_NIGHT_AUTO; true -> UiModeManager.MODE_NIGHT_YES; false -> UiModeManager.MODE_NIGHT_NO })
+    }
     /** What the server knows this version as. */
     val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     private val secrets by lazy { Secrets(context) }
     private val conditions = MutableStateFlow(Conditions(null, false))
     private val _state = MutableStateFlow<State>(State.Starting)
     val state: StateFlow<State> = _state.asStateFlow()
+    /** There is nothing to show yet. */
+    val empty get() = when (val now = _state.value) { State.Starting -> true; is State.SignedIn -> !now.lists.shown.value.ready; else -> false }
 
     private val device by lazy {
         val kept = context.getSharedPreferences("device", Context.MODE_PRIVATE)
@@ -108,8 +125,9 @@ class Core(private val context: Context) {
 
     fun start() {
         watchPhone()
+        scope.launch { http }
         starting = scope.launch {
-            val kept = secrets.session()
+            val kept = try { patiently(read = secrets::session) } catch (_: IOException) { Log.w("Inline", "the session can't be read"); null }
             // Signing out can have been cut short.
             if (secrets.isEmpty) removeDatabases()
             if (kept != null) enter(kept) else _state.value = State.SignedOut
@@ -125,6 +143,8 @@ class Core(private val context: Context) {
     suspend fun signIn(sent: CodeSent, code: String, invite: String?) = change {
         if (session != null) return@change
         val new = signIn.verify(sent, code, invite)
+        // One that couldn't be read when the app started.
+        if (!secrets.isEmpty) secrets.forget(toEnd = true)
         keep(new)
         removeDatabases(but = new.user)
         enter(new)
@@ -168,7 +188,8 @@ class Core(private val context: Context) {
         val builder = if (name == null) Room.inMemoryDatabaseBuilder<InlineDatabase>(context) else Room.databaseBuilder<InlineDatabase>(context, "$name.db")
         val store = Store(InlineDatabase.open(builder, Dispatchers.IO), Dispatchers.Default)
         val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
-        val problem = { trouble: Throwable -> Log.w("Inline", "${trouble.javaClass.simpleName}: ${trouble.message}"); Unit }
+        // An error of the database can say what was in it.
+        val problem = { trouble: Throwable -> Log.w("Inline", if (BuildConfig.DEBUG) "$trouble" else trouble.javaClass.simpleName); Unit }
         val account = Account(store, Engine(connection, store, problem), problem = problem)
         val work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
         work.launch {
@@ -210,10 +231,16 @@ class Core(private val context: Context) {
             override fun onAvailable(network: Network) = conditions.update { it.copy(network = network.networkHandle) }
             override fun onLost(network: Network) = conditions.update { if (it.network == network.networkHandle) it.copy(network = null) else it }
         })
-        ProcessLifecycleOwner.get().lifecycle.addObserver(LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) reword()
-            if (event == Lifecycle.Event.ON_START) conditions.update { it.copy(visible = true) }
-            if (event == Lifecycle.Event.ON_STOP) conditions.update { it.copy(visible = false) }
+        context.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            private var shown = 0
+            override fun onActivityStarted(activity: Activity) { shown++; reword(); conditions.update { it.copy(visible = true) } }
+            // One that is only turned is back at once.
+            override fun onActivityStopped(activity: Activity) { shown--; if (shown == 0 && !activity.isChangingConfigurations) conditions.update { it.copy(visible = false) } }
+            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
         })
     }
 

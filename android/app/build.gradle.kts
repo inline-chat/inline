@@ -17,6 +17,8 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // en-XA and ar-XB: made-up languages, long and from right to left, that show what isn't ready for real ones.
+            isPseudoLocalesEnabled = true
             // A server on this computer, through `adb reverse`. `-Pinline.server=https://…` picks another one.
             buildConfigField("String", "SERVER", "\"${providers.gradleProperty("inline.server").getOrElse("http://localhost:8000")}\"")
         }
@@ -40,7 +42,7 @@ android {
         getByName("demo") { kotlin.directories.add("src/withDemo/kotlin") }
         getByName("release") { kotlin.directories.add("src/withoutDemo/kotlin") }
     }
-    lint { disable += listOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion") }
+    lint { disable += listOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", /* We go without core-ktx. */ "UseKtx") }
 }
 
 dependencies {
@@ -51,11 +53,8 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.activity.compose)
     implementation(libs.navigation3.ui)
-    implementation(libs.lifecycle.process)
     implementation(libs.lifecycle.runtime.compose)
-    implementation(libs.core.ktx)
     implementation(libs.coroutines.android)
-    implementation(libs.profileinstaller)
 
     debugImplementation(testFixtures(project(":core")))
     "demoImplementation"(testFixtures(project(":core")))

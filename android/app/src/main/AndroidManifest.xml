@@ -17,6 +17,7 @@
         tools:targetApi="33">
         <activity
             android:name=".MainActivity"
+            android:configChanges="uiMode"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -24,5 +25,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Room brings it for apps that open one database in several processes. Ours has one. -->
+        <service android:name="androidx.room3.MultiInstanceInvalidationService" tools:node="remove" />
     </application>
 </manifest>
