@@ -148,7 +148,9 @@ export function MessageRowView(props: MessageRowViewProps) {
     const actions = props.context.actions
     return actions ? actions.isActive(props.message.id).get() : false
   }
-  const findRanges = () => props.context.highlightRangesFor?.(props.message.id)?.get()
+  // Of the ID alone: a new copy of the message (a reaction, a bot's update) must not rebuild what reads the ranges.
+  const rowId = createMemo(() => props.message.id)
+  const findRanges = () => props.context.highlightRangesFor?.(rowId())?.get()
   const marked = (document: TextDocument): TextDocument => {
     const ranges = findRanges()
     return ranges ? highlightTextDocument(document, ranges) : document

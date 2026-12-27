@@ -186,8 +186,9 @@ export class UploadEngine {
       this.#jobs.set(job.id, job)
       if (job.state === "canceled") continue
       if (job.state !== "complete" && now - job.createdAt > STALE_UPLOAD_AGE_MS) {
+        // Its bytes stay: whoever it is for can still start it over (`retry`), or drop it.
+        await this.#rotateIdentity(job, false)
         await this.#fail(job, new MediaError("expired", "The upload is older than the server keeps uploads"))
-        await this.#store.remove(job.sourcePath).catch(() => {})
       }
     }
     for (const job of this.#jobs.values()) if (job.state === "canceled") void this.#cancelOnServer(job)
@@ -292,6 +293,11 @@ export class UploadEngine {
     this.#clearRetry(id)
     job.attempts = 0
     job.failure = undefined
+    // Given up on for its age: it starts over as a new one.
+    if (this.#clock.now() - job.createdAt > STALE_UPLOAD_AGE_MS) {
+      await this.#rotateIdentity(job, false)
+      job.createdAt = this.#clock.now()
+    }
     job.state = job.uploadId ? "uploading" : "staged"
     await this.#persist(job)
     this.#emit({ type: "upload-state", jobId: id, state: job.state })

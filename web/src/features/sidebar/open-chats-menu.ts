@@ -2,14 +2,13 @@
  * What the list's menu does to every open chat at once (Mac: the open chats'
  * cleanup menu).
  *
- * Each chat goes through its own row's action, so one here means what it
- * means there: closing leaves the chat on screen first, and reading reads its
- * mentions and reactions too. The connection sends a long list a part at a
+ * Reading goes through each row's own action, so it reads mentions and
+ * reactions too; closing closes them together, so one Undo brings them back. The connection sends a long list a part at a
  * time (`MAX_UNANSWERED` in the client's realtime).
  */
 
 import type { MenuEntry } from "@inline/ui"
-import { activityBadge, sidebarRowActions, type AccountSession, type SidebarItem } from "@inline/view/features"
+import { activityBadge, sidebarRowActions, type AccountSession } from "@inline/view/features"
 import type { ConfirmRequest } from "../chat/message-actions"
 
 export const openChatsMenu = (session: AccountSession, ask: (request: ConfirmRequest) => void): readonly MenuEntry[] => {
@@ -19,15 +18,21 @@ export const openChatsMenu = (session: AccountSession, ask: (request: ConfirmReq
   const unread = () => chats().filter((chat) => chat.hasUnread || activityBadge(chat) !== undefined)
   // Pinned chats are kept on purpose: they stay, as on the Mac.
   const closable = () => chats().filter((chat) => !chat.pinned)
-  const each = (list: readonly SidebarItem[], id: "read" | "close") => {
-    for (const chat of list) {
-      const action = sidebarRowActions(actions, chat).find((entry) => entry.id === id)
+  const readAll = () => {
+    for (const chat of unread()) {
+      const action = sidebarRowActions(actions, chat).find((entry) => entry.id === "read")
       if (action && "run" in action) action.run()
     }
   }
+  /** Together, so one Undo brings them all back. The one on screen is left first: selected, it would stay in the list. */
+  const closeAll = () => {
+    const list = closable()
+    if (list.some((chat) => chat.selected)) actions.lists.hooks.peek().open?.({ kind: "empty" })
+    actions.closeChats(list.flatMap((chat) => (chat.temporary ? [] : [chat.chatId])))
+  }
   return [
     { type: "separator", id: "openChats" },
-    { type: "item", id: "readAll", label: "Mark All as Read", disabled: unread().length === 0, onSelect: () => each(unread(), "read") },
+    { type: "item", id: "readAll", label: "Mark All as Read", disabled: unread().length === 0, onSelect: readAll },
     {
       type: "item",
       id: "closeAll",
@@ -39,7 +44,7 @@ export const openChatsMenu = (session: AccountSession, ask: (request: ConfirmReq
           description: "Pinned chats stay. Find the others again in All Chats.",
           confirmLabel: "Close All",
           destructive: false,
-          run: () => each(closable(), "close"),
+          run: closeAll,
         }),
     },
   ]

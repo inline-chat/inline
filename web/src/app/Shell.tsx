@@ -17,6 +17,7 @@ import { attach, createModel } from "@inline/reactive/solid"
 import { SplitView, ToastRegion } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
+import { opensInWindow } from "@inline/view"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { Match, Show, Switch } from "solid-js"
@@ -42,6 +43,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         document,
         copyText: services.copyText,
         origin: location.origin,
+        threadsInSidePane: () => services.preferences.replyThreadsInSidePane.peek(),
         mediaViewerChunk: services.views.mediaViewer,
         keyboard: services.runtime.app.keyboard,
         quickSearch: async () => {
@@ -55,7 +57,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
               keyboard: services.runtime.app.keyboard,
               refused: ({ title, text, tone }) => void opened.model?.toasts.show({ title, description: text, tone, duration: 6000 }),
               onPerform: (outcome) => {
-                if (outcome.kind === "openUser" || outcome.kind === "createThread" || (outcome.kind === "open" && outcome.intent === "here")) {
+                if (outcome.kind === "openUser" || outcome.kind === "createThread" || (outcome.kind === "open" && opensInWindow(outcome.intent))) {
                   opened.model?.focusComposerWhenReady()
                 }
               },

@@ -29,6 +29,7 @@ import { formatCombo } from "../commands/shortcut"
 import type { Destination } from "../workspace/destination"
 import type { OpenIntent } from "../workspace/workspace"
 import type { ChatModel } from "./chat-model"
+import { ClosedChats, type ClosedChatsOptions } from "./closed-chats"
 import { actionHandle, type ActionHandle, type ActionNotice, type IntentTracker } from "./intent-outcome"
 import { compareMessageIds } from "./helpers"
 import { messageAbilities, type MessageAbilities } from "./message-abilities"
@@ -44,6 +45,9 @@ export const messageCommandIds = {
   cancel: "message.cancel",
   delete: "message.delete",
 } as const
+
+/** Take back the last chat that was closed or archived. */
+export const undoCloseCommandId = "chat.undoClose"
 
 /** One message, as actions and hooks see it. */
 export type MessageTarget = {
@@ -76,9 +80,10 @@ export type ActionHooks = {
   readonly renameThread?: (chatId: ChatID) => void
   /**
    * The text the user has selected inside this message, trimmed, or
-   * undefined. With `quote`, the menu then offers Quote (Mac selection menu).
+   * undefined. The menu then offers Copy Selected Text and, with `quote`,
+   * Quote (Mac selection menu).
    */
-  readonly selectedText?: (target: MessageTarget) => string | undefined
+  readonly selection?: (target: MessageTarget) => { readonly text: string; readonly copy: () => void } | undefined
   /** Reply to the message with `markdown` (quote lines) added to its chat's composer. */
   readonly quote?: (target: MessageTarget, markdown: string) => void
   /** Start selecting messages in its chat with this one (Select). Without it Select is left out. */
@@ -89,6 +94,8 @@ export type ActionHooks = {
   readonly copyImage?: (target: MessageTarget) => void
   /** Pick a chat to forward the message to. Without it Forward is left out. */
   readonly forward?: (target: MessageTarget) => void
+  /** A chat was archived; `undo` takes it back (the toast's Undo). */
+  readonly archived?: (undo: () => void) => void
   /** Show a bot's answer to a button or form (a toast or an alert). */
   readonly answer?: (answer: ActionAnswer) => void
   /**
@@ -155,6 +162,8 @@ export type SessionActionsOptions = {
   /** The resident chat model of a chat (`ChatCache.peek`). Actions on a chat that is not resident are disabled. */
   readonly chat: (chatId: ChatID) => ChatModel | undefined
   readonly intents?: IntentTracker
+  /** The sidebar's order, to put a closed chat back where it was. */
+  readonly lane?: ClosedChatsOptions["lane"]
   /** For the menus' shortcut hints. Without it menus show none. */
   readonly platform?: OS
 }
@@ -176,6 +185,8 @@ export class SessionActions {
     readonly shortcut: (commandId: string) => string | undefined
   }
 
+  /** Closing and archiving chats, and taking it back. */
+  readonly #closed: ClosedChats
   readonly #options: SessionActionsOptions
   readonly #focusedRowId = signal<MessageRowId | undefined>(undefined)
   readonly #hooks = signal<ActionHooks>({})
@@ -193,6 +204,15 @@ export class SessionActions {
       intent: (intent, what) => this.#dialogIntent(intent, what),
       shortcut: (commandId) => this.#shortcutHint(commandId),
     }
+    this.#closed = new ClosedChats({
+      send: (intent, what) => this.#dialogIntent(intent, what),
+      try: (intent) => this.#send(intent, "move the chat"),
+      dialog: (chatId) => {
+        const dialogId = store.row("chat", chatId).peek()?.dialogId
+        return dialogId === undefined ? undefined : store.row("dialog", dialogId).peek()
+      },
+      ...(options.lane ? { lane: options.lane } : {}),
+    })
     this.focused = computed(() => {
       const rowId = this.#focusedRowId.get()
       if (rowId === undefined) return undefined
@@ -248,6 +268,17 @@ export class SessionActions {
     const copyText = can("copyText", "copyText")
     const common = { category: "message", scope: "timeline", whileTyping: "never" } as const
     return [
+      {
+        id: undoCloseCommandId,
+        title: "Undo Closing Chat",
+        category: "chat",
+        shortcuts: { default: "Mod+Z" },
+        // A text field takes back its own typing. The composer has the focus nearly always, and leaves the key alone when it is empty.
+        whileTyping: (field) => (field as { isContentEditable?: unknown } | undefined)?.isContentEditable === true,
+        inPalette: false,
+        enabled: this.#closed.canUndo,
+        run: () => void this.#closed.undo(),
+      },
       {
         ...common,
         id: ids.reply,
@@ -452,6 +483,24 @@ export class SessionActions {
   moveInSidebar = async (item: SidebarItem, place: SidebarPlace): Promise<boolean> =>
     (await this.#dialogIntent({ kind: "moveDialog", chatId: item.chatId, ...place }, "move the chat")).status === "accepted"
 
+  /** Close chats: they leave the sidebar. `undoCloseCommandId` takes them back together. */
+  closeChats(chatIds: readonly ChatID[]): void {
+    this.#closed.close(chatIds)
+  }
+
+  /** Archive a chat, with an Undo (the `archived` hook), or unarchive it. */
+  archiveChat(chatId: ChatID, archived: boolean): void {
+    if (archived) this.#closed.archive(chatId, this.#offerUndo)
+    else void this.#dialogIntent({ kind: "setDialogArchived", chatId, archived }, "unarchive the chat")
+  }
+
+  /** Something else is archiving a chat, and says itself when it could not (Chat Info's switch): the same Undo. */
+  archiving(chatId: ChatID, sent: ActionHandle): void {
+    this.#closed.archiving(chatId, sent, this.#offerUndo)
+  }
+
+  #offerUndo = (undo: () => void) => this.#hooks.peek().archived?.(undo)
+
   /** Follow a thread, or stop. */
   followThread(chatId: ChatID, follow: boolean): ActionHandle {
     const mode = follow ? "following" : "unfollowed"
@@ -469,8 +518,12 @@ export class SessionActions {
   }
 
   #dialogIntent(intent: Intent, what: string): ActionHandle {
+    return this.#report(this.#send(intent, what))
+  }
+
+  #send(intent: Intent, what: string): ActionHandle {
     const { client, intents } = this.#options
-    return this.#report(actionHandle(client.intent(intent), what, { store: client.store, ...(intents ? { tracker: intents } : {}) }))
+    return actionHandle(client.intent(intent), what, { store: client.store, ...(intents ? { tracker: intents } : {}) })
   }
 
   /** Tell the user about a refusal or an uncertain outcome, once; pass a bot's answer on. */

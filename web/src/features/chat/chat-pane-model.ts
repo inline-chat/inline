@@ -399,6 +399,7 @@ export class OpenChat {
     if (this.#entry && this.#target.messageId) landed.add(this.#entry)
     const viewState = this.#options.session.workspace.viewState
     const destination: Destination = { kind: "chat", chatId: this.chatId }
+    this.model.readingAt(place?.messageId)
     viewState.set(destination, place ? ({ place } satisfies ChatViewState) : undefined)
   }
 }

@@ -486,7 +486,18 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
           <div {...stylex.attrs(styles.actions, styles.start, styles.secondaryForm)}>
             <Button onClick={() => props.session.workspace.open({ kind: "newThread", spaceId: props.spaceId })}>New Thread in This Space</Button>
           </div>
-          <Show when={members().length > 0}>
+          <Show
+            when={members().length > 0}
+            fallback={
+              <Show when={model.membersMissing.get()}>
+                {(why) => (
+                  <p role="status" {...stylex.attrs(styles.description, styles.late)}>
+                    {why() === "failed" ? "Couldn't load the members." : "Loading members…"}
+                  </p>
+                )}
+              </Show>
+            }
+          >
             <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
               <h2 {...stylex.attrs(styles.subtitle)}>Members ({members().length})</h2>
               <ul {...stylex.attrs(styles.memberList)}>
@@ -505,7 +516,9 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                           onClick={() => props.session.workspace.open({ kind: "user", userId: member().userId })}
                           {...stylex.attrs(styles.memberRow)}
                         >
-                          <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="small" />
+                          <span aria-hidden="true" {...stylex.attrs(styles.memberAvatar)}>
+                            <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="small" />
+                          </span>
                           <span dir="auto" {...stylex.attrs(styles.memberName)}>
                             {name()}
                           </span>
@@ -1066,13 +1079,15 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                               value={entry().member.userId}
                               defaultChecked={group()?.userIds.includes(entry().member.userId) ?? false}
                             />
-                            <Avatar
-                              name={name()}
-                              seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
-                              src={entry().user?.photoUrl}
-                              transparent={entry().user?.photoTransparent}
-                              size="small"
-                            />
+                            <span aria-hidden="true" {...stylex.attrs(styles.memberAvatar)}>
+                              <Avatar
+                                name={name()}
+                                seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
+                                src={entry().user?.photoUrl}
+                                transparent={entry().user?.photoTransparent}
+                                size="small"
+                              />
+                            </span>
                             <span dir="auto" {...stylex.attrs(styles.memberName)}>
                               {name()}
                             </span>
@@ -1180,13 +1195,15 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
                     defaultChecked={self() || props.model.participants.length === 0 || props.model.participants.includes(entry().member.userId)}
                     disabled={self()}
                   />
-                  <Avatar
-                    name={name()}
-                    seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
-                    src={entry().user?.photoUrl}
-                    transparent={entry().user?.photoTransparent}
-                    size="small"
-                  />
+                  <span aria-hidden="true" {...stylex.attrs(styles.memberAvatar)}>
+                    <Avatar
+                      name={name()}
+                      seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
+                      src={entry().user?.photoUrl}
+                      transparent={entry().user?.photoTransparent}
+                      size="small"
+                    />
+                  </span>
                   <span dir="auto" {...stylex.attrs(styles.memberName)}>
                     {self() ? `${name()} (you)` : name()}
                   </span>
@@ -1491,6 +1508,8 @@ function ProfilePhoto(props: { me: UserRow | undefined; draft: ProfileDraft }) {
   )
 }
 
+const appear = stylex.keyframes({ from: { opacity: 0 }, to: { opacity: 1 } })
+
 const styles = stylex.create({
   page: {
     blockSize: "100%",
@@ -1634,6 +1653,14 @@ const styles = stylex.create({
     fontSize: font.sizeBody,
     textAlign: "start",
     cursor: "pointer",
+  },
+  memberAvatar: { display: "inline-flex", flexShrink: 0 },
+  /** Not for a list that is here in a moment. */
+  late: {
+    animationName: appear,
+    animationDuration: "1ms",
+    animationDelay: "0.6s",
+    animationFillMode: "backwards",
   },
   memberName: {
     flexGrow: 1,

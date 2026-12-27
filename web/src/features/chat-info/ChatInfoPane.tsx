@@ -34,6 +34,7 @@ export function ChatInfoPane(props: {
   return (
     <section aria-label="Chat info" {...stylex.attrs(styles.pane)}>
       <Header model={props.model} />
+      <PersonCard model={props.model} />
       <Show when={tabs().length > 1} fallback={<SettingsPanel model={props.model} extra={props.settingsExtra} />}>
         <Tabs
           wide
@@ -84,9 +85,47 @@ function Header(props: { model: ChatInfoModel }) {
         {header().title}
       </h2>
       <p {...stylex.attrs(styles.subtitle)}>
-        {header().countPending ? null : [header().kindLabel, header().username, header().countText].filter(Boolean).join(" · ")}
+        {header().countPending ? null : [header().kindLabel, header().localTime, header().countText].filter(Boolean).join(" · ")}
       </p>
     </header>
+  )
+}
+
+/** What a direct chat's person shares: what they say about themselves, their username (a click copies it) and email. */
+function PersonCard(props: { model: ChatInfoModel }) {
+  const person = () => props.model.header.get().person
+  const field = (label: string, value: () => string | undefined) => (
+    <>
+      <span {...stylex.attrs(styles.fieldLabel)}>{label}</span>
+      <span dir="auto" {...stylex.attrs(styles.fieldValue)}>
+        {value()}
+      </span>
+    </>
+  )
+  return (
+    <Show when={person()}>
+      <div role="group" aria-label="About" {...stylex.attrs(styles.card)}>
+        <div {...stylex.attrs(styles.list)}>
+          <Show when={person()?.bio}>
+            <div {...stylex.attrs(styles.field, styles.memberLine, styles.fieldText)}>{field("bio", () => person()?.bio)}</div>
+          </Show>
+          <Show when={person()?.username}>
+            {(username) => (
+              <button type="button" title="Copy username" onClick={() => props.model.copyUsername?.(username())} {...stylex.attrs(styles.field, styles.memberLine, styles.fieldAction)}>
+                {field("username", username)}
+              </button>
+            )}
+          </Show>
+          <Show when={person()?.email}>
+            {(email) => (
+              <a href={`mailto:${encodeURIComponent(email()).replace("%40", "@")}`} title="Write an email" {...stylex.attrs(styles.field, styles.memberLine, styles.fieldAction)}>
+                {field("email", email)}
+              </a>
+            )}
+          </Show>
+        </div>
+      </div>
+    </Show>
   )
 }
 
@@ -198,17 +237,7 @@ export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean
           )}
         </For>
       </div>
-      <Show when={matches().length === 0}>
-        <p {...stylex.attrs(styles.listStatus)}>
-          {picker().loading.get()
-            ? "Loading people…"
-            : query()
-              ? "No one matches."
-              : picker().searchesServer.get()
-                ? "Type a name to find people."
-                : "Everyone here is already in this chat."}
-        </p>
-      </Show>
+      <Show when={picker().statusText.get()}>{(text) => <p {...stylex.attrs(styles.listStatus)}>{text()}</p>}</Show>
       <Show when={!props.embedded}>
         <div {...stylex.attrs(styles.addActions)}>
           <Button size="small" onClick={() => picker().close()}>
@@ -560,6 +589,33 @@ const styles = stylex.create({
     outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
   },
   listAfterAdd: { marginBlockStart: 0 },
+  // The Mac's field row: a small caption over the value.
+  field: {
+    boxSizing: "border-box",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "stretch",
+    gap: "2px",
+    inlineSize: "100%",
+    paddingInline: space.lg,
+    paddingBlock: space.md,
+    borderWidth: 0,
+    color: color.label,
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    lineHeight: font.lineHeightBody,
+    textAlign: "start",
+    textDecoration: "none",
+  },
+  fieldText: { userSelect: "text" },
+  fieldAction: {
+    cursor: "default",
+    backgroundColor: { default: "transparent", ":hover": color.controlHover },
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
+  },
+  fieldLabel: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, lineHeight: "13px" },
+  fieldValue: { overflowWrap: "anywhere", whiteSpace: "pre-wrap" },
   focusRing: {
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: "1px",

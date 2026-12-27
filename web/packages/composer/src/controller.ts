@@ -69,7 +69,13 @@ import { sanitizePaste } from "./paste"
  */
 
 export type ReplyTarget = { messageId: MessageID }
-export type EditTarget = { messageId: MessageID }
+export type EditTarget = {
+  messageId: MessageID
+  /** Its text may be taken away: something else is left of the message. */
+  mayBeEmpty?: boolean
+}
+
+type EditContent = { text: string; entities?: readonly ComposerEntity[] }
 
 export type SendRequest = {
   kind: "send" | "edit"
@@ -78,6 +84,8 @@ export type SendRequest = {
   entities: ComposerEntity[]
   /** The document revision that was sent; the draft revision it consumes. */
   revision: number
+  /** The stored draft is not known yet and none of it was shown: the send leaves it where it is. */
+  keepDraft?: true
   replyTo?: ReplyTarget
   edit?: EditTarget
   /** Send without notifying the recipients. Set by the host, not the controller. */
@@ -154,6 +162,9 @@ export type ComposerController = ReturnType<typeof createComposerController>
 /** What the core stores no draft for. */
 const isBlank = (state: DocState): boolean => state.entities.length === 0 && state.text.trim().length === 0
 
+const sameContent = (a: EditContent, b: EditContent): boolean =>
+  a.text === b.text && JSON.stringify(a.entities ?? []) === JSON.stringify(b.entities ?? [])
+
 const isSignal = <T>(value: T | ReadSignal<T> | undefined): value is ReadSignal<T> =>
   typeof value === "object" && value !== null && "peek" in value
 
@@ -179,6 +190,8 @@ export const createComposerController = (options: ComposerOptions) => {
   let lastOrigin: "dom" | "model" = "model"
 
   let stash: { doc: DocState; history: History } | null = null
+  /** What the message being edited has now; null when that is not known. */
+  let original: EditContent | null = null
   /** The text from before the store answered. */
   let from = left ? left.from : initial.text
   let lastSaved = left?.saved ?? initial.revision
@@ -216,7 +229,8 @@ export const createComposerController = (options: ComposerOptions) => {
   const canSend = computed(() => {
     if (sending.get()) return false
     if (/\S/u.test(doc.get().text)) return true
-    return !editing.get() && (options.hasAttachments?.get() ?? false)
+    const edit = editing.get()
+    return edit ? edit.mayBeEmpty === true : (options.hasAttachments?.get() ?? false)
   })
   const marks = computed<Mark[]>(() => {
     const d = doc.get()
@@ -407,6 +421,7 @@ export const createComposerController = (options: ComposerOptions) => {
    * part of the edit. A refused edit opens again, with that text waiting behind it as a draft.
    */
   const editAtOnce = async (target: EditTarget, content: { text: string; entities: readonly ComposerEntity[] }, request: SendRequest) => {
+    const before = original
     finishEdit()
     const outcome = await settled(request)
     if (outcome.status === "accepted") return true
@@ -414,7 +429,7 @@ export const createComposerController = (options: ComposerOptions) => {
     batch(() => {
       // Another message is being edited by now: this one's text is kept with the draft.
       if (editing.peek()) return putBack(createDoc(content), { replyTo: undefined, reason: outcome.reason })
-      startEdit(target, content)
+      startEdit(target, content, before)
       error.set(outcome.reason ?? "rejected")
     })
     return false
@@ -433,7 +448,13 @@ export const createComposerController = (options: ComposerOptions) => {
       revision: current.revision,
     }
     if (replyTo && !target) request.replyTo = replyTo
+    if (!target && stored === undefined && from.length === 0 && savedUnseen.length === 0) request.keepDraft = true
     if (target) {
+      // Everybody would see it as edited.
+      if (original && sameContent(content, trimmedContent(createDoc(original)))) {
+        finishEdit()
+        return true
+      }
       request.edit = target
       return editAtOnce(target, content, request)
     }
@@ -698,7 +719,9 @@ export const createComposerController = (options: ComposerOptions) => {
     })
   }
 
-  const startEdit = (target: EditTarget, content: { text: string; entities?: readonly ComposerEntity[] }) => {
+  /** `had`: what the message has, when that is not what the edit starts with; null when it is not known. */
+  const startEdit = (target: EditTarget, content: EditContent, had: EditContent | null = content) => {
+    original = had
     if (!editing.peek()) {
       saveNow()
       stash = { doc: doc.peek(), history: history.peek() }
@@ -786,8 +809,8 @@ export const createComposerController = (options: ComposerOptions) => {
         }
         return false
       case "undo":
-        undo()
-        return true
+        // Empty and with nothing to take back, the key is the app's (reopening a chat just closed).
+        return undo() || state.text.length > 0
       case "redo":
         redo()
         return true

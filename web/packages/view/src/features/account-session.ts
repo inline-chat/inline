@@ -374,6 +374,7 @@ export class AccountSession {
         return model && !model.disposed ? model : undefined
       },
       intents: this.intents,
+      lane: this.sidebar.lane,
       ...(options.platform ? { platform: options.platform } : {}),
     })
     this.#disposers.push(this.actions.register(this.registry))

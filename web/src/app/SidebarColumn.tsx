@@ -89,7 +89,7 @@ export function SidebarToggle(props: { shell: ShellModel }) {
   )
 }
 
-/** Back at the start of a page's strip (`isPage`) beside the sidebar: what Escape does. On a phone `SidebarToggle` is the way back. */
+/** Back at the start of a page's strip beside the sidebar: what Escape does on most. On a phone `SidebarToggle` is the way back. */
 export function PageBack(props: { shell: ShellModel; paneId: PaneId }) {
   return <IconButton label="Back" icon={<BackIcon />} size="small" onClick={() => props.shell.leavePage(props.paneId)} />
 }

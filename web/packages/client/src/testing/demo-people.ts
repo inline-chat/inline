@@ -19,6 +19,8 @@ export type DemoUser = {
   mine?: boolean
   bio?: string
   email?: string
+  /** Shared with everyone. */
+  timeZone?: string
   /** Invited, and not here yet. */
   pending?: boolean
   deleted?: boolean

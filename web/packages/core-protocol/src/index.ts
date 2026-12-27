@@ -813,6 +813,8 @@ export type Intent =
    * `translations`. At most 100 messages, without gaps of more than 50.
    */
   | { kind: "translateMessages"; chatId: ChatID; messageIds: MessageID[]; language: string }
+  /** A thread's latest messages (at most 500) as Markdown, with links to its media. Online, never replayed; the result carries `transcript`. */
+  | { kind: "chatTranscript"; chatId: ChatID }
   /** Mark a dialog unread. Durable. */
   | { kind: "markUnread"; chatId: ChatID }
   /** "Mark as Read" from a chat list: everything, mentions and reactions too. Durable. */
@@ -972,6 +974,9 @@ export type BotCommandInfo = {
 /** A bot the account made, for Settings > Bots. */
 export type BotSummary = { userId: UserID; name: string; username?: string }
 
+/** `hasMore`: the thread has older messages than the `messageCount` in it. */
+export type ChatTranscript = { markdown: string; messageCount: number; hasMore: boolean }
+
 /** A message's text in another language (`translateMessages`). `rev` is the message's edit revision it was made from. */
 export type MessageTranslation = { messageId: MessageID; language: string; text: string; entities: Entity[]; rev: number }
 
@@ -1018,6 +1023,8 @@ export type IntentResult = {
   token?: string
   /** For a `confirmed` `translateMessages`. */
   translations?: MessageTranslation[]
+  /** For a `confirmed` `chatTranscript`. */
+  transcript?: ChatTranscript
   /** For a `rejected` account action: a short reason a person can read, when the server gave a known one. */
   message?: string
 }
@@ -1057,6 +1064,11 @@ export type Command =
    * context has not heard of.
    */
   | { kind: "trimWindow"; sub: SubId; keep: { from?: MessageID; to?: MessageID } }
+  /**
+   * The message at the top of the reader's view; none at the end of the chat.
+   * Kept by the link, never sent to a core: the next core opens the window there.
+   */
+  | { kind: "readingAt"; sub: SubId; messageId?: MessageID }
 
 // ---------------------------------------------------------------------------
 // Patches: core to UI

@@ -44,7 +44,7 @@ afterEach(() => {
   h = undefined
 })
 
-const setup = async (chat: ChatRow = thread, extra: { offline?: ReadSignal<boolean>; opened?: UserID[] } = {}) => {
+const setup = async (chat: ChatRow = thread, extra: { offline?: ReadSignal<boolean>; opened?: UserID[]; archiving?: unknown[] } = {}) => {
   h = testHarness({ me })
   h.core.setUsers(users)
   for (const row of [thread, direct, botChat]) {
@@ -64,6 +64,7 @@ const setup = async (chat: ChatRow = thread, extra: { offline?: ReadSignal<boole
     dialog: sidebarDialog,
     intents: tracker,
     ...(extra.offline ? { offline: extra.offline } : {}),
+    onArchiving: (sent) => void extra.archiving?.push(sent),
     onOpenProfile: (id) => extra.opened?.push(id),
     clock: h.time,
   })
@@ -129,7 +130,7 @@ describe("chat info: header and tabs", () => {
 
   it("shows a direct message with the peer's name and no participants tab, and a bot as a bot", async () => {
     const { m, stop } = await setup(direct)
-    expect(m.header.peek()).toMatchObject({ title: "Ada Lovelace", kindLabel: "Direct message", username: "@ada", avatar: { kind: "user", userId: uid(2) } })
+    expect(m.header.peek()).toMatchObject({ title: "Ada Lovelace", kindLabel: "Direct message", person: { username: "@ada" }, avatar: { kind: "user", userId: uid(2) } })
     expect(m.header.peek().countText).toBeUndefined()
     // The Mac's tabs for a direct message: no Participants.
     expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["media", "files", "voice", "links", "settings"])
@@ -186,13 +187,16 @@ describe("chat info: participants", () => {
 
 describe("chat info: settings controls", () => {
   it("posts each control's intent and moves the control in the same task", async () => {
-    const { t, m, stop } = await setup()
+    const archiving: unknown[] = []
+    const { t, m, stop } = await setup(thread, { archiving })
     m.setNotifications("mentions")
     expect(m.settings.peek().notifications).toBe("mentions")
     m.pinSwitch.toggle()
     expect(m.settings.peek().pinned).toBe(true)
     m.setFollowing(true)
     m.setArchived(true)
+    // It can be taken back, as from the chat's menu.
+    expect(archiving).toHaveLength(1)
     m.markUnread()
     expect(m.settings.peek()).toMatchObject({ following: true, archived: true, unread: true })
     expect(t.core.intents.map((entry) => entry.intent)).toEqual([

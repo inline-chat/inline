@@ -24,6 +24,7 @@ import { pageVoiceEnv, voiceMimeType } from "@inline/platform"
 import type { Dispose, ReadSignal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
 import { receivedMessageKey, type ComposerSendRequest } from "@inline/view/features"
+import { editOf } from "./message-actions"
 import { followUploadActivity, withAttachments, type AttachmentSendRequest, type ComposerAttachments } from "../composer/attachments"
 import type { SuggestFn } from "../composer/autocomplete"
 import { createComposerModel, type ComposerModel, type ComposerModelOptions, type MessagePreview } from "../composer/model"
@@ -126,7 +127,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     const row = chat.model.lastEditableMessage()
     const messageId = row?.messageId
     if (!row || messageId === undefined) return false
-    model.composer.startEdit({ messageId }, { text: row.text, ...(row.entities ? { entities: row.entities } : {}) })
+    model.composer.startEdit(...editOf(row, messageId))
     return true
   }
   const base: ComposerModelOptions = {
@@ -229,7 +230,11 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       : []),
   ]
   const unfinished = chat.model.takeUnfinishedEdit()
-  if (unfinished) model.composer.startEdit({ messageId: unfinished.messageId }, unfinished)
+  if (unfinished) {
+    const row = chat.model.messageRow(unfinished.messageId)
+    const [target, content] = row ? editOf(row, unfinished.messageId) : [{ messageId: unfinished.messageId }, null]
+    model.composer.startEdit(target, unfinished, content)
+  }
   // After the edit, which clears the reply: it waits behind the edit, with the draft. A message deleted
   // meanwhile shows as in a composer that stayed open: a banner with no preview, which can be dismissed.
   const replyTo = leftReplies.get(chat.chatId)

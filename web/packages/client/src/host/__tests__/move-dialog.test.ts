@@ -15,7 +15,7 @@ afterEach(async () => {
   for (const host of running.splice(0)) await host.dispose()
 })
 
-type Placed = { pinned?: boolean; pinnedOrder?: string; order?: string; open?: boolean }
+type Placed = { pinned?: boolean; pinnedOrder?: string; order?: string; open?: boolean; archived?: boolean }
 
 const boot = async (chats: Record<string, Placed>) => {
   const mh = new ModelHost()
@@ -33,7 +33,7 @@ const boot = async (chats: Record<string, Placed>) => {
     const chat = mh.model.chats.get(inputPeerChatId(peerId)!)!
     const change = { ...(pinned != null ? { pinned } : {}), ...(pinnedOrder != null ? { pinnedOrder } : {}), ...(order != null ? { order } : {}) }
     sent.push(change)
-    const now = { ...placed.get(chat.id), ...change, ...(pinned != null ? { open: true } : {}) }
+    const now = { ...placed.get(chat.id), ...change, ...(pinned != null ? { open: true, archived: false } : {}) }
     placed.set(chat.id, now)
     const dialog = { ...encodeDialog(chat, mh.model.dialogs.get(chat.id)!, mh.model.unreadCount(chat.id)), ...now }
     return { result: { oneofKind: "updateDialogOrder", updateDialogOrder: { chat: encodeChat(chat), dialog } } }
@@ -92,6 +92,16 @@ describe("moving a chat in the sidebar", () => {
     await mh.synced()
     expect(chats(mh)).toEqual([12, 11, 13])
     expect(sent).toEqual([{ pinned: false, order: "E" }])
+  })
+
+  it("takes an archived chat out of the archive, also one that was archived pinned or open", async () => {
+    const { mh, sent } = await boot({ 11: { order: "B" }, 12: { order: "D", archived: true }, 13: { pinned: true, pinnedOrder: "D", open: true, archived: true } })
+    expect(chats(mh)).toEqual([11])
+    mh.intent("one", { kind: "moveDialog", chatId: id(12), pinned: false, after: id(11) })
+    mh.intent("two", { kind: "moveDialog", chatId: id(13), pinned: true })
+    await mh.until(() => chats(mh).length === 3, "both back")
+    expect(chats(mh)).toEqual([13, 11, 12])
+    expect(sent.map((change) => change.pinned)).toEqual([false, true])
   })
 
   it("goes back when the server refuses", async () => {

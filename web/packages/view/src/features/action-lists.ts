@@ -41,7 +41,8 @@ export const SIDEBAR_NOTIFICATION_MODES: readonly { readonly mode: "default" | "
  * (`MessageActionsController`'s `actionsFor`). Reads the row and the hooks
  * tracked, so a menu built in a computed follows them.
  *
- * Order (Mac `createMessageMenu`): Reply, Quote, Reply in Thread or Open
+ * Order (Mac `createMessageMenu`): Copy Selected Text while some of it is
+ * selected; Reply, Quote, Reply in Thread or Open
  * Thread, Edit, Add Reaction…; Forward…, Pin; Copy Message Link, Copy
  * Text, Copy Image, Save; Select, Resend, Remove
  * Link Preview, then Cancel or Delete. Only what
@@ -62,10 +63,15 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
     const shortcut = command ? session.lists.shortcut(command) : undefined
     actions.push({ ...rest, ...(shortcut ? { shortcut } : {}) })
   }
+  // Read as the menu is built: opening it may move the selection.
+  const selection = hooks.selection?.(target)
+  if (selection) {
+    add({ id: "copySelection", label: "Copy Selected Text", icon: "copy", group: "selection", enabled: true, command: messageCommandIds.copyText, run: selection.copy })
+  }
   if (abilities.reply && hooks.reply) {
     add({ id: "reply", label: "Reply", icon: "reply", group: "reply", enabled: true, command: messageCommandIds.reply, run: () => session.reply(target) })
   }
-  const quoted = abilities.reply && hooks.quote && target.messageId !== undefined ? hooks.selectedText?.(target) : undefined
+  const quoted = abilities.reply && hooks.quote && target.messageId !== undefined ? selection?.text : undefined
   if (quoted) {
     add({ id: "quote", label: "Quote", icon: "reply", group: "reply", enabled: true, run: () => hooks.quote?.(target, quoteLines(quoted)) })
   }
@@ -116,7 +122,7 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
     add({ id: "copyLink", label: "Copy Message Link", icon: "copyLink", group: "copy", enabled: true, run: () => session.copyLink(target) })
   }
   if (abilities.copyText && hooks.copyText) {
-    add({ id: "copyText", label: "Copy Text", icon: "copy", group: "copy", enabled: true, command: messageCommandIds.copyText, run: () => session.copyText(target) })
+    add({ id: "copyText", label: "Copy Text", icon: "copy", group: "copy", enabled: true, ...(selection ? {} : { command: messageCommandIds.copyText }), run: () => session.copyText(target) })
   }
   const media = target.messageId !== undefined && row.state === "sent" ? row.media : undefined
   if (media?.kind === "photo" && hooks.copyImage) {
@@ -185,7 +191,7 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
     run: () => {
       // Leave the chat first when it is on screen (the Mac does): selected, it would stay in the list as a temporary row.
       if (item.selected) live.peek().open?.({ kind: "empty" })
-      if (item.temporary !== true) void send({ kind: "setDialogOpen", chatId, open: false }, "close the chat")
+      if (item.temporary !== true) session.closeChats([chatId])
     },
   }
   if (item.temporary === true) {
@@ -208,11 +214,7 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
     actions.push({
       id: "archive",
       label: archived ? "Unarchive" : "Archive",
-      run: intent(archived ? "unarchive the chat" : "archive the chat", {
-        kind: "setDialogArchived",
-        chatId,
-        archived: !archived,
-      }),
+      run: () => session.archiveChat(chatId, !archived),
     })
     actions.push({ kind: "separator", id: "settings" })
     const current = item.notificationMode ?? "default"

@@ -1,5 +1,5 @@
 /** The browser tab's title over the real session and store client (a scripted core). */
-import { chatId as toChatId, userId as toUserId } from "@inline/ids"
+import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId } from "@inline/ids"
 import type { Destination } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, describe, expect, it } from "vitest"
@@ -46,6 +46,16 @@ describe("the window's title", () => {
     expect(await s.open({ kind: "chatInfo", chatId: launch })).toBe("Launch · Inline")
     expect(await s.open({ kind: "settings" })).toBe("Settings · Inline")
     expect(await s.open({ kind: "empty" })).toBe("Inline")
+  })
+
+  it("names a person's profile and a space, by what they are until the name is here", async () => {
+    const s = await setup()
+    const space = toSpaceId("7")
+    expect(await s.open({ kind: "user", userId: ada })).toBe("Profile · Inline")
+    t.core.setUsers([{ kind: "user", id: ada, firstName: "Ada", lastName: "Lovelace" }])
+    await t.flush()
+    expect(s.titles.at(-1)).toBe("Ada Lovelace · Inline")
+    expect(await s.open({ kind: "space", spaceId: space, page: "members" })).toBe("Space · Inline")
   })
 
   it("follows the pane in focus and a new name, and says it once", async () => {

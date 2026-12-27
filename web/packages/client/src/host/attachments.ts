@@ -66,8 +66,11 @@ import type { OutgoingSend } from "../realtime/transactions/lanes"
 import { nameForType, typeOf, uploadKindFor } from "./media"
 import { inputPeerForChat } from "./peers"
 
-/** An attachment no send names is discarded this long after a restart finds it. */
-export const UNSENT_ATTACHMENT_TTL_MS = 60 * 60 * 1000
+/**
+ * A core that starts drops an attachment no send names when it is this old.
+ * A newer one may wait in a composer: another tab's core was here before.
+ */
+export const UNSENT_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000
 
 type StoredAttachment = { id: string; info: AttachmentInfo; createdAt: number }
 
@@ -187,8 +190,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
     const named = new Set(Array.from(this.sends.values(), (send) => send.context.attachmentId))
     for (const job of media.uploads.list()) {
       if (named.has(job.id)) continue
-      // Sent before the restart (its record is gone) or never sent.
-      if (job.state === "complete" || now() - job.createdAt > UNSENT_ATTACHMENT_TTL_MS || !this.attachments.has(job.id)) {
+      if (now() - job.createdAt > UNSENT_ATTACHMENT_TTL_MS || !this.attachments.has(job.id)) {
         await this.forget(job.id)
       }
     }

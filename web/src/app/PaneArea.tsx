@@ -181,7 +181,8 @@ const onCapture =
 
 function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: PaneState; separated: boolean; showToggle: boolean }) {
   const destination = () => props.pane.entries[props.pane.index]?.destination ?? emptyDestination
-  const showBack = () => !props.shell.narrow.get() && isPage(destination())
+  // Escape leaves a space's page alone (`isPage`), whose forms are only there; a click on Back is meant.
+  const showBack = () => !props.shell.narrow.get() && (isPage(destination()) || destination().kind === "space")
   const focus = () => {
     const workspace = props.shell.session.workspace
     if (workspace.focusedPaneId.peek() !== props.pane.id) workspace.focus(props.pane.id)

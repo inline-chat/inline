@@ -5,6 +5,7 @@ import GRDB
 import InlineAvatarCore
 import InlineProtocol
 import Testing
+import UserNotifications
 
 @testable import InlineKit
 
@@ -267,6 +268,92 @@ struct MacNotificationsTests {
 
     #expect(timedOut == nil)
     #expect(startedAt.duration(to: clock.now) < .seconds(1))
+  }
+
+  @Test("every notification gets its own avatar file")
+  func avatarFilesAreNotShared() async throws {
+    let builder = AvatarAttachmentBuilder(avatarDiameter: 44)
+    let sender = UserInfo(user: User(id: 1, email: nil, firstName: "Ada"), profilePhotos: nil)
+
+    let first = try #require(await builder.attachmentURL(for: sender, fallbackUserID: 1))
+    let second = try #require(await builder.attachmentURL(for: sender, fallbackUserID: 1))
+    defer { for url in [first, second] { try? FileManager.default.removeItem(at: url) } }
+
+    #expect(first != second)
+    // As macOS does when it takes the first notification.
+    try FileManager.default.removeItem(at: first)
+    #expect(NSImage(contentsOf: second) != nil)
+  }
+
+  private struct Refusal: Error {}
+
+  private func makeContentWithPicture() async throws -> (UNMutableNotificationContent, URL) {
+    let sender = UserInfo(user: User(id: 1, email: nil, firstName: "Ada"), profilePhotos: nil)
+    let url = try #require(
+      await AvatarAttachmentBuilder(avatarDiameter: 44).attachmentURL(for: sender, fallbackUserID: 1)
+    )
+    let content = UNMutableNotificationContent()
+    content.title = "Ada"
+    content.body = "Hello"
+    content.attachments = [try UNNotificationAttachment(identifier: "avatar", url: url)]
+    return (content, url)
+  }
+
+  @Test("a notification refused with its picture is sent again without it")
+  func refusedPictureKeepsTheMessage() async throws {
+    let (content, url) = try await makeContentWithPicture()
+    defer { try? FileManager.default.removeItem(at: url) }
+    var requests: [UNNotificationRequest] = []
+
+    let delivered = try await MacNotifications.deliver(
+      content, identifier: "chat_1_message_2", isAccountCurrent: { true }
+    ) { request in
+      requests.append(request)
+      if !request.content.attachments.isEmpty { throw Refusal() }
+    }
+
+    #expect(delivered)
+    #expect(requests.map(\.identifier) == ["chat_1_message_2", "chat_1_message_2"])
+    #expect(requests.map(\.content.attachments.count) == [1, 0])
+    #expect(requests.last?.content.title == "Ada")
+    #expect(requests.last?.content.body == "Hello")
+  }
+
+  @Test("an accepted notification is sent once, and one without a picture is not retried")
+  func onlyRefusedPicturesRetry() async throws {
+    let (content, url) = try await makeContentWithPicture()
+    defer { try? FileManager.default.removeItem(at: url) }
+    var attempts = 0
+    #expect(try await MacNotifications.deliver(content, identifier: "1", isAccountCurrent: { true }) { _ in
+      attempts += 1
+    })
+    #expect(attempts == 1)
+
+    attempts = 0
+    await #expect(throws: Refusal.self) {
+      try await MacNotifications.deliver(
+        UNMutableNotificationContent(), identifier: "2", isAccountCurrent: { true }
+      ) { _ in
+        attempts += 1
+        throw Refusal()
+      }
+    }
+    #expect(attempts == 1)
+  }
+
+  @Test("a retry is dropped when the account changed in between")
+  func retryChecksTheAccountAgain() async throws {
+    let (content, url) = try await makeContentWithPicture()
+    defer { try? FileManager.default.removeItem(at: url) }
+    var attempts = 0
+    let delivered = try await MacNotifications.deliver(
+      content, identifier: "1", isAccountCurrent: { attempts == 0 }
+    ) { _ in
+      attempts += 1
+      throw Refusal()
+    }
+    #expect(!delivered)
+    #expect(attempts == 1)
   }
 
   @Test("silent send mode suppresses even urgent local routing")

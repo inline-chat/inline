@@ -204,6 +204,11 @@ describe("ChatModel", () => {
     if (result.status !== "uncertain") throw new Error("expected uncertain")
     result.retry()
     expect(lastIntent(s).intent).toMatchObject({ draftRevision: 9, clientKey: result.clientKey })
+
+    // The stored draft was not known yet: it is not this send's to take.
+    void s.model.sendFromComposer({ kind: "send", text: "early", entities: [], revision: 90, keepDraft: true })
+    expect(lastIntent(s).intent).not.toHaveProperty("draftRevision")
+    expect(lastIntent(s).intent).not.toHaveProperty("keepDraft")
   })
 
   it("a rejected send (storage full) leaves nothing in the list and says why", async () => {

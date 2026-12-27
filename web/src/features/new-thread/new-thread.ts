@@ -8,7 +8,7 @@
 
 import { createChatText, prepareOutgoingText, type SendOutcome, type SendRequest } from "@inline/composer"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
-import { batch, computed, signal, type ReadSignal } from "@inline/reactive"
+import { batch, computed, signal, type Dispose, type ReadSignal } from "@inline/reactive"
 import { actionHandle, type AccountSession } from "@inline/view/features"
 import { SpacesList } from "../account-panes/form-model"
 import { createAddPeople, type AddPeopleModel } from "../chat-info/add-people"
@@ -33,6 +33,7 @@ export class NewThread {
   /** A thread that was made but whose message was refused: the next try goes there, not into another new one. */
   #made: { readonly chatId: ChatID; readonly where: SpaceID | undefined; readonly people: string } | undefined
   #openedFor: SpaceID | undefined
+  readonly #stopOpened: Dispose
   #sending = 0
 
   constructor(private readonly session: AccountSession) {
@@ -51,13 +52,18 @@ export class NewThread {
       embedded: true,
     })
     this.people.open()
+    // Not for a return to the page, by Back or to its pane: that keeps the choice.
+    this.#stopOpened = session.workspace.onOpened(({ paneId }) => {
+      const destination = session.workspace.currentEntry(paneId)?.destination
+      if (destination?.kind === "newThread" && destination.spaceId !== undefined) this.choose(destination.spaceId)
+    })
   }
 
   choose(spaceId: SpaceID | undefined): void {
     this.#where.set(spaceId)
   }
 
-  /** The page was opened for a space. Asked for anew it is chosen; otherwise the last choice stays. */
+  /** A page shows, which may have been opened before this was there, by a link: its space is chosen, once. */
   openedFor(spaceId: SpaceID | undefined): void {
     if (spaceId === undefined || spaceId === this.#openedFor) return
     this.#openedFor = spaceId
@@ -136,6 +142,7 @@ export class NewThread {
   }
 
   dispose(): void {
+    this.#stopOpened()
     this.people.dispose()
     this.spaces.dispose()
   }

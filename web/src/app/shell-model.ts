@@ -27,6 +27,7 @@ import {
   type HistoryEntry,
   type FocusRegion,
   type PaneId,
+  opensInWindow,
 } from "@inline/view"
 import { destinationChatId, messageRowActions, type AccountSession, type MessageTarget } from "@inline/view/features"
 import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
@@ -36,6 +37,7 @@ import { FileDownloads, messageFileBlob } from "../features/chat/download"
 import { MediaViewerHost, type MediaViewerChunkSource, type ViewerKeyboard } from "../features/chat/media-viewer-host"
 import { MessageActions, messageRowRect } from "../features/chat/message-actions"
 import { registerFindCommands } from "../features/find/commands"
+import { selectedContent, toClip } from "../features/chat/clipboard"
 import { chatSelectionText } from "../features/find/selection"
 import type { ComposerModel } from "../features/composer/model"
 import { type HeldTyping, holdTyping } from "../features/composer/hold-typing"
@@ -72,8 +74,8 @@ export const sidebarPaneSpec = {
 } as const
 
 /**
- * Pages opened over what the user was doing: Escape and the strip's Back leave
- * them, and leaving loses nothing. A space's page is not one: an invitation's
+ * Pages opened over what the user was doing: Escape leaves
+ * them, as the strip's Back does, and leaving loses nothing. A space's page is not one: an invitation's
  * address or a group being edited is only in the page.
  */
 const pageKinds: ReadonlySet<DestinationKind> = new Set([
@@ -132,9 +134,11 @@ export type ShellModelOptions = {
   /** The document, for type anywhere to focus the composer. Omitted in tests. */
   readonly document?: Document
   /** Write text to the clipboard (Copy Text, Copy Message Link). */
-  readonly copyText?: (text: string) => Promise<boolean> | void
+  readonly copyText?: (text: string, html?: string) => Promise<boolean> | void
   /** This page's origin, for message links. Default the app's. */
   readonly origin?: string
+  /** Whether reply threads open beside the chat (`preferences.replyThreadsInSidePane`). */
+  readonly threadsInSidePane?: () => boolean
   /** The media viewer's chunk. Without it, photos do not open. */
   readonly mediaViewerChunk?: MediaViewerChunkSource
   /** The app's keyboard, for the viewer's modal layer. */
@@ -252,10 +256,13 @@ export class ShellModel {
     const doc = options.document
     this.messageActions = new MessageActions({
       session: this.session,
-      copyText: (text) => options.copyText?.(text),
+      copyText: (text, html) => options.copyText?.(text, html),
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
       ...(options.origin !== undefined ? { origin: options.origin } : {}),
-      open: (destination, intent) => void this.session.workspace.open(destination, intent ? { intent } : {}),
+      open: (destination, intent) => {
+        const beside = destination.kind === "thread" && options.threadsInSidePane?.()
+        this.session.workspace.open(destination, { intent: intent ?? (beside ? "otherPane" : "here") })
+      },
       renameThread: (chatId) => {
         this.renaming.set(chatId)
         this.session.workspace.open({ kind: "chatInfo", chatId })
@@ -285,8 +292,13 @@ export class ShellModel {
                 }),
               )
             },
-            selectedTextIn: (rowId: Parameters<typeof messageRowRect>[1]) =>
-              chatSelectionText(doc, doc.querySelector(`[data-message-row="${CSS.escape(rowId)}"]`)),
+            selectedTextIn: (rowId: Parameters<typeof messageRowRect>[1]) => {
+              const row = doc.querySelector<HTMLElement>(`[data-message-row="${CSS.escape(rowId)}"]`)
+              const text = chatSelectionText(doc, row)
+              if (!row || !text) return undefined
+              const content = selectedContent(row)
+              return { text: text.trim(), clip: content ? toClip(content) : { text, html: "" } }
+            },
           }
         : {}),
     })
@@ -614,7 +626,7 @@ export class ShellModel {
 
   /** The sidebar opened a chat: after a click its composer takes typing, in this pane or one beside it. */
   openedFromSidebar(event: Pick<SidebarOpenEvent, "intent" | "via">): void {
-    if (event.via !== "pointer" || event.intent === "newTab" || event.intent === "newWindow") return
+    if (event.via !== "pointer" || !opensInWindow(event.intent)) return
     this.focusComposerWhenReady()
   }
 

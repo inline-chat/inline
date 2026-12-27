@@ -24,6 +24,57 @@ const fakeDocument = (copies: boolean) => {
 }
 
 describe("writeClipboardText", () => {
+  it("writes the formatting beside the text, and the text alone where that is refused", async () => {
+    const { doc } = fakeDocument(true)
+    const written: unknown[] = []
+    class ClipboardItem {
+      constructor(readonly items: Record<string, unknown>) {}
+    }
+    const env = (refuses: boolean) => ({
+      clipboard: {
+        writeText: async (text: string) => void written.push(text),
+        write: async ([item]: unknown[]) => {
+          if (refuses) throw new Error("no")
+          written.push(Object.keys((item as ClipboardItem).items))
+        },
+      },
+      ClipboardItem,
+      document: doc,
+    })
+    expect(await writeClipboardText(env(false), "hi", "<b>hi</b>")).toBe(true)
+    expect(await writeClipboardText(env(true), "hi", "<b>hi</b>")).toBe(true)
+    expect(await writeClipboardText(env(false), "hi")).toBe(true)
+    expect(written).toEqual([["text/plain", "text/html"], "hi", "hi"])
+  })
+
+  it("promises a text that is on its way inside the click, waits for it where a promise is refused, and is false when it never comes", async () => {
+    const { doc } = fakeDocument(true)
+    const written: unknown[] = []
+    class ClipboardItem {
+      constructor(readonly items: Record<string, Blob | Promise<Blob>>) {}
+    }
+    const env = (refuses: boolean) => ({
+      clipboard: {
+        writeText: async (text: string) => void written.push(text),
+        write: async ([item]: unknown[]) => {
+          written.push("write")
+          if (refuses) throw new Error("no")
+          written.push(await (await (item as ClipboardItem).items["text/plain"]!).text())
+        },
+      },
+      ClipboardItem,
+      document: doc,
+    })
+    let come = (_text: string) => {}
+    const copied = writeClipboardText(env(false), new Promise<string>((resolve) => (come = resolve)))
+    expect(written).toEqual(["write"])
+    come("late")
+    expect(await copied).toBe(true)
+    expect(await writeClipboardText(env(true), Promise.resolve("again"))).toBe(true)
+    expect(written).toEqual(["write", "late", "write", "again"])
+    expect(await writeClipboardText(env(false), Promise.reject(new Error("gone")))).toBe(false)
+  })
+
   it("uses the clipboard API when it works", async () => {
     const written: string[] = []
     const { doc, log } = fakeDocument(true)

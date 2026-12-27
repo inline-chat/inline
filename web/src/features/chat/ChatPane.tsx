@@ -52,6 +52,7 @@ import type { FindSender } from "../find/find-bar-controller"
 import { DayPill, MessageActionsController, MessageActionsRegion } from "../message"
 import { createTimelineSurface, TimelineView } from "../timeline"
 import { createComposeReporter } from "../typing/outgoing"
+import { pauseVoice } from "../content/voice-playback"
 import { ActivityButtons } from "./ActivityButtons"
 import { AgentRunButton } from "./AgentRunButton"
 import { createChatComposer } from "./chat-composer"
@@ -65,7 +66,8 @@ import type { ConfirmRequest } from "./message-actions"
 import { attachMessageReader } from "./message-reader"
 import type { MessageSelection } from "./message-selection"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
-import { ChatHeader, PeerLocalTime } from "./ChatHeader"
+import { ChatHeader } from "./ChatHeader"
+import { PeerLocalTime } from "./peer-local-time"
 import { ChatToolbar } from "./ChatToolbar"
 import { createDayLabels, createRenderItem } from "./ChatMessages"
 import { NoAccess } from "./NoAccess"
@@ -286,7 +288,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         client: session.client,
         userId: session.userId,
         placeRow: (row) => (chat.model.window.peek().atLatest ? { row, appendTo: [chat.model.windowSub] } : { row }),
-        onStart: () => content.env.playback.pauseAll(),
+        onStart: pauseVoice,
       },
       attachments: { model: attachments, session: shell.attachments },
     }),
@@ -435,6 +437,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
                   if (copied) void shell.toasts.show({ duration: 3000, title: what })
                 })
               }
+              copyLater={(text) => services.copyText(text)}
               toast={(toast) => void shell.toasts.show({ duration: 3000, ...toast })}
               ask={(request) => shell.messageActions.ask(request)}
               translation={translation}

@@ -66,12 +66,23 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     })
   })
 
-  // A chat outside a space (a home thread) has no member list: people come
-  // from the server's user search for what is typed, as the Mac sheet does.
+  // A chat outside a space (a home thread) has no member list. As in the Mac
+  // sheet, the people with a direct chat come first, from the device, and then
+  // who the server finds for what is typed.
+  const chats = signal<SubscriptionHandle | undefined>(undefined)
+  const stopChats: Dispose = effect(() => {
+    const active = open.get() && options.spaceId.get() === undefined
+    untracked(() => {
+      if (active === (chats.peek() !== undefined)) return
+      chats.peek()?.unsubscribe()
+      chats.set(active ? options.client.subscribe({ kind: "sidebar", mode: "all" }) : undefined)
+    })
+  })
   const searched = signal<readonly UserRow[]>([])
   /** Everyone the search has shown, so a pick keeps its chip after the next query. */
   const seen = new Map<UserID, UserRow>()
   const searching = signal(false)
+  const searchFailed = signal(false)
   let search: { query: string; handle: SubscriptionHandle; stop: Dispose } | undefined
   let searchTimer: ReturnType<typeof setTimeout> | undefined
   const endSearch = () => {
@@ -88,11 +99,13 @@ export const createAddPeople = (options: AddPeopleOptions) => {
       if (!active || text.length < 2) {
         endSearch()
         searching.set(false)
-        if (!active || text.length === 0) searched.set([])
+        searchFailed.set(false)
+        searched.set([])
         return
       }
       if (search?.query === text) return
       endSearch()
+      searchFailed.set(false)
       searching.set(true)
       searchTimer = setTimeout(() => {
         searchTimer = undefined
@@ -102,6 +115,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
           if (value?.kind !== "remoteSearch" || value.status === "pending") return
           untracked(() => {
             searching.set(false)
+            searchFailed.set(value.status !== "done")
             const users = value.status === "done" && value.result.kind === "users" ? value.result.users : []
             for (const user of users) seen.set(user.id, user)
             searched.set(users)
@@ -140,25 +154,19 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     return next
   }
 
-  /** Space members not excluded, in the space's order. */
+  /** Who can be added: the space's members in its order, or the people known here and then those found. */
   const everyone = computed<readonly AddCandidate[]>(
     () => {
       const handle = membersList.get()
       if (!handle) {
         const excluded = options.excluded.get()
-        return searched
-          .get()
-          .filter((user) => !excluded.has(user.id))
-          .map((user) => {
-            const name = userDisplayName(user)
-            const username = user.username?.trim().replace(/^@+/, "") || undefined
-            return {
-              userId: user.id,
-              name,
-              ...(username ? { username } : {}),
-              avatar: { name, seed: userAvatarSeed(user), ...avatarPhoto(user) },
-            }
-          })
+        const known = (chats.get()?.list.get() ?? []).flatMap((key) => {
+          const row = store.rowByKey(key as RowKey).get()
+          return row?.kind === "dialog" && row.peerUserId !== undefined ? [row.peerUserId] : []
+        })
+        return [...new Set([...known, ...searched.get().map((user) => user.id)])]
+          .filter((id) => !excluded.has(id))
+          .flatMap((id) => candidateOf(id) ?? [])
       }
       const excluded = options.excluded.get()
       const out: AddCandidate[] = []
@@ -184,9 +192,18 @@ export const createAddPeople = (options: AddPeopleOptions) => {
 
   const loading = computed(() => {
     const handle = membersList.get()
-    if (!handle) return searching.get() && everyone.get().length === 0
+    if (!handle) return searching.get() && matches.get().length === 0
     const value = handle.resource.get()
     return value === undefined || (value.kind === "roster" && value.loading && everyone.get().length === 0)
+  })
+
+  /** Under the list: why there is nobody, or that there may be more. */
+  const statusText = computed(() => {
+    if (matches.get().length > 0) return searchFailed.get() ? "Couldn't look for more people." : undefined
+    if (loading.get()) return "Loading people…"
+    if (membersList.get()) return query.get() ? "No one matches." : "Everyone here is already in this chat."
+    if (searchFailed.get()) return "Couldn't look for people."
+    return query.get().trim().replace(/^@/, "").length < 2 ? "Type a name to find people." : "No one matches."
   })
 
   const toggle = (userId: UserID) => {
@@ -204,11 +221,13 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     onAction: (id) => toggle(id as UserID),
   })
 
-  // A new query puts the cursor on the first match.
+  // A new query puts the cursor on the first match; people who come or move meanwhile leave it where it is.
+  let cursorQuery: string | undefined
   const stopCursor: Dispose = effect(() => {
-    query.get()
+    const text = open.get() ? query.get() : undefined
     matches.get()
-    untracked(() => listbox.syncActive("first"))
+    untracked(() => listbox.syncActive(text === cursorQuery ? "keep" : "first"))
+    cursorQuery = text
   })
 
   const pickedSignals = new Map<UserID, ReadSignal<boolean>>()
@@ -289,8 +308,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     pickedPeople,
     isPicked,
     open: () => open.set(true),
-    /** True when people come from the server search (a chat outside a space). */
-    searchesServer: computed(() => membersList.get() === undefined) as ReadSignal<boolean>,
+    statusText,
     /** The picked people's IDs, in the order picked. */
     pickedIds: picked as ReadSignal<readonly UserID[]>,
     close,
@@ -303,6 +321,8 @@ export const createAddPeople = (options: AddPeopleOptions) => {
       stopCursor()
       stopSearch()
       endSearch()
+      stopChats()
+      chats.peek()?.unsubscribe()
       members?.handle.unsubscribe()
       members = undefined
     },

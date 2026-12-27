@@ -142,6 +142,8 @@ export type AppRuntimeOptions<S extends SignInModelLike> = {
    * account ends). Without it, nothing is bound.
    */
   readonly history?: () => HistoryAdapter & { endSession?(): void }
+  /** Close what is open over the page: the browser's Back does that first. False when nothing is. */
+  readonly closeOnTop?: () => boolean
   /** Erase what the app keeps for an account outside the replica (layout, emoji recents). */
   readonly eraseAccountData?: (userId: UserID) => Promise<void>
   /** Sign out here: revoke on the server, then clear the auth store. Default `authStore.logout()`. */
@@ -530,7 +532,10 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
 
     const history = this.#options.history?.()
     if (history) {
-      const binding = bindWorkspaceToHistory(session.workspace, history, { memory: tabHistoryMemory(session.userId) })
+      const binding = bindWorkspaceToHistory(session.workspace, history, {
+        memory: tabHistoryMemory(session.userId),
+        ...(this.#options.closeOnTop ? { closeOnTop: this.#options.closeOnTop } : {}),
+      })
       session.setHistory(binding)
       disposers.push(() => {
         session.setHistory(undefined)

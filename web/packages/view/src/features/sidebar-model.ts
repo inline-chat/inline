@@ -198,6 +198,14 @@ export class SidebarModel {
   /** Count of chats with prominent unread: the app badge and tab title. */
   readonly prominentUnreadCount: ReadSignal<number>
   readonly canSelectAdjacent: ReadSignal<boolean>
+  /** The inbox's pinned chats, or its other open ones, in order; undefined while another mode is listed. Read without following. */
+  readonly lane = (pinned: boolean): readonly ChatID[] | undefined => {
+    if (this.listMode.peek() !== "inbox") return undefined
+    return this.items.peek().flatMap((key) => {
+      const dialog = this.#client.store.peekRow(key) as DialogRow | undefined
+      return dialog && dialog.pinned === pinned && (pinned || dialog.open) ? [dialog.chatId] : []
+    })
+  }
   /** Dialog rows by chat, for models that need a chat's dialog (unread count, read marker). */
   readonly dialogByChat: ReadSignal<ReadonlyMap<ChatID, RowKey>>
 

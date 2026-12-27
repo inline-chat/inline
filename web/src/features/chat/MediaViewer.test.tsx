@@ -3,6 +3,7 @@ import type { PhotoInfo } from "@inline/core-protocol"
 import type { PhotoID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
+import { VoicePlayback } from "../content/voice-playback"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { listShownPhoto } from "../content/shown-photos"
 import type { MediaSource, MediaSourceState } from "../content/sources"
@@ -188,6 +189,48 @@ describe("MediaViewer", () => {
       Object.defineProperty(element()!, "videoWidth", { value: 0, configurable: true })
       update(() => element()!.dispatchEvent(new Event("loadedmetadata")))
       expect(root.querySelector("a[download]")).not.toBeNull()
+    })
+
+    it("plays and pauses with Space, which a button and the video itself keep; the viewer has the focus at first", () => {
+      const { element, root } = openVideo()
+      const calls: string[] = []
+      let paused = false
+      Object.defineProperty(element()!, "paused", { get: () => paused })
+      element()!.pause = () => void calls.push("pause")
+      element()!.play = async () => void calls.push("play")
+      const space = (from: Element, repeat = false) => from.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true, repeat }))
+      expect(root.querySelector("dialog")!.contains(document.activeElement)).toBe(true)
+      expect(document.activeElement?.localName).toBe("div")
+      expect(space(document.activeElement!)).toBe(false)
+      paused = true
+      space(document.activeElement!)
+      expect(space(document.activeElement!, true)).toBe(false)
+      expect(calls).toEqual(["pause", "play"])
+      for (const own of [element()!, root.querySelector("button[aria-label=Close]")!]) expect(space(own)).toBe(true)
+      expect(calls).toHaveLength(2)
+    })
+
+    it("stays open on Space while the video is not there, or cannot be played", () => {
+      const { element, root } = openVideo()
+      Object.defineProperty(element()!, "videoWidth", { value: 0, configurable: true })
+      update(() => element()!.dispatchEvent(new Event("loadedmetadata")))
+      expect(root.querySelector("video")).toBeNull()
+      const dialog = root.querySelector("dialog")!
+      update(() => dialog.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true })))
+      expect(dialog.open).toBe(true)
+    })
+
+    it("pauses the voice message that plays when it starts", () => {
+      const audio = Object.assign(document.createElement("audio"), { play: async () => {}, pause: () => {} })
+      const voice = new VoicePlayback({ createAudio: () => audio })
+      const note = { key: "n", duration: 5, source: { state: signal<MediaSourceState>(ready("blob:n")), retry: () => {} } }
+      voice.play(note)
+      audio.dispatchEvent(new Event("playing"))
+      expect(voice.statusOf("n")).toBe("playing")
+      const { element } = openVideo()
+      element()!.dispatchEvent(new Event("play"))
+      expect(voice.statusOf("n")).toBe("paused")
+      voice.dispose()
     })
 
     it("keeps the arrow keys while focused; anywhere else they step", () => {

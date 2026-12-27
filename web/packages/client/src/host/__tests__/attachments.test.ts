@@ -2,7 +2,8 @@ import { Method, UploadKind, type ClientMessage } from "@inline-chat/protocol/co
 import { newClientKey, rowKey, sentMessageRowId, type AttachmentId, type MessageRow } from "@inline/core-protocol"
 import { mediaSendIntents, optimisticMediaRow } from "@inline/core-protocol/media-sends"
 import { chatId as makeChatId } from "@inline/ids"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { UNSENT_ATTACHMENT_TTL_MS } from "../attachments"
 import { PART_SIZE, type MediaCore } from "../../media"
 import { createImagePreparer } from "../../media/image/prepare-image"
 import { ascii, exif, jpeg } from "../../media/testing/pictures"
@@ -367,6 +368,35 @@ describe("sendMedia", () => {
     await mh.until(() => row(mh, clientKey)?.state === "sent", "sent after restart")
     expect(mh.model.messagesWithRandomId(BigInt(clientKey))).toHaveLength(1)
     expect(mh.transfers.finalized).toHaveLength(1)
+  })
+
+  it.each([true, false])("an attachment waiting in a composer can still be sent when another tab's core takes over (uploaded: %s)", async (uploaded) => {
+    const mh = await boot()
+    if (!uploaded) mh.transfers.fault({ method: Method.SAVE_UPLOAD_PART, kind: "hold-before", times: 1 })
+    const id = attachmentId()
+    await attach(mh, id, PART_SIZE * 2)
+    if (uploaded) await mh.until(() => mh.transfers.finalized.length === 1, "uploaded")
+    await mh.stop()
+    await mh.start()
+    mh.ui.subscribeTo(2, { kind: "chatWindow", chatId: chat, anchor: "latest" })
+    const clientKey = newClientKey()
+    mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey }] })[0]!)
+    expect((await mh.final("send")).status).toBe("confirmed")
+    expect(mh.transfers.finalized).toHaveLength(1)
+    await mh.synced()
+    expect(await jobsLeft(mh)).toBe(0)
+  })
+
+  it("an attachment nobody sent goes after a day", async () => {
+    const mh = await boot()
+    await attach(mh, attachmentId(), PART_SIZE)
+    await mh.until(() => mh.transfers.finalized.length === 1, "uploaded")
+    await mh.stop()
+    vi.setSystemTime(Date.now() + UNSENT_ATTACHMENT_TTL_MS + 1)
+    await mh.start()
+    await mh.synced()
+    expect(await jobsLeft(mh)).toBe(0)
+    expect(await uploadsLeft(mh)).toBe(0)
   })
 
   it("cancelling the message cancels its upload and nothing is sent", async () => {

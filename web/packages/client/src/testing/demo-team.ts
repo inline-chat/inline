@@ -23,16 +23,16 @@ import { SeededRandom } from "./rng"
  */
 
 const PEOPLE = {
-  ava: { id: 2n, firstName: "Ava", lastName: "Chen", username: "ava", avatar: true },
-  noah: { id: 3n, firstName: "Noah", lastName: "Garcia", username: "noah", avatar: false },
+  ava: { id: 2n, firstName: "Ava", lastName: "Chen", username: "ava", avatar: true, bio: "Design lead. Mornings are for drawing, afternoons for talking about it.", email: "ava@northwind.example", timeZone: "America/Los_Angeles" },
+  noah: { id: 3n, firstName: "Noah", lastName: "Garcia", username: "noah", avatar: false, bio: "Web, payments and the occasional outage.", email: "noah@northwind.example" },
   mia: { id: 4n, firstName: "Mia", lastName: "Rossi", username: "mia", avatar: true },
   theo: { id: 5n, firstName: "Theo", lastName: "Larsen", username: "theo", avatar: false },
-  priya: { id: 6n, firstName: "Priya", lastName: "Nair", username: "priya", avatar: true },
+  priya: { id: 6n, firstName: "Priya", lastName: "Nair", username: "priya", avatar: true, email: "priya@northwind.example", timeZone: "Asia/Kolkata" },
   jonas: { id: 7n, firstName: "Jonas", lastName: "Müller", username: "jonas", avatar: false },
   layla: { id: 8n, firstName: "Layla", lastName: "Haddad", username: "layla", avatar: false },
   kenta: { id: 9n, firstName: "Kenta", lastName: "Sato", username: "kenta", avatar: true },
   sam: { id: 10n, firstName: "Sam", username: "sam.okafor", avatar: false },
-  agent: { id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: false, bot: true, mine: true },
+  agent: { id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: false, bot: true, mine: true, bio: "Reads code, writes drafts and asks before it ships." },
 } as const satisfies Record<string, DemoUser>
 
 /** Whose account this is. */

@@ -25,6 +25,8 @@ export type ChatMenuActions = {
   readonly onOpenPeople: () => void
   /** Copy to the clipboard, with its toast. Without it the copy items are left out. */
   readonly copy?: (text: string, what: string) => void
+  /** Copy a text that is on its way, inside the click; false when it was not copied. Without it Copy Markdown is left out. */
+  readonly copyLater?: (text: Promise<string>) => Promise<boolean>
   /** A short confirmation ("History deleted"). */
   readonly toast?: (toast: ContentToast) => void
   /** The app's alert, for an Urgent Nudge. */
@@ -130,6 +132,10 @@ export class ChatMenus {
               label: "Copy Link",
               onSelect: () => copy(toAppUrl({ kind: "chat", chatId }, location.origin), "Link copied"),
             },
+            // The server makes one of a thread only.
+            ...(actions.copyLater && chat && chat.peerUserId === undefined
+              ? [{ type: "item" as const, id: "markdown", label: "Copy Markdown", onSelect: () => void this.#copyMarkdown() }]
+              : []),
             { type: "item", id: "id", label: "Copy Chat ID", onSelect: () => copy(String(chatId), "Chat ID copied") },
           ] satisfies MenuEntry[])
         : []),
@@ -148,8 +154,7 @@ export class ChatMenus {
         type: "item",
         id: "archive",
         label: archived ? "Unarchive" : "Archive",
-        onSelect: () =>
-          this.#run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
+        onSelect: () => session.actions.archiveChat(chatId, !archived),
       },
       ...(translation
         ? ([
@@ -227,9 +232,26 @@ export class ChatMenus {
     this.#stopSpace = () => handle.unsubscribe()
   }
 
+  /** The thread's latest messages, for a document or an agent. The clipboard waits for them inside the click. */
+  async #copyMarkdown(): Promise<void> {
+    const { session, chat: { chatId }, actions } = this.options
+    const { client, intents: tracker } = session
+    const { outcome } = actionHandle(client.intent({ kind: "chatTranscript", chatId }), "copy the thread", { store: client.store, tracker })
+    const transcript = outcome.then((result) => {
+      if (result.status !== "confirmed" || !result.transcript) throw new Error("no transcript")
+      return result.transcript
+    })
+    const copied = await actions.copyLater!(transcript.then(({ markdown }) => markdown))
+    const result = await outcome
+    if (result.status === "rejected") return session.actions.notify(result.notice)
+    // Without an answer there will be none: asking again is all there is to do.
+    if (!copied || result.status === "uncertain") return actions.toast?.({ title: "Failed to copy the thread", tone: "error" })
+    const { hasMore, messageCount } = await transcript
+    actions.toast?.({ title: hasMore ? `Copied the latest ${messageCount.toLocaleString()} messages as Markdown` : "Copied as Markdown", tone: "success" })
+  }
+
   #run(intent: Intent, what: string): void {
-    const { session } = this.options
-    void actionHandle(session.client.intent(intent), what, { store: session.client.store, tracker: session.intents })
+    void this.options.session.actions.lists.intent(intent, what)
   }
 }
 

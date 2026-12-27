@@ -108,6 +108,8 @@ type WindowLease = {
 type IntentEntry = {
   contexts: Set<HostContext>
   latest?: IntentResult
+  /** From an earlier core: whichever page posted it follows it here. */
+  resumed?: true
   /** Resolves the `idle()` hold once the first result is known. */
   reported?: () => void
 }
@@ -245,6 +247,11 @@ export class CoreHost {
       this.log.withScope("Context"),
     )
     this.contexts.add(context)
+    for (const { resumed, contexts, latest } of this.intents.values()) {
+      if (!resumed || !latest) continue
+      contexts.add(context)
+      context.queries.settle(latest)
+    }
     this.scheduleFlush()
     return context
   }
@@ -528,6 +535,17 @@ export class CoreHost {
           if (generation !== this.generation) return
           void this.enqueueSession(() => this.stopAccount({ erase: true, revoked: true }))
         },
+        onResume: (tx) => {
+          // The page may have posted it again already: that one waits for this start, and leaves it to the record.
+          const posted = this.intents.get(tx)
+          const entry: IntentEntry = posted && !posted.latest ? posted : { contexts: new Set() }
+          entry.resumed = true
+          for (const context of this.contexts) entry.contexts.add(context)
+          this.intents.set(tx, entry)
+          return (result) => {
+            if (generation === this.generation) this.reportIntent(tx, entry, result)
+          }
+        },
         track: (task) => this.track(task),
       })
     } catch (error) {
@@ -639,8 +657,13 @@ export class CoreHost {
 
     // Intents still open cannot be followed past this point. One that may
     // have committed stays in the outbox, so its outcome is unknown.
+    // What is kept on the disk goes on in the next core.
     for (const [tx, entry] of this.intents) {
       const latest = entry.latest
+      if (!options.erase && latest?.status === "accepted" && account?.isKept(tx)) {
+        this.intents.delete(tx)
+        continue
+      }
       if (latest == null || latest.status === "accepted") {
         this.reportIntent(tx, entry, {
           tx,
@@ -952,6 +975,7 @@ export class CoreHost {
       (async () => {
         // Commands are ordered: an intent posted after `session start` waits for it.
         while (this.phase === "starting" || this.sessionOperations > 0) await this.sessionQueue
+        if (entry.resumed) return
         const account = this.account
         if (!account || this.phase !== "ready") {
           report({

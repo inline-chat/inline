@@ -38,6 +38,10 @@
  *    `appNavigationController` serializes for the same reason). A traversal
  *    that never answers is given up after a second.
  *
+ * 8. Back or Forward with something open over the page (a question, a menu,
+ *    the photo viewer) closes that and stays (`closeOnTop`): the browser is
+ *    taken back to where it was.
+ *
  * The app never adds entries the user did not cause (no guard entries), so
  * browser Back leaves the app only from the first entry of the app's own
  * session history, which is what a user expects. Browsers also skip entries
@@ -95,6 +99,8 @@ export type HistoryBindingOptions = {
    * current entry instead of going back to it.
    */
   readonly memory?: { read(): unknown; write(value: unknown): void }
+  /** Close what is open over the page. False when nothing is. */
+  readonly closeOnTop?: () => boolean
 }
 
 /** Stamps kept in `memory`: the newest ones. */
@@ -248,6 +254,13 @@ export const bindWorkspaceToHistory = (
     return result.destination
   }
 
+  /** From the entry the browser went to, to the one the app is on. */
+  const stepsBack = (from: number): number => {
+    if (currentSeq === undefined || !known.has(currentSeq)) return 0
+    const order = [...known.keys()].sort((left, right) => left - right)
+    return order.indexOf(currentSeq) - order.indexOf(from)
+  }
+
   /** Make the workspace show `location`; then make sure the entry carries a valid stamp. */
   const arrive = (location: HistoryLocation) => {
     const stamp = readStamp(location.state)
@@ -270,6 +283,11 @@ export const bindWorkspaceToHistory = (
     traversalTarget = undefined
     const workspaceId = workspace.state.peek().id
     if (stamp && stamp.ws === workspaceId) {
+      const steps = known.has(stamp.seq) ? stepsBack(stamp.seq) : 0
+      if (steps !== 0 && options.closeOnTop?.()) {
+        travel(currentSeq!, steps, () => {})
+        return
+      }
       lastSeq = Math.max(lastSeq, stamp.seq)
       const pane = workspace.pane(stamp.pane)
       if (pane && pane.entries.some((entry) => entry.id === stamp.entry)) {

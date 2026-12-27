@@ -269,6 +269,15 @@ describe("draft persistence", () => {
       expect(controller.doc.peek().text).toBe("stored")
     })
 
+    it("sends without the stored draft while nothing of it was shown", async () => {
+      const cases = [starting(), starting({ text: "half a", revision: 6 }), setup()]
+      for (const { controller } of cases) {
+        controller.insertText("hello")
+        void controller.send()
+      }
+      expect(cases.map(({ sent }) => sent[0]!.keepDraft)).toEqual([true, undefined, undefined])
+    })
+
     it("shows the stored draft after a message was sent", async () => {
       const { controller, settle } = starting()
       controller.insertText("sent early")
@@ -820,10 +829,41 @@ describe("edit", () => {
     expect(controller.handleKeyDown(key("Escape"))).toBe(true)
     expect(controller.doc.peek().text).toBe("draft")
     controller.startEdit({ messageId: msg("1") }, { text: "message" })
+    controller.insertText(" two")
     void controller.send()
     await settle({ status: "rejected" })
-    expect(controller.doc.peek().text).toBe("message")
+    expect(controller.doc.peek().text).toBe("message two")
     expect(controller.editing.peek()).not.toBeNull()
+  })
+
+  it("sends no edit that changes nothing, but does send one that was refused again", async () => {
+    const { sent, controller, settle } = setup()
+    const start = () => controller.startEdit({ messageId: msg("1") }, { text: "old ", entities: [{ type: "bold", offset: 0, length: 3 }] })
+    start()
+    expect(await controller.send()).toBe(true)
+    expect(controller.editing.peek()).toBeNull()
+    expect(sent).toEqual([])
+    // Its formatting is a change.
+    start()
+    controller.selectAll()
+    controller.toggleMark("bold")
+    controller.toggleMark("bold")
+    void controller.send()
+    await settle({ status: "rejected" })
+    void controller.send()
+    expect(sent.map((request) => [request.kind, request.text])).toEqual([["edit", "old"], ["edit", "old"]])
+    await settle({ status: "accepted" })
+  })
+
+  it("lets a caption be taken away, and never the text of a message that has nothing else", () => {
+    const { controller } = setup()
+    for (const mayBeEmpty of [false, true]) {
+      controller.startEdit({ messageId: msg("1"), mayBeEmpty }, { text: "caption" })
+      controller.selectAll()
+      controller.deleteBackward()
+      expect(controller.doc.peek().text).toBe("")
+      expect(controller.canSend.peek()).toBe(mayBeEmpty)
+    }
   })
 
   it("is over with Return: what is typed before the answer is the next message", async () => {
@@ -974,6 +1014,18 @@ describe("autocomplete", () => {
 })
 
 describe("DOM read-back", () => {
+  it("leaves undo to the app when it is empty and has nothing to take back", () => {
+    const { controller } = setup({ platform: "mac" })
+    const undo = () => controller.handleKeyDown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })
+    expect(undo()).toBe(false)
+    controller.insertText("hi")
+    expect(undo()).toBe(true)
+    expect(controller.doc.peek().text).toBe("")
+    expect(undo()).toBe(false)
+    controller.setDraft({ text: "kept", revision: 5 })
+    expect(undo()).toBe(true)
+  })
+
   it("coalesces typed characters into one undo step and keeps entities", () => {
     const { controller } = setup({ initial: { text: "ab", entities: [{ type: "bold", offset: 0, length: 2 }], revision: 1 } })
     controller.setSelection(collapsed(1))
