@@ -1124,7 +1124,7 @@ class MessageSizeCalculator {
         actions: message.message.actions
       )
       // streaming: a streaming rich body is planned at what it has revealed, a line or a block at a time.
-      if let plan = richBlockPlan, let revealed = MessageStreamPacer.shared.revealedLength(for: message.id) {
+      if let plan = richBlockPlan, let revealed = MessageStreamPacer.shared.plannedLength(for: message.id) {
         richBlockPlan = plan.revealing(revealed, attributedText: attributedString, baseFontSize: fontSize) ?? plan
       }
       if let richBlockPlan {
@@ -2032,7 +2032,7 @@ class MessageSizeCalculator {
         actions: message.message.actions
       )
       // streaming: a streaming rich body is planned at what it has revealed, a line or a block at a time.
-      if let plan = richBlockPlan, let revealed = MessageStreamPacer.shared.revealedLength(for: message.id) {
+      if let plan = richBlockPlan, let revealed = MessageStreamPacer.shared.plannedLength(for: message.id) {
         richBlockPlan = plan.revealing(revealed, attributedText: attributedString, baseFontSize: fontSize) ?? plan
       }
       if let richBlockPlan {
@@ -2682,7 +2682,7 @@ class MessageSizeCalculator {
   private func revealedTextSize(
     _ size: NSSize?, _ text: NSAttributedString, width: CGFloat, isRtl: Bool, message: FullMessage
   ) -> NSSize? {
-    guard let size, let revealed = MessageStreamPacer.shared.revealedLength(for: message.id),
+    guard let size, let revealed = MessageStreamPacer.shared.plannedLength(for: message.id),
           CoreTextMessageText.isEnabled, text.length > 0, revealed < text.length, CoreTextMessageText.supports(text)
     else { return size }
     let layout = CoreTextMessageText.layout(text, isRtl: isRtl, width: width)

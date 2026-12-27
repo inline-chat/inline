@@ -841,12 +841,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   private func streamRevealed(_ stableId: Int64, length: Int) {
     let row = streamRow(stableId)
     guard !isDisposed, hasPlacedInitialRows, let host = list.view(for: row) as? TimelineRowHost else { return }
+    // The row is planned a little ahead of the text, so it has made room for a line when the text gets there.
+    let plannedLength = MessageStreamPacer.shared.plannedLength(for: stableId) ?? length
     if let rich = richPlan(stableId) {
       // A rich body: the frontier block draws the count; past the plan's limit (a new line, or a hidden block's first
       // character) the row is planned again.
       Self.richContent(in: host)?.reveal(length)
       host.revealsText = true
-      if let limit = rich.revealLimit, length >= limit { replanStreamingRow(stableId) }
+      if let limit = rich.revealLimit, plannedLength >= limit { replanStreamingRow(stableId) }
       return
     }
     guard heights[row]?.plan.text != nil else { return }
@@ -855,13 +857,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     host.revealsText = true
     // A new line: the row is planned again at it and grows on the streaming timing.
     guard let layout = glyphs.first?.textLayout, layout.lineCount > 0 else { return }
-    let line = layout.lines.firstIndex { NSMaxRange($0.range) > length } ?? layout.lineCount - 1
-    guard let planned = streamPlannedLine[stableId] else {
-      // First sight: the row was planned at this line.
-      streamPlannedLine[stableId] = line
-      return
-    }
-    guard line > planned else { return }
+    let line = layout.lines.firstIndex { NSMaxRange($0.range) > plannedLength } ?? layout.lineCount - 1
+    guard line > streamPlannedLine[stableId] ?? -1 else { return }
     streamPlannedLine[stableId] = line
     replanStreamingRow(stableId)
   }
