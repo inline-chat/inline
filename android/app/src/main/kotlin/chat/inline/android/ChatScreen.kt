@@ -99,6 +99,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import chat.inline.timeline.Row as MessageRow
 
 /** The messages of a chat as they are read for its screen. */
@@ -179,12 +180,14 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
     /** To a message, wherever it is. What is before it is brought first. */
     suspend fun go(id: Long) {
         if (list.go(id)) return
-        val count = try { account.reach(chat, id) } catch (_: CallFailed) { core.notices.show(words[R.string.no_connection]); return }
-        if (count == null) { core.notices.show(words[R.string.deleted_message]); return }
+        var found: Int? = null; val known = quietly { found = account.reach(chat, id) }; val count = found
+        if (count == null) { core.notices.show(words[if (known) R.string.deleted_message else R.string.no_connection]); return }
         limit = maxOf(limit, count + 20)
         repeat(100) { if (list.go(id)) return; delay(30) }
     }
-    LaunchedEffect(chat, message) { if (message != null) { pages.filterNotNull().first(); go(message) } }
+    // Once: whoever comes back to the chat is where they left it.
+    var there by rememberSaveable(message) { mutableStateOf(false) }
+    LaunchedEffect(chat, message) { if (message != null && !there) { pages.filterNotNull().first(); go(message); there = true } }
 
     // ---- what is written ----
 
@@ -199,7 +202,7 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
             if (text.isNotBlank() && writing.touched) { if (now - last > 3_000) { last = now; quietly { account.typing(chat, true) } } } else if (last != 0L) { last = 0; quietly { account.typing(chat, false) } }
         }
     }
-    fun leave() { way.back(); inline.act { tidy(chat) } }
+    fun leave() { val begun = writing.draft().isNotBlank(); way.back(); if (!begun) inline.act { quietly { tidy(chat) { inline.drafts.all.value[chat] != null } } } }
     // One that was made and not used goes again.
     val unused = listed?.let { it.chat.untitled == true && it.newest == null } == true
     BackHandler(unused) { leave() }
@@ -223,7 +226,7 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
                     is Spot.Reaction -> inline.act { react(chat, row.id, spot.emoji, row.reactions.none { it.emoji == spot.emoji && it.mine }) }
                     is Spot.Replies -> way.go(Place.Chat(spot.chat))
                     is Spot.Picture -> spot.picture.link?.let { open(context, it) } ?: run { photo = spot.picture }
-                    Spot.Face -> message(row)?.from_id?.let { person -> scope.launch { try { way.go(Place.Chat(account.direct(person))) } catch (_: CallFailed) { core.notices.show(words[R.string.no_connection]) } } }
+                    Spot.Face -> message(row)?.from_id?.let { person -> scope.launch { inline.attempt { way.go(Place.Chat(direct(person))) } } }
                 }
             }
         }
@@ -241,7 +244,10 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
                 Fade(with(density) { (high + below.getBottom(density)).toDp() } + 16.dp, up = true)
                 Column(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).windowInsetsPadding(below.only(WindowInsetsSides.Bottom)), horizontalAlignment = Alignment.End) {
                     ToNewest(list.far, listed?.dialog?.unread_count ?: 0, Modifier.padding(end = 14.dp, bottom = 8.dp)) { list.toNewest() }
-                    Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused) { text, reply, edited -> if (edited == null) account.send(chat, text, reply) else inline.act { edit(chat, edited.id, text, Source.kept(edited, text)) } }
+                    Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused) { text, reply, edited ->
+                        if (edited == null) account.send(chat, text, reply)
+                        else inline.act { try { edit(chat, edited.id, text, Source.kept(edited, text)) } catch (failed: CallFailed) { withContext(Dispatchers.Main) { writing.again(edited, text) }; throw failed } }
+                    }
                 }
             },
         ) { bar ->
@@ -255,7 +261,7 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
         }
         lifted?.let { now ->
             val of = message(now.row)
-            MessageMenu(now, choices(now.row, of, listed, writing, account, scope, context, words, { doomed = it }) { thread -> scope.launch { try { way.go(Place.Chat(account.thread(chat, thread))) } catch (_: CallFailed) { core.notices.show(words[R.string.no_connection]) } } }, { emoji, on -> inline.act { react(chat, now.row.id, emoji, on) } }) { list.release(); lifted = null }
+            MessageMenu(now, choices(now.row, of, listed, writing, account, scope, context, words, { doomed = it }) { about -> scope.launch { inline.attempt { way.go(Place.Chat(thread(chat, about))) } } }, { emoji, on -> inline.act { react(chat, now.row.id, emoji, on) } }) { list.release(); lifted = null }
         }
         photo?.let { PhotoView(it) { photo = null } }
     }

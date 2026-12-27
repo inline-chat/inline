@@ -32,6 +32,7 @@ import chat.inline.core.engine.secure.ChoosingTransport
 import chat.inline.protocol.ConnectionInit
 import chat.inline.ui.Notices
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,10 +72,15 @@ class Core(private val context: Application) {
         /** Signed in to a new account, which needs a name first. */
         data object Nameless : State
         class SignedIn(val account: Account, val lists: Lists, val drafts: Drafts, private val work: CoroutineScope, private val core: Core) : State {
-            /** Does something that goes on also when its screen is gone. If it comes to nothing, it says so. */
-            fun act(work: suspend Account.() -> Unit): Job = this.work.launch {
-                try { account.work() } catch (failed: CallFailed) { core.notices.show(core.words.value[if (failed is ConnectionLost) R.string.no_connection else R.string.refused]) }
+            /** Does something, and says so if it comes to nothing: without a connection, when the server doesn't want it, or on a full phone. */
+            suspend fun attempt(work: suspend Account.() -> Unit) {
+                try { account.work() } catch (cancelled: CancellationException) { throw cancelled } catch (trouble: Exception) {
+                    if (trouble !is CallFailed) Log.w("Inline", trouble.javaClass.simpleName)
+                    core.notices.show(core.words.value[if (trouble is ConnectionLost) R.string.no_connection else R.string.refused])
+                }
             }
+            /** The same, and it goes on also when its screen is gone. */
+            fun act(work: suspend Account.() -> Unit): Job = this.work.launch { attempt(work) }
             /** The same, for what can be taken back. */
             fun act(done: Int, undo: suspend Account.() -> Unit, work: suspend Account.() -> Unit) {
                 val doing = act(work)

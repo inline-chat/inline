@@ -70,11 +70,11 @@ private fun Step(question: Any, title: String, under: String?, ready: Boolean, n
             Text(title, Modifier.semantics { heading() }, Type.title.copy(fontSize = Type.title.fontSize * 1.2f, lineHeight = Type.title.lineHeight * 1.2f), align = TextAlign.Center)
             under?.let { Text(it, Modifier.padding(horizontal = 12.dp), color = Inline.colors.quiet, align = TextAlign.Center) }
             Box(Modifier.size(8.dp))
-            content(problem != null, ::go)
+            content(problem != null, { go() })
             problem?.let { Text(explain(it, words), Modifier.fillMaxWidth().padding(horizontal = 18.dp), Type.small, Inline.colors.danger) }
         }
         below()
-        MainButton(words[R.string.next], Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(top = 6.dp, bottom = 14.dp), ready, working, ::go)
+        MainButton(words[R.string.next], Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(top = 6.dp, bottom = 14.dp), ready, working, { go() })
     }
 }
 
@@ -89,7 +89,7 @@ fun SignInScreen(core: Core) {
     val waiting = sent; val scope = rememberCoroutineScope(); var asking by remember { mutableStateOf(false) }
     fun again(email: String) { asking = true; scope.launch { try { sent = core.sendCode(email); code = ""; core.notices.show(words[R.string.new_code_sent]) } catch (failed: SignInFailed) { core.notices.show(explain(failed.why ?: "", words)) } finally { asking = false } } }
     fun back() { if (sent != null) { sent = null; code = "" } else begun = false }
-    BackHandler(begun, ::back)
+    BackHandler(begun, { back() })
     if (!begun) return Welcome(core) { begun = true }
     if (waiting == null) Step(Unit, words[R.string.with_email], words[R.string.with_email_under], email.isNotBlank(), { sent = core.sendCode(email.trim()) }, { wrong, next ->
         Field(email, { email = it }, R.string.your_email, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Done), ContentType.EmailAddress, wrong, true, next)
@@ -98,7 +98,7 @@ fun SignInScreen(core: Core) {
         Field(code, { new -> code = new.filter(Char::isDigit).take(DIGITS) }, R.string.code, KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done), ContentType.SmsOtpCode, wrong, !waiting.needsInvite, next)
         // The last digit sends it.
         LaunchedEffect(code) { if (code.length == DIGITS) next() }
-    }) { TextButton(words[R.string.new_code], enabled = !asking) { again(waiting.email) }; TextButton(words[R.string.other_email], onTap = ::back) }
+    }) { TextButton(words[R.string.new_code], enabled = !asking) { again(waiting.email) }; TextButton(words[R.string.other_email], onTap = { back() }) }
 }
 
 @Composable

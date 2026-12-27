@@ -32,7 +32,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -92,6 +92,8 @@ import kotlinx.coroutines.launch
     private fun put(text: String) { value = TextFieldValue(text, TextRange(text.length)) }
     fun reply(to: Message) { if (editing != null) stop(); answering = to; wanted++ }
     fun edit(message: Message) { if (editing == null) aside = left(); answering = null; editing = message; put(Source.of(message)); wanted++ }
+    /** An edit that came to nothing: its words come back, unless something else is being written by now. */
+    fun again(message: Message, text: String) { if (editing != null || answering != null || this.text.isNotBlank()) return; val was = wanted; edit(message); put(text); wanted = was }
     /** Without the answer or the edit. */
     fun stop() { answering = null; if (editing != null) { editing = null; put(aside); aside = "" } }
 
@@ -111,7 +113,23 @@ import kotlinx.coroutines.launch
     /** The list shows it now. */
     fun take(): Sent? { taken(); return field?.let { Sent(it, room) } }
 
-    companion object { val saver = Saver<Writing, String>({ it.draft() }, ::Writing) }
+    /** With the message that is answered or edited, for when the phone is turned or the person comes back to the chat. */
+    private fun all(): List<Any> {
+        // The field shows only its beginning.
+        val answered = answering?.takeIf { going == null }?.let { it.copy(message = it.message?.take(200), entities = null, block_content = null) }; val about = editing ?: answered ?: return listOf(draft())
+        return listOf(draft(), about.encode(), editing != null, text)
+    }
+
+    companion object {
+        val saver = listSaver<Writing, Any>({ it.all() }) { all ->
+            Writing(all[0] as String).apply {
+                val about = all.getOrNull(1)?.let { Message.ADAPTER.decode(it as ByteArray) } ?: return@apply
+                if (all[2] as Boolean) { edit(about); put(all[3] as String) } else reply(about)
+                // The keyboard comes only when it is asked for.
+                wanted = 0
+            }
+        }
+    }
 }
 
 @Composable
@@ -143,7 +161,7 @@ fun Composer(writing: Writing, modifier: Modifier, /** The keyboard comes by its
                 }
                 AnimatedVisibility(writing.text.isNotBlank(), enter = scaleIn(spring(0.75f, 900f), 0.4f) + fadeIn(spring(1f, 1400f)), exit = scaleOut(spring(1f, 1800f), 0.4f) + fadeOut(spring(1f, 1800f))) {
                     // A finger gets more room than the circle.
-                    Box(Modifier.size(42.dp).tap(CircleShape, onTap = ::send).semantics { contentDescription = words[if (writing.editing != null) R.string.save else R.string.send] }, Alignment.Center) {
+                    Box(Modifier.size(42.dp).tap(CircleShape, onTap = { send() }).semantics { contentDescription = words[if (writing.editing != null) R.string.save else R.string.send] }, Alignment.Center) {
                         Box(Modifier.size(32.dp).background(colors.accent, CircleShape), Alignment.Center) { Icon(if (writing.editing != null) Icons.Check else Icons.Send, null, size = 19.dp, color = Color.White) }
                     }
                 }

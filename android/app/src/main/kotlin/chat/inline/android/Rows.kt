@@ -78,6 +78,7 @@ class Rows(private val words: Words) {
             // While a name is on its way its place is kept: without one, the message would seem to be from whoever wrote the one before.
             sender = if (named && first) user?.let(words::name) ?: " " else null, face = if (named) user?.face() ?: Unknown else null, first = first, last = last, day = day,
             state = if (!mine) null else when (line.sending) { null -> Row.State.Sent; Sending.OnItsWay -> Row.State.Sending; Sending.Failed -> Row.State.Failed },
+            unsent = when (line.sending) { null -> null; Sending.OnItsWay -> words[R.string.sending]; Sending.Failed -> words[R.string.failed_to_send] },
             quote = message.reply_to_msg_id?.let { quote(it, message, around) }, picture = picture(message), file = file(message), reactions = reactions(message, around),
             replies = message.replies?.takeIf { it.reply_count > 0 }?.let { r -> Replies(r.chat_id, words.count(R.plurals.replies, r.reply_count), faces = r.recent_replier_user_ids.take(3).mapNotNull { around.people[it]?.face() }, new = r.has_unread) },
             here = line.key != message.id,

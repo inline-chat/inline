@@ -34,6 +34,8 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     private val memory = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) { override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount }
     private val dots = LruCache<ByteString, Bitmap>(300)
     private val going = HashMap<String, Deferred<Bitmap?>>()
+    /** Goes up when an account leaves. What was still on its way for it isn't kept. */
+    @Volatile private var round = 0
     /** A list that is flung asks for many at once. */
     private val doors = Semaphore(6)
 
@@ -50,7 +52,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     override suspend fun get(photo: Any, pixels: Int): Bitmap? {
         val source = source(photo, pixels) ?: return null; memory[source.key]?.takeIf { it.enough(source, pixels) }?.let { return it }
         // In the app's own scope: someone else may wait for it when whoever asked first is gone.
-        val job = synchronized(going) { val name = "${source.key} $pixels"; going.getOrPut(name) { work.async(Dispatchers.IO) { try { load(source, pixels) } finally { synchronized(going) { going -= name } } } } }
+        val now = round; val job = synchronized(going) { val name = "${source.key} $pixels"; going.getOrPut(name) { work.async(Dispatchers.IO) { try { load(source, pixels, now) } finally { synchronized(going) { going -= name } } } } }
         return job.await()
     }
 
@@ -62,11 +64,13 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
         else -> null
     }
 
-    private suspend fun load(source: Source, pixels: Int): Bitmap? = doors.withPermit {
+    private suspend fun load(source: Source, pixels: Int, now: Int): Bitmap? = doors.withPermit {
         try {
+            if (round != now) return@withPermit null
             // Whoever sends a photo picks its name. This way it can't be one of another file.
             val file = File(files, MessageDigest.getInstance("SHA-256").digest(source.key.toByteArray()).joinToString("") { "%02x".format(it) })
             if (!file.exists() && !download(source.url, file)) return@withPermit null
+            if (round != now) { file.delete(); return@withPermit null }
             file.setLastModified(System.currentTimeMillis())
             val bitmap = try { ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ -> decoder.setTargetSampleSize(max(1, Integer.highestOneBit(max(1, min(info.size.width, info.size.height) / max(1, pixels))))) } } catch (broken: Exception) { file.delete(); throw broken }
             bitmap.also { memory.put(source.key, it) }
@@ -83,7 +87,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     private fun tidy() { var room = MOST; files.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach { room -= it.length(); if (room < 0 || it.name.startsWith("part")) it.delete() } }
 
     /** Of the account that is leaving. */
-    fun clear() { memory.evictAll(); dots.evictAll(); files.deleteRecursively() }
+    fun clear() { round++; memory.evictAll(); dots.evictAll(); files.deleteRecursively() }
 
     companion object {
         private const val LARGEST = 40_000_000L; private const val MOST = 200_000_000L

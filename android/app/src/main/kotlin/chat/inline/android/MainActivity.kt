@@ -52,6 +52,10 @@ import chat.inline.ui.NoticePlace
 import chat.inline.ui.Spinner
 import chat.inline.ui.TabBarHeight
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -116,7 +120,12 @@ sealed interface Place : NavKey {
         if (at < 0) places += to else { if (at < places.size - 1) places.removeRange(at + 1, places.size); if (places[at] != to) places[at] = to }
     }
     fun back() { if (places.size > 1) places.removeAt(places.size - 1) }
-    /** Back to the lists, such as when a chat is gone. */
+    /** Without the pages of a chat that is gone. */
+    fun without(chat: Long) { places.removeAll { it.chat() == chat }; if (places.isEmpty()) places += Place.Home }
+    /** The chat that the page on top is about. */
+    val chat: Long? get() = places.lastOrNull()?.chat()
+    private fun Place.chat() = when (this) { is Place.Chat -> this.id; is Place.Info -> this.chat; is Place.Add -> this.chat; else -> null }
+    /** Back to the lists. */
     fun home() { if (places.size > 1) places.removeRange(1, places.size) }
     companion object { val saver = listSaver<Way, String>({ way -> way.places.map(Place::text) }, { Way(it.mapNotNull(Place::of)) }) }
 }
@@ -143,6 +152,11 @@ private val glide = spring(1f, 555f, IntOffset.VisibilityThreshold)
 private fun Pages(core: Core, inline: Core.State.SignedIn, first: Long?) {
     val way = rememberSaveable(inline.account, saver = Way.saver) { Way(listOfNotNull(Place.Home, first?.let { Place.Chat(it) })) }
     val side = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+    // Deleted while someone is in it, or they were taken out of it. When everything is read anew it can be away for a moment.
+    val chat = way.chat; val words = LocalWords.current
+    LaunchedEffect(chat, inline.account) {
+        if (chat != null) inline.account.chat(chat).map { it != null }.distinctUntilChanged().dropWhile { !it }.collectLatest { there -> if (!there) { delay(2_000); way.without(chat); core.notices.show(words[R.string.chat_gone]) } }
+    }
     // The page below moves a little, too.
     val back = ContentTransform(slideInHorizontally(glide) { -side * it / 4 }, slideOutHorizontally(glide) { side * it }, targetContentZIndex = -1f)
     NavDisplay(

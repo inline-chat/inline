@@ -1,5 +1,6 @@
 package chat.inline.android
 
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import chat.inline.protocol.Message
@@ -41,7 +42,29 @@ class ScreensTest {
         for (place in listOf(Place.Home, Place.Archive, Place.Chat(-4), Place.Info(5), Place.Add(6), Place.Settings, Place.Me, Place.Look, Place.Devices, Place.Parts)) assertEquals(place, Place.of(Place.text(place))); assertNull(Place.of("something from a newer version"))
     }
 
+    @Test fun `the pages of a chat that is gone go with it`() {
+        val way = Way(listOf(Place.Home, Place.Chat(1), Place.Info(1), Place.Chat(2), Place.Info(2), Place.Add(2))); assertEquals(2, way.chat); way.without(2)
+        assertEquals(listOf(Place.Home, Place.Chat(1), Place.Info(1)), way.places.toList()); assertEquals(1, way.chat); way.without(1); assertEquals(listOf<Place>(Place.Home), way.places.toList()); assertNull(way.chat)
+    }
+
     // ---- writing ----
+
+    /** As it is after the phone was turned. */
+    private fun Writing.turned(): Writing { val scope = object : SaverScope { override fun canBeSaved(value: Any) = true }; val saved = with(Writing.saver) { scope.save(this@turned) }; return Writing.saver.restore(saved!!)!! }
+
+    @Test fun `what is answered or edited is still there after the phone was turned`() {
+        val writing = Writing("begun"); assertEquals("begun", writing.turned().text)
+        writing.reply(Message(id = 5, message = "hi")); var now = writing.turned(); assertEquals(5L, now.answering?.id); assertEquals("begun", now.text); assertEquals(0, now.wanted)
+        writing.edit(Message(id = 3, message = "old text")); writing.type("new text"); now = writing.turned(); assertEquals(3L, now.editing?.id); assertEquals("new text", now.text); now.stop(); assertEquals("begun", now.text)
+        writing.edit(Message(id = 3, message = "old text")); writing.type(""); now = writing.turned(); assertEquals(3L, now.editing?.id); assertEquals("", now.text)
+        // Nothing of one that was just sent.
+        val sent = Writing("yes"); sent.reply(Message(id = 5)); sent.go(); now = sent.turned(); assertNull(now.answering); assertEquals("", now.text)
+    }
+
+    @Test fun `an edit that came to nothing comes back, but not over something else`() {
+        val writing = Writing(""); val message = Message(id = 3, message = "old text"); writing.again(message, "new text"); assertEquals(3L, writing.editing?.id); assertEquals("new text", writing.text); assertEquals(0, writing.wanted)
+        val other = Writing("begun"); other.again(message, "new text"); assertNull(other.editing); assertEquals("begun", other.text)
+    }
 
     private fun Writing.type(text: String) = write(TextFieldValue(text, TextRange(text.length)))
 

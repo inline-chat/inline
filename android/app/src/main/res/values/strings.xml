@@ -80,6 +80,10 @@
     <string name="reply_in_thread">Reply in thread</string>
     <string name="edit_message">Edit message</string>
     <string name="try_again">Try again</string>
+    <!-- What a screen reader says of a message that isn’t sent -->
+    <string name="sending">Sending</string>
+    <string name="failed_to_send">Failed to send</string>
+    <string name="chat_gone">That chat is no longer available.</string>
     <string name="dont_send">Don’t send</string>
     <string name="delete_message">Delete message?</string>
     <string name="delete_message_under">It’s deleted for everyone in this chat.</string>
