@@ -51,6 +51,13 @@ extension NSColor {
   }
 }
 
+extension NSAppearance {
+  /// Light or dark, with or without more contrast: what decides the colors of a rich block.
+  var richBlockName: NSAppearance.Name? {
+    bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])
+  }
+}
+
 struct RichBlockInteractions {
   let onTextEntityClick: (MessageTextEntityHit, NSAttributedString) -> Bool
   let onDisclosureToggle: (BlockContentPath, Bool) -> Void

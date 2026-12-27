@@ -429,11 +429,16 @@ private final class RichBlockDisclosureChevronView: NSView {
   }
 
   private func renderGlyph() {
+    // The symbol is drawn later, outside this appearance: a dynamic tint would come out as its light color.
+    var color = tint
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      color = tint.usingColorSpace(.deviceRGB) ?? tint
+    }
     let configuration = NSImage.SymbolConfiguration(
       pointSize: RichBlockDisclosureMetrics.chevronPointSize,
       weight: .semibold
     )
-    .applying(.init(paletteColors: [tint]))
+    .applying(.init(paletteColors: [color]))
     guard let image = NSImage(
       systemSymbolName: isRTL ? "chevron.left" : "chevron.right",
       accessibilityDescription: nil

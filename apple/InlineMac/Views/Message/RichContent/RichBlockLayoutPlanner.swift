@@ -182,14 +182,18 @@ final class RichBlockLayoutPlanner {
     ) else {
       return nil
     }
+    // Formulas are pictures with their color drawn in. Outside drawing the current appearance can be the light one.
+    let appearance = NSApp?.effectiveAppearance ?? .currentDrawing()
     let math = Self.mathSnapshot(
       content: content,
       text: attributedText,
       fontSize: baseFontSize,
       primaryColor: primaryColor,
       secondaryColor: secondaryColor,
-      includeInlineAttachments: inlineMathAttachmentsEnabled
+      includeInlineAttachments: inlineMathAttachmentsEnabled,
+      appearance: appearance
     )
+    let mathAppearance = math.requests.isEmpty ? nil : appearance.richBlockName
     let resolvedContentInset = min(max(0, contentHorizontalInset), max(0, (availableWidth - 1) / 2))
     let key = PlanKey(
       contentCacheSignature: contentCacheSignature,
@@ -211,6 +215,7 @@ final class RichBlockLayoutPlanner {
     {
       var prepared = cached.plan
       prepared.mathSnapshot = math
+      prepared.mathAppearance = mathAppearance
       return prepared
     }
 
@@ -252,6 +257,7 @@ final class RichBlockLayoutPlanner {
       size: CGSize(width: resolvedWidth, height: ceil(builder.height)),
       mathSignature: math.signature,
       mathSnapshot: math,
+      mathAppearance: mathAppearance,
       contentHorizontalInset: resolvedContentInset,
       nodes: builder.nodes,
       trailingTextLine: builder.trailingTextLine,
@@ -332,7 +338,23 @@ final class RichBlockLayoutPlanner {
 
   static func mathSnapshot(content: InlineProtocol.BlockContent, text: NSAttributedString,
                            fontSize: CGFloat, primaryColor: NSColor, secondaryColor: NSColor,
-                           includeInlineAttachments: Bool) -> RichTextMath.Snapshot {
+                           includeInlineAttachments: Bool, appearance: NSAppearance) -> RichTextMath.Snapshot {
+    var snapshot: RichTextMath.Snapshot?
+    appearance.performAsCurrentDrawingAppearance {
+      snapshot = mathSnapshot(
+        content: content, text: text, fontSize: fontSize, primaryColor: primaryColor, secondaryColor: secondaryColor,
+        includeInlineAttachments: includeInlineAttachments
+      )
+    }
+    return snapshot ?? mathSnapshot(
+      content: content, text: text, fontSize: fontSize, primaryColor: primaryColor, secondaryColor: secondaryColor,
+      includeInlineAttachments: includeInlineAttachments
+    )
+  }
+
+  private static func mathSnapshot(content: InlineProtocol.BlockContent, text: NSAttributedString,
+                                   fontSize: CGFloat, primaryColor: NSColor, secondaryColor: NSColor,
+                                   includeInlineAttachments: Bool) -> RichTextMath.Snapshot {
     RichTextMath.snapshot(
       content: content,
       text: text,

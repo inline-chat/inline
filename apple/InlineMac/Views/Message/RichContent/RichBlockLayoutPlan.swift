@@ -217,6 +217,8 @@ struct RichBlockLayoutPlan: Codable, Hashable {
   /// Pixels/readiness used to measure this plan travel with the live handoff.
   /// Geometry caches and diagnostic JSON deliberately do not retain them.
   var mathSnapshot: RichTextMath.Snapshot? = nil
+  /// The appearance the snapshot's formulas are colored for; nil without formulas. Not coded either.
+  var mathAppearance: NSAppearance.Name? = nil
   var contentHorizontalInset: CGFloat
   var nodes: [Node]
   var trailingTextLine: TrailingTextLine?
