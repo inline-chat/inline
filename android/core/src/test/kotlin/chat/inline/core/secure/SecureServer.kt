@@ -135,7 +135,8 @@ internal class SecureServer {
         private fun hear(packet: ByteArray) {
             val id = packet[0..7].toHexString(); val key = known[id]
             if (sessionOver) { socket!!.close(4401, "session_revoked_confirmed"); return }
-            if (key == null || (expires[id] ?: Int.MAX_VALUE) <= now() / 1000) { log += "V3 unknown key"; socket!!.close(4401, "authorization_unavailable"); return }
+            // One that knew it a moment ago is a line that is being closed, with its last receipts.
+            if (key == null || (expires[id] ?: Int.MAX_VALUE) <= now() / 1000) { if (this.key == null) log += "V3 unknown key"; socket!!.close(4401, "authorization_unavailable"); return }
             this.key = key; val record = key.open(packet, byServer = false); val new = session == 0L; session = record.session
             val seconds = record.id ushr 32; val here = now() / 1000
             if (seconds !in here - 300..here + 30) { log += "V3 wrong time"; say(pack(Talk.BAD_MESSAGE, record.id, record.seq, if (seconds < here) 16 else 17)); return }

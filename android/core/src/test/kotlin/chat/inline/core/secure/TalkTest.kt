@@ -144,6 +144,12 @@ class TalkTest {
         val talk = talk(); val answers = talk.ask(); val why = IOException("gone"); talk.lost(why); talk.lost(IOException("twice")); talk.ask(answers); assertEquals(listOf<Any>(why, why), answers)
     }
 
+    @Test fun `half a message is refused like a wrong one, whatever it is`() {
+        val talk = talk(); val session = talk.session(); var n = 0; talk.ask(); val asked = sent.last()
+        for (whole in listOf(result(asked.id), update(1), refuse(asked, 16), refuse(asked, 48, salt = 1), pack(Talk.PONG, asked.id, 5L), pack(Talk.NEW_SESSION, 1L, 2L, 77L), pack(GZIP, sized(ByteArray(8))), pack(0x12345678)))
+            for (size in 0 until whole.size step 4) try { talk.hear(session, id(n++.toLong()), whole.copyOf(size)) } catch (_: IOException) {}
+    }
+
     @Test fun `nothing secret in words`() {
         val keys = SecureKeys(7, 8, SecureKeys.Kept(key, 9), SecureKeys.Kept(key, 10, 11), plain = true)
         assertEquals("SecureKeys(7)AuthKeyRecord", "$keys${keys.permanent.key}${Record(1, 2, 3, 4, ByteArray(4))}")
