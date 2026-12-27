@@ -412,6 +412,14 @@ class TroubleTest {
         server.takeOut(12); wait(1); server.putBack(12); wait(20); assertEquals(setOf(TEAM, 12), ids().toSet())
     }
 
+    @Test fun `an old answer doesn't keep a thread that we were taken out of since`() = world {
+        // It is being read when we are taken out, and what we may do comes with the account's changes before that answer does.
+        server.chat(12, "Thread", parent = 900); server.post(12, BOB, "one"); start(); wait()
+        var held = false; server.refuse = { held = it.getUpdates?.bucket?.chat != null; null }; server.later = { answer -> if (held) test.backgroundScope.launch { delay(3_000); answer() } else answer() }
+        server.pushing = false; server.post(12, BOB, "two"); server.pushing = true; server.post(12, BOB, "three"); wait(1)
+        server.pushing = false; server.takeOut(12); server.pushing = true; server.openElsewhere(TEAM); wait(20); assertEquals(setOf(TEAM), ids().toSet())
+    }
+
     @Test fun `a direct chat that was cleared while everything is read first keeps what was written since`() = world {
         server.chat(30, "", with = person(30, "Dee")); server.post(30, 30, "old"); slow(Method.GET_ME, 2_000); start(); wait(1)
         server.clear(30); server.post(30, 30, "new"); wait(20)

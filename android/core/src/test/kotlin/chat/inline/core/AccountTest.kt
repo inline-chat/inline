@@ -66,7 +66,9 @@ class AccountTest {
         // The server doesn't know this one, and isn't asked again. Until then nobody could say so.
         assertEquals("", now.getValue(99).first_name.orEmpty()); wait(); assertEquals(2, server.calls.count { it == Method.GET_USERS })
         val then = account.people.value; assertEquals(emptySet(), account.users(setOf(98)).keys); wait(); assertTrue(account.people.value > then); assertEquals(setOf(98L), account.users(setOf(98)).keys)
-        away(); server.person(person(61, "New")); assertEquals(emptySet(), account.users(setOf(61)).keys); wait(60); back(); assertEquals("New", account.users(setOf(61))[61]?.first_name)
+        away(); server.person(person(61, "New")); assertEquals(emptySet(), account.users(setOf(61)).keys); wait(60)
+        // The screen hears of it, also when everyone who was asked for is known.
+        val last = account.people.value; back(); assertTrue(account.people.value > last); assertEquals("New", account.users(setOf(61))[61]?.first_name)
     }
 
     @Test fun `someone who had no name yet gets one`() = world {
