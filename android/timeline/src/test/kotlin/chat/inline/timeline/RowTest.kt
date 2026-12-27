@@ -1,13 +1,14 @@
 package chat.inline.timeline
 
+import chat.inline.ui.Face
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class RowTest {
-    private fun row(key: Long, here: Boolean = false, failed: Boolean = false) = Row(key, here, null, listOf(Piece("$key")), emptyList(), "", failed, here)
-    private fun linked(vararg links: Pair<String, String>) = Row(1, false, null, links.map { (words, to) -> Piece(words, marks = listOf(Mark(0, words.length, Mark.Kind.Link, to))) }, emptyList(), "")
+    private fun row(key: Long, here: Boolean = false, failed: Boolean = false) = Row(key, out = here, pieces = listOf(Piece("$key")), state = if (failed) Row.State.Failed else null, here = here)
+    private fun linked(vararg links: Pair<String, String>) = Row(1, pieces = links.map { (words, to) -> Piece(words, marks = listOf(Mark(0, words.length, Mark.Kind.Link, to))) })
 
     @Test fun `the list goes to what was just written`() {
         val old = listOf(row(2), row(1))
@@ -26,5 +27,17 @@ class RowTest {
     @Test fun `a screen reader can tell the links of a message apart`() {
         assertEquals(listOf("here, https://a" to "https://a", "here, https://b" to "https://b", "there" to "https://c"), linked("here" to "https://a", "here" to "https://b", "here" to "https://a", "there" to "https://c").links)
         assertEquals(31, linked(*Array(100) { "$it" to "https://$it" }).links.size)
+    }
+
+    @Test fun `nothing but a few emoji stands large`() {
+        fun one(text: String, change: Row.() -> Row = { this }) = Row(1, pieces = listOf(Piece(text))).change().emoji
+        assertEquals(1, one("👍")); assertEquals(2, one("👩‍👩‍👧 ❤️")); assertEquals(1, one("🇮🇷")); assertEquals(1, one("👋🏽")); assertEquals(0, one("ok 👍")); assertEquals(0, one("1")); assertEquals(0, one(""))
+        assertEquals(0, one("👍") { copy(quote = Quote(2, "Sara", "hi", "")) }); assertEquals(0, one("👍") { copy(state = Row.State.Failed) })
+    }
+
+    @Test fun `a screen reader says all of it, and who wrote it`() {
+        assertEquals("Sara, You: hi, Photo, hello, 👍 2, 10:00", Row(1, pieces = listOf(Piece("hello")), sender = "Sara", quote = Quote(2, "You", "hi", ""), picture = Picture("", 1, 1, "Photo"), reactions = listOf(Reaction("👍", 2, false)), time = "10:00").spoken)
+        // The second of several has no name on it.
+        assertEquals("Kenji, hello", Row(1, pieces = listOf(Piece("hello")), face = Face.person("Kenji", "", "")).spoken)
     }
 }

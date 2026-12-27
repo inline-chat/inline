@@ -6,7 +6,6 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.view.Choreographer
 import android.view.ViewGroup
-import androidx.compose.ui.geometry.Rect
 import androidx.recyclerview.widget.RecyclerView
 import java.util.TreeMap
 import kotlin.math.abs
@@ -44,7 +43,7 @@ internal class Motion(private val list: RecyclerView, /** Goes by the same clock
     /** For the next change: it isn't one to watch, as when the phone was turned. */
     var still = false
     /** For the next change: the row that was just written, and the field it was written in. */
-    var sent: Pair<Long, Rect>? = null
+    var sent: Pair<Long, Sent>? = null
     private val moves = LinkedHashMap<RecyclerView.ViewHolder, Move>()
     /** Of this change: the rows that stay, by their place in the list, and the ones that come in. */
     private val stays = TreeMap<Int, Move?>(); private val comes = ArrayList<RecyclerView.ViewHolder>()
@@ -60,7 +59,8 @@ internal class Motion(private val list: RecyclerView, /** Goes by the same clock
     override fun animatePersistence(holder: RecyclerView.ViewHolder, before: ItemHolderInfo, after: ItemHolderInfo): Boolean {
         val was = (before as? Was)?.measured?.bubble; val now = holder.row.measured?.bubble; val by = before.top - after.top
         if (still || was == null || now == null || by == 0 && was == now) rest(holder)
-        else move(holder).apply { down.push(by.toFloat()); left.push(was.left - now.left); right.push(was.right - now.right); bottom.push(was.bottom - now.bottom) }
+        // The upper edge of the bubble goes from where it was, also when a name was added above it.
+        else move(holder).apply { down.push(by + was.top - now.top); left.push(was.left - now.left); right.push(was.right - now.right); bottom.push(was.bottom - was.top - now.bottom + now.top) }
         stays[holder.layoutPosition] = moves[holder]
         return false
     }
@@ -93,17 +93,16 @@ internal class Motion(private val list: RecyclerView, /** Goes by the same clock
         }
         comes.clear(); stays.clear(); sent = null
         for ((holder, move) in moves) place(holder, move)
-        if (moves.isNotEmpty()) tick()
+        if (moves.isNotEmpty()) { list.invalidate(); tick() }
     }
     fun tick() { if (!ticks) { ticks = true; last = 0; Choreographer.getInstance().postFrameCallback(this) } }
     fun stop() { ticks = false; Choreographer.getInstance().removeFrameCallback(this); endAnimations() }
 
     /** From the field, with the words where they were written, into the bubble. It is drawn above everything, as the field isn't part of the list. */
-    private fun Move.fly(row: RowView, field: Rect) {
+    private fun Move.fly(row: RowView, from: Sent) {
         val bubble = row.measured?.bubble ?: return; val dp = row.resources.displayMetrics.density
-        val at = IntArray(2).also { list.getLocationInWindow(it) }; val top = at[1] + row.top
-        val start = field.top + 8 * dp
-        down.push(start - top); left.push(field.left + 4 * dp - at[0] - bubble.left); right.push(field.right - at[0] - bubble.right); bottom.push(field.bottom - start - bubble.bottom)
+        val at = IntArray(2).also { list.getLocationInWindow(it) }; val start = from.text.y - 8 * dp
+        down.push(start - at[1] - row.top - bubble.top); left.push(from.text.x - 12 * dp - at[0] - bubble.left); right.push(from.field.right - at[0] - bubble.right); bottom.push(from.field.bottom - start - bubble.bottom + bubble.top)
         over = Over(row).also { (list.rootView as? ViewGroup)?.overlay?.add(it) }; row.away = true
     }
 
@@ -113,7 +112,7 @@ internal class Motion(private val list: RecyclerView, /** Goes by the same clock
     private fun place(holder: RecyclerView.ViewHolder, move: Move) = holder.row.let { row ->
         row.translationY = move.down.left; row.alpha = if (move.gone.resting) 1f else move.gone.left / 100
         val to = row.measured?.bubble
-        row.bubble = if (to == null || move.left.resting && move.right.resting && move.bottom.resting) null else Bubble(to.left + move.left.left, to.right + move.right.left, to.bottom + move.bottom.left, if (move.over == null) 1f else minOf(1f, move.age / 0.1f))
+        row.bubble = if (to == null || move.left.resting && move.right.resting && move.bottom.resting) null else Bubble(to.left + move.left.left, to.top, to.right + move.right.left, to.bottom + move.bottom.left, if (move.over == null) 1f else minOf(1f, move.age / 0.1f))
         move.over?.place()
     }
 
@@ -124,6 +123,8 @@ internal class Motion(private val list: RecyclerView, /** Goes by the same clock
         val done = ArrayList<RecyclerView.ViewHolder>()
         for ((holder, move) in moves) { move.age += seconds; move.all.forEach { if (!it.resting) it.step(seconds) }; if (move.all.all { it.resting }) done += holder else place(holder, move) }
         done.forEach(::endAnimation)
+        // The bubbles are the list's to draw.
+        list.invalidate()
         val on = along(seconds)
         if (on || moves.isNotEmpty()) Choreographer.getInstance().postFrameCallback(this) else ticks = false
     }
@@ -142,7 +143,10 @@ internal class Motion(private val list: RecyclerView, /** Goes by the same clock
     private inner class Over(private val row: RowView) : Drawable() {
         private val at = IntArray(2)
         fun place() { val root = list.rootView; setBounds(0, 0, root.width, root.height); invalidateSelf() }
-        override fun draw(canvas: Canvas) { list.getLocationInWindow(at); val saved = canvas.save(); canvas.translate(at[0].toFloat(), at[1] + row.top + row.translationY); row.paint(canvas); canvas.restoreToCount(saved) }
+        override fun draw(canvas: Canvas) {
+            list.getLocationInWindow(at); val saved = canvas.save(); canvas.translate(at[0].toFloat(), at[1].toFloat())
+            row.measured?.let { (list as? MessageList)?.skin?.draw(canvas, it, row.bubble ?: it.bubble, row.x, row.y) }; canvas.translate(row.x, row.y); row.paint(canvas); canvas.restoreToCount(saved)
+        }
         override fun setAlpha(alpha: Int) = Unit
         override fun setColorFilter(filter: ColorFilter?) = Unit
         @Deprecated("Android asks for it") override fun getOpacity() = PixelFormat.TRANSLUCENT
