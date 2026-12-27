@@ -1,5 +1,6 @@
 package chat.inline.fixtures
 
+import chat.inline.protocol.AccountSession
 import chat.inline.protocol.Block
 import chat.inline.protocol.BlockCode
 import chat.inline.protocol.BlockContent
@@ -7,6 +8,23 @@ import chat.inline.protocol.BlockHeading
 import chat.inline.protocol.BlockList
 import chat.inline.protocol.BlockListItem
 import chat.inline.protocol.BlockText
+import chat.inline.protocol.Dialog
+import chat.inline.protocol.DialogNotificationSettings
+import chat.inline.protocol.Document
+import chat.inline.protocol.LastOnline
+import chat.inline.protocol.Message
+import chat.inline.protocol.MessageDocument
+import chat.inline.protocol.MessageEntities
+import chat.inline.protocol.MessageEntity
+import chat.inline.protocol.MessageMedia
+import chat.inline.protocol.MessagePhoto
+import chat.inline.protocol.MessageReactions
+import chat.inline.protocol.MessageReplies
+import chat.inline.protocol.Photo
+import chat.inline.protocol.PhotoSize
+import chat.inline.protocol.Reaction
+import chat.inline.protocol.User
+import chat.inline.protocol.UserStatus
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -22,13 +40,32 @@ class Written {
     fun whole() = text.toString() to BlockContent(blocks.toList())
 }
 
-/** An account for trying the app without signing in: a long chat, a short one, and an agent whose answers grow. Names are made up. */
-fun madeUpAccount(): PretendServer {
-    val server = PretendServer(); val now = System.currentTimeMillis() / 1000; val dice = Random(7)
-    val sara = person(2, "Sara"); val daniel = person(3, "Daniel"); val niloofar = person(4, "Niloofar"); val kenji = person(5, "Kenji"); val agent = person(6, "Agent").copy(bot = true)
-    listOf(sara, daniel, niloofar, kenji, agent).forEach(server::person)
-    server.chat(10, "Launch"); server.chat(11, "Sara", with = sara); server.chat(12, "Agent", with = agent)
+/** Where the pictures of the made-up account are: nowhere. The demo app draws them itself. */
+const val MADE_UP_PICTURES = "made-up.invalid"
 
+private fun picture(seed: Int, wide: Int, high: Int) = MessageMedia(photo = MessagePhoto(Photo(id = seed.toLong(), sizes = listOf(1, 4).map { by -> PhotoSize(type = if (by == 1) "f" else "c", w = wide / by, h = high / by, cdn_url = "https://$MADE_UP_PICTURES/$seed/${wide / by}x${high / by}.jpg") })))
+private fun marks(text: String, vararg of: Pair<String, MessageEntity.Type>) = MessageEntities(of.map { (part, type) -> MessageEntity(type = type, offset = text.indexOf(part).toLong(), length = part.length.toLong()) })
+
+/** An account for trying the app without signing in: threads and people as at work, a very long chat, and an agent whose answers grow. Everyone is made up. */
+fun madeUpAccount(): PretendServer {
+    val now = System.currentTimeMillis() / 1000; val dice = Random(7)
+    val server = PretendServer(User(id = 1, first_name = "Robin", last_name = "Vale", username = "robin", email = "robin@example.com"))
+    fun one(id: Long, first: String, last: String, name: String, minutesAgo: Long? = null) = User(id = id, first_name = first, last_name = last, username = name, status = UserStatus(if (minutesAgo == 0L) UserStatus.Status.ONLINE else UserStatus.Status.OFFLINE, minutesAgo?.let { LastOnline(now - it * 60) }))
+    val sara = one(2, "Sara", "Lind", "sara", 0); val daniel = one(3, "Daniel", "Osei", "daniel", 12); val niloofar = one(4, "Niloofar", "Azad", "niloofar", 0); val kenji = one(5, "Kenji", "Ito", "kenji", 200)
+    val agent = User(id = 6, first_name = "Agent", username = "agent", bot = true); val mia = one(7, "Mia", "Torres", "mia", 1_500); val omar = one(8, "Omar", "Haddad", "omar", 9_000); val lena = one(9, "Lena", "Fischer", "lena", 45)
+    listOf(sara, daniel, niloofar, kenji, agent, mia, omar, lena).forEach(server::person)
+    server.space(1, "Northwind"); server.space(2, "Side projects")
+
+    fun thread(id: Long, sign: String, title: String, space: Long? = 1, vararg with: Long) { server.chat(id, title, space = space); server.set(id, info = { it.copy(emoji = sign) }); server.members[id] = setOf(1L) + with.toSet() }
+    fun say(chat: Long, from: Long, text: String, minutesAgo: Long, change: (Message) -> Message = { it }) = server.post(chat, from, text, date = now - minutesAgo * 60).id.also { server.change(chat, it, change) }
+    /** Read up to the last [new] ones. */
+    fun read(chat: Long, new: Int = 0, dialog: (Dialog) -> Dialog = { it }) = server.set(chat, dialog = { dialog(it.copy(read_max_id = server.messages(chat).map { m -> m.first }.dropLast(new).lastOrNull() ?: 0)) })
+    fun liked(vararg by: Pair<Long, String>): (Message) -> Message = { it.copy(reactions = MessageReactions(by.map { (who, sign) -> Reaction(emoji = sign, user_id = who, message_id = it.id, chat_id = it.chat_id, date = it.date) })) }
+    val day = 24 * 60L
+
+    // ---- today ----
+
+    thread(10, "\uD83D\uDE80", "Launch", 1, 2, 3, 4, 5, 6)
     val short = listOf(
         "Morning! Did the build go out last night?", "Yes, green on both. I'm watching crash reports now.", "به نظرم خیلی بهتر شده، فقط فاصله‌ی بالا کمی زیاد است", "了解です。こちらでも確認します 🙂",
         "Agreed, I'll take 8 off the top.", "Nice catch!", "Can someone look at the numbers before lunch?", "On it.",
@@ -38,11 +75,57 @@ fun madeUpAccount(): PretendServer {
         .code("fun widthFor(insets: Insets): Int {\n    val w = root.width - insets.left\n    return w - w % 2\n}").list("I rounded the width.", "I added a test.", "Opening is back to one pass.").whole()
     val people = listOf(1L, 2, 3, 4, 5)
     server.history(10, List(3_000) { if (dice.nextInt(12) == 0) Triple(6L, long.first, long.second) else Triple(people.random(dice), short.random(dice), null) }, now - 3_000 * 200, 200)
-    server.history(11, listOf(Triple(2L, "Are you coming tonight?", null), Triple(1L, "Yes, at eight.", null)), now - 7_200, 60)
-    server.history(12, listOf(Triple(6L, "Ask me something and I'll answer at length.", null)), now - 3_600, 1)
+    read(10) { it.copy(pinned = true, pinned_order = "a1") }
+
+    server.chat(12, "Agent", with = agent); server.history(12, listOf(Triple(6L, "Ask me something and I'll answer at length.", null)), now - 3_600, 1); read(12) { it.copy(pinned = true, pinned_order = "a2") }
+
+    server.chat(11, "Sara Lind", with = sara)
+    say(11, 2, "I tried the new build on the train. No signal for half the way and nothing got lost 🎉", 190); say(11, 1, "That's the best thing I've heard all week", 186, liked(2L to "❤️"))
+    say(11, 2, "", 90) { it.copy(message = null, media = picture(3, 1200, 1600)) }; say(11, 2, "View from the platform, by the way", 90); say(11, 1, "😍", 88); say(11, 2, "Are you coming tonight?", 4); read(11, new = 1)
+
+    thread(20, "\uD83C\uDFA8", "Design review", 1, 2, 4, 7, 9)
+    say(20, 4, "Second round for the message list. The bubbles take the color of the screen behind them now, so a long chat goes from light to deep blue.", 260)
+    val shot = say(20, 4, "Here's how it looks with the new spacing", 259) { it.copy(media = picture(1, 1600, 1000)) }
+    say(20, 9, "Much calmer. I'd keep the avatars at the bottom of a group, my eye goes there first.", 240, liked(4L to "👍", 2L to "👍", 1L to "👍"))
+    val asked = say(20, 7, "Do we still want the name above every group? In small threads everyone knows who is who.", 180) { it.copy(replies = MessageReplies(40, reply_count = 3, has_unread = true, recent_replier_user_ids = listOf(9, 4))) }
+    say(20, 1, "I'd keep it. New people join all the time.", 176) { it.copy(reply_to_msg_id = asked) }; say(20, 2, "+1", 175)
+    say(20, 9, "", 60) { it.copy(message = null, media = MessageMedia(document = MessageDocument(Document(id = 5, file_name = "spacing-notes.pdf", mime_type = "application/pdf", size = 2_400_000, cdn_url = "https://$MADE_UP_PICTURES/spacing-notes.pdf")))) }
+    val mentions = "Numbers are in there. @robin can you check the dark one? It's at https://inline.chat/docs"; say(20, 9, mentions, 58) { it.copy(entities = marks(mentions, "@robin" to MessageEntity.Type.TYPE_MENTION, "https://inline.chat/docs" to MessageEntity.Type.TYPE_URL)) }
+    say(20, 4, "And this is the dark one", 22) { it.copy(media = picture(2, 1080, 1350), reply_to_msg_id = shot, reactions = MessageReactions(listOf(9L to "🔥", 2L to "🔥", 7L to "🔥", 1L to "🔥", 2L to "👀").map { (who, sign) -> Reaction(emoji = sign, user_id = who) })) }
+    read(20, new = 3)
+    server.chat(40, "Re: Do we still want the name above every group?", space = 1, parent = 20); server.set(40, info = { it.copy(parent_message_id = asked, emoji = "\uD83C\uDFA8") }); server.members[40] = setOf(1, 4, 7, 9)
+    say(40, 9, "Yes. It costs one line and answers a question.", 170); say(40, 4, "Only above the first of a group, though", 168); say(40, 9, "That's what the picture shows 👌", 165); read(40, new = 1) { it.copy(open_ = null) }
+
+    thread(23, "\uD83D\uDCB8", "Server costs", 1, 3, 5); say(23, 3, "Down 18% since we moved the pictures", 330); say(23, 5, "The rest is mostly the database. I'll have a look on Monday.", 320); read(23, new = 1) { it.copy(notification_settings = DialogNotificationSettings(DialogNotificationSettings.Mode.MODE_NONE)) }
+
+    // ---- before ----
+
+    server.chat(22, "Kenji Ito", with = kenji); say(22, 5, "The upload fix is out 🚢", day + 40); say(22, 1, "Works here, thanks!", day + 30); read(22)
+    thread(24, "\uD83D\uDCA1", "Onboarding ideas", 1, 7, 9, 2); say(24, 7, "What if the first thread already has something in it? An empty app is a hard place to start.", day + 200); read(24)
+    server.chat(25, "Mia Torres", with = mia); say(25, 7, "Sent you the invoice", day + 300); read(25)
+    thread(26, "\uD83D\uDDD3️", "Weekly plan", 1, 2, 3, 4, 5, 7, 8, 9); say(26, 3, "Three things this week: the release, the release, and the release", 3 * day); read(26)
+    thread(27, "\uD83D\uDC1B", "Bug triage", 1, 3, 5); say(27, 1, "Closed the last two", 5 * day); read(27)
+    thread(28, "\uD83C\uDFB8", "Band practice", 2, 8); say(28, 8, "Thursday at seven, bring the good cable", 6 * day); read(28)
+    server.chat(29, "Omar Haddad", with = omar); say(29, 8, "Happy to help, just say when", 12 * day); read(29)
+    thread(30, "\uD83C\uDFD4️", "Offsite", 1, 2, 3, 4, 5, 7, 8, 9); say(30, 4, "The cabin is booked", 34 * day); read(30)
+    thread(31, "✍️", "Website copy", 1, 9); say(31, 9, "Shorter. Then shorter again.", 62 * day); read(31)
+    server.chat(32, "Lena Fischer", with = lena, open = false); say(32, 9, "See you Monday", 80 * day); read(32) { it.copy(open_ = null) }
+    thread(33, "\uD83D\uDCE6", "Old roadmap", 1, 3); say(33, 3, "Everything here moved to the weekly plan", 120 * day); read(33) { it.copy(open_ = null, archived = true) }
+    thread(34, "\uD83E\uDDEA", "Experiments", 2, 5); say(34, 5, "Leaving this for next year", 150 * day); read(34) { it.copy(open_ = null, archived = true) }
+    for (id in listOf<Long>(24, 25, 26, 27, 28, 29, 30, 31)) server.set(id, dialog = { it.copy(open_ = if (id in 24..26) true else null) })
+
+    server.sessions += listOf(
+        AccountSession(id = 1, client_type = "android", device_name = "This phone", client_version = "0.1.0", current = true, last_active_at = now, city = "Lisbon", country = "Portugal"),
+        AccountSession(id = 2, client_type = "macos", device_name = "Robin's MacBook", client_version = "0.9.0", last_active_at = now - 600, city = "Lisbon", country = "Portugal"),
+        AccountSession(id = 3, client_type = "ios", device_name = "Robin's iPhone", client_version = "0.9.0", last_active_at = now - 3 * 86_400, city = "Porto", country = "Portugal"),
+    )
 
     val clock = Executors.newSingleThreadScheduledExecutor { Thread(it, "made-up server").apply { isDaemon = true } }
-    server.onSent = { chat, _ -> if (chat == 12L) clock.schedule({ answer(server, clock) }, 600, TimeUnit.MILLISECONDS) }
+    fun after(millis: Long, work: () -> Unit) { clock.schedule(work, millis, TimeUnit.MILLISECONDS) }
+    server.onSent = { chat, text ->
+        if (chat == 12L) after(600) { answer(server, clock) }
+        if (chat == 11L) { after(700) { server.types(11, 2) }; after(2_600) { server.types(11, 2, on = false); server.post(11, 2, if (text.length < 12) "👍" else "Good, see you there then!") } }
+    }
     return server
 }
 

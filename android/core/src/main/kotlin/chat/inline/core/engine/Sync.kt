@@ -24,6 +24,7 @@ import chat.inline.protocol.UpdateBucketChat
 import chat.inline.protocol.UpdateBucketSpace
 import chat.inline.protocol.UpdateBucketUser
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -124,6 +125,13 @@ internal class Sync(
         if (noted != null) { if (changed) noted[bucket] = Long.MAX_VALUE; return }
         if (changed) heard(bucket, Long.MAX_VALUE)
         if (changed || bucket !in at) catchUp(bucket)
+    }
+
+    /** Completes [came] once nothing of the bucket is being read any more. With [look] it is read first: something changed there. */
+    fun settle(bucket: Bucket, look: Boolean, came: CompletableDeferred<Unit>) {
+        val noted = meanwhile
+        if (look && noted != null) noted[bucket] = Long.MAX_VALUE else if (look) { heard(bucket, Long.MAX_VALUE); catchUp(bucket) }
+        val job = reading[bucket]?.job; if (job == null) came.complete(Unit) else scope.launch { job.join(); came.complete(Unit) }
     }
 
     // ---- changes the server sends by itself ----
@@ -405,7 +413,7 @@ private fun Update.hint(): Pair<Bucket, Long>? {
 }
 
 /** With whom the direct chat is that the account changed something about. */
-private fun Update.person(): Long? = (dialog_archived?.peer_id ?: update_read_max_id?.peer_id ?: mark_as_unread?.peer_id ?: unread_activity?.peer_id)?.user?.user_id
+private fun Update.person(): Long? = (dialog_archived?.peer_id ?: update_read_max_id?.peer_id ?: mark_as_unread?.peer_id ?: unread_activity?.peer_id ?: dialog_notification_settings?.peer_id ?: dialog_follow_mode?.peer_id)?.user?.user_id
 
 /** The stream an update is numbered in. Two when the update can be from either, none when we can't tell. */
 internal fun Update.buckets(chatOf: (user: Long) -> Long?): List<Bucket> {

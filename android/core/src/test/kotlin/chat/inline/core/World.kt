@@ -65,7 +65,7 @@ fun world(seed: Int = 1, body: suspend World.() -> Unit) = runTest {
 }
 
 /** What the main list says. */
-suspend fun World.ids() = account.chats.first().map { it.chat.id }
+suspend fun World.ids() = account.chats.first().filter { it.open }.map { it.id }
 /** Those of [chats] that are on the phone, in the main list or not. */
 suspend fun World.here(vararg chats: Long) = chats.filter { account.chat(it).first() != null }
 suspend fun World.dialog(chat: Long = TEAM) = account.chat(chat).first()!!.dialog

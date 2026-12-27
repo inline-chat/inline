@@ -62,6 +62,8 @@ class Connection(
 
         /** Everything the server sent before some answer has been handled. */
         class Turn(val came: CompletableDeferred<Unit>) : Event
+        /** See [Sync.settle]. */
+        class Settle(val bucket: Bucket, val look: Boolean, val came: CompletableDeferred<Unit>) : Event
     }
 
     private sealed interface End {

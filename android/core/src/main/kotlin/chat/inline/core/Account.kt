@@ -4,24 +4,18 @@ import chat.inline.core.data.Lines
 import chat.inline.core.data.Listed
 import chat.inline.core.data.OutgoingRow
 import chat.inline.core.data.Store
+import chat.inline.core.data.Wish
+import chat.inline.core.data.withWishes
+import chat.inline.core.engine.Bucket
 import chat.inline.core.engine.ConnectionLost
 import chat.inline.core.engine.Engine
 import chat.inline.core.engine.Link
-import chat.inline.core.engine.NoAnswer
 import chat.inline.core.engine.Refusal
 import chat.inline.core.engine.Step
-import chat.inline.protocol.GetChatHistoryInput
-import chat.inline.protocol.GetChatHistoryMode
-import chat.inline.protocol.GetMessagesInput
-import chat.inline.protocol.GetMessagesResult
-import chat.inline.protocol.GetUsersInput
-import chat.inline.protocol.Method
-import chat.inline.protocol.ReadMessagesInput
-import chat.inline.protocol.RpcCall
-import chat.inline.protocol.RpcError
-import chat.inline.protocol.SendMessageInput
-import chat.inline.protocol.User
+import chat.inline.protocol.*
+import chat.inline.protocol.UpdateComposeAction.ComposeAction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
@@ -29,12 +23,22 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
+
+/** Someone does something in a chat right now. */
+data class Doing(val person: Long, val action: ComposeAction)
+/** A message that has the words someone looked for. [marks] are where they stand in [text]. */
+data class Found(val chat: Long, val message: Long, val from: Long, val date: Long, val text: String, val marks: List<IntRange>)
+/** The people in a chat, and since when each is in it. */
+data class Member(val person: User, val since: Long)
 
 /** A signed-in account: what the screens show and do. */
 class Account(
@@ -47,11 +51,17 @@ class Account(
     private val problem: (Throwable) -> Unit = {},
 ) {
     val link: StateFlow<Link> get() = engine.link
-    val chats: Flow<List<Listed>> = store.list()
+    /** What was done here and isn't confirmed yet. */
+    private val wishes = MutableStateFlow(emptyList<Wish>())
+    /** Every chat of the person, the pinned ones first and then by what happened last. */
+    val chats: Flow<List<Listed>> = store.list().combine(wishes) { seen, wishes -> seen.withWishes(wishes) }.distinctUntilChanged()
+    val spaces: Flow<List<Space>> get() = store.spaces
+    /** Whose account it is. */
+    val self: Flow<User?> get() = store.self
 
     /** Keeps everything level with the server and sends what is waiting, until cancelled or signed out by the server. */
     suspend fun run() = coroutineScope {
-        launch { deliver() }; launch { meet() }
+        launch { deliver() }; launch { meet() }; launch { fetch() }; launch { listen() }
         launch { store.outgoingChanges.collectLatest { delay(MESSAGE_COMES_BACK); settle() } }
         engine.run()
         coroutineContext.cancelChildren()
@@ -59,10 +69,11 @@ class Account(
 
     // ---- reading ----
 
-    fun lines(chat: Long, limit: Int): Flow<Lines> = store.lines(chat, limit)
-    fun chat(id: Long): Flow<Listed?> = store.chat(id)
+    fun lines(chat: Long, limit: Int): Flow<Lines> = store.lines(chat, limit).combine(wishes) { seen, wishes -> seen.withWishes(chat, wishes) }.distinctUntilChanged()
+    /** Null while it isn't known. */
+    fun chat(id: Long): Flow<Listed?> = store.chat(id).combine(wishes) { seen, wishes -> seen.withWishes(wishes) }.distinctUntilChanged()
 
-    /** Goes up when [users] has something new to say. */
+    /** Goes up when [users] or [quoted] have something new to say. */
     val people: StateFlow<Int> get() = store.people
     private val strangers = MutableStateFlow(emptySet<Long>())
     /** Those the server doesn't know, such as people who deleted their account. */
@@ -73,6 +84,29 @@ class Account(
         val gone = nobody.value; val here = store.users(ids).filterValues { it.named() }
         strangers.update { it + (ids - here.keys - gone).filter { id -> id > 0 } }
         return here + (ids - here.keys).intersect(gone).associateWith { User(id = it) }
+    }
+
+    /** Messages that others answer. They can be far back, so they aren't among those that are kept. */
+    private val far = MutableStateFlow(emptyMap<Pair<Long, Long>, Message?>())
+    private val wanted = MutableStateFlow(emptySet<Pair<Long, Long>>())
+
+    /** The messages that others answer, by number. Those that aren't here are asked for, and [people] goes up when they came. Null: it is gone. */
+    suspend fun quoted(chat: Long, ids: Set<Long>): Map<Long, Message?> {
+        val here = store.messages(chat, ids); val known = far.value; val (seen, new) = (ids - here.keys).partition { chat to it in known }
+        if (new.isNotEmpty()) wanted.update { it + new.map { id -> chat to id } }
+        return seen.associateWith { known[chat to it] } + here
+    }
+
+    private suspend fun fetch(): Unit = wanted.collect {
+        while (true) {
+            val chat = wanted.value.firstOrNull()?.first ?: break; val some = wanted.value.filter { it.first == chat }.take(MOST_MESSAGES)
+            stubbornly {
+                engine.link.first { it == Link.Online }
+                val found = engine.call(RpcCall(Method.GET_MESSAGES, getMessages = GetMessagesInput(store.peer(chat), some.map { it.second }))).getMessages!!.messages.associateBy { chat to it.id }
+                far.update { it + some.associateWith(found::get) }; store.people.update { it + 1 }
+            }
+            wanted.update { it - some.toSet() }
+        }
     }
 
     /** Of some we only have the number, such as people who were invited and didn't come yet. */
@@ -124,22 +158,199 @@ class Account(
     }
 
     /** Gets the messages before those in [lines] from the server. They arrive in [lines]. */
-    suspend fun older(chat: Long, lines: Lines) {
-        val before = lines.from ?: return
-        if (before == 0L) return
-        val input = GetChatHistoryInput(store.peer(chat), limit = PAGE, mode = GetChatHistoryMode.HISTORY_MODE_OLDER, before_id = before)
+    suspend fun older(chat: Long, lines: Lines) = older(chat, lines.from, PAGE)
+
+    private suspend fun older(chat: Long, before: Long?, most: Int) {
+        if (before == null || before == 0L) return
+        val input = GetChatHistoryInput(store.peer(chat), limit = most, mode = GetChatHistoryMode.HISTORY_MODE_OLDER, before_id = before)
         repeat(3) {
             store.asking(chat) { asked ->
                 val page = engine.call(RpcCall(Method.GET_CHAT_HISTORY, getChatHistory = input)).getChatHistory ?: return
-                if (store.older(asked, before, page, PAGE)) return
+                if (store.older(asked, before, page, most)) return
             }
         }
     }
 
-    suspend fun read(chat: Long, upTo: Long) {
-        val result = engine.call(RpcCall(Method.READ_MESSAGES, readMessages = ReadMessagesInput(store.peer(chat), max_id = upTo)))
-        engine.answered(result.readMessages?.updates.orEmpty())
+    /** Gets everything back to a message. How many there are from it on, or null if it is gone. */
+    suspend fun reach(chat: Long, message: Long): Int? {
+        // Someone else brings the newest ones.
+        repeat(100) {
+            val from = store.heldFrom(chat)
+            if (from == null) delay(100) else if (from <= message) return if (store.has(chat, message)) store.count(chat, message) else null
+            else older(chat, from, MOST_MESSAGES)
+        }
+        return null
     }
+
+    // ---- who does what right now ----
+
+    private val _doing = MutableStateFlow(emptyMap<Long, List<Doing>>())
+    /** By chat. Nothing of this is stored. */
+    val doing: StateFlow<Map<Long, List<Doing>>> = _doing.asStateFlow()
+    private val _present = MutableStateFlow(emptyMap<Long, UserStatus>())
+    /** What was heard of people since the app started. It is newer than what they came with. */
+    val present: StateFlow<Map<Long, UserStatus>> = _present.asStateFlow()
+
+    private suspend fun listen(): Unit = coroutineScope {
+        val ends = HashMap<Pair<Long, Long>, Job>()
+        engine.passing.collect { update ->
+            update.update_user_status?.let { new -> new.status?.let { status -> _present.update { it + (new.user_id to status) } } }
+            update.update_compose_action?.let { new ->
+                val chat = new.peer_id?.chat?.chat_id ?: new.peer_id?.user?.user_id?.let { store.direct(it) } ?: return@let; val who = new.user_id
+                fun say(what: Doing?) = _doing.update { all -> val here = all[chat].orEmpty().filterNot { it.person == who } + listOfNotNull(what); if (here.isEmpty()) all - chat else all + (chat to here) }
+                ends.remove(chat to who)?.cancel()
+                if (new.action == ComposeAction.NONE) say(null) else { say(Doing(who, new.action)); ends[chat to who] = launch { delay(STILL_DOING); say(null) } }
+            }
+        }
+    }
+
+    /** Tells the others in the chat. Whoever calls does so again every few seconds. */
+    suspend fun typing(chat: Long, on: Boolean) { engine.call(RpcCall(Method.SEND_COMPOSE_ACTION, sendComposeAction = SendComposeActionInput(store.peer(chat), if (on) ComposeAction.TYPING else ComposeAction.NONE)), again = false) }
+
+    // ---- what the person does with a chat ----
+    // All of it shows at once. These return when it is stored, and throw when it came to nothing: then everything is as it was.
+
+    /** [bucket] is where the change is kept. Null: nowhere, such as a reaction. */
+    private suspend fun wish(wish: Wish, bucket: Bucket?, ask: suspend () -> List<Update>) {
+        // Those that are stored aren't needed any more once every screen has read it.
+        wishes.update { it.filter { old -> old.stored > store.at - 50 } + wish }
+        try { val updates = ask(); if (bucket != null) engine.changed(bucket, updates) else engine.stored(updates); wish.stored = store.at } catch (trouble: Throwable) { wishes.update { it - wish }; throw trouble }
+    }
+
+    /** How the store takes a chat and its dialog as they are now. */
+    private fun now(chat: Chat?, dialog: Dialog?, user: User? = null) = listOf(Update(chat_open = UpdateChatOpen(chat, dialog, user)))
+
+    /** Into the main list, or out of it. */
+    suspend fun open(chat: Long, open: Boolean) = wish(Wish(chat, dialog = { if (open) it.copy(open_ = true, archived = false) else it.copy(open_ = false, pinned = false) }), Bucket.Account) {
+        val peer = store.peer(chat)
+        // A pinned one would stay at the top of the other lists.
+        if (!open && store.chat(chat).first().value?.pinned == true) engine.call(RpcCall(Method.UPDATE_DIALOG_ORDER, updateDialogOrder = UpdateDialogOrderInput(peer, pinned = false)))
+        engine.call(RpcCall(Method.UPDATE_DIALOG_OPEN, updateDialogOpen = UpdateDialogOpenInput(peer, open))); emptyList()
+    }
+
+    suspend fun archive(chat: Long, archived: Boolean) = wish(Wish(chat, dialog = { it.copy(archived = archived) }), Bucket.Account) {
+        engine.call(RpcCall(Method.UPDATE_DIALOG_ARCHIVED, updateDialogArchived = UpdateDialogArchivedInput(store.peer(chat), archived))).updateDialogArchived!!.updates
+    }
+
+    /** The server opens what is pinned. */
+    suspend fun pin(chat: Long, pinned: Boolean) = wish(Wish(chat, dialog = { if (pinned) it.copy(pinned = true, open_ = true, archived = false) else it.copy(pinned = false) }), Bucket.Account) {
+        engine.call(RpcCall(Method.UPDATE_DIALOG_ORDER, updateDialogOrder = UpdateDialogOrderInput(store.peer(chat), pinned = pinned))); emptyList()
+    }
+
+    /** Up to a message, or all of it. */
+    suspend fun read(chat: Long, upTo: Long? = null) {
+        val newest = store.chat(chat).first().value?.newest?.id; val all = upTo == null || newest != null && upTo >= newest
+        wish(Wish(chat, dialog = { it.copy(unread_mark = false, unread_count = if (all) 0 else it.unread_count, read_max_id = maxOf(it.read_max_id ?: 0, upTo ?: newest ?: 0)) }), Bucket.Account) {
+            engine.call(RpcCall(Method.READ_MESSAGES, readMessages = ReadMessagesInput(store.peer(chat), max_id = upTo))).readMessages!!.updates
+        }
+    }
+
+    suspend fun unread(chat: Long) = wish(Wish(chat, dialog = { it.copy(unread_mark = true) }), Bucket.Account) {
+        engine.call(RpcCall(Method.MARK_AS_UNREAD, markAsUnread = MarkAsUnreadInput(store.peer(chat)))).markAsUnread!!.updates
+    }
+
+    suspend fun mute(chat: Long, muted: Boolean) {
+        val setting = if (muted) DialogNotificationSettings(DialogNotificationSettings.Mode.MODE_NONE) else null
+        wish(Wish(chat, dialog = { it.copy(notification_settings = setting) }), Bucket.Account) {
+            engine.call(RpcCall(Method.UPDATE_DIALOG_NOTIFICATION_SETTINGS, updateDialogNotificationSettings = UpdateDialogNotificationSettingsInput(store.peer(chat), setting))).updateDialogNotificationSettings!!.updates
+        }
+    }
+
+    suspend fun follow(chat: Long, on: Boolean) {
+        val mode = if (on) DialogFollowMode.FOLLOWING else DialogFollowMode.UNFOLLOWED
+        wish(Wish(chat, dialog = { it.copy(follow_mode = mode) }), Bucket.Account) {
+            engine.call(RpcCall(Method.UPDATE_DIALOG_FOLLOW_MODE, updateDialogFollowMode = UpdateDialogFollowModeInput(store.peer(chat), mode))).updateDialogFollowMode!!.updates
+        }
+    }
+
+    suspend fun rename(chat: Long, title: String, emoji: String?) = wish(Wish(chat, info = { it.copy(title = title, emoji = emoji ?: it.emoji, untitled = false) }), Bucket.Chat(chat)) {
+        engine.call(RpcCall(Method.UPDATE_CHAT_INFO, updateChatInfo = UpdateChatInfoInput(chat, title, emoji))); emptyList()
+    }
+
+    /** For everybody. */
+    suspend fun delete(chat: Long) {
+        engine.call(RpcCall(Method.DELETE_CHAT, deleteChat = DeleteChatInput(store.peer(chat))))
+        engine.stored(listOf(Update(delete_chat = UpdateDeleteChat(Peer(chat = PeerChat(chat))))))
+    }
+
+    /** A new thread with only the person in it, in a space or outside of all. Its number. */
+    suspend fun create(space: Long? = null): Long {
+        val me = store.self.first { it != null }!!.id
+        val made = engine.call(RpcCall(Method.CREATE_CHAT, createChat = CreateChatInput(space_id = space, participants = listOf(InputChatParticipant(user_id = me)))), again = false).createChat!!
+        engine.stored(now(made.chat, made.dialog)); val chat = made.chat!!.id
+        if (made.dialog?.open_ != true) open(chat, true)
+        return chat
+    }
+
+    /** One that was made, never named, and never written in goes again when the person leaves it. */
+    suspend fun tidy(chat: Long) {
+        val now = store.chat(chat).first().value ?: return
+        val empty = now.chat.untitled == true && now.chat.parent_message_id == null && now.newest == null && now.chat.created_by == store.self.first()?.id && store.heldFrom(chat) == 0L && store.lines(chat, 1).first().value.lines.isEmpty()
+        if (empty) delete(chat)
+    }
+
+    /** The chat with someone. The server makes one if there is none. */
+    suspend fun direct(person: Long): Long = store.direct(person) ?: engine.call(RpcCall(Method.GET_CHAT, getChat = GetChatInput(InputPeer(user = InputPeerUser(person))))).getChat!!.let { found ->
+        engine.stored(now(found.chat, found.dialog, found.user)); found.chat!!.id
+    }
+
+    /** The thread under a message. It is made when someone opens it for the first time. */
+    suspend fun thread(chat: Long, message: Message): Long = message.replies?.chat_id ?: engine.call(RpcCall(Method.CREATE_SUBTHREAD, createSubthread = CreateSubthreadInput(chat, parent_message_id = message.id))).createSubthread!!.let { made ->
+        engine.stored(now(made.chat, made.dialog) + listOfNotNull(made.anchor_message?.let { Update(edit_message = UpdateEditMessage(it)) })); made.chat!!.id
+    }
+
+    // ---- people in it ----
+
+    private val rooms = MutableStateFlow(emptyMap<Long, List<Member>>())
+    /** As they were last asked for. They aren't stored. */
+    fun members(chat: Long): List<Member>? = rooms.value[chat]
+    suspend fun askMembers(chat: Long): List<Member> {
+        val found = engine.call(RpcCall(Method.GET_CHAT_PARTICIPANTS, getChatParticipants = GetChatParticipantsInput(chat))).getChatParticipants!!
+        val people = found.users.associateBy { it.id }; store.put(found.users.map { it.copy(min = true) })
+        return found.participants.map { Member(people[it.user_id] ?: User(id = it.user_id), it.date) }.also { all -> rooms.update { it + (chat to all) } }
+    }
+    suspend fun add(chat: Long, person: Long) { engine.call(RpcCall(Method.ADD_CHAT_PARTICIPANT, addChatParticipant = AddChatParticipantInput(chat, person))) }
+    suspend fun remove(chat: Long, person: Long) { engine.call(RpcCall(Method.REMOVE_CHAT_PARTICIPANT, removeChatParticipant = RemoveChatParticipantInput(chat, person))) }
+
+    // ---- what the person does with messages ----
+
+    /** [kept]: what isn't in words, such as who is mentioned where in [text]. */
+    suspend fun edit(chat: Long, message: Long, text: String, kept: MessageEntities? = null) = wish(Wish(chat, message = { it.copy(message = text, entities = null, block_content = null) }, messages = setOf(message)), Bucket.Chat(chat)) {
+        engine.call(RpcCall(Method.EDIT_MESSAGE, editMessage = EditMessageInput(message, store.peer(chat), text, entities = kept, parse_markdown = true))).editMessage!!.updates
+    }
+
+    suspend fun delete(chat: Long, messages: Set<Long>) = wish(Wish(chat, message = { null }, messages = messages), Bucket.Chat(chat)) {
+        engine.call(RpcCall(Method.DELETE_MESSAGES, deleteMessages = DeleteMessagesInput(messages.toList(), store.peer(chat)))).deleteMessages!!.updates
+    }
+
+    /** With an emoji, or without the one that is there from the same person. */
+    suspend fun react(chat: Long, message: Long, emoji: String, on: Boolean) {
+        val me = store.self.first { it != null }!!.id
+        fun others(it: Message) = it.reactions?.reactions.orEmpty().filterNot { r -> r.user_id == me && r.emoji == emoji }
+        wish(Wish(chat, message = { it.copy(reactions = MessageReactions(others(it) + if (on) listOf(Reaction(emoji, me, message, chat, clock() / 1000)) else emptyList())) }, messages = setOf(message)), null) {
+            if (on) engine.call(RpcCall(Method.ADD_REACTION, addReaction = AddReactionInput(emoji, message, store.peer(chat)))).addReaction!!.updates
+            else engine.call(RpcCall(Method.DELETE_REACTION, deleteReaction = DeleteReactionInput(emoji, store.peer(chat), message))).deleteReaction!!.updates
+        }
+    }
+
+    /** Thrown away before it was sent. */
+    suspend fun discard(line: Long) = store.discard(line)
+
+    // ---- looking for something ----
+
+    suspend fun people(words: String): List<User> = engine.call(RpcCall(Method.SEARCH_USERS, searchUsers = SearchUsersInput(words, limit = 20))).searchUsers!!.users.also { found -> store.put(found.map { it.copy(min = true) }) }
+
+    suspend fun messages(words: String, chat: Long? = null): List<Found> =
+        engine.call(RpcCall(Method.SEARCH_MESSAGES_GLOBAL, searchMessagesGlobal = SearchMessagesGlobalInput(words, peer_id = chat?.let { store.peer(it) }, limit = 30, include_archived = true))).searchMessagesGlobal!!.hits.map { hit ->
+            val part = hit.excerpts.firstOrNull(); Found(hit.chat_id, hit.message_id, hit.from_user_id, hit.date, part?.text.orEmpty(), part?.highlights.orEmpty().map { it.offset until it.offset + it.length })
+        }
+
+    // ---- the account ----
+
+    suspend fun rename(first: String, last: String) { store.put(listOfNotNull(engine.call(RpcCall(Method.UPDATE_PROFILE, updateProfile = UpdateProfileInput(first, last))).updateProfile!!.user)) }
+    /** Where the person is signed in. This phone is the current one. */
+    suspend fun sessions(): List<AccountSession> = engine.call(RpcCall(Method.GET_SESSIONS, getSessions = GetSessionsInput())).getSessions!!.sessions
+    suspend fun end(session: Long) { engine.call(RpcCall(Method.REVOKE_SESSION, revokeSession = RevokeSessionInput(session))) }
 
     // ---- sending ----
 
@@ -213,6 +424,8 @@ class Account(
         const val TRIES = 15
         /** The server takes no more in one call. */
         const val MOST_PEOPLE = 50
+        const val MOST_MESSAGES = 100
         const val MESSAGE_COMES_BACK = 10_000L
+        const val STILL_DOING = 6_000L
     }
 }

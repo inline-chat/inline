@@ -94,14 +94,14 @@ class OutgoingRow(
     val content: ByteArray,
 )
 
-class ListedRow(val id: Long, val chat: ByteArray, val dialog: ByteArray, val newest: ByteArray?, val person: ByteArray?)
+class ListedRow(val id: Long, val listed: Boolean, val chat: ByteArray, val dialog: ByteArray, val newest: ByteArray?, val person: ByteArray?)
 class DirectRow(val person: Long, val id: Long)
 
 /**
  * Raise this when an update that older versions of the app passed over is applied from now on. Phones then read the
  * account again once, because the ones they passed over don't come back.
  */
-internal const val UNDERSTANDS = 1
+internal const val UNDERSTANDS = 2
 
 @Dao
 interface Tables {
@@ -123,6 +123,8 @@ interface Tables {
     @Query("SELECT id, content FROM user WHERE id IN (:ids)") suspend fun users(ids: Collection<Long>): List<UserRow>
 
     @Query("SELECT id FROM space") suspend fun spaces(): List<Long>
+    @Query("SELECT content FROM space WHERE id = :id") suspend fun space(id: Long): ByteArray?
+    @Query("SELECT * FROM space ORDER BY id") suspend fun allSpaces(): List<SpaceRow>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(row: SpaceRow)
     @Query("DELETE FROM space WHERE id = :id") suspend fun removeSpace(id: Long)
 
@@ -140,16 +142,16 @@ interface Tables {
     @Query("DELETE FROM dialog WHERE chat = :chat") suspend fun removeDialog(chat: Long)
 
     @Query(
-        """SELECT c.id AS id, c.content AS chat, d.content AS dialog, m.content AS newest, p.content AS person
+        """SELECT c.id AS id, d.listed AS listed, c.content AS chat, d.content AS dialog, m.content AS newest, p.content AS person
         FROM dialog d JOIN chat c ON c.id = d.chat
         LEFT JOIN message m ON m.chat = c.id AND m.id = c.newest
         LEFT JOIN user p ON p.id = c.person
-        WHERE d.inbox ORDER BY d.pinned DESC, COALESCE(m.date, c.date) DESC, c.id DESC""",
+        WHERE d.listed""",
     )
     suspend fun list(): List<ListedRow>
 
     @Query(
-        """SELECT c.id AS id, c.content AS chat, COALESCE(d.content, x'') AS dialog, m.content AS newest, p.content AS person
+        """SELECT c.id AS id, COALESCE(d.listed, 0) AS listed, c.content AS chat, COALESCE(d.content, x'') AS dialog, m.content AS newest, p.content AS person
         FROM chat c LEFT JOIN dialog d ON d.chat = c.id
         LEFT JOIN message m ON m.chat = c.id AND m.id = c.newest
         LEFT JOIN user p ON p.id = c.person
@@ -159,6 +161,8 @@ interface Tables {
 
     @Query("SELECT * FROM message WHERE chat = :chat AND id = :id") suspend fun message(chat: Long, id: Long): MessageRow?
     @Query("SELECT * FROM message WHERE chat = :chat AND id >= :from ORDER BY id DESC LIMIT :limit") suspend fun messages(chat: Long, from: Long, limit: Int): List<MessageRow>
+    @Query("SELECT * FROM message WHERE chat = :chat AND id IN (:ids)") suspend fun messages(chat: Long, ids: Collection<Long>): List<MessageRow>
+    @Query("SELECT COUNT(*) FROM message WHERE chat = :chat AND id >= :from") suspend fun count(chat: Long, from: Long): Int
     @Query("SELECT id FROM message WHERE chat = :chat AND id BETWEEN :from AND :to") suspend fun ids(chat: Long, from: Long, to: Long): List<Long>
     @Query("SELECT * FROM message WHERE chat = :chat AND id >= :from AND id < :before ORDER BY id DESC LIMIT 1") suspend fun last(chat: Long, from: Long, before: Long): MessageRow?
     @Query("SELECT COUNT(*) FROM message WHERE chat = :chat AND id > :read AND counts") suspend fun unread(chat: Long, read: Long): Int
