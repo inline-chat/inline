@@ -71,6 +71,8 @@ class ChoosingTransportTest {
     private suspend fun CoroutineScope.upgraded(): ChoosingTransport {
         val phone = phone(); val beside = launch(Dispatchers.Default) { phone.prepare() }
         phone.open().greet().close(); until("keys") { "keys for V3" in notes }; beside.cancel()
+        // The last receipts of the lines that made them are still on their way.
+        until("end of the upgrade") { server.open.get() == 0 }
         notes.clear(); server.log.clear(); return phone
     }
 
@@ -183,7 +185,7 @@ class ChoosingTransportTest {
     }
 
     @Test fun `a connection that nobody waits for any more doesn't stay open`() = play {
-        val phone = upgraded(); until("end of the first") { server.open.get() == 0 }
+        val phone = upgraded()
         // Whoever asks is held up until the connection is there, and doesn't want it any more by then.
         val asker = Executors.newSingleThreadExecutor(); val later = CountDownLatch(1)
         val asking = launch(asker.asCoroutineDispatcher()) { phone.open() }; asker.execute { later.await() }

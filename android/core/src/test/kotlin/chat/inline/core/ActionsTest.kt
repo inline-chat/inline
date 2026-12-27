@@ -82,6 +82,7 @@ class ActionsTest {
         account.send(one, "first"); wait(); account.tidy(one); assertEquals(listOf("first"), texts(one))
         val two = account.create(); test.backgroundScope.launch { account.watch(two) }; wait(); assertTrue(two in ids()); account.tidy(two); wait(); assertFalse(two in ids()); assertFalse(two in server.ours())
         val named = account.create(); test.backgroundScope.launch { account.watch(named) }; wait(); account.rename(named, "Plans", "🗓️"); account.tidy(named); assertEquals("Plans", account.chat(named).first()?.chat?.title); assertEquals("🗓️", server.emoji(named))
+        account.rename(named, "Plans", ""); assertEquals(null to null, account.chat(named).first()?.chat?.emoji to server.emoji(named)?.ifEmpty { null })
         assertTrue(problems.isEmpty(), problems.toString())
     }
 

@@ -89,7 +89,7 @@ class RandomSyncTest {
                     val id = ids.randomOrNull(dice); val on = dice.nextBoolean(); val kind = dice.nextInt(9)
                     test.backgroundScope.launch { try { when (kind) {
                         0 -> account.open(chat, on); 1 -> account.archive(chat, on); 2 -> account.pin(chat, on); 3 -> account.mute(chat, on); 4 -> account.follow(chat, on)
-                        5 -> account.unread(chat); 6 -> account.rename(chat, "h$step", null)
+                        5 -> account.unread(chat); 6 -> account.rename(chat, "h$step", if (step % 2 == 0) "🎈" else "")
                         7 -> id?.let { account.react(chat, it, "c", on) }
                         else -> id?.let { account.edit(chat, it, "h$step") }
                     } } catch (_: CallFailed) {} }
