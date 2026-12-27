@@ -7,7 +7,7 @@ import android.graphics.Path
 import android.graphics.Shader
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.core.graphics.ColorUtils
+import chat.inline.ui.blend
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -38,10 +38,10 @@ internal class Skin(private val drawing: Drawing) {
         val row = measured.row; val side = if (row.failed) failed else if (row.out) out else other; val a = (alpha * 255).toInt()
         val l = x + bubble.left; val t = y + bubble.top; val r = x + bubble.right; val b = y + bubble.bottom; val round = min(round, min(r - l, b - t) / 2)
         // The light hardly changes over a tail. One color keeps its shape the same picture on every frame.
-        val low = ColorUtils.blendARGB(side.top, side.bottom, if (high > 0) (b / high).coerceIn(0f, 1f) else 1f); val on = ColorUtils.blendARGB(field, low, bubble.color)
+        val low = blend(side.top, side.bottom, if (high > 0) (b / high).coerceIn(0f, 1f) else 1f); val on = blend(field, low, bubble.color)
         side.plain.color = on; side.plain.alpha = a; side.fill.alpha = a
         canvas.drawRoundRect(l, t, r, b, round, round, if (bubble.color < 1f) side.plain else side.fill)
-        if (row.last && round == this.round) { val saved = canvas.save(); canvas.translate(if (row.out) r else l, b); canvas.drawPath(if (row.out) right else left, side.plain); canvas.restoreToCount(saved) }
+        if (row.last && round == this.round) { val far = row.out != drawing.rtl; val saved = canvas.save(); canvas.translate(if (far) r else l, b); canvas.drawPath(if (far) right else left, side.plain); canvas.restoreToCount(saved) }
         if (lit > 0f) { flash.color = if (row.out) -1 else drawing.colors.accent.toArgb(); flash.alpha = (lit * 70).toInt(); canvas.drawRoundRect(l, t, r, b, round, round, flash) }
     }
 

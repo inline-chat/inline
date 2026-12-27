@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -54,6 +54,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import chat.inline.protocol.Message
 import chat.inline.timeline.Sent
 import chat.inline.ui.Icon
@@ -80,10 +81,10 @@ import kotlinx.coroutines.launch
     /** What was begun before the edit. */
     private var aside = ""
     /** Goes up when the keyboard is wanted. */
-    var wanted by mutableStateOf(0); private set
+    var wanted by mutableIntStateOf(0); private set
 
     // Where it is, for the message that flies out of it. In pixels of the window.
-    var field: Rect? = null; var start = Offset.Zero
+    var field: Rect? = null; var room = Rect.Zero
     /** It was sent as [sent], and is still in the field. When the phone is turned just then, it doesn't come back. */
     private var going: Any? = null; private var sent = ""
 
@@ -108,7 +109,7 @@ import kotlinx.coroutines.launch
     internal fun stay() { going = null }
     private var taken: () -> Unit = {}
     /** The list shows it now. */
-    fun take(): Sent? { taken(); return field?.let { Sent(it, start) } }
+    fun take(): Sent? { taken(); return field?.let { Sent(it, room) } }
 
     companion object { val saver = Saver<Writing, String>({ it.draft() }, ::Writing) }
 }
@@ -136,7 +137,7 @@ fun Composer(writing: Writing, modifier: Modifier, /** The keyboard comes by its
                 Box(Modifier.weight(1f).heightIn(max = 230.dp).padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 11.dp), Alignment.CenterStart) {
                     if (writing.text.isEmpty()) Text(words[R.string.message], color = colors.quiet.copy(alpha = 0.45f), lines = 1)
                     BasicTextField(
-                        writing.value, writing::write, Modifier.fillMaxWidth().focusRequester(focuser).onGloballyPositioned { writing.start = it.positionInWindow() }.semantics { contentDescription = words[R.string.message] },
+                        writing.value, writing::write, Modifier.fillMaxWidth().focusRequester(focuser).onGloballyPositioned { writing.room = Rect(it.positionInWindow(), it.size.toSize()) }.semantics { contentDescription = words[R.string.message] },
                         textStyle = Type.body.copy(color = colors.text), cursorBrush = SolidColor(colors.accent), keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     )
                 }

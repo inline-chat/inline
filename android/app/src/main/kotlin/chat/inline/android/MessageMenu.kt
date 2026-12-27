@@ -1,5 +1,6 @@
 package chat.inline.android
 
+import android.view.WindowInsetsController
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.Animatable
@@ -52,17 +53,16 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
-import androidx.core.view.WindowCompat
 import chat.inline.timeline.Held
 import chat.inline.timeline.Picture
 import chat.inline.timeline.Row as MessageRow
@@ -102,10 +102,11 @@ fun MessageMenu(held: Held, choices: List<Choice>, onEmoji: (String, Boolean) ->
         // One that is longer than what is left shows as much as fits.
         val place = held.place; val high = min(place.height.roundToInt(), bottom - top - above - below); val to = place.top.coerceIn((top + above).toFloat(), max(top + above, bottom - below - high).toFloat())
         val on = shown.value; val message = parts[0].measure(Constraints.fixed(place.width.roundToInt(), lerp(place.height, high.toFloat(), on.coerceIn(0f, 1f)).roundToInt()))
-        fun side(width: Int) = (if (row.out) place.right.roundToInt() - width else place.left.roundToInt()).coerceIn(gap, max(gap, room.maxWidth - gap - width))
+        val right = row.out != (layoutDirection == LayoutDirection.Rtl)
+        fun side(width: Int) = (if (right) place.right.roundToInt() - width else place.left.roundToInt()).coerceIn(gap, max(gap, room.maxWidth - gap - width))
         layout(room.maxWidth, room.maxHeight) {
             val y = lerp(place.top, to, on); message.place(place.left.roundToInt(), y.roundToInt())
-            fun part(it: androidx.compose.ui.layout.Placeable, y: Int, from: Float) = it.placeWithLayer(side(it.width), y) { alpha = on.coerceIn(0f, 1f); scaleX = lerp(0.6f, 1f, on); scaleY = scaleX; transformOrigin = TransformOrigin(if (row.out) 0.9f else 0.1f, from) }
+            fun part(it: androidx.compose.ui.layout.Placeable, y: Int, from: Float) = it.placeWithLayer(side(it.width), y) { alpha = on.coerceIn(0f, 1f); scaleX = lerp(0.6f, 1f, on); scaleY = scaleX; transformOrigin = TransformOrigin(if (right) 0.9f else 0.1f, from) }
             bar?.let { part(it, y.roundToInt() - above, 1f) }
             part(menu, y.roundToInt() + message.height + gap, 0f)
         }
@@ -130,8 +131,8 @@ fun PhotoView(picture: Picture, onClose: () -> Unit) {
     LaunchedEffect(closing) { if (!closing) shown.animateTo(1f, spring(1f, 700f)) else { shown.animateTo(0f, spring(1f, 900f)); onClose() } }
     BackHandler { closing = true }
     // The clock is on black now, whatever it is on otherwise.
-    val window = LocalActivity.current?.window; val view = LocalView.current
-    DisposableEffect(window) { val bars = window?.let { WindowCompat.getInsetsController(it, view) }; val before = bars?.isAppearanceLightStatusBars; bars?.isAppearanceLightStatusBars = false; onDispose { if (before != null) bars.isAppearanceLightStatusBars = before } }
+    val window = LocalActivity.current?.window
+    DisposableEffect(window) { val bars = window?.insetsController; val before = bars?.systemBarsAppearance; bars?.setSystemBarsAppearance(0, DARK_CLOCK); onDispose { if (before != null) bars.setSystemBarsAppearance(before, DARK_CLOCK) } }
     val large by produceState(pictures?.here(picture.source, LARGE), picture) { if (value == null) value = pictures?.get(picture.source, LARGE) }
     val image = large ?: pictures?.here(picture.source, 1) ?: pictures?.tiny(picture.source)
     var size by remember { mutableStateOf(Size.Zero) }; val zoom = remember { Animatable(1f) }; var at by remember { mutableStateOf(Offset.Zero) }; var pull by remember { mutableFloatStateOf(0f) }
@@ -165,3 +166,4 @@ fun PhotoView(picture: Picture, onClose: () -> Unit) {
 }
 
 private const val LARGE = 1_400
+private const val DARK_CLOCK = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS

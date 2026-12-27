@@ -1,5 +1,8 @@
 package chat.inline.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,22 +16,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -93,9 +96,18 @@ fun CardRow(
 
 @Composable
 fun SwitchRow(title: String, on: Boolean, modifier: Modifier = Modifier, icon: (@Composable () -> Unit)? = null, under: String? = null, last: Boolean = false, onChange: (Boolean) -> Unit) =
-    CardRow(title, modifier.toggleable(on, role = Role.Switch, onValueChange = onChange), icon, under, last = last) {
-        Switch(on, null, colors = SwitchDefaults.colors(checkedTrackColor = Inline.colors.accent, checkedThumbColor = Color.White, uncheckedTrackColor = Inline.colors.fill, uncheckedBorderColor = Color.Transparent, uncheckedThumbColor = if (Inline.colors.dark) Color(0xFF98989F) else Color.White))
+    CardRow(title, modifier.turn(on, onChange), icon, under, last = last) { Switch(on) }
+
+/** The row that it is in takes the taps. */
+@Composable
+private fun Switch(on: Boolean) {
+    val at by animateFloatAsState(if (on) 1f else 0f, spring(1f, 900f), label = "switch"); val colors = Inline.colors; val off = if (colors.dark) Color(0xFF39393D) else Color(0xFFE4E4E7)
+    Canvas(Modifier.size(50.dp, 30.dp)) {
+        val round = size.height / 2; val far = if (layoutDirection == LayoutDirection.Ltr) at else 1 - at; val middle = Offset(round + (size.width - 2 * round) * far, round)
+        drawRoundRect(lerp(off, colors.accent, at), cornerRadius = CornerRadius(round))
+        drawCircle(Color.Black.copy(alpha = 0.12f), round - 1.5.dp.toPx(), middle + Offset(0f, 0.8.dp.toPx())); drawCircle(Color.White, round - 2.dp.toPx(), middle)
     }
+}
 
 /** One of several that exclude each other. */
 @Composable
