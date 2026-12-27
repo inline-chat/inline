@@ -594,6 +594,22 @@ export class ChatWindows {
     this.askLatest(chatId)
   }
 
+  /**
+   * What was known of the messages is not any more: a window at latest asks
+   * for its last ones again and what follows them, or it could not tell
+   * whether the next message does. Rows further back stay in it.
+   */
+  proveAgain() {
+    const { db, pageSize } = this.options
+    for (const [chatId, entry] of this.windows) {
+      if (entry.failed || !db.fullChatWindows.isAtLatest(chatId)) continue
+      const shown = this.windowMessages(chatId).filter(({ messageId }) => isServerMessageId(messageId))
+      const from = shown.at(-Math.ceil(pageSize / 2))
+      if (shown.length <= pageSize || !from) this.proveLatest(chatId, entry)
+      else void this.fetch(chatId, null, { mode: GetChatHistoryMode.HISTORY_MODE_NEWER, afterId: from.messageId, limit: pageSize })
+    }
+  }
+
   private askLatest(chatId: ChatID) {
     const { db, pageSize } = this.options
     const entry = this.windows.get(chatId)

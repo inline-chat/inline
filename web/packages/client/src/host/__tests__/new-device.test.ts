@@ -1,3 +1,6 @@
+import type { MessageRow, SettingsRow } from "@inline/core-protocol"
+import { NotificationSettings_Mode } from "@inline-chat/protocol/core"
+import { chatId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { ModelHost } from "./model-host"
 
@@ -147,5 +150,79 @@ describe("an account on a new device", () => {
     const before = calls(mh, "getMe")
     await mh.reconnect()
     expect(calls(mh, "getMe")).toBe(before)
+  })
+})
+
+const CHAT = 1000n
+const shown = (mh: ModelHost) =>
+  mh.ui.list(3).flatMap((key) => Number((mh.ui.state.rows.get(key) as MessageRow | undefined)?.messageId ?? 0) || [])
+
+const withChat = (messages: number) => {
+  const mh = new ModelHost({ host: { pageSize: 20, sessionCatalog: true } })
+  running.push(mh)
+  mh.model.addUser(2n, "Ava")
+  mh.model.addChat({ id: CHAT, title: "Plans", participants: [2n] })
+  mh.model.addChat({ id: 1001n, title: "Other", participants: [2n] })
+  for (let n = 1; n <= messages; n += 1) mh.model.postMessage({ chatId: CHAT, fromId: 2n, text: `m ${n}` })
+  mh.model.setReadMaxId(CHAT, BigInt(messages))
+  mh.model.setOpen(CHAT, true)
+  return mh
+}
+
+const post = async (mh: ModelHost, text: string) => {
+  mh.model.postMessage({ chatId: CHAT, fromId: 2n, text })
+  await mh.time.advance(5_000)
+  await mh.synced()
+}
+
+describe("a chat that is open while the account is read as it is now", () => {
+  it.each(["before", "after"])("on a new device, shows what comes next when its last message was deleted %s", async (deleted) => {
+    const mh = withChat(30)
+    const remove = () => mh.model.deleteMessages(CHAT, [30n])
+    if (deleted === "before") remove()
+    await mh.start({ online: false })
+    slow(mh)
+    mh.ui.subscribeTo(3, { kind: "chatWindow", chatId: chatId(CHAT), anchor: "unread" })
+    await connect(mh)
+    if (deleted === "after") remove()
+    await post(mh, "next")
+    await post(mh, "and next")
+    expect(shown(mh).slice(-3)).toEqual([29, 31, 32])
+  })
+
+  it("after a long time away, shows what comes next, keeps what was read back to, and has the settings of now", async () => {
+    const mh = withChat(60)
+    mh.model.replayLimit = 200
+    let mode = NotificationSettings_Mode.ALL
+    mh.respond = (_method, input) =>
+      input.oneofKind === "getUserSettings"
+        ? { result: { oneofKind: "getUserSettings", getUserSettings: { userSettings: { notificationSettings: { mode } } } } } as never
+        : undefined
+    await mh.start()
+    mh.ui.subscribeTo(3, { kind: "chatWindow", chatId: chatId(CHAT), anchor: "latest" })
+    mh.ui.subscribeTo(4, { kind: "userSettings" })
+    await mh.synced()
+    mh.ui.post({ kind: "ensure", sub: 3 as never, range: "older" })
+    await mh.time.advance(1_000)
+    await mh.synced()
+    const before = shown(mh)
+    expect(before.length).toBeGreaterThan(20)
+    const settings = () => (mh.ui.state.rows.get(mh.ui.list(4)[0]!) as SettingsRow | undefined)?.notifications?.mode
+    expect(settings()).toBe("all")
+
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+    await mh.time.advance(1_000)
+    mode = NotificationSettings_Mode.NONE
+    for (let n = 0; n < 300; n += 1) mh.model.setOpen(1001n, n % 2 === 0)
+    await connect(mh)
+    await mh.time.advance(5_000)
+    await mh.synced()
+    expect(settings()).toBe("none")
+    expect(shown(mh)).toEqual(before)
+
+    mh.model.deleteMessages(CHAT, [60n])
+    await mh.synced()
+    await post(mh, "next")
+    expect(shown(mh)).toEqual([...before.slice(0, -1), 61])
   })
 })
