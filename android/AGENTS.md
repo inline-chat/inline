@@ -45,6 +45,7 @@ Inside `:core`:
 
 - `Account` is all the app sees: flows to show, and suspending functions to do something.
 - `engine/Engine` talks to the server and decides what to ask. It never stores: what must be kept goes to the `Ledger`, which commits changes together with the position they belong to.
+- `engine/secure` is Realtime V3: our own encryption inside TLS, with a key per phone. `ChoosingTransport` uses it once the phone has keys and Realtime V2 until then, and gets the keys while V2 is connected. `SecureTransport` opens a connection and `Talk` is the conversation on it; `Handshake`, `Record` and `Carrier` are the bytes. Nothing above `Transport` knows which one is used. The app's log says it (`realtime: V3`).
 - `engine/Sync` finds the chats that became ours by going through the server's list, since no change names the threads in them. It stores them with their newest message only; opening a chat brings the rest. A direct chat started on another device isn't announced as one: it is found by the first message or change that names its person.
 - `data/Store` is the `Ledger` and the only one that touches the database. `data/Writing` has the rules for applying changes, one transaction at a time.
 - A chat can change while its messages are asked for, several times a second when an agent writes in it. `Store.asking` notes those changes and makes them once more on top of the messages that came, so no page has to be asked for twice. Only an answer from before the chat was cleared or read anew is thrown away.
@@ -68,11 +69,12 @@ Inside `:core`:
 - **What is on the phone shows in the first frame.** No spinner for something that is stored. Screens read the database and never wait for the network.
 - **The main list is the iPhone's inbox**: chats that are open and neither archived nor hidden. A chat nobody opened stays out, or the list fills up with every thread of a space. The app doesn't ask the server for such a chat by itself either, because that adds it to the person's lists on all devices.
 - **One transaction.** A change and the position that says it is stored are committed together. Never move a position without its changes.
-- **Kotlin owns the database**, and the connection and sync. What replaces a part of the engine, such as an encryption written in Rust, hands bytes over and stores nothing.
+- **Kotlin owns the database**, and the connection and sync. What replaces a part of the engine hands bytes over and stores nothing. The keys for V3 go through `Keys`, which the app keeps.
 - **Sending is durable.** Once Send is tapped the message reaches `outgoing`, also when the screen goes away, and leaves it in the transaction that stores the server's version. It keeps one key all the way, so its row never blinks.
 - **No slow rows.** Text is measured off the main thread, and a row is one view or one drawing. No nested layouts per message.
 - **Links** open only `https`, `http` and `mailto`: whoever writes a message picks the address.
-- **Secrets**: the session token is sealed with a key from the Android key store and never goes to a log or a backup.
+- **Secrets**: the session token and the keys for V3 are sealed with a key from the Android key store and never go to a log, an error's text or a backup. Keys are kept before they are used, and nothing is kept after signing out.
+- **V3 does what the iPhone app does**, also about when to go back to V2. Anything a server sends that isn't exactly right ends the connection. A check that is missing is a hole, so take none out without the same change in the other clients.
 - A new dependency, permission or use of Google's services is for the maintainer to decide.
 - No protocol or server change from here without asking. Name one that would help and go on without it.
 
@@ -102,13 +104,14 @@ Inside `:core`:
 - `AccountTest`: what a person does, against the pretend server. `TroubleTest`: networks, disks and servers that fail. `StoreTest`: the rules in `Writing`. `NetworkTest`: real sockets. `RowsTest` (in `:app`): messages to rows. `RowTest` and `MotionTest` (in `:timeline`): when the list moves, how, and links for a screen reader.
 - `RandomSyncTest` lets things happen in any order while the connection fails in every way we know, and then compares both sides. After touching sync, storage or sending, run more rounds: `INLINE_SEEDS=2000 bun run android test '*RandomSyncTest*'`. A failure names its seed, and `INLINE_FIRST=7 INLINE_SEEDS=7` runs that one again. `INLINE_THREADS=2` leaves room for others on a busy computer. A new kind of change belongs in it.
 - `PretendServer` behaves like the real one, including what that leaves out. When the two differ, fix the pretend one first and let a test fail.
-- `bun run verify run android-core` plays a new person on a phone against the real server with a scratch database. `VERIFY_DB=<name>` uses another database, for when a sibling worktree has newer migrations. CI doesn't run it.
+- `bun run verify run android-core` plays a new person on a phone against the real server with a scratch database, once over Realtime V2 and once over V3. `VERIFY_DB=<name>` uses another database, for when a sibling worktree has newer migrations. CI doesn't run it.
+- `secure/VectorsTest` compares every byte with `packages/protocol/vectors`, which the other clients are tested with too. `secure/TalkTest` has the packets that must be refused, and `secure/ChoosingTransportTest` whole connections that are cut at every step, over real sockets and against `SecureServer`.
 - Look at UI changes on a phone: light and dark, turned, large text, a right-to-left message, and offline.
 
 ## Not here yet
 
 Photos, files and voice (shown as a word), link previews, mentions that open, pinned messages, members, folders, drafts, translation, search, notifications, signing in with a phone number or Google, picking a username, bare addresses like `inline.chat` as links, date lines, a real icon.
 
-**Realtime V3.** The app connects with Realtime V2, a bearer token inside TLS. The iPhone, Mac and web apps and the CLI have V3, with an encryption of its own and a key per device, and the server prefers it. It would be another `Transport`; nothing above that changes.
+**Realtime V3 for everyone.** The app can do it and asks for keys, but the server gives them to iPhone and Mac sessions only (`server/src/modules/inlineProtocol/upgradeSession.ts`). Until it takes `android` too, the app stays on V2.
 
 There is no way yet to open or close a chat, or to find one that isn't in the main list: archived ones, closed ones, and threads of a space that the person never opened. They belong in a place of their own, not in the main list.
