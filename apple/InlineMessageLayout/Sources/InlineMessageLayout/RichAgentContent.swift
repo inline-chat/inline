@@ -620,6 +620,8 @@ public extension RichLayout {
     public var isRightToLeft: Bool
     /// Children placed inside the card, as other nodes: the card's frame encloses them.
     public var hasChildren: Bool
+    /// Actions of the parts a collapsed plan cut off this card.
+    public var cutActions: Set<String> = []
   }
 
   /// One file's diff: a header row and a body that scrolls sideways.

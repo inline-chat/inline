@@ -186,6 +186,90 @@ struct RichAgentLayoutTests {
     }
   }
 
+  /// A callout, a quote or an approval that starts at every height around the cut.
+  @Test("Nothing in a collapsed plan is drawn over its toggle", arguments: 0 ..< 60)
+  func planCutsThroughCards(offset: Int) throws {
+    let filler = RichBlock.text(t("Filler", size: 60 + CGFloat(offset)), role: .paragraph)
+    let approval = RichBlock.approval(RichApproval(
+      symbol: "terminal", title: t("Run a command?"), state: nil, command: nil, details: [],
+      children: [p("One"), p("Two")], isExpanded: true, toggle: nil, buttons: [button("Approve", "approve")], decision: nil
+    ))
+    let cut: [RichBlock] = [
+      .callout(RichCallout(tone: .warning, symbol: "exclamationmark.triangle.fill", title: t("Heads up"), children: [p("Something to know")])),
+      .callout(RichCallout(tone: .warning, symbol: "exclamationmark.triangle.fill", title: nil, children: [p("Something to know")])),
+      .quote(children: [.callout(RichCallout(tone: .accent, symbol: "info.circle", title: t("Inside"), children: [p("A quote")]))], isRightToLeft: false),
+      approval,
+      .list(RichList(items: [.init(marker: t("•"), children: [
+        .callout(RichCallout(tone: .warning, symbol: "exclamationmark.triangle.fill", title: t("In a list"), children: [p("An item")])),
+      ])])),
+    ]
+    for block in cut {
+      let layout = try Self.layout([.planProposal(RichPlanProposal(
+        symbol: "list.bullet.clipboard",
+        title: t("Plan"),
+        state: nil,
+        children: [filler, block, p("After"), p("And after that")],
+        collapsedHeight: 120,
+        isExpanded: false,
+        toggle: RichToggle(label: t("Show full plan", size: 14), tap: .toggle(RichPath([0]), isExpanded: true)),
+        buttons: [],
+        decision: nil
+      ))])
+      let plan = try #require(Self.card(layout.nodes[0]))
+      let toggle = try #require(plan.parts.first { if case .row = $0.kind { true } else { false } }).frame.minY + 4
+      for (index, placed) in layout.nodes.enumerated().dropFirst() {
+        #expect(placed.frame.height > 1)
+        #expect(placed.frame.maxY <= layout.nodes[0].frame.minY + toggle + 0.5)
+        if case .marker = placed.node {
+          let next = try #require(layout.nodes.dropFirst(index + 1).first, "a marker with nothing beside it")
+          #expect(next.path.components.starts(with: placed.path.components.dropLast()), "a marker with nothing beside it")
+        }
+        guard let card = Self.card(placed) else { continue }
+        for part in card.parts {
+          #expect(part.frame.maxY <= placed.frame.height + 0.5, "\(part.kind) hangs out of its card")
+        }
+        if card.hasChildren {
+          let next = try #require(layout.nodes.dropFirst(index + 1).first, "a card with nothing in it")
+          #expect(next.path.components.starts(with: placed.path.components), "a card with nothing in it")
+        }
+      }
+    }
+  }
+
+  @Test("A collapsed plan that can't be cut is whole and has no toggle")
+  func planThatCannotBeCut() throws {
+    let callout = RichBlock.callout(RichCallout(tone: .warning, symbol: "info.circle", title: t("A long title", size: 90), children: [p("Something to know")]))
+    let layout = try Self.layout([.planProposal(RichPlanProposal(
+      symbol: "list.bullet.clipboard", title: t("Plan"), state: nil, children: [callout], collapsedHeight: 60, isExpanded: false,
+      toggle: RichToggle(label: t("Show full plan", size: 14), tap: .toggle(RichPath([0]), isExpanded: true)), buttons: [], decision: nil
+    ))])
+    let plan = try #require(Self.card(layout.nodes[0]))
+    #expect(layout.nodes.count == 3)
+    #expect(!plan.parts.contains { if case .row = $0.kind { true } else { false } })
+    Self.expectInside(layout)
+  }
+
+  @Test("A state label sits beside a card's title, and under it when the title would be a narrow strip")
+  func headerLabelUnderTitle() throws {
+    func header(size: CGFloat) throws -> (title: CGRect, chip: CGRect) {
+      let layout = try Self.layout([.approval(RichApproval(
+        symbol: "terminal", title: t("Run the test suite again", size: size),
+        state: RichChip(text: t("Awaiting approval", size: size * 0.72), tone: .warning), command: nil, details: [],
+        children: [], isExpanded: false, toggle: nil, buttons: [], decision: nil
+      ))])
+      Self.expectInside(layout)
+      let card = try #require(Self.card(layout.nodes[0]))
+      return (try #require(Self.parts(card, where: Self.isText).first).frame, try #require(Self.parts(card, where: Self.isChip).first).frame)
+    }
+    let normal = try header(size: 15)
+    #expect(normal.chip.minX >= normal.title.maxX)
+    #expect(normal.chip.minY < normal.title.maxY)
+    let large = try header(size: 34)
+    #expect(large.chip.minY >= large.title.maxY)
+    #expect(large.chip.minX == large.title.minX)
+    #expect(large.title.width > 150)
+  }
+
   @Test("A long plan collapses past its height with a toggle, and expands in full")
   func planCollapse() throws {
     let collapsed = try Self.layout([Self.plan(lines: 20, expanded: false)])
@@ -307,6 +391,21 @@ struct RichAgentLayoutTests {
   }
 
   // MARK: Task suggestion, next step, prompt suggestions
+
+  @Test("A location too long for its row keeps the file's name and line")
+  func reviewLocationKeepsLine() throws {
+    let review = RichReview(symbol: "checklist", title: t("Review"), verdict: nil, count: nil, summary: nil, findings: [.init(
+      priority: nil, title: t("Wrong case"), location: t("…/RichBlockLayoutPlanner+AgentCards.swift:1204-1210", size: 13),
+      body: nil, isExpanded: false, toggle: nil, outcome: nil, button: nil
+    )])
+    let layout = try Self.layout([.review(review)], width: 260)
+    let card = try #require(Self.card(layout.nodes[0]))
+    let lines = card.parts.compactMap { part in if case let .text(text) = part.kind { text.text.attributedString.string } else { nil } }
+    let location = try #require(lines.last)
+    #expect(location.hasPrefix("…"))
+    #expect(location.hasSuffix(".swift:1204-1210"))
+    Self.expectInside(layout)
+  }
 
   @Test("A task suggestion clamps its brief to three lines")
   func taskSuggestion() throws {
@@ -441,6 +540,27 @@ struct RichAgentLayoutTests {
     let submit = try #require(Self.parts(card, where: Self.isButton).last)
     #expect(submit.tap == .form(.submit(formID: "f")))
     #expect(boxes.allSatisfy { $0.frame.maxY <= submit.frame.minY })
+    Self.expectInside(layout)
+  }
+
+  @Test("A recommended option's tag moves under a label it would squeeze, above the detail")
+  func recommendedUnderLabel() throws {
+    let option = RichForm.Option(
+      label: t("Rebase onto main first", size: 34), detail: t("Keeps history flat", size: 28),
+      isSelected: false, tag: RichChip(text: t("Recommended", size: 24), tone: .accent), tap: .action(id: "a")
+    )
+    let form = RichForm(title: nil, fields: [
+      .init(header: nil, label: t("How?", size: 34), detail: nil, options: [option], isMultiple: false, answer: nil, preview: nil),
+    ], buttons: [], status: nil, note: nil)
+    let layout = try Self.layout([.form(form)])
+    let card = try #require(Self.card(layout.nodes[0]))
+    let texts = Self.parts(card, where: Self.isText).map(\.frame)
+    let tag = try #require(Self.parts(card, where: Self.isChip).first).frame
+    #expect(texts.count == 3)
+    #expect(tag.minY >= texts[1].maxY)
+    #expect(tag.maxY <= texts[2].minY)
+    let row = try #require(card.parts.first { if case .row = $0.kind { true } else { false } }).frame
+    #expect(row.contains(CGPoint(x: tag.midX, y: tag.midY)) && row.maxY >= texts[2].maxY)
     Self.expectInside(layout)
   }
 
