@@ -1030,7 +1030,11 @@ export class SyncEngine {
           { timeoutMs: rpcTimeoutMs },
         ),
       ),
-      settings && this.limiter.run(() => this.client.callRpc(settings.method, settings.input(), { timeoutMs: rpcTimeoutMs })),
+      // The lists do not wait for these: without an answer, the settings stay as they are.
+      settings &&
+        this.limiter
+          .run(() => this.client.callRpc(settings.method, settings.input(), { timeoutMs: rpcTimeoutMs }))
+          .catch((error: unknown) => void this.log.warn("sync.settings.not_read", { error })),
     ])
     if (!meResult || meResult.oneofKind !== "getMe") {
       throw new SnapshotRepairRequired("getMe repair failed")
@@ -1040,7 +1044,7 @@ export class SyncEngine {
     await this.commitRepair(key, next, changeRevision(this.db), () => {
       catalog.apply(chatsResult, this.db, asked)
       getMe().apply(meResult, this.db)
-      settings?.apply(settingsResult, this.db)
+      if (settingsResult) settings?.apply(settingsResult, this.db)
       // A catalog proves no history interval, and the user bucket's gap may
       // have hidden chat-bucket work: every chat's coverage starts over
       // (InlineKit's root repair does the same).

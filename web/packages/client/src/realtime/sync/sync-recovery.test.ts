@@ -225,7 +225,9 @@ describe("SyncEngine bounded recovery", () => {
       oneofKind: "getUpdatesState",
       getUpdatesState: { date: 3_000n, updatesFound: true, seq: 20_004 },
     }))
-    client.handlers.set(Method.GET_USER_SETTINGS, noSettings)
+    client.handlers.set(Method.GET_USER_SETTINGS, () => {
+      throw new Error("no answer")
+    })
     client.handlers.set(Method.GET_ME, () => ({ oneofKind: "getMe", getMe: { user: { id: 7n, firstName: "Mo" } } as never }))
     const dialog = db.ref(DbObjectKind.Dialog, getDialogId({ peerThreadId: chatId(10) }))
     db.insert({ kind: DbObjectKind.Chat, id: chatId(10) })

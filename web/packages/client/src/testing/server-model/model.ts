@@ -853,6 +853,8 @@ export class ServerModel {
 
   private dispatch(sessionId: number, method: Method, input: RpcCall["input"]): RpcOutcome {
     switch (input.oneofKind) {
+      case "getUserSettings":
+        return { result: { oneofKind: "getUserSettings", getUserSettings: {} } }
       case "getMe":
         return {
           result: { oneofKind: "getMe", getMe: { user: encodeUser(this.self()) } },
