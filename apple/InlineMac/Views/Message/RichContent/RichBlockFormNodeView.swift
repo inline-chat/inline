@@ -546,8 +546,10 @@ final class RichBlockFormNodeView: RichBlockRenderableView, NSTextFieldDelegate,
     }
     let submit = node.submitFrame
     let buttonWidth = max(84, ceil(submitButton.intrinsicContentSize.width))
+    // The bezel, not the frame around it, lines up with the fields.
+    let bezelInsets = submitButton.alignmentRectInsets
     submitButton.frame = CGRect(
-      x: node.isRTL ? submit.maxX - buttonWidth : submit.minX - 6,
+      x: node.isRTL ? submit.maxX - buttonWidth + bezelInsets.right : submit.minX - bezelInsets.left,
       y: submit.minY,
       width: buttonWidth,
       height: submit.height

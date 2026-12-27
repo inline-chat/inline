@@ -686,6 +686,8 @@ extension RichBlockLayoutPlanner.Builder {
       guard let findingTitle = validRange(finding.title) else { return false }
       var planned = RichBlockReviewNode.Finding(title: findingTitle, titleFrame: .zero)
       if index > 0 || summaryFrame != nil {
+        // The summary leaves its own room below; a finding doesn't.
+        if index > 0 { y += Metrics.findingSpacing }
         planned.separatorY = y
         y += Metrics.findingSpacing
       }

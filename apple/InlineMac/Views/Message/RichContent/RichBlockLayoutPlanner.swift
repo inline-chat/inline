@@ -528,6 +528,8 @@ final class RichBlockLayoutPlanner {
       var height: CGFloat
       var maxLineUsedWidth: CGFloat
       var lastLineUsedWidth: CGFloat
+      /// The wider of the last line and the one above it.
+      var lastTwoLinesUsedWidth: CGFloat
       var lastLineHeight: CGFloat
     }
 
@@ -537,6 +539,8 @@ final class RichBlockLayoutPlanner {
       var height: CGFloat
       var maxLineUsedWidth: CGFloat
       var lastLineUsedWidth: CGFloat
+      /// The wider of the last line and the one above it.
+      var lastTwoLinesUsedWidth: CGFloat
       var lastLineHeight: CGFloat
     }
 
@@ -1550,8 +1554,10 @@ final class RichBlockLayoutPlanner {
       recordMeasuredFrame(leadingFrame)
       height = frame.maxY
       if capturesTrailingLine {
+        // A footer's lines are lower than the time beside them, which then reaches the line above as well.
+        let usedWidth = role == .footer ? measurement.lastTwoLinesUsedWidth : measurement.lastLineUsedWidth
         trailingTextLine = .init(
-          usedWidth: measurement.lastLineUsedWidth + contentHorizontalInset * 2,
+          usedWidth: usedWidth + contentHorizontalInset * 2,
           height: measurement.lastLineHeight,
           isRTL: isRTL
         )
@@ -1607,6 +1613,7 @@ final class RichBlockLayoutPlanner {
         height: max(raw.height, ceil(baseFontSize * 1.25)),
         maxLineUsedWidth: raw.maxLineUsedWidth,
         lastLineUsedWidth: raw.lastLineUsedWidth,
+        lastTwoLinesUsedWidth: raw.lastTwoLinesUsedWidth,
         lastLineHeight: raw.lastLineHeight
       )
     }
@@ -1620,6 +1627,7 @@ final class RichBlockLayoutPlanner {
         height: ceil(layout.size.height),
         maxLineUsedWidth: ceil(maxLineWidth),
         lastLineUsedWidth: ceil(last.width),
+        lastTwoLinesUsedWidth: ceil(layout.lines.suffix(2).reduce(0) { max($0, $1.frame.width) }),
         lastLineHeight: ceil(last.height)
       )
     }
@@ -1653,9 +1661,11 @@ final class RichBlockLayoutPlanner {
       storage.addLayoutManager(layoutManager)
       layoutManager.ensureLayout(for: container)
       var lastUsedRect = CGRect.zero
+      var lineAboveUsedWidth: CGFloat = 0
       var maxLineUsedWidth: CGFloat = 0
       let glyphRange = layoutManager.glyphRange(for: container)
       layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, _, _ in
+        lineAboveUsedWidth = lastUsedRect.width
         lastUsedRect = usedRect
         maxLineUsedWidth = max(maxLineUsedWidth, usedRect.width)
       }
@@ -1663,6 +1673,7 @@ final class RichBlockLayoutPlanner {
         height: ceil(boundingHeight ? boundsHeight : layoutManager.usedRect(for: container).height),
         maxLineUsedWidth: ceil(maxLineUsedWidth),
         lastLineUsedWidth: ceil(lastUsedRect.width),
+        lastTwoLinesUsedWidth: ceil(max(lineAboveUsedWidth, lastUsedRect.width)),
         lastLineHeight: ceil(lastUsedRect.height)
       )
     }
