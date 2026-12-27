@@ -33,6 +33,12 @@ public extension DialogNotificationSettingSelection {
     }
   }
 
+  /// Whether any message in a DM counts as one to you. The global "Any message to you" says so.
+  /// "Mentions" chosen for one DM means what its menu says: mentions and replies.
+  var dmMessagesCountAsMentions: Bool {
+    self != .mentions
+  }
+
   var title: String {
     switch self {
       case .global:
