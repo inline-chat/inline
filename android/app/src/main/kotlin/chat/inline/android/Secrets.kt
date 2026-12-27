@@ -6,7 +6,6 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import androidx.core.content.edit
 import chat.inline.core.Session
 import chat.inline.core.engine.secure.Keys
 import chat.inline.core.engine.secure.SecureKeys
@@ -50,14 +49,15 @@ class Secrets(context: Context) {
     private fun write(change: SharedPreferences.Editor.() -> Unit) {
         val before = kept.all
         if (kept.edit().also(change).commit()) return
-        kept.edit(commit = true) {
+        kept.edit(now = true) {
             clear()
             for ((name, value) in before) when (value) { is String -> putString(name, value); is Boolean -> putBoolean(name, value); is Set<*> -> putStringSet(name, value.map { "$it" }.toSet()) }
         }
         throw IOException("not written")
     }
 
-    private fun open(sealed: String): Session? = try { unseal(sealed) } catch (_: IOException) { null }?.let { Session(sealed.substringBefore(":").toLong(), String(it), kept.getBoolean("named", true)) }
+    /** As [unseal]. */
+    private fun open(sealed: String): Session? = unseal(sealed)?.let { Session(sealed.substringBefore(":").toLong(), String(it), kept.getBoolean("named", true)) }
 
     /** Throws when the phone can't keep it. */
     @Synchronized fun keep(session: Session) {
@@ -65,12 +65,12 @@ class Secrets(context: Context) {
         write { putString("now", sealed); putBoolean("named", session.named); remove("keys") }
     }
 
-    /** Null also when one is kept that can't be read: then signing in again is the way back. */
+    /** Null also when one is kept that nothing opens any more: then signing in again is the way back. Throws an IOException when the phone can't tell right now, which doesn't mean that nobody is signed in. */
     fun session(): Session? = kept.getString("now", null)?.let(::open)
     val isEmpty get() = !kept.contains("now")
 
     /** [toEnd]: the server still has to hear that it is over. For this start of the app it is forgotten also when the disk is full, and the server ends it. */
-    @Synchronized fun forget(toEnd: Boolean) = kept.edit(commit = true) {
+    @Synchronized fun forget(toEnd: Boolean) = kept.edit(now = true) {
         val now = kept.getString("now", null)
         remove("now"); remove("named"); remove("keys")
         if (toEnd && now != null) putStringSet("ending", ending() + now)
@@ -95,7 +95,11 @@ class Secrets(context: Context) {
 
     /** Sessions the server doesn't know the end of yet. [end] says whether it does now. */
     suspend fun ended(end: suspend (Session) -> Boolean) {
-        for (sealed in ending()) if (end(open(sealed) ?: continue)) synchronized(this) { kept.edit(commit = true) { putStringSet("ending", ending() - sealed) } }
+        for (sealed in ending()) {
+            val old = try { open(sealed) } catch (_: IOException) { continue }
+            // What nothing opens any more can't be ended from here.
+            if (old == null || end(old)) synchronized(this) { kept.edit(now = true) { putStringSet("ending", ending() - sealed) } }
+        }
     }
 
     private companion object { const val NAME = "session"; const val HOW = "AES/GCM/NoPadding" }

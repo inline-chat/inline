@@ -134,6 +134,9 @@
     <string name="other_devices_under">Tap one to sign it out.</string>
     <string name="end_question">Sign out %1$s?</string>
     <string name="end_under">Someone who uses it has to sign in again.</string>
+    <!-- A city and its country -->
+    <string name="place">%1$s, %2$s</string>
+    <string name="inline_version">Inline %1$s</string>
     <string name="help">Help</string>
     <string name="version">Version</string>
     <string name="username">Username</string>
@@ -153,6 +156,8 @@
     <string name="code">Code</string>
     <string name="invite">Invite code</string>
     <string name="code_sent">We sent it to %1$s.</string>
+    <string name="new_code">Send a new code</string>
+    <string name="new_code_sent">A new code is on its way</string>
     <string name="other_email">Use another email</string>
     <string name="your_name">What should people call you?</string>
     <string name="first_name">First name</string>

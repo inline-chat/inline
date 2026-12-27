@@ -86,7 +86,8 @@ fun SignInScreen(core: Core) {
     val words = LocalWords.current
     var begun by rememberSaveable { mutableStateOf(false) }; var email by rememberSaveable { mutableStateOf("") }; var code by remember { mutableStateOf("") }; var invite by rememberSaveable { mutableStateOf("") }
     var sent by rememberSaveable(stateSaver = CodeSentSaver) { mutableStateOf(null) }
-    val waiting = sent
+    val waiting = sent; val scope = rememberCoroutineScope(); var asking by remember { mutableStateOf(false) }
+    fun again(email: String) { asking = true; scope.launch { try { sent = core.sendCode(email); code = ""; core.notices.show(words[R.string.new_code_sent]) } catch (failed: SignInFailed) { core.notices.show(explain(failed.why ?: "", words)) } finally { asking = false } } }
     fun back() { if (sent != null) { sent = null; code = "" } else begun = false }
     BackHandler(begun, ::back)
     if (!begun) return Welcome(core) { begun = true }
@@ -97,7 +98,7 @@ fun SignInScreen(core: Core) {
         Field(code, { new -> code = new.filter(Char::isDigit).take(DIGITS) }, R.string.code, KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done), ContentType.SmsOtpCode, wrong, !waiting.needsInvite, next)
         // The last digit sends it.
         LaunchedEffect(code) { if (code.length == DIGITS) next() }
-    }) { TextButton(words[R.string.other_email], onTap = ::back) }
+    }) { TextButton(words[R.string.new_code], enabled = !asking) { again(waiting.email) }; TextButton(words[R.string.other_email], onTap = ::back) }
 }
 
 @Composable

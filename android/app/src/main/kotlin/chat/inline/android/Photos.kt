@@ -26,11 +26,11 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Gets photos from the server and keeps them: small ones in memory, and the files in the cache, which Android clears when the phone is full. */
-class Photos(folder: File, private val http: OkHttpClient, private val work: CoroutineScope) : Pictures {
+class Photos(folder: () -> File, private val http: () -> OkHttpClient, private val work: CoroutineScope) : Pictures {
     /** A file on the server. [least]: how many pixels its shorter side has, if that is known. */
     private class Source(val key: String, val url: String, val least: Int?)
 
-    private val files = File(folder, "photos")
+    private val files by lazy { File(folder(), "photos") }
     private val memory = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) { override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount }
     private val dots = LruCache<ByteString, Bitmap>(300)
     private val going = HashMap<String, Deferred<Bitmap?>>()
@@ -73,7 +73,7 @@ class Photos(folder: File, private val http: OkHttpClient, private val work: Cor
         } catch (_: Exception) { null }
     }
 
-    private fun download(url: String, to: File): Boolean = http.newCall(Request.Builder().url(url).build()).execute().use { answer ->
+    private fun download(url: String, to: File): Boolean = http().newCall(Request.Builder().url(url).build()).execute().use { answer ->
         if (!answer.isSuccessful || answer.body.contentLength() > LARGEST) return false
         files.mkdirs(); val part = File.createTempFile("part", null, files)
         try { part.sink().buffer().use { out -> val from = answer.body.source(); while (true) { val read = from.read(out.buffer, 64 * 1024); if (read < 0) break; out.emitCompleteSegments(); if (part.length() > LARGEST) return false } }; part.renameTo(to) } finally { part.delete() }

@@ -1,6 +1,9 @@
 package chat.inline.android
 
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -21,11 +24,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +49,9 @@ import chat.inline.ui.Inline
 import chat.inline.ui.InlineTheme
 import chat.inline.ui.LocalPictures
 import chat.inline.ui.NoticePlace
+import chat.inline.ui.Spinner
 import chat.inline.ui.TabBarHeight
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -59,6 +68,20 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(dark) { (if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)).let { enableEdgeToEdge(it, it) }; onDispose {} }
             InlineTheme(dark) { CompositionLocalProvider(LocalWords provides words, LocalPictures provides core.photos) { Root(core, first) } }
         }
+        if (core.empty) hold(core)
+    }
+
+    /** What Android shows while the app starts stays until we have something to show, so that no empty page comes between. After a second it goes anyway. */
+    private fun hold(core: Core) {
+        val page = findViewById<View>(android.R.id.content); val until = SystemClock.uptimeMillis() + 1_000
+        page.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            private var ready = false
+            override fun onPreDraw(): Boolean {
+                // The frame after it is there is the first one that has it.
+                if (SystemClock.uptimeMillis() < until && !ready) { ready = !core.empty; return false }
+                page.viewTreeObserver.removeOnPreDrawListener(this); return true
+            }
+        })
     }
 }
 
@@ -103,7 +126,8 @@ private fun Root(core: Core, first: Long?) {
     val state by core.state.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize().background(Inline.colors.background)) {
         when (val now = state) {
-            Core.State.Starting -> Unit
+            // Only a phone that can't read its keys right now gets to see this.
+            Core.State.Starting -> { var long by remember { mutableStateOf(false) }; LaunchedEffect(Unit) { delay(1_500); long = true }; if (long) Spinner(Modifier.align(Alignment.Center), 24.dp, Inline.colors.quiet) }
             Core.State.SignedOut -> SignInScreen(core)
             Core.State.Nameless -> NameScreen(core)
             is Core.State.SignedIn -> Pages(core, now, first)
