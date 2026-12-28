@@ -46,15 +46,15 @@ public struct ReplyToInlineMessageIntent: AppIntent {
   #endif
   public static let title: LocalizedStringResource = "Reply to Message"
   public static let description = IntentDescription("Send a plain-text reply to an existing Inline message, in the same DM or thread. Requires a connection. Confirms before sending.")
-  public static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+  public static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
   @Parameter(title: "Message") public var target: InlineMessageEntity
   @Parameter(title: "Reply", inputOptions: String.IntentInputOptions(multiline: true)) public var text: String
   public static var parameterSummary: some ParameterSummary { Summary("Reply \(\.$text) to \(\.$target)") }
   public init() {}
   public func perform() async throws -> some ReturnsValue<[InlineMessageEntity]> & ProvidesDialog {
     try InlineIntentService.validateMessage(text)
-    let account = try await InlineIntentService.account()
-    guard let message = try await InlineIntentMessaging.resolve([target.id]).first else { throw InlineIntentError.unavailable }
+    let account = try await InlineIntentService.account(allowsLocked: true)
+    guard let message = try await InlineIntentMessaging.resolve([target.id], allowsLocked: true).first else { throw InlineIntentError.unavailable }
     try InlineIntentService.validate(account)
     try await requestConfirmation(
       actionName: .send,

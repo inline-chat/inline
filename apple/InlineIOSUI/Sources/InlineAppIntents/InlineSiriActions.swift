@@ -5,32 +5,40 @@ import Foundation
 import GeoToolbox
 import InlineKit
 import InlineProtocol
+import InlineSiriEntities
 
 @available(iOS 27.0, macOS 27.0, *)
 public typealias InlineSiriRecipients = [InlineSiriPersonEntity]
 
+/// People only. Apple also documents a conversation case, but Xcode 27.3 beta 2 refuses to build an
+/// intent that has it.
 @available(iOS 27.0, macOS 27.0, *)
 @UnionValue
 public enum InlineSiriDestination: Sendable {
   case person(InlineSiriPersonEntity)
   case recipients(InlineSiriRecipients)
 
-  func resolve(account: AuthAccountMutationToken) async throws -> InlineIntentChat {
+  func userID(for accountID: Int64) throws -> Int64 {
     switch self {
+    case let .person(value):
+      guard let userID = value.userID(for: accountID) else { throw InlineIntentError.unavailable }
+      return userID
     case let .recipients(values):
       guard values.count == 1, let person = values.first else { throw InlineIntentError.unsupportedContent }
-      return try await Self.person(person).resolve(account: account)
-    case let .person(value):
-      guard let userID = value.userID(for: account.userID) else { throw InlineIntentError.unavailable }
-      return try await InlineIntentMessaging.connected(account: account) { realtime in
-        let inbox = try await InlineIntentMessaging.inbox(on: realtime, account: account)
-        return try await InlineIntentMessaging.directConversation(
-          userID: userID,
-          on: realtime,
-          inbox: inbox,
-          account: account
-        ).conversation.chat
-      }
+      return try Self.person(person).userID(for: accountID)
+    }
+  }
+
+  func resolve(account: AuthAccountMutationToken) async throws -> InlineIntentChat {
+    let userID = try userID(for: account.userID)
+    return try await InlineIntentMessaging.connected(account: account) { realtime in
+      let inbox = try await InlineIntentMessaging.inbox(on: realtime, account: account)
+      return try await InlineIntentMessaging.directConversation(
+        userID: userID,
+        on: realtime,
+        inbox: inbox,
+        account: account
+      ).conversation.chat
     }
   }
 }
@@ -40,7 +48,8 @@ public enum InlineSiriDestination: Sendable {
 public struct SendInlineMessageAIIntent {
   public static var allowedExecutionTargets: IntentExecutionTargets { .main }
   public static let isAssistantOnly = true
-  public static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+  /// Siri reads notifications out on AirPods only while the phone is locked.
+  public static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
   public var destination: InlineSiriDestination
   public var subject: AttributedString?
   public var content: AttributedString?
@@ -57,23 +66,13 @@ public struct SendInlineMessageAIIntent {
     }
     let text = ([content.map { String($0.characters) } ?? ""] + links.map(\.absoluteString)).filter { !$0.isEmpty }.joined(separator: "\n")
     try InlineIntentService.validateMessage(text)
-    let account = try await InlineIntentService.account()
-    let person: InlineSiriPersonEntity
-    switch destination {
-    case let .person(value): person = value
-    case let .recipients(values):
-      guard values.count == 1, let value = values.first else { throw InlineIntentError.unsupportedContent }
-      person = value
-    }
-    guard let userID = person.userID(for: account.userID) else { throw InlineIntentError.unavailable }
-    let verifiedPerson = try await person.verified(account: account)
-    try InlineIntentService.validate(account)
-    // Creating the DM is a server mutation. Keep it after confirmation with the send itself.
-    try await requestConfirmation(
-      actionName: .send,
-      dialog: InlineIntentDialogs.confirmSend(toPersonNamed: verifiedPerson.confirmationName)
+    let account = try await InlineIntentService.account(allowsLocked: true)
+    // Siri has read the message back and asked by now, unless the person turned that off.
+    let sent = try await InlineIntentMessaging.send(
+      text: text,
+      userID: destination.userID(for: account.userID),
+      account: account
     )
-    let sent = try await InlineIntentMessaging.send(text: text, userID: userID, account: account)
     return .result(value: sent.map(InlineSiriMessageEntity.init))
   }
 }

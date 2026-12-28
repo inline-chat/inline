@@ -5,10 +5,6 @@ enum InlineIntentDialogs {
     "Send this message to \(chat.title), \(chat.subtitle)?"
   }
 
-  static func confirmSend(toPersonNamed name: String) -> IntentDialog {
-    "Send this message to \(name) on Inline?"
-  }
-
   static func confirmReply(in chat: InlineIntentChat) -> IntentDialog {
     "Send this reply in \(chat.title), \(chat.subtitle)?"
   }

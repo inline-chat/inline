@@ -1,27 +1,6 @@
 import Foundation
 import InlineKit
-
-/// These identifiers are persisted by Shortcuts. Keep the version and namespaces stable.
-struct InlineIntentChatID: Equatable, Sendable {
-  let accountID: Int64
-  let chatID: Int64
-
-  var rawValue: String { "v1:\(accountID):\(chatID)" }
-
-  init(accountID: Int64, chatID: Int64) {
-    self.accountID = accountID
-    self.chatID = chatID
-  }
-
-  init?(_ rawValue: String) {
-    let parts = rawValue.split(separator: ":", omittingEmptySubsequences: false)
-    guard parts.count == 3, parts[0] == "v1",
-          let accountID = Int64(parts[1]), accountID > 0,
-          let chatID = Int64(parts[2]), chatID > 0
-    else { return nil }
-    self.init(accountID: accountID, chatID: chatID)
-  }
-}
+import InlineSiriEntities
 
 struct InlineIntentChat: Sendable {
   let id: InlineIntentChatID

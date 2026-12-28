@@ -1,5 +1,6 @@
 import Foundation
 import InlineProtocol
+import InlineSiriEntities
 import Testing
 @testable import InlineAppIntents
 

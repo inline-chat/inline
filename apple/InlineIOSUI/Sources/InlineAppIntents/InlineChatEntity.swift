@@ -1,9 +1,20 @@
 import AppIntents
+import InlineSiriEntities
 
 /// App-only package: link from the iOS/Mac apps, never from share, notification or widget extensions.
+/// The notification extension links `InlineSiriEntities` instead, which has the types without the app.
 /// Its adapters use the app's existing account, database and live connection owners. OS 27 actions
 /// and queries additionally pin execution to `.main`; target membership protects earlier systems.
-public struct InlineAppIntentsPackage: AppIntentsPackage {}
+public struct InlineAppIntentsPackage: AppIntentsPackage {
+  /// Call at launch: Siri can ask for a person or a chat before any window exists.
+  public static func registerLookup() {
+    #if compiler(>=6.4)
+    guard #available(iOS 27.0, macOS 27.0, *) else { return }
+    let lookup: any InlineSiriEntityLookup = InlineSiriLookup()
+    AppDependencyManager.shared.add(dependency: lookup)
+    #endif
+  }
+}
 
 public struct InlineChatEntity: AppEntity {
   public static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Inline Chat")
