@@ -2308,12 +2308,17 @@ mod catalog_tests {
         let has = |args: &[String], flag: &str| args.iter().any(|arg| arg.starts_with(flag));
 
         let session = args(config.launch(PathBuf::from("/"), SessionStart::Fresh));
-        assert!(has(&session, "--mcp-config=") && !has(&session, "--settings="));
+        assert!(has(&session, "--mcp-config=") && !has(&session, "--settings"));
 
         let listing = args(config.listing(PathBuf::from("/")));
         assert!(!has(&listing, "--mcp-config="));
         assert!(listing.contains(&"--strict-mcp-config".to_owned()));
-        assert!(listing.contains(&r#"--settings={"disableAllHooks":true}"#.to_owned()));
+        // Older Claude Code ignores it as one word (`--settings=…`).
+        assert!(
+            listing
+                .windows(2)
+                .any(|pair| pair == ["--settings", r#"{"disableAllHooks":true}"#])
+        );
     }
 
     /// The answers of Claude Code 2.1.356.
