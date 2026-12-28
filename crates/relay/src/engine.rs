@@ -454,7 +454,7 @@ impl Relay {
                         _ = tick.tick(), if ready => {
                             if let Err(error) = self.retry_pending().await {
                                 log::warn!(target: "inline::bridge::relay", "pending retry failed: {error}");
-                                self.set_connector_health(ConnectorHealth::Degraded("couldn't update Inline; retrying".into()));
+                                self.set_connector_health(ConnectorHealth::Degraded(ConnectorHealth::INLINE_BEHIND.into()));
                             }
                         },
                     }
@@ -557,7 +557,7 @@ impl Relay {
             }
             Err(error) => {
                 self.set_connector_health(ConnectorHealth::Degraded(
-                    "couldn't update Inline; retrying".into(),
+                    ConnectorHealth::INLINE_BEHIND.into(),
                 ));
                 let (attempts, since) = failures
                     .entry(key.clone())

@@ -144,6 +144,12 @@ pub enum ConnectorHealth {
     NeedsLogin(String),
 }
 
+impl ConnectorHealth {
+    /// Why a connector is degraded when Inline couldn't be updated. The
+    /// connector itself works.
+    pub const INLINE_BEHIND: &str = "couldn't update Inline; retrying";
+}
+
 /// Events a connector emits while running.
 // Messages dominate the stream; boxing them would allocate per event for no gain.
 #[allow(clippy::large_enum_variant)]
