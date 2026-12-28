@@ -1,3 +1,4 @@
+import { withAsciiDigits } from "@in/server/modules/auth/loginCodeDigits"
 import { assertOtpDeliveryAllowed } from "@in/server/modules/auth/otpDeliveryBudget"
 import {
   AuthBeginResult_Delivery,
@@ -338,7 +339,8 @@ export class InlineProtocolAuthOperations {
     const authKeyId = requirePermanentUnauthorised(context)
     boundedString(request.inviteCode, MAX_INVITE_CODE_BYTES)
     boundedString(request.timeZone, MAX_TIME_ZONE_BYTES)
-    if (request.challengeId.length !== 32 || !/^\d{6}$/.test(request.code)) {
+    const code = withAsciiDigits(request.code)
+    if (request.challengeId.length !== 32 || !/^\d{6}$/.test(code)) {
       throw new InlineError(InlineError.ApiError.EMAIL_CODE_INVALID)
     }
     const now = new Date()
@@ -366,7 +368,7 @@ export class InlineProtocolAuthOperations {
     )
     const pepper = this.pepperRing.keys.get(challenge.pepperKeyId)
     if (!pepper) throw new InlineError(InlineError.ApiError.EMAIL_CODE_INVALID)
-    const expected = inlineProtocolAuthCodeMac(pepper, request.challengeId, identifier, request.code)
+    const expected = inlineProtocolAuthCodeMac(pepper, request.challengeId, identifier, code)
     const invalidCode = () => new InlineError(
       isSmsChallenge(challengeDelivery)
         ? InlineError.ApiError.SMS_CODE_INVALID
@@ -378,7 +380,7 @@ export class InlineProtocolAuthOperations {
     if (requiresPreludeProof) {
       let providerStatus: "success" | "failure" | "expired_or_not_found"
       try {
-        providerStatus = (await prelude.checkCode(identifier, request.code)).status
+        providerStatus = (await prelude.checkCode(identifier, code)).status
       } catch (error) {
         log.warn("Phone verification provider request failed", {
           provider: "prelude",
