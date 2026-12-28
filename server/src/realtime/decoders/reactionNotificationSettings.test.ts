@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { NotificationSettings_Mode, UserSettings } from "@inline-chat/protocol/core"
+import { NotificationSettings_Mode, UserSettings, type NotificationSettings } from "@inline-chat/protocol/core"
 import {
   REACTION_NOTIFICATIONS_DEFAULT,
   reactionNotificationsEnabled,
   UserSettingsGeneralSchema,
+  UserSettingsNotificationsMode,
 } from "@in/server/db/models/userSettings/types"
 import { decodeUserSettings } from "./decodeUserSettings"
 import { encodeUserSettings } from "../encoders/encodeUserSettings"
@@ -48,6 +49,26 @@ describe("reaction notification setting", () => {
     const stored = UserSettingsGeneralSchema.parse(decoded)
     expect(stored.notifications.reactionsChoice).toBe(true)
     expect(encodeUserSettings({ general: stored }).notificationSettings?.reactions).toBe(true)
+  })
+
+  test("a change to one setting leaves the others as they are", () => {
+    const current = UserSettingsGeneralSchema.parse({
+      notifications: { mode: UserSettingsNotificationsMode.OnlyMentions, silent: true, disableDmNotifications: true },
+    })
+    const saved = (notificationSettings: NotificationSettings) => {
+      const decoded = decodeUserSettings(UserSettings.fromBinary(UserSettings.toBinary({ notificationSettings })))
+      return UserSettingsGeneralSchema.parse({ notifications: { ...current.notifications, ...decoded?.notifications } }).notifications
+    }
+    expect(saved({ reactions: false })).toEqual({
+      ...current.notifications, reactions: false, reactionsChoice: false,
+    })
+    expect(saved({ silent: false })).toEqual({ ...current.notifications, silent: false })
+    expect(saved({ mode: NotificationSettings_Mode.ALL })).toEqual({
+      ...current.notifications, mode: UserSettingsNotificationsMode.All, disableDmNotifications: false,
+    })
+    // A first save still fills in the rest.
+    expect(UserSettingsGeneralSchema.parse(decodeUserSettings({ notificationSettings: { reactions: true } })).notifications)
+      .toMatchObject({ mode: UserSettingsNotificationsMode.All, silent: false })
   })
 
   test("older clients that omit it leave it unchanged", () => {
