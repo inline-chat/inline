@@ -27,7 +27,8 @@ bun run verify sim build-driver     # the UI step runner (~10 s)
 | agent bridges | `live_render` lab in `cli/src/bridge/v2/live_render.rs` (real model runs) | minutes |
 
 Start from the closest scenario in `scenarios/`: `notification-buttons` (server only),
-`notification-buttons-ios` (push, banner, long-press, background action) and `chat-roundtrip-ios`
+`notification-buttons-ios` (push, banner, long-press, background action), `notification-reply-ios`
+(typing in a notification, the app ended, the server unreachable) and `chat-roundtrip-ios`
 (DM in, reply from the composer out).
 
 ## Writing a scenario
