@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test"
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import {
   AgentGrantOperation,
   AgentGrantRequirement,
@@ -12,6 +12,7 @@ import {
   BotCapability_Kind,
   RpcError_Code,
   type BlockText,
+  DialogNotificationSettings_Mode,
   type InputPeer,
 } from "@inline-chat/protocol/core"
 import { setupTestLifecycle, testUtils } from "@in/server/__tests__/setup"
@@ -23,6 +24,9 @@ import { answerMessageAction } from "@in/server/functions/messages.answerMessage
 import { invokeMessageAction } from "@in/server/functions/messages.invokeMessageAction"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
 import { editMessage } from "@in/server/functions/messages.editMessage"
+import { updateDialogNotificationSettings } from "@in/server/functions/messages.updateDialogNotificationSettings"
+import { desktopPushSuppressionTracker } from "@in/server/modules/notifications/desktopPushSuppression"
+import { Notifications } from "@in/server/modules/notifications/notifications"
 import { controlAgentSession } from "@in/server/modules/agentSessions/control"
 import { moveAgentSession } from "@in/server/modules/agentSessions/move"
 import { connectAgentSession, getAgentSession } from "@in/server/modules/agentSessions/service"
@@ -294,6 +298,82 @@ describe("bridge v2 agent server", () => {
       expect(answer.userMessageActionAnswered.interactionId).toBe(interactionId)
       expect(answer.userMessageActionAnswered.ui).toEqual(toast)
     }
+  })
+
+  describe("alerts for an agent's question", () => {
+    const asBot = () => ({ currentUserId: botId, currentSessionId: 0 })
+    const ask = async (from = asBot()) => {
+      const sent = await sendMessage({ peerId: peer, message: "Run the tests?" }, from)
+      const update = sent.updates.find((candidate) => candidate.update.oneofKind === "newMessage")
+      if (update?.update.oneofKind !== "newMessage") throw new Error("message not sent")
+      return update.update.newMessage.message!.id
+    }
+    let revision = 10n
+    // Who the report itself alerts, beside what the message already did.
+    const alertedByReport = async (messageId: bigint | undefined) => {
+      const connected = await connectAgentSession({
+        peerId: peer,
+        botUserId: BigInt(botId),
+        provider: AgentSessionProvider.CODEX,
+        instanceRef: "codex-installation",
+        sessionRef: "codex-session",
+        relation: 0,
+      }, ownerId)
+      const push = spyOn(Notifications, "sendToUser").mockResolvedValue(undefined)
+      try {
+        await updateAgentSessionState({
+          agentSessionId: connected.agentSession!.id,
+          state: {
+            runState: AgentRunState.WAITING,
+            waitingReason: 1,
+            revision: revision++,
+            queuedCount: 0,
+            updatedAt: 0n,
+            attention: {
+              kind: AgentAttentionKind.APPROVAL,
+              userIds: [BigInt(ownerId), BigInt(teammateId)],
+              messageId,
+            },
+          },
+        }, botId)
+        return push.mock.calls.map(([input]) => input).filter((input) => input.payload.kind === "alert")
+          .map((input) => input.userId).sort((left, right) => left - right)
+      } finally {
+        push.mockRestore()
+      }
+    }
+
+    test("go out once: the message that asks is the alert", async () => {
+      expect(await alertedByReport(await ask())).toEqual([])
+    })
+
+    test("still reach someone the message left alone", async () => {
+      await updateDialogNotificationSettings({
+        peerId: peer,
+        notificationSettings: { mode: DialogNotificationSettings_Mode.MENTIONS },
+      }, { currentUserId: ownerId, currentSessionId: 0 })
+      expect(await alertedByReport(await ask())).toEqual([ownerId])
+    })
+
+    test("still reach someone whose phone was left out because they were at their Mac", async () => {
+      const atMac = spyOn(desktopPushSuppressionTracker, "shouldSuppressIOSSendMessagePush")
+        .mockImplementation(async ({ userId }) => userId === ownerId
+          ? { suppress: true, reason: "active_desktop_chat" }
+          : { suppress: false, reason: "no_recent_desktop_activity" })
+      try {
+        expect(await alertedByReport(await ask())).toEqual([ownerId])
+      } finally {
+        atMac.mockRestore()
+      }
+    })
+
+    test("reach everyone when no message asked, or it is not the agent's", async () => {
+      const everyone = [ownerId, teammateId].sort((left, right) => left - right)
+      expect(await alertedByReport(undefined)).toEqual(everyone)
+      const other = await ask({ currentUserId: teammateId, currentSessionId: 0 })
+      expect(await alertedByReport(other)).toEqual(everyone)
+      expect(await alertedByReport(999n)).toEqual(everyone)
+    })
   })
 
   test("setting only the output mode never joins the agent to ambient conversation", async () => {
