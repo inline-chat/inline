@@ -25,6 +25,7 @@ import { Notifications } from "@in/server/modules/notifications/notifications"
 import { normalizeGlobalNotificationMode } from "@in/server/modules/notifications/notificationSettingsCompat"
 import { PUSH_TEXT } from "@in/server/modules/notifications/pushText"
 import { getReplyThreadAnchorSenderId, isReplyThread } from "@in/server/modules/subthreads"
+import { textAfterReplyQuote } from "@in/server/modules/message/replyQuote"
 import { getUpdateGroupForChat, type UpdateGroup } from "@in/server/modules/updates"
 import { encodePeerFromChat } from "@in/server/realtime/encoders/encodePeer"
 import { RealtimeUpdates } from "@in/server/realtime/message"
@@ -266,7 +267,7 @@ async function prepareNotificationForUser({
   // Stays English: the catalog key "Message" is the verb on Message buttons in several languages.
   let title: string = PUSH_TEXT.message
   const preview = messageNotificationPreview({
-    messageText,
+    messageText: messageText && messageInfo.message.replyToMsgId ? textAfterReplyQuote(messageText, messageEntities) : messageText,
     mediaType: messageInfo.message.mediaType,
     isSticker: messageInfo.message.isSticker,
     documentFileName: messageInfo.document?.fileName,

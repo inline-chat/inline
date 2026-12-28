@@ -5,6 +5,7 @@ import { getCachedUserSettings } from "@in/server/modules/cache/userSettings"
 import { getCachedUserName, UserNamesCache } from "@in/server/modules/cache/userNames"
 import type { UpdateGroup } from "@in/server/modules/updates"
 import { isReplyThread } from "@in/server/modules/subthreads"
+import { textAfterReplyQuote } from "@in/server/modules/message/replyQuote"
 import { Log } from "@in/server/utils/log"
 import { desktopPushSuppressionTracker } from "./desktopPushSuppression"
 import { maxNotificationNameBytes, messageNotificationBody, notificationText } from "./messagePreview"
@@ -78,7 +79,9 @@ export const notifyAuthorOfReaction = async (input: ReactionNotificationInput): 
   ])
   const messagePreview = message
     ? messageNotificationBody({
-        messageText: message.text ?? undefined,
+        messageText: message.text && message.replyToMsgId
+          ? textAfterReplyQuote(message.text, message.entities)
+          : message.text ?? undefined,
         mediaType: message.mediaType,
         isSticker: message.isSticker,
         documentFileName: message.document?.fileName ?? undefined,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import { MessageEntity_Type, type MessageEntity } from "@inline-chat/protocol/core"
-import { prependReplyQuote } from "@in/server/modules/message/replyQuote"
+import { prependReplyQuote, textAfterReplyQuote } from "@in/server/modules/message/replyQuote"
 
 const entity = (type: MessageEntity_Type, offset: number, length: number): MessageEntity => ({
   type,
@@ -34,5 +34,19 @@ describe("prependReplyQuote", () => {
 
     expect(folded.text).toBe("quoted")
     expect(folded.entities.entities).toEqual([entity(MessageEntity_Type.BLOCKQUOTE, 0, 6)])
+  })
+})
+
+describe("textAfterReplyQuote", () => {
+  const quote = (length: number, offset = 0) => ({ entities: [entity(MessageEntity_Type.BLOCKQUOTE, offset, length)] })
+
+  it("leaves out the words a reply quotes", () => {
+    expect(textAfterReplyQuote("cancel it 👋\nno, absolutely not", quote(12))).toBe("no, absolutely not")
+  })
+
+  it("keeps the whole text when it opens with no quote, or is only a quote", () => {
+    expect(textAfterReplyQuote("no\ncancel it", quote(9, 3))).toBe("no\ncancel it")
+    expect(textAfterReplyQuote("cancel it\n", quote(9))).toBe("cancel it\n")
+    expect(textAfterReplyQuote("cancel it", undefined)).toBe("cancel it")
   })
 })
