@@ -188,8 +188,41 @@ describe("internal iOS release boundary", () => {
       detail: "The API key in use does not allow this request\n<script>", meta: { token: "secret" } }] }, { status: 403 }))
     await expect(forbidden("/v1/betaGroups/g/relationships/builds", { data: [] })).rejects.toThrow(
       "Apple API 403: /v1/betaGroups/g/relationships/builds (FORBIDDEN_ERROR: The API key in use does not allow this requestscript)")
-    const opaque = appleClient(env, async () => new Response("<html>", { status: 500 }))
+    const opaque = appleClient(env, async () => new Response("<html>", { status: 500 }), async () => {})
     await expect(opaque("/v1/apps")).rejects.toThrow(/^Apple API 500: \/v1\/apps$/)
+  })
+  it("asks a read again after a passing fault, and never a change", async () => {
+    const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+    const env = { ASC_KEY_ID: "id", ASC_ISSUER_ID: "issuer", ASC_PRIVATE_KEY: pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString() }
+    const answering = (...answers: (number | Error)[]) => {
+      const waits: number[] = []
+      let calls = 0
+      const api = appleClient(env, async () => {
+        const answer = answers[Math.min(calls++, answers.length - 1)]!
+        if (answer instanceof Error) throw answer
+        return Response.json({ data: [] }, { status: answer })
+      }, async (ms) => { waits.push(ms) })
+      return { api, waits, calls: () => calls }
+    }
+    const refusedOnce = answering(401, new Error("socket closed"), 200)
+    expect(await refusedOnce.api("/v1/apps")).toEqual({ data: [] })
+    expect(refusedOnce.waits).toEqual([2_000, 10_000])
+
+    const refused = answering(401)
+    await expect(refused.api("/v1/apps")).rejects.toThrow("Apple API 401: /v1/apps")
+    expect(refused.calls()).toBe(4)
+    const offline = answering(new Error("socket closed"))
+    await expect(offline.api("/v1/apps")).rejects.toThrow("socket closed")
+    expect(offline.calls()).toBe(4)
+
+    const missing = answering(404, 200)
+    await expect(missing.api("/v1/apps")).rejects.toThrow("Apple API 404")
+    expect(missing.calls()).toBe(1)
+    for (const method of ["POST", "PATCH"]) {
+      const change = answering(503, 200)
+      await expect(change.api("/v1/apps", { data: [] }, method)).rejects.toThrow("Apple API 503")
+      expect(change.calls()).toBe(1)
+    }
   })
   it("signs short lived Apple JWTs without disclosing credentials to pagination hosts", async () => {
     const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
