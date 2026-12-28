@@ -1,0 +1,74 @@
+# If you are an AI agent filing this for someone:
+#   - Use your person's own words for the summary, and put your analysis under "Anything else".
+#   - Fill in the AI fields. Write "unknown" instead of guessing.
+name: Bug
+description: Something in Inline is broken or behaves wrongly.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public, so leave out private messages, names and keys. For security problems, use [private reporting](https://github.com/inline-chat/inline/security/advisories/new).
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What were you doing, and what went wrong? Your own words are best, even if they are rough.
+      placeholder: I was replying in a thread on my phone, switched to the Mac, and my draft was gone.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: If you can't make it happen again, say so.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual
+  - type: input
+    id: version
+    attributes:
+      label: Version and platform
+      description: The app shows its version in Settings. For the CLI, run `inline --version`. If an agent in Inline was involved, name it too.
+      placeholder: CLI 0.7.26, macOS 27.2, Claude Code
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+  - type: dropdown
+    id: ai
+    attributes:
+      label: AI use in this report
+      description: AI is welcome. This tells us how to read the report.
+      options:
+        - No AI used
+        - AI helped, and I wrote it
+        - AI wrote it, and I checked it
+        - AI wrote it, and nobody checked it
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: AI tool and model
+      placeholder: Claude Code, Opus 5.6
+  - type: textarea
+    id: prompt
+    attributes:
+      label: Prompt
+      description: What you asked the AI, word for word if you can. Take out anything private.
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: For example, a likely cause or fix.
