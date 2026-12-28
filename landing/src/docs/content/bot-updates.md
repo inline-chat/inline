@@ -149,7 +149,7 @@ Two settings control selection: `allowed_updates` chooses event kinds, and `mess
 | Setting | Initial behavior |
 | --- | --- |
 | `allowed_updates` | Includes `message`, `edited_message`, `message_action`, and `bot_participation`. An empty list restores these defaults. |
-| `message_trigger` | Defaults to `mentions`: human DMs, resolved mentions, replies to the bot, and commands addressed to it activate message delivery. Human messages in a thread assigned to that bot as its agent also activate it. |
+| `message_trigger` | Defaults to `mentions`: human DMs, resolved mentions, replies to the bot, messages people write in a thread opened on one of its messages, and commands addressed to it activate message delivery. Human messages in a thread assigned to that bot as its agent also activate it. |
 
 To receive reactions, explicitly include `message_reaction` in `allowed_updates` along with the other kinds you need. Supplying a list replaces the previous selection. Changing selection does not backfill earlier events.
 
