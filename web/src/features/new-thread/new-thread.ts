@@ -33,6 +33,8 @@ export class NewThread {
   /** A thread that was made but whose message was refused: the next try goes there, not into another new one. */
   #made: { readonly chatId: ChatID; readonly where: SpaceID | undefined; readonly people: string } | undefined
   #openedFor: SpaceID | undefined
+  /** The space came from where the page was opened, not from a choice made on it. */
+  #given = false
   readonly #stopOpened: Dispose
   #sending = 0
 
@@ -55,11 +57,19 @@ export class NewThread {
     // Not for a return to the page, by Back or to its pane: that keeps the choice.
     this.#stopOpened = session.workspace.onOpened(({ paneId }) => {
       const destination = session.workspace.currentEntry(paneId)?.destination
-      if (destination?.kind === "newThread" && destination.spaceId !== undefined) this.choose(destination.spaceId)
+      if (destination?.kind !== "newThread") return
+      if (destination.spaceId !== undefined) this.#give(destination.spaceId)
+      else if (this.#given) this.#give(undefined)
     })
   }
 
   choose(spaceId: SpaceID | undefined): void {
+    this.#given = false
+    this.#where.set(spaceId)
+  }
+
+  #give(spaceId: SpaceID | undefined): void {
+    this.#given = spaceId !== undefined
     this.#where.set(spaceId)
   }
 
@@ -67,7 +77,7 @@ export class NewThread {
   openedFor(spaceId: SpaceID | undefined): void {
     if (spaceId === undefined || spaceId === this.#openedFor) return
     this.#openedFor = spaceId
-    this.#where.set(spaceId)
+    this.#give(spaceId)
   }
 
   /** What a pane's composer needs to go on with the text. `onMade`: the thread is there, with the message in it. */

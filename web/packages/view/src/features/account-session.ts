@@ -22,7 +22,7 @@ import {
   type UserRow,
   type WindowAnchor,
 } from "@inline/core-protocol"
-import type { ChatID, UserID } from "@inline/ids"
+import { spaceId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
 import {
   computed,
   effect,
@@ -220,6 +220,9 @@ const erasedOutcome = (resource: CoreResource): SignOutOutcome =>
 /** Workspace storage key for an account. */
 export const workspaceStorageKey = (userId: UserID): string => `inline:workspace:${userId}`
 
+/** Storage key for the space an account's sidebar shows. */
+export const sidebarSpaceStorageKey = (userId: UserID): string => `inline:sidebar-space:${userId}`
+
 const noop = () => {}
 
 export class AccountSession {
@@ -247,6 +250,8 @@ export class AccountSession {
   readonly sidebar: SidebarModel
   /** Prominent unread chats across every non-archived chat, for the badge. */
   readonly badgeCount: ReadSignal<number>
+  /** Prominent unread in a chat the sidebar's space does not have (the dot on Home). False at Home. */
+  readonly unreadElsewhere: ReadSignal<boolean>
   /** The account's chats are here and there is none, in no list the sidebar shows. */
   readonly hasNoChats: ReadSignal<boolean>
   readonly chats: ChatCache
@@ -335,10 +340,13 @@ export class AccountSession {
       : undefined
     this.workspace = restoreWorkspace(this.#workspaceStore?.load(), options.opener ? { opener: options.opener } : {})
 
+    // Read before the sidebar subscribes, so it takes up the list the boot snapshot kept for this space.
+    const keptSpace = this.#keptSpace()
     this.sidebar = new SidebarModel({
       client: this.client,
       workspace: this.workspace,
       mode: options.sidebarMode ?? "inbox",
+      ...(keptSpace !== undefined ? { spaceId: keptSpace } : {}),
       subscribe,
       core: this.core,
       warm: (chatId) => this.chats.warm(chatId),
@@ -356,6 +364,24 @@ export class AccountSession {
       ...(options.sidebarHooks ? { hooks: options.sidebarHooks } : {}),
     })
     this.badgeCount = this.#badgeSidebar.prominentUnreadCount
+    this.unreadElsewhere = computed(() => {
+      const space = this.sidebar.space.get()
+      if (space === undefined) return false
+      return this.#badgeSidebar.prominentUnreadKeys.get().some((key) => {
+        const dialog = this.client.store.rowByKey(key).get() as DialogRow | undefined
+        if (!dialog) return false
+        return (dialog.spaceId ?? this.client.store.row("chat", dialog.chatId).get()?.spaceId) !== space
+      })
+    })
+    let kept = keptSpace
+    this.#disposers.push(
+      effect(() => {
+        const space = this.sidebar.space.get()
+        if (space === kept) return
+        kept = space
+        untracked(() => this.#keepSpace(space))
+      }),
+    )
     const all = this.#badgeSidebar
     this.hasNoChats = computed(() => all.ready.get() && all.items.get().length === 0 && this.sidebar.items.get().length === 0)
 
@@ -398,6 +424,7 @@ export class AccountSession {
         ),
         focusRegion: (region) => this.#view.focusRegion(region),
         openQuickSearch: () => this.#view.openQuickSearch(),
+        newThread: () => this.openNewThread(),
         toggleSidebar: () => this.#view.toggleSidebar(),
         openSettings: () => {
           if (this.#view.openSettings) this.#view.openSettings()
@@ -550,6 +577,32 @@ export class AccountSession {
     return withLastDrafts(data, untakenText(this.client).map(({ item }) => item))
   }
 
+  /** The new-thread page, in the space the sidebar shows (Mac `NewThreadAction`). */
+  openNewThread(): void {
+    const spaceId = this.sidebar.space.peek()
+    this.workspace.open({ kind: "newThread", ...(spaceId !== undefined ? { spaceId } : {}) })
+  }
+
+  #keptSpace(): SpaceID | undefined {
+    try {
+      const kept = this.#options.storage?.getItem(sidebarSpaceStorageKey(this.userId))
+      return kept ? spaceId(kept) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  #keepSpace(space: SpaceID | undefined): void {
+    const { storage } = this.#options
+    const key = sidebarSpaceStorageKey(this.userId)
+    try {
+      if (space === undefined) storage?.removeItem(key)
+      else storage?.setItem(key, space)
+    } catch {
+      // Losing the choice is better than failing a switch.
+    }
+  }
+
   /** Save what is kept across reloads now (the app calls it on `pagehide`). */
   flush(): void {
     if (!this.#disposed) this.#workspaceStore?.save(this.workspace)
@@ -572,7 +625,10 @@ export class AccountSession {
     if (this.#disposed) return Promise.resolve("interrupted")
     const before = this.coreResource.peek()
     this.core.post({ kind: "session", action: "signOut" })
-    if (options.erase) this.#workspaceStore?.clear()
+    if (options.erase) {
+      this.#workspaceStore?.clear()
+      this.#keepSpace(undefined)
+    }
     const settled = this.#settledBeforeWait(before)
     if (settled) {
       this.#outcome = settled

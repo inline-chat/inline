@@ -211,7 +211,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
   const context = computed<QuickSearchContext>(
     () => {
       const destination = session.workspace.focusedDestination.get()
-      const spaceId = spaceOfDestination(destination, (chatId) => chatRow(chatId)?.spaceId)
+      const spaceId = spaceOfDestination(destination, (chatId) => chatRow(chatId)?.spaceId) ?? session.sidebar.space.get()
       // From Chat Info the chat itself is a place to go back to.
       const chatId = destination.kind === "chatInfo" ? undefined : destinationChatId(destination)
       return { ...(spaceId !== undefined ? { spaceId } : {}), ...(chatId !== undefined ? { chatId } : {}) }

@@ -46,6 +46,8 @@ export type NavigationCommandDeps = {
   readonly focusRegion: (region: FocusRegion) => void
   readonly openQuickSearch: () => void
   readonly toggleSidebar: () => void
+  /** Defaults to the new-thread page with no space chosen. */
+  readonly newThread?: () => void
   /** Defaults to opening the settings destination in the focused pane. */
   readonly openSettings?: () => void
 }
@@ -143,7 +145,10 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       keywords: ["new", "chat", "message", "conversation", "create", "compose"],
       // Mac app: Cmd+N, which a browser keeps for a new window. Ctrl+N is Next Chat on a Mac.
       shortcuts: { mac: "Ctrl+Shift+N", default: "Alt+N" },
-      run: () => void workspace.open({ kind: "newThread" }),
+      run: () => {
+        if (deps.newThread) deps.newThread()
+        else workspace.open({ kind: "newThread" })
+      },
     },
     {
       id: navigationCommandIds.createSpace,

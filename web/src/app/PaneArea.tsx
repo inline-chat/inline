@@ -62,7 +62,7 @@ function EmptyPane(props: PaneViewProps) {
           <p {...stylex.attrs(styles.text, styles.welcome)}>Welcome to Inline</p>
           <p {...stylex.attrs(styles.text)}>Start a thread, message someone, or bring your team into a space.</p>
           <div {...stylex.attrs(styles.quickActions)}>
-            <Button onClick={() => void workspace().open({ kind: "newThread" })}>New Thread</Button>
+            <Button onClick={() => props.shell.session.openNewThread()}>New Thread</Button>
             <Button onClick={() => props.shell.openQuickSearch()}>New Message</Button>
             <Button onClick={() => void workspace().open({ kind: "createSpace" })}>Create or Join a Space</Button>
           </div>

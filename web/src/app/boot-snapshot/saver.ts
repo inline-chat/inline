@@ -110,11 +110,12 @@ export const attachBootSnapshotSaver = (options: SaverOptions): BootSnapshotSave
   }
 
   const stop = scope(() => {
-    // What the snapshot shows changed: the core's data, the open chat, the sidebar's mode.
+    // What the snapshot shows changed: the core's data, the open chat, the sidebar's mode and space.
     effect(() => {
       session.client.store.revision.get()
       session.workspace.focusedDestination.get()
       session.sidebar.mode.get()
+      session.sidebar.space.get()
       untracked(() => {
         dirty = true
         schedule()

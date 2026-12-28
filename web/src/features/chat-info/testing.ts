@@ -89,6 +89,7 @@ export class FakeChatCore {
   readonly #groups = new Map<string, UserGroupRow>()
   #spaces: readonly SpaceRow[] = []
   #connection: CoreResource["connection"] | undefined
+  #firstLoad: CoreResource["firstLoad"]
   #compose: ComposeActivity[] = []
   #agentWork: readonly AgentWork[] = []
   #suggestion: string | undefined
@@ -180,8 +181,9 @@ export class FakeChatCore {
   }
 
   /** Until this is set, the core says nothing about itself. */
-  setConnection(connection: CoreResource["connection"]): void {
+  setConnection(connection: CoreResource["connection"], firstLoad?: CoreResource["firstLoad"]): void {
     this.#connection = connection
+    this.#firstLoad = firstLoad
     this.publish()
   }
 
@@ -307,7 +309,7 @@ export class FakeChatCore {
       case "core":
         return this.#connection === undefined
           ? { keys: [], rows: [] }
-          : { keys: [], rows: [], resource: { kind: "core", phase: "ready", connection: this.#connection, storage: "persistent", buildId: "test" } }
+          : { keys: [], rows: [], resource: { kind: "core", phase: "ready", connection: this.#connection, storage: "persistent", buildId: "test", ...(this.#firstLoad ? { firstLoad: this.#firstLoad } : {}) } }
       case "spaces":
         return { keys: this.#spaces.map(rowKeyOf), rows: [...this.#spaces] }
       case "userGroups": {

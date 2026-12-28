@@ -260,6 +260,48 @@ describe("SidebarModel ready and mode switches", () => {
     stop()
   })
 
+  it("a space's list takes over like a mode's, keeps the mode, and Home takes the held list up again", async () => {
+    const s = setup()
+    deliver(s)
+    await s.flush()
+    const team = "9" as never
+    s.sidebar.setSpace(team)
+    expect(s.sidebar.space.peek()).toBe(team)
+    expect(s.openSubs()).toEqual([
+      { kind: "sidebar", mode: "inbox" },
+      { kind: "sidebar", mode: "inbox", spaceId: team },
+    ])
+    expect(s.sidebar.ready.peek()).toBe(false)
+    expect(s.sidebar.items.peek()).toEqual(keys(d1, d2, d3))
+    s.sidebar.setSpace(undefined)
+    expect(s.openSubs()).toEqual([{ kind: "sidebar", mode: "inbox" }])
+    s.sidebar.setSpace(team)
+    const sub = s.sub((query) => query.kind === "sidebar" && query.spaceId === team)
+    s.endpoint.patch({ lists: [{ sub, op: "replace", keys: keys(d2) }] })
+    await s.flush()
+    expect(s.sidebar.ready.peek()).toBe(true)
+    expect(s.sidebar.items.peek()).toEqual(keys(d2))
+    s.sidebar.setMode("all")
+    expect(s.openSubs().at(-1)).toEqual({ kind: "sidebar", mode: "all", spaceId: team })
+  })
+
+  it("in a space, the chat on screen that is not open shows only when it is the space's", async () => {
+    const s = setup()
+    const team = "9" as never
+    const inside = dialogRow(4, { open: false, spaceId: team })
+    const outside = dialogRow(5, { open: false })
+    s.sidebar.setSpace(team)
+    s.endpoint.patch({
+      rows: upserts(inside, chatRow(4, { dialogId: inside.id, spaceId: team }), outside, chatRow(5, { dialogId: outside.id })),
+      lists: [{ sub: s.sub((query) => query.kind === "sidebar" && query.spaceId === team), op: "replace", keys: [] }],
+    })
+    await s.flush()
+    s.workspace.open({ kind: "chat", chatId: cid(5) })
+    expect(s.sidebar.items.peek()).toEqual([])
+    s.workspace.open({ kind: "chat", chatId: cid(4) })
+    expect(s.sidebar.items.peek()).toEqual(keys(inside))
+  })
+
   it("an empty answer releases the hold too", async () => {
     const s = setup()
     deliver(s)

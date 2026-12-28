@@ -1,8 +1,10 @@
 /** Icons for the window chrome. Inline SVG with `currentColor`; decorative (the button carries the name). */
 
+import { color } from "@inline/ui/tokens/color.stylex"
 import * as stylex from "@stylexjs/stylex"
 
 const styles = stylex.create({
+  quiet: { flexShrink: 0, color: color.secondaryLabel },
   directional: { transform: { default: null, ":dir(rtl)": "scaleX(-1)" } },
 })
 
@@ -19,6 +21,16 @@ export function UpdateIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  )
+}
+
+/** Home, in the space picker (Mac `house`). */
+export function HomeIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true" {...stylex.attrs(styles.quiet)}>
+      <path d="M2 8.6 9 2.5l7 6.1M3.9 7.2v7.3c0 .6.4 1 1 1h8.2c.6 0 1-.4 1-1V7.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M7.2 15.3v-4.1c0-.4.3-.7.7-.7h2.2c.4 0 .7.3.7.7v4.1" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
     </svg>
   )
 }

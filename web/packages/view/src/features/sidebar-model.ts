@@ -145,6 +145,7 @@ export type SidebarModelOptions = {
   readonly client: StoreClient
   readonly workspace: Workspace
   readonly mode?: SidebarMode
+  /** The space whose chats are listed at first; without one, every chat (Home). */
   readonly spaceId?: SpaceID
   readonly hooks?: SidebarHooks
   /** Start loading a chat that is likely to be opened next. */
@@ -168,9 +169,11 @@ export type SidebarModelOptions = {
 
 export class SidebarModel {
   readonly mode: ReadSignal<SidebarMode>
+  /** The space whose chats are listed; undefined for Home, which has every chat. */
+  readonly space: ReadSignal<SpaceID | undefined>
   /**
    * Ordered item keys (dialog row keys), in the core's order. After
-   * `setMode`, the previous mode's list until the core answers the new one.
+   * `setMode` or `setSpace`, the previous list until the core answers the new one.
    */
   readonly items: ReadSignal<readonly RowKey[]>
   /** The mode of the list in `items`: after `setMode` the previous one, while its list is held. */
@@ -180,7 +183,7 @@ export class SidebarModel {
   /**
    * True when `items` is the current mode's list as the core answered it (or
    * as the boot snapshot restored it). False on first load until the core
-   * answers, and after `setMode` while the previous list is held. A view shows
+   * answers, and after `setMode` or `setSpace` while the previous list is held. A view shows
    * an empty state only when ready; while not ready it shows the list it has,
    * busy, or a static placeholder.
    */
@@ -212,9 +215,9 @@ export class SidebarModel {
   readonly #client: StoreClient
   readonly #workspace: Workspace
   readonly #hooks: SidebarHooks
-  readonly #spaceId: SpaceID | undefined
   readonly #warm: ((chatId: ChatID) => void) | undefined
   readonly #mode = signal<SidebarMode>("inbox")
+  readonly #space = signal<SpaceID | undefined>(undefined)
   readonly #handle
   /** The list on screen while the current mode's subscription is unanswered. */
   readonly #previous = signal<SubscriptionHandle | undefined>(undefined)
@@ -232,7 +235,6 @@ export class SidebarModel {
     this.#client = options.client
     this.#workspace = options.workspace
     this.#hooks = options.hooks ?? {}
-    this.#spaceId = options.spaceId
     this.#warm = options.warm
     this.#slack = options.itemCacheSlack ?? 64
     this.#subscribeQuery = options.subscribe ?? ((query) => options.client.subscribe(query))
@@ -246,8 +248,10 @@ export class SidebarModel {
       )
     }
     this.#mode.set(options.mode ?? "inbox")
+    this.#space.set(options.spaceId)
     this.mode = { get: () => this.#mode.get(), peek: () => this.#mode.peek() }
-    this.#handle = signal<SubscriptionHandle>(this.#subscribe(this.#mode.peek()))
+    this.space = { get: () => this.#space.get(), peek: () => this.#space.peek() }
+    this.#handle = signal<SubscriptionHandle>(this.#subscribe())
     this.ready = computed(() => this.#isAnswered(this.#handle.get()))
     this.selectedChatId = computed(() => destinationChatId(this.#workspace.focusedDestination.get()))
     const listed = computed(
@@ -264,6 +268,10 @@ export class SidebarModel {
       const held = previous && !this.#isAnswered(this.#handle.get()) ? modeOf(previous) : undefined
       return held ?? this.#mode.get()
     })
+    const listSpace = computed(() => {
+      const previous = this.#previous.get()
+      return previous && !this.#isAnswered(this.#handle.get()) ? spaceOf(previous) : this.#space.get()
+    })
     this.pinnedCount = computed(() => {
       const keys = listed.get()
       const isPinned = (key: RowKey | undefined) =>
@@ -273,7 +281,8 @@ export class SidebarModel {
       return count
     })
     // Rule 7: the inbox also shows the selected chat when it is not open or
-    // pinned, as a temporary row above the open ones (Mac `makeTemporaryItems`).
+    // pinned, as a temporary row above the open ones (Mac `makeTemporaryItems`):
+    // in a space, only a chat of that space.
     const temporaryKey = computed(() => {
       if (this.listMode.get() !== "inbox") return undefined
       const chatId = this.selectedChatId.get()
@@ -283,6 +292,8 @@ export class SidebarModel {
       const key = rowKey("dialog", chat.dialogId)
       const dialog = this.#client.store.rowByKey(key).get() as DialogRow | undefined
       if (!dialog || dialog.archived || dialog.open || dialog.pinned) return undefined
+      const space = listSpace.get()
+      if (space !== undefined && (dialog.spaceId ?? chat.spaceId) !== space) return undefined
       return key
     })
     this.items = computed(
@@ -432,31 +443,41 @@ export class SidebarModel {
    * false meanwhile), so the view never flashes empty.
    */
   setMode(mode: SidebarMode): void {
-    if (this.#disposed || mode === this.#mode.peek()) return
+    this.#show(mode, this.#space.peek())
+  }
+
+  /** List one space's chats, or every chat (Home). `items` keeps the list on screen meanwhile, as in `setMode`. */
+  setSpace(space: SpaceID | undefined): void {
+    this.#show(this.#mode.peek(), space)
+  }
+
+  #show(mode: SidebarMode, space: SpaceID | undefined): void {
+    if (this.#disposed || (mode === this.#mode.peek() && space === this.#space.peek())) return
     const current = this.#handle.peek()
     const previous = this.#previous.peek()
     batch(() => {
       this.#mode.set(mode)
+      this.#space.set(space)
       if (!this.#hasCore) {
         // Without the core the model cannot tell an empty answer from none, so it does not hold.
-        this.#handle.set(this.#subscribe(mode))
+        this.#handle.set(this.#subscribe())
         current.unsubscribe()
         return
       }
-      if (previous && modeOf(previous) === mode) {
+      if (previous && modeOf(previous) === mode && spaceOf(previous) === space) {
         // Back to the list still on screen: take it up again.
         this.#previous.set(undefined)
         this.#handle.set(previous)
         current.unsubscribe()
         return
       }
-      const next = this.#subscribe(mode)
+      const next = this.#subscribe()
       if (this.#isAnsweredNow(current)) {
         // Hold what is on screen until the new list is answered.
         previous?.unsubscribe()
         this.#previous.set(current)
       } else {
-        // Nothing of the current mode is on screen: keep holding the older list, if any.
+        // Nothing of the current list is on screen: keep holding the older list, if any.
         current.unsubscribe()
       }
       this.#handle.set(next)
@@ -473,8 +494,9 @@ export class SidebarModel {
     this.#unreadCache.clear()
   }
 
-  #subscribe(mode: SidebarMode): SubscriptionHandle {
-    return this.#subscribeQuery({ kind: "sidebar", mode, ...(this.#spaceId ? { spaceId: this.#spaceId } : {}) })
+  #subscribe(): SubscriptionHandle {
+    const spaceId = this.#space.peek()
+    return this.#subscribeQuery({ kind: "sidebar", mode: this.#mode.peek(), ...(spaceId !== undefined ? { spaceId } : {}) })
   }
 
   /** Tracked: whether the core answered this subscription's list and the store applied it. */
@@ -591,6 +613,9 @@ const sameEntries = <K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>): boolean 
   for (const [key, value] of a) if (b.get(key) !== value) return false
   return true
 }
+
+const spaceOf = (handle: SubscriptionHandle): SpaceID | undefined =>
+  handle.query.kind === "sidebar" ? handle.query.spaceId : undefined
 
 const modeOf = (handle: SubscriptionHandle): SidebarMode | undefined =>
   handle.query.kind === "sidebar" ? handle.query.mode : undefined

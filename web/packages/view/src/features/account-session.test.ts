@@ -4,7 +4,7 @@ import type { UserID } from "@inline/ids"
 import { navigationCommandIds } from "../commands/navigation"
 import { serializeWorkspace } from "../workspace/persistence"
 import { Workspace } from "../workspace/workspace"
-import { AccountSession, workspaceStorageKey, type AccountSessionOptions } from "./account-session"
+import { AccountSession, sidebarSpaceStorageKey, workspaceStorageKey, type AccountSessionOptions } from "./account-session"
 import { chatRow, cid, coreResource, dialogRow, harness, keys, mid, uid, upserts, userRow } from "./test-support"
 
 const memoryStorage = () => {
@@ -98,6 +98,42 @@ describe("AccountSession", () => {
     expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "chat", chatId: cid(3) })
     s.session.workspace.open({ kind: "chat", chatId: cid(4) })
     expect(storage.getItem(workspaceStorageKey(uid(1)))).toContain("/c/4")
+  })
+
+  it("keeps the space the sidebar shows across starts, and starts new threads in it", () => {
+    const storage = memoryStorage()
+    const key = sidebarSpaceStorageKey(uid(1))
+    const first = setup({ storage })
+    first.session.registry.run(navigationCommandIds.newThread)
+    expect(first.session.workspace.focusedDestination.peek()).toEqual({ kind: "newThread" })
+    first.session.sidebar.setSpace("9" as never)
+    first.session.dispose()
+    const s = setup({ storage })
+    expect(s.session.sidebar.space.peek()).toBe("9")
+    expect(s.openSubs()).toContainEqual({ kind: "sidebar", mode: "inbox", spaceId: "9" })
+    s.session.registry.run(navigationCommandIds.newThread)
+    expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "newThread", spaceId: "9" })
+    s.session.sidebar.setSpace(undefined)
+    expect(storage.getItem(key)).toBeNull()
+    s.session.sidebar.setSpace("9" as never)
+    s.session.end({ erase: true })
+    expect(storage.getItem(key)).toBeNull()
+  })
+
+  it("says a chat elsewhere is waiting only for prominent unread outside the sidebar's space", async () => {
+    const s = setup()
+    const inside = dialogRow(1, { unreadCount: 1, followMode: "following", spaceId: "9" as never })
+    const muted = dialogRow(2, { unreadCount: 1 })
+    const show = async (...rows: ReturnType<typeof dialogRow>[]) => {
+      s.endpoint.patch({ rows: upserts(...rows, chatRow(1), chatRow(2)), lists: [{ sub: s.allSub, op: "replace", keys: keys(...rows) }] })
+      await s.flush()
+    }
+    await show(inside, muted)
+    expect(s.session.unreadElsewhere.peek()).toBe(false)
+    s.session.sidebar.setSpace("9" as never)
+    expect(s.session.unreadElsewhere.peek()).toBe(false)
+    await show(inside, { ...muted, followMode: "following" })
+    expect(s.session.unreadElsewhere.peek()).toBe(true)
   })
 
   it("registers the navigation commands and wires next and previous chat to the sidebar", async () => {

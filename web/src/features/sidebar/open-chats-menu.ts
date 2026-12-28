@@ -40,7 +40,7 @@ export const openChatsMenu = (session: AccountSession, ask: (request: ConfirmReq
       disabled: closable().length === 0,
       onSelect: () =>
         ask({
-          title: "Close all open chats?",
+          title: sidebar.space.peek() === undefined ? "Close all open chats?" : "Close all open chats in this space?",
           description: "Pinned chats stay. Find the others again in All Chats.",
           confirmLabel: "Close All",
           destructive: false,

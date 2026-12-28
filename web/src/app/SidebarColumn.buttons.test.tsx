@@ -12,7 +12,7 @@ import type { AppServices } from "./services"
 import { ShellModel } from "./shell-model"
 import { PageBack, SidebarColumn } from "./SidebarColumn"
 import { memoryStorage, microtasks } from "./test-fixtures"
-import { button, press, watchConsole } from "./test-view"
+import { button, hasButton, press, watchConsole } from "./test-view"
 
 const list = vi.hoisted(() => ({ props: undefined as unknown }))
 vi.mock("../features/sidebar", () => ({
@@ -110,6 +110,39 @@ it("New has a thread, a message, an invitation to a space and a new space", asyn
   expect(shown()).toEqual({ kind: "space", spaceId: spaceId("7"), page: "members" })
   await pick("New", "Create or Join a Space")
   expect(shown()).toEqual({ kind: "createSpace" })
+})
+
+it("the space picker lists one space's chats, manages it, and Home goes back to every chat", async () => {
+  const space = { kind: "space", id: spaceId("7"), name: "🏔 Team" } as const
+  update(() => h.core.setSpaces([space]))
+  await h.flush()
+  update(() => {})
+  await pick("Home", "Team")
+  expect(session.sidebar.space.peek()).toBe("7")
+  button("Home")
+  press("New")
+  await microtasks()
+  press("New Thread")
+  expect(shown()).toEqual({ kind: "newThread", spaceId: "7" })
+  await pick("🏔Team", "Members")
+  expect(shown()).toEqual({ kind: "space", spaceId: "7", page: "members" })
+  press("Home")
+  expect(session.sidebar.space.peek()).toBeUndefined()
+  expect(hasButton("🏔Team")).toBe(false)
+})
+
+it("goes Home once the space shown is gone, and not before the account's spaces are here", async () => {
+  const space = { kind: "space", id: spaceId("7"), name: "Team" } as const
+  update(() => h.core.setSpaces([space]))
+  await h.flush()
+  session.sidebar.setSpace(spaceId("7"))
+  h.core.setConnection("connected", "loading")
+  h.core.setSpaces([])
+  await h.flush()
+  expect(session.sidebar.space.peek()).toBe("7")
+  h.core.setConnection("connected")
+  await h.flush()
+  expect(session.sidebar.space.peek()).toBeUndefined()
 })
 
 it("the title's menu changes the list and the rows' size", async () => {

@@ -1,6 +1,7 @@
 /**
  * The sidebar column, laid out as the Mac's: a title strip (the toggle and
- * which list is showing, whose menu changes it), the chat list (`SidebarView`
+ * which list is showing, whose menu changes it), Home or the space it is of
+ * (`SpacePicker`), the chat list (`SidebarView`
  * from `web/src/features/sidebar/` over the session's `SidebarModel`), what
  * the window has to say (`StatusSurfaces.tsx`), and one quiet row of buttons.
  */
@@ -25,6 +26,7 @@ import type { PaneId } from "@inline/view"
 import { sidebarRowActions } from "@inline/view/features"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
+import { SpacePicker } from "./SpacePicker"
 import { SidebarStatus } from "./StatusSurfaces"
 import { TitleStrip } from "./TitleStrip"
 import { UpdateButton } from "./UpdateButton"
@@ -53,6 +55,7 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
       >
         <ViewMenu services={props.services} shell={props.shell} />
       </TitleStrip>
+      <SpacePicker session={props.shell.session} />
       <div {...stylex.attrs(styles.list)}>
         <SidebarView
           model={props.shell.session.sidebar}
@@ -64,7 +67,7 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           handle={props.shell.sidebarHandle}
           density={props.services.appearance.sidebarItemSize.get()}
           unreadStyle={props.services.appearance.unreadBadgeStyle.get() === "numbered" ? "count" : "dot"}
-          onNewThread={() => void props.shell.session.workspace.open({ kind: "newThread" })}
+          onNewThread={() => props.shell.session.openNewThread()}
           onOpened={(event) => props.shell.openedFromSidebar(event)}
           onMove={props.shell.session.actions.moveInSidebar}
         />
@@ -189,7 +192,7 @@ function NewButton(props: { shell: ShellModel }) {
         // `get`: the menu keeps its entries in a computed, current as spaces come and go.
         const spaces = shell.quickSearch.get()?.local.spaces.get() ?? []
         return [
-          { type: "item", id: "thread", label: "New Thread", onSelect: () => void workspace.open({ kind: "newThread" }) },
+          { type: "item", id: "thread", label: "New Thread", onSelect: () => shell.session.openNewThread() },
           { type: "item", id: "message", label: "New Message…", onSelect: () => shell.openQuickSearch() },
           { type: "separator", id: "spaces" },
           // Its page has the link and the invitation by email.
