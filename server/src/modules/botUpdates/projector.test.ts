@@ -75,6 +75,21 @@ describe("Bot activation routing", () => {
     })).toBeUndefined()
   })
 
+  test("a person writing in a thread opened on the bot's message answers the bot", () => {
+    const routed = (threadAnchorSenderId: number | undefined, from = message(30, false)) => activationReason({
+      stream: { botUserId: BOT_ID, messageTrigger: "mentions" },
+      chat: chat(false),
+      message: from,
+      reply: null,
+      threadAnchorSenderId,
+    })
+    expect(routed(BOT_ID)).toBe("reply")
+    expect(routed(30)).toBeUndefined()
+    expect(routed(undefined)).toBeUndefined()
+    // Two bots in one thread must not keep answering each other.
+    expect(routed(BOT_ID, message(31, true))).toBeUndefined()
+  })
+
   test("all bot-to-bot activation is exact-mention-only", () => {
     expect(activationReason({
       stream: { botUserId: BOT_ID, messageTrigger: "all" },

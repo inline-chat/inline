@@ -25,7 +25,7 @@ import { botGrantRequirement, encodeBotRichMessageFromStored } from "@in/server/
 import type { UpdateGroup } from "@in/server/modules/updates"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { Log } from "@in/server/utils/log"
-import { isSubthreadParentMessage } from "@in/server/modules/subthreads"
+import { getReplyThreadAnchorSenderId, isSubthreadParentMessage } from "@in/server/modules/subthreads"
 import { canMessageBot } from "@in/server/modules/agents/access"
 import { resolveAgentAccess, satisfiesGrantRequirement } from "@in/server/modules/agents/grants"
 import { botChainExhausted } from "@in/server/modules/agents/botChain"
@@ -351,6 +351,8 @@ export const activationReason = (input: {
   chat: DbChat
   message: DbFullMessage
   reply: DbFullMessage | null
+  /** Who wrote the message this thread was opened on. */
+  threadAnchorSenderId?: number | undefined
   sourceChatId?: number
 }): BotActivationReason | undefined => {
   const explicitlyMentioned = mentionTargets(input.message.entities).includes(input.stream.botUserId)
@@ -375,6 +377,8 @@ export const activationReason = (input: {
   if (commandTargets(input.message.entities).includes(input.stream.botUserId)) return "command"
   if (explicitlyMentioned) return "mention"
   if (input.reply?.fromId === input.stream.botUserId) return "reply"
+  // "Reply in Thread" on the bot's own message answers it too.
+  if (input.threadAnchorSenderId === input.stream.botUserId) return "reply"
   if (input.chat.type === "private") return "direct"
   if (Number(chatAgentContext(input.chat)?.botUserId) === input.stream.botUserId) return "all"
   return input.stream.messageTrigger === "all" ? "all" : undefined
@@ -440,6 +444,7 @@ async function messageCreated(input: {
   const bots = message.from.bot
     ? await botUsers([message.fromId, ...streams.map((stream) => stream.botUserId)])
     : undefined
+  const threadAnchorSenderId = message.from.bot ? undefined : await getReplyThreadAnchorSenderId(input.chat)
   // Bots stop waking each other after a long run with no person writing.
   const chainExhausted = message.from.bot ? await botChainExhausted(input.chat.id) : false
   for (const stream of streams) {
@@ -448,6 +453,7 @@ async function messageCreated(input: {
       chat: input.chat,
       message,
       reply,
+      threadAnchorSenderId,
       sourceChatId: input.sourceChatId,
     })
     if (!reason) continue
