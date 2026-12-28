@@ -129,6 +129,33 @@ describe("realtime update application", () => {
     })
   })
 
+  it("takes the date of the message it falls back to when older history is cleared", () => {
+    const db = new Db({ autoHydrate: false })
+    db.insert({ kind: DbObjectKind.Chat, id: threadChatId, title: "Thread", lastMsgId: messageId(42), date: 100 })
+    // Message 42 was sent from a device whose clock was behind, so the older message has the later date.
+    for (const [id, date] of [[41, 102], [42, 100]] as const) {
+      db.insert({ kind: DbObjectKind.Message, id: messageKey(threadChatId, messageId(id)), messageId: messageId(id), chatId: threadChatId, fromId: userId(7), date })
+    }
+
+    applyUpdates(db, [
+      Update.create({
+        update: {
+          oneofKind: "clearChatHistory",
+          clearChatHistory: {
+            target: { oneofKind: "peerId", peerId: chatPeer(801n) },
+            beforeDate: 101n,
+            deleteReplyThreads: false,
+            deletedChatIds: [],
+            orphanedChatIds: [],
+            detachedChatIds: [],
+          },
+        },
+      }),
+    ])
+
+    expect(db.get(db.ref(DbObjectKind.Chat, threadChatId))).toMatchObject({ lastMsgId: messageId(41), date: 102 })
+  })
+
   it("lets a pin go with its message, and with a message the server no longer has", () => {
     const db = new Db({ autoHydrate: false })
     const pins = () => db.get(db.ref(DbObjectKind.Chat, threadChatId))?.pinnedMessageIds

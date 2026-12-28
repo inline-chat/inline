@@ -326,7 +326,7 @@ export class Db {
       if (chat?.lastMsgId != null && parseInlineId<"message">(chat.lastMsgId, { positive: true }) != null) {
         const last = this.get(this.ref(DbObjectKind.Message, messageKey(chatId, chat.lastMsgId)))
         const lastGone = last ? last.date != null && last.date > 0 && last.date < beforeDate : (chat.date ?? 0) < beforeDate
-        if (lastGone) this.replace({ ...chat, lastMsgId: newestKept?.messageId })
+        if (lastGone) this.replace({ ...chat, lastMsgId: newestKept?.messageId, date: newestKept?.date ?? chat.date })
       }
     })
   }
