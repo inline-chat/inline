@@ -12,6 +12,7 @@ struct InlineIOSIntentsPackage: AppIntentsPackage {
 struct InlineShortcuts: AppShortcutsProvider {
   @MainActor
   static func registerNavigation(routerRegistry: IOSSceneRouterRegistry) {
+    InlineAppIntentsPackage.registerLookup()
     let navigation = InlineIntentNavigation { peer, accountID in
       routerRegistry.navigate(.chat(peer: peer), accountUserID: accountID)
     }
