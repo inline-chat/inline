@@ -408,6 +408,79 @@ pub(crate) fn report_bridge_log_error(target: &str, message: &str) {
     REPORTING.with(|reporting| reporting.set(false));
 }
 
+/// Targets that [`inline_relay::SignInTrouble`] logs on.
+const SIGN_IN_TARGET: &str = "::sign_in";
+
+/// Reports a warning that a bridge's sign-in has trouble: a page that
+/// changed, a renewal that failed. Each kind is its own issue. False when
+/// the line is about something else.
+pub(crate) fn report_bridge_sign_in(record: &log::Record<'_>) -> bool {
+    let Some(event) = sign_in_event(record) else {
+        return false;
+    };
+    capture_once_per_window(report_key(&event), event);
+    true
+}
+
+fn sign_in_event(record: &log::Record<'_>) -> Option<sentry::protocol::Event<'static>> {
+    let bridge = record.target().strip_suffix(SIGN_IN_TARGET)?;
+    if record.level() > log::Level::Warn {
+        return None;
+    }
+    let message = record.args().to_string();
+    Some(bridge_event(
+        &log_target_code(bridge),
+        "sign_in",
+        &log_message_code(&message),
+        None,
+        None,
+        Some(&message),
+        None,
+    ))
+}
+
+/// Reports sign-in trouble from a command, which logs nothing unless `-v` is
+/// given.
+#[cfg(any(feature = "muse", feature = "grokbot"))]
+pub(crate) fn report_sign_in_trouble_here() {
+    struct SignInOnly;
+    impl log::Log for SignInOnly {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() <= log::Level::Warn && metadata.target().ends_with(SIGN_IN_TARGET)
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            report_bridge_sign_in(record);
+        }
+        fn flush(&self) {}
+    }
+    if log::set_logger(&SignInOnly).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
+/// A connector (Muse, Grok Bot, Dot) has been down for half an hour.
+/// `reason` is its own words for it, as the service log has them.
+pub(crate) fn report_bridge_connector_down(target: &str, kind: &'static str, reason: &str) {
+    let event = connector_down_event(target, kind, reason);
+    capture_once_per_window(report_key(&event), event);
+}
+
+fn connector_down_event(
+    target: &str,
+    kind: &'static str,
+    reason: &str,
+) -> sentry::protocol::Event<'static> {
+    bridge_event(
+        &log_target_code(target),
+        "connector_down",
+        kind,
+        Some(&log_message_code(reason)),
+        None,
+        Some(reason),
+        None,
+    )
+}
+
 /// `inline::bridge::v2` → `inline_bridge_v2`.
 fn log_target_code(target: &str) -> String {
     let code: String = target
@@ -491,6 +564,20 @@ fn capture_bridge_event(
     failure_text: Option<&str>,
     limit: Option<BridgeRuntimeLimit>,
 ) {
+    let event = bridge_event(target, phase, failure, detail, attempt, failure_text, limit);
+    capture_once_per_window(report_key(&event), event);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bridge_event(
+    target: &str,
+    phase: &str,
+    failure: &str,
+    detail: Option<&str>,
+    attempt: Option<u32>,
+    failure_text: Option<&str>,
+    limit: Option<BridgeRuntimeLimit>,
+) -> sentry::protocol::Event<'static> {
     let mut event = sentry::protocol::Event {
         message: Some(BRIDGE_RUNTIME_MESSAGE.into()),
         level: sentry::Level::Error,
@@ -524,8 +611,7 @@ fn capture_bridge_event(
             .extra
             .insert("limit_maximum".into(), limit.maximum.into());
     }
-    let key = report_key(&event);
-    capture_once_per_window(key, event);
+    event
 }
 
 /// Groups by the same fields as the Sentry fingerprint plus the detail tag
@@ -1689,6 +1775,54 @@ mod tests {
             unsafe_detail.tags.get("detail").map(String::as_str),
             Some("unknown")
         );
+    }
+
+    #[test]
+    fn sign_in_trouble_is_an_issue_of_its_own_per_kind() {
+        let event = |level, target: &str, line: &str| {
+            sign_in_event(
+                &log::Record::builder()
+                    .level(level)
+                    .target(target)
+                    .args(format_args!("{line}"))
+                    .build(),
+            )
+            .map(allowlisted_event)
+        };
+        let warn = log::Level::Warn;
+        let muse = "inline::bridge::muse::sign_in";
+        let line = "renewal not offered: loads 2, buttons 5, one-tap 0";
+        let renewal = event(warn, muse, line).unwrap();
+        let rehearsal = event(warn, muse, "rehearsal met a changed label: loads 1").unwrap();
+        assert_eq!(
+            renewal.message.as_deref(),
+            Some(
+                "Inline CLI bridge runtime failed: sign_in: renewal_not_offered (inline_bridge_muse)"
+            )
+        );
+        assert_eq!(rehearsal.tags["failure"], "rehearsal_met_a_changed_label");
+        assert_ne!(renewal.fingerprint, rehearsal.fingerprint);
+        // The counts come along, to see how the page changed.
+        assert_eq!(renewal.extra["failure_text"], line);
+        // A retry's debug line, and another line of the same bridge.
+        assert!(event(log::Level::Debug, muse, line).is_none());
+        assert!(event(warn, "inline::bridge::muse", line).is_none());
+    }
+
+    #[test]
+    fn a_connector_that_stays_down_says_which_and_why() {
+        let event = allowlisted_event(connector_down_event(
+            "inline::bridge::grokbot",
+            "signed_out",
+            "Grok Bot sign-in needed: grok.com refused the session (HTTP 401)",
+        ));
+        assert_eq!(
+            event.message.as_deref(),
+            Some(
+                "Inline CLI bridge runtime failed: connector_down: signed_out (inline_bridge_grokbot)"
+            )
+        );
+        assert_eq!(event.tags["detail"], "grok_bot_sign_in_needed");
     }
 
     #[test]

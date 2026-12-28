@@ -253,7 +253,7 @@ impl DotsConnector {
         emit(
             &events,
             ConnectorEvent::Health(if room.paused {
-                ConnectorHealth::Degraded("your Dot is paused".into())
+                ConnectorHealth::Degraded(PAUSED.into())
             } else {
                 ConnectorHealth::Ready
             }),
@@ -1083,6 +1083,9 @@ fn is_bare_not_found(error: &DotsError) -> bool {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+
+/// The health of a Dot its owner paused: connected, but it won't answer.
+pub const PAUSED: &str = "your Dot is paused";
 
 /// Maps client errors onto the relay's delivery semantics. `sending` marks
 /// a message POST, where a timeout or 5xx leaves delivery uncertain.

@@ -91,6 +91,15 @@ Implemented in `src/telemetry.rs`.
   IDs, paths, request bodies, stack traces, breadcrumbs, session tracking.
 - Bridge `error!` log lines are forwarded too, grouped by log target
   (`report_bridge_log_error`).
+- Sign-in trouble in Muse, Grok Bot and Dot (phase `sign_in`): every warning on
+  a `…::sign_in` log target (`inline_relay::SignInTrouble`), one issue per kind.
+  It carries fixed words and counts (buttons, fields, page loads), never page
+  text, cookies or tokens. The kinds are the first arguments of
+  `SignInTrouble::note` and the `trouble` codes in `crates/muse/src/browser.rs`.
+  `rehearsal_*` comes from Muse's daily check that it could sign back in, so it
+  arrives before anyone is signed out.
+- A Muse, Grok Bot or Dot that has been down for 30 minutes (phase
+  `connector_down`), once per time it goes down, with the connector's reason.
 - Not reported (`command_failure_is_reportable`): `invalid_args`,
   `not_authenticated`, `sign_in_required`, `setup_cancelled`,
   `confirmation_required`, websocket and realtime connection errors, network

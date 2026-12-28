@@ -27,6 +27,7 @@ use inline_relay::{
 use sha2::{Digest, Sha256};
 
 use super::account::ProviderInstallationConfig;
+use super::connector_watch::ConnectorWatch;
 use super::helpers::interaction_random_id;
 use super::supervisor::{ProviderConnectionLease, ProviderReadiness};
 
@@ -1101,6 +1102,8 @@ pub(crate) async fn serve_relay(
     };
     let mut health = relay.health();
     report(&health.borrow());
+    let mut watch = ConnectorWatch::default();
+    watch.observe(health.borrow().connector.as_ref());
     let mut remote_delay = Duration::from_secs(3);
     // Per unacknowledged delivery: failed tries and when the first failed.
     let mut failures: std::collections::HashMap<u64, (u32, tokio::time::Instant)> =
@@ -1140,7 +1143,12 @@ pub(crate) async fn serve_relay(
                         remote_delay = Duration::from_secs(3);
                     }
                     report(&health.borrow());
+                    watch.observe(health.borrow().connector.as_ref());
                 }
+            }
+            (kind, reason) = watch.overdue() => {
+                log::warn!(target: target, "{at}down for half an hour");
+                crate::telemetry::report_bridge_connector_down(target, kind, &reason);
             }
             event = best_effort.recv() => {
                 if let Ok(event @ ClientEvent::Typing { .. }) = event
