@@ -1,13 +1,15 @@
 import Auth
 import Foundation
+import GRDB
 import InlineNotificationFence
 import InlineProtocol
+import Logger
 import RealtimeV2
 import Synchronization
 @preconcurrency import UserNotifications
 
 /// Runs what was pressed or typed on a notification, without opening the chat: a bot's button, or
-/// a reply on macOS. What came of it, a failure or the bot's answer, arrives as a new notification
+/// a reply. What came of it, a failure or the bot's answer, arrives as a new notification
 /// that opens the chat.
 public enum NotificationButtonRunner {
   public static let timeout: Duration = .seconds(20)
@@ -152,8 +154,7 @@ public enum NotificationButtonRunner {
     guard let peer = await target.resolvePeer(fetchIfMissingFor: account),
           let reply = replyTransaction(text: text, entities: entities, target: target, peer: peer),
           let messageID = reply.context.replyToMsgId,
-          MessageNotificationAccount.isCurrent(account),
-          await Api.realtime.sendQueuedIfAccepted(reply) != nil
+          await queue(reply, account: account)
     else { return false }
     // Answering a message means it was read, as when replying in the chat.
     UnreadManager.shared.readVisible(
@@ -162,6 +163,76 @@ public enum NotificationButtonRunner {
       highestVisibleIncomingID: messageID
     )
     return true
+  }
+
+  private static func queue(_ reply: SendMessageTransaction, account: AuthAccountMutationToken) async -> Bool {
+    guard MessageNotificationAccount.isCurrent(account) else { return false }
+    return await Api.realtime.sendQueuedIfAccepted(reply) != nil
+  }
+
+  public enum ReplyOutcome: Equatable, Sendable {
+    /// The server has it.
+    case sent
+    /// In the chat, but not sent: the server refused it, or there was no connection in time. A
+    /// refused one offers Retry there, the other goes out when the app next connects.
+    case unsentInChat(temporaryMessageID: Int64)
+    /// Not in the chat either.
+    case notQueued
+  }
+
+  /// `sendReply` for iOS, which suspends the app soon after a reply: waits until the server has the
+  /// message. Queued before connecting, so a reply typed offline isn't lost.
+  public static func sendReplyAndWait(
+    text: String,
+    entities: MessageEntities?,
+    target: MessageNotificationTarget,
+    account: AuthAccountMutationToken,
+    timeout: Duration = timeout
+  ) async -> ReplyOutcome {
+    guard let peer = await target.resolvePeer(),
+          let reply = replyTransaction(text: text, entities: entities, target: target, peer: peer),
+          let messageID = reply.context.replyToMsgId
+    else { return .notQueued }
+    let temporaryMessageID = reply.context.temporaryMessageId
+    let queued = Mutex(await queue(reply, account: account))
+    do {
+      return try await Api.realtime.withUserInitiatedConnection(accountToken: account, timeout: timeout) { realtime in
+        if !queued.withLock({ $0 }) {
+          // The app was still starting, or doesn't have this chat yet.
+          _ = try await realtime.send(.getChat(peer: peer), expectedAccount: account)
+          let accepted = await queue(reply, account: account)
+          queued.withLock { $0 = accepted }
+          guard accepted else { return .notQueued }
+        }
+        // Answering a message means it was read. Asked of the server: a suspended app doesn't have
+        // the message it was woken for yet, and `UnreadManager` reads only what is stored here.
+        _ = try? await realtime.send(.readMessages(peerId: peer, maxId: messageID), expectedAccount: account)
+        return await outcome(temporaryMessageID: temporaryMessageID, in: AppDatabase.shared.reader)
+      }
+    } catch {
+      return queued.withLock { $0 } ? .unsentInChat(temporaryMessageID: temporaryMessageID) : .notQueued
+    }
+  }
+
+  /// Waits for a reply that was `unsentInChat`. False when it can't go out by itself.
+  public static func isSentLater(temporaryMessageID: Int64) async -> Bool {
+    await outcome(temporaryMessageID: temporaryMessageID, in: AppDatabase.shared.reader) == .sent
+  }
+
+  /// Follows a queued message until the server's copy takes its place or it fails.
+  static func outcome(temporaryMessageID: Int64, in reader: any DatabaseReader) async -> ReplyOutcome {
+    let outcomes = ValueObservation.tracking { db -> ReplyOutcome? in
+      guard let message = try Message.pending(db, temporaryId: temporaryMessageID) else { return .sent }
+      return message.status == .failed ? .unsentInChat(temporaryMessageID: temporaryMessageID) : nil
+    }
+    do {
+      for try await outcome in outcomes.values(in: reader) {
+        if let outcome { return outcome }
+      }
+    } catch {
+      Log.shared.error("Failed to follow a notification reply", error: error)
+    }
+    return .unsentInChat(temporaryMessageID: temporaryMessageID)
   }
 
   /// Whether `userInfo` belongs to a `Notice`. The app shows those whatever it has open.
@@ -195,7 +266,7 @@ public enum NotificationButtonRunner {
     let subtitle: String
     private(set) var body: String
     let threadIdentifier: String
-    let requestIdentifier: String
+    public let requestIdentifier: String
     /// Only the routing keys, as strings: enough to open the chat when tapped, plus the mark
     /// `isNotice` reads. Without the message, so reading the chat elsewhere doesn't take away the
     /// only copy of an unsent reply, which `unsentReply(in:)` reads.
@@ -206,10 +277,16 @@ public enum NotificationButtonRunner {
       self.init(quoting: buttonTitle, original: original, requestIdentifier: requestIdentifier)
     }
 
-    /// Quotes the reply and keeps it whole, so it isn't lost with its notification.
-    public init(unsent text: String, original: UNNotificationContent, requestIdentifier: String) {
+    /// Quotes the reply and keeps it whole, so it isn't lost with its notification. Not when the
+    /// chat has it: there it is retried, and a copy in the compose field could be sent twice.
+    public init(
+      unsent text: String,
+      isInChat: Bool = false,
+      original: UNNotificationContent,
+      requestIdentifier: String
+    ) {
       self.init(quoting: text, original: original, requestIdentifier: requestIdentifier)
-      userInfo[unsentReplyKey] = text
+      if !isInChat { userInfo[unsentReplyKey] = text }
     }
 
     private init(quoting unsent: String?, original: UNNotificationContent, requestIdentifier: String) {

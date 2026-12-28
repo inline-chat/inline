@@ -30,8 +30,7 @@ public enum NotificationButtons {
   /// The server's limits, so both platforms read the same buttons.
   public static let maximumTitleLength = 64
   public static let maximumIDLength = 128
-  /// macOS: a text field in the notification that sends without opening the chat.
-  /// iOS: opens the chat with the message set as the reply target and the composer focused.
+  /// A text field in the notification that sends without opening the chat.
   public static let replyActionIdentifier = "inline.reply"
   /// Category for message notifications without bot buttons: Reply only.
   public static let messageCategoryIdentifier = "inline.message"
@@ -129,10 +128,14 @@ public enum NotificationButtons {
       textInputPlaceholder: String(localized: "Message")
     )
     #else
-    UNNotificationAction(
+    // Sends from a locked iPhone too, as other chat apps do.
+    UNTextInputNotificationAction(
       identifier: replyActionIdentifier,
       title: String(localized: "Reply"),
-      options: [.foreground]
+      options: [],
+      icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
+      textInputButtonTitle: String(localized: "Send"),
+      textInputPlaceholder: String(localized: "Message")
     )
     #endif
   }
