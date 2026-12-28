@@ -92,20 +92,19 @@ describe("message albums", () => {
     expect(plain?.groupedId).toBeNull()
   })
 
-  test("history pages never end inside an album", async () => {
+  test("a history page never has more messages than asked, also when it ends inside an album", async () => {
     const user = await createUser("album-history")
-    const other = await createUser("album-history-other")
     const { chat, peerId } = await selfChat(user)
-    // 1..10, where 4..7 are one album from `user`; 8 is another sender with the same id (not the album).
+    // Apps refuse a page longer than they asked for, and stop loading there. 1..10, where 4..7 are one album.
     for (let messageId = 1; messageId <= 10; messageId++) {
       await testUtils.createTestMessage({
         messageId,
         chatId: chat.id,
-        fromId: messageId === 8 ? other.id : user.id,
+        fromId: user.id,
         text: `m${messageId}`,
       })
     }
-    for (const messageId of [4, 5, 6, 7, 8]) {
+    for (const messageId of [4, 5, 6, 7]) {
       await db
         .update(messages)
         .set({ groupedId: 77n })
@@ -115,23 +114,19 @@ describe("message albums", () => {
     const context = contextFor(user)
     const ids = (result: Awaited<ReturnType<typeof getChatHistory>>) => result.messages.map((m) => Number(m.id))
 
-    // Latest page ends at 6, inside the album: 5 and 4 come with it.
-    expect(ids(await getChatHistory({ peerId, limit: 5 }, context))).toEqual([10, 9, 8, 7, 6, 5, 4])
-    // An older page ending exactly at the album's first message adds nothing.
+    expect(ids(await getChatHistory({ peerId, limit: 5 }, context))).toEqual([10, 9, 8, 7, 6])
+    // The next page brings the rest of the album.
     expect(ids(await getChatHistory({ peerId, beforeId: 6n, mode: "older", limit: 2 }, context))).toEqual([5, 4])
-    // A newer page cut at 5 brings 6 and 7, but not 8 (another sender).
-    expect(ids(await getChatHistory({ peerId, afterId: 3n, mode: "newer", limit: 2 }, context))).toEqual([7, 6, 5, 4])
-    // Around completes both edges.
+    expect(ids(await getChatHistory({ peerId, beforeId: 8n, mode: "older", limit: 2 }, context))).toEqual([7, 6])
+    expect(ids(await getChatHistory({ peerId, afterId: 3n, mode: "newer", limit: 2 }, context))).toEqual([5, 4])
     expect(
       ids(
         await getChatHistory(
-          { peerId, anchorId: 6n, mode: "around", beforeLimit: 0, afterLimit: 0, includeAnchor: true },
+          { peerId, anchorId: 6n, mode: "around", beforeLimit: 1, afterLimit: 0, includeAnchor: true },
           context,
         ),
       ),
-    ).toEqual([7, 6, 5, 4])
-    // A page not touching an album is unchanged.
-    expect(ids(await getChatHistory({ peerId, beforeId: 4n, mode: "older", limit: 2 }, context))).toEqual([3, 2])
+    ).toEqual([6, 5])
   })
 
   test("only the first message of an album has no earlier member", async () => {
