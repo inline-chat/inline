@@ -417,6 +417,87 @@ struct NextMessageViewDeviceTests {
     #expect(problems.isEmpty, "\(problems.joined(separator: "\n"))")
   }
 
+  @Test("A tap on an emoji in the text finds it, whole; words, links and blank space find nothing")
+  func emojiTapTargets() throws {
+    let stage = try Stage()
+    defer { stage.close() }
+    let cases: [(text: String, emojis: Set<String>)] = [
+      ("Shipped 🎉 thanks 👍🏽 all", ["🎉", "👍🏽"]),
+      ("عالی بود 👩🏽‍💻 ممنون 🇮🇷", ["👩🏽‍💻", "🇮🇷"]),
+      ("🔥", ["🔥"]),
+      ("🎉👍🔥", ["🎉", "👍", "🔥"]),
+      ("Done ✔ 1 of 2 #ship", []),
+      ("No emoji here", []),
+    ]
+    for (index, testCase) in cases.enumerated() {
+      for outgoing in [true, false] {
+        let view = MessageView()
+        stage.root.addSubview(view)
+        defer { view.removeFromSuperview() }
+        let id = Int64(7_000 + index * 2 + (outgoing ? 1 : 0))
+        var message = Self.message(id, testCase.text, outgoing: outgoing, reactions: 0)
+        stage.apply(message, to: view, width: stage.window.bounds.width, motion: .immediate)
+        view.layoutIfNeeded()
+        var found = Set<String>()
+        var hits = 0, points = 0
+        for x in stride(from: 0, to: view.bounds.width, by: 3) {
+          for y in stride(from: 0, to: view.bounds.height, by: 3) {
+            points += 1
+            guard let emoji = view.reactionEmoji(at: CGPoint(x: x, y: y)) else { continue }
+            hits += 1
+            found.insert(emoji)
+          }
+        }
+        #expect(found == testCase.emojis, "\(testCase.text): \(found)")
+        // Only the glyphs take the tap, never the bubble around them.
+        #expect(Double(hits) < Double(points) * 0.5, "\(testCase.text): \(hits) of \(points)")
+
+        message.message.status = .sending
+        stage.apply(message, to: view, width: stage.window.bounds.width, motion: .immediate)
+        #expect(view.reactionEmoji(at: CGPoint(x: view.textView.frame.midX, y: view.textView.frame.midY)) == nil)
+      }
+    }
+  }
+
+  @Test("Tapping an emoji only ever adds it: once it's yours, the tap does nothing")
+  func emojiTapOnlyAdds() {
+    let previousMutation = MessageViewActions.debugReactionMutation
+    let previousUser = MessageViewContent.debugCurrentUserId
+    let defaults = UserDefaults.standard
+    let usageKey = "chat.inline.reactionPicker.emojiUsageCounts.v1"
+    let usage = defaults.object(forKey: usageKey)
+    defer {
+      MessageViewActions.debugReactionMutation = previousMutation
+      MessageViewContent.debugCurrentUserId = previousUser
+      if let usage { defaults.set(usage, forKey: usageKey) } else { defaults.removeObject(forKey: usageKey) }
+    }
+    let me: Int64 = 77
+    MessageViewContent.debugCurrentUserId = me
+    var sent: [String] = []
+    MessageViewActions.debugReactionMutation = { adds, emoji, _, _ in sent.append((adds ? "+" : "-") + emoji) }
+
+    var message = Self.message(7_100, "Shipped 🎉", outgoing: false, reactions: 0)
+    func reaction(_ emoji: String, by user: Int64) -> FullReaction {
+      FullReaction(
+        reaction: Reaction(
+          messageId: message.message.messageId, userId: user, emoji: emoji, date: message.message.date,
+          chatId: message.message.chatId
+        ),
+        userInfo: nil
+      )
+    }
+    message.reactions = [reaction("🎉", by: Self.reactor.id), reaction("👍", by: me)]
+    MessageViewActions.addReaction("🎉", on: message)
+    #expect(sent == ["+🎉"])
+    message.reactions.append(reaction("🎉", by: me))
+    MessageViewActions.addReaction("🎉", on: message)
+    #expect(sent == ["+🎉"])
+    message.reactions = []
+    message.message.status = .failed
+    MessageViewActions.addReaction("🎉", on: message)
+    #expect(sent == ["+🎉"])
+  }
+
   @Test("Hundreds of reaction toggles, many mid-flight, always settle where the plan says and stay tappable")
   func reactionChurn() async throws {
     let stage = try Stage()

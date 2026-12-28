@@ -1385,7 +1385,7 @@ public class ChatContainerView: UIView {
   }
 
   /// The field at the bottom of the chat, the composer's or search's, has the keyboard.
-  private var isBottomFieldFocused: Bool {
+  var isBottomFieldFocused: Bool {
     composeView.textView.isFirstResponder || search?.bar.isFieldFocused == true
   }
 

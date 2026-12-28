@@ -35,6 +35,14 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     gesture.numberOfTapsRequired = 2
     return gesture
   }()
+  /// Adds the tapped emoji as a reaction, once the tap can no longer become a double tap.
+  private lazy var emojiTap: UITapGestureRecognizer = {
+    let gesture = UITapGestureRecognizer(target: self, action: #selector(handleEmojiTap))
+    gesture.require(toFail: bubbleDoubleTap)
+    return gesture
+  }()
+  /// The emoji under the last touch and its message, kept from touch-down: rows can move while the tap waits.
+  private var pressedEmoji: (messageId: Int64, emoji: String)?
   private lazy var linkLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLinkLongPress(_:)))
 
   var spaceId: Int64?
@@ -80,7 +88,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     bubbleContentView.addSubview(bubbleView)
     bubbleContentView.addSubview(textView)
     bubbleContentView.addSubview(timeView)
-    for gesture in [textTap, bubbleDoubleTap, linkLongPress] {
+    for gesture in [textTap, bubbleDoubleTap, emojiTap, linkLongPress] {
       gesture.delegate = self
       addGestureRecognizer(gesture)
     }
@@ -737,12 +745,25 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     return MessageViewActions.linkURL(in: text, at: index)
   }
 
+  /// The emoji in the text under a point that a tap adds as a reaction. Links, mentions and code keep their own tap.
+  func reactionEmoji(at point: CGPoint) -> String? {
+    guard let message = content?.message, MessageViewActions.canReact(to: message),
+          let (text, index) = textHit(at: point), !MessageViewActions.isInteractive(text, at: index)
+    else { return nil }
+    return ReactionPickerEmojis.messageEmoji(in: text.string, at: index)
+  }
+
   // MARK: - Interaction
 
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
     if gestureRecognizer === textTap {
       guard let (text, index) = textHit(at: gestureRecognizer.location(in: self)) else { return false }
       return MessageViewActions.isInteractive(text, at: index)
+    }
+    if gestureRecognizer === emojiTap {
+      // The finger also has to lift from the emoji it touched.
+      guard let pressedEmoji else { return false }
+      return reactionEmoji(at: gestureRecognizer.location(in: self)) == pressedEmoji.emoji
     }
     if gestureRecognizer === linkLongPress {
       return linkURL(at: gestureRecognizer.location(in: self)) != nil
@@ -767,7 +788,20 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       }
       view = current.superview
     }
+    if gestureRecognizer === emojiTap {
+      pressedEmoji = nil
+      guard !MessageViewActions.isTapTaken(on: self), let message = content?.message,
+            let emoji = reactionEmoji(at: touch.location(in: self))
+      else { return false }
+      pressedEmoji = (message.id, emoji)
+    }
     return true
+  }
+
+  @objc private func handleEmojiTap() {
+    guard let pressedEmoji, let message = content?.message, message.id == pressedEmoji.messageId else { return }
+    self.pressedEmoji = nil
+    MessageViewActions.addReaction(pressedEmoji.emoji, on: message)
   }
 
   @objc private func handleBubbleDoubleTap() {
