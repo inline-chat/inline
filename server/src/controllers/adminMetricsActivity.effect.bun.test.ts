@@ -23,6 +23,8 @@ describe("admin calendar activity", () => {
         { email: "deleted@metrics.test", date: midnight, deleted: true },
         { email: "future@metrics.test", date: snapshot },
         { email: "system-only@metrics.test", date: new Date("2025-01-01T00:00:00Z") },
+        { email: "deleted-bot@metrics.test", date: midnight, bot: true, deleted: true },
+        { email: "system-only-bot@metrics.test", date: midnight, bot: true },
       ])
       .returning()
     const [chat] = await db.insert(chats).values({ type: "thread", date: midnight }).returning()
@@ -40,6 +42,16 @@ describe("admin calendar activity", () => {
         date: midnight,
         systemMessageEncrypted: Buffer.from("structural"),
       },
+      { chatId: chat!.id, messageId: 8, fromId: people[2]!.id, date: new Date("2026-03-01T02:00:00Z") },
+      { chatId: chat!.id, messageId: 9, fromId: people[2]!.id, date: snapshot },
+      { chatId: chat!.id, messageId: 10, fromId: people[6]!.id, date: midnight },
+      {
+        chatId: chat!.id,
+        messageId: 11,
+        fromId: people[7]!.id,
+        date: midnight,
+        systemMessageEncrypted: Buffer.from("structural"),
+      },
     ])
     const metrics = await getAppMetrics(snapshot)
     expect(() => Schema.decodeUnknownSync(AdminAppMetrics)(metrics)).not.toThrow()
@@ -47,6 +59,7 @@ describe("admin calendar activity", () => {
     expect(metrics.dailyActivity.at(-1)).toEqual({
       date: midnight.toISOString(),
       activeUsers: 1,
+      activeBots: 1,
       messages: 2,
       newUsers: 1,
       threads: 1,
@@ -54,6 +67,7 @@ describe("admin calendar activity", () => {
     expect(metrics.dailyActivity.at(-2)).toMatchObject({
       date: "2026-02-28T00:00:00.000Z",
       activeUsers: 1,
+      activeBots: 0,
       messages: 1,
       newUsers: 1,
     })
