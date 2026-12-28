@@ -10,12 +10,15 @@
 
 use std::future::Future;
 
+use inline_relay::SignInTrouble;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use super::card::{self, PAGE_STATE_JS, PageState, press_card, press_other_account};
 use super::{
-    Chrome, LOG, MUSE_URL, ONE_TAP_JS, PAGE_STATE_JS, PROFILE_LOCK_WAIT, PageState, ProfileLock,
-    UNAVAILABLE_HINT, next_socket, one_tap_marker, page_value,
+    Chrome, LOG, MAX_PRESSES, PRESS_AGAIN, PROFILE_LOCK_WAIT, ProfileLock, SIGN_IN_LOG,
+    SIGNED_OUT_SETTLE, SignedIn, UNAVAILABLE_HINT, next_socket, page_value,
+    press_limit::PressLimit,
 };
 use crate::browser::BrowserConfig;
 use crate::error::{MuseError, MuseResult};
@@ -34,6 +37,9 @@ const SUBMIT_GRACE: Duration = Duration::from_millis(1500);
 const PAGE_SETTLE: Duration = Duration::from_secs(3);
 /// How long muse.ai's error page has to stay before sign-in gives up.
 const UNAVAILABLE_FOR: Duration = Duration::from_secs(30);
+/// How long a pressed remembered account gets to sign in before the form for
+/// another account is opened instead.
+const CARD_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 45 });
 /// How often the page is checked during `SUBMIT_GRACE`.
 const GRACE_POLL: Duration = Duration::from_millis(100);
 /// Answers per field before giving up.
@@ -64,7 +70,7 @@ pub struct SignInAsk {
 
 /// Reads the sign-in form. Returns field kinds, flags and two short lines
 /// (a hint about the code and an error), never the rest of the page.
-const FORM_JS: &str = r#"(() => {
+pub(super) const FORM_JS: &str = r#"(() => {
   const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
     && getComputedStyle(el).visibility !== 'hidden';
   const describe = el => [el.getAttribute('aria-label'), el.placeholder, el.name, el.id,
@@ -99,8 +105,7 @@ const FORM_JS: &str = r#"(() => {
   const frames = [...document.querySelectorAll('iframe')].map(f => f.src || '');
   const captcha = frames.some(s => /captcha|arkose|funcaptcha|challenge/i.test(s))
     || lines.some(l => /security check|not a robot|captcha/i.test(l));
-  const heading = (document.querySelector('h1,h2,[role=heading]') || {}).innerText || null;
-  return { fields, note, error, captcha, heading: heading && heading.trim().slice(0, 120) };
+  return { fields, note, error, captcha };
 })()"#;
 
 /// Clears every visible input of `kind` and focuses the first one.
@@ -202,7 +207,6 @@ struct Form {
     note: Option<String>,
     error: Option<String>,
     captcha: bool,
-    heading: Option<String>,
 }
 
 impl Form {
@@ -231,7 +235,6 @@ impl Form {
                 .get("captcha")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            heading: line("heading"),
         }
     }
 
@@ -273,7 +276,7 @@ fn field_key(field: SignInField) -> &'static str {
 /// profile then holds a muse.ai session the bridge can use).
 ///
 /// `ask` returning an error (or an empty answer) cancels the sign-in.
-pub async fn sign_in_in_terminal<F, Fut>(config: &BrowserConfig, mut ask: F) -> MuseResult<()>
+pub async fn sign_in_in_terminal<F, Fut>(config: &BrowserConfig, mut ask: F) -> MuseResult<SignedIn>
 where
     F: FnMut(SignInAsk) -> Fut,
     Fut: Future<Output = MuseResult<String>>,
@@ -283,16 +286,15 @@ where
     let result = async {
         chrome.attach_page().await?;
         chrome.call("Network.enable", json!({})).await?;
-        chrome
-            .send("Page.navigate", json!({ "url": MUSE_URL }), true)
-            .await?;
-        drive(&mut chrome, &mut ask).await
+        chrome.open_muse().await?;
+        drive(&mut chrome, &mut ask).await?;
+        Ok(SignedIn::read(&mut chrome).await)
     }
     .await;
     chrome.close().await;
     if result.is_ok() {
         // A fresh sign-in comes with a fresh remembered-device token.
-        let _ = tokio::fs::remove_file(one_tap_marker(&config.profile_dir)).await;
+        PressLimit::new(&config.profile_dir).clear();
     }
     result
 }
@@ -311,21 +313,31 @@ where
     // The field last answered, when, and the error the page showed before it.
     let mut last_answer: Option<(SignInField, Instant, Option<String>)> = None;
     let mut tries = [0u32; 3];
-    let mut tapped = false;
-    let mut form = Form::default();
+    // The remembered account's "Log in": how often it was pressed, and when.
+    let mut presses = 0;
+    let mut pressed_at: Option<Instant> = None;
+    // When a signed-out page without a form showed up, until something is
+    // done about it.
+    let mut formless_since: Option<Instant> = None;
+    let mut loaded_again = false;
+    let mut page = Value::Null;
     loop {
         if chrome.exited() {
             return Err(MuseError::Connect("Chrome stopped during sign-in".into()));
         }
         if Instant::now() > step_deadline {
-            let shows = form
-                .heading
-                .as_deref()
-                .map(|h| format!(" (muse.ai shows \"{h}\")"))
-                .unwrap_or_default();
-            return Err(MuseError::NeedsLogin(format!(
-                "muse.ai did not move on to the next step in time{shows}"
-            )));
+            SignInTrouble::new(SIGN_IN_LOG).note(
+                "terminal sign-in got stuck",
+                format!(
+                    "presses {presses}, answers {}, {}",
+                    tries.iter().sum::<u32>(),
+                    PageState::shape(&page)
+                ),
+            );
+            // Not what the page showed: a failed setup is reported with this.
+            return Err(MuseError::NeedsLogin(
+                "muse.ai did not move on to the next step in time".into(),
+            ));
         }
         // The sign-in can move to another tab (rare); follow it.
         if !chrome.follow_page().await? {
@@ -342,7 +354,7 @@ where
         let Some(value) = page_value(chrome, FORM_JS).await else {
             continue;
         };
-        form = Form::from_value(&value);
+        let form = Form::from_value(&value);
         if form.captcha {
             return Err(MuseError::NeedsLogin(
                 "muse.ai asked for a security check that needs a browser window; sign in \
@@ -352,13 +364,12 @@ where
             ));
         }
         let Some(field) = form.next_field() else {
-            let state = page_value(chrome, PAGE_STATE_JS)
-                .await
-                .map(|value| PageState::from_value(&value));
+            page = page_value(chrome, PAGE_STATE_JS).await.unwrap_or(page);
+            let state = PageState::from_value(&page);
             // Muse's error page also flashes by while a new sign-in sets up
             // its session, so only one that stays means muse.ai can't be
             // used from here (a proxy might help).
-            if state == Some(PageState::Unavailable) {
+            if state == PageState::Unavailable {
                 let since = *unavailable_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= UNAVAILABLE_FOR {
                     return Err(MuseError::Unavailable(UNAVAILABLE_HINT.into()));
@@ -369,16 +380,44 @@ where
             // The remembered account ("Remember this device") is offered as a
             // one-tap card; pressing it signs in without a code, or moves on
             // to a code field.
-            if !tapped
-                && state == Some(PageState::OneTap)
-                && page_value(chrome, ONE_TAP_JS)
-                    .await
-                    .and_then(|v| v.as_bool())
-                    == Some(true)
+            if state == PageState::OneTap
+                && presses < MAX_PRESSES
+                && pressed_at.is_none_or(|at| at.elapsed() >= PRESS_AGAIN)
+                && press_card(chrome, true).await.found()
             {
-                tapped = true;
-                step_deadline = Instant::now() + STEP_TIMEOUT;
-                next_check = Instant::now() + Duration::from_secs(5);
+                presses += 1;
+                pressed_at = Some(Instant::now());
+                if presses == 1 {
+                    step_deadline = Instant::now() + STEP_TIMEOUT;
+                    formless_since = None;
+                }
+                next_check = Instant::now() + Duration::from_secs(5).min(PRESS_AGAIN);
+                continue;
+            }
+            // Signed out without a form. The card can only be pressed once
+            // the page was loaded in the last ten minutes, so a first load
+            // may need a second. When the card doesn't sign in either, "Use
+            // another account" leads to the form: the person is here to
+            // answer it.
+            if matches!(state, PageState::OneTap | PageState::SignedOut) && last_answer.is_none() {
+                let since = *formless_since.get_or_insert_with(Instant::now);
+                let patience = if presses > 0 {
+                    CARD_PATIENCE
+                } else {
+                    SIGNED_OUT_SETTLE
+                };
+                if since.elapsed() >= patience {
+                    formless_since = None;
+                    next_check = Instant::now() + Duration::from_secs(3);
+                    if presses == 0 && !loaded_again {
+                        loaded_again = true;
+                        chrome.open_muse().await?;
+                    } else if card::has_card(&page) && press_other_account(chrome).await {
+                        step_deadline = Instant::now() + STEP_TIMEOUT;
+                    }
+                }
+            } else {
+                formless_since = None;
             }
             continue;
         };
@@ -531,6 +570,7 @@ async fn fill(chrome: &mut Chrome, field: SignInField, answer: &str) -> MuseResu
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{Ask, Plays, REMEMBERED, SIGNED_IN, card_page, played_chrome};
     use super::*;
 
     #[test]
@@ -567,8 +607,62 @@ mod tests {
     #[test]
     fn keeps_page_lines_short() {
         let long = "x".repeat(500);
-        let form = Form::from_value(&json!({ "fields": {}, "error": long, "heading": "  " }));
+        let form = Form::from_value(&json!({ "fields": {}, "error": long, "note": "  " }));
         assert_eq!(form.error.map(|e| e.len()), Some(200));
-        assert_eq!(form.heading, None);
+        assert_eq!(form.note, None);
+    }
+
+    /// Signs in on a played muse.ai where the person cancels at the first
+    /// question. Returns what was asked and how it ended.
+    async fn cancelled_sign_in(
+        page: impl FnMut(u32, Ask) -> Plays + Send + 'static,
+    ) -> (Vec<SignInField>, MuseResult<()>, u32) {
+        let (mut chrome, loads) = played_chrome(REMEMBERED, page);
+        let mut asked = Vec::new();
+        let result = drive(&mut chrome, &mut |ask: SignInAsk| {
+            asked.push(ask.field);
+            async { Ok(String::new()) }
+        })
+        .await;
+        (
+            asked,
+            result,
+            loads.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_remembered_account_that_does_not_sign_in_leads_to_the_form() {
+        // Pressed without effect; not offered even after a second load.
+        for (one_tap, expected_loads) in [(true, 0), (false, 1)] {
+            let mut form = false;
+            let (asked, result, loads) = cancelled_sign_in(move |_, ask| {
+                Plays::Value(match ask {
+                    Ask::PressCard => json!("named"),
+                    Ask::OtherAccount => {
+                        form = true;
+                        json!(true)
+                    }
+                    Ask::Form if form => json!({ "fields": { "contact": { "count": 1 } } }),
+                    Ask::Form => json!({ "fields": {} }),
+                    _ => card_page(one_tap),
+                })
+            })
+            .await;
+            assert_eq!(asked, [SignInField::Contact], "one-tap {one_tap}");
+            assert!(result.unwrap_err().to_string().contains("cancelled"));
+            assert_eq!(loads, expected_loads);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_remembered_account_signs_in_without_a_question() {
+        let (asked, result, _) = cancelled_sign_in(|_, ask| match ask {
+            Ask::PressCard => Plays::Opens(json!("named"), SIGNED_IN),
+            Ask::Form => Plays::Value(json!({ "fields": {} })),
+            _ => Plays::Value(card_page(true)),
+        })
+        .await;
+        assert!(result.is_ok() && asked.is_empty());
     }
 }

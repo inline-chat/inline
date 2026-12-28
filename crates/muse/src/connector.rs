@@ -32,6 +32,12 @@ use crate::link::{Credentials, LinkOptions};
 pub trait CredentialSource: Send + Sync + 'static {
     /// Returns credentials.
     fn credentials(&self, refresh: bool) -> crate::link::BoxFutureMuse<'_, Credentials>;
+
+    /// Checks, without signing in, that a sign-in that ends could be renewed.
+    /// Logs what stands in the way.
+    fn rehearse(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Reads credentials from a JSON file kept fresh by something else.
@@ -74,11 +80,15 @@ impl Default for MuseSettings {
 /// reconnect renews it anyway; this covers links that stay up for days, so an
 /// ended session is renewed (one-tap) while idle, not when a message waits.
 const KEEP_FRESH_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long a link is up before its first sign-in rehearsal. The rehearsal
+/// itself runs once a day at most.
+const REHEARSE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// How long a side chat that couldn't be followed waits before another try
 /// (a send to it tries at once).
 const LANE_RETRY: Duration = Duration::from_secs(5 * 60);
 
-/// Renews credentials in the background while a link is up. Dropping it stops
+/// Renews credentials in the background while a link is up, and rehearses
+/// signing back in for when the session ends. Dropping it stops
 /// further renewals; one already running finishes (its Chrome is closed
 /// properly) and its fresh credentials serve the next connect.
 struct KeepFresh(Option<tokio::sync::oneshot::Sender<()>>);
@@ -87,13 +97,22 @@ impl KeepFresh {
     fn start(credentials: Arc<dyn CredentialSource>, every: Duration) -> Self {
         let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
+            // Links that never last until the first renewal rehearse too.
+            tokio::select! {
+                _ = tokio::time::sleep(REHEARSE_AFTER.min(every / 2)) => {}
+                _ = &mut stopped => return,
+            }
+            credentials.rehearse().await;
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(every) => {}
                     _ = &mut stopped => return,
                 }
                 match credentials.credentials(true).await {
-                    Ok(_) => log::info!(target: "inline::bridge::muse", "muse.ai sign-in renewed"),
+                    Ok(_) => {
+                        log::info!(target: "inline::bridge::muse", "muse.ai sign-in renewed");
+                        credentials.rehearse().await;
+                    }
                     Err(MuseError::NeedsLogin(reason)) => log::warn!(
                         target: "inline::bridge::muse",
                         "muse.ai needs a sign-in; Muse keeps working until its link drops: {reason}"
@@ -1851,29 +1870,58 @@ mod tests {
         }
     }
 
-    struct CountingCreds(std::sync::atomic::AtomicUsize);
+    /// Counts renewals and rehearsals; a renewal works when `.2` is set.
+    struct CountingCreds(
+        std::sync::atomic::AtomicUsize,
+        std::sync::atomic::AtomicUsize,
+        bool,
+    );
     impl CredentialSource for CountingCreds {
         fn credentials(&self, refresh: bool) -> BoxFuture<'_, MuseResult<Credentials>> {
             assert!(refresh, "keep-fresh always asks for fresh credentials");
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { Err(MuseError::NeedsLogin("test".into())) })
+            Box::pin(async {
+                if !self.2 {
+                    return Err(MuseError::NeedsLogin("test".into()));
+                }
+                Ok(crate::browser::credentials_from_socket_url(
+                    "wss://hatch.metaaivm.com/v1/noise?vm_id=v&auth_token=t",
+                )
+                .unwrap())
+            })
+        }
+
+        fn rehearse(&self) -> BoxFuture<'_, ()> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {})
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn keep_fresh_renews_on_schedule_and_stops_when_dropped() {
-        let creds = Arc::new(CountingCreds(Default::default()));
-        let keep = KeepFresh::start(creds.clone(), Duration::from_secs(60));
-        let count = || creds.0.load(std::sync::atomic::Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_secs(59)).await;
-        assert_eq!(count(), 0);
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!(count(), 1);
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(count(), 2);
-        drop(keep);
-        tokio::time::sleep(Duration::from_secs(600)).await;
-        assert_eq!(count(), 2);
+        // A session that ended already isn't rehearsed again.
+        for (works, rehearsals) in [(false, 1), (true, 3)] {
+            let creds = Arc::new(CountingCreds(Default::default(), Default::default(), works));
+            let keep = KeepFresh::start(creds.clone(), Duration::from_secs(60));
+            let count = || {
+                (
+                    creds.0.load(std::sync::atomic::Ordering::SeqCst),
+                    creds.1.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            };
+            tokio::time::sleep(Duration::from_secs(29)).await;
+            assert_eq!(count(), (0, 0));
+            // The first rehearsal comes before the first renewal.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(count(), (0, 1));
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            assert_eq!(count().0, 1);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            assert_eq!(count(), (2, rehearsals));
+            drop(keep);
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            assert_eq!(count(), (2, rehearsals));
+        }
     }
 
     fn connector() -> MuseConnector {
