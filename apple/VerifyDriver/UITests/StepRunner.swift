@@ -87,7 +87,7 @@ final class StepRunner: XCTestCase {
     } else if let text = step["tapIfPresent"] as? String {
       if let element = try? find(text, in: target, timeout: timeout) { element.tap() }
     } else if let text = step["type"] as? String {
-      try field(step["into"] as? String).typeText(text)
+      try field(step["into"] as? String, in: target).typeText(text)
     } else if step["clear"] != nil {
       // Empties a text field (the focused one, or `clear` names it), e.g. a draft a failed run left.
       let element = try field(step["clear"] as? String)
@@ -109,7 +109,7 @@ final class StepRunner: XCTestCase {
         Thread.sleep(forTimeInterval: 0.25)
       }
       guard !text.isEmpty else { throw StepError(description: "file stayed empty: \(file)") }
-      try field(step["into"] as? String).typeText(text)
+      try field(step["into"] as? String, in: target).typeText(text)
     } else if let text = step["wait"] as? String {
       _ = try find(text, in: target, timeout: timeout)
     } else if let text = step["waitGone"] as? String {
@@ -162,7 +162,8 @@ final class StepRunner: XCTestCase {
     throw StepError(description: "not found: \"\(text)\"")
   }
 
-  private func field(_ text: String?) throws -> XCUIElement {
+  private func field(_ text: String?, in target: XCUIApplication? = nil) throws -> XCUIElement {
+    let app: XCUIApplication = target ?? app
     if let text { let element = try find(text, in: app, timeout: 10); element.tap(); return element }
     let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
     if focused.exists { return focused }
