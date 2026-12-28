@@ -7,6 +7,7 @@ import * as expo from "@in/server/libs/expoPush"
 import * as fcm from "@in/server/libs/fcm"
 import type { FcmMessage, FcmResult } from "@in/server/libs/fcm"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
+import { notificationSyncOpsTracker } from "@in/server/modules/notifications/notificationSyncOps"
 import { Notifications } from "@in/server/modules/notifications/notifications"
 
 setupTestLifecycle()
@@ -66,6 +67,22 @@ test("prepared push submission starts every device before waiting for a slow pro
     await applicationBackgroundWork.waitForIdle()
     apnProvider.mockRestore()
     expoProvider.mockRestore()
+  }
+})
+
+test("an alert about a read message is not cleared by that earlier read", async () => {
+  const user = await testUtils.createUser("alert-read-mark@example.test")
+  const { session } = await testUtils.createSessionForUser(user.id, { clientType: "ios", deviceId: "alert-read-mark" })
+  await SessionsModel.updatePushNotificationDetails(session.id, { applePushToken: "alert-read-mark" })
+  const keep = spyOn(notificationSyncOpsTracker, "keepFrom").mockResolvedValue(undefined)
+  try {
+    const payload = { kind: "alert" as const, senderUserId: user.id, threadId: "chat_7", title: "Reaction", body: "👍" }
+    await Notifications.prepareSendToUser({ userId: user.id, payload })
+    expect(keep).not.toHaveBeenCalled()
+    await Notifications.prepareSendToUser({ userId: user.id, payload: { ...payload, messageId: "3" } })
+    expect(keep.mock.calls).toEqual([[user.id, "chat_7", "3"]])
+  } finally {
+    keep.mockRestore()
   }
 })
 

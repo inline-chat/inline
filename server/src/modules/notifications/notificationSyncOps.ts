@@ -65,6 +65,14 @@ end
 return 1
 `
 
+// Moves a stored read back to just before a message, and leaves an earlier one alone.
+const lowerReadScript = `
+local key, field, before = KEYS[1], ARGV[1], ARGV[2]
+local ts, upTo = string.match(redis.call('HGET', key, field) or '', '^(%d+)|(%d+)$')
+if upTo and tonumber(upTo) > tonumber(before) then redis.call('HSET', key, field, ts .. '|' .. before) end
+return 1
+`
+
 const isMessageId = (value: string) => /^[1-9]\d{0,18}$/.test(value)
 
 export class NotificationSyncOpsTracker {
@@ -76,6 +84,13 @@ export class NotificationSyncOpsTracker {
   async recordRead(userId: number, threadId: string, upTo: string): Promise<void> {
     if (!isMessageId(upTo)) return
     await this.record(userId, `r:${threadId}`, "r", upTo)
+  }
+
+  /** For news about a message that may be long read: later pushes clear what came before it, not the news. */
+  async keepFrom(userId: number, threadId: string, messageId: string): Promise<void> {
+    if (!isMessageId(messageId)) return
+    const before = String(BigInt(messageId) - 1n)
+    await this.store.command("EVAL", [lowerReadScript, "1", this.key(userId), `r:${threadId}`, before])
   }
 
   async recordDeleted(userId: number, threadId: string, ids: string[]): Promise<void> {

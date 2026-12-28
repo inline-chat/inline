@@ -340,6 +340,7 @@ async function pushAttention(row: DbAgentSession, chat: DbChat): Promise<void> {
           kind: "alert",
           senderUserId: row.botUserId,
           chatId: chat.id,
+          messageId: attention.messageId?.toString(),
           threadId: `chat_${chat.id}`,
           title: name,
           ...body,

@@ -103,6 +103,7 @@ export const notifyAuthorOfReaction = async (input: ReactionNotificationInput): 
       kind: "alert",
       senderUserId: reactorUserId,
       chatId: chat.id,
+      messageId: String(messageId),
       threadId: `chat_${chat.id}`,
       title,
       body,

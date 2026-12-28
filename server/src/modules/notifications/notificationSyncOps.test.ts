@@ -69,6 +69,13 @@ describe("notification sync ops", () => {
 
       const ops = await tracker.recent(userId)
       expect(ops?.read).toEqual([{ threadId: "chat_1", upTo: "50" }])
+
+      // News about message 60 changes nothing; news about 45 keeps the read of what came before it.
+      await tracker.keepFrom(userId, "chat_1", "60")
+      expect((await tracker.recent(userId))?.read).toEqual([{ threadId: "chat_1", upTo: "50" }])
+      await tracker.keepFrom(userId, "chat_1", "45")
+      await tracker.keepFrom(userId, "chat_9", "3")
+      expect((await tracker.recent(userId))?.read).toEqual([{ threadId: "chat_1", upTo: "44" }])
       expect(ops?.deleted[0]?.ids).toHaveLength(NOTIFICATION_SYNC_OPS_MAX_DELETED_IDS)
       expect(ops?.deleted[0]?.ids.at(-1)).toBe(String(NOTIFICATION_SYNC_OPS_MAX_DELETED_IDS + 2))
 

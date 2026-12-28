@@ -38,6 +38,8 @@ type AlertPushPayload = {
   senderUserId: number
   /** The chat this alert is about, so the recipient's chat mute applies. Absent for account-level alerts. */
   chatId?: number
+  /** The message this alert is about: a tap jumps to it, and reading or deleting it clears the alert. */
+  messageId?: string
   threadId: string
   title: string
   body: string
@@ -409,6 +411,7 @@ export const buildApnNotification = ({
     notification.payload = {
       kind: "alert",
       userId: payload.senderUserId,
+      ...(payload.messageId ? { messageId: payload.messageId } : {}),
       threadId: payload.threadId,
       isThread: payload.isThread ?? false,
       isReplyThread: payload.isReplyThread ?? false,
@@ -522,6 +525,10 @@ export const preparePushNotificationToUser = async (
           await notificationSyncOpsTracker.recordDeleted(userId, payload.threadId, payload.messageIds)
         } else if (payload.kind === "send_message" && userSessions.some(sessionSupportsEncryptedPushContent)) {
           syncOps = await notificationSyncOpsTracker.recent(userId)
+        } else if (payload.kind === "alert" && payload.messageId) {
+          // This is news about a message that may be long read. The stored read would clear it
+          // with the next message push.
+          await notificationSyncOpsTracker.keepFrom(userId, payload.threadId, payload.messageId)
         }
       } catch (error) {
         log.warn("Notification sync ops unavailable", { error, userId })
@@ -998,6 +1005,7 @@ function expoDataForPayload(payload: PushToUserPayload): Record<string, unknown>
     return {
       kind: "alert",
       userId: payload.senderUserId,
+      ...(payload.messageId ? { messageId: payload.messageId } : {}),
       threadId: payload.threadId,
       isThread: payload.isThread ?? false,
       isReplyThread: payload.isReplyThread ?? false,
