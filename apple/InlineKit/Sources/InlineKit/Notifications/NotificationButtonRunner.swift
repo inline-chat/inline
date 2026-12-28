@@ -221,10 +221,11 @@ public enum NotificationButtonRunner {
 
   /// Follows a queued message until the server's copy takes its place or it fails.
   static func outcome(temporaryMessageID: Int64, in reader: any DatabaseReader) async -> ReplyOutcome {
-    let outcomes = ValueObservation.tracking { db -> ReplyOutcome? in
-      guard let message = try Message.pending(db, temporaryId: temporaryMessageID) else { return .sent }
-      return message.status == .failed ? .unsentInChat(temporaryMessageID: temporaryMessageID) : nil
-    }
+    let outcomes = ValueObservation
+      .tracking(regions: [Message.filter(Message.Columns.messageId == temporaryMessageID)]) { db -> ReplyOutcome? in
+        guard let message = try Message.pending(db, temporaryId: temporaryMessageID) else { return .sent }
+        return message.status == .failed ? .unsentInChat(temporaryMessageID: temporaryMessageID) : nil
+      }
     do {
       for try await outcome in outcomes.values(in: reader) {
         if let outcome { return outcome }
