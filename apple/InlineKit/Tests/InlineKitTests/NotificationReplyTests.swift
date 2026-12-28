@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import InlineProtocol
 import RealtimeV2
 import Testing
@@ -32,6 +33,59 @@ struct NotificationReplyTests {
     #expect(inDirect.peerId == .user(id: 42))
     #expect(inDirect.chatId == 9)
     #expect(inDirect.replyToMsgId == 7)
+  }
+
+  @Test("a reply counts as sent once the server's copy takes its place, and as unsent when refused")
+  func waitsForTheServer() async throws {
+    typealias F = SendReconciliationOrderingTests
+    for refused in [false, true] {
+      let queue = try F.makeDatabase()
+      try await queue.write { db in
+        try F.seed(db)
+        try F.optimistic(db)
+      }
+      let outcome = Task {
+        await NotificationButtonRunner.outcome(temporaryMessageID: -F.randomId, in: queue)
+      }
+      try await Task.sleep(for: .milliseconds(50))
+      try await queue.write { db in
+        if refused {
+          try Message.updateAll(db, Column("status").set(to: MessageSendingStatus.failed.rawValue))
+        } else {
+          try F.ack(db)
+        }
+      }
+      #expect(await outcome.value == (refused ? .unsentInChat(temporaryMessageID: -F.randomId) : .sent))
+    }
+  }
+
+  @Test("a reply that is still sending when time runs out is not reported as sent")
+  func stopsWaiting() async throws {
+    typealias F = SendReconciliationOrderingTests
+    let queue = try F.makeDatabase()
+    try await queue.write { db in
+      try F.seed(db)
+      try F.optimistic(db)
+    }
+    let outcome = Task {
+      await NotificationButtonRunner.outcome(temporaryMessageID: -F.randomId, in: queue)
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    outcome.cancel()
+    #expect(await outcome.value == .unsentInChat(temporaryMessageID: -F.randomId))
+  }
+
+  @Test("a notice for a reply the chat already has doesn't keep a second copy")
+  func noticeForAReplyInChat() {
+    let original = UNMutableNotificationContent()
+    original.userInfo = ["chatId": "19", "messageId": "456"]
+    let inChat = NotificationButtonRunner.Notice(
+      unsent: "yes", isInChat: true, original: original, requestIdentifier: "r"
+    )
+    let lost = NotificationButtonRunner.Notice(unsent: "yes", original: original, requestIdentifier: "r")
+    #expect(NotificationButtonRunner.unsentReply(in: inChat.userInfo) == nil)
+    #expect(NotificationButtonRunner.unsentReply(in: lost.userInfo) == "yes")
+    #expect(NotificationButtonRunner.isNotice(inChat.userInfo))
   }
 
   @Test("a notification without a chat or message can't be replied to")
