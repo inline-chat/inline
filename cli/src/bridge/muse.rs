@@ -16,7 +16,7 @@ use inline_client::{InlineClient, InlineId, LosslessEventReceiver, SqliteStore};
 use inline_muse::browser::{self, BrowserConfig, BrowserCredentials};
 use inline_muse::connector::CredentialSource;
 use inline_muse::{LinkOptions, MuseClient, MuseConnector, MuseSettings};
-use inline_relay::{Relay, RelayConfig, RelayHealth, RelayStore};
+use inline_relay::{Relay, RelayConfig, RelayHealth, RelayStore, chrome};
 
 use super::account::ProviderInstallationConfig;
 use super::dots::{BotDm, RelayHost, report_readiness, serve_relay};
@@ -116,7 +116,7 @@ pub(crate) fn browser_config(settings: &MuseLocalSettings) -> Result<BrowserConf
         // The first installed browser that can run the bridge's profile; a
         // snap Chromium is only reported when it is all there is.
         None => {
-            let candidates = BrowserConfig::chrome_candidates();
+            let candidates = chrome::installed();
             match candidates.iter().find(|c| unusable_chrome(c).is_none()) {
                 Some(chrome) => chrome.clone(),
                 None => {
@@ -142,7 +142,7 @@ fn missing_chrome_hint() -> String {
     chrome_hint(
         cfg!(target_os = "linux"),
         std::env::consts::ARCH,
-        browser::running_as_root(),
+        chrome::running_as_root(),
     )
 }
 
@@ -170,26 +170,14 @@ fn chrome_hint(linux: bool, arch: &str, root: bool) -> String {
     }
 }
 
-/// Chromium from snap can't use the bridge's profile folder: snaps may not
-/// write hidden folders in the home directory (~/.local/share/inline).
-fn unusable_chrome(chrome: &Path) -> Option<String> {
-    let resolved = std::fs::canonicalize(chrome).unwrap_or_else(|_| chrome.to_path_buf());
-    // /snap/bin/chromium is a link to /usr/bin/snap, so check the path as given too.
-    let snap =
-        chrome.starts_with("/snap") || resolved.starts_with("/snap") || is_snap_wrapper(&resolved);
-    snap.then(|| {
+fn unusable_chrome(path: &Path) -> Option<String> {
+    chrome::is_snap(path).then(|| {
         format!(
             "{} is the snap Chromium, which can't use the bridge's profile folder. {}",
-            chrome.display(),
+            path.display(),
             missing_chrome_hint()
         )
     })
-}
-
-/// Ubuntu's /usr/bin/chromium-browser is a small script that runs the snap.
-fn is_snap_wrapper(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.len() < 16 * 1024)
-        && std::fs::read_to_string(path).is_ok_and(|text| text.contains("/snap/bin/chromium"))
 }
 
 /// The Chrome executable the bridge will drive, for the provider probe.
@@ -264,10 +252,12 @@ pub(crate) async fn prepare(
         && sign_in != MuseSignIn::None
     {
         source.shutdown().await;
-        match sign_in {
+        // From here on: a first check on a new profile is always signed out.
+        crate::telemetry::report_sign_in_trouble_here();
+        let signed_in = match sign_in {
             MuseSignIn::Window => {
                 eprintln!("{}", sign_in_instructions(SIGN_IN_TIMEOUT));
-                sign_in_with_progress(&config).await?;
+                sign_in_with_progress(&config).await?
             }
             MuseSignIn::Terminal => {
                 eprintln!(
@@ -276,9 +266,12 @@ pub(crate) async fn prepare(
                 );
                 browser::sign_in_in_terminal(&config, ask_in_terminal)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())?
             }
             MuseSignIn::None => unreachable!(),
+        };
+        if !signed_in.remembered {
+            eprintln!("{NOT_REMEMBERED}");
         }
         eprintln!("Signed in. Connecting to your Muse…");
         creds = source.credentials(true).await;
@@ -318,6 +311,10 @@ pub(crate) async fn prepare(
     }
     result
 }
+
+const NOT_REMEMBERED: &str = "Muse didn't remember this device, so in about a week the bridge \
+     will need you to sign in again. To avoid that, run `inline setup muse` again and keep \
+     \"Remember this device\" checked.";
 
 fn sign_in_instructions(timeout: Duration) -> String {
     format!(
@@ -373,7 +370,7 @@ fn prompt_sign_in(ask: &browser::SignInAsk) -> dialoguer::Result<String> {
 }
 
 /// Runs the visible sign-in, printing how long is left every two minutes.
-async fn sign_in_with_progress(config: &BrowserConfig) -> Result<(), String> {
+async fn sign_in_with_progress(config: &BrowserConfig) -> Result<browser::SignedIn, String> {
     let started = std::time::Instant::now();
     let login = browser::login(config, SIGN_IN_TIMEOUT);
     tokio::pin!(login);
