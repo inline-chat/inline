@@ -71,15 +71,17 @@ afterEach(() => {
 })
 
 const shown = () => session.workspace.focusedDestination.peek()
-/** Opens the menu `name` is the button of, and picks `item`. */
-const pick = async (name: string, item: string) => {
+/** Opens the menu `name` is the button of, and picks `items`: the last, through the submenus before it. */
+const pick = async (name: string, ...items: string[]) => {
   press(name)
-  await vi.waitFor(() => {
-    update(() => {})
-    button(item)
-  })
-  press(item)
-  await microtasks()
+  for (const item of items) {
+    await vi.waitFor(() => {
+      update(() => {})
+      button(item)
+    })
+    press(item)
+    await microtasks()
+  }
 }
 
 it("Search opens Quick Search", () => {
@@ -99,12 +101,12 @@ it("Settings and Notifications open their pages, once the browser was asked abou
   expect(shown()).toEqual({ kind: "newThread" })
 })
 
-it("New has a thread, a message, each space and a new space", async () => {
+it("New has a thread, a message, an invitation to a space and a new space", async () => {
   await pick("New", "New Thread")
   expect(shown()).toEqual({ kind: "newThread" })
   await pick("New", "New Message…")
   expect(openSearch).toHaveBeenCalledOnce()
-  await pick("New", "Team…")
+  await pick("New", "Invite to Space", "Team")
   expect(shown()).toEqual({ kind: "space", spaceId: spaceId("7"), page: "members" })
   await pick("New", "Create or Join a Space")
   expect(shown()).toEqual({ kind: "createSpace" })

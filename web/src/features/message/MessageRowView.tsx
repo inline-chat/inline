@@ -13,6 +13,7 @@ import * as stylex from "@stylexjs/stylex"
 import type { MessageRow, MessageRowId, ReactionSummary } from "@inline/core-protocol"
 import type { MessageID, UserID } from "@inline/ids"
 import { type ReadSignal, signal } from "@inline/reactive"
+import { attachCurrent } from "@inline/reactive/solid"
 import { highlightTextDocument, type TextDocument, type ViaModel } from "@inline/chat-ui"
 import { type MessageTextHandlers, MessageText } from "@inline/chat-ui/solid"
 import { Avatar, sx } from "@inline/ui/solid"
@@ -25,15 +26,26 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Show } from "solid-js"
-import type { MessageActionsController } from "./actions"
+import { REACTION_CHIP_ATTRIBUTE, type MessageActionsController } from "./actions"
 import type { ContentRenderOptions, ContentSlot, MessageRowContentSource } from "./content-slots"
 import type { FindRanges } from "./find"
 import { StateIcon } from "./icons"
 import { type BubbleKind, rowLayout } from "./layout"
 import type { MessageTimes, ReplyPresentation, SenderPresentation } from "./presentation"
-import { reactionChipLabel, type Reactor } from "../emoji/display"
+import { reactionChipLabel } from "../emoji/display"
 import type { EmojiEngine } from "../emoji/engine"
-import { orderReactions, reactionChipTooltip } from "./reactions"
+import {
+  nextReactions,
+  playArrival,
+  playRemoval,
+  REACTION_COUNT,
+  REACTION_EMOJI,
+  REACTION_FACE,
+  REACTION_SPARKS,
+  type ReactionArrival,
+  type ShownReactions,
+} from "./reaction-motion"
+import { reactionChipTooltip, reactionFaces } from "./reactions"
 import { QuickActions } from "./QuickActions"
 import { shownState, statePresentation } from "./state"
 import { outgoingTextClasses, textClasses } from "./text-classes"
@@ -95,12 +107,10 @@ export type MessageRowContext = {
    * rows: its one change (the data arriving) updates the rows with reactions.
    */
   readonly emojiEngine?: ReadSignal<EmojiEngine | undefined>
-  /**
-   * Who reacted with `emoji`, in order, for the chip's tooltip ("Ada, You").
-   * TODO(contract): `ReactionSummary` carries no reactors yet; until it does
-   * the tooltip says "You" only when the viewer is the one reactor.
-   */
-  readonly reactorsFor?: (rowId: MessageRowId, emoji: string) => readonly Reactor[] | undefined
+  /** A person who reacted, for their face on the chip and their name in its tooltip. Tracked. */
+  readonly personFor?: (userId: UserID) => SenderPresentation | undefined
+  /** The small picture of the message a reply answers, beside its line (`ReplyPresentation.pictured`). */
+  readonly replyPicture?: (message: () => MessageRow) => JSX.Element
   /** The viewer's user ID, so the tooltip says "You". */
   readonly viewerId?: string
 }
@@ -183,8 +193,8 @@ export function MessageRowView(props: MessageRowViewProps) {
   })
   const bubble = (): BubbleKind => layout().bubble
 
-  const reactions = createMemo(() => orderReactions(props.message.reactions))
-  const hasReactions = () => reactions().length > 0
+  const reactions = createMemo((previous?: ShownReactions) => nextReactions(previous, props.message.reactions))
+  const hasReactions = () => reactions().list.length > 0
 
   // Slots, each built in its own memo so a change to one (find ranges move)
   // rebuilds that slot alone. A slot reads the message through `current`, so
@@ -282,6 +292,7 @@ export function MessageRowView(props: MessageRowViewProps) {
               fallbackId={props.message.replyToMessageId}
               bubble={bubble()}
               framed={framed()}
+              picture={props.context.replyPicture}
               onClick={props.context.handlers.onReplyClick}
             />
           </Show>
@@ -349,7 +360,7 @@ export function MessageRowView(props: MessageRowViewProps) {
           </Show>
           {/* The time stands at the end of the last line of reactions when it fits there. */}
           <Show when={hasReactions() && !pictureAlone()}>
-            <Reactions rowId={props.message.id} reactions={reactions()} bubble={bubble()} context={props.context}>
+            <Reactions message={props.message} shown={reactions()} bubble={bubble()} context={props.context}>
               <Show when={layout().emoji === "none"}>
                 <Meta message={props.message} times={props.context.times} via={via()} bubble={bubble()} place="under" />
               </Show>
@@ -368,7 +379,7 @@ export function MessageRowView(props: MessageRowViewProps) {
         </Show>
         {/* A picture has no room for its reactions. */}
         <Show when={reactionsUnder()}>
-          <Reactions rowId={props.message.id} reactions={reactions()} bubble="none" under={layout().side} context={props.context} />
+          <Reactions message={props.message} shown={reactions()} bubble="none" under={layout().side} context={props.context} />
         </Show>
       </div>
     </div>
@@ -485,6 +496,7 @@ function ReplyLine(props: {
   bubble: BubbleKind
   /** Above a picture that reaches the bubble's edges. */
   framed: boolean
+  picture: MessageRowContext["replyPicture"]
   onClick: MessageRowHandlers["onReplyClick"]
 }) {
   const target = () => props.reply?.messageId ?? props.fallbackId
@@ -501,6 +513,7 @@ function ReplyLine(props: {
       {...sx(styles.reply, props.framed && styles.headFramed, outgoing() ? styles.replyOutgoing : dynamic.replyTint(accent()))}
     >
       <span aria-hidden="true" {...sx(styles.replyBar, dynamic.background(accent()))} />
+      <Show when={props.reply?.pictured}>{(message) => props.picture?.(message)}</Show>
       <span {...stylex.attrs(styles.replyLines)}>
         <span {...sx(styles.replyName, dynamic.color(accent()))}>
           <bdi>{props.reply?.senderName ?? "Reply"}</bdi>
@@ -515,8 +528,8 @@ function ReplyLine(props: {
 }
 
 function Reactions(props: {
-  rowId: MessageRowId
-  reactions: readonly ReactionSummary[]
+  message: MessageRow
+  shown: ShownReactions
   bubble: BubbleKind
   context: MessageRowContext
   /** They stand under the bubble, on this side of the row. */
@@ -526,19 +539,32 @@ function Reactions(props: {
 }) {
   const engine = () => (props.context.emojiEngine ?? noEngine).get()
   const outgoing = () => props.bubble === "outgoing"
+  const arrival = (emoji: string) => {
+    const came: ReactionArrival | undefined = props.shown.arrivals.get(emoji)
+    if (!came) return undefined
+    const context = { viewerId: props.context.viewerId, out: props.message.out, onAccent: outgoing() }
+    return (chip: HTMLButtonElement) => playArrival(chip, came, context)
+  }
   return (
     <div {...sx(styles.reactions, props.under !== undefined && styles.reactionsUnder, props.under === "end" && styles.reactionsUnderEnd)}>
       <div role="group" aria-label="Reactions" {...stylex.attrs(styles.chips)}>
-        <For each={props.reactions} keyed={(reaction) => reaction.emoji}>
+        <For each={props.shown.list} keyed={(reaction) => reaction.emoji}>
           {(reaction) => (
             <button
+              ref={attachCurrent<HTMLButtonElement>(() => arrival(reaction().emoji))}
               type="button"
               // "You reacted": pressed, and drawn in the accent (or the outgoing bubble's contrast) fill.
               aria-pressed={reaction().mine ? "true" : "false"}
               aria-label={reactionChipLabel(reaction(), engine())}
-              title={reactionChipTooltip(reaction(), props.context.reactorsFor?.(props.rowId, reaction().emoji), props.context.viewerId)}
+              title={reactionChipTooltip(reaction(), (userId) => props.context.personFor?.(userId)?.fullName, props.context.viewerId)}
               data-mine={reaction().mine || undefined}
-              onClick={() => props.context.handlers.onReactionClick?.(props.rowId, reaction())}
+              {...{ [REACTION_CHIP_ATTRIBUTE]: reaction().emoji }}
+              onClick={(event) => {
+                if (!props.context.handlers.onReactionClick) return
+                // The last chip goes with its line, at once.
+                if (reaction().mine && reaction().count === 1 && props.shown.list.length > 1) playRemoval(event.currentTarget)
+                props.context.handlers.onReactionClick(props.message.id, reaction())
+              }}
               {...sx(
                 styles.chip,
                 outgoing()
@@ -550,16 +576,41 @@ function Reactions(props: {
                     : styles.chipIncoming,
               )}
             >
-              <span aria-hidden="true" {...stylex.attrs(styles.chipEmoji)}>
+              <span aria-hidden="true" {...{ [REACTION_EMOJI]: "" }} {...stylex.attrs(styles.chipEmoji)}>
                 {reaction().emoji}
               </span>
-              <span aria-hidden="true" {...stylex.attrs(styles.chipCount)}>
-                {reaction().count}
-              </span>
+              <Show
+                when={reactionFaces(reaction()).length > 0}
+                fallback={
+                  <span aria-hidden="true" {...{ [REACTION_COUNT]: "" }} {...stylex.attrs(styles.chipCount)}>
+                    {reaction().count}
+                  </span>
+                }
+              >
+                <span aria-hidden="true" {...stylex.attrs(styles.chipFaces)}>
+                  <For each={reactionFaces(reaction())}>
+                    {(userId) => {
+                      const person = () => props.context.personFor?.(userId)
+                      return (
+                        <span {...{ [REACTION_FACE]: userId }} {...stylex.attrs(styles.chipFace)}>
+                          <Avatar
+                            name={person()?.fullName ?? ""}
+                            seed={person()?.seed ?? userId}
+                            src={person()?.photoUrl}
+                            transparent={person()?.photoTransparent}
+                            size="small"
+                          />
+                        </span>
+                      )
+                    }}
+                  </For>
+                </span>
+              </Show>
             </button>
           )}
         </For>
       </div>
+      <span aria-hidden="true" {...{ [REACTION_SPARKS]: "" }} {...stylex.attrs(styles.sparks)} />
       {props.children}
     </div>
   )
@@ -900,6 +951,7 @@ const styles = stylex.create({
   },
   replyMissing: { opacity: 0.7, fontStyle: "italic" },
   reactions: {
+    position: "relative",
     display: "flex",
     flexWrap: "wrap",
     alignItems: "flex-end",
@@ -912,7 +964,9 @@ const styles = stylex.create({
   reactionsUnderEnd: { justifyContent: "flex-end" },
   // The chips and the time wrap as one run.
   chips: { display: "contents" },
+  sparks: { position: "absolute", insetBlockStart: 0, insetInlineStart: 0, zIndex: 1, pointerEvents: "none" },
   chip: {
+    position: "relative",
     display: "inline-flex",
     // Stands 6px off the bubble's edge and the chips below it; the time has one pixel less.
     marginBlockEnd: "1px",
@@ -930,6 +984,9 @@ const styles = stylex.create({
     outlineOffset: { default: "-1px", ":focus-visible": "1px" },
   },
   chipEmoji: { fontSize: "14px", lineHeight: 1 },
+  // Mac `ReactionChipMetrics`: 4px between the emoji and the first face, the others 4px over the one before, 4px after.
+  chipFaces: { display: "inline-flex", marginInlineStart: "2px", marginInlineEnd: `calc(${space.xs} - ${space.sm})` },
+  chipFace: { display: "inline-flex", marginInlineStart: { default: "-4px", ":first-child": 0 } },
   chipCount: { fontSize: font.sizeCallout, fontVariantNumeric: "tabular-nums", lineHeight: 1 },
   chipIncoming: {
     backgroundColor: {

@@ -94,6 +94,8 @@ export const quickActions = (actions: readonly MessageAction[]): readonly Messag
 
 export type MessageActionsOptions = {
   readonly actionsFor: MessageActionsSource
+  /** What the menu shows on one of a row's reaction chips instead: who reacted. Empty for the row's own menu. */
+  readonly reactionEntries?: (rowId: MessageRowId, emoji: string) => readonly MenuEntry[]
   /** Accessible name of the context menu. Default "Message actions". */
   readonly label?: string
   readonly document?: Document
@@ -101,6 +103,9 @@ export type MessageActionsOptions = {
 
 /** The attribute a quick action button carries, naming its action ID. */
 export const QUICK_ACTION_ATTRIBUTE = "data-quick-action"
+
+/** The attribute a reaction chip carries, naming its emoji. */
+export const REACTION_CHIP_ATTRIBUTE = "data-reaction-chip"
 
 /** Where a reaction picker for a row is anchored. */
 export type ReactionPickerAnchor = { readonly rowId: MessageRowId; readonly rect: Rect }
@@ -111,6 +116,11 @@ const rowIdOf = (target: EventTarget | null): MessageRowId | null => {
   if (!target || typeof (target as Element).closest !== "function") return null
   const row = (target as Element).closest(`[${MESSAGE_ROW_ATTRIBUTE}]`)
   return row?.getAttribute(MESSAGE_ROW_ATTRIBUTE) ?? null
+}
+
+const reactionOf = (target: EventTarget | null): string | null => {
+  if (!target || typeof (target as Element).closest !== "function") return null
+  return (target as Element).closest(`[${REACTION_CHIP_ATTRIBUTE}]`)?.getAttribute(REACTION_CHIP_ATTRIBUTE) ?? null
 }
 
 /** Keyboard focus only: a click that focuses something must not pin a row's quick actions. */
@@ -137,6 +147,8 @@ export class MessageActionsController {
   readonly #hovered = signal<MessageRowId | null>(null)
   readonly #focused = signal<MessageRowId | null>(null)
   readonly #menuRow = signal<MessageRowId | null>(null)
+  /** The reaction chip of that row the menu is open for. */
+  readonly #menuReaction = signal<string | null>(null)
   readonly #picker = signal<ReactionPickerAnchor | null>(null)
   readonly #selecting = signal(false)
   readonly #active = new Map<MessageRowId, ReadSignal<boolean>>()
@@ -160,7 +172,10 @@ export class MessageActionsController {
       ...(options.document ? { document: options.document } : {}),
       items: () => {
         const rowId = this.#menuRow.get()
-        return rowId === null ? [] : menuEntries(options.actionsFor(rowId), rowId)
+        if (rowId === null) return []
+        const emoji = this.#menuReaction.get()
+        const reactors = emoji === null ? undefined : options.reactionEntries?.(rowId, emoji)
+        return reactors?.length ? reactors : menuEntries(options.actionsFor(rowId), rowId)
       },
       shouldOpen: (event) => {
         // Links keep the browser's menu (open in new tab, copy link); so do fields.
@@ -168,6 +183,7 @@ export class MessageActionsController {
         const rowId = rowIdOf(event.target)
         if (rowId === null) return false
         if (options.actionsFor(rowId).length === 0) return false
+        this.#menuReaction.set(reactionOf(event.target))
         this.#menuRow.set(rowId)
         return true
       },
@@ -224,6 +240,7 @@ export class MessageActionsController {
     if (options.button && menu.isOpenFrom(options.button)) return menu.close()
     if (this.#options.actionsFor(rowId).length === 0) return
     menu.close({ restoreFocus: false })
+    this.#menuReaction.set(null)
     this.#menuRow.set(rowId)
     this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false, button: options.button ?? null })
   }

@@ -4,7 +4,8 @@ import { sentMessageRowId } from "@inline/core-protocol"
 import { effect } from "@inline/reactive"
 import { message } from "@inline/reactive/testing"
 import { Workspace } from "../workspace/workspace"
-import { messagePreviewSource, SidebarModel } from "./sidebar-model"
+import { messagePreviewSource } from "@inline/chat-ui"
+import { SidebarModel } from "./sidebar-model"
 import { chatRow, cid, dialogRow, draftRow, harness, keys, mid, uid, upserts, userRow } from "./test-support"
 
 /** A sidebar model as the session builds it: with the core endpoint, so it knows when a list was answered. */

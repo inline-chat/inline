@@ -177,7 +177,7 @@ function NotificationsButton(props: { services: AppServices; shell: ShellModel }
   )
 }
 
-/** New Thread, New Message (Quick Search's people), Create or Join a Space: the Mac sidebar's "+" menu. */
+/** What can be made or started: the Mac sidebar's "+" menu, and New Message (Quick Search's people). */
 function NewButton(props: { shell: ShellModel }) {
   // The shell is the column's for its life (one per `Shell`).
   const menu = createModel(() => {
@@ -186,19 +186,28 @@ function NewButton(props: { shell: ShellModel }) {
     return new ContextMenuController({
       label: "New",
       items: () => {
-        // The account's spaces (Quick Search's local list once loaded): each opens its page (members, invites).
         // `get`: the menu keeps its entries in a computed, current as spaces come and go.
         const spaces = shell.quickSearch.get()?.local.spaces.get() ?? []
         return [
           { type: "item", id: "thread", label: "New Thread", onSelect: () => void workspace.open({ kind: "newThread" }) },
           { type: "item", id: "message", label: "New Message…", onSelect: () => shell.openQuickSearch() },
           { type: "separator", id: "spaces" },
-          ...spaces.map((space) => ({
-            type: "item" as const,
-            id: `space-${space.spaceId}`,
-            label: `${space.title}…`,
-            onSelect: () => void workspace.open({ kind: "space", spaceId: space.spaceId, page: "members" }),
-          })),
+          // Its page has the link and the invitation by email.
+          ...(spaces.length > 0
+            ? [
+                {
+                  type: "submenu" as const,
+                  id: "invite",
+                  label: "Invite to Space",
+                  items: spaces.map((space) => ({
+                    type: "item" as const,
+                    id: `space-${space.spaceId}`,
+                    label: space.title,
+                    onSelect: () => void workspace.open({ kind: "space", spaceId: space.spaceId, page: "members" }),
+                  })),
+                },
+              ]
+            : []),
           { type: "item", id: "space", label: "Create or Join a Space", onSelect: () => void workspace.open({ kind: "createSpace" }) },
         ]
       },

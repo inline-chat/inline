@@ -228,10 +228,20 @@ export function PhotoBox(props: {
   box: Box
   /** `fill`: as wide as its place, with the box's ratio and at most 300px high. `fixed`: the box itself. */
   sizing: "fill" | "fixed"
-  radius: "control" | "round" | "none"
+  radius: "control" | "small" | "round" | "none"
+  /** The message whose own media this is; without it, it is one of the row's embedded photos. */
+  owner?: MediaOwner | undefined
+  /** The photo is a video's thumbnail. */
+  thumbnail?: boolean
   children?: JSX.Element
 }) {
-  const image = createRevealedImage(() => ({ ctx: props.ctx, photo: props.photo, box: props.box }))
+  const image = createRevealedImage(() => ({
+    ctx: props.ctx,
+    photo: props.photo,
+    box: props.box,
+    owner: props.owner,
+    thumbnail: props.thumbnail === true,
+  }))
   return (
     <span
       ref={attachCurrent<HTMLSpanElement>(() => holdPart(image.source()))}
@@ -239,7 +249,7 @@ export function PhotoBox(props: {
       {...sx(
         styles.box,
         props.sizing === "fixed" ? dynamic.fixed(props.box.width, props.box.height) : dynamic.fill(props.box.width, props.box.height),
-        props.radius === "control" ? styles.roundedControl : props.radius === "round" ? styles.round : null,
+        props.radius === "none" ? null : boxRadii[props.radius],
         styles.surface,
       )}
     >
@@ -570,8 +580,6 @@ const styles = stylex.create({
     isolation: "isolate",
   },
   rounded: { borderRadius: MEDIA_RADIUS },
-  roundedControl: { borderRadius: radius.control },
-  round: { borderRadius: radius.pill },
   surface: { backgroundColor: `color-mix(in srgb, ${color.label} 8%, transparent)` },
   layer: { position: "absolute", inset: 0, inlineSize: "100%", blockSize: "100%" },
   preview: {
@@ -704,6 +712,12 @@ const styles = stylex.create({
   secondary: { color: color.secondaryLabel },
   onAccentSecondary: { color: `color-mix(in srgb, ${color.onAccent} 75%, transparent)` },
   onAccentControl: { color: color.onAccent },
+})
+
+const boxRadii = stylex.create({
+  control: { borderRadius: radius.control },
+  small: { borderRadius: radius.small },
+  round: { borderRadius: radius.pill },
 })
 
 const dynamic = stylex.create({

@@ -113,6 +113,9 @@ function MenuItemView(props: { menu: MenuController; id: string; entry: ItemEntr
           {shortcut()}
         </span>
       </Show>
+      <Show when={props.entry.detail}>
+        <span {...sx(styles.detail, highlighted() && styles.shortcutActive)}>{props.entry.detail}</span>
+      </Show>
       <Show when={props.entry.type === "submenu"}>
         <ChevronIcon size={12} style={styles.chevron} />
       </Show>
@@ -167,6 +170,7 @@ const styles = stylex.create({
     fontSize: font.sizeBody,
     letterSpacing: "0.04em",
   },
+  detail: { marginInlineStart: space.xl, color: color.secondaryLabel, whiteSpace: "nowrap" },
   shortcutActive: { color: color.selectedMenuItemText, opacity: 0.85 },
   chevron: { marginInlineStart: space.md, opacity: 0.7 },
   label: {

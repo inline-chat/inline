@@ -250,6 +250,10 @@ export type ReactionSummary = {
   emoji: string
   count: number
   mine: boolean
+  /** Who reacted, first to last. Their user rows come with the message's. */
+  userIds?: readonly UserID[]
+  /** When each of them did (seconds). A reaction the server has not confirmed has no date. */
+  dates?: Readonly<Record<UserID, number>>
 }
 
 export type MessageRow = {

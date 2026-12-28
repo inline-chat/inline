@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /** Where focus is after a message's menu closes. */
 import { afterEach, describe, expect, it } from "vitest"
-import { MESSAGE_ROW_ATTRIBUTE, MessageActionsController } from "./actions"
+import { MESSAGE_ROW_ATTRIBUTE, MessageActionsController, REACTION_CHIP_ATTRIBUTE } from "./actions"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -21,6 +21,7 @@ const setup = () => {
   const text = element("p", row)
   const controller = new MessageActionsController({
     actionsFor: () => [{ id: "copy", label: "Copy Text", enabled: true, run: () => {} }],
+    reactionEntries: (_rowId, emoji) => (emoji === "👍" ? [{ type: "item", id: "2", label: "Theo" }] : []),
   })
   const menu = controller.contextMenu
   const content = element("div", document.body)
@@ -89,5 +90,27 @@ describe("focus after a message menu", () => {
     t.rightClick()
     t.clickMore()
     expect(t.menu.isOpen.peek()).toBe(true)
+  })
+})
+
+describe("the menu on a reaction chip", () => {
+  it("lists who reacted, and the row's own actions elsewhere or when nobody is known", () => {
+    const t = setup()
+    const ids = () => t.menu.entries.peek().map((entry) => entry.id)
+    const chip = t.row.appendChild(document.createElement("button"))
+    const secondaryClick = (element: Element) => {
+      element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse", button: 2 }))
+      element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }))
+    }
+    chip.setAttribute(REACTION_CHIP_ATTRIBUTE, "👍")
+    secondaryClick(chip)
+    expect(ids()).toEqual(["2"])
+    t.clickMore()
+    expect(ids()).toEqual(["copy"])
+    chip.setAttribute(REACTION_CHIP_ATTRIBUTE, "🎉")
+    secondaryClick(chip)
+    expect(ids()).toEqual(["copy"])
+    t.rightClick()
+    expect(ids()).toEqual(["copy"])
   })
 })

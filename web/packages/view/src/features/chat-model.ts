@@ -830,7 +830,7 @@ export class ChatModel {
 
   #reaction(messageId: MessageID, emoji: string, action: "add" | "remove"): ActionHandle {
     const current = this.#messageRow(messageId)
-    const reactions = current ? predictReactions(current.reactions, emoji, action) : undefined
+    const reactions = current ? predictReactions(current.reactions, emoji, action, this.#options.userId) : undefined
     const predicted: MessageRow | undefined =
       current && reactions !== current.reactions
         ? { ...withoutReactions(current), ...(reactions && reactions.length > 0 ? { reactions: [...reactions] } : {}) }
@@ -1024,18 +1024,29 @@ export const predictReactions = (
   reactions: readonly ReactionSummary[] | undefined,
   emoji: string,
   action: "add" | "remove",
+  me: UserID,
 ): readonly ReactionSummary[] | undefined => {
   const list = reactions ?? []
   const index = list.findIndex((reaction) => reaction.emoji === emoji)
   const existing = index >= 0 ? list[index] : undefined
   if (action === "add") {
     if (existing?.mine) return reactions
-    if (!existing) return [...list, { emoji, count: 1, mine: true }]
-    return list.map((reaction, i) => (i === index ? { emoji, count: reaction.count + 1, mine: true } : reaction))
+    if (!existing) return [...list, { emoji, count: 1, mine: true, userIds: [me] }]
+    const { userIds } = existing
+    const joined: ReactionSummary = { ...existing, emoji, count: existing.count + 1, mine: true, ...(userIds ? { userIds: [...userIds, me] } : {}) }
+    return list.map((reaction, i) => (i === index ? joined : reaction))
   }
   if (!existing?.mine) return reactions
   if (existing.count <= 1) return list.filter((_, i) => i !== index)
-  return list.map((reaction, i) => (i === index ? { emoji, count: reaction.count - 1, mine: false } : reaction))
+  const { userIds } = existing
+  const left: ReactionSummary = {
+    ...existing,
+    emoji,
+    count: existing.count - 1,
+    mine: false,
+    ...(userIds ? { userIds: userIds.filter((userId) => userId !== me) } : {}),
+  }
+  return list.map((reaction, i) => (i === index ? left : reaction))
 }
 
 /** The key of a message row the server assigned an ID to, for jumping from a link or a reply. */

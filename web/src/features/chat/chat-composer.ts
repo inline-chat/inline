@@ -18,7 +18,7 @@
 
 import { createChatText, prepareOutgoingText, type ChatText } from "@inline/composer"
 import { rowKey, type MessageRow, type UserRow } from "@inline/core-protocol"
-import { userShortName } from "@inline/chat-ui"
+import { messagePreview, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID } from "@inline/ids"
 import { pageVoiceEnv, voiceMimeType } from "@inline/platform"
 import type { Dispose, ReadSignal } from "@inline/reactive"
@@ -76,24 +76,6 @@ export type ChatComposerDeps = {
   readonly attachments?: { readonly model: ComposerAttachments; readonly session: Pick<SessionAttachments, "registerWindow"> }
 }
 
-/** One line for the reply and edit banners: the text, else what the message holds. */
-const previewLine = (row: MessageRow): string => {
-  const text = row.text.replace(/\s+/g, " ").trim()
-  if (text) return text
-  switch (row.media?.kind) {
-    case "photo":
-      return "Photo"
-    case "video":
-      return "Video"
-    case "document":
-      return "File"
-    case "voice":
-      return "Voice message"
-    default:
-      return "Message"
-  }
-}
-
 export type ChatComposer = { readonly model: ComposerModel; dispose(): void }
 
 /** The server refuses a longer text (`messageTextLimits.ts` there, UTF-16 units): it would be a failed message no retry can send. */
@@ -119,7 +101,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
         const row = chat.model.messageRow(messageId) ?? (peekRow(receivedMessageKey(chat.chatId, messageId)) as MessageRow | undefined)
         if (!row) return null
         const sender = row.out ? undefined : (peekRow(rowKey("user", row.fromId)) as UserRow | undefined)
-        return { ...(sender ? { senderName: userShortName(sender) } : {}), text: previewLine(row) }
+        return { ...(sender ? { senderName: userShortName(sender) } : {}), text: messagePreview(row), message: row }
       }
     : undefined
   // Up in an empty composer edits the viewer's newest editable message.

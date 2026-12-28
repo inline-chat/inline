@@ -232,7 +232,7 @@ describe("ChatModel actions", () => {
     s.model.react(mid(1), "🎉")
     expect(s.model.row(key).peek()?.reactions).toEqual([
       { emoji: "👍", count: 2, mine: true },
-      { emoji: "🎉", count: 1, mine: true },
+      { emoji: "🎉", count: 1, mine: true, userIds: [me] },
     ])
     s.model.toggleReaction(mid(1), "🎉")
     expect((s.lastIntent().intent as Extract<Intent, { kind: "react" }>).action).toBe("remove")
@@ -243,7 +243,7 @@ describe("ChatModel actions", () => {
     const s = setup()
     await s.openWindow()
     s.model.react(mid(4), "👀")
-    expect(s.model.row(keyOf(s.history[3]!)).peek()?.reactions).toEqual([{ emoji: "👀", count: 1, mine: true }])
+    expect(s.model.row(keyOf(s.history[3]!)).peek()?.reactions).toEqual([{ emoji: "👀", count: 1, mine: true, userIds: [me] }])
   })
 
   it("presses a bot button and submits a form, carrying the bot's answer", async () => {
@@ -435,10 +435,13 @@ describe("message abilities", () => {
   })
 
   it("predicts reaction summaries without changing what is already true", () => {
-    const base = [{ emoji: "👍", count: 2, mine: false }]
-    expect(predictReactions(base, "👍", "add")).toEqual([{ emoji: "👍", count: 3, mine: true }])
-    expect(predictReactions(base, "👍", "remove")).toBe(base)
-    expect(predictReactions([{ emoji: "👍", count: 1, mine: true }], "👍", "remove")).toEqual([])
-    expect(predictReactions(undefined, "👍", "add")).toEqual([{ emoji: "👍", count: 1, mine: true }])
+    const [ada, lin] = [uid(2), uid(3)]
+    const base = [{ emoji: "👍", count: 2, mine: false, userIds: [ada, lin] }]
+    const joined = [{ emoji: "👍", count: 3, mine: true, userIds: [ada, lin, viewer] }]
+    expect(predictReactions(base, "👍", "add", viewer)).toEqual(joined)
+    expect(predictReactions(joined, "👍", "remove", viewer)).toEqual(base)
+    expect(predictReactions(base, "👍", "remove", viewer)).toBe(base)
+    expect(predictReactions([{ emoji: "👍", count: 1, mine: true, userIds: [viewer] }], "👍", "remove", viewer)).toEqual([])
+    expect(predictReactions(undefined, "👍", "add", viewer)).toEqual([{ emoji: "👍", count: 1, mine: true, userIds: [viewer] }])
   })
 })

@@ -241,7 +241,9 @@ describe("react", () => {
     expect(mh.ui.result("r1")?.status).toBe("accepted")
     await mh.settleUntil(mh.transport.release())
     expect((await mh.final("r1")).status).toBe("confirmed")
-    expect(rows(mh)[0]!.reactions).toEqual([{ emoji: "👍", count: 1, mine: true }])
+    expect(rows(mh)[0]!.reactions).toEqual([
+      { emoji: "👍", count: 1, mine: true, userIds: [String(mh.model.selfUserId)], dates: { [String(mh.model.selfUserId)]: expect.any(Number) } },
+    ])
     expect(await mh.disk.count("pending_transaction")).toBe(0)
 
     mh.intent("r2", { kind: "react", chatId: chat, messageId: makeMessageId(1), emoji: "👍", action: "remove" })

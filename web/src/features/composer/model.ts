@@ -25,6 +25,7 @@ import {
 import type { MessageID } from "@inline/ids"
 import { computed, effect, scoped, signal, type ReadSignal, type Signal } from "@inline/reactive"
 import type { Part } from "@inline/ui"
+import type { MessageRow } from "@inline/core-protocol"
 import { eventKey } from "@inline/view"
 import {
   createComposerAutocomplete,
@@ -39,8 +40,10 @@ import { escapeLeavesComposer, isPlainEscape, pageKey, sendErrorText } from "./t
 export type MessagePreview = {
   /** For a reply: "Reply to {senderName}". */
   senderName?: string
-  /** One line of the message, already shortened (`previewText` in `@inline/chat-ui`). */
+  /** One line of the message, already shortened (`messagePreview` in `@inline/chat-ui`). */
   text: string
+  /** The message itself, for its picture (`ComposerViewProps.thumbnail`). */
+  message?: MessageRow
 }
 
 export type ComposerBanner = {
@@ -146,7 +149,8 @@ const sameBanner = (a: ComposerBanner | null, b: ComposerBanner | null) =>
     a.kind === b.kind &&
     a.messageId === b.messageId &&
     a.preview?.senderName === b.preview?.senderName &&
-    a.preview?.text === b.preview?.text)
+    a.preview?.text === b.preview?.text &&
+    a.preview?.message?.media === b.preview?.message?.media)
 
 export const createComposerModel = (options: ComposerModelOptions): ComposerModel => {
   const [model, disposeScope] = scoped(() => build(options))

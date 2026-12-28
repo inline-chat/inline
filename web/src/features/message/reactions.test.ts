@@ -1,7 +1,8 @@
 import type { ReactionSummary } from "@inline/core-protocol"
+import type { UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { reactionChipLabel } from "../emoji/display"
-import { compareCodePoints, orderReactions, reactionChipTooltip, reactionLabel } from "./reactions"
+import { compareCodePoints, orderReactions, reactionChipTooltip, reactionFaces, reactionLabel, reactorEntries } from "./reactions"
 
 const reaction = (emoji: string, count: number, mine = false): ReactionSummary => ({ emoji, count, mine })
 
@@ -43,14 +44,53 @@ describe("orderReactions", () => {
       typeof reactionChipLabel
     >[1]
     expect(reactionChipLabel({ emoji: "👍", count: 3, mine: true }, engine)).toBe("thumbs up, 3, including you")
-    // No reactor list on the row: "You" only when the viewer is the one reactor.
-    expect(reactionChipTooltip(reaction("👍", 1, true), undefined, "1")).toBe("You")
-    expect(reactionChipTooltip(reaction("👍", 2, true), undefined, "1")).toBeUndefined()
-    expect(reactionChipTooltip(reaction("👍", 1), undefined, "1")).toBeUndefined()
-    const reactors = [
-      { userId: "2", name: "Ada" },
-      { userId: "1", name: "Mo" },
-    ]
-    expect(reactionChipTooltip(reaction("👍", 2, true), reactors, "1")).toBe("Ada, You")
+    const names: Record<string, string> = { "2": "Ada" }
+    const nameOf = (userId: string) => names[userId]
+    // Without who reacted, "You" only when the viewer is the one reactor.
+    expect(reactionChipTooltip(reaction("👍", 1, true), nameOf, "1")).toBe("You")
+    expect(reactionChipTooltip(reaction("👍", 2, true), nameOf, "1")).toBeUndefined()
+    // A person who is not known yet is left out.
+    const userIds = ["2", "1", "9"] as UserID[]
+    expect(reactionChipTooltip({ ...reaction("👍", 3, true), userIds }, nameOf, "1")).toBe("Ada, You")
+  })
+
+  it("shows up to three faces, then the number", () => {
+    const by = (...ids: string[]): ReactionSummary => ({ ...reaction("👍", ids.length), userIds: ids as UserID[] })
+    expect(reactionFaces(by("1", "2", "3"))).toEqual(["1", "2", "3"])
+    expect(reactionFaces(by("1", "2", "3", "4"))).toEqual([])
+    expect(reactionFaces(reaction("👍", 1))).toEqual([])
+  })
+})
+
+describe("reactorEntries", () => {
+  const people = { "1": "Nora", "2": "Theo", "3": "Mia" } as Record<string, string>
+  const options = (open: (userId: string) => void = () => {}) => ({
+    viewerId: "1",
+    nameOf: (userId: UserID) => people[userId],
+    when: (seconds: number) => `at ${seconds}`,
+    open,
+  })
+
+  it("lists who reacted and when, the newest first, one on its way before them", () => {
+    const list = reactorEntries(
+      { emoji: "👍", count: 4, mine: true, userIds: ["2", "3", "9", "1"] as UserID[], dates: { "2": 10, "3": 30, "9": 20 } as Record<UserID, number> },
+      options(),
+    )
+    expect(list).toMatchObject([
+      { label: "You" },
+      { label: "Mia", detail: "at 30" },
+      { label: "Unknown", detail: "at 20" },
+      { label: "Theo", detail: "at 10" },
+    ])
+    expect(list[0]).not.toHaveProperty("detail")
+  })
+
+  it("goes to the person who is chosen, and is empty without a reaction or its people", () => {
+    const opened: string[] = []
+    const [first] = reactorEntries({ emoji: "👍", count: 1, mine: false, userIds: ["2" as UserID] }, options((userId) => opened.push(userId)))
+    if (first?.type === "item") first.onSelect?.()
+    expect(opened).toEqual(["2"])
+    expect(reactorEntries(undefined, options())).toEqual([])
+    expect(reactorEntries({ emoji: "👍", count: 1, mine: false }, options())).toEqual([])
   })
 })

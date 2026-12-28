@@ -431,7 +431,9 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
       }
     >
       {(space) => (
-        <Page title={space().name} description={canManage() ? "Invite people with a link or by email." : undefined}>
+        <Page title={space().name} description={
+            canManage() ? "Invite people with a link or by email." : members().length > 0 ? "Only admins can invite people to this space." : undefined
+          }>
           {/* The server gives a link and takes invitations from admins only. */}
           <Show when={canManage()}>
             <section {...stylex.attrs(styles.form)}>

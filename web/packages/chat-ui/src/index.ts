@@ -7,6 +7,7 @@
 export * from "./text"
 export * from "./links"
 export * from "./direction"
+export * from "./format/message-preview"
 export * from "./format/time"
 export * from "./format/user"
 export * from "./media"

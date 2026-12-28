@@ -24,7 +24,7 @@ import {
   type UserRow,
 } from "@inline/core-protocol"
 import type { ChatID, DialogID, SpaceID, UserID } from "@inline/ids"
-import { previewText, userShortName } from "@inline/chat-ui"
+import { messagePreview, previewText, userShortName } from "@inline/chat-ui"
 import {
   batch,
   computed,
@@ -596,33 +596,6 @@ const modeOf = (handle: SubscriptionHandle): SidebarMode | undefined =>
   handle.query.kind === "sidebar" ? handle.query.mode : undefined
 
 /**
- * What a message preview says when it has no text of its own, by the Mac
- * rules (`HomeChatListItemSnapshot.preview`, `Message.stringRepresentationPlain`):
- * a document by its name; else the text (a service message's text is its
- * fallback); else the media's name; else "Message".
- */
-export const messagePreviewSource = (message: MessageRow): string => {
-  const media = message.media
-  if (media?.kind === "document") {
-    const name = previewText(media.document.fileName ?? "", { maxGraphemes: previewLength })
-    return `\u{1F4C4} ${name || "Document"}`
-  }
-  if (message.text.trim().length > 0) return message.text
-  switch (media?.kind) {
-    case "photo":
-      return media.sticker ? "Sticker" : "Photo"
-    case "video":
-      return media.sticker ? "Sticker" : "Video"
-    case "voice":
-      return "Voice message"
-    case "nudge":
-      return "Nudge"
-    case undefined:
-      return "Message"
-  }
-}
-
-/**
  * The row's second line. A non-empty draft wins ("Draft: …" in the view);
  * else the last message, when its row is in the store, with `sender` for a
  * thread.
@@ -635,7 +608,7 @@ export const sidebarPreview = (
   const draftText = draft ? previewText(draft.text, { maxGraphemes: previewLength }) : ""
   if (draftText.length > 0) return { kind: "draft", text: draftText }
   if (!last) return { kind: "none" }
-  const text = previewText(messagePreviewSource(last), { maxGraphemes: previewLength, fallback: "Message" })
+  const text = messagePreview(last, previewLength)
   const sender = options.sender?.trim()
   return { kind: "message", text, outgoing: last.out, ...(sender ? { sender } : {}) }
 }

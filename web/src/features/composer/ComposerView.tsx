@@ -11,6 +11,7 @@
  */
 
 import type { ComposerClassNames } from "@inline/composer"
+import type { MessageRow } from "@inline/core-protocol"
 import { attach, createModel } from "@inline/reactive/solid"
 import { ContextMenuController } from "@inline/ui"
 import { CloseIcon, IconButton, MenuContent, sx } from "@inline/ui/solid"
@@ -55,6 +56,8 @@ export type ComposerViewProps = {
   trailing?: JSX.Element
   /** Round buttons between the field and the microphone (the agent's stop button). Out of sight while recording. */
   beside?: JSX.Element
+  /** The picture of the message being replied to or edited, beside its line. */
+  thumbnail?: (message: () => MessageRow) => JSX.Element
   /** What draws `model.suggested` over the empty field, in the placeholder's place. */
   suggestion?: JSX.Element
 }
@@ -97,7 +100,7 @@ function Composer(props: ComposerViewProps) {
           {(attachments) => <AttachButton attachments={attachments()} style={styles.side} />}
         </Show>
         <div onMouseDown={focusFromChrome} {...stylex.attrs(styles.pill)}>
-          <Banner model={props.model} />
+          <Banner model={props.model} thumbnail={props.thumbnail} />
           <Show when={props.attachments}>{(attachments) => <AttachmentStrip attachments={attachments()} />}</Show>
           <div onMouseDown={focusFromChrome} {...stylex.attrs(styles.row)}>
             <div {...sx(styles.field, recording() && styles.away)}>
@@ -232,12 +235,13 @@ function SendButton(props: { model: ComposerModel }) {
   )
 }
 
-function Banner(props: { model: ComposerModel }) {
+function Banner(props: { model: ComposerModel; thumbnail: ComposerViewProps["thumbnail"] }) {
   return (
     <Show when={props.model.banner.get()}>
       {(banner) => (
         <div {...stylex.attrs(styles.banner)}>
           <span aria-hidden="true" {...stylex.attrs(styles.bannerBar)} />
+          <Show when={banner().preview?.message}>{(message) => props.thumbnail?.(message)}</Show>
           <div {...stylex.attrs(styles.bannerText)}>
             <div {...stylex.attrs(styles.bannerTitle)}>
               {banner().kind === "edit" ? (

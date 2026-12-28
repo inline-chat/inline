@@ -301,10 +301,12 @@ class Collector {
     return { key, last, lastKey }
   }
 
-  /** A message row (through the account's identity) and its sender's row. */
+  /** A message row (through the account's identity), and the rows of its sender and of who reacted. */
   addMessage(account: QueryAccount, message: Message): RowKey {
-    const key = this.add(messageRowOf(message, account))
+    const entry = messageRowOf(message, account)
+    const key = this.add(entry)
     this.addUser(message.fromId)
+    for (const reaction of entry.row.reactions ?? []) for (const userId of reaction.userIds ?? []) this.addUser(userId)
     return key
   }
 
@@ -771,8 +773,7 @@ const chatWindow = (
   messages.sort(compareWindowRows)
   const keys: RowKey[] = []
   for (const message of messages) {
-    keys.push(collect.add(messageRowOf(message, account)))
-    collect.addUser(message.fromId)
+    keys.push(collect.addMessage(account, message))
   }
   const state = account.windowState(chatId)
   const serverIds = messages

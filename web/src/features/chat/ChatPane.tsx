@@ -13,7 +13,7 @@
  */
 
 import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type UserRow } from "@inline/core-protocol"
-import { personPhoto, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
+import { messagePreview, personPhoto, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { browserClock, computed, effect, signal, untracked, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
@@ -49,9 +49,10 @@ import { ComposerEmojiPicker } from "../emoji/composer-picker"
 import { ComposerEmojiButton } from "../emoji/ComposerEmojiButton"
 import { FindBar } from "../find/FindBar"
 import type { FindSender } from "../find/find-bar-controller"
-import { DayPill, MessageActionsController, MessageActionsRegion } from "../message"
+import { DayPill, MessageActionsController, MessageActionsRegion, reactorEntries } from "../message"
 import { createTimelineSurface, TimelineView } from "../timeline"
 import { createComposeReporter } from "../typing/outgoing"
+import { type ContentEnv, MessageThumbnail } from "../content"
 import { pauseVoice } from "../content/voice-playback"
 import { ActivityButtons } from "./ActivityButtons"
 import { AgentRunButton } from "./AgentRunButton"
@@ -69,7 +70,7 @@ import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model
 import { ChatHeader } from "./ChatHeader"
 import { PeerLocalTime } from "./peer-local-time"
 import { ChatToolbar } from "./ChatToolbar"
-import { createDayLabels, createRenderItem } from "./ChatMessages"
+import { createDayLabels, createRenderItem, reactionTimes } from "./ChatMessages"
 import { NoAccess } from "./NoAccess"
 import { attachSelection, SelectionBar } from "./SelectionBar"
 import { SuggestedMessage } from "./SuggestedMessage"
@@ -361,7 +362,19 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   // is the target of the message commands (Mod+E, Mod+Backspace, ...).
   const rowActions = createModel(() => {
     const actions = session.actions
-    const controller = new MessageActionsController({ actionsFor: (rowId) => messageRowActions(actions, rowId) })
+    const controller = new MessageActionsController({
+      actionsFor: (rowId) => messageRowActions(actions, rowId),
+      reactionEntries: (rowId, emoji) =>
+        reactorEntries((session.client.store.row("message", rowId).get() as MessageRow | undefined)?.reactions?.find((reaction) => reaction.emoji === emoji), {
+          viewerId: session.userId,
+          nameOf: (userId) => {
+            const user = session.client.store.row("user", userId).get() as UserRow | undefined
+            return user && userDisplayName(user)
+          },
+          when: reactionTimes(services.timeZone),
+          open: (userId) => session.workspace.open({ kind: "user", userId }),
+        }),
+    })
     const stopFocus = effect(() => {
       const rowId = controller.focusedRowId.get()
       untracked(() => actions.setFocused(rowId ?? undefined))
@@ -456,11 +469,13 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       </TitleStrip>
       <ThreadAnchorBar
         store={session.client.store}
+        env={content.env}
         chatId={chat.chatId}
         onOpen={openMessage}
       />
       <PinnedBar
         store={session.client.store}
+        env={content.env}
         chatId={chat.chatId}
         onOpen={(messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true })}
         unpin={(messageIds) => {
@@ -503,6 +518,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
                 spellcheck={services.preferences.spellCheck.get()}
                 placeholder={placeholder()}
                 attachments={attachments}
+                thumbnail={(message) => <MessageThumbnail message={message()} env={content.env} />}
                 trailing={<ComposerEmojiButton controller={emojiPicker} style={styles.emojiButton} />}
                 suggestion={<SuggestedMessage session={session} chatId={chat.chatId} model={composer.model} />}
                 beside={
@@ -533,6 +549,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
  */
 function ThreadAnchorBar(props: {
   store: ViewStore
+  env: ContentEnv
   chatId: ChatID
   onOpen: (parentChatId: ChatID, messageId: MessageID) => void
 }) {
@@ -548,7 +565,6 @@ function ThreadAnchorBar(props: {
     <Show when={parent()}>
       {(message) => {
         const sender = () => props.store.row("user", message().fromId).get() as UserRow | undefined
-        const text = () => message().text.replace(/\s+/g, " ").trim() || (message().media ? "Attachment" : "Message")
         return (
           <button
             type="button"
@@ -559,12 +575,13 @@ function ThreadAnchorBar(props: {
             {...stylex.attrs(styles.anchor)}
           >
             <span aria-hidden="true" {...stylex.attrs(styles.anchorBar)} />
+            <MessageThumbnail message={message()} env={props.env} />
             <span {...stylex.attrs(styles.anchorLines)}>
               <span {...stylex.attrs(styles.anchorName)}>
                 <bdi>{message().out ? "You" : sender() ? userDisplayName(sender()!) : "Message"}</bdi>
               </span>
               <span dir="auto" {...stylex.attrs(styles.anchorText)}>
-                {text()}
+                {messagePreview(message())}
               </span>
             </span>
           </button>
@@ -603,6 +620,7 @@ class PinnedBarModel {
 
 function PinnedBar(props: {
   store: ViewStore
+  env: ContentEnv
   chatId: ChatID
   onOpen: (messageId: MessageID) => void
   unpin: (messageIds: readonly MessageID[]) => void
@@ -630,7 +648,7 @@ function PinnedBar(props: {
   const count = () => state().messageIds.length
   const text = () => {
     const pinned = message()
-    return pinned ? pinned.text.replace(/\s+/g, " ").trim() || (pinned.media ? "Attachment" : "Message") : "Pinned message"
+    return pinned ? messagePreview(pinned) : "Pinned message"
   }
   return (
     <Show when={state().shown}>
@@ -650,6 +668,7 @@ function PinnedBar(props: {
             {...stylex.attrs(styles.anchor)}
           >
             <span aria-hidden="true" {...stylex.attrs(styles.anchorBar)} />
+            <Show when={message()}>{(message) => <MessageThumbnail message={message()} env={props.env} />}</Show>
             <span {...stylex.attrs(styles.anchorLines)}>
               <span {...stylex.attrs(styles.anchorName)}>{pinnedBarTitle(state())}</span>
               <span dir="auto" {...stylex.attrs(styles.anchorText)}>

@@ -55,6 +55,7 @@ export { BlockView, RichBlocks, StatusBadge } from "./BlockViews"
 export { ButtonRows, CardButtons } from "./ButtonViews"
 export { FormView } from "./FormView"
 export { Album, BlockImage, DocumentRow, PhotoBox, VisualMedia } from "./MediaViews"
+export { MessageThumbnail } from "./MessageThumbnail"
 export { VoiceRow } from "./VoiceRow"
 export { AlbumFiles, AlbumGrid } from "./AlbumGrid"
 export {

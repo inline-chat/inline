@@ -1,7 +1,8 @@
-import type { ChatID, MessageID } from "@inline/ids"
+import { rowKey } from "@inline/core-protocol"
+import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
-import { DraftSaves } from "@inline/view/features"
+import { DraftSaves, receivedMessageKey } from "@inline/view/features"
 import { describe, expect, it, vi } from "vitest"
 import { UnsavedWork } from "../../app/unsaved-work"
 import { createChatComposer } from "./chat-composer"
@@ -290,6 +291,18 @@ describe("a chat's composer", () => {
     void model.composer.send()
     await s.answer({ status: "accepted" })
     expect(s.log.filter((line) => line.startsWith("send"))).toHaveLength(1)
+  })
+
+  it("says who and what a reply is to, with the message for its picture", () => {
+    const photo = { kind: "message", chatId: "5", messageId: "9", fromId: "2", text: "", media: { kind: "photo" } }
+    const rows: Record<string, unknown> = {
+      [receivedMessageKey("5" as ChatID, "9" as MessageID)]: photo,
+      [rowKey("user", "2" as UserID)]: { kind: "user", id: "2", firstName: "Theo" },
+    }
+    const { model, dispose } = setup().open({ peekRow: (key) => rows[key] as never })
+    model.composer.setReply({ messageId: "9" as MessageID })
+    expect(model.banner.peek()).toMatchObject({ kind: "reply", preview: { senderName: "Theo", text: "Photo", message: photo } })
+    dispose()
   })
 
   describe("a reply left by going to another chat", () => {

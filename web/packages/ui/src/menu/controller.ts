@@ -57,6 +57,8 @@ type ItemBase = {
    * parses (`ariaKeyShortcutsFromHint`).
    */
   keyshortcuts?: string
+  /** Quiet text at the end of the row, read with the label: a date, for example. */
+  detail?: string
   /** Text used for typeahead when the label is not plain text. */
   textValue?: string
   /** Keep the menu open after activation. */

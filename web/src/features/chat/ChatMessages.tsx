@@ -16,7 +16,7 @@ import { receivedMessageRowId, type MessageRow, type MessageRowId, type Reaction
 import type { MessageID, UserID } from "@inline/ids"
 import type { JSX } from "@solidjs/web"
 import { Match, Show, Switch, type Accessor } from "solid-js"
-import { AlbumFiles, AlbumGrid, MessageContent, ServiceRow, type ContentEnv } from "../content"
+import { AlbumFiles, AlbumGrid, MessageContent, MessageThumbnail, ServiceRow, type ContentEnv } from "../content"
 import {
   CONTENT_SLOT_SECTIONS,
   createMessageTimes,
@@ -137,6 +137,12 @@ export const createDayLabels = (timeZone: string): ((item: TimelineItem) => stri
   }
 }
 
+/** When a reaction was given, for the list of who reacted: "Today, 2:29 PM" (Mac `MessageReactionsView.timestampString`). */
+export const reactionTimes = (timeZone: string): ((seconds: number) => string) => {
+  const formatter = formatterFor(timeZone)
+  return (seconds) => `${formatter.dayLabel(seconds).text}, ${formatter.time(seconds)}`
+}
+
 export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<TimelineItem>) => JSX.Element) => {
   const formatter = formatterFor(options.timeZone)
   const env = options.content
@@ -171,8 +177,13 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
     ...(options.highlightRangesFor ? { highlightRangesFor: options.highlightRangesFor } : {}),
     ...(options.emojiEngine ? { emojiEngine: options.emojiEngine } : {}),
     ...(options.viewerId !== undefined ? { viewerId: options.viewerId } : {}),
+    personFor: (userId) => {
+      const user = options.store.row("user", userId).get() as UserRow | undefined
+      return user && presentSender(user)
+    },
     ...(env
       ? {
+          replyPicture: (message: () => MessageRow) => <MessageThumbnail message={message()} env={env} />,
           content: slottedContent(
             (message: () => MessageRow, slot: ContentSlot, slotOptions: ContentRenderOptions) => (
               <ContentSlotItem

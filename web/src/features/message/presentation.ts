@@ -11,7 +11,8 @@ import type { MessageID, UserID } from "@inline/ids"
 import {
   personPhoto,
   type PersonPhoto,
-  previewText,
+  messagePreview,
+  messagePreviewPhoto,
   type TimeFormatter,
   userAvatarSeed,
   userDisplayName,
@@ -63,8 +64,10 @@ export type ReplyPresentation = {
   /** Undefined while the replied-to message is not loaded. */
   readonly senderName?: string
   readonly color?: string
-  /** One line of the replied-to text, or a fallback. */
+  /** One line of the replied-to text, or what it holds ("Photo"). */
   readonly text: string
+  /** The replied-to message, when it has a picture to stand beside its line. */
+  readonly pictured?: MessageRow
   /** The replied-to message is not available (not loaded or deleted). */
   readonly missing: boolean
 }
@@ -97,10 +100,8 @@ export const presentReply = (
   const value: ReplyPresentation = {
     messageId,
     ...(sender ? { senderName: sender.name, color: sender.color } : {}),
-    text: previewText(replied.text, {
-      maxGraphemes: REPLY_PREVIEW_GRAPHEMES,
-      fallback: replied.hasUnsupportedContent ? "Message" : "Empty message",
-    }),
+    text: messagePreview(replied, REPLY_PREVIEW_GRAPHEMES),
+    ...(messagePreviewPhoto(replied) ? { pictured: replied } : {}),
     missing: false,
   }
   replies.set(replied, { sender, value })
