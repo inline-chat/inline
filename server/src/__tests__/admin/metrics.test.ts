@@ -115,6 +115,7 @@ describe("Admin activity metrics", () => {
     expect(dailyActivity.at(-1)).toMatchObject({
       date: startOfUtcDay().toISOString(),
       activeUsers: 2,
+      activeBots: 1,
       newUsers: 1,
     })
     expect(dailyActivity.at(-3)).toMatchObject({ activeUsers: 1, newUsers: 1 })

@@ -210,6 +210,7 @@ export const AdminWeeklyActivity = Schema.Struct({
 const AdminDailyActivity = Schema.Struct({
   date: Schema.String,
   activeUsers: WireNonNegativeInteger,
+  activeBots: WireNonNegativeInteger,
   newUsers: WireNonNegativeInteger,
   messages: WireNonNegativeInteger,
   threads: WireNonNegativeInteger,

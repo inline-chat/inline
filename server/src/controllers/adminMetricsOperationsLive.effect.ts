@@ -37,6 +37,8 @@ const countConnectedUsersToday = async () => {
 const baseHumanUserWhere = () =>
   and(or(isNull(users.deleted), eq(users.deleted, false)), or(isNull(users.bot), eq(users.bot, false)))
 
+const baseBotWhere = () => and(or(isNull(users.deleted), eq(users.deleted, false)), eq(users.bot, true))
+
 const getWeeklyActivity = async (baseUserWhere: ReturnType<typeof and>, now: Date) => {
   const currentWeekStart = getStartOfUtcWeek(now)
   const firstWeekStart = new Date(currentWeekStart)
@@ -173,7 +175,7 @@ export const getDailyActivity = async (now: Date) => {
   const userDay = sql<string>`to_char(${users.date}, 'YYYY-MM-DD')`
   const threadDay = sql<string>`to_char(${chats.date}, 'YYYY-MM-DD')`
   const baseUserWhere = baseHumanUserWhere()
-  const [messageRows, newUserRows, threadRows] = await Promise.all([
+  const [messageRows, botRows, newUserRows, threadRows] = await Promise.all([
     db
       .select({
         day: messageDay,
@@ -192,6 +194,19 @@ export const getDailyActivity = async (now: Date) => {
       )
       .groupBy(messageDay),
     db
+      .select({ day: messageDay, count: sql<number>`count(distinct ${messages.fromId})::int` })
+      .from(messages)
+      .innerJoin(users, eq(messages.fromId, users.id))
+      .where(
+        and(
+          gte(messages.date, firstDayStart),
+          lt(messages.date, now),
+          isNull(messages.systemMessageEncrypted),
+          baseBotWhere(),
+        ),
+      )
+      .groupBy(messageDay),
+    db
       .select({ day: userDay, count: sql<number>`count(*)::int` })
       .from(users)
       .where(and(gte(users.date, firstDayStart), lt(users.date, now), baseUserWhere))
@@ -203,6 +218,7 @@ export const getDailyActivity = async (now: Date) => {
       .groupBy(threadDay),
   ])
   const messagesByDay = new Map(messageRows.map((row) => [row.day, row]))
+  const activeBotsByDay = new Map(botRows.map((row) => [row.day, row.count]))
   const newUsersByDay = new Map(newUserRows.map((row) => [row.day, row.count]))
   const threadsByDay = new Map(threadRows.map((row) => [row.day, row.count]))
   return Array.from({ length: 97 }, (_, index) => {
@@ -211,6 +227,7 @@ export const getDailyActivity = async (now: Date) => {
     return {
       date,
       activeUsers: messagesByDay.get(key)?.activeUsers ?? 0,
+      activeBots: activeBotsByDay.get(key) ?? 0,
       newUsers: newUsersByDay.get(key) ?? 0,
       messages: messagesByDay.get(key)?.messages ?? 0,
       threads: threadsByDay.get(key) ?? 0,
