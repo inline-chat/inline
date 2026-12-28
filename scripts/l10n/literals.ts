@@ -30,6 +30,7 @@ export const DEFAULT_ROOTS = [
   "InlineMacUI/Sources/InlineMacUI",
   "InlineIOSUI/Sources/InlineIOSUI",
   "InlineIOSUI/Sources/InlineAppIntents",
+  "InlineIOSUI/Sources/InlineSiriEntities",
   "InlineIOSUI/Sources/Onborading",
   "MemojiKit/Sources/MemojiPickerUI",
 ]
