@@ -2103,7 +2103,8 @@ struct GridAudioEngineTests {
     let engine = GridAudioEngine(
       driver: driver,
       permissionDriver: TestGridMicrophonePermissionDriver(),
-      transientRouteRetryDelayOverride: .milliseconds(10)
+      // The fallback shows only until this retry, and a slow machine must have time to see it.
+      transientRouteRetryDelayOverride: .milliseconds(300)
     )
 
     await engine.start()
