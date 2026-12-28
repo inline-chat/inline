@@ -8,6 +8,7 @@ import InlineSharedSnapshot
 import Logger
 import Security
 import Sentry
+import TextProcessing
 import UIKit
 
 class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
@@ -41,6 +42,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   ) -> Bool {
     AgentControlErrors.report = { ToastManager.shared.showToast($0, type: .error) }
     AgentControlErrors.notice = { ToastManager.shared.showToast($0, type: .info) }
+    // The reply field on message notifications needs its category registered before one is shown.
+    Task { await NotificationButtonRunner.registerReplyCategory() }
     // Before any chat video plays, so silent and muted ones leave other apps' audio playing.
     InlineAudioSession.shared.restWhenIdle()
     // After launch work, so reading Focus never delays the first frame.
@@ -403,6 +406,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       completionHandler(urgentOptions)
       return
     }
+    if NotificationButtonRunner.isNotice(content.userInfo) {
+      completionHandler([.banner, .list])
+      return
+    }
     let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier)
     Task { @MainActor in
       let peer = await target?.resolvePeer()
@@ -424,6 +431,12 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
     let content = response.notification.request.content
+    if let reply = response as? UNTextInputNotificationResponse,
+       reply.actionIdentifier == NotificationButtonRunner.replyActionIdentifier
+    {
+      sendNotificationReply(reply.userText, to: response.notification.request, completionHandler: completionHandler)
+      return
+    }
     guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
           let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
           let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
@@ -438,6 +451,19 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     let navigationReservation = sceneRouterRegistry.reserveNavigation(
       waitForActivation: waitsForSceneActivation
     )
+
+    if let unsentReply = NotificationButtonRunner.unsentReply(in: content.userInfo) {
+      let request = response.notification.request
+      Task { @MainActor in
+        do {
+          guard let peer = target.peer else { throw CancellationError() }
+          try await InlineShortcuts.placeDraft(unsentReply, for: peer, account: account)
+        } catch {
+          // The tap removed the notice, the only copy of the text.
+          try? await center.add(request)
+        }
+      }
+    }
 
     if let peer = target.peer {
       navigateFromNotification(
@@ -458,6 +484,60 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         )
       }
     }
+  }
+
+  /// A reply typed into a notification: sent without opening the chat, usually with the app
+  /// suspended or just launched for it. Holds the app awake until the server has the message.
+  private func sendNotificationReply(
+    _ typed: String,
+    to request: UNNotificationRequest,
+    completionHandler: @escaping () -> Void
+  ) {
+    let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !typed.isEmpty else {
+      completionHandler()
+      return
+    }
+    let content = request.content
+    let backgroundTime = BackgroundTime("Sending a reply")
+    Task { @MainActor in
+      let outcome = await sendReply(typed, answering: content)
+      let notice = NotificationButtonRunner.Notice(
+        unsent: typed,
+        isInChat: outcome != .notQueued,
+        original: content,
+        requestIdentifier: request.identifier
+      )
+      if outcome != .sent { await NotificationButtonRunner.post(notice) }
+      completionHandler()
+      backgroundTime.end()
+      // Once it goes out, the notice is no longer true.
+      if case let .unsentInChat(temporaryMessageID) = outcome,
+         await NotificationButtonRunner.isSentLater(temporaryMessageID: temporaryMessageID)
+      {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notice.requestIdentifier])
+      }
+    }
+  }
+
+  private func sendReply(
+    _ typed: String,
+    answering content: UNNotificationContent
+  ) async -> NotificationButtonRunner.ReplyOutcome {
+    // App commands like `/clear` run in the chat and are never sent as text.
+    guard InlineCommandRegistry.invocation(forStandaloneText: typed) == nil,
+          let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
+          let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
+    else { return .notQueued }
+    // Links and Markdown become entities, as when the composer sends the same text.
+    let chat: Chat? = if let chatID = target.chatID { await ObjectCache.shared.loadChat(id: chatID) } else { nil }
+    let (text, entities) = ProcessEntities.fromAttributedString(
+      NSAttributedString(string: typed),
+      threadLinkSpaceId: chat?.spaceId
+    )
+    return await NotificationButtonRunner.sendReplyAndWait(
+      text: text, entities: entities, target: target, account: account
+    )
   }
 
   private func navigateFromNotification(
@@ -562,6 +642,24 @@ private extension AppDelegate {
   /// 2: the notification extension also decrypts `alert` content (invites, integrations, agents).
   static let pushContentVersion: UInt32 = 2
   static let pushContentAlgorithmRawValue = 1
+}
+
+/// Background time for one job, given back when the job ends or iOS takes it.
+@MainActor
+private final class BackgroundTime {
+  private var identifier = UIBackgroundTaskIdentifier.invalid
+
+  init(_ name: String) {
+    identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+      MainActor.assumeIsolated { self?.end() }
+    }
+  }
+
+  func end() {
+    guard identifier != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(identifier)
+    identifier = .invalid
+  }
 }
 
 public class NotificationHandler: ObservableObject {
