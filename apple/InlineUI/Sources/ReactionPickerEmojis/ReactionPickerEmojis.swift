@@ -62,6 +62,22 @@ public enum ReactionPickerEmojis {
       || scalars.contains { $0.value == 0xFE0F }
   }
 
+  /// The emoji drawn at a UTF-16 `index` of a message's text, whole and with its skin tone, for a tap on it.
+  /// Narrower than the suggestions: symbols drawn as plain text (✔, ❤︎), and sequences the server takes no
+  /// reaction for (half a flag, the flags of England, Scotland and Wales), give nil.
+  public static func messageEmoji(in text: String, at index: Int) -> String? {
+    let text = text as NSString
+    guard index >= 0, index < text.length else { return nil }
+    let cluster = text.substring(with: text.rangeOfComposedCharacterSequence(at: index))
+    guard cluster.count == 1, let character = cluster.first, isMessageEmoji(character) else { return nil }
+    let scalars = character.unicodeScalars
+    guard scalars.contains(where: { $0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x20E3 }),
+          !scalars.contains(where: { (0xE0020 ... 0xE007F).contains($0.value) })
+    else { return nil }
+    let isRegional = scalars.first.map { (0x1F1E6 ... 0x1F1FF).contains($0.value) } ?? false
+    return isRegional && scalars.count != 2 ? nil : cluster
+  }
+
   public static func normalizedEmoji(from value: String?) -> String? {
     guard let value else { return nil }
 

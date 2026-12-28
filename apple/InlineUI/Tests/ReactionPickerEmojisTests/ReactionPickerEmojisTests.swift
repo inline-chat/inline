@@ -54,6 +54,39 @@ struct ReactionPickerEmojisTests {
     #expect(ReactionPickerEmojis.normalizedEmoji(from: " \n ") == nil)
   }
 
+  @Test("a tap finds the whole emoji from any part of it, and nothing beside it")
+  func messageEmojiAtIndex() {
+    for emoji in ["🎉", "👍🏽", "❤️", "❤️‍🔥", "👩🏽‍💻", "👨‍👩‍👧‍👦", "🇮🇷", "1️⃣", "☝🏽", "🏳️‍🌈"] {
+      let text = "سلام a\(emoji)b"
+      let start = ("سلام a" as NSString).length
+      let length = (emoji as NSString).length
+      for index in 0 ..< (text as NSString).length {
+        let expected = (start ..< start + length).contains(index) ? emoji : nil
+        #expect(ReactionPickerEmojis.messageEmoji(in: text, at: index) == expected, "\(emoji) at \(index)")
+      }
+    }
+  }
+
+  @Test("a tap finds one emoji of several in a row")
+  func messageEmojiAmongSeveral() {
+    let text = "🎉👍🏽🇮🇷🇺🇸"
+    var index = 0
+    for emoji in text.map(String.init) {
+      #expect(ReactionPickerEmojis.messageEmoji(in: text, at: index) == emoji)
+      index += (emoji as NSString).length
+    }
+    #expect(ReactionPickerEmojis.messageEmoji(in: text, at: index) == nil)
+    #expect(ReactionPickerEmojis.messageEmoji(in: text, at: -1) == nil)
+    #expect(ReactionPickerEmojis.messageEmoji(in: "", at: 0) == nil)
+  }
+
+  @Test("text symbols and sequences that can't be a reaction are not tappable")
+  func messageEmojiSkipsText() {
+    for text in ["1", "#", "*", "a", " ", "©", "™", "✔", "✓", "▶", "❤\u{FE0E}", "🇺", "🏽", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"] {
+      #expect(ReactionPickerEmojis.messageEmoji(in: text, at: 0) == nil, "\(text)")
+    }
+  }
+
   @Test("message emojis come before learned suggestions and defaults")
   func messageEmojisComeFirst() {
     let usual = ReactionPickerEmojis.suggestions(from: ["🧠": 20])
