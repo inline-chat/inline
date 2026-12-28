@@ -169,10 +169,11 @@ pub(crate) async fn prepare(
                 .chrome
                 .clone()
                 .or_else(browser::find_chrome)
-                .ok_or("Google Chrome or Chromium is needed to sign in; install it, pass --chrome, or use --import-cookies")?;
+                .ok_or("Google Chrome or another Chromium browser is needed to sign in (not the snap Chromium); install it, pass --chrome, or use --import-cookies")?;
             eprintln!(
                 "Sign in to Grok in the Chrome window that opened (waiting up to 10 minutes)…"
             );
+            crate::telemetry::report_sign_in_trouble_here();
             browser::login(
                 &chrome,
                 &home.join("chrome-profile"),
