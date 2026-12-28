@@ -19,6 +19,8 @@ protocol MessageTextSurface: NSView {
   func selectionInsertionIndex(at point: NSPoint) -> Int?
   func codeBlockRange(at point: NSPoint) -> NSRange?
   func inlineCodeRange(at point: NSPoint) -> NSRange?
+  /// The character drawn at `point`, or nil off the glyphs.
+  func drawnCharacterIndex(at point: NSPoint) -> Int?
   /// Whether `point` is on drawn text rather than empty space in the view.
   func renderedTextContains(_ point: NSPoint) -> Bool
   /// The list started a selection drag from this press, so it is no longer a hold.

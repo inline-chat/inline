@@ -8,6 +8,8 @@ final class RichBlockContentView: NSView {
   var onDisclosureToggle: ((BlockContentPath, Bool) -> Void)?
   var onTextEntityClick: ((MessageTextEntityHit, NSAttributedString) -> Bool)?
   var onTextLongPress: ((NSEvent) -> Void)?
+  /// A plain click on reading text, not on code or a block that acts on clicks.
+  var onTextClick: ((any MessageTextSurface, NSPoint, NSEvent) -> Void)?
   /// Runs a message action that a block draws as its own button, such as a plan's Approve.
   var onMessageAction: ((InlineProtocol.MessageAction) -> Void)?
   /// Puts a prompt chip's text in the composer.
@@ -285,9 +287,16 @@ final class RichBlockContentView: NSView {
       case .disclosure, .code: false
       default: onTextLongPress != nil
       }
+      let supportsTextClick: Bool = switch node.reuseKind {
+      case .text, .listMarker, .quote, .table, .fields, .steps, .callout, .meter: onTextClick != nil
+      default: false
+      }
       for surface in view.orderedTextSurfaces {
         surface.configureTextLongPress(supportsTextHold ? { [weak self] event in
           self?.onTextLongPress?(event)
+        } : nil)
+        surface.configureTextClick(supportsTextClick ? { [weak self] surface, point, event in
+          self?.onTextClick?(surface, point, event)
         } : nil)
       }
       view.setContentVisible(isContentVisible)
