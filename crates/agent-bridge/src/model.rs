@@ -113,6 +113,19 @@ pub struct InputAttachment {
     pub duration_ms: Option<u64>,
 }
 
+impl InputAttachment {
+    /// Where the bridge's own copy is on this computer. A file URI writes a space, and any
+    /// letter that is not plain Latin, as `%20` and the like, which no program opens.
+    #[must_use]
+    pub fn local_path(&self) -> Option<PathBuf> {
+        let uri = self.local_uri.as_deref()?;
+        if !uri.starts_with("file://") {
+            return Some(PathBuf::from(uri));
+        }
+        url::Url::parse(uri).ok()?.to_file_path().ok()
+    }
+}
+
 /// Provider-neutral kind of one artifact produced by an agent turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -174,5 +187,26 @@ mod tests {
         )
         .expect("legacy attachment");
         assert_eq!(attachment.local_uri, None);
+        assert_eq!(attachment.local_path(), None);
+    }
+
+    #[test]
+    fn an_attachment_opens_from_a_folder_with_spaces_and_other_letters() {
+        let path = PathBuf::from("/Users/zoë ada/100% #1/عکس.png");
+        let at = |uri: String| {
+            let mut attachment = serde_json::from_str::<InputAttachment>(
+                r#"{"kind":"image","uri":"https://cdn.inline.chat/a.png"}"#,
+            )
+            .expect("attachment");
+            attachment.local_uri = Some(uri);
+            attachment.local_path()
+        };
+        let uri = String::from(url::Url::from_file_path(&path).expect("file URI"));
+        assert!(uri.contains("zo%C3%AB%20ada"));
+        assert_eq!(at(uri), Some(path));
+        assert_eq!(
+            at("/tmp/a.png".to_owned()),
+            Some(PathBuf::from("/tmp/a.png"))
+        );
     }
 }

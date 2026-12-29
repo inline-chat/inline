@@ -207,10 +207,9 @@ fn user_input(content: &InputContent) -> Vec<Value> {
     }
     for attachment in &content.attachments {
         let local = attachment
-            .local_uri
-            .as_deref()
-            .and_then(|uri| uri.strip_prefix("file://"));
-        match (attachment.kind, local) {
+            .local_path()
+            .map(|path| path.to_string_lossy().into_owned());
+        match (attachment.kind, &local) {
             (InputAttachmentKind::Image, Some(path)) => {
                 parts.push(json!({"type": "localImage", "path": path}));
             }
@@ -223,7 +222,7 @@ fn user_input(content: &InputContent) -> Vec<Value> {
             _ => {
                 // Other media reach Codex as an untrusted local resource descriptor.
                 let name = attachment.file_name.as_deref().unwrap_or("attachment");
-                let location = local.unwrap_or(&attachment.uri);
+                let location = local.as_ref().unwrap_or(&attachment.uri);
                 parts.push(json!({
                     "type": "text",
                     "text": format!("[Attached file: {name} at {location}]"),
@@ -715,7 +714,7 @@ mod tests {
         with_image.content.attachments = vec![InputAttachment {
             kind: InputAttachmentKind::Image,
             uri: "https://cdn.inline.chat/a.png".to_owned(),
-            local_uri: Some("file:///tmp/inline/a.png".to_owned()),
+            local_uri: Some("file:///tmp/in%20line/a.png".to_owned()),
             mime_type: Some("image/png".to_owned()),
             file_name: Some("a.png".to_owned()),
             size_bytes: Some(3),
@@ -726,7 +725,7 @@ mod tests {
         let (_, request) = input_request("t1", &with_image);
         assert_eq!(
             request.params["input"][1],
-            json!({"type": "localImage", "path": "/tmp/inline/a.png"})
+            json!({"type": "localImage", "path": "/tmp/in line/a.png"})
         );
     }
 

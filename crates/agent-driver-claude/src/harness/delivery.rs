@@ -175,14 +175,14 @@ fn media_and_text(input: &Input, text: &str) -> Vec<Value> {
     let mut blocks = Vec::new();
     let mut described = Vec::new();
     for attachment in &input.content.attachments {
-        let path = attachment.local_uri.as_deref().map(local_path);
+        let path = attachment.local_path();
         let mime = attachment.mime_type.as_deref().unwrap_or("");
-        let inlined = match (attachment.kind, path) {
+        let inlined = match (attachment.kind, &path) {
             (InputAttachmentKind::Image, Some(path)) if is_api_image(mime) => {
-                read_base64(&path).map(|data| UserContent::image_block(mime, &data))
+                read_base64(path).map(|data| UserContent::image_block(mime, &data))
             }
             (InputAttachmentKind::File, Some(path)) if mime == "application/pdf" => {
-                read_base64(&path)
+                read_base64(path)
                     .map(|data| UserContent::pdf_block(&data, attachment.file_name.as_deref()))
             }
             _ => None,
@@ -197,10 +197,7 @@ fn media_and_text(input: &Input, text: &str) -> Vec<Value> {
                 } else {
                     mime
                 },
-                attachment
-                    .local_uri
-                    .as_deref()
-                    .map(|uri| format!(": {}", local_path(uri)))
+                path.map(|path| format!(": {}", path.display()))
                     .unwrap_or_default()
             )),
         }
@@ -215,10 +212,6 @@ fn media_and_text(input: &Input, text: &str) -> Vec<Value> {
     blocks
 }
 
-fn local_path(uri: &str) -> String {
-    uri.strip_prefix("file://").unwrap_or(uri).to_string()
-}
-
 fn is_api_image(mime: &str) -> bool {
     matches!(
         mime,
@@ -226,8 +219,7 @@ fn is_api_image(mime: &str) -> bool {
     )
 }
 
-fn read_base64(path: &str) -> Option<String> {
-    let path = Path::new(path);
+fn read_base64(path: &Path) -> Option<String> {
     let metadata = std::fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_INLINE_ATTACHMENT_BYTES {
         return None;
