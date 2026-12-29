@@ -729,7 +729,8 @@ export const createComposerController = (options: ComposerOptions) => {
     const current = doc.peek()
     batch(() => {
       editing.set(target)
-      reply.set(null)
+      // A reply waits behind the edit with the draft. One of a message on its way with files goes with that.
+      if (sending.peek()) reply.set(null)
       history.set(emptyHistory())
       setDoc(createDoc({ text: content.text, entities: content.entities ?? [], revision: current.revision + 1 }), "model")
     })

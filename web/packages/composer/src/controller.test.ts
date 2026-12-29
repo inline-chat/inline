@@ -326,6 +326,36 @@ describe("draft persistence", () => {
     expect(controller.doc.peek().text).toBe("draft from the other tab")
   })
 
+  it("keeps the reply behind an edit, with its draft", async () => {
+    const { controller, sent, settle } = setup()
+    const reply = { messageId: msg("5") }
+    const start = (id: string) => controller.startEdit({ messageId: msg(id) }, { text: "message" })
+    controller.setReply(reply)
+    controller.insertText("an answer")
+    start("9")
+    start("8")
+    controller.cancelEdit()
+    expect(controller.reply.peek()).toEqual(reply)
+    start("9")
+    controller.insertText("s")
+    void controller.send()
+    expect(sent[0]).not.toHaveProperty("replyTo")
+    await settle({ status: "accepted" })
+    void controller.send()
+    expect(sent[1]).toMatchObject({ kind: "send", text: "an answer", replyTo: reply })
+  })
+
+  it("leaves the reply of a message on its way with files to that message", async () => {
+    const { controller, settle } = setup({ hasAttachments: signal(true) })
+    controller.setReply({ messageId: msg("5") })
+    controller.insertText("caption")
+    void controller.send()
+    controller.startEdit({ messageId: msg("9") }, { text: "message" })
+    await settle({ status: "accepted" })
+    controller.cancelEdit()
+    expect(controller.reply.peek()).toBeNull()
+  })
+
   it("keeps the draft behind an edit while its save is on its way and the row of an older one goes", () => {
     const { time, controller } = setup({ saveDraft: () => new Promise<void>(() => {}) })
     controller.insertText("a")

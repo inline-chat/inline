@@ -217,7 +217,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     const [target, content] = row ? editOf(row, unfinished.messageId) : [{ messageId: unfinished.messageId }, null]
     model.composer.startEdit(target, unfinished, content)
   }
-  // After the edit, which clears the reply: it waits behind the edit, with the draft. A message deleted
+  // Behind an edit, it waits with the draft. A message deleted
   // meanwhile shows as in a composer that stayed open: a banner with no preview, which can be dismissed.
   const replyTo = leftReplies.get(chat.chatId)
   leftReplies.delete(chat.chatId)
