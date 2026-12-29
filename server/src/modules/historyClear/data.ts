@@ -3,7 +3,7 @@ import { chatSubtreeIds, syncChatAccess } from "@in/server/modules/authorization
 import { chatParticipants, chats, dialogs, gridTranscriptionRuns, messages, translations } from "@in/server/db/schema"
 import type { DbChat } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm"
 import { deleteUnreferencedBlockContents } from "@in/server/modules/message/blockContentStorage"
 import { getEffectiveChatAccessUserIds } from "@in/server/modules/authorization/chatAccessProjection"
 import { messageActivityPredicate } from "@in/server/modules/message/activity"
@@ -37,6 +37,8 @@ export type ClearHistorySideEffects = {
 
 export type ClearChatHistoryResult = ClearHistorySideEffects & {
   lastMsgId: number | null
+  /** Up to here every message is gone. Imported messages can be older than their number says, so one that stays may come before others that went. */
+  clearedUpToId: number | null
 }
 
 export type ClearSpaceHistoryResult = ClearHistorySideEffects
@@ -179,11 +181,13 @@ export async function clearChatHistoryData(
 
   await clearChatLastMsgId(tx, input.chatId)
   await deleteTranslationsForClearedChatMessages(tx, input.chatId, input.beforeDate)
-  blockContentIds.push(...await deleteMessagesForChat(tx, input.chatId, input.beforeDate))
+  const cleared = await deleteMessagesForChat(tx, input.chatId, input.beforeDate)
+  blockContentIds.push(...cleared.blockContentIds)
   await deleteUnreferencedBlockContents(tx, blockContentIds)
 
   return {
     lastMsgId: await refreshChatLastMsgId(tx, input.chatId),
+    clearedUpToId: cleared.upToId,
     deletedChatIds,
     orphanedChatIds,
     detachedChatIds: [],
@@ -291,7 +295,7 @@ async function deleteMessagesForChat(
   tx: Transaction,
   chatId: number,
   beforeDate: Date | undefined,
-): Promise<bigint[]> {
+): Promise<{ blockContentIds: bigint[]; upToId: number | null }> {
   const predicate = beforeDate
     ? and(eq(messages.chatId, chatId), lt(messages.date, beforeDate))
     : eq(messages.chatId, chatId)
@@ -301,8 +305,18 @@ async function deleteMessagesForChat(
   const deleted = await tx
     .delete(messages)
     .where(predicate)
-    .returning({ blockContentId: messages.blockContentId })
-  return compactBlockContentIds(deleted)
+    .returning({ messageId: messages.messageId, blockContentId: messages.blockContentId })
+  const lastDeleted = deleted.reduce((last, { messageId }) => Math.max(last, messageId), 0)
+  const [first] = await tx
+    .select({ messageId: messages.messageId })
+    .from(messages)
+    .where(eq(messages.chatId, chatId))
+    .orderBy(asc(messages.messageId))
+    .limit(1)
+  return {
+    blockContentIds: compactBlockContentIds(deleted),
+    upToId: Math.min(lastDeleted, (first?.messageId ?? Infinity) - 1) || null,
+  }
 }
 
 async function deleteTranslationsForClearedChatMessages(
