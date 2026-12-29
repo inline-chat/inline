@@ -522,7 +522,7 @@ final class BotsSettingsViewModel: ObservableObject {
       return response.bot
     } catch {
       log.error("Failed to create bot", error: error)
-      createError = "Failed to create bot."
+      createError = BillingFormat.botLimit(error) ?? "Failed to create bot."
       isCreating = false
       return nil
     }
