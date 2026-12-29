@@ -269,6 +269,12 @@ struct BillingFormatTests {
     #expect(BillingError.message(for: refusal("", code: .spaceAdminRequired), forSpace: true).title == "Admins Only")
   }
 
+  @Test func onlyTheBotLimitGetsItsOwnMessage() {
+    #expect(BillingFormat.botLimit(refusal("bot_limit"))?.contains("as many bots as your plan allows") == true)
+    #expect(BillingFormat.botLimit(refusal("Bad request")) == nil)
+    #expect(BillingFormat.botLimit(TransactionError2.timeout) == nil)
+  }
+
   @Test func unknownFailuresStayGeneric() {
     #expect(BillingError.reason(of: TransactionError2.timeout) == nil)
     #expect(BillingError.message(for: TransactionError2.timeout, forSpace: false).title == "Couldn't Open Payment")
