@@ -832,10 +832,10 @@ def fake_inline_sidecar(path, body):
     if path == "/get-agent":
         return {"ok": True, "result": {
             "bot": {"id": "20", "first_name": "Research Bot"},
-            "agent": {"id": body["agentId"], "name": "Concierge"},
+            "agent": {"id": body["agentId"], "name": "Concierge", "description": "Short", "instructions": "Greet. " * 100},
         }}
     if path == "/list-agents":
-        return {"ok": True, "result": {"agents": [{"id": "73", "name": "Concierge"}]}}
+        return {"ok": True, "result": {"agents": [{"id": "73", "name": "Concierge", "description": "Short", "instructions": "Greet. " * 100}]}}
     if path == "/update-agent":
         return {"ok": True, "result": {"agent": {"id": body["agentId"], "name": body.get("name", "Concierge")}}}
     if path == "/delete-agent":
@@ -1134,11 +1134,16 @@ try:
 
     listed_agents = json.loads(ctx.tool["handler"]({"action": "list_agents"}))
     assert listed_agents["result"]["agents"][0]["name"] == "Concierge"
+    assert len(listed_agents["result"]["agents"][0]["instructions"]) == 240
+    assert listed_agents["result"]["agents"][0]["instructionsTruncated"] is True
+    assert "descriptionTruncated" not in listed_agents["result"]["agents"][0]
     assert tool_calls[-1] == ("/list-agents", {})
 
     fetched_agent = json.loads(ctx.tool["handler"]({"action": "get_agent", "agent_id": "73"}))
     assert fetched_agent["result"]["bot"]["id"] == "20"
     assert fetched_agent["result"]["agent"]["id"] == "73"
+    # Whole: update_agent saves over them what the model read.
+    assert fetched_agent["result"]["agent"]["instructions"] == "Greet. " * 100
     assert tool_calls[-1] == ("/get-agent", {"agentId": "73"})
 
     updated_agent = json.loads(ctx.tool["handler"]({

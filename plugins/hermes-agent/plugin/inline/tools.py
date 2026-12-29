@@ -47,6 +47,8 @@ _MAX_ACTION_COPY_TEXT_CHARS = 4096
 _MAX_QUERY_CHARS = 500
 # Text of each message in a list. Messages asked for by ID come whole.
 _MAX_LISTED_TEXT_CHARS = 1600
+# Each text of anything else that is only summed up.
+_MAX_SUMMARY_CHARS = 240
 _MAX_MESSAGE_ENTITIES = 12
 _ENTITY_TEXT_LIMIT = 120
 _ENTITY_TYPE_NAMES = {
@@ -172,7 +174,7 @@ _ACTION_MANIFEST = [
     ("update_chat", "(chat_id?, title?, emoji?)", "Rename a chat or thread, or change its emoji."),
     ("delete_chat", "(chat_id)", "Delete a chat or thread you created. This can't be undone."),
     ("create_agent", "(name, skill_key?, instructions?)", "Create a named Inline Agent backed by this bot."),
-    ("get_agent", "(agent_id)", "Inspect one Agent backed by this bot."),
+    ("get_agent", "(agent_id)", "Inspect one Agent backed by this bot, with its whole instructions."),
     ("list_agents", "()", "List Agents backed by this bot."),
     ("update_agent", "(agent_id, fields...)", "Update a named Inline Agent; empty optional fields clear them."),
     ("delete_agent", "(agent_id)", "Delete an Agent backed by this bot."),
@@ -1050,17 +1052,34 @@ def _compact_result(action: str, result: Dict[str, Any]) -> Dict[str, Any]:
             "dialog": _summarize_value(result.get("dialog")) if result.get("dialog") is not None else None,
         }
     if action in {"create_agent", "update_agent"}:
-        return {"agent": _summarize_value(result.get("agent"))}
+        return {"agent": _compact_agent(result.get("agent"))}
     if action == "get_agent":
         return {
             "bot": _summarize_value(result.get("bot")),
-            "agent": _summarize_value(result.get("agent")),
+            "agent": _compact_agent(result.get("agent"), whole=True),
         }
     if action == "list_agents":
-        return {"agents": _summarize_all(result.get("agents"))}
+        agents = result.get("agents")
+        return {"agents": [_compact_agent(agent) for agent in agents] if isinstance(agents, list) else _summarize_value(agents)}
     if action == "delete_agent":
         return {"agentId": _str(result.get("agentId") or result.get("agent_id"))}
     return result
+
+
+def _compact_agent(agent: Any, *, whole: bool = False) -> Any:
+    """An Agent, with its instructions and description whole or marked as shortened: update_agent saves what the model read."""
+    out = _summarize_value(agent)
+    if not isinstance(agent, dict):
+        return out
+    for key in ("instructions", "description"):
+        text = agent.get(key)
+        if not isinstance(text, str):
+            continue
+        if whole:
+            out[key] = text
+        elif len(text) > _MAX_SUMMARY_CHARS:
+            out[f"{key}Truncated"] = True
+    return out
 
 
 def _compact_chat(chat: Dict[str, Any]) -> Dict[str, Any]:
@@ -1260,7 +1279,7 @@ def _summarize_value(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return _truncate(value, 240)
+        return _truncate(value, _MAX_SUMMARY_CHARS)
     if isinstance(value, list):
         return [_summarize_value(item) for item in value[:8]]
     if isinstance(value, dict):
@@ -1270,7 +1289,7 @@ def _summarize_value(value: Any) -> Any:
                 continue
             out[str(key)] = _summarize_value(item)
         return out
-    return _truncate(str(value), 240)
+    return _truncate(str(value), _MAX_SUMMARY_CHARS)
 
 
 def _compact_text(value: Any, limit: int) -> str:
