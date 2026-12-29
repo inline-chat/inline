@@ -117,8 +117,12 @@ export type SidebarPlace = { readonly pinned: boolean; readonly after?: ChatID; 
  * Whether a chat's unread is prominent (Mac
  * `Dialog.prominentUnreadSQL`): a direct message (`peerUserId`, which is
  * also what the Mac's `chat.type = private` means), or a followed thread.
+ * Never a muted chat.
  */
 export type ProminenceInput = { readonly dialog: DialogRow; readonly chat: ChatRow | undefined }
+
+/** A mention or a reply not seen, in a chat whose unread is not prominent, is "mention". */
+type Unread = "prominent" | "mention"
 
 /** Hooks for what the rows cannot say. */
 export type SidebarHooks = {
@@ -127,9 +131,10 @@ export type SidebarHooks = {
 }
 
 export const isProminentUnread = (input: ProminenceInput, hooks: SidebarHooks = {}): boolean =>
-  peerUserIdOf(input.dialog, input.chat) !== undefined ||
-  input.dialog.followMode === "following" ||
-  hooks.isFollowing?.(input) === true
+  input.dialog.notificationMode !== "none" &&
+  (peerUserIdOf(input.dialog, input.chat) !== undefined ||
+    input.dialog.followMode === "following" ||
+    hooks.isFollowing?.(input) === true)
 
 const previewLength = 120
 
@@ -200,6 +205,8 @@ export class SidebarModel {
   readonly prominentUnreadKeys: ReadSignal<readonly RowKey[]>
   /** Count of chats with prominent unread: the app badge and tab title. */
   readonly prominentUnreadCount: ReadSignal<number>
+  /** For the app badge (Mac `Dialog.appBadgeSQL`): prominent unread chats, and any with a mention or reply not seen, muted or not. */
+  readonly badgeCount: ReadSignal<number>
   readonly canSelectAdjacent: ReadSignal<boolean>
   /** The inbox's pinned chats, or its other open ones, in order; undefined while another mode is listed. Read without following. */
   readonly lane = (pinned: boolean): readonly ChatID[] | undefined => {
@@ -225,7 +232,7 @@ export class SidebarModel {
   readonly #answered = signal<ReadonlyMap<SubId, Revision>>(new Map())
   readonly #hasCore: boolean
   readonly #itemCache = new Map<RowKey, ReadSignal<SidebarItem | undefined>>()
-  readonly #unreadCache = new Map<RowKey, ReadSignal<boolean>>()
+  readonly #unreadCache = new Map<RowKey, ReadSignal<Unread | undefined>>()
   readonly #slack: number
   readonly #subscribeQuery: (query: QueryDescriptor) => SubscriptionHandle
   readonly #disposers: (() => void)[] = []
@@ -312,7 +319,7 @@ export class SidebarModel {
         const keys: RowKey[] = []
         const indices: number[] = []
         this.items.get().forEach((key, index) => {
-          if (this.#prominentUnreadOf(key).get()) {
+          if (this.#unreadOf(key).get() === "prominent") {
             keys.push(key)
             indices.push(index)
           }
@@ -323,6 +330,7 @@ export class SidebarModel {
     )
     this.prominentUnreadKeys = computed(() => this.prominentUnread.get().keys)
     this.prominentUnreadCount = computed(() => this.prominentUnread.get().keys.length)
+    this.badgeCount = computed(() => this.items.get().filter((key) => this.#unreadOf(key).get() !== undefined).length)
     this.dialogByChat = computed(
       () => {
         const map = new Map<ChatID, RowKey>()
@@ -430,7 +438,7 @@ export class SidebarModel {
       const key = keys[index]
       if (key === undefined || index === open) continue
       const dialog = this.#client.store.peekRow(key) as DialogRow | undefined
-      if (!dialog || !(this.#prominentUnreadOf(key).peek() || (dialog.unreadMentionsCount ?? 0) > 0)) continue
+      if (!dialog || this.#unreadOf(key).peek() === undefined) continue
       this.#workspace.open({ kind: "chat", chatId: dialog.chatId })
       return true
     }
@@ -534,8 +542,8 @@ export class SidebarModel {
     for (const key of this.#unreadCache.keys()) if (!live.has(key)) this.#unreadCache.delete(key)
   }
 
-  /** Whether one item has prominent unread: its dialog and chat only, never the selection. */
-  #prominentUnreadOf(key: RowKey): ReadSignal<boolean> {
+  /** What of one item asks for attention: its dialog and chat only, never the selection. */
+  #unreadOf(key: RowKey): ReadSignal<Unread | undefined> {
     let flag = this.#unreadCache.get(key)
     if (!flag) {
       this.#pruneItems()
@@ -543,8 +551,10 @@ export class SidebarModel {
       const dialogRow = store.rowByKey(key) as ReadSignal<DialogRow | undefined>
       flag = computed(() => {
         const dialog = dialogRow.get()
-        if (!dialog || !(dialog.unreadCount > 0 || dialog.unreadMark)) return false
-        return isProminentUnread({ dialog, chat: store.row("chat", dialog.chatId).get() }, this.#hooks)
+        if (!dialog) return undefined
+        const unread = dialog.unreadCount > 0 || dialog.unreadMark
+        if (unread && isProminentUnread({ dialog, chat: store.row("chat", dialog.chatId).get() }, this.#hooks)) return "prominent"
+        return (dialog.unreadMentionsCount ?? 0) > 0 ? "mention" : undefined
       })
       this.#unreadCache.set(key, flag)
     }
@@ -638,7 +648,7 @@ export const sidebarPreview = (
   return { kind: "message", text, outgoing: last.out, ...(sender ? { sender } : {}) }
 }
 
-/** The badge count for a list of items: chats with prominent unread. */
+/** How many of a list's items have prominent unread. */
 export const prominentUnreadCount = (items: readonly (SidebarItem | undefined)[]): number =>
   items.reduce((count, item) => (item?.hasUnread && item.prominent ? count + 1 : count), 0)
 

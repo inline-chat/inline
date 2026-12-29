@@ -363,7 +363,7 @@ export class AccountSession {
       core: this.core,
       ...(options.sidebarHooks ? { hooks: options.sidebarHooks } : {}),
     })
-    this.badgeCount = this.#badgeSidebar.prominentUnreadCount
+    this.badgeCount = this.#badgeSidebar.badgeCount
     this.unreadElsewhere = computed(() => {
       const space = this.sidebar.space.get()
       if (space === undefined) return false

@@ -224,6 +224,21 @@ describe("SidebarModel", () => {
     expect(followed.sidebar.prominentUnreadCount.peek()).toBe(2)
   })
 
+  it("leaves a muted chat out of the badge, and counts any chat with a mention not seen", async () => {
+    const s = setup()
+    deliverSidebar(s)
+    await s.flush()
+    expect(s.sidebar.badgeCount.peek()).toBe(1)
+    s.endpoint.patch({ rows: upserts({ ...d1, notificationMode: "none" }) })
+    await s.flush()
+    expect(s.sidebar.badgeCount.peek()).toBe(0)
+    expect(s.sidebar.prominentUnreadKeys.peek()).toEqual([])
+    s.endpoint.patch({ rows: upserts({ ...d1, notificationMode: "none", unreadMentionsCount: 1 }, { ...d2, unreadCount: 0, unreadMentionsCount: 2 }) })
+    await s.flush()
+    expect(s.sidebar.badgeCount.peek()).toBe(2)
+    expect(s.sidebar.prominentUnreadKeys.peek()).toEqual([])
+  })
+
   it("switches mode by subscribing to the new list and dropping the old", async () => {
     const s = setup()
     deliverSidebar(s)
