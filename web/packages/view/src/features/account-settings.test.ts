@@ -35,6 +35,11 @@ describe("AccountSettings", () => {
     expect(s.settings.notificationMode.peek()).toBe("onlyMentions")
     await s.show({ kind: "settings", id: "account", notifications: { mode: "importantOnly" } })
     expect(s.settings.notificationMode.peek()).toBe("mentions")
+    // How the server answers "only mentions".
+    await s.show({ kind: "settings", id: "account", notifications: { mode: "mentions", disableDmNotifications: true } })
+    expect(s.settings.notificationMode.peek()).toBe("onlyMentions")
+    await s.show({ kind: "settings", id: "account", notifications: { mode: "all", disableDmNotifications: true } })
+    expect(s.settings.notificationMode.peek()).toBe("all")
   })
 
   it("sets the mode as the Mac does: only mentions also turns off DM notifications, the others turn it back on", async () => {

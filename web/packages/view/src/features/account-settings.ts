@@ -52,7 +52,9 @@ export class AccountSettings {
       return (row as SettingsRow | undefined)?.kind === "settings" ? (row as SettingsRow) : undefined
     })
     this.notificationMode = computed(() => {
-      const mode = this.row.get()?.notifications?.mode ?? "all"
+      const { mode = "all", disableDmNotifications } = this.row.get()?.notifications ?? {}
+      // How the server answers "only mentions", for clients from before that mode.
+      if (mode === "mentions" && disableDmNotifications) return "onlyMentions"
       return mode === "importantOnly" ? "mentions" : mode
     })
   }
