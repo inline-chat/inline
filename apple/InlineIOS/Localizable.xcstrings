@@ -88309,6 +88309,71 @@
         }
       }
     },
+    "Payment failed. Update your card where you subscribed to keep your plan." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فشل الدفع. حدّث بطاقتك من حيث اشتركت للاحتفاظ بخطتك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zahlung fehlgeschlagen. Aktualisiere deine Karte dort, wo du den Tarif abgeschlossen hast, um ihn zu behalten."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Error en el pago. Actualiza tu tarjeta donde te suscribiste para mantener tu plan."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "پرداخت ناموفق بود. برای حفظ طرح خود، کارتتان را همان‌جا که مشترک شدید به‌روزرسانی کنید."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échec du paiement. Mettez à jour votre carte là où vous vous êtes abonné pour conserver votre forfait."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支払いに失敗しました。プランを継続するには、登録した場所でカードを更新してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "결제에 실패했어요. 요금제를 유지하려면 구독한 곳에서 카드를 업데이트하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O pagamento falhou. Atualize seu cartão onde você assinou para manter seu plano."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "付款失败。请在你订阅的地方更新银行卡以保留方案。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "付款失敗。請在你訂閱的地方更新卡片資訊以保留方案。"
+          }
+        }
+      }
+    },
     "Pending" : {
       "localizations" : {
         "ar" : {

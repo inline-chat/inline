@@ -250,9 +250,14 @@ struct NewThreadComposer: View {
           HStack(spacing: 10) {
             avatar(for: item, size: 30)
             VStack(alignment: .leading, spacing: 1) {
-              Text(item.title)
-                .font(.body)
-                .foregroundStyle(.primary)
+              HStack(spacing: 4) {
+                Text(item.title)
+                  .font(.body)
+                  .foregroundStyle(.primary)
+                if case let .user(user) = item, let badge = user.userInfo.user.badge {
+                  UserBadgeView(badge, labelsItself: false)
+                }
+              }
               if let subtitle = item.subtitle {
                 Text(subtitle)
                   .font(.footnote)
