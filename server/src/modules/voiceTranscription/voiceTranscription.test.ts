@@ -100,6 +100,26 @@ describe("voice transcription", () => {
     expect(fullMessage.text ?? "").toBe("")
   })
 
+  test("asks the speaker's setting for a forwarded voice message, not that of whoever passed it on", async () => {
+    const scenario = await createVoiceMessage("voice-transcribe-forward")
+    const speaker = await testUtils.createUser(nextEmail("voice-transcribe-speaker"))
+    const forwarded = { ...scenario, speakerId: speaker!.id }
+    const setAllowed = async (userId: number, transcribeVoiceMessages: boolean) => {
+      await UserSettingsModel.updateGeneral(userId, { privacy: { transcribeVoiceMessages } })
+      invalidateUserSettingsCache(userId)
+    }
+    const transcribeVoice = mock().mockResolvedValue("hello from voice")
+    const deps = { transcribeVoice, editText: editMessage }
+
+    await setAllowed(speaker!.id, false)
+    expect((await transcribeAndEditVoiceMessage(forwarded, deps)).didEdit).toBe(false)
+    expect(transcribeVoice).not.toHaveBeenCalled()
+
+    await setAllowed(speaker!.id, true)
+    await setAllowed(scenario.message.fromId, false)
+    expect((await transcribeAndEditVoiceMessage(forwarded, deps)).didEdit).toBe(true)
+  })
+
   test("passes work chat transcription context to the transcriber", async () => {
     const scenario = await createVoiceMessage("voice-transcribe-context")
     const prompt = [

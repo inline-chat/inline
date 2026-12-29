@@ -61,6 +61,7 @@ export type SentMessage = {
   media: { photo?: DbFullPhoto; video?: DbFullVideo; document?: DbFullDocument; voice?: DbFullVoice }
   /** Previews or tasks stored with the message, as opposed to links resolved after it. */
   hasStoredAttachments: boolean
+  voiceSpeakerId: number | undefined
   previewRoutes: PreviewRoute[]
   activityChanges: ActivityChanges
   sendMode: MessageSendMode | undefined
@@ -290,7 +291,7 @@ function startFollowUps(audience: UpdateGroup, { sent, steps, addressing, attach
   }
   if (voice && !text) {
     steps.start("transcribe the voice message", () =>
-      VoiceTranscriptionModule.schedule({ message, voice, inputPeer, context }),
+      VoiceTranscriptionModule.schedule({ message, voice, speakerId: sent.voiceSpeakerId, inputPeer, context }),
     )
   }
   steps.start("introduce the subthread", () =>
