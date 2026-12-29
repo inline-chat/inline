@@ -68,7 +68,9 @@ export class NewThread {
     this.#where.set(spaceId)
   }
 
+  /** Words and people already here stay with the place they were meant for: a space shows them to everyone in it. */
   #give(spaceId: SpaceID | undefined): void {
+    if (this.#draft || (this.where.peek() === undefined && this.people.pickedIds.peek().length > 0)) return
     this.#given = spaceId !== undefined
     this.#where.set(spaceId)
   }
@@ -81,17 +83,29 @@ export class NewThread {
   }
 
   /** What a pane's composer needs to go on with the text. `onMade`: the thread is there, with the message in it. */
-  composerOptions(onMade: (chatId: ChatID) => void): Pick<ComposerModelOptions, "send" | "saveDraft" | "chatText" | "initial" | "errorText"> {
+  composerOptions(onMade: (chatId: ChatID) => void): Pick<ComposerModelOptions, "send" | "saveDraft" | "draftDebounceMs" | "chatText" | "initial" | "errorText"> {
     return {
       chatText: this.#chatText,
+      // Kept in memory only, and `#give` goes by it.
+      draftDebounceMs: 0,
       ...(this.#draft ? { initial: this.#draft } : {}),
       saveDraft: (text, entities, revision) => {
         this.#draft = text.trim() === "" ? undefined : { text, entities, revision }
       },
       send: async (request) => {
+        const { where } = this
+        const from = where.peek()
+        const words = this.#draft
+        // What is typed from here on is the next message's, and is kept when this one is done.
+        this.#draft = undefined
         this.#sending++
         const sent = await this.#send(request).finally(() => this.#sending--)
-        if (typeof sent !== "string") return sent
+        if (typeof sent !== "string") {
+          this.#draft ??= words
+          // Opened for another space meanwhile: the words come back with the place they were meant for.
+          if (where.peek() !== from) this.choose(from)
+          return sent
+        }
         onMade(sent)
         return { status: "accepted" }
       },
@@ -142,7 +156,6 @@ export class NewThread {
     }
     batch(() => {
       this.#made = undefined
-      this.#draft = undefined
       this.#openedFor = undefined
       this.adding.set(false)
       this.people.close()

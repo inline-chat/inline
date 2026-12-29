@@ -424,9 +424,9 @@ describe("a form page that was left", () => {
     expect(written()).toBe("")
   })
 
-  it("opens in the space it was asked for, with the text kept", () => {
+  it("opens in the space it was asked for, with the text typed there kept", () => {
     show()
-    open({ kind: "newThread" })
+    open({ kind: "newThread", spaceId: spaceId("3") })
     write("Launch plan")
     open({ kind: "newThread", spaceId: spaceId("3") })
     expect(written()).toBe("Launch plan")

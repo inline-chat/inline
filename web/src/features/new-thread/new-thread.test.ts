@@ -162,6 +162,70 @@ describe("New Thread", () => {
     expect(thread.where.peek()).toBe("4")
   })
 
+  it("keeps the place of words and people already there, however it is opened again", async () => {
+    h.core.setSpaces([space("3"), space("4")])
+    const { workspace } = session
+    const openIn = (id: string) => workspace.open({ kind: "newThread", spaceId: spaceId(id) })
+    workspace.open({ kind: "newThread" })
+    thread.people.toggle(userId("2"))
+    openIn("3")
+    thread.openedFor(spaceId("3"))
+    expect(thread.where.peek()).toBeUndefined()
+    thread.people.toggle(userId("2"))
+    openIn("3")
+    expect(thread.where.peek()).toBe("3")
+    const composer = pane()
+    composer.insertText("Launch")
+    composer.flushDraft()
+    openIn("4")
+    workspace.open({ kind: "newThread" })
+    expect(thread.where.peek()).toBe("3")
+    await finish(composer.send())
+    expect(h.core.intentsOf("createThread")).toMatchObject([{ spaceId: "3" }])
+    openIn("4")
+    expect(thread.where.peek()).toBe("4")
+    composer.dispose()
+  })
+
+  it("goes where it is opened when the people picked are not for the space it shows", () => {
+    h.core.setSpaces([space("3"), space("4")])
+    thread.people.toggle(userId("2"))
+    thread.choose(spaceId("3"))
+    session.workspace.open({ kind: "newThread", spaceId: spaceId("4") })
+    expect(thread.where.peek()).toBe("4")
+  })
+
+  it("keeps what is typed while the message before it is on its way", async () => {
+    const composer = pane()
+    composer.insertText("Launch")
+    const sent = composer.send()
+    composer.insertText("And then")
+    await finish(sent)
+    composer.dispose()
+    expect(h.core.intentsOf("sendText")).toMatchObject([{ text: "Launch" }])
+    const again = pane()
+    expect(again.doc.peek().text).toBe("And then")
+    again.dispose()
+  })
+
+  it("opened for another space during a slow send, is there for the next message, and back when it is refused", async () => {
+    h.core.setSpaces([space("3"), space("4")])
+    h.core.threadId = undefined
+    const open = (id: string) => session.workspace.open({ kind: "newThread", spaceId: spaceId(id) })
+    const composer = pane()
+    for (const [result, place] of [[{ status: "rejected", reason: "server" }, "3"], [{ status: "confirmed", created: { chatId: chatId("9") } }, "4"]] as const) {
+      open("3")
+      if (composer.doc.peek().text === "") composer.insertText("Launch")
+      const sent = composer.send()
+      await h.flush()
+      open("4")
+      await answer(result)
+      await finish(sent)
+      expect(thread.where.peek()).toBe(place)
+    }
+    composer.dispose()
+  })
+
   it("goes to Home, as the page says, once the space chosen was left", async () => {
     h.core.setSpaces([space("3")])
     thread.choose(spaceId("3"))
