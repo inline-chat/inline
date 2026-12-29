@@ -7,6 +7,7 @@ import {
   ACTIVITY_KIND_REACTION,
   ACTIVITY_KIND_REPLY,
   activityItems,
+  dialogs,
   messages,
   members,
   updates,
@@ -24,6 +25,10 @@ import { UpdatesModel } from "@in/server/db/models/updates"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { listUnreadActivity, planMessageActivity, readActivity } from "@in/server/modules/activityItems"
+import { Notifications } from "@in/server/modules/notifications/notifications"
+import { removeChatParticipant } from "@in/server/functions/messages.removeChatParticipant"
+import { readActivity as readActivityHandler } from "@in/server/realtime/handlers/messages.unreadActivity"
+import type { HandlerContext } from "@in/server/realtime/types"
 import { setupTestLifecycle, testUtils } from "../setup"
 
 let sequence = 0
@@ -304,6 +309,54 @@ describe("activity items", () => {
     const dmPeer: InputPeer = { type: { oneofKind: "user", user: { userId: BigInt(dmPartner.id) } } }
     await send(dmPeer, as(alice), { message: "@dm hi", entities: mention(dmPartner.id) })
     expect(await rows(dm.id, dmPartner.id)).toHaveLength(0)
+  })
+
+  test("a mention seen, or a removal from the chat, brings the number on the iPhone up to date", async () => {
+    const { alice, bob, carol, chat, peer, as } = await threadFixture()
+    for (let i = 0; i < 2; i++) await send(peer, as(alice), { message: "@bob", entities: mention(bob.id) })
+    const refresh = spyOn(Notifications, "refreshBadge").mockImplementation(() => {})
+    const refreshed = () => refresh.mock.calls.splice(0).map(([userIds, chatId]) => ({ userIds: [...userIds], chatId }))
+    try {
+      const handler = { ...as(bob), userId: bob.id } as unknown as HandlerContext
+      const see = { peerId: peer, messageIds: [1n], allMentions: false, allReactions: false }
+      await readActivityHandler(see, handler)
+      expect(refreshed()).toEqual([{ userIds: [bob.id], chatId: chat.id }])
+      await readActivityHandler(see, handler)
+      expect(refreshed()).toEqual([])
+
+      // Moving the read cursor sends its own push, with the number.
+      await readMessages({ peer, maxId: 1 }, as(bob))
+      await readMessages({ peer, readActivity: true }, as(bob))
+      expect(refreshed()).toEqual([])
+      await send(peer, as(alice), { message: "@bob again", entities: mention(bob.id) })
+      await readMessages({ peer }, as(bob))
+      expect(refreshed()).toEqual([])
+      await readMessages({ peer, readActivity: true }, as(bob))
+      expect(refreshed()).toEqual([{ userIds: [bob.id], chatId: chat.id }])
+
+      // A reaction isn't in the number.
+      await send(peer, as(bob), { message: "Nice" })
+      await addReaction({ messageId: 4n, peer, emoji: "👍" }, as(alice))
+      await readMessages({ peer }, as(bob))
+      await readMessages({ peer, readActivity: true }, as(bob))
+      expect(refreshed()).toEqual([])
+
+      // Read to the end, but marked unread by hand.
+      await db.update(dialogs).set({ unreadMark: true }).where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, bob.id)))
+      await readMessages({ peer }, as(bob))
+      expect(refreshed()).toEqual([{ userIds: [bob.id], chatId: chat.id }])
+
+      // Only those who had the deleted message unread, or a mention in it unseen.
+      await send(peer, as(alice), { message: "@bob bye", entities: mention(bob.id) })
+      await readMessages({ peer }, as(bob))
+      await deleteMessage({ peer, messageIds: [5n] }, as(alice))
+      expect(refreshed()).toEqual([{ userIds: [bob.id], chatId: chat.id }])
+
+      await removeChatParticipant({ chatId: chat.id, userId: carol.id }, as(alice))
+      expect(refreshed()).toEqual([{ userIds: [carol.id], chatId: chat.id }])
+    } finally {
+      refresh.mockRestore()
+    }
   })
 
   test("reading the chat leaves items; reading an item, mark all and Mark as Read clear them", async () => {

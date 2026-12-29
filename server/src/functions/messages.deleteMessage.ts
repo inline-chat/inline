@@ -10,6 +10,7 @@ import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { Notifications } from "@in/server/modules/notifications/notifications"
+import { getUsersCounting } from "@in/server/modules/notifications/appBadge"
 import {
   emitMessageSubthreadUpdateIfNeeded,
   getSubthreadParentMessageRef,
@@ -62,6 +63,7 @@ export async function deleteSubthreadParentPlacement(
     throw RealtimeRpcError.AgentSessionMessageImmutable()
   }
   await tx.delete(translations).where(and(eq(translations.chatId, parentMessage.parentChatId), eq(translations.messageId, parentMessage.parentMessageId)))
+  const counting = await getUsersCounting([parentChat.id], { messageIds: [parentMessage.parentMessageId], query: tx })
   const { update, metadataChatUpdates } = await MessageModel.deleteMessages(messageIds, parentMessage.parentChatId, tx)
   registerPostCommitHook(tx, Symbol("deleted-subthread-placement"), {
     run: async () => {
@@ -72,6 +74,7 @@ export async function deleteSubthreadParentPlacement(
       } else if (isLinkedSubthread(parentChat)) {
         queueSubthreadParentUpdate({ chatId: parentChat.id, currentUserId: context.currentUserId, reason: "message deletion" })
       }
+      Notifications.refreshBadge(counting, parentChat.id)
     },
   })
 }
@@ -121,6 +124,7 @@ async function deleteMessageWithOptions(
   const ordinaryMessageIds = input.messageIds.filter((id) => !quietGeneratedIds.has(Number(id)))
   const onlyQuietGenerated = selectedRows.length > 0 && ordinaryMessageIds.length === 0
 
+  const counted = options.trustedPlacementCleanup ? [] : await getUsersCounting([chat.id], { messageIds: ordinaryMessageIds.map(Number) })
   const { update, metadataChatUpdates } = await MessageModel.deleteMessages(input.messageIds, chat.id)
   const { currentUserId } = context
   const deletion: StoredDeletion = { inputPeer: input.peer, messageIds: input.messageIds, currentUserId, update }
@@ -171,6 +175,7 @@ async function deleteMessageWithOptions(
         ),
       )
     })
+    Notifications.refreshBadge(counted, chat.id)
   }
 
   return {

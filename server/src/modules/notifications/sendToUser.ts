@@ -81,6 +81,14 @@ type MessagesReadUpToPushPayload = {
   kind: "messages_read"
   threadId: string
   readUpToMessageId: string
+  /** The number comes in a push of its own, after others like this one. */
+  badgeFollows?: boolean
+}
+
+/** Only the number on the iPhone's icon, after something in this chat lowered it without another push. */
+type BadgePushPayload = {
+  kind: "badge"
+  threadId: string
 }
 
 export type PushToUserPayload =
@@ -88,6 +96,7 @@ export type PushToUserPayload =
   | SendMessagePushPayload
   | MessageDeletedPushPayload
   | MessagesReadUpToPushPayload
+  | BadgePushPayload
 
 type SendPushToUserInput = {
   userId: number
@@ -440,7 +449,8 @@ export const buildApnNotification = ({
     return finalize()
   }
 
-  if (!payload.readUpToMessageId) return undefined
+  // The number goes in its own push: see buildApnBadgeNotification.
+  if (payload.kind === "badge" || !payload.readUpToMessageId) return undefined
   configureBackgroundNotification({
     notification,
     expirySeconds: nowSeconds + 60 * 10,
@@ -528,9 +538,10 @@ export const preparePushNotificationToUser = async (
       }
     }
 
-    // Visible pushes carry the badge; a read also sends a badge-only push to lower it.
+    // Visible pushes carry the badge; a read also sends a badge-only push to lower it. A deletion goes to
+    // everyone at once, so the few whose badge it lowers get theirs after it.
     let badge: number | undefined
-    if (hasApnsSession && payload.kind !== "message_deleted") {
+    if (hasApnsSession && payload.kind !== "message_deleted" && !(payload.kind === "messages_read" && payload.badgeFollows)) {
       try {
         badge = await getAppBadgeCount(userId)
       } catch (error) {
@@ -583,13 +594,14 @@ export const preparePushNotificationToUser = async (
           log.warn("Notification payload exceeded APNs byte budget", { bytes, userId, sessionId: session.id })
         },
       })
-      if (!notification) continue
-      const notifications = [notification]
-      if (payload.kind === "messages_read" && badge !== undefined) {
+      const notifications = notification ? [notification] : []
+      if ((payload.kind === "badge" || payload.kind === "messages_read") && badge !== undefined) {
         notifications.push(
           buildApnBadgeNotification({ badge, recipientUserId: userId, topic, nowSeconds: Math.floor(Date.now() / 1_000) }),
         )
       }
+
+      if (notifications.length === 0) continue
 
       const token = session.applePushToken
       const sendPush = async (notification: Notification) => {
@@ -776,6 +788,8 @@ export const buildFcmMessage = ({
 }): FcmMessage | undefined => {
   if (!sessionSupportsEncryptedPushContent(session)) return undefined
   payload = normalizeNotificationPayload(payload)
+  // Android shows no number on its icon.
+  if (payload.kind === "badge") return undefined
 
   const seal = (content: EncryptedAndroidPushContent): Record<string, string> => ({
     // Another account can have been signed in on the phone since.
@@ -794,7 +808,11 @@ export const buildFcmMessage = ({
 
   if (payload.kind === "message_deleted" || payload.kind === "messages_read") {
     if (payload.kind === "message_deleted" ? payload.messageIds.length === 0 : !payload.readUpToMessageId) return undefined
-    const data = seal(payload)
+    const data = seal(
+      payload.kind === "message_deleted"
+        ? payload
+        : { kind: payload.kind, threadId: payload.threadId, readUpToMessageId: payload.readUpToMessageId },
+    )
     // Nobody sees these, so a sleeping phone may get them when it wakes up.
     return fits(data) ? { fid, data, android: { priority: "NORMAL", ttl } } : undefined
   }
@@ -936,6 +954,8 @@ export function buildExpoPushMessage({
   silent: boolean
 }): ExpoPushMessage | undefined {
   payload = normalizeNotificationPayload(payload)
+  // Android shows no number on its icon.
+  if (payload.kind === "badge") return undefined
   const baseData = expoDataForPayload(payload)
   const shouldSound =
     payload.kind === "send_message"
@@ -980,7 +1000,7 @@ export function buildExpoPushMessage({
   return undefined
 }
 
-function expoDataForPayload(payload: PushToUserPayload): Record<string, unknown> {
+function expoDataForPayload(payload: Exclude<PushToUserPayload, BadgePushPayload>): Record<string, unknown> {
   if (payload.kind === "send_message") {
     return {
       kind: "send_message",

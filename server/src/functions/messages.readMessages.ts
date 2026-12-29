@@ -255,9 +255,14 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
   // Independent of the read cursor: a chat can be fully read and still hold unseen mentions.
   // Activity changes reach every session through the ordered user stream, not this result. They are
   // stored after the read, so they go out after it too.
+  let seen = 0
   if (input.readActivity) {
     // Bounded like the read cursor, so activity arriving after the request stays unread.
-    await readActivity({ userId: context.currentUserId, chat, allMentions: true, allReactions: true, maxId })
+    seen = await readActivity({ userId: context.currentUserId, chat, allMentions: true, allReactions: true, maxId })
+  }
+  // A read that moves the cursor sends its own push below, with the number.
+  if (!didAdvanceReadMaxId && (seen > 0 || didClearUnreadMark)) {
+    Notifications.refreshBadge([context.currentUserId], chat.id)
   }
 
   if (!mutation.updated) {
