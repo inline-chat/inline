@@ -151,6 +151,16 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
         options.open({ kind: "user", userId: peer.userId })
       }
     },
+    // To the original, in a thread. A person's message has its number in a chat that may not be yours with them.
+    onForward: (target) => {
+      if (target.kind === "user") return options.openPerson(target.userId)
+      const { chatId, messageId } = target
+      options.open(messageId !== undefined ? { kind: "message", chatId, messageId } : { kind: "chat", chatId })
+    },
+    onServiceLink: (link) => {
+      if (link.kind === "user") options.openPerson(link.userId)
+      else options.open({ kind: "chat", chatId: link.chatId })
+    },
     onCopyText: (text) => options.copyText(text),
     onAction: ({ rowId, button }) => {
       const confirm = button.confirm

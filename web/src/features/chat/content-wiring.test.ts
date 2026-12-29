@@ -158,6 +158,23 @@ describe("people in rich text", () => {
     handlers(s).onMention?.({ kind: "user", userId: "7" as UserID }, { preventDefault: () => prevented++ } as never)
     expect([s.calls, prevented]).toEqual([["person:7"], 1])
   })
+
+  it("a forwarded message's line opens the original, and a name in an event its chat", () => {
+    const s = setup()
+    const { onForward, onServiceLink } = handlers(s)
+    onForward?.({ kind: "chat", chatId: "9" as ChatID, messageId: "3" as MessageID })
+    onForward?.({ kind: "chat", chatId: "9" as ChatID, messageId: undefined })
+    onForward?.({ kind: "user", userId: "7" as UserID, messageId: "3" as MessageID })
+    onServiceLink?.({ kind: "thread", chatId: "8" as ChatID })
+    onServiceLink?.({ kind: "user", userId: "7" as UserID })
+    expect(s.calls).toEqual([
+      `open:${JSON.stringify({ kind: "message", chatId: "9", messageId: "3" })}`,
+      `open:${JSON.stringify({ kind: "chat", chatId: "9" })}`,
+      "person:7",
+      `open:${JSON.stringify({ kind: "chat", chatId: "8" })}`,
+      "person:7",
+    ])
+  })
 })
 
 describe("forms", () => {
