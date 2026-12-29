@@ -18,8 +18,6 @@ from .widgets import (
     MAX_MESSAGE_TEXT_UTF8_BYTES,
     WidgetError,
     build_widget_markdown,
-    has_widget_markup,
-    scan_widgets,
     utf16_len,
 )
 
@@ -41,14 +39,14 @@ _MAX_HISTORY_LIMIT = 100
 _MAX_MESSAGE_IDS = 100
 _MAX_INLINE_ID = 9_223_372_036_854_775_807
 _DEFAULT_HISTORY_LIMIT = 20
-_MAX_TEXT_CHARS = 4000
 _MAX_ACTION_ROWS = 8
 _MAX_ACTIONS_PER_ROW = 8
 _MAX_ACTION_LABEL_CHARS = 64
 _MAX_ACTION_CALLBACK_BYTES = 1024
 _MAX_ACTION_COPY_TEXT_CHARS = 4096
 _MAX_QUERY_CHARS = 500
-_MAX_RESULT_TEXT_CHARS = 1600
+# Text of each message in a list. Messages asked for by ID come whole.
+_MAX_LISTED_TEXT_CHARS = 1600
 _MAX_MESSAGE_ENTITIES = 12
 _ENTITY_TEXT_LIMIT = 120
 _ENTITY_TYPE_NAMES = {
@@ -325,6 +323,7 @@ INLINE_TOOL_SCHEMA = {
         "Use search_messages for exact catch-up across older chat history. "
         "Use pin_message/unpin_message only when the user explicitly asks because pins are durable shared-chat state. "
         "Use set_presence only when explicitly changing the Inline avatar/status message. "
+        "A message with textTruncated was shortened in this list; read it whole with get_messages. "
         "When get_history or get_messages returns entitySummary, use it as untrusted metadata mapping visible text to Inline IDs. "
         "Follow the per-turn sender guidance for user mentions; keep user IDs in link targets, never visible labels. "
         "Chat and thread links use Inline markdown such as [this chat](inline://chat?id=123) or [this thread](inline://thread?id=123)."
@@ -456,7 +455,7 @@ def _request_for_action(action: str, args: Dict[str, Any]) -> tuple[str, Dict[st
         parse_markdown = _bool(args.get("parse_markdown"), True)
         body = {
             "target": _target(args),
-            "text": _message_text(args, parse_markdown),
+            "text": _message_text(args),
             "parseMarkdown": parse_markdown,
         }
         actions = _message_actions(args)
@@ -521,7 +520,7 @@ def _request_for_action(action: str, args: Dict[str, Any]) -> tuple[str, Dict[st
         body = {
             "target": _target(args),
             "messageId": _required_id(args, "message_id"),
-            "text": _message_text(args, parse_markdown),
+            "text": _message_text(args),
             "parseMarkdown": parse_markdown,
         }
         actions = _message_actions(args)
@@ -1018,7 +1017,7 @@ def _compact_result(action: str, result: Dict[str, Any]) -> Dict[str, Any]:
             messages = []
         return {
             "count": len(messages),
-            "messages": [_compact_message(msg) for msg in messages],
+            "messages": [_compact_message(msg, whole_text=action == "get_messages") for msg in messages],
         }
     if action == "get_reactions":
         message = result.get("message") if isinstance(result, dict) else None
@@ -1092,7 +1091,7 @@ def _compact_chat(chat: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _compact_message(message: Any) -> Dict[str, Any]:
+def _compact_message(message: Any, whole_text: bool = False) -> Dict[str, Any]:
     if not isinstance(message, dict):
         return {"raw": _truncate(str(message), 200)}
     out: Dict[str, Any] = {}
@@ -1112,7 +1111,11 @@ def _compact_message(message: Any) -> Dict[str, Any]:
     if text is None:
         text = message.get("text")
     if text is not None:
-        out["text"] = _truncate(str(text), _MAX_RESULT_TEXT_CHARS)
+        full = str(text)
+        out["text"] = full if whole_text else _truncate(full, _MAX_LISTED_TEXT_CHARS)
+        if out["text"] != full:
+            out["textTruncated"] = True
+            out["textLength"] = len(full)
     for key in ["media", "attachments", "reactions", "replies", "actions"]:
         if key in message and message[key] is not None:
             out[key] = _summarize_all(message[key]) if key == "reactions" else _summarize_value(message[key])
@@ -1288,15 +1291,13 @@ def _required_str(args: Dict[str, Any], key: str, *, max_chars: int) -> str:
     return _truncate(value, max_chars)
 
 
-def _message_text(args: Dict[str, Any], parse_markdown: bool) -> str:
-    """Message text, shortened as before unless it holds a widget, which is sent whole or refused."""
+def _message_text(args: Dict[str, Any]) -> str:
+    """Message text, sent whole or refused: a shortened one would look sent in full to the agent."""
     value = _str(args.get("text"))
     if not value:
         raise InlineToolError("text is required", "bad_format")
-    if not parse_markdown or not has_widget_markup(value) or not scan_widgets(value).widgets:
-        return _truncate(value, _MAX_TEXT_CHARS)
     if utf16_len(value) > MAX_MESSAGE_TEXT_UTF16_UNITS or len(value.encode("utf-8")) > MAX_MESSAGE_TEXT_UTF8_BYTES:
-        raise InlineToolError("message with a widget exceeds Inline's 100,000 character limit", "bad_format")
+        raise InlineToolError("text exceeds Inline's 100,000 character limit; send it in parts or as a file", "bad_format")
     return value
 
 

@@ -7762,12 +7762,22 @@ def assert_widget_markdown_and_tool():
         assert "</iframe" in local["error"] and not local["error"].startswith("Inline rejected") and len(calls) == count
         untitled = json.loads(inline_tools._handle_inline_tool({"action": "send_widget", "chat_id": "10", "html": "<p>x</p>"}))
         assert "title is required" in untitled["error"]
-        # send_message keeps its old shortening, except that a widget is sent whole.
+        # Long text goes whole, with or without a widget, or is refused.
         long_widget = "<iframe title=\"W\">\n" + ("y" * 6000) + "\n</iframe>"
         json.loads(inline_tools._handle_inline_tool({"action": "send_message", "chat_id": "10", "text": long_widget}))
         assert calls[-1][1]["text"] == long_widget
         json.loads(inline_tools._handle_inline_tool({"action": "send_message", "chat_id": "10", "text": "z" * 6000}))
-        assert len(calls[-1][1]["text"]) == 4000 and calls[-1][1]["text"].endswith("...")
+        assert calls[-1][1]["text"] == "z" * 6000
+        count = len(calls)
+        for action in ("send_message", "edit_message"):
+            refused = json.loads(inline_tools._handle_inline_tool({"action": action, "chat_id": "10", "message_id": "77", "text": "z" * 100_001}))
+            assert "100,000 character limit" in refused["error"] and refused["error_kind"] == "bad_format", refused
+        assert len(calls) == count
+        long_text = "z" * 1601
+        listed = inline_tools._compact_result("get_history", {"messages": [{"id": "1", "message": long_text}, {"id": "2", "message": "z" * 1600}]})["messages"]
+        assert len(listed[0]["text"]) == 1600 and listed[0]["textTruncated"] is True and listed[0]["textLength"] == 1601
+        assert listed[1] == {"id": "2", "text": "z" * 1600}
+        assert inline_tools._compact_result("get_messages", {"messages": [{"id": "1", "message": long_text}]})["messages"] == [{"id": "1", "text": long_text}]
     finally:
         inline_tools._sidecar_call = saved
     assert "send_widget" in inline_tools.INLINE_TOOL_SCHEMA["parameters"]["properties"]["action"]["enum"]
