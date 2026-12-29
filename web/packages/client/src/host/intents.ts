@@ -79,12 +79,12 @@ import { runParticipantIntent } from "./participants"
 import { SEND_TX_RECORD, newHostRecordId, writeHostRecord } from "./durable"
 import { runSettingsIntent } from "./settings-intents"
 import { sendOrKeep, type KeptWork } from "./waiting"
-import { actionAnswer, runAccountAction } from "./account-actions"
+import { actionAnswer, keepOpen, runAccountAction } from "./account-actions"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
 import type { MovedThreads } from "./moved-threads"
 import type { PendingEdit, PendingOverlay } from "./overlay"
-import { inputPeerForChat } from "./peers"
+import { dialogForChat, inputPeerForChat } from "./peers"
 
 export type IntentAccount = {
   readonly auth: AuthStore
@@ -252,7 +252,7 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
   const { now, kept } = options
   switch (intent.kind) {
     case "sendText":
-      return await runSend(account, tx, intent, report, now)
+      return await runSend(account, tx, intent, keepingOpen(account, intent.chatId, report), now)
     case "retrySend":
       return await runRetrySend(account, tx, intent, report)
     case "attachFile":
@@ -262,7 +262,7 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
         report(result(tx, "rejected", { reason: "unsupported" }))
         return
       }
-      return await account.sends.run(tx, intent, report, now)
+      return await account.sends.run(tx, intent, intent.kind === "sendMedia" ? keepingOpen(account, intent.chatId, report) : report, now)
     case "saveDraft":
       return await runSaveDraft(account, tx, intent, report, now)
     case "editText":
@@ -374,6 +374,17 @@ const runSaveDraft = async (
   report(result(tx, "accepted", { rows }))
   report(result(tx, "confirmed", { rows }))
 }
+
+/**
+ * A closed chat you write in is back in the sidebar, as on the Mac (`SidebarState.keepInSidebar`): after the
+ * message, which shows first. A hidden one, such as a reply thread never put there, stays out.
+ */
+const keepingOpen =
+  (account: IntentAccount, chatId: ChatID, report: IntentReport): IntentReport =>
+  (sent) => {
+    report(sent)
+    if (sent.status === "accepted" && dialogForChat(account.db, chatId)?.chatListHidden !== true) keepOpen(account, chatId)
+  }
 
 const runSend = async (
   account: IntentAccount,

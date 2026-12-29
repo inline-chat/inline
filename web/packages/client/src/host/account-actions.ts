@@ -207,11 +207,11 @@ const userPeer = (userId: UserID): InputPeer => ({
 const chatOf = (db: Db, id: ChatID) => db.get(db.ref(DbObjectKind.Chat, id))
 
 /**
- * Keep a chat the user just made or started in the inbox, as the Mac's
+ * Keep a chat the user just made, started or wrote in in the inbox, as the Mac's
  * `NewThreadAction` does (`updateDialogOpen(open: true)`). Best effort: the
  * chat exists either way.
  */
-const keepOpen = (account: AccountActionsAccount, chatId: ChatID) => {
+export const keepOpen = (account: AccountActionsAccount, chatId: ChatID) => {
   const dialog = dialogForChat(account.db, chatId)
   if (dialog?.open === true || dialog?.pinned === true) return
   // Durable, so it is not awaited here. The server may still have to make the thread: this waits until it has.

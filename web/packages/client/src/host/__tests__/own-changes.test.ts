@@ -76,7 +76,9 @@ const run = async (seed: number) => {
     write: () => {
       const text = `message ${written.length + 1}`
       written.push(text)
-      change({ kind: "sendText", chatId: plan, clientKey: String(5_000 + written.length), text })
+      // Writing in a closed chat opens it.
+      const ends = last.open === false ? { open: true, archived: false } : {}
+      change({ kind: "sendText", chatId: plan, clientKey: String(5_000 + written.length), text }, ends)
     },
     drop: () => online && host.transport.disconnect("dropped"),
     silence: () => online && host.transport.silence(),
