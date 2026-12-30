@@ -42,7 +42,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -95,6 +94,7 @@ import chat.inline.ui.Type
 import chat.inline.ui.floating
 import chat.inline.ui.tap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -115,6 +115,9 @@ import kotlinx.coroutines.launch
     private var aside = ""
     /** Goes up when the keyboard is wanted. */
     var wanted by mutableIntStateOf(0); private set
+    private var had = 0
+    /** Once for each time. */
+    internal fun wants(): Boolean { val new = wanted > had; had = wanted; return new }
 
     // Where it is, for the message that flies out of it. In pixels of the window.
     var field: Rect? = null; var room = Rect.Zero
@@ -142,6 +145,10 @@ import kotlinx.coroutines.launch
     private fun left() = if (going != null) text.removePrefix(sent) else text
     /** What to keep for the next time. */
     fun draft() = if (editing != null) aside else left()
+    /** There is something here that someone would miss. */
+    val begun get() = draft().isNotBlank() || picked.isNotEmpty() || forward != null
+    /** Someone comes to the chat anew. What they were changing in it the last time is as it was. */
+    internal fun anew() { if (editing != null) stop(); touched = false }
 
     /** Starts to send. The words stay in the field until the list takes them from there. Null: there is nothing to send, or it is on its way. */
     internal fun go(): (() -> Unit)? {
@@ -166,19 +173,24 @@ import kotlinx.coroutines.launch
 
     companion object {
         private val MENTION = Regex("(?:^|\\s)@([\\p{L}\\p{N}_.]{0,40})$")
-        val saver = listSaver<Writing, Any>({ it.all() }) { all ->
-            Writing(all[0] as String).apply {
+        /** [kept]: the one that is still here. */
+        internal fun saver(kept: () -> Writing?) = listSaver<Writing, Any>({ it.all() }) { all ->
+            kept() ?: Writing(all[0] as String).apply {
                 val about = all.getOrNull(1)?.let { Message.ADAPTER.decode(it as ByteArray) } ?: return@apply
                 if (all[2] as Boolean) { edit(about); put(all[3] as String) } else reply(about)
                 // The keyboard comes only when it is asked for.
-                wanted = 0
+                had = wanted
             }
         }
     }
 }
 
+/** It outlives the page, with the photos in it. Only when Android ended the app in between is it made of what was saved, or of the draft. */
 @Composable
-fun rememberWriting(chat: Long, drafts: Drafts): Writing = rememberSaveable(chat, saver = Writing.saver) { Writing(drafts.all.value[chat] ?: "") }
+internal fun rememberWriting(chat: Long, inline: Core.State.SignedIn): Writing {
+    val all = inline.writing
+    return rememberSaveable(chat, saver = Writing.saver { all[chat] }) { all[chat]?.apply { anew() } ?: Writing(inline.drafts.all.value[chat] ?: "") }.also { all[chat] = it }
+}
 
 /** What was written, with everything that goes with it. */
 class Outgoing(val text: String, val reply: Long? = null, val edited: Message? = null, val parcels: List<Parcel> = emptyList(), val forward: Forward? = null)
@@ -187,9 +199,9 @@ class Outgoing(val text: String, val reply: Long? = null, val edited: Message? =
 class Stopping(val soon: Boolean, val stop: () -> Unit)
 
 @Composable
-internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard comes by itself. */ focus: Boolean, stopping: Stopping?, attach: List<Choice>, send: suspend (Outgoing) -> Unit) {
-    val words = LocalWords.current; val colors = Inline.colors; val scope = rememberCoroutineScope(); val focuser = remember { FocusRequester() }; val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(writing.wanted, focus) { if (writing.wanted > 0 || focus) { focuser.requestFocus(); keyboard?.show() } }
+internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard comes by itself. */ focus: Boolean, stopping: Stopping?, attach: List<Choice>, /** Outlives the page: what is sent goes out also when it is left at once. */ scope: CoroutineScope, send: suspend (Outgoing) -> Unit) {
+    val words = LocalWords.current; val colors = Inline.colors; val focuser = remember { FocusRequester() }; val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(writing.wanted, focus) { if (writing.wants() || focus) { focuser.requestFocus(); keyboard?.show() } }
     fun send() {
         val text = writing.text.trim(); val edited = writing.editing
         if (edited != null) { if (text.isEmpty()) return; writing.stop(); if (text != Source.of(edited).trim()) scope.launch(start = CoroutineStart.UNDISPATCHED) { send(Outgoing(text, edited = edited)) }; return }

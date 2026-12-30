@@ -50,11 +50,11 @@ class ScreensTest {
     // ---- writing ----
 
     /** As it is after the phone was turned. */
-    private fun Writing.turned(): Writing { val scope = object : SaverScope { override fun canBeSaved(value: Any) = true }; val saved = with(Writing.saver) { scope.save(this@turned) }; return Writing.saver.restore(saved!!)!! }
+    private fun Writing.turned(): Writing { val scope = object : SaverScope { override fun canBeSaved(value: Any) = true }; val saved = with(Writing.saver { null }) { scope.save(this@turned) }; return Writing.saver { null }.restore(saved!!)!! }
 
     @Test fun `what is answered or edited is still there after the phone was turned`() {
         val writing = Writing("begun"); assertEquals("begun", writing.turned().text)
-        writing.reply(Message(id = 5, message = "hi")); var now = writing.turned(); assertEquals(5L, now.answering?.id); assertEquals("begun", now.text); assertEquals(0, now.wanted)
+        writing.reply(Message(id = 5, message = "hi")); var now = writing.turned(); assertEquals(5L, now.answering?.id); assertEquals("begun", now.text); assertTrue(!now.wants())
         writing.edit(Message(id = 3, message = "old text")); writing.type("new text"); now = writing.turned(); assertEquals(3L, now.editing?.id); assertEquals("new text", now.text); now.stop(); assertEquals("begun", now.text)
         writing.edit(Message(id = 3, message = "old text")); writing.type(""); now = writing.turned(); assertEquals(3L, now.editing?.id); assertEquals("", now.text)
         // Nothing of one that was just sent.

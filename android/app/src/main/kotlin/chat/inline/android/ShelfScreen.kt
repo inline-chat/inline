@@ -118,7 +118,7 @@ internal fun ShelfScreen(core: Core, inline: Core.State.SignedIn, chat: Long, wa
             if (kept.all.isEmpty()) return@Screen Box(Modifier.fillMaxSize(), Alignment.Center) { if (kept.done) Empty(part.icon, words[part.nothing]) else if (link == Link.Online && !kept.failed) Spinner(size = 26.dp, color = Inline.colors.quiet) else Text(words[R.string.no_connection], color = Inline.colors.quiet) }
             val more: suspend () -> Unit = { kept.more() }
             if (part == Part.Look) {
-                val pictures = remember(page) { page?.takeIf { it.lines.lines.firstOrNull()?.message === kept.all.firstOrNull() }?.pictures.orEmpty().asReversed() }
+                val pictures = remember(page) { page?.takeIf { it.lines.lines.firstOrNull()?.message === kept.all.firstOrNull() }?.rows.orEmpty().flatMap { row -> /* Not what stands in their words: that has no message of its own to go to. */ row.pictures.asReversed().filterNot { it.sticker } } }
                 LazyVerticalGrid(GridCells.Adaptive(108.dp), Modifier.fillMaxSize(), contentPadding = room, horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     items(pictures, key = { it.key }) { one -> Small(one, words, { deeds.view(one) }, { show(one.key) }, { deeds.save(one) }, { deeds.share(one) }) }
                     if (!kept.done) item(key = "more", span = { GridItemSpan(maxLineSpan) }) { More(kept, link, words, more) }

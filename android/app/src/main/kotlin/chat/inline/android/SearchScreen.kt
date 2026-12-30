@@ -61,7 +61,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the server found for some words. [failed]: what to say when it couldn't be asked. */
 internal class Results(val people: List<User> = emptyList(), val messages: List<Found> = emptyList(), val names: Map<Long, User> = emptyMap(), val failed: Int? = null)
@@ -72,27 +71,28 @@ internal class Results(val people: List<User> = emptyList(), val messages: List<
     var busy by mutableStateOf(false); private set
     /** Every chat that fits is shown, and not only the first few. */
     var more by mutableStateOf(false)
-    /** What [results] are for. */
+    /** What is in the field, and what [results] are for: someone can have gone before the server answered. */
     var words = ""; private set
+    private var answered = ""
 
     /** Runs as long as these words are in the field. True if they are others than before. */
     suspend fun look(asked: String, begun: () -> Unit) {
-        if (asked != words) { words = asked; more = false; begun(); if (asked.isEmpty()) results = null } else if (results?.failed == null && results != null) return
+        if (asked != words) { words = asked; more = false; begun(); if (asked.isEmpty()) results = null } else if (answered == asked && results?.failed == null && results != null) return
         val clean = clean(asked); val name = asked.removePrefix("@")
-        if (clean.length < 2 && name.length < 2) { busy = false; if (asked.isNotEmpty()) results = Results(); return }
+        if (clean.length < 2 && name.length < 2) { busy = false; if (asked.isNotEmpty()) results = Results(); answered = asked; return }
         busy = true
         try {
             delay(220)
             while (true) {
                 results = try {
                     // Without a connection it says so soon, and goes on by itself when there is one.
-                    if (withTimeoutOrNull(4_000) { account.link.first { it == Link.Online } } == null) throw ConnectionLost()
+                    if (!account.online()) throw ConnectionLost()
                     coroutineScope {
                         val people = async { if (chat != null || name.length < 2) emptyList() else account.people(name) }; val messages = async { if (clean.length < 2 || asked.startsWith("@")) emptyList() else account.messages(clean, chat) }
                         val found = messages.await(); Results(people.await(), found, account.users(found.mapTo(HashSet()) { it.from }))
                     }
                 } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { Results(failed = if (trouble is ConnectionLost || trouble is NoAnswer) R.string.no_connection else R.string.refused) }
-                if (results?.failed != R.string.no_connection) break
+                answered = asked; if (results?.failed != R.string.no_connection) break
                 busy = false; account.link.first { it != Link.Online }; account.link.first { it == Link.Online }; busy = true
             }
         } finally { busy = false }
@@ -169,11 +169,15 @@ private fun FoundRow(found: Found, face: Face, title: String, from: User?, words
 
 /** Those whose title has each of the words at the beginning of one of its own. First the ones that begin with what was written. */
 internal fun find(asked: String, lines: List<ChatLine>): List<ChatLine> {
-    val parts = plain(asked).split(' ').filter { it.isNotEmpty() }
-    return lines.filter { line -> val title = " " + plain(line.title); parts.all { " $it" in title } }.sortedBy { !plain(it.title).startsWith(parts.firstOrNull() ?: "") }
+    val parts = plain(asked).split(' ').filter { it.isNotEmpty() }; val start = parts.firstOrNull() ?: ""
+    // Each title is made plain once: there can be thousands, and this runs with every letter.
+    val (first, others) = lines.map { it to " " + plain(it.title) }.filter { (_, title) -> parts.all { " $it" in title } }.partition { (_, title) -> title.startsWith(start, 1) }
+    return (first + others).map { it.first }
 }
 
 /** Without capitals and accents. */
-private fun plain(text: String) = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase().replace(Regex("[\\s\\p{Punct}]+"), " ").trim()
+private fun plain(text: String) = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD).replace(ACCENTS, "").lowercase().replace(GAPS, " ").trim()
+private val ACCENTS = Regex("\\p{Mn}+")
+private val GAPS = Regex("[\\s\\p{Punct}]+")
 
 private const val FEW = 3

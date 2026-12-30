@@ -35,6 +35,18 @@ class FindingTest {
         assertEquals(listOf("https://b.com/x", "https://a.com", "https://docs.com"), message.links()); assertEquals(emptyList(), Message(id = 2, message = "mail me at a@b.co").links())
     }
 
+    @Test fun `an address that only the computer of the agent knows isn't opened here`() {
+        for (own in listOf("http://localhost:3000", "http://127.0.0.1:8080/x?token=1", "http://127.9.9.9", "https://[::1]:80/", "http://app.localhost/", "HTTP://LOCALHOST/", "http://0.0.0.0:5")) assertTrue(own(own), own)
+        for (other in listOf("https://inline.chat", "https://localhost.example.com", "https://example.com/?to=http://localhost", "http://192.168.1.4:3000", "http://mac.tail1234.ts.net", "not an address", "https://a b")) assertFalse(own(other), other)
+    }
+
+    @Test fun `the keyboard comes once each time it is wanted`() {
+        val writing = Writing("half"); assertFalse(writing.wants()); writing.reply(Message(id = 1, message = "a")); assertTrue(writing.wants()); assertFalse(writing.wants())
+        assertTrue(writing.begun); assertEquals("half", writing.draft())
+        // Someone who left while they changed a message finds what they had begun before.
+        writing.edit(Message(id = 2, message = "sent")); assertEquals("sent", writing.text); writing.anew(); assertEquals("half", writing.text); assertEquals(null, writing.editing); assertFalse(writing.touched)
+    }
+
     @Test fun `a crash says where it was, and nothing of what was in it`() {
         val said = Report.where(IllegalStateException("Sara wrote: the secret", java.io.IOException("/data/user/0/the secret")))
         assertFalse("secret" in said); assertTrue("java.lang.IllegalStateException" in said && "caused by java.io.IOException" in said && "FindingTest" in said)

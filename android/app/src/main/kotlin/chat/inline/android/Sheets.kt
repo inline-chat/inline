@@ -41,8 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -83,10 +84,14 @@ fun Sheet(onClosed: () -> Unit, content: @Composable ColumnScope.(close: () -> U
     }
 }
 
+/** What lies over the page has nothing to write in, so the keyboard goes. */
+@Composable
+internal fun WithoutKeyboard() { val focus = LocalFocusManager.current; val keyboard = LocalSoftwareKeyboardController.current; LaunchedEffect(Unit) { focus.clearFocus(); keyboard?.hide() } }
+
 /** Who answered a message with which emoji, the last one first. A tap goes to them. */
 @Composable
 internal fun Reactions(all: List<Reaction>, inline: Core.State.SignedIn, onPerson: (Long) -> Unit, onClosed: () -> Unit) = Sheet(onClosed) { close ->
-    val words = LocalWords.current; val names by produceState(emptyMap<Long, User>(), all, inline.account.people.value) { value = inline.account.users(all.mapTo(HashSet()) { it.user_id }) }; val sorted = remember(all) { all.sortedByDescending { it.date } }
+    val words = LocalWords.current; val names by produceState(emptyMap<Long, User>(), all) { inline.account.people.collect { value = inline.account.users(all.mapTo(HashSet()) { it.user_id }) } }; val sorted = remember(all) { all.sortedByDescending { it.date } }
     Text(words[R.string.reactions], Modifier.padding(start = 20.dp, bottom = 6.dp).semantics { heading() }, Type.title)
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
         itemsIndexed(sorted, key = { _, it -> "${it.user_id} ${it.emoji}" }) { i, one -> val person = names[one.user_id]

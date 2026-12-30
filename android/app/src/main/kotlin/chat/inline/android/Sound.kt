@@ -51,7 +51,7 @@ class Sound(context: Context, private val work: CoroutineScope, private val leng
         try { player.playbackParams = PlaybackParams().setSpeed(speed); player.start() } catch (_: Exception) { stop(); return }
         say(true); clock?.cancel(); clock = work.launch(Dispatchers.Main) { while (isActive) { delay(40); if (this@Sound.player !== player) break; say(true) } }
     }
-    private fun pause() { clock?.cancel(); val player = player ?: return; try { player.pause() } catch (_: IllegalStateException) {}; say(false) }
+    private fun pause() { clock?.cancel(); val player = player ?: return; try { player.pause() } catch (_: IllegalStateException) {}; say(false); /* The music goes on. */ audio.abandonAudioFocusRequest(alone) }
     fun stop() { clock?.cancel(); clock = null; player?.release(); player = null; _now.value = null; audio.abandonAudioFocusRequest(alone) }
 
     private fun say(on: Boolean, at: Float? = null) {

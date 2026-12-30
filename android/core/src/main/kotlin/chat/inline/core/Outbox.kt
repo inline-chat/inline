@@ -8,6 +8,7 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -39,13 +40,20 @@ class Outbox(
     internal fun file(number: Long) = File(folder, "$number")
     internal fun first(number: Long) = File(folder, "$number-first").takeIf { it.exists() }
 
-    /** Moves them in, and [then] writes down what they belong to. Without that they would be cleared away. */
+    /** Moves them in, and [then] writes down what they belong to. Without that they would be cleared away. If it comes to nothing, such as on a full phone, they are back where they were, and it can be tried again. */
     internal suspend fun <T> take(parcels: List<Pair<Long, Parcel>>, then: suspend (List<MessageMedia>) -> T): T = turn.withLock {
-        withContext(disk) {
-            if (!folder.isDirectory && !folder.mkdirs()) throw IOException("no folder")
-            for ((number, parcel) in parcels) { parcel.file.into(file(number)); parcel.first?.into(File(folder, "$number-first")) }
+        val moved = ArrayList<Pair<File, File>>()
+        try {
+            withContext(disk) {
+                if (!folder.isDirectory && !folder.mkdirs()) throw IOException("no folder")
+                fun move(from: File, to: File) { from.into(to); moved += from to to }
+                for ((number, parcel) in parcels) { move(parcel.file, file(number)); parcel.first?.let { move(it, File(folder, "$number-first")) } }
+            }
+            then(parcels.map { (number, parcel) -> parcel.media.at("$OWN$number", if (parcel.first != null) "$OWN$number-first" else null) })
+        } catch (trouble: Throwable) {
+            withContext(NonCancellable + disk) { for ((from, to) in moved) try { to.into(from) } catch (_: IOException) {} }
+            throw trouble
         }
-        then(parcels.map { (number, parcel) -> parcel.media.at("$OWN$number", if (parcel.first != null) "$OWN$number-first" else null) })
     }
 
     private fun File.into(there: File) { if (!renameTo(there)) { copyTo(there, overwrite = true); delete() } }

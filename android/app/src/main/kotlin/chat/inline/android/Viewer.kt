@@ -36,6 +36,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,12 +89,12 @@ internal fun Viewer(core: Core, deeds: Deeds, all: List<Picture>, first: Int, on
     val words = LocalWords.current; val pictures = LocalPictures.current; val scope = rememberCoroutineScope(); val shown = remember { Animatable(0f) }; var closing by remember { mutableStateOf(false) }
     var at by remember { mutableIntStateOf(first) }; val picture = all[at]
     LaunchedEffect(closing) { if (!closing) shown.animateTo(1f, spring(1f, 700f)) else { shown.animateTo(0f, spring(1f, 900f)); onClose() } }
-    BackHandler { closing = true }
+    BackHandler { closing = true }; WithoutKeyboard()
     // The clock is on black now, whatever it is on otherwise.
     val window = LocalActivity.current?.window
     DisposableEffect(window) { val bars = window?.insetsController; val before = bars?.systemBarsAppearance; bars?.setSystemBarsAppearance(0, DARK_CLOCK); onDispose { if (before != null) bars.setSystemBarsAppearance(before, DARK_CLOCK) } }
     // Those beside it too, so that they are there when someone swipes. False: it can't be had now.
-    @Composable fun large(i: Int) = all.getOrNull(i).let { one -> produceState<Any?>(one?.let { pictures?.here(it.source, LARGE) }, one) { if (value == null && one != null) value = pictures?.get(one.source, LARGE) ?: false } }.value
+    @Composable fun large(i: Int) = all.getOrNull(i).let { one -> key(one) { produceState<Any?>(one?.let { pictures?.here(it.source, LARGE) }) { if (value == null && one != null) value = pictures?.get(one.source, LARGE) ?: false }.value } }
     val large = large(at); val others = listOf(large(at - 1), large(at + 1))
     var size by remember { mutableStateOf(Size.Zero) }; val zoom = remember { Animatable(1f) }; var moved by remember { mutableStateOf(Offset.Zero) }; var pull by remember { mutableFloatStateOf(0f) }; val slide = remember { Animatable(0f) }; var bare by remember { mutableStateOf(false) }
     val video = if (picture.video) remember(at) { Film(core, deeds.thing(picture.key)?.let { thing -> suspend { deeds.file(thing) } }) } else null
@@ -103,7 +104,9 @@ internal fun Viewer(core: Core, deeds: Deeds, all: List<Picture>, first: Int, on
         detectTapGestures(onDoubleTap = { on -> if (video == null) scope.launch { val from = zoom.value; val to = if (from > 1.05f) 1f else 2.5f; val start = moved; val end = if (to == 1f) Offset.Zero else hold((Offset(size.width / 2, size.height / 2) - on) * (to - 1), to); zoom.animateTo(to, spring(1f, 500f)) { moved = lerp(start, end, (value - from) / (to - from)) } } }) { bare = !bare }
     }.pointerInput(at) {
         awaitEachGesture {
-            awaitFirstDown(false); var sideways = 0f; var way: Boolean? = null
+            // What is under the finger can want it for itself, such as the position of a video.
+            if (awaitFirstDown(false).isConsumed) return@awaitEachGesture
+            var sideways = 0f; var way: Boolean? = null
             while (true) {
                 val event = awaitPointerEvent(); if (event.changes.none { it.pressed }) break
                 val by = event.calculateZoom(); val pan = event.calculatePan()

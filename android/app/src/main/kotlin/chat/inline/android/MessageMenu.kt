@@ -1,18 +1,10 @@
 package chat.inline.android
 
-import android.view.WindowInsetsController
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -24,64 +16,45 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import chat.inline.timeline.Held
-import chat.inline.timeline.Picture
 import chat.inline.timeline.Row as MessageRow
 import chat.inline.ui.Choice
 import chat.inline.ui.Choices
 import chat.inline.ui.Icon
 import chat.inline.ui.Icons
 import chat.inline.ui.Inline
-import chat.inline.ui.LocalPictures
-import chat.inline.ui.RoundButton
 import chat.inline.ui.Scrim
-import chat.inline.ui.Spinner
 import chat.inline.ui.Text
 import chat.inline.ui.Type
 import chat.inline.ui.floating
 import chat.inline.ui.tap
-import kotlinx.coroutines.launch
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -103,7 +76,7 @@ fun MessageMenu(held: Held, choices: List<Choice>, onMore: () -> Unit, onEmoji: 
         val bar = parts.getOrNull(2)?.measure(loose); val above = bar?.let { it.height + gap } ?: 0; val menu = parts[1].measure(loose.copy(maxHeight = max(0, bottom - top - above - 60.dp.roundToPx()))); val below = menu.height + gap
         // One that is longer than what is left shows as much as fits.
         val place = held.place; val high = min(place.height.roundToInt(), max(0, bottom - top - above - below)); val to = place.top.coerceIn((top + above).toFloat(), max(top + above, bottom - below - high).toFloat())
-        val on = shown.value; val message = parts[0].measure(Constraints.fixed(place.width.roundToInt(), lerp(place.height, high.toFloat(), on.coerceIn(0f, 1f)).roundToInt()))
+        val on = shown.value; val message = parts[0].measure(Constraints.fixed(place.width.roundToInt(), lerp(place.height, high.toFloat(), on.coerceIn(0f, 1f)).roundToInt().coerceAtMost(HIGHEST)))
         val right = row.out != (layoutDirection == LayoutDirection.Rtl)
         fun side(width: Int) = (if (right) place.right.roundToInt() - width else place.left.roundToInt()).coerceIn(gap, max(gap, room.maxWidth - gap - width))
         layout(room.maxWidth, room.maxHeight) {
@@ -115,6 +88,8 @@ fun MessageMenu(held: Held, choices: List<Choice>, onMore: () -> Unit, onEmoji: 
     }
 }
 
+/** In pixels. Compose can't measure anything that is much higher, and a message can be. */
+private const val HIGHEST = 200_000
 /** The ones that are used most first, and more of them behind the edge. */
 private val EMOJI = listOf("👍", "❤️", "😂", "🔥", "🎉", "👀", "🙏", "✅", "😮", "😢", "👏", "💯", "🚀", "🤔", "👎", "😍", "😅", "🙌", "👌", "💪", "🤯", "😭", "☕", "🐛")
 

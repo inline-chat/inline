@@ -260,7 +260,7 @@ class Account(
     private suspend fun listen(): Unit = coroutineScope {
         val ends = HashMap<Pair<Long, Long>, Job>()
         // What someone did while there was no connection wasn't heard.
-        launch { engine.link.collect { if (it == Link.Online) _present.value = emptyMap() } }
+        launch { engine.link.collect { if (it == Link.Online) _present.value = emptyMap() else leads.clear() } }
         engine.passing.collect { update ->
             update.agent_session_state?.agent_session?.let { new -> chatOf(new.peer_id ?: update.agent_session_state!!.bucket_peer_id)?.let { chat -> sessions(chat, listOf(new)) } }
             update.pinned_messages?.let { new -> chatOf(new.peer_id)?.let { chat -> _pins.update { it + (chat to new.message_ids) } } }
@@ -435,6 +435,7 @@ class Account(
         engine.changed(Bucket.Chat(chat), emptyList()); if (!toAll) askMembers(chat)
     }
 
+    /** Until the connection is lost: nobody says it when it changes. */
     private val leads = ConcurrentHashMap<Long, Boolean>()
     /** Whether the person looks after this space, and so can take away what others wrote in it. */
     suspend fun leads(space: Long): Boolean = leads[space] ?: run {

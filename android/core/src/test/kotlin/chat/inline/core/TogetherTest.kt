@@ -16,7 +16,6 @@ import chat.inline.protocol.SearchMessagesFilter
 import chat.inline.protocol.UrlPreview
 import chat.inline.protocol.UsernameAvailability
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.test.Test
@@ -119,6 +118,8 @@ class TogetherTest {
 
     @Test fun `a thread is opened to its space, and closed again to all but the person`() = world {
         server.space(5, "Space"); server.chat(20, "Plans", space = 5); start(); wait(); assertEquals(false, account.leads(5)); server.leads += 5; assertEquals(false, account.leads(5))
+        // Nobody says it when that changes, so it is asked again after the connection was lost.
+        away(); back(); assertEquals(true, account.leads(5))
         account.visible(20, true); wait(); assertEquals(true, account.chat(20).first()!!.chat.is_public)
         account.visible(20, false); wait(); assertEquals(false, account.chat(20).first()!!.chat.is_public); assertEquals(listOf(1L), account.members(20)!!.map { it.person.id })
     }

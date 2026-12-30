@@ -18,11 +18,13 @@ import chat.inline.protocol.SendMessageInput
 import chat.inline.protocol.Video
 import chat.inline.protocol.Voice
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -45,6 +47,15 @@ class UploadTest {
         assertEquals(listOf(1L to "look"), server.messages(TEAM)); assertContentEquals(bytes, server.files.values.single())
         val there = lines(TEAM).lines.single(); assertNull(there.sending); assertEquals(line.key, there.key); assertEquals("INP1", there.message.media!!.photo!!.photo!!.sizes.single().file_unique_id)
         assertEquals("INP1", arrived.single().here.file_unique_id); assertEquals(emptyList(), folder.list()!!.toList()); assertEquals(emptyMap(), account.uploads.value)
+    }
+
+    @Test fun `On a full phone nothing is lost, and it can be sent once there is room`() = world {
+        start(); wait(); val one = photo(); val two = Parcel(some(500), MessageMedia(video = MessageVideo(Video(w = 4, h = 3))), some(20)); val bytes = two.file.readBytes()
+        assertFailsWith<IOException> { account.outbox.take(listOf(7L to one, 8L to two)) { throw IOException("full") } }
+        assertTrue(one.file.exists() && two.file.exists() && two.first!!.exists()); assertContentEquals(bytes, two.file.readBytes()); assertEquals(emptyList(), folder.list()!!.toList())
+        // One that can't be moved doesn't take the ones before it along.
+        assertFailsWith<IOException> { account.outbox.take(listOf(7L to one, 8L to Parcel(File(folder, "nowhere"), two.media))) {} }; assertTrue(one.file.exists())
+        account.send(TEAM, "", parcels = listOf(one, two)); wait(30); assertEquals(listOf("photo", "video"), kinds())
     }
 
     @Test fun `A big file goes on where it was after a new start`() = world {

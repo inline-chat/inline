@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -120,12 +119,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Long?, way: Way) {
@@ -139,7 +142,7 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
     var read by rememberSaveable { mutableStateOf<Long?>(null) }
     // While a longer page is read, the shorter one stays on screen.
     val pages = remember(chat) { MutableStateFlow<Page?>(null) }; val shown by pages.collectAsStateWithLifecycle(); val reading = remember(chat) { Reading(account, chat) }
-    val writing = rememberWriting(chat, inline.drafts); val current by rememberUpdatedState(shown)
+    val writing = rememberWriting(chat, inline); val current by rememberUpdatedState(shown)
     val deeds = remember(chat) { Deeds(core, inline, chat, context, scope, { pages.value }, writing::add, way::go) }
     LifecycleStartEffect(chat, words) {
         val job = scope.launch(Dispatchers.Default) {
@@ -166,9 +169,13 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
 
     // What mentions the person, or is a reaction to something of theirs, is read when it was in sight. A list that stands still says nothing, so it is asked.
     val meant by remember(chat) { account.meant.map { it[chat] }.distinctUntilChanged() }.collectAsStateWithLifecycle(null)
-    LaunchedEffect(chat, visible, link, meant) {
-        val now = meant ?: return@LaunchedEffect; val open = (now.mentions + now.reactions).toHashSet(); if (!visible || link != Link.Online || open.isEmpty()) return@LaunchedEffect
-        while (true) { delay(300); val here = list.inSight().filter { it in open }; if (here.isNotEmpty()) { quietly { account.saw(chat, here) }; delay(2_000) } }
+    LaunchedEffect(chat, visible, link) {
+        if (!visible || link != Link.Online) return@LaunchedEffect
+        while (true) {
+            // Not one of the keys above: saying that something was seen changes it, and would end this halfway.
+            val open = snapshotFlow { meant?.let { it.mentions + it.reactions }.orEmpty() }.first { it.isNotEmpty() }.toHashSet()
+            delay(300); val here = list.inSight().filter { it in open }; if (here.isNotEmpty()) delay(if (quietly { account.saw(chat, here) }) 1_000 else 15_000)
+        }
     }
 
     var loading by remember { mutableStateOf(false) }; var missing by remember { mutableStateOf(false) }
@@ -205,7 +212,8 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
 
     fun pick(from: Uri, how: Picked.How) {
         val one = Picked(from, how); writing.picked += one
-        scope.launch {
+        // Also when the page is left meanwhile: what is picked stays with what is written.
+        inline.lasting.launch {
             val parcel = try { core.attach.prepare(one, words) } catch (trouble: NotSent) { writing.picked.remove(one); launch { core.notices.show(if (one.name.isEmpty()) words[trouble.say] else words.with(R.string.not_attached, one.name, words[trouble.say])) }; return@launch }
             // It can have been left out while it was made ready.
             if (one in writing.picked) one.parcel = parcel else withContext(Dispatchers.IO) { parcel.file.delete(); parcel.first?.delete() }
@@ -217,13 +225,13 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
     LaunchedEffect(chat) { snapshotFlow { writing.draft() }.collectLatest { delay(1_000); inline.drafts.set(chat, it) } }
     LaunchedEffect(chat) {
         var last = 0L
-        snapshotFlow { writing.text }.collect { text ->
+        snapshotFlow { writing.text }.drop(1).collect { text ->
             if (account.link.value != Link.Online || writing.editing != null) return@collect
             val now = System.nanoTime() / 1_000_000
             if (text.isNotBlank() && writing.touched) { if (now - last > 3_000) { last = now; quietly { account.typing(chat, true) } } } else if (last != 0L) { last = 0; quietly { account.typing(chat, false) } }
         }
     }
-    fun leave() { val begun = writing.draft().isNotBlank(); way.back(); if (!begun) inline.act { quietly { tidy(chat) { inline.drafts.all.value[chat] != null } } } }
+    fun leave() { val begun = writing.begun; way.back(); if (!begun) inline.act { quietly { tidy(chat) { inline.drafts.all.value[chat] != null } } } }
     // One that was made and not used goes again.
     val unused = listed?.let { it.chat.untitled == true && it.newest == null } == true
     BackHandler(unused) { leave() }
@@ -282,7 +290,7 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
                     ToNewest(list.far, listed?.dialog?.unread_count ?: 0, Modifier.padding(end = 14.dp, bottom = 8.dp)) { list.toNewest() }
                     Mentions(mentions, words, Modifier.padding(bottom = 2.dp)) { one -> writing.mention(one.person.username.orEmpty()); if (!one.inside) inline.act { add(chat, one.person.id); askMembers(chat) } }
                     val stopping = if (busy.isEmpty()) null else Stopping(busy.all { it.state?.run_state == AgentRunState.AGENT_RUN_STATE_STOPPING }) { busy.forEach { one -> inline.act { stop(one.id) } } }
-                    Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused, stopping, attach) { out ->
+                    Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused, stopping, attach, inline.lasting) { out ->
                         val edited = out.edited; val text = out.text
                         if (edited == null) {
                             if (text.isNotEmpty() || out.parcels.isNotEmpty()) account.send(chat, text, out.reply, out.parcels)
@@ -449,7 +457,8 @@ private fun choices(
 @Composable
 private fun PinnedBar(account: Account, chat: Long, ids: List<Long>, words: Words, modifier: Modifier, unpin: (Long) -> Unit, unpinAll: () -> Unit, onGo: (Long) -> Unit) {
     var menu by remember { mutableStateOf(false) }; val all = ids.sortedDescending(); var at by remember(all) { mutableIntStateOf(0) }; val id = all[at.coerceIn(all.indices)]; val colors = Inline.colors
-    val messages by produceState(emptyMap<Long, Message?>(), all) { quietly { value = account.quoted(chat, all.toSet()) } }
+    // One that isn't on the phone is asked for, and comes with the next tick of these.
+    val messages by produceState(emptyMap<Long, Message?>(), chat, all) { combine(account.people, account.lines(chat, 1)) { _, _ -> }.conflate().collect { quietly { value = account.quoted(chat, all.toSet()) } } }
     Row(modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(min = PINNED).floating(RoundedCornerShape(16.dp)).tap(RoundedCornerShape(16.dp), label = words[R.string.open], onLong = { menu = true }) { onGo(id); at = (at + 1) % all.size }.padding(start = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Icon(Icons.Pin, null, size = 18.dp, color = colors.accent)
         Column(Modifier.weight(1f)) {
@@ -498,7 +507,7 @@ private fun attachments(core: Core, words: Words, pick: (Uri, Picked.How) -> Uni
 /** The words of a message by themselves, to take a part of them. */
 @Composable
 private fun SelectText(text: String, onClose: () -> Unit) {
-    val words = LocalWords.current; BackHandler(onBack = onClose)
+    val words = LocalWords.current; BackHandler(onBack = onClose); WithoutKeyboard()
     Box(Modifier.fillMaxSize().background(Inline.colors.background)) {
         SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(horizontal = 20.dp).padding(top = 68.dp, bottom = 24.dp)) { Text(text) }
         RoundButton(Icons.Close, words[R.string.close], Modifier.safeDrawingPadding().padding(12.dp), onTap = onClose)
@@ -512,6 +521,9 @@ fun open(context: Context, address: String): Boolean {
     if (listOf("https://", "http://", "mailto:").none { address.startsWith(it, ignoreCase = true) }) return false
     return try { context.startActivity(Intent(if (address.startsWith("mailto:", ignoreCase = true)) Intent.ACTION_SENDTO else Intent.ACTION_VIEW, Uri.parse(address).normalizeScheme())); true } catch (_: ActivityNotFoundException) { false }
 }
+
+/** Waits some seconds for a connection. False: it says so now, and goes on by itself when there is one. */
+suspend fun Account.online(): Boolean = withTimeoutOrNull(4_000) { link.first { it == Link.Online } } != null
 
 /** For what needs no answer on screen: it is done again when the reason for it comes up again. */
 suspend fun quietly(work: suspend () -> Unit): Boolean = try { work(); true } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }

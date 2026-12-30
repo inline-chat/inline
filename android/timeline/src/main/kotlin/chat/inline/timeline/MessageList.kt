@@ -210,7 +210,8 @@ internal class MessageList(context: Context, private val actions: TimelineAction
 
     override fun onSaveInstanceState(): Parcelable {
         super.onSaveInstanceState()
-        val now = if (!canScrollVertically(1)) stood else if (down) null else seen().firstOrNull()?.let { view -> view.measured?.let { it.row.key to height - paddingBottom - view.bottom } }
+        // Nobody who stood at the newest message is taken back to the first one that was new.
+        val now = if (childCount == 0) stood else if (down || !canScrollVertically(1)) NEWEST else seen().firstOrNull()?.let { view -> view.measured?.let { it.row.key to height - paddingBottom - view.bottom } }
         return Bundle().apply { now?.let { putLong("key", it.first); putInt("above", it.second) } }
     }
     override fun onRestoreInstanceState(state: Parcelable) {
@@ -223,7 +224,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
     /** Tells what is in sight, and whether it is away from the newest message. */
     private fun look() {
         val low = height - paddingBottom; var newest = 0L
-        for (i in 0 until manager.childCount) (manager.getChildAt(i) as RowView).let { view -> view.measured?.row?.let { val last = it.ids.lastOrNull() ?: it.id; if (last > newest && view.top + min(view.height, sliver) / 2 < low && view.bottom > paddingTop) newest = last } }
+        for (i in 0 until manager.childCount) (manager.getChildAt(i) as RowView).let { view -> view.measured?.row?.let { val last = it.ids.lastOrNull() ?: it.id; if (!it.early && last > newest && view.top + min(view.height, sliver) / 2 < low && view.bottom > paddingTop) newest = last } }
         if (newest > 0) actions.seen(newest)
         val below = if (rows.all.isEmpty()) 0 else manager.findViewByPosition(0)?.let { it.bottom - low } ?: Int.MAX_VALUE
         val now = if (below > dp(44f)) true else if (below <= dp(12f)) false else far
@@ -232,7 +233,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
 
     fun inSight(): Set<Long> {
         val low = height - paddingBottom; val all = HashSet<Long>()
-        for (i in 0 until manager.childCount) (manager.getChildAt(i) as RowView).let { view -> view.measured?.row?.let { if (it.kind == Row.Kind.Message && view.top + min(view.height, sliver) / 2 < low && view.bottom > paddingTop) all += it.ids } }
+        for (i in 0 until manager.childCount) (manager.getChildAt(i) as RowView).let { view -> view.measured?.row?.let { if (it.kind == Row.Kind.Message && !it.early && view.top + min(view.height, sliver) / 2 < low && view.bottom > paddingTop) all += it.ids } }
         return all
     }
 
@@ -243,12 +244,12 @@ internal class MessageList(context: Context, private val actions: TimelineAction
         post { smoothScrollToPosition(0) }
     }
 
-    /** Brings the message to the middle and lights it up. False if it isn't among the rows. */
+    /** Brings the message to the middle and lights it up, or its beginning to the top when it is longer than the screen. False if it isn't among the rows. */
     fun go(id: Long): Boolean {
         val at = rows.all.indexOfFirst { id in it.row.ids && it.row.kind == Row.Kind.Message }; if (at < 0) return false
         stopScroll(); fresh = false
-        val view = manager.findViewByPosition(at); val room = height - paddingTop - paddingBottom; val high = rows.all[at].height; val above = max(room - high - dp(60f).toInt(), (room - high) / 2)
-        if (view != null) smoothScrollBy(0, view.bottom - (height - paddingBottom - (room - high) / 2)) else manager.scrollToPositionWithOffset(at, if (high > room) above else (room - high) / 2)
+        val view = manager.findViewByPosition(at); val room = height - paddingTop - paddingBottom; val high = rows.all[at].height; val above = if (high > room) room - high - dp(60f).toInt() else (room - high) / 2
+        if (view != null) smoothScrollBy(0, view.bottom - (height - paddingBottom - above)) else manager.scrollToPositionWithOffset(at, above)
         lit = rows.all[at].row.key
         ValueAnimator.ofFloat(1f, 0f).apply { duration = 1_400; startDelay = 150; light = 1f; addUpdateListener { light = it.animatedValue as Float; invalidate() }; start() }
         return true
@@ -348,14 +349,19 @@ internal class MessageList(context: Context, private val actions: TimelineAction
     /** Asked for once each. When one is here, everything in sight is drawn again. */
     val photos = object : Drawing.Photos {
         private val asked = HashSet<Pair<Any, Int>>()
+        /** How often each couldn't be had. */
+        private val vain = HashMap<Pair<Any, Int>, Int>()
+        private fun again() { invalidate(); for (i in 0 until childCount) getChildAt(i).invalidate() }
         override val context: Context get() = this@MessageList.context
         override fun of(source: Any, pixels: Int): Bitmap? {
             val all = pictures() ?: return null; all.here(source, pixels)?.let { return it }
             if (asked.add(source to pixels)) work.launch {
-                if (all.get(source, pixels) != null) { invalidate(); for (i in 0 until childCount) getChildAt(i).invalidate() }
-                // Not again with every picture of the screen, when it can't be had or has fewer pixels than it says.
-                if (all.here(source, pixels) == null) delay(15_000)
-                asked -= source to pixels
+                val what = source to pixels; val got = all.get(source, pixels) != null; if (got) { vain -= what; again() }
+                // Not again with every picture of the screen, when it can't be had or has fewer pixels than it says. Each time later, since some are gone for good.
+                if (all.here(source, pixels) == null) delay(15_000L shl min(vain[what] ?: 0, 5))
+                asked -= what
+                // Those in sight ask for it again when they are drawn.
+                if (!got) { vain[what] = (vain[what] ?: 0) + 1; again() }
             }
             return all.tiny(source)
         }
@@ -430,15 +436,17 @@ internal class MessageList(context: Context, private val actions: TimelineAction
     private inner class Rows : Adapter<Holder>() {
         var all = emptyList<Measured>()
         override fun getItemCount() = all.size
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(RowView(parent.context, photos, ::touch, ::hold, under::face) { actions.touch(it.first, it.second) }.apply { layoutParams = LayoutParams(-1, -2) })
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(RowView(parent.context, photos, ::touch, ::hold, under::face) { (row, spot) -> if (picked == null) actions.touch(row, spot) else if (canBePicked(row)) actions.pick(row) }.apply { layoutParams = LayoutParams(-1, -2) })
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val measured = all[position]; val view = holder.view
             view.drawing = by; view.measured = shown(measured); view.hidden = held == measured.row.key; paces[measured.row.key]?.let { view.letters = it.letters }; mark(view)
         }
+        // One that has just left the screen comes back as it was.
+        override fun onViewAttachedToWindow(holder: Holder) { val view = holder.view; mark(view); view.hidden = held != null && held == view.measured?.row?.key }
         override fun onViewRecycled(holder: Holder) { holder.view.animate().cancel(); holder.view.translationX = 0f }
     }
 
-    private companion object { const val NEAR = 15; const val PULL = 56f }
+    private companion object { const val NEAR = 15; const val PULL = 56f; val NEWEST = Long.MIN_VALUE to 0 }
 }
 
 internal class Holder(val view: RowView) : RecyclerView.ViewHolder(view)

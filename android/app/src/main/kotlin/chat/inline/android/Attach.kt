@@ -64,7 +64,7 @@ class Attach(private val context: Context) {
             if (one.how != Picked.How.File && type.startsWith("image/") && type != "image/gif") photo(one)?.let { return@withContext it }
             if (one.how != Picked.How.File && type == "video/mp4") video(one, words)?.let { return@withContext it }
             document(one, name, type)
-        } catch (trouble: NotSent) { throw trouble } catch (stopped: CancellationException) { throw stopped } catch (_: SecurityException) { throw NotSent(R.string.cant_open) } catch (_: IOException) { throw NotSent(R.string.cant_open) } catch (_: OutOfMemoryError) { throw NotSent(R.string.cant_open) }
+        } catch (trouble: NotSent) { throw trouble } catch (stopped: CancellationException) { throw stopped } catch (_: SecurityException) { throw NotSent(R.string.cant_open) } catch (_: IOException) { throw NotSent(R.string.cant_open) } catch (_: OutOfMemoryError) { throw NotSent(R.string.cant_open) } catch (_: RuntimeException) { /* Whatever goes wrong in the app that has the file is thrown here. */ throw NotSent(R.string.cant_open) }
     }
 
     /** The middle of a photo, as a face: a square, and no larger than anyone sees it. */
@@ -77,7 +77,7 @@ class Attach(private val context: Context) {
             // JPEG has nothing that can be seen through, and would make it black.
             val solid = if (!whole.hasAlpha()) whole else Bitmap.createBitmap(whole.width, whole.height, Bitmap.Config.ARGB_8888).also { to -> android.graphics.Canvas(to).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(whole, 0f, 0f, null) } }
             new(".jpg").also { file -> file.outputStream().use { if (!solid.compress(Bitmap.CompressFormat.JPEG, 88, it)) throw IOException() } }
-        } catch (_: IOException) { throw NotSent(R.string.cant_open) } catch (_: SecurityException) { throw NotSent(R.string.cant_open) } catch (_: OutOfMemoryError) { throw NotSent(R.string.cant_open) }
+        } catch (stopped: CancellationException) { throw stopped } catch (_: IOException) { throw NotSent(R.string.cant_open) } catch (_: RuntimeException) { throw NotSent(R.string.cant_open) } catch (_: OutOfMemoryError) { throw NotSent(R.string.cant_open) }
     }
 
     /** Null: as a photo nobody could see anything of it, so it goes as a file. */
@@ -132,7 +132,9 @@ class Attach(private val context: Context) {
     }
 
     /** What nobody sent the last time. */
-    fun tidy() { val old = System.currentTimeMillis() - 24 * 3_600_000; for (name in listOf("outgoing", "camera", "shared")) File(context.cacheDir, name).listFiles().orEmpty().forEach { if (it.lastModified() < old) it.delete() } }
+    fun tidy() { val old = System.currentTimeMillis() - 24 * 3_600_000; for (name in FOLDERS) File(context.cacheDir, name).listFiles().orEmpty().forEach { if (it.lastModified() < old) it.delete() } }
+    /** All of it: someone signs out. */
+    fun clear() { for (name in FOLDERS) File(context.cacheDir, name).deleteRecursively() }
 
-    private companion object { const val MOST = 500_000_000L; /** Pixels. */ const val FACE = 640 }
+    private companion object { val FOLDERS = listOf("outgoing", "camera", "shared"); const val MOST = 500_000_000L; /** Pixels. */ const val FACE = 640 }
 }
