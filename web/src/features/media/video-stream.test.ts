@@ -103,6 +103,22 @@ describe("VideoStream", () => {
     expect(s.fails(4)).toBe(false)
   })
 
+  it("keeps the place also when the new link fails before anything of it came", () => {
+    const s = setup()
+    s.answer("stream", { state: "absent", url: "https://media.test/old" })
+    s.element.currentTime = 21
+    s.fails(2)
+    s.answer("stream", { state: "absent", url: "https://media.test/new" })
+    // The next element: nothing loaded, and so paused at the start.
+    s.element.currentTime = 0
+    s.element.paused = true
+    s.fails(4)
+    s.answer("opened", { state: "ready", blob })
+    s.element.paused = false
+    s.element.dispatchEvent(new Event("loadedmetadata"))
+    expect([s.element.currentTime, s.element.paused]).toEqual([21, false])
+  })
+
   it("does not take bytes that cannot be decoded for a bad link", () => {
     const s = setup()
     s.answer("stream", { state: "absent", url: "https://media.test/v" })

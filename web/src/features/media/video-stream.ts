@@ -101,7 +101,8 @@ export class VideoStream implements MediaSource {
   failed(video: HTMLVideoElement): boolean {
     const place = this.#place.peek()
     if (place?.from !== "link" || !MAY_BE_THE_LINK.has(video.error?.code ?? 0)) return false
-    this.#resume = { at: video.currentTime, paused: video.paused }
+    // Still there: this link gave nothing, and the element stood at its start.
+    this.#resume ??= { at: video.currentTime, paused: video.paused }
     if (this.#renewed) this.#useFile()
     else {
       this.#renewed = true
