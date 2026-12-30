@@ -25,6 +25,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import { type Destination, isValidInviteToken } from "@inline/view"
 import type { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
@@ -1523,7 +1524,9 @@ const appear = stylex.keyframes({ from: { opacity: 0 }, to: { opacity: 1 } })
 
 const styles = stylex.create({
   page: {
+    boxSizing: "border-box",
     blockSize: "100%",
+    paddingBlockEnd: covered.bottom,
     overflow: "auto",
     backgroundColor: color.windowBackground,
   },

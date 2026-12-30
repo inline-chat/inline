@@ -12,6 +12,14 @@ body,
   height: 100%;
 }
 
+:root {
+  /* What a phone's notch and home bar cover (tokens/viewport.stylex.ts). */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
 body {
   margin: 0;
   overflow: hidden;

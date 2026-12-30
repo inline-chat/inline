@@ -14,6 +14,7 @@ import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { createSignal, Show } from "solid-js"
@@ -95,6 +96,7 @@ const styles = stylex.create({
     minBlockSize: 0,
   },
   scrolls: {
+    paddingBlockEnd: covered.bottom,
     overflow: "auto",
   },
   failed: {

@@ -18,6 +18,7 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import type { AsyncSectionState, QuickSearchEmptyState, QuickSearchItem, QuickSearchSection } from "@inline/view/quick-search"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
@@ -338,7 +339,7 @@ const TOP_INSET = "min(56px, 8vh)"
 const styles = stylex.create({
   dialog: {
     // Modal <dialog> is fixed and centered by the UA; pin it near the top instead.
-    marginBlockStart: TOP_INSET,
+    marginBlockStart: `calc(${TOP_INSET} + ${covered.top})`,
     marginBlockEnd: "auto",
     marginInline: "auto",
     // `--quick-search-viewport-width` lets the lab try window widths; unset in the app.
@@ -360,7 +361,7 @@ const styles = stylex.create({
     display: "flex",
     flexDirection: "column",
     boxSizing: "border-box",
-    height: `min(400px, calc(100vh - ${TOP_INSET} - 16px))`,
+    height: `min(400px, calc(100vh - ${TOP_INSET} - 16px - ${covered.keyboard} - ${covered.bottom}))`,
     minHeight: "160px",
     overflow: "hidden",
     backgroundColor: color.popoverBackground,

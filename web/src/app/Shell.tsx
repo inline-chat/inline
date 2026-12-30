@@ -14,9 +14,10 @@
 
 import { browserClock } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
-import { SplitView, ToastRegion } from "@inline/ui/solid"
+import { SplitView, sx, ToastRegion } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import { opensInWindow } from "@inline/view"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
@@ -93,8 +94,10 @@ export function Shell(props: { services: AppServices; session: AccountSession })
     return current.kind === "screen" && current.screen === "signingOut"
   }
   const narrow = () => shell.narrow.get()
+  // The sidebar, or the list of Settings, is at the window's edge and goes on under a notch there.
+  const sidebarAtEdge = () => !narrow() && (shell.settingsOpen.get() || !shell.sidebarCollapsed.get())
   return (
-    <div ref={attach(marker)} {...stylex.attrs(styles.window)}>
+    <div ref={attach(marker)} {...sx(styles.window, sidebarAtEdge() && styles.sidebarAtEdge)}>
       <Show when={!signingOut()} fallback={<StatusScreen services={props.services} screen="signingOut" />}>
         <Switch fallback={<WideLayout services={props.services} shell={shell} />}>
           {/* The whole window, without the chats' sidebar. A status screen comes first, as over a chat. */}
@@ -187,11 +190,22 @@ function MainColumn(props: { services: AppServices; shell: ShellModel }) {
 
 const styles = stylex.create({
   window: {
-    blockSize: "100%",
+    boxSizing: "border-box",
+    blockSize: `calc(100% - ${covered.keyboard})`,
+    // The bottom is for what is there: a list goes on under the home bar. These are sides of the screen, not of the text.
+    paddingTop: covered.top,
+    paddingRight: covered.right,
+    paddingLeft: covered.left,
     backgroundColor: color.windowBackground,
     color: color.label,
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
+  },
+  sidebarAtEdge: {
+    backgroundImage: {
+      default: `linear-gradient(to right, ${color.sidebarBackground} ${covered.left}, transparent 0)`,
+      ":dir(rtl)": `linear-gradient(to left, ${color.sidebarBackground} ${covered.right}, transparent 0)`,
+    },
   },
   split: {
     blockSize: "100%",

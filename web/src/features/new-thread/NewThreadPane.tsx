@@ -14,6 +14,7 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import type { AccountSession } from "@inline/view/features"
 import { isComposingEvent } from "@inline/view"
 import type { JSX } from "@solidjs/web"
@@ -245,7 +246,7 @@ const styles = stylex.create({
   page: { position: "relative", display: "flex", flexDirection: "column", flexGrow: 1, minBlockSize: 0, fontFamily: font.familySystem },
   middle: { display: "flex", flexGrow: 1, alignItems: "center", justifyContent: "center", minBlockSize: 0, overflowY: "auto" },
   // The composer's place in a chat (`ChatPane`), so nothing moves when the thread opens.
-  end: { flexShrink: 0, minBlockSize: 0, paddingInline: "15px", paddingBlockEnd: "14px" },
+  end: { flexShrink: 0, minBlockSize: 0, paddingInline: "15px", paddingBlockEnd: `max(14px, ${covered.bottom})` },
   centered: { boxSizing: "border-box", inlineSize: "100%", maxInlineSize: "850px", marginInline: "auto" },
   // Its words begin where the message's do: after the attach button and its gap.
   who: { display: "flex", gap: space.xs, minInlineSize: 0, paddingInlineStart: "calc(34px + min(14px, 3%) + 5px)", paddingBlockEnd: "6px" },

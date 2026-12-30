@@ -12,6 +12,7 @@ import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import type { PaneId } from "@inline/view"
 import type { ChatModel, MessageTarget } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
@@ -144,7 +145,8 @@ const styles = stylex.create({
     alignItems: "center",
     gap: space.sm,
     paddingInline: space.lg,
-    paddingBlock: space.md,
+    paddingBlockStart: space.md,
+    paddingBlockEnd: `max(${space.md}, ${covered.bottom})`,
     borderBlockStart: `1px solid ${color.separator}`,
   },
   count: {

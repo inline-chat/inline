@@ -295,4 +295,15 @@ describe("layer placement", () => {
     placeLayer(layer, { anchor, placement: "bottom-start", boundary: () => ({ x: 0, y: 0, width: 400, height: 300 }) })
     expect(layer.style.left).toBe("150px")
   })
+  test("keeps a layer off what a phone's notch and home bar cover", () => {
+    const root = document.documentElement
+    root.style.setProperty("--safe-left", "59px")
+    const anchor = mount(h("button", {}, "anchor"))
+    const layer = mount(h("div", {}, "layer"))
+    setRect(anchor, 0, 20, 50, 20)
+    setRect(layer, 0, 0, 100, 60)
+    placeLayer(layer, { anchor, placement: "bottom-start" })
+    root.style.removeProperty("--safe-left")
+    expect(layer.style.left).toBe("59px")
+  })
 })

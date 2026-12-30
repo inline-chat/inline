@@ -13,6 +13,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import { encodeDestination } from "@inline/view"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
@@ -332,7 +333,7 @@ const styles = stylex.create({
   person: { display: "flex", flexDirection: "column", flexGrow: 1, minInlineSize: 0 },
   personName: { minBlockSize: "1lh", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: font.weightMedium },
   personNote: { fontSize: font.sizeCallout, color: color.secondaryLabel },
-  foot: { flexShrink: 0, paddingBlock: space.md },
+  foot: { flexShrink: 0, paddingBlockStart: space.md, paddingBlockEnd: `max(${space.md}, ${covered.bottom})` },
   version: { margin: 0, paddingInline: space.xl, fontSize: font.sizeSubheadline, color: color.secondaryLabel },
   results: { display: "flex", flexDirection: "column", gap: space.xxs, outline: "none" },
   result: {

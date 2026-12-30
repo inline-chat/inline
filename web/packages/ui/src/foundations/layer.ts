@@ -3,7 +3,7 @@
  * keeping it placed. Putting it in the top layer is `top-layer.ts`.
  */
 
-import { type Dispose, directionOf, listen, type Rect, rectOf, visibleRect } from "./dom"
+import { type Dispose, directionOf, listen, type Rect, rectOf, visibleRect, withoutCovered } from "./dom"
 import { computePosition, type PositionInput, type PositionResult } from "./position"
 
 export type AnchorSource = Element | Rect | (() => Element | Rect | null)
@@ -38,7 +38,7 @@ export const placeLayer = (floating: HTMLElement, options: PlaceOptions): Positi
       width: Math.max(measured.width, floating.scrollWidth),
       height: Math.min(cap, Math.max(measured.height, floating.scrollHeight)),
     },
-    boundary: options.boundary?.() ?? visibleRect(doc),
+    boundary: options.boundary?.() ?? withoutCovered(visibleRect(doc), doc),
     dir: directionOf(floating),
   })
   const style = floating.style

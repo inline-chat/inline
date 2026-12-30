@@ -18,6 +18,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo, Show, untrack } from "solid-js"
 import { RevealController } from "../content/reveal"
@@ -284,7 +285,13 @@ const styles = stylex.create({
     outlineStyle: "none",
     display: "flex",
     flexDirection: "column",
+    boxSizing: "border-box",
     blockSize: "100%",
+    // Sides of the screen, not of the text.
+    paddingTop: covered.top,
+    paddingRight: covered.right,
+    paddingBottom: covered.bottom,
+    paddingLeft: covered.left,
     fontFamily: font.familySystem,
   },
   bar: {

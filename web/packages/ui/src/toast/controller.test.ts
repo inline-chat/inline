@@ -120,7 +120,7 @@ describe("toast placement", () => {
     expect(region.style.getPropertyValue("--ui-toast-max-inline-size")).toBe("580px")
     detach()
     expect(region.style.getPropertyValue("--ui-toast-inset-inline-end")).toBe("10px")
-    expect(region.style.getPropertyValue("--ui-toast-max-inline-size")).toBe("")
+    expect(region.style.getPropertyValue("--ui-toast-max-inline-size")).toBe("1004px")
     queue.dispose()
   })
 })

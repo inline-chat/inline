@@ -15,6 +15,7 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { SIDEBAR_ITEM_SIZES } from "@inline/ui/theme"
 import { radius } from "@inline/ui/tokens/radius.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "./focus"
@@ -290,7 +291,8 @@ const styles = stylex.create({
     alignItems: "center",
     justifyContent: "space-around",
     flexShrink: 0,
-    paddingBlock: "6px",
+    paddingBlockStart: "6px",
+    paddingBlockEnd: `max(6px, ${covered.bottom})`,
     paddingInline: "12px",
   },
   footerButton: {

@@ -12,6 +12,7 @@ import { motion } from "../tokens/motion.stylex"
 import { radius } from "../tokens/radius.stylex"
 import { shadow } from "../tokens/shadow.stylex"
 import { space } from "../tokens/space.stylex"
+import { covered } from "../tokens/viewport.stylex"
 import { IconButton } from "./Button"
 import { CloseIcon } from "./icons"
 import { shared } from "./styles"
@@ -114,11 +115,13 @@ const styles = stylex.create({
     // A modal `<dialog>` is centered by the browser's own `margin: auto`,
     // which the shared layer reset (written for positioned popovers) removes.
     margin: "auto",
+    // Centered in what the keyboard leaves.
+    insetBlockEnd: covered.keyboard,
     // 16 px from each edge at any size: 32 px off both axes.
     inlineSize: "min(480px, calc(100vw - 32px))",
     maxInlineSize: "none",
     // Never taller than the viewport: the surface is held to the same bound and its body scrolls.
-    maxBlockSize: "calc(100dvh - 32px)",
+    maxBlockSize: `calc(100dvh - 32px - ${covered.keyboard})`,
     // Not the `background` shorthand: it loses to the browser's own `<dialog>` color in the build.
     backgroundColor: "transparent",
     // It may hold the focus when nothing in it can.
@@ -133,7 +136,7 @@ const styles = stylex.create({
     display: "flex",
     flexDirection: "column",
     gap: space.md,
-    maxBlockSize: "calc(100dvh - 32px)",
+    maxBlockSize: `calc(100dvh - 32px - ${covered.keyboard})`,
     minBlockSize: 0,
     padding: space.xl,
     boxSizing: "border-box",

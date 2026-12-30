@@ -21,6 +21,7 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import { MenuContent, sx } from "@inline/ui/solid"
 import { ContextMenuController } from "@inline/ui"
 import { navigationCommandIds, type PaneId } from "@inline/view"
@@ -833,7 +834,7 @@ const styles = stylex.create({
   // Mac `GlassComposeLayout.sideControls`: its side buttons centered under the avatars, 14 pt off the window's edge.
   composerInset: {
     paddingInline: "15px",
-    paddingBlockEnd: "14px",
+    paddingBlockEnd: `max(14px, ${covered.bottom})`,
   },
   // The messages' column (`CHAT_COLUMN_WIDTH` in TimelineView), insets included.
   composerCentered: {

@@ -95,6 +95,16 @@ export const visibleRect = (doc: Document): Rect => {
   return visual ? { x: visual.offsetLeft, y: visual.offsetTop, width: visual.width, height: visual.height } : viewportRect(doc)
 }
 
+/** `rect` without what a phone's notch and home bar cover (`--safe-*`, tokens/viewport.stylex.ts). */
+export const withoutCovered = (rect: Rect, doc: Document): Rect => {
+  const view = doc.defaultView
+  if (!view) return rect
+  const root = view.getComputedStyle(doc.documentElement)
+  const side = (name: string) => Number.parseFloat(root.getPropertyValue(`--safe-${name}`)) || 0
+  const [top, right, bottom, left] = [side("top"), side("right"), side("bottom"), side("left")]
+  return { x: rect.x + left, y: rect.y + top, width: Math.max(0, rect.width - left - right), height: Math.max(0, rect.height - top - bottom) }
+}
+
 /** Keyboard event fields controllers read; real KeyboardEvents satisfy it. */
 export type KeyInput = {
   key: string

@@ -10,6 +10,7 @@ import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { SignInScreen } from "../features/signin"
@@ -68,7 +69,12 @@ const styles = stylex.create({
   signIn: {
     display: "flex",
     flexDirection: "column",
+    boxSizing: "border-box",
     blockSize: "100%",
+    paddingTop: covered.top,
+    paddingRight: covered.right,
+    paddingBottom: covered.bottom,
+    paddingLeft: covered.left,
     backgroundColor: color.windowBackground,
   },
   signInScreen: {

@@ -15,7 +15,7 @@
 
 import { batch, computed, effect, type ReadSignal, type Signal, signal, untracked } from "@inline/reactive"
 import { type Clock, systemClock, type TimerHandle } from "../foundations/clock"
-import { contains, type Direction, directionOf, type Dispose, disposeAll, listen, type Rect, rectOf, viewportRect } from "../foundations/dom"
+import { contains, type Direction, directionOf, type Dispose, disposeAll, listen, type Rect, rectOf, viewportRect, visibleRect, withoutCovered } from "../foundations/dom"
 import { createId } from "../foundations/id"
 import { hideLayer, raiseLayer, showLayer } from "../foundations/top-layer"
 import type { Part } from "../foundations/parts"
@@ -207,7 +207,8 @@ export class ToastQueue {
     const doc = container?.ownerDocument ?? this.#regionElement?.ownerDocument ?? (typeof document === "undefined" ? null : document)
     if (!doc) return toastPlacement(null, { width: 0, height: 0 }, "ltr", this.#options.offset)
     const dir = directionOf(container ?? this.#regionElement ?? doc.documentElement)
-    return toastPlacement(container ? rectOf(container) : null, viewportRect(doc), dir, this.#options.offset)
+    // Without a container, the corner of what can be seen of the window.
+    return toastPlacement(container ? rectOf(container) : withoutCovered(visibleRect(doc), doc), viewportRect(doc), dir, this.#options.offset)
   }
 
   /** Measure the container again and move the region (the view calls this when layout changes in ways it cannot observe). */
