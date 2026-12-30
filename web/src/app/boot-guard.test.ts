@@ -20,22 +20,19 @@ class Tab {
   load() {
     document.body.replaceChildren()
     this.page = new EventTarget()
-    const tab = this
-    const window = Object.defineProperty(Object.assign(this.page, { location: { origin: ORIGIN, reload: () => void tab.reloads++ } }), "sessionStorage", {
-      get() {
-        if (!tab.storage) throw new Error("SecurityError")
-        return {
-          getItem: (key: string) => tab.kept.get(key) ?? null,
-          setItem: (key: string, value: string) => void tab.kept.set(key, value),
-          removeItem: (key: string) => void tab.kept.delete(key),
-        }
+    const window = Object.assign(this.page, { location: { origin: ORIGIN, reload: () => void this.reloads++ } })
+    const sessionStorage = {
+      getItem: (key: string) => this.kept.get(key) ?? null,
+      setItem: (key: string, value: string) => void this.kept.set(key, value),
+      removeItem: (key: string) => void this.kept.delete(key),
+    }
+    Object.defineProperty(window, "sessionStorage", {
+      get: () => {
+        if (!this.storage) throw new Error("SecurityError")
+        return sessionStorage
       },
     })
-    const navigator = {
-      get onLine() {
-        return tab.online
-      },
-    }
+    const navigator = Object.defineProperty({}, "onLine", { get: () => this.online })
     new Function("window", "document", "navigator", source)(window, document, navigator)
   }
 
