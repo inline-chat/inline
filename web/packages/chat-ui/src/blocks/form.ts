@@ -9,6 +9,9 @@
  * - Secret fields never start with a value and are never shown back: their
  *   answers live only in this in-memory session, never in a row, a draft or
  *   storage, and are gone after the submit.
+ * - A session holds only what the viewer answered; the rest is the form's
+ *   defaults (`formAnswer`), so a form that grows while its message streams
+ *   shows them for its new fields too.
  * - Submission: empty answers are left out, except toggles, which are always
  *   sent. A required field left empty stops the submit with
  *   "Answer “<label>” first".
@@ -30,6 +33,7 @@ export type FormPhase = "editing" | "submitting" | "submitted"
 export type FormSession = {
   readonly formId: string
   readonly phase: FormPhase
+  /** By field, only what the viewer changed. `formAnswer` adds the defaults. */
   readonly answers: Readonly<Record<string, FormAnswer>>
 }
 
@@ -57,11 +61,27 @@ const defaultAnswer = (field: FormFieldNode): FormAnswer => {
   }
 }
 
-/** A new session with the defaults. A closed form starts (and stays) locked. */
+/** The field's answer: the viewer's, else its default. A closed form shows its defaults only. */
+export const formAnswer = (form: Pick<FormBlock, "closed">, session: FormSession, field: FormFieldNode): FormAnswer =>
+  (form.closed ? undefined : session.answers[field.fieldId]) ?? defaultAnswer(field)
+
+/** Whether an answer differs from the form's defaults: something the viewer would lose. */
+export const hasOwnAnswers = (form: FormBlock, session: FormSession): boolean =>
+  form.fields.some((field) => {
+    const answer = session.answers[field.fieldId]
+    return answer !== undefined && !sameAnswer(answer, defaultAnswer(field))
+  })
+
+const sameAnswer = (a: FormAnswer, b: FormAnswer): boolean => {
+  if (a.kind !== "selection" || b.kind !== "selection") return a.kind === b.kind && "value" in a && "value" in b && a.value === b.value
+  return a.otherText === b.otherText && a.optionIds.length === b.optionIds.length && a.optionIds.every((id) => b.optionIds.includes(id))
+}
+
+/** A new session, without answers. A closed form starts (and stays) locked. */
 export const initialFormSession = (form: FormBlock): FormSession => ({
   formId: form.formId,
   phase: form.closed ? "submitted" : "editing",
-  answers: Object.fromEntries(form.fields.map((field) => [field.fieldId, defaultAnswer(field)])),
+  answers: {},
 })
 
 /** Whether the form takes input: open and editing. */
@@ -79,8 +99,7 @@ export const setFormAnswer = (form: FormBlock, session: FormSession, fieldId: st
   return { ...session, answers: { ...session.answers, [fieldId]: value } }
 }
 
-const submissionValue = (field: FormFieldNode, answer: FormAnswer | undefined): FormSubmissionValue["value"] | undefined => {
-  if (!answer) return undefined
+const submissionValue = (field: FormFieldNode, answer: FormAnswer): FormSubmissionValue["value"] | undefined => {
   switch (answer.kind) {
     case "toggle":
       return { kind: "toggle", value: answer.value }
@@ -112,7 +131,7 @@ export const beginSubmit = (form: FormBlock, session: FormSession): BeginSubmitR
   if (!isFormEditable(form, session)) return { ok: false, session }
   const values: FormSubmissionValue[] = []
   for (const field of form.fields) {
-    const value = submissionValue(field, session.answers[field.fieldId])
+    const value = submissionValue(field, formAnswer(form, session, field))
     if (value === undefined) {
       if (field.required) return { ok: false, session, error: `Answer “${field.labelText}” first` }
       continue

@@ -33,7 +33,9 @@ import { destinationChatId, messageRowActions, type AccountSession, type Message
 import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
 import { SessionAttachments } from "../features/chat/chat-attachments"
 import type { ChatFind } from "../features/chat/chat-find"
+import { formGone } from "../features/chat/form-gone"
 import { FileDownloads, messageFileBlob } from "../features/chat/download"
+import { FormAnswers } from "../features/content/form-answers"
 import { MediaViewerHost, type MediaViewerChunkSource, type ViewerKeyboard } from "../features/chat/media-viewer-host"
 import { MessageActions, messageRowRect } from "../features/chat/message-actions"
 import { registerFindCommands } from "../features/find/commands"
@@ -187,6 +189,8 @@ export class ShellModel {
   readonly mediaSources: CoreMediaSources
   /** The session's file downloads: every place that saves a file shows the same ones. */
   readonly downloads: FileDownloads
+  /** What is typed in bots' forms: it outlives the chat's view, not the page. */
+  readonly forms: FormAnswers
   /** The media viewer (its chunk loads on the first photo opened). */
   readonly mediaViewer: MediaViewerHost | undefined
   /** Emoji for this account: the reaction picker, the composer's `:` list and button, recents. */
@@ -325,6 +329,7 @@ export class ShellModel {
       },
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
     })
+    this.forms = new FormAnswers(formGone(options.session))
     const viewerChunk = options.mediaViewerChunk
     this.mediaViewer = viewerChunk
       ? new MediaViewerHost(viewerChunk, options.keyboard, {
@@ -406,7 +411,12 @@ export class ShellModel {
           this.focusComposer()
         },
         restoreFocus: (byPointer) => this.restoreFocus(byPointer),
-        unsaved: () => (this.#newThread?.unsaved ?? false) || (this.#pageForms?.unsaved ?? false) || this.attachments.unsaved || [...this.#heldPages.values()].some((held) => held()),
+        unsaved: () =>
+          (this.#newThread?.unsaved ?? false) ||
+          (this.#pageForms?.unsaved ?? false) ||
+          this.attachments.unsaved ||
+          this.forms.unsaved ||
+          [...this.#heldPages.values()].some((held) => held()),
       }),
     )
     this.#clearSettingsBehind()
@@ -813,6 +823,7 @@ export class ShellModel {
     this.mediaViewer?.dispose()
     this.attachments.dispose()
     this.downloads.dispose()
+    this.forms.dispose()
     this.mediaSources.dispose()
     this.#pageForms?.dispose()
     this.#pageForms = undefined

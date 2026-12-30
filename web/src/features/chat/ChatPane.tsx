@@ -162,6 +162,7 @@ export function ChatPane(props: ChatPaneProps) {
       confirm: (request) => shell.messageActions.ask(request),
       toast: (toast) => void shell.toasts.show({ duration: 4000, ...toast }),
       downloads: shell.downloads,
+      forms: shell.forms,
       ...(shell.mediaViewer
         ? {
             openMedia: (input, sources) =>

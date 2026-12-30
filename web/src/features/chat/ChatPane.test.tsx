@@ -5,6 +5,7 @@
  * another chat in the same pane builds the new chat's view and disposes the
  * old one's (its subscriptions end).
  */
+import { type MessageRow, rowKeyOf } from "@inline/core-protocol"
 import type { ChatRow, QueryDescriptor, ResourceValue, UserRow, WindowResource } from "@inline/core-protocol"
 import { chatId as toChatId, userId as toUserId, type ChatID, type MessageID } from "@inline/ids"
 import { signal, type ReadSignal } from "@inline/reactive"
@@ -88,8 +89,9 @@ const setup = async () => {
     clock: t.time,
   })
   const paneId = session.workspace.focusedPaneId.peek()
+  const unsaved = new UnsavedWork()
   const shell = new ShellModel({
-    runtime: { storage: memoryStorage(), attachShell: () => () => {} },
+    runtime: { storage: memoryStorage(), attachShell: (hooks) => (hooks.unsaved ? unsaved.register(hooks.unsaved) : () => {}) },
     session,
     toasts: new ToastQueue({ clock: createManualClock() }),
     nextFrame: (fn) => void fn(),
@@ -124,7 +126,7 @@ const setup = async () => {
     session.workspace.open({ kind: "chat", chatId })
     await flushAll(t)
   }
-  return { h: t, session, open, openChats, centeredChats, container: mounted.container }
+  return { h: t, session, unsaved, open, openChats, centeredChats, container: mounted.container }
 }
 
 const title = (container: HTMLElement) => container.querySelector("h1")?.textContent?.trim()
@@ -212,6 +214,53 @@ describe("ChatPane", () => {
     expect(title(s.container)).toBe("Launch")
     expect(composer()).not.toBeNull()
     expect(s.container.querySelectorAll("[data-timeline-scroller]").length).toBe(1)
+  })
+
+  it("keeps what is typed in a bot's form while another chat is open, until its message is deleted", async () => {
+    const s = await setup()
+    await s.open(thread.id)
+    const window = s.h.core.scripted.posted.find((command) => command.kind === "subscribe" && command.query.kind === "chatWindow")
+    if (window?.kind !== "subscribe") throw new Error("no window")
+    const text = "Notes"
+    const label = { offset: 0, length: 5 }
+    const message: MessageRow = {
+      kind: "message",
+      id: `${thread.id}:5`,
+      chatId: thread.id,
+      messageId: "5" as MessageID,
+      fromId: uid(2),
+      out: false,
+      date: 1,
+      text,
+      state: "sent",
+      blocks: [{ kind: "form", formId: "f", closed: false, fields: [{ fieldId: "n", label, required: true, input: { kind: "text", style: "singleLine" } }] }],
+    }
+    const value: ResourceValue = { kind: "window", hasOlder: false, hasNewer: false, atLatest: true, loading: "none" }
+    s.h.core.scripted.patch({
+      rows: [{ op: "upsert", row: message }],
+      lists: [{ sub: window.sub, op: "replace", keys: [rowKeyOf(message)] }],
+      resources: [{ sub: window.sub, value }],
+    })
+    await flushAll(s.h)
+    const field = () => s.container.querySelector<HTMLInputElement>("form input[type='text']")!
+    expect(s.unsaved.has()).toBe(false)
+    update(() => {
+      field().value = "Ship on Monday"
+      field().dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await s.open(direct.id)
+    expect(field()).toBeNull()
+    expect(s.unsaved.has()).toBe(true)
+    await s.open(thread.id)
+    expect(field().value).toBe("Ship on Monday")
+
+    s.h.core.scripted.patch({
+      rows: [{ op: "remove", kind: "message", id: message.id }],
+      lists: [{ sub: window.sub, op: "replace", keys: [] }],
+    })
+    await flushAll(s.h)
+    expect(field()).toBeNull()
+    expect(s.unsaved.has()).toBe(false)
   })
 
   it("keeps the messages and the composer in one column while Centered Chats is on", async () => {

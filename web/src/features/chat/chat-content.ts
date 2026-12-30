@@ -23,7 +23,7 @@ import type { Dispose } from "@inline/reactive"
 import type { ToastTone } from "@inline/ui"
 import type { Destination, OpenIntent } from "@inline/view"
 import type { ActionHandle } from "@inline/view/features"
-import { createContentEnv, type ContentEnv, type MediaSources, type OpenMediaInput, type RowDownloads } from "../content"
+import { createContentEnv, type ContentEnv, type FormAnswers, type MediaSources, type OpenMediaInput, type RowDownloads } from "../content"
 import { contentHandlers, contentNames } from "./content-handlers"
 import type { ConfirmRequest } from "./message-actions"
 
@@ -63,6 +63,8 @@ export type ChatContentOptions = {
   readonly toast?: (toast: ContentToast) => void
   /** Open the media viewer at this media, over the media layer the content uses. */
   readonly openMedia?: (input: OpenMediaInput, sources: MediaSources) => void
+  /** What is typed in bots' forms, kept for the session. */
+  readonly forms?: FormAnswers
   /** The session's file downloads. */
   readonly downloads?: RowDownloads
 }
@@ -82,6 +84,7 @@ export class ChatContent {
       names: contentNames(options.peekRow),
       me: options.userId,
       downloads: options.downloads,
+      ...(options.forms ? { forms: options.forms } : {}),
       ...(sources ? { sources } : {}),
     })
     this.#visibility = sources?.createVisibility?.()

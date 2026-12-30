@@ -1,8 +1,9 @@
 /**
  * A form block's answers and its one submit, over `chat-ui`'s pure session
- * functions (`blocks/form.ts`). The session lives in memory only, for the
- * life of the view: secret answers are never written anywhere, and after a
- * successful submit they are dropped, so the form never shows one back.
+ * functions (`blocks/form.ts`). The session lives in memory only, for as long
+ * as `FormAnswers` keeps the controller: secret answers are never written
+ * anywhere, and after a successful submit they are dropped, so the form never
+ * shows one back.
  */
 
 import {
@@ -12,6 +13,7 @@ import {
   type FormSession,
   type FormSubmissionValue,
   grantReason,
+  hasOwnAnswers,
   initialFormSession,
   isFormEditable,
   setFormAnswer,
@@ -30,12 +32,10 @@ export const formUnavailableText = "This form can’t be answered here"
 export class FormController {
   readonly #session: ReturnType<typeof signal<FormSession>>
   readonly #error = signal<string | undefined>(undefined)
-  readonly #submit: FormSubmit | undefined
-  #disposed = false
+  #answered = false
 
-  constructor(form: FormBlock, submit: FormSubmit | undefined) {
+  constructor(form: FormBlock) {
     this.#session = signal(initialFormSession(form))
-    this.#submit = submit
   }
 
   get session(): ReadSignal<FormSession> {
@@ -47,27 +47,26 @@ export class FormController {
     return this.#error
   }
 
-  get canSubmit(): boolean {
-    return this.#submit !== undefined
+  /** Holds answers of the viewer's that were not sent yet. */
+  get unsent(): boolean {
+    return this.#answered && this.#session.peek().phase !== "submitted"
   }
 
-  /** Takes input: open, editing, and a submit handler exists. */
+  /** Takes input: open and editing. */
   editable(form: FormBlock): boolean {
-    return this.#submit !== undefined && isFormEditable(form, this.#session.peek())
+    return isFormEditable(form, this.#session.peek())
   }
 
   setAnswer(form: FormBlock, fieldId: string, answer: FormAnswer): void {
-    if (!this.#submit) return
     const next = setFormAnswer(form, this.#session.peek(), fieldId, answer)
     if (next === this.#session.peek()) return
     this.#session.set(next)
+    this.#answered = hasOwnAnswers(form, next)
     if (this.#error.peek() !== undefined) this.#error.set(undefined)
   }
 
   /** The one submit. Ignored while sending, after success, or on a closed form. */
-  async submit(form: FormBlock): Promise<void> {
-    const submit = this.#submit
-    if (!submit) return
+  async submit(form: FormBlock, submit: FormSubmit): Promise<void> {
     const result = beginSubmit(form, this.#session.peek())
     if (!result.ok) {
       if (result.error) this.#error.set(result.error)
@@ -77,17 +76,11 @@ export class FormController {
     this.#error.set(undefined)
     try {
       await submit(result.values)
-      if (this.#disposed) return
       this.#session.set(submitSucceeded(form, this.#session.peek()))
     } catch {
-      if (this.#disposed) return
       this.#session.set(submitFailed(this.#session.peek()))
       this.#error.set(formSendFailedText)
     }
-  }
-
-  dispose(): void {
-    this.#disposed = true
   }
 }
 
