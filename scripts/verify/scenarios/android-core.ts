@@ -4,7 +4,7 @@ import { spawn } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { MessageEntity_Type, Method } from "../../../packages/protocol/src/core.ts"
-import { Actor, ensureDm, signIn, waitFor } from "../lib/actors.ts"
+import { Actor, createBot, ensureDm, signIn, waitFor } from "../lib/actors.ts"
 import type { Scenario, ScenarioContext } from "../lib/scenario.ts"
 import type { Proof } from "../lib/proof.ts"
 import { apiBaseUrl, outboxDir, repoRoot, sql } from "../lib/stack.ts"
@@ -79,6 +79,31 @@ const play = async (proof: Proof, ctx: ScenarioContext, version: "V2" | "V3") =>
     const { message } = await heard(`hello ${mark}`)
     proof.expect(message.entities?.entities.length === 1, "no formatting", message.entities)
     await bob.client.sendMessage({ userId: user, text: `answer ${mark}` })
+  })
+
+  await proof.step("acks, a nudge, a mention by name and a bot's commands", async () => {
+    await heard(`acked ${mark}`)
+    const [answer, cleared] = sql(`select a.message_id, a.cleared from message_acknowledgements a where a.user_id = ${user} order by a.message_id desc limit 1`)[0] ?? []
+    proof.expect(answer !== undefined && cleared === "f", "the phone's Ack isn't there", { answer, cleared })
+    const hello = bob.events.find((e) => e.kind === "message.new" && e.message.message === `hello ${mark}`)
+    const peerId = { type: { oneofKind: "user", user: { userId: BigInt(user) } } }
+    const phoneSide = await Actor.connect(token, user)
+    ctx.cleanup(() => phoneSide.close())
+    const bot = await createBot(phoneSide, "Helper", `helper${mark.replace(/[^a-z0-9]/gi, "").toLowerCase()}bot`)
+    await phoneSide.client.invokeUncheckedRaw(Method.SET_BOT_COMMANDS, {
+      oneofKind: "setBotCommands",
+      setBotCommands: { botUserId: BigInt(bot.userId), commands: [{ command: "model", description: "Choose one", argsHint: "[name]" }, { command: "stop", description: "Stop" }] },
+    } as never)
+    await ensureDm(token, bot.userId)
+    await bob.client.invokeUncheckedRaw(Method.ACKNOWLEDGE_MESSAGES, {
+      oneofKind: "acknowledgeMessages", acknowledgeMessages: { peerId, messageId: (hello as any).message.id, maxId: 0n, clear: false, expectedRevision: 0n },
+    } as never)
+    await orEnded(bob.waitForEvent("message.new", (e) => e.message.media?.media.oneofKind === "nudge", 60_000))
+    const { message } = await heard(`@Bob, quiet ${mark}`)
+    const mention = message.entities?.entities[0]
+    proof.expect(mention?.entity.oneofKind === "mention" && Number(mention.entity.mention.userId) === bob.userId, "the mention isn't Bob's", message.entities)
+    const [after] = sql(`select cleared from message_acknowledgements where user_id = ${user} and message_id = ${answer}`)[0]!
+    proof.expect(after === "t", "the phone's Ack wasn't taken back", after)
   })
 
   await proof.step("while the phone is away, Bob edits, deletes and writes", async () => {

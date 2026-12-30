@@ -305,7 +305,7 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
                     Meaning(Icons.At, if (meant == null) listed?.dialog?.unread_mentions_count ?: 0 else mentioned.size, words[R.string.to_mention], words[R.string.mark_all_read], { inline.act { sawAll(chat, reactions = false) } }) { mentioned.firstOrNull()?.let { scope.launch { go(it) } } }
                     ToNewest(list.far, listed?.dialog?.unread_count ?: 0, Modifier.padding(end = 14.dp, bottom = 8.dp)) { list.toNewest() }
                     Mentions(mentions, words, Modifier.padding(bottom = 2.dp)) { one -> writing.mention(one.person); if (!one.inside) inline.act { add(chat, one.person.id); askMembers(chat) } }
-                    Commands(commands, Modifier.padding(bottom = 2.dp)) { writing.command(it.text) }
+                    Commands(commands, Modifier.padding(bottom = 2.dp)) { writing.command(it) }
                     val stopping = if (busy.isEmpty()) null else Stopping(busy.all { it.state?.run_state == AgentRunState.AGENT_RUN_STATE_STOPPING }) { busy.forEach { one -> inline.act { stop(one.id) } } }
                     Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused, stopping, attach, inline.lasting) { out ->
                         val edited = out.edited; val text = out.text
