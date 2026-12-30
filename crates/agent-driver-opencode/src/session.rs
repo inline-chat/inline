@@ -1237,7 +1237,7 @@ impl SessionInner {
                         .await
                         .map_err(op_error)?;
                     return Err(OpError::Rejected(
-                        "OpenCode keeps no copies of this folder's files. It does so only in a Git folder"
+                        "OpenCode has no copies of this folder's files. It makes them only in a Git folder, with snapshots on"
                             .to_owned(),
                     ));
                 }
