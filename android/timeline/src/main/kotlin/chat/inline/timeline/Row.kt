@@ -34,6 +34,8 @@ import chat.inline.ui.Face
     val buttons: List<List<Press>> = emptyList(),
     val reactions: List<Reaction> = emptyList(),
     val replies: Replies? = null,
+    /** Who has seen to it, beside the time. */
+    val acks: Acks? = null,
     /** Written on this phone: the list goes to it. */
     val here: Boolean = false,
     /** What was written before it isn't here yet. So it isn't clear where someone stands, and nobody has read up to it. */
@@ -67,12 +69,13 @@ import chat.inline.ui.Face
         buttons.forEach { line -> line.forEach { all += it.text to Spot.Press(it) } }
         reactions.forEach { all += "${it.emoji} ${it.count}" to Spot.Reaction(it.emoji) }
         if (replies != null) all += replies.text to Spot.Replies(replies.chat)
+        if (acks != null) all += acks.act to Spot.Ack
         // Android tells the actions of a row apart by their words, and has room for 32 of them.
         val words = HashSet<String>(); return all.distinct().take(31).map { (say, spot) -> (if (words.add(say)) say else if (spot is Spot.Link) "$say, ${spot.to}" else "$say ${words.size}") to spot }
     }
 
     /** For a screen reader. */
-    val spoken: String get() = (listOf(sender ?: face?.seed, quote?.let { "${it.name}: ${it.text}" }) + pictures.map { listOfNotNull(it.title, it.length).joinToString(" ") } + files.map { "${it.title}, ${it.under}" } + pieces.filter { it.text.isNotBlank() }.map { listOfNotNull(it.lead, it.text).joinToString(" ") } + cards.map { it.title ?: it.under } + reactions.map { "${it.emoji} ${it.count}" } + replies?.text + time + unsent).filterNot { it.isNullOrBlank() }.joinToString(", ")
+    val spoken: String get() = (listOf(sender ?: face?.seed, quote?.let { "${it.name}: ${it.text}" }) + pictures.map { listOfNotNull(it.title, it.length).joinToString(" ") } + files.map { "${it.title}, ${it.under}" } + pieces.filter { it.text.isNotBlank() }.map { listOfNotNull(it.lead, it.text).joinToString(" ") } + cards.map { it.title ?: it.under } + reactions.map { "${it.emoji} ${it.count}" } + replies?.text + time + acks?.text + unsent).filterNot { it.isNullOrBlank() }.joinToString(", ")
 }
 
 /** Something that is measured by itself. While an answer grows, only the last piece changes. */
@@ -103,6 +106,8 @@ import chat.inline.ui.Face
 /** One button. [id] is the bot's name for it. */
 @Immutable data class Press(val id: String, val text: String, val under: String? = null, val look: Look = Look.Plain) { enum class Look { Plain, Main, Danger } }
 @Immutable data class Reaction(val emoji: String, val count: Int, val mine: Boolean, /** Of a few. */ val faces: List<Face> = emptyList())
+/** Those who said that they have seen to a message. [text] names them, and [act] says what a tap does, both for a screen reader. */
+@Immutable data class Acks(val count: Int, val mine: Boolean, val text: String, val act: String, /** Of a few. */ val faces: List<Face> = emptyList())
 /** The thread under a message. */
 @Immutable data class Replies(val chat: Long, val text: String, val title: String? = null, val faces: List<Face> = emptyList(), val new: Boolean = false)
 

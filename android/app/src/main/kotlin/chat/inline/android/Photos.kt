@@ -13,6 +13,7 @@ import chat.inline.protocol.UserProfilePhoto
 import chat.inline.ui.Pictures
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -48,7 +50,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     /** A list that is flung asks for many at once. */
     private val doors = Semaphore(6)
 
-    init { work.launch(Dispatchers.IO) { tidy() } }
+    init { work.launch(Dispatchers.IO) { tidy(first = true) } }
 
     override fun tiny(photo: Any): Bitmap? {
         val bytes = when (photo) { is Owned -> return tiny(photo.photo); is Photo -> photo.sizes.firstNotNullOfOrNull { it.bytes?.takeIf { bytes -> bytes.size > 3 } }; is UserProfilePhoto -> photo.stripped_thumb; else -> null } ?: return null
@@ -60,10 +62,11 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     override fun here(photo: Any, pixels: Int): Bitmap? = source(photo, pixels)?.let { source -> memory[source.key]?.takeIf { it.enough(source, pixels) } }
     private fun Bitmap.enough(source: Source, pixels: Int) = min(width, height) * 1.25f >= min(pixels, source.least ?: Int.MAX_VALUE) || source.key in whole
 
-    override suspend fun get(photo: Any, pixels: Int): Bitmap? {
+    override val back = MutableStateFlow(0)
+    override suspend fun get(photo: Any, pixels: Int, keep: Boolean): Bitmap? {
         val source = source(photo, pixels) ?: return null; memory[source.key]?.takeIf { it.enough(source, pixels) }?.let { return it }
         // In the app's own scope: someone else may wait for it when whoever asked first is gone.
-        val now = round; val job = synchronized(going) { val name = "${source.key} $pixels"; going.getOrPut(name) { work.async(Dispatchers.IO) { try { load(source, pixels, now) } finally { synchronized(going) { going -= name } } } } }
+        val now = round; val job = synchronized(going) { val name = "${source.key} $pixels $keep"; going.getOrPut(name) { work.async(Dispatchers.IO) { try { load(source, pixels, now, keep) } finally { synchronized(going) { going -= name } } } } }
         return job.await()
     }
 
@@ -76,7 +79,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
         else -> null
     }
 
-    private suspend fun load(source: Source, pixels: Int, now: Int): Bitmap? = doors.withPermit {
+    private suspend fun load(source: Source, pixels: Int, now: Int, keep: Boolean): Bitmap? = doors.withPermit {
         try {
             if (round != now) return@withPermit null
             val file = file(source) ?: return@withPermit null
@@ -87,6 +90,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
                     val sample = sample(info.size.width, info.size.height, pixels); full = sample == 1; decoder.setTargetSampleSize(sample)
                 }
             } catch (broken: Exception) { if (file.parentFile == files) file.delete(); throw broken }
+            if (!keep) return@withPermit bitmap
             // Its key first: whoever finds the picture asks whether it is all of it.
             if (full) whole += source.key else whole -= source.key
             bitmap.also { memory.put(source.key, it) }
@@ -97,7 +101,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     private suspend fun file(source: Source): File? {
         account?.outbox?.file(source.url)?.let { return it }
         val file = place(source.key)
-        if (!file.exists() && !Files.fetch(http(), source.url, { renew(source) }, LARGEST, file)) return null
+        if (!file.exists()) { if (!Files.fetch(http(), source.url, { renew(source) }, LARGEST, file)) return null; if (came.addAndGet(file.length()) > OFTEN) { came.set(0); tidy() } }
         file.setLastModified(System.currentTimeMillis()); return file
     }
     // Whoever sends a photo picks its name. This way it can't be one of another file.
@@ -123,13 +127,19 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     suspend fun file(photo: Any): File? = withContext(Dispatchers.IO) { try { source(photo, Int.MAX_VALUE)?.let { file(it) }?.takeIf { it.isFile } } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null } }
 
     /** The ones that weren't looked at for longest go first. */
-    private fun tidy() { var room = MOST; files.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach { room -= it.length(); if (room < 0 || it.name.startsWith(".part")) it.delete() } }
+    private fun tidy(first: Boolean = false) {
+        // Half of one can be on its way right now, but not when the app has just begun.
+        val old = if (first) Long.MAX_VALUE else System.currentTimeMillis() - 24 * 3_600_000; val (parts, all) = files.listFiles().orEmpty().partition { it.name.startsWith(".part") }
+        parts.forEach { if (it.lastModified() < old) it.delete() }; var room = MOST; all.sortedByDescending { it.lastModified() }.forEach { room -= it.length(); if (room < 0) it.delete() }
+    }
+    /** How much came since that was done the last time. */
+    private val came = AtomicLong()
 
     /** Of the account that is leaving. */
     fun clear() { round++; memory.evictAll(); whole.clear(); dots.evictAll(); files.deleteRecursively() }
 
     companion object {
-        private const val LARGEST = 40_000_000L; private const val MOST = 200_000_000L
+        private const val LARGEST = 40_000_000L; private const val MOST = 200_000_000L; private const val OFTEN = 20_000_000L
         /** What is drawn and kept in memory of one photo, at most: as much as a large phone has pixels, three times. */
         private const val PIXELS = 12_000_000L
 

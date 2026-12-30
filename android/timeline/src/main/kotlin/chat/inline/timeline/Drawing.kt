@@ -99,6 +99,8 @@ sealed interface Spot {
     data class Press(val press: chat.inline.timeline.Press) : Spot
     data class Fold(val fold: chat.inline.timeline.Fold) : Spot
     data object Face : Spot
+    /** Those who have seen to it. */
+    data object Ack : Spot
 }
 
 /**
@@ -131,6 +133,8 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
     private val sender = paint(13f, colors.quiet.toArgb(), medium); private val between = paint(12f, colors.quiet.toArgb()); private val band = paint(12f, if (colors.dark) 0xB8FFFFFF.toInt() else 0x99000000.toInt(), medium)
     private val bandFill = fill(if (colors.dark) 0x14FFFFFF else 0x0D000000); private val note = fill(if (colors.dark) 0x3D767680 else 0x1F767680); private val pill = fill(0x99000000.toInt()); private val white = paint(11f, WHITE)
     private val emoji = paint(19f, WHITE); private val dot = fill(colors.accent.toArgb()); private val dotOut = fill(WHITE)
+    /** In a sign that doesn't get larger with the phone's text. */
+    private val few = paint(10f, WHITE, medium).apply { textSize = dp(10.5f) }; private val seen = fill(colors.text.toArgb().faded(0x17)); private val seenOut = fill(0x3DFFFFFF)
     private val quoteInk = HashMap<Int, Pair<TextPaint, Paint>>()
     private fun quoteInk(color: Int) = synchronized(quoteInk) { quoteInk.getOrPut(color) { paint(13f, color, medium) to fill(color) } }
     internal val faces = FacePaint(colors.dark)
@@ -181,8 +185,9 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
     private fun side(row: Row) = if (row.face != null) dp(41f) else dp(10f)
     private fun name(row: Row, width: Int) = row.sender?.let { val layout = build(it, sender, width - dp(80f).toInt(), 1); Name(layout, dp(4f) + dp(8f), dp(9f)) }
     private fun time(row: Row, ink: Ink) = build(row.time, ink.time, (dp(260f)).toInt(), 1)
-    /** The time, and beside it what became of the message. */
-    private fun Lines.withState(row: Row) = wide + if (row.out && row.state != null) dp(14f) else 0f
+    /** The time, and beside it what became of the message, and who has seen to it. */
+    private fun Lines.withState(row: Row) = wide + (if (row.out && row.state != null) dp(14f) else 0f) + (row.acks?.let { dp(5f) + wide(it) } ?: 0f)
+    private fun wide(acks: Acks) = if (acks.faces.isNotEmpty()) dp(28f + (acks.faces.size - 1) * 9f) else dp(19f) + few.measureText("${acks.count}")
 
     private fun large(row: Row, width: Int): Measured {
         val top = above(row); val parts = ArrayList<Part>(3); name(row, width)?.let { parts += it }; val time = time(row, outgoing); val high: Float; val across: Float
@@ -416,13 +421,27 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
         }
         canvas.restoreToCount(saved)
         measured.time?.let { time ->
-            val over = large || measured.parts.lastOrNull().let { it is Pictured && it.piece == null }; val wide = time.withState(row); val y = bubble.bottom - measured.timeUp; val x = turned(bubble, bubble.right - (if (large) dp(6f) else if (over) dp(14f) else dp(12f)) - wide, wide)
+            val over = measured.over; val wide = time.withState(row); val y = bubble.bottom - measured.timeUp; val x = foot(measured, bubble, wide)
             if (over) canvas.drawRoundRect(x - dp(6f), y - dp(3f), x + wide + dp(6f), y + time.high + dp(3f), dp(20f), dp(20f), pill)
             // On the pill it is white for everybody.
             val paint = time.layout.paint; val was = paint.color; if (over) paint.color = WHITE; at(canvas, x - time.start, y) { time.layout.draw(canvas) }; paint.color = was
-            if (row.out && row.state != null) state(canvas, row.state, x + wide - dp(11f), y + time.layout.getLineBaseline(0) - dp(4f), if (over) outgoing.sign.apply { color = WHITE } else ink.sign.apply { color = ink.soft })
+            if (row.out && row.state != null) state(canvas, row.state, x + time.wide + dp(3f), y + time.layout.getLineBaseline(0) - dp(4f), if (over) outgoing.sign.apply { color = WHITE } else ink.sign.apply { color = ink.soft })
+            row.acks?.let { acks(canvas, it, x + wide - wide(it), y + time.high / 2f, over || ink.out, photos) }
         }
         if (bubble.color < 1f) ink.all.forEachIndexed { i, paint -> paint.color = if (i < 3) ink.text else ink.soft }
+    }
+
+    /** The time stands on a picture, or without a bubble. */
+    private val Measured.over get() = bare || parts.lastOrNull().let { it is Pictured && it.piece == null }
+    /** Where the time and what is beside it begin. */
+    private fun foot(measured: Measured, bubble: Bubble, wide: Float) = turned(bubble, bubble.right - (if (measured.bare) dp(6f) else if (measured.over) dp(14f) else dp(12f)) - wide, wide)
+
+    /** A check mark, and the faces of those who have seen to it, or how many they are. [y] is its middle. */
+    private fun acks(canvas: Canvas, acks: Acks, x: Float, y: Float, light: Boolean, photos: Photos) {
+        canvas.drawRoundRect(x, y - dp(8f), x + wide(acks), y + dp(8f), dp(8f), dp(8f), if (light) seenOut else seen)
+        ring.color = if (light) WHITE else incoming.soft; ring.strokeWidth = dp(1.5f); shape.rewind(); shape.moveTo(x + dp(4.7f), y + dp(0.2f)); shape.lineTo(x + dp(7f), y + dp(2.5f)); shape.lineTo(x + dp(11.4f), y - dp(2.4f)); canvas.drawPath(shape, ring)
+        if (acks.faces.isEmpty()) { few.color = if (light) WHITE else incoming.soft; canvas.drawText("${acks.count}", x + dp(14f), y - (few.ascent() + few.descent()) / 2, few) }
+        acks.faces.forEachIndexed { i, face -> faces.draw(canvas, face, face.photo?.let { photos.of(it, dp(12f).toInt()) }, x + dp(14f + 9f * i), y - dp(6f), dp(12f)) }
     }
 
     private fun between(canvas: Canvas, measured: Measured) {
@@ -580,7 +599,8 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
         // As far across the line as letters of it are shown, from the side it is read from.
         val ltr = getParagraphDirection(end.line) == Layout.DIR_LEFT_TO_RIGHT; val across = getLineWidth(end.line) * ((letters - end.from) / (end.to - end.from)).coerceIn(0f, 1f)
         val edge = if (ltr) getLineLeft(end.line) + across else getLineRight(end.line) - across; val soft = if (ltr) edge - dp(24f) else edge + dp(24f)
-        saved = canvas.saveLayer(0f, top, wide, bottom, null); draw(canvas)
+        // Only this line: a layout draws all of its lines that aren't cut off.
+        saved = canvas.saveLayer(0f, top, wide, bottom, null); canvas.clipRect(0f, top, wide, bottom); draw(canvas)
         fade.shader = LinearGradient(soft, 0f, edge, 0f, 0, 0xFF000000.toInt(), Shader.TileMode.CLAMP); canvas.drawRect(0f, top, wide, bottom, fade)
         canvas.restoreToCount(saved)
     }
@@ -594,6 +614,11 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
     internal fun spot(measured: Measured, x: Float, y: Float): Spot? {
         val bubble = measured.bubble; if (measured.row.kind != Row.Kind.Message) return null
         if (measured.row.face != null && (if (rtl) measured.width - x else x) < dp(40f)) return Spot.Face
+        measured.row.acks?.let { acks -> measured.time?.let { time ->
+            val wide = time.withState(measured.row); val end = foot(measured, bubble, wide) + wide; val middle = bubble.bottom - measured.timeUp + time.high / 2f
+            // A finger gets more room than there is to see.
+            if (x >= end - wide(acks) - dp(8f) && x <= end + dp(10f) && y >= middle - dp(13f)) return Spot.Ack
+        } }
         val left = bubble.left + if (measured.bare) 0f else dp(12f)
         for (part in measured.parts) {
             if (y < part.y - dp(4f) || y >= part.y + part.high + dp(4f) || x < bubble.left || x > bubble.right) continue

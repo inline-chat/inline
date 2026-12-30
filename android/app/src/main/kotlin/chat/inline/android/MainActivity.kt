@@ -88,13 +88,16 @@ class MainActivity : ComponentActivity() {
     /** Something that another app shares. A chat is picked for it. */
     private fun shared(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
-        val files = (0 until (intent.clipData?.itemCount ?: 0)).mapNotNull { intent.clipData!!.getItemAt(it).uri }.take(MOST); val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.take(20_000).orEmpty()
+        val files = (0 until (intent.clipData?.itemCount ?: 0)).mapNotNull { intent.clipData!!.getItemAt(it).uri }; val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.take(20_000).orEmpty()
         if (files.isEmpty() && text.isEmpty()) return
-        val core = (application as InlineApp).core; core.handed = Handed(text, files); core.asked.value++
+        val core = (application as InlineApp).core; core.handed = Handed(text, files.take(MOST)); core.asked.value++
+        if (files.size > MOST) lifecycleScope.launch { core.notices.show(core.words.value.count(R.plurals.at_once, MOST)) }
     }
 
     /** What Android shows while the app starts stays until we have something to show, so that no empty page comes between. After a second it goes anyway. */
     private fun hold(core: Core) {
+        // The lists are put together only for someone who looks at them. That begins now, and not with the first page.
+        lifecycleScope.launch { (core.state.first { it != Core.State.Starting } as? Core.State.SignedIn)?.lists?.shown?.first { it.ready } }
         val page = findViewById<View>(android.R.id.content); val until = SystemClock.uptimeMillis() + 1_000
         page.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
             private var ready = false

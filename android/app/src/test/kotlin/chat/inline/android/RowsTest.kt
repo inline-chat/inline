@@ -3,9 +3,12 @@ package chat.inline.android
 import chat.inline.core.data.Line
 import chat.inline.core.data.Lines
 import chat.inline.core.data.Sending
+import chat.inline.fixtures.acked
 import chat.inline.fixtures.Written
 import chat.inline.protocol.Block
 import chat.inline.protocol.BlockContent
+import chat.inline.protocol.BlockFormField
+import chat.inline.protocol.BlockFormText
 import chat.inline.protocol.BlockWidget
 import chat.inline.protocol.Document
 import chat.inline.protocol.Message
@@ -152,6 +155,25 @@ class RowsTest {
     @Test fun `a thread begins with what it is about`() {
         val rows = rows(listOf(by(1, 2)), true, Around(1, direct = false, people = people, about = Message(id = 77, from_id = 3, message = "the question", date = at(9), out_ = false), today = today))
         assertEquals(listOf("1", null, null, "the question"), rows.map { it.pieces.firstOrNull()?.text }); assertEquals(0, rows.last().id); assertEquals("replies_begin", rows[2].time)
+    }
+
+    @Test fun `what a thread is about leads back to where it was written`() {
+        val rows = rows(listOf(by(1, 2)), true, Around(1, direct = false, people = people, about = Message(id = 77, chat_id = 20, from_id = 3, message = "the question", date = at(9), out_ = false), today = today))
+        assertEquals(20L, rows.last().replies?.chat); assertEquals("show_in_chat", rows.last().replies?.text)
+    }
+
+    @Test fun `acks say whose they are`() {
+        val names = people + (1L to User(id = 1, first_name = "Robin")) + (4L to User(id = 4, first_name = "Mia"))
+        fun acks(vararg who: Long, id: Long = 7) = rows(listOf(Line(id, acked(Message(id = id, from_id = 2, message = "ship it?", date = at(10)), *who))), around = Around(1, direct = false, people = names, today = today)).single { it.kind == Row.Kind.Message }.acks
+        assertNull(acks()); acks(3)!!.let { assertEquals("acked_by Kenji", it.text); assertEquals("ack", it.act); assertFalse(it.mine); assertEquals(1, it.faces.size) }
+        acks(3, 1)!!.let { assertEquals("acked_by Kenji, you", it.text); assertEquals("unack", it.act); assertTrue(it.mine); assertEquals(2, it.count) }
+        // More than three are a number, and so are those of whom nobody knows more than that.
+        acks(3, 1, 2, 4)!!.let { assertEquals("acked_by_more Kenji, you 2", it.text); assertEquals(4, it.count); assertEquals(0, it.faces.size) }; acks(3, 99)!!.let { assertEquals(2, it.count); assertEquals(0, it.faces.size) }
+    }
+
+    @Test fun `questions have a button, wherever they are, until they are answered`() {
+        fun row(closed: Boolean): Row { val (text, blocks) = Written().text("First").part("Details") { form("one", "How?", "Go", closed) { add(BlockFormField(field_id = "a", label = it("Which?"), text = BlockFormText())) } }.whole(); return one(Message(id = 5, message = text, block_content = blocks)) }
+        val press = row(closed = false).buttons.single().single(); assertEquals(Rows.FORM + "one", press.id); assertEquals("form_answer", press.text); assertEquals(Press.Look.Main, press.look); assertEquals(emptyList(), row(closed = true).buttons)
     }
 
     private fun photo(id: Long, group: Long? = 7, text: String? = null, who: Long = 2, date: Long = at(10), change: Message.() -> Message = { this }) = by(id, who, date) { copy(message = text, grouped_id = group, media = MessageMedia(photo = MessagePhoto(Photo(id = id, sizes = listOf(PhotoSize(type = "f", w = 800, h = 600, cdn_url = "https://a/$id")))))).change() }

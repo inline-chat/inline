@@ -96,8 +96,8 @@ private class Beside(private val from: (TransformOrigin) -> Unit) : PopupPositio
 @Composable
 fun Question(title: String?, text: String?, yes: String, no: String?, danger: Boolean = true, onNo: () -> Unit, onYes: () -> Unit) = Dialog(onNo) {
     Column(Modifier.widthIn(max = 340.dp).fillMaxWidth().background(if (Inline.colors.dark) Inline.colors.card else Color.White, Shapes.menu).padding(20.dp), Arrangement.spacedBy(6.dp)) {
-        title?.let { Text(it, style = Type.title) }
-        text?.let { Text(it, color = Inline.colors.quiet) }
+        // A bot can say more than fits, and its buttons stay in sight all the same.
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) { title?.let { Text(it, style = Type.title) }; text?.let { Text(it, color = Inline.colors.quiet) } }
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(4.dp, Alignment.End)) { no?.let { TextButton(it, color = Inline.colors.text, onTap = onNo) }; TextButton(yes, color = if (danger) Inline.colors.danger else Inline.colors.accent, onTap = onYes) }
     }
 }

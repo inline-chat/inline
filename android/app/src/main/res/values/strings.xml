@@ -90,6 +90,17 @@
     <string name="to_newest">To the newest message</string>
     <string name="new_messages">Unread messages</string>
     <string name="reply">Reply</string>
+    <!-- To say that one has seen to a message -->
+    <string name="ack">Ack</string>
+    <string name="unack">Remove Ack</string>
+    <string name="acks">Acks</string>
+    <!-- Names -->
+    <string name="acked_by">Ack by %1$s</string>
+    <string name="acked_by_more">Ack by %1$s and %2$d more</string>
+    <string name="send_silently">Send without sound</string>
+    <string name="quote">Quote</string>
+    <!-- Sends 👋, to get someone’s attention -->
+    <string name="nudge">Nudge</string>
     <string name="reply_in_thread">Reply in thread</string>
     <string name="edit_message">Edit message</string>
     <string name="try_again">Try again</string>
@@ -142,6 +153,7 @@
     <string name="files">Files</string>
     <string name="too_large">Files can have up to 500 MB.</string>
     <string name="empty_file">That file is empty.</string>
+    <plurals name="at_once"><item quantity="one">Only %1$d can be sent at once.</item><item quantity="other">Only the first %1$d were added.</item></plurals>
     <string name="not_attached">%1$s: %2$s</string>
     <!-- The message on top of a chat -->
     <string name="pinned_message">Pinned message</string>
@@ -170,7 +182,23 @@
     <string name="declined">Declined</string>
     <string name="expired">Expired</string>
     <string name="superseded">Replaced by a newer one</string>
-    <string name="form_elsewhere">Fill this in on a computer.</string>
+    <!-- Questions of an agent that are answered all at once -->
+    <string name="form_answer">Answer</string>
+    <string name="form_send">Submit</string>
+    <string name="form_closed">Answered</string>
+    <string name="form_your_answer">Your answer</string>
+    <string name="form_your_number">A number</string>
+    <string name="form_other">Something else…</string>
+    <!-- One of several answers. The agent thinks it is the best one -->
+    <string name="form_recommended">%1$s (recommended)</string>
+    <string name="form_required">This one needs an answer.</string>
+    <string name="form_number">That isn’t a number.</string>
+    <string name="form_whole">Only whole numbers.</string>
+    <string name="form_range">From %1$s to %2$s.</string>
+    <string name="form_least">At least %1$s.</string>
+    <string name="form_most">At most %1$s.</string>
+    <!-- The question that isn’t answered right -->
+    <string name="form_look_at">Look again at “%1$s”</string>
     <string name="will_do">%1$s will do</string>
     <string name="made_issue">%1$s has the issue</string>
     <plurals name="more_lines"><item quantity="one">%1$d more line</item><item quantity="other">%1$d more lines</item></plurals>
@@ -235,6 +263,8 @@
     <string name="look_phone">System</string>
     <string name="look_light">Light</string>
     <string name="look_dark">Dark</string>
+    <string name="twice">Double tap on a message</string>
+    <string name="twice_nothing">Nothing</string>
     <string name="devices">Devices</string>
     <string name="this_phone">This phone</string>
     <string name="other_devices">Other devices</string>

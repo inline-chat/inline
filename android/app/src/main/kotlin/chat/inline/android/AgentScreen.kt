@@ -60,6 +60,7 @@ import chat.inline.ui.Type
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** What a bot wants to say to whoever pressed something of its. */
 internal suspend fun Core.tell(ui: MessageActionResponseUi, context: Context, /** How long it took to answer. */ seconds: Long, alert: (MessageActionAlert) -> Unit) {
@@ -76,7 +77,8 @@ internal suspend fun Core.tell(ui: MessageActionResponseUi, context: Context, /*
 
 /** The address of whatever opens it. */
 internal fun own(url: String): Boolean {
-    val host = try { java.net.URI(url).host } catch (_: java.net.URISyntaxException) { null }?.trim('[', ']')?.trimEnd('.')?.lowercase() ?: return false
+    // Read as a browser reads it. What isn't on the web isn't opened at all.
+    val host = url.toHttpUrlOrNull()?.host?.trimEnd('.') ?: return false
     return host == "localhost" || host.endsWith(".localhost") || host == "::1" || host == "0:0:0:0:0:0:0:1" || host == "0.0.0.0" || host == "::" || host.startsWith("127.")
 }
 

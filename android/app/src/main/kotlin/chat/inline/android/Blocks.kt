@@ -98,8 +98,14 @@ internal class Blocks(private val text: String, private val marks: List<Mark>, p
         block.embed?.let { embed -> cut(embed.text)?.trim()?.takeIf { it.isNotEmpty() }?.let { out += Piece(it, body, listOfNotNull(embed.thread?.let { thread -> Mark(0, it.length, Mark.Kind.Link, "$CHAT${thread.chat_id}") }), at.take(), at.depth) } }
         block.form?.let { form ->
             put(form.title, body, at, bold = true)
-            for (field in form.fields) { put(field.header_, Piece.Kind.Small, at); put(field.label, body, at, bold = true); put(field.description, Piece.Kind.Small, at); field.select?.options?.forEach { option -> put(option.label, body, At(at.depth, "•", at.quoted)); put(option.description, Piece.Kind.Small, at.deeper()) } }
-            if (!form.closed) out += Piece(words[R.string.form_elsewhere], Piece.Kind.Small, depth = at.depth)
+            for (field in form.fields) {
+                put(field.header_, Piece.Kind.Small, at); put(field.label, body, at, bold = true)
+                if (!form.closed) { put(field.description, Piece.Kind.Small, at); field.select?.options?.forEach { option -> put(option.label, body, At(at.depth, "•", at.quoted)); put(option.description, Piece.Kind.Small, at.deeper()) }; continue }
+                // It was answered, and what is in it now is the answer.
+                val answer = Filling.first(field); val picked = answer?.selection?.option_ids.orEmpty(); field.select?.options?.filter { it.option_id in picked }?.forEach { put(it.label, body, At(at.depth, "✓", at.quoted)) }
+                (answer?.text ?: answer?.toggle?.let { words[if (it) R.string.on else R.string.off] } ?: answer?.number?.let { Filling.show(it, words.locale) })?.let { out += Piece(it, body, depth = at.depth) }
+            }
+            if (form.closed) out += Piece(words[R.string.form_closed], Piece.Kind.Small, depth = at.depth)
         }
         return block.widget == null
     }
@@ -136,7 +142,6 @@ internal class Blocks(private val text: String, private val marks: List<Mark>, p
     }
     /** How many there are in it that can be closed. */
     private fun folds(block: Block): Int = (if (block.disclosure != null || block.diff?.let { cut(it.text)?.isNotEmpty() } == true) 1 else 0) + block.children().sumOf(::folds)
-    private fun Block.children(): List<Block> = quote?.children ?: disclosure?.children ?: callout?.children ?: plan_proposal?.children ?: approval?.children ?: list?.items?.flatMap { it.children } ?: emptyList()
 
     private fun decided(state: BlockDecisionState, at: At) {
         val word = when (state) { BlockDecisionState.BLOCK_DECISION_STATE_ACCEPTED -> R.string.approved; BlockDecisionState.BLOCK_DECISION_STATE_DECLINED -> R.string.declined; BlockDecisionState.BLOCK_DECISION_STATE_EXPIRED -> R.string.expired; BlockDecisionState.BLOCK_DECISION_STATE_SUPERSEDED -> R.string.superseded; else -> return }

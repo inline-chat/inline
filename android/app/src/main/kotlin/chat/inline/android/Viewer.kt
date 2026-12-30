@@ -1,5 +1,6 @@
 package chat.inline.android
 
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -23,6 +24,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -93,41 +96,47 @@ internal fun Viewer(core: Core, deeds: Deeds, all: List<Picture>, first: Int, on
     // The clock is on black now, whatever it is on otherwise.
     val window = LocalActivity.current?.window
     DisposableEffect(window) { val bars = window?.insetsController; val before = bars?.systemBarsAppearance; bars?.setSystemBarsAppearance(0, DARK_CLOCK); onDispose { if (before != null) bars.setSystemBarsAppearance(before, DARK_CLOCK) } }
-    // Those beside it too, so that they are there when someone swipes. False: it can't be had now.
-    @Composable fun large(i: Int) = all.getOrNull(i).let { one -> key(one) { produceState<Any?>(one?.let { pictures?.here(it.source, LARGE) }) { if (value == null && one != null) value = pictures?.get(one.source, LARGE) ?: false }.value } }
-    val large = large(at); val others = listOf(large(at - 1), large(at + 1))
+    // Those beside it too, so that they are there when someone swipes. False: it can't be had now. They are this large only here, and would push the chat's own out of memory.
+    val large = remember { mutableStateMapOf<Picture, Any>() }
+    LaunchedEffect(at) {
+        val three = listOfNotNull(all[at], all.getOrNull(at + 1), all.getOrNull(at - 1)); (large.keys.toSet() - three.toSet()).forEach { large -= it }
+        for (one in three) if (large[one] !is Bitmap) launch { large[one] = pictures?.get(one.source, LARGE, keep = false) ?: false }
+    }
+    fun bitmap(one: Picture) = large[one] as? Bitmap
     var size by remember { mutableStateOf(Size.Zero) }; val zoom = remember { Animatable(1f) }; var moved by remember { mutableStateOf(Offset.Zero) }; var pull by remember { mutableFloatStateOf(0f) }; val slide = remember { Animatable(0f) }; var bare by remember { mutableStateOf(false) }
     val video = if (picture.video) remember(at) { Film(core, deeds.thing(picture.key)?.let { thing -> suspend { deeds.file(thing) } }) } else null
     /** Its edges don't come further in than those of the screen. */
-    fun hold(to: Offset, by: Float): Offset { val fit = min(size.width / picture.width, size.height / picture.height); val x = max(0f, (picture.width * fit * by - size.width) / 2); val y = max(0f, (picture.height * fit * by - size.height) / 2); return Offset(to.x.coerceIn(-x, x), to.y.coerceIn(-y, y)) }
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }.pointerInput(at) {
-        detectTapGestures(onDoubleTap = { on -> if (video == null) scope.launch { val from = zoom.value; val to = if (from > 1.05f) 1f else 2.5f; val start = moved; val end = if (to == 1f) Offset.Zero else hold((Offset(size.width / 2, size.height / 2) - on) * (to - 1), to); zoom.animateTo(to, spring(1f, 500f)) { moved = lerp(start, end, (value - from) / (to - from)) } } }) { bare = !bare }
-    }.pointerInput(at) {
+    fun hold(to: Offset, by: Float): Offset { val picture = all[at]; val fit = min(size.width / picture.width, size.height / picture.height); val x = max(0f, (picture.width * fit * by - size.width) / 2); val y = max(0f, (picture.height * fit * by - size.height) / 2); return Offset(to.x.coerceIn(-x, x), to.y.coerceIn(-y, y)) }
+    // For as long as the page is there, so that the next swipe can begin while the last one still moves.
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }.pointerInput(Unit) {
+        detectTapGestures(onDoubleTap = { on -> if (!all[at].video) scope.launch { val from = zoom.value; val to = if (from > 1.05f) 1f else 2.5f; val start = moved; val end = if (to == 1f) Offset.Zero else hold((Offset(size.width / 2, size.height / 2) - on) * (to - 1), to); zoom.animateTo(to, spring(1f, 500f)) { moved = lerp(start, end, (value - from) / (to - from)) } } }) { bare = !bare }
+    }.pointerInput(Unit) {
         awaitEachGesture {
             // What is under the finger can want it for itself, such as the position of a video.
             if (awaitFirstDown(false).isConsumed) return@awaitEachGesture
-            var sideways = 0f; var way: Boolean? = null
+            var sideways = 0f; var way: Boolean? = null; val from = slide.value
             while (true) {
                 val event = awaitPointerEvent(); if (event.changes.none { it.pressed }) break
                 val by = event.calculateZoom(); val pan = event.calculatePan()
                 if (event.changes.size == 1 && zoom.value <= 1.01f) {
                     // Which way it goes is settled once, when the finger has moved a little.
                     sideways += pan.x; pull += pan.y; if (way == null && max(abs(pull), abs(sideways)) > viewConfiguration.touchSlop) { way = abs(sideways) > abs(pull) && all.size > 1 }
-                    if (way == true) { val end = sideways > 0 && at == 0 || sideways < 0 && at == all.size - 1; pull = 0f; val to = if (end) sideways / 4 else sideways; scope.launch { slide.snapTo(to) } }
+                    if (way == true) { val end = sideways > 0 && at == 0 || sideways < 0 && at == all.size - 1; pull = 0f; val to = from + if (end) sideways / 4 else sideways; scope.launch { slide.snapTo(to) } }
                     if (way != null) event.changes.forEach { if (it.positionChanged()) it.consume() }
-                } else if (video == null && (by != 1f || pan != Offset.Zero)) {
+                } else if (!all[at].video && (by != 1f || pan != Offset.Zero)) {
                     val new = (zoom.value * by).coerceIn(1f, 6f); val middle = event.calculateCentroid(false) - Offset(size.width / 2, size.height / 2)
                     moved = hold((moved - middle) * (new / zoom.value) + middle + pan, new); scope.launch { zoom.snapTo(new) }; event.changes.forEach { if (it.positionChanged()) it.consume() }
                 }
             }
             if (way == true) {
                 val next = if (abs(sideways) < 56.dp.toPx()) 0 else if (sideways < 0) 1 else -1; val there = at + next in all.indices
-                scope.launch { if (next != 0 && there) { slide.animateTo(-next * (size.width + GAP.toPx()), spring(1f, 700f)); zoom.snapTo(1f); moved = Offset.Zero; at += next; slide.snapTo(0f) } else slide.animateTo(0f, spring(1f, 700f)) }
+                // The next one is the one that is looked at from now on, and comes from where it is.
+                scope.launch { if (next != 0 && there) { at += next; moved = Offset.Zero; zoom.snapTo(1f); slide.snapTo(slide.value + next * (size.width + GAP.toPx())) }; slide.animateTo(0f, spring(1f, 700f)) }
             } else if (abs(pull) > 90.dp.toPx()) closing = true else if (pull != 0f) scope.launch { Animatable(pull).animateTo(0f, spring(1f, 700f)) { pull = value } }
         }
     }) {
         Canvas(Modifier.fillMaxSize()) { size = this.size; drawRect(Color.Black, alpha = (1 - abs(pull) / this.size.height * 1.6f).coerceIn(0f, 1f)) }
-        fun DrawScope.one(picture: Picture, bitmap: android.graphics.Bitmap?, x: Float, by: Float, to: Offset) {
+        fun DrawScope.one(picture: Picture, bitmap: Bitmap?, x: Float, by: Float, to: Offset) {
             // What is known of its shape comes from whoever sent it. The picture knows better.
             val image = bitmap ?: pictures?.here(picture.source, 1) ?: pictures?.tiny(picture.source) ?: return; val w = if (bitmap != null) bitmap.width.toFloat() else picture.width.toFloat(); val h = if (bitmap != null) bitmap.height.toFloat() else picture.height.toFloat()
             val fit = min(this.size.width / w, this.size.height / h) * by * lerp(0.92f, 1f, shown.value) * (1 - abs(pull) / this.size.height * 0.3f)
@@ -135,13 +144,13 @@ internal fun Viewer(core: Core, deeds: Deeds, all: List<Picture>, first: Int, on
         }
         Canvas(Modifier.fillMaxSize().semantics { contentDescription = picture.title }) {
             val by = slide.value; val step = this.size.width + GAP.toPx()
-            if (by > 0) all.getOrNull(at - 1)?.let { one(it, others[0] as? android.graphics.Bitmap, by - step, 1f, Offset.Zero) }
-            if (by < 0) all.getOrNull(at + 1)?.let { one(it, others[1] as? android.graphics.Bitmap, by + step, 1f, Offset.Zero) }
-            if (video?.started != true) one(picture, large as? android.graphics.Bitmap, by, zoom.value, moved + Offset(0f, pull))
+            if (by > 0) all.getOrNull(at - 1)?.let { one(it, bitmap(it), by - step, 1f, Offset.Zero) }
+            if (by < 0) all.getOrNull(at + 1)?.let { one(it, bitmap(it), by + step, 1f, Offset.Zero) }
+            if (video?.started != true) one(picture, bitmap(picture), by, zoom.value, moved + Offset(0f, pull))
         }
-        if (video != null) FilmView(video, Modifier.fillMaxSize().offset { IntOffset(slide.value.roundToInt(), pull.roundToInt()) })
-        else if (large == null) Spinner(Modifier.align(Alignment.Center), 26.dp, Color.White)
-        else if (large == false && pictures?.here(picture.source, 1) == null) Text(words[R.string.cant_get], Modifier.align(Alignment.Center).padding(40.dp), color = Color.White)
+        if (video != null) FilmView(video, Modifier.fillMaxSize().absoluteOffset { IntOffset(slide.value.roundToInt(), pull.roundToInt()) })
+        else if (large[picture] == null) Spinner(Modifier.align(Alignment.Center), 26.dp, Color.White)
+        else if (large[picture] == false && pictures?.here(picture.source, 1) == null) Text(words[R.string.cant_get], Modifier.align(Alignment.Center).padding(40.dp), color = Color.White)
         val above by animateFloatAsState(if (bare) 0f else 1f, spring(1f, 900f), label = "buttons")
         if (above > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = above }.safeDrawingPadding().padding(12.dp)) {
             RoundButton(Icons.Close, words[R.string.close]) { closing = true }

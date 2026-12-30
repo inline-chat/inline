@@ -7,6 +7,7 @@ import chat.inline.protocol.Message
 import chat.inline.protocol.MessageEntities
 import chat.inline.protocol.MessageEntity
 import chat.inline.protocol.MessageEntity.Type
+import chat.inline.protocol.User
 import org.junit.Test
 import java.time.LocalDate
 import kotlin.test.assertEquals
@@ -82,6 +83,37 @@ class ScreensTest {
         writing.edit(Message(id = 4, message = "another")); assertEquals("begun", writing.draft()); writing.stop(); assertEquals("begun", writing.text); assertNull(writing.editing)
         writing.edit(message); writing.reply(Message(id = 5)); assertNull(writing.editing); assertEquals(5, writing.answering?.id); assertEquals("begun", writing.text)
         writing.go(); writing.take(); assertNull(writing.answering); assertEquals("", writing.text)
+    }
+
+    @Test fun `an edit that came to nothing while nobody was there is found by who comes back`() {
+        val writing = Writing(""); writing.again(Message(id = 3, message = "old text"), "new text"); writing.anew(); assertEquals("new text", writing.text); assertEquals(3L, writing.editing?.id)
+        // Left once more, it is as any other edit that wasn't finished.
+        writing.anew(); assertNull(writing.editing); assertEquals("", writing.text)
+        writing.again(Message(id = 3, message = "old text"), "new text"); writing.stop(); writing.edit(Message(id = 4, message = "another")); writing.anew(); assertNull(writing.editing)
+    }
+
+    @Test fun `who has no username is mentioned by name, wherever the name goes`() {
+        val mina = User(id = 8, first_name = "Mina", last_name = "Aro"); val writing = Writing(""); writing.type("ask @mi"); assertEquals("mi", writing.mentioning); writing.mention(mina)
+        assertEquals("ask @Mina Aro ", writing.text); assertEquals(listOf(Named(4, 9, 8)), writing.named); assertEquals(writing.named, writing.turned().named)
+        writing.type("Please ask @Mina Aro "); assertEquals(listOf(Named(11, 9, 8)), writing.named); writing.type("Please ask @Mina Aro about it"); assertEquals(listOf(Named(11, 9, 8)), writing.named)
+        // Put aside with the words, and back with them.
+        writing.edit(Message(id = 3, message = "old")); assertEquals(emptyList(), writing.named); assertEquals(1, writing.turned().apply { stop() }.named.size); writing.stop(); assertEquals(listOf(Named(11, 9, 8)), writing.named)
+        writing.quote(Message(id = 5), "one\ntwo"); assertEquals("> one\n> two\n\nPlease ask @Mina Aro about it", writing.text); assertEquals("@Mina Aro", writing.named.single().let { writing.text.substring(it.from, it.from + it.length) }); assertEquals(5L, writing.answering?.id)
+        // Another name is another person.
+        writing.type(writing.text.replace("Mina", "Mia")); assertEquals(emptyList(), writing.named)
+        writing.type("hi @sa"); writing.mention(User(id = 2, first_name = "Sara", username = "sara")); assertEquals("hi @sara ", writing.text); assertEquals(emptyList(), writing.named)
+    }
+
+    @Test fun `mentions that are gone are gone, and the others move`() {
+        val all = listOf(Named(0, 2, 1), Named(5, 2, 2)); val old = "@a or @b!".replace(" or ", "...") // "@a...@b!"
+        assertEquals("@a...@b!", old); assertEquals(all, Writing.moved(all, old, "@a...@b!?")); assertEquals(listOf(Named(0, 2, 1), Named(3, 2, 2)), Writing.moved(all, old, "@a.@b!")); assertEquals(listOf(Named(0, 2, 1)), Writing.moved(all, old, "@a...@!"))
+        assertEquals(listOf(Named(3, 2, 2)), Writing.moved(all, old, "...@b!")); assertEquals(emptyList(), Writing.moved(all, old, "")); assertEquals(listOf(Named(1, 2, 1), Named(6, 2, 2)), Writing.moved(all, old, "x$old"))
+    }
+
+    @Test fun `a command is all that is written`() {
+        val writing = Writing(""); fun asked(text: String, at: Int = text.length): String? { writing.write(TextFieldValue(text, TextRange(at))); return writing.commanding }
+        assertEquals("", asked("/")); assertEquals("mod", asked("/mod")); assertEquals("mo", asked("/mo ", 3)); assertNull(asked("/model ")); assertNull(asked("see /mod")); assertNull(asked("/mo del", 3)); assertNull(asked("/usr/bin")); assertNull(asked("mod"))
+        asked("/mo"); writing.command("/model"); assertEquals("/model ", writing.text); assertNull(writing.commanding); writing.edit(Message(id = 3, message = "/mo")); assertNull(writing.commanding)
     }
 
     @Test fun `a message is edited as it would be written`() {
