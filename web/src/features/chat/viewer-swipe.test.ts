@@ -8,6 +8,7 @@ describe("a finger on the media viewer", () => {
   let detach: () => void
   let now: number
   let zoomed: boolean
+  let menuOpen: boolean
   let at: number
   const close = vi.fn()
 
@@ -15,12 +16,13 @@ describe("a finger on the media viewer", () => {
     vi.useFakeTimers()
     now = 1_000
     zoomed = false
+    menuOpen = false
     at = 1
     close.mockReset()
     document.body.innerHTML = '<div id="stage"><img></div>'
     stage = document.getElementById("stage")!
     Object.defineProperty(stage, "clientWidth", { value: 400 })
-    swipe = new ViewerSwipe({ zoomed: () => zoomed, has: (by) => at + by >= 0 && at + by < 3, step: (by) => void (at += by), close })
+    swipe = new ViewerSwipe({ zoomed: () => zoomed, menuOpen: () => menuOpen, has: (by) => at + by >= 0 && at + by < 3, step: (by) => void (at += by), close })
     detach = swipe.part.attach(stage)
   })
   afterEach(() => {
@@ -121,6 +123,16 @@ describe("a finger on the media viewer", () => {
     stage.click()
     expect(click).toHaveBeenCalledOnce()
     document.body.removeEventListener("click", click)
+  })
+
+  it("moves nothing under the menu a long press opened", () => {
+    pointer("pointerdown", 200, 300)
+    menuOpen = true
+    now += 600
+    pointer("pointermove", 200, 450)
+    expect(view().y).toBe(0)
+    lift(0, 150)
+    expect(close).not.toHaveBeenCalled()
   })
 
   it("leaves a photo that is zoomed in, two fingers and a mouse alone", () => {

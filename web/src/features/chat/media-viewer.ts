@@ -203,6 +203,7 @@ export class MediaViewerModel {
   /** A finger's way to the next one, and out. */
   readonly swipe: ViewerSwipe = new ViewerSwipe({
     zoomed: () => this.zoom.view.peek().scale > 1,
+    menuOpen: () => this.menu.menu.isOpen.peek(),
     has: (by) => (by === 1 ? this.canNext : this.canPrevious).peek(),
     step: (by) => (by === 1 ? this.next() : this.previous()),
     close: () => this.close(),

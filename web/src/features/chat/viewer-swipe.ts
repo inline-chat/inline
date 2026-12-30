@@ -27,6 +27,8 @@ export type SwipeView = {
 export type SwipeOptions = {
   /** The photo is zoomed in: a finger moves it (`ViewerZoom`). */
   readonly zoomed: () => boolean
+  /** A long press opened the menu: the finger is still down, and moves nothing under it. */
+  readonly menuOpen: () => boolean
   /** Whether there is one after (1) or before (-1). */
   readonly has: (by: 1 | -1) => boolean
   readonly step: (by: 1 | -1) => void
@@ -122,6 +124,7 @@ export class ViewerSwipe {
         const y = event.clientY - from.y
         if (!axis) {
           if (Math.hypot(x, y) < AXIS_PX) return
+          if (this.#options.menuOpen()) return end()
           axis = Math.abs(x) > Math.abs(y) ? "x" : "y"
           swiped = true
         }
