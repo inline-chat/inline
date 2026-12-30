@@ -105,6 +105,33 @@ fn deleted(message_id: i64) -> ClientEvent {
 
 mod waiting;
 
+/// A photo as Inline stores it, which can't be downloaded here (not HTTPS).
+fn photo(
+    message_id: i64,
+    caption: Option<&str>,
+    reply_to: Option<i64>,
+    album: Option<i64>,
+) -> MessageRecord {
+    let mut message = dm_message(message_id, "");
+    message.reply_to_message_id = reply_to.map(InlineId::new);
+    message.metadata.grouped_id = album;
+    message.content = inline_client::MessageContent::Media {
+        kind: inline_client::MediaKind::Photo,
+        file_id: format!("photo-{message_id}"),
+        url: Some(format!("http://127.0.0.1:9/photo-{message_id}.jpg")),
+        mime_type: Some("image/jpeg".into()),
+        file_name: Some("photo.jpg".into()),
+        caption: caption.map(str::to_owned),
+        size_bytes: Some(2048),
+        width: Some(100),
+        height: Some(100),
+        duration_ms: None,
+    };
+    message
+}
+
+mod photo;
+
 /// Asks each of `prompts`, one after another on one card, with two choices.
 fn question(id: &str, prompts: &[&str]) -> Event {
     use inline_agent_bridge::harness::{

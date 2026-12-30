@@ -615,6 +615,8 @@ pub(crate) struct Runtime {
     loop_guards: LoopGuards,
     /// Chat → the root of its thread tree, the loop cap's scope.
     loop_roots: HashMap<i64, i64>,
+    /// The album whose first photo last came as a reply, by chat.
+    replied_albums: HashMap<i64, i64>,
     /// (chat, person) → when they were last told they can't use this agent,
     /// so a mention without access gets an answer instead of silence.
     access_notices: HashMap<(i64, i64), tokio::time::Instant>,
@@ -832,6 +834,7 @@ impl Runtime {
             default_output_mode: OutputMode::Detailed,
             loop_guards: LoopGuards::default(),
             loop_roots: HashMap::new(),
+            replied_albums: HashMap::new(),
             access_notices: HashMap::new(),
             skills: None,
             listed_skills: HashMap::new(),
@@ -4485,7 +4488,15 @@ impl Runtime {
         // would wake it again.
         let answer_reply = matches!(group.conversation, Conversation::Group)
             && !(required == Operation::HandBack && group.author.kind.is_agent());
-        let reply_to = group.reply_to.as_ref().map(|reply| reply.message_id);
+        // Every photo of an album can say that it replies. The first answers;
+        // the rest come after it as messages.
+        let mut reply_to = group.reply_to.as_ref().map(|reply| reply.message_id);
+        if reply_to.is_some()
+            && let Some(album) = message.metadata.grouped_id
+            && self.replied_albums.insert(chat_id, album) == Some(album)
+        {
+            reply_to = None;
+        }
         if let voice::VoiceText::Awaiting { duration_ms } = voice {
             // Held without text or download; the transcript, or the audio
             // at the deadline, fills it in.
@@ -8062,6 +8073,7 @@ mod tests {
 
 #[path = "voice.rs"]
 mod voice;
+pub(super) use voice::is_audio_text;
 
 #[cfg(test)]
 #[path = "faults.rs"]

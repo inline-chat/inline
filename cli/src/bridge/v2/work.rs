@@ -24,12 +24,14 @@ use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
     Acceptance, CatalogScope, Decision, DecisionId, Delivery, DeliveryKind, Envelope, Event,
     EventStream, FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input,
-    InputDisposition, InputFact, InputId, Interaction, InteractionId, InteractionResponse, Op,
-    OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode, QuestionForm, RunState,
-    RuntimeHealth, SendError, Session, SettingsChange, SteerPriority, TakeOverError, TurnPhase,
-    UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
+    InputContent, InputDisposition, InputFact, InputId, Interaction, InteractionId,
+    InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode,
+    QuestionForm, RunState, RuntimeHealth, SendError, Session, SettingsChange, SteerPriority,
+    TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
 };
-use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
+use inline_agent_bridge::{
+    HostToolResult, InputAttachmentKind, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId,
+};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
 use inline_protocol::proto;
 use serde::{Deserialize, Serialize};
@@ -758,7 +760,61 @@ struct Card {
     approval: bool,
     form: Option<QuestionForm>,
     /// Answers so far, when the card asks its questions one at a time.
-    answered: Vec<String>,
+    answered: Vec<Answer>,
+}
+
+/// One answer to a card's question.
+#[derive(Clone, Debug)]
+struct Answer {
+    /// As the card shows it.
+    shown: String,
+    /// As the agent reads it.
+    sent: String,
+}
+
+impl Answer {
+    fn choice(label: String) -> Self {
+        Self {
+            shown: label.clone(),
+            sent: label,
+        }
+    }
+
+    /// Someone's own words, and their files by path: no agent takes more than
+    /// text here. None while a file is not on this computer.
+    fn of(content: &InputContent) -> Option<Self> {
+        let text = content.text.trim();
+        let mut sent = vec![text.to_owned()];
+        let mut names = Vec::new();
+        for file in &content.attachments {
+            let kind = match file.kind {
+                InputAttachmentKind::Image => "photo",
+                InputAttachmentKind::Video => "video",
+                InputAttachmentKind::Audio => "voice message",
+                InputAttachmentKind::File => "file",
+            };
+            let url = url::Url::parse(file.local_uri.as_deref()?).ok()?;
+            let path = url.to_file_path().ok()?;
+            sent.push(format!("Attached {kind}: {}", path.display()));
+            names.push(match (file.kind, &file.file_name) {
+                (InputAttachmentKind::File, Some(name)) => name.clone(),
+                _ => kind.to_owned(),
+            });
+        }
+        let names = names.join(", ");
+        Some(Self {
+            shown: if names.is_empty() {
+                text.to_owned()
+            } else if crate::bridge::runtime::is_media_direction(text)
+                || super::runtime::is_audio_text(text)
+            {
+                names
+            } else {
+                format!("{text} ({names})")
+            },
+            sent: sent.join("\n"),
+        })
+    }
 }
 
 /// A short digest of an answer's text, for its identity.
@@ -1079,10 +1135,13 @@ impl Actor {
                     let open = &self.cards[&card];
                     (open.interaction.to_string(), open.answered.len())
                 };
-                let answer = input.content.text.trim().to_owned();
-                let toast = self
-                    .pick(card, pending.sender.0, &interaction, field, answer)
-                    .await;
+                let toast = match Answer::of(&input.content) {
+                    Some(answer) => {
+                        self.pick(card, pending.sender.0, &interaction, field, answer)
+                            .await
+                    }
+                    None => Some("Couldn't download the file. Send it again.".to_owned()),
+                };
                 self.mark(&input.id, InputState::Consumed);
                 if let Some(toast) = toast {
                     self.reply(message_id, &toast).await;
@@ -1725,7 +1784,8 @@ impl Actor {
                 let Some(label) = label else {
                     return Some(NOT_PENDING.to_owned());
                 };
-                self.pick(message_id, actor, &i, f, label).await
+                self.pick(message_id, actor, &i, f, Answer::choice(label))
+                    .await
             }
             ActionData::Dismiss { i } => {
                 if !grants.any() {
@@ -1804,7 +1864,7 @@ impl Actor {
         actor: i64,
         interaction: &str,
         field: usize,
-        answer: String,
+        answer: Answer,
     ) -> Option<String> {
         if !self.agent.access.grants(actor).await.any() {
             return Some(NO_ACCESS.to_owned());
@@ -1823,11 +1883,10 @@ impl Actor {
         let (chat, interaction, answered) =
             (card.chat, card.interaction.clone(), card.answered.clone());
         if answered.len() < form.fields.len() {
-            let doc = render::pick_card(&self.agent.agent_name, &form, answered.len(), &answered);
-            let actions = with_dismiss(
-                pick_actions(&interaction, &form, answered.len()),
-                &interaction,
-            );
+            let shown: Vec<String> = answered.into_iter().map(|answer| answer.shown).collect();
+            let doc = render::pick_card(&self.agent.agent_name, &form, shown.len(), &shown);
+            let actions =
+                with_dismiss(pick_actions(&interaction, &form, shown.len()), &interaction);
             if self.edit_in(chat, message_id, &doc, actions).await {
                 return None;
             }
@@ -1836,17 +1895,18 @@ impl Actor {
             }
             return Some("Could not show the next question. Try again.".to_owned());
         }
-        let answers = form
-            .fields
-            .iter()
-            .zip(answered)
-            .filter_map(|(field, value)| {
-                Some(FieldAnswer {
-                    field: FieldId::new(field.id.as_str()).ok()?,
-                    values: vec![value],
+        let answers = |value: fn(&Answer) -> &String| -> Vec<FieldAnswer> {
+            let given = form.fields.iter().zip(&answered);
+            given
+                .map(|(field, answer)| FieldAnswer {
+                    field: field.id.clone(),
+                    values: vec![value(answer).clone()],
                 })
-            })
-            .collect();
+                .collect()
+        };
+        self.renderer
+            .note_answers(&interaction, &answers(|answer| &answer.shown));
+        let answers = answers(|answer| &answer.sent);
         let toast = self
             .answer(interaction, InteractionResponse::Answers { answers }, actor)
             .await;
@@ -1872,14 +1932,10 @@ impl Actor {
         if values.iter().any(|value| value.value.is_none()) {
             return Some("Some answers were not received. Fill in the form again.".to_owned());
         }
-        self.answer(
-            card.interaction,
-            InteractionResponse::Answers {
-                answers: form_answers(&form, values),
-            },
-            actor,
-        )
-        .await
+        let answers = form_answers(&form, values);
+        self.renderer.note_answers(&card.interaction, &answers);
+        let response = InteractionResponse::Answers { answers };
+        self.answer(card.interaction, response, actor).await
     }
 
     async fn answer(
@@ -1914,10 +1970,6 @@ impl Actor {
         // The card's resolution names who answered.
         let name = self.agent.names.of(actor).await;
         self.renderer.name_user(actor, name);
-        // The closed card shows what was answered.
-        if let InteractionResponse::Answers { answers } = &response {
-            self.renderer.note_answers(&interaction, answers);
-        }
         match session
             .control(Op::Answer {
                 interaction,

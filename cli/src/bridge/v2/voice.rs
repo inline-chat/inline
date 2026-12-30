@@ -108,11 +108,17 @@ pub(super) fn transcript_text(duration_ms: Option<u64>, transcript: &str) -> Str
     )
 }
 
+const REVIEW_AUDIO: &str = "Review the attached voice message";
+const NO_TRANSCRIPT: &str =
+    "Inline hasn't transcribed it yet; if a transcript arrives, it follows as a separate message.";
+
 fn audio_text(duration_ms: Option<u64>) -> String {
-    format!(
-        "Review the attached voice message{}. Inline hasn't transcribed it yet; if a transcript arrives, it follows as a separate message.",
-        length(duration_ms)
-    )
+    format!("{REVIEW_AUDIO}{}. {NO_TRANSCRIPT}", length(duration_ms))
+}
+
+/// Whether a voice message's text is ours, not its sender's.
+pub(in crate::bridge::v2) fn is_audio_text(text: &str) -> bool {
+    text.starts_with(REVIEW_AUDIO) && text.ends_with(NO_TRANSCRIPT)
 }
 
 fn follow_up_text(message_id: i64, transcript: &str) -> String {
