@@ -16,6 +16,7 @@ mod policy;
 mod presentation;
 mod process_host;
 mod session_continuity;
+mod shell_parts;
 mod store;
 pub mod widget;
 
