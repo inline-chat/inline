@@ -72,7 +72,6 @@ function Panel(props: { panel: AgentPanel; session: AccountSession; agent: UserI
 
 function Settings(props: { panel: AgentPanel; settings: AgentSettingsResource; agent: UserID; name: string; online: boolean }) {
   const listed = createMemo(() => agentSettingGroups(props.settings, props.agent, new Date()))
-  const rowsById = createMemo(() => new Map(listed().groups.flatMap(({ rows }) => rows.map((row) => [row.id, row] as const))))
   const empty = () => listed().groups.length === 0 && !props.settings.output.offered
   return (
     <div {...stylex.attrs(styles.body)}>
@@ -98,17 +97,14 @@ function Settings(props: { panel: AgentPanel; settings: AgentSettingsResource; a
         </Group>
       </Show>
       {/* Keyed by what they are, so a setting keeps its element, and its focus, as the settings change. */}
-      <For each={listed().groups.map(({ id }) => id)}>
-        {(id) => {
-          const group = () => listed().groups.find((entry) => entry.id === id)
-          return (
-            <Group title={group()?.title} description={group()?.description}>
-              <For each={group()?.rows.map((row) => row.id) ?? []}>
-                {(rowId) => <Show when={rowsById().get(rowId)}>{(row) => <SettingRow panel={props.panel} row={row()} online={props.online} pending={props.settings.pending.includes(rowId)} />}</Show>}
-              </For>
-            </Group>
-          )
-        }}
+      <For each={listed().groups} keyed={(group) => group.id}>
+        {(group) => (
+          <Group title={group().title} description={group().description}>
+            <For each={group().rows} keyed={(row) => row.id}>
+              {(row) => <SettingRow panel={props.panel} row={row()} online={props.online} pending={props.settings.pending} />}
+            </For>
+          </Group>
+        )}
       </For>
       <Show when={listed().note}>{(note) => <p {...stylex.attrs(styles.note)}>{note()}</p>}</Show>
       <Show when={empty() && !props.settings.problem}>
@@ -149,7 +145,7 @@ function Row(props: { label: string; description?: string | undefined; children:
 }
 
 /** One setting with its control. What it is (a choice, a switch) is fixed for its ID. */
-function SettingRow(props: { panel: AgentPanel; row: AgentSettingRow; online: boolean; pending: boolean }) {
+function SettingRow(props: { panel: AgentPanel; row: AgentSettingRow; online: boolean; pending: readonly string[] }) {
   const description = () => props.row.locked ?? props.row.description
   const as = <K extends AgentSettingRow["kind"]>(kind: K) => (props.row.kind === kind ? (props.row as Extract<AgentSettingRow, { kind: K }>) : undefined)
   const pick = () => as("model") ?? as("pick")
@@ -183,7 +179,7 @@ function SettingRow(props: { panel: AgentPanel; row: AgentSettingRow; online: bo
       <Match when={as("button")}>
         {(row) => (
           <Row label={row().label} description={description()}>
-            <Button size="small" disabled={row().disabled || !props.online} busy={props.pending} aria-label={row().label} onClick={() => props.panel.set(row().id)}>
+            <Button size="small" disabled={row().disabled || !props.online} busy={props.pending.includes(row().id)} aria-label={row().label} onClick={() => props.panel.set(row().id)}>
               Run
             </Button>
           </Row>
@@ -195,7 +191,7 @@ function SettingRow(props: { panel: AgentPanel; row: AgentSettingRow; online: bo
             <AgentMeterRow meter={row().meter} />
             <Show when={row().button}>
               {(button) => (
-                <Button size="small" disabled={button().disabled || !props.online} busy={props.pending} title={button().description} onClick={() => props.panel.set(button().id)} style={styles.meterButton}>
+                <Button size="small" disabled={button().disabled || !props.online} busy={props.pending.includes(button().id)} title={button().description} onClick={() => props.panel.set(button().id)} style={styles.meterButton}>
                   {button().label}
                 </Button>
               )}

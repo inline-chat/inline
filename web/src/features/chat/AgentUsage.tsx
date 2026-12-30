@@ -12,7 +12,9 @@ export function AgentUsageList(props: { usage: AgentUsage; name: string; loading
     <div {...stylex.attrs(styles.list)}>
       <Switch fallback={<p {...stylex.attrs(styles.quiet)}>No usage reported yet. It shows after {props.name}’s next turn.</p>}>
         <Match when={props.usage.limits.length > 0 || props.usage.context}>
-          <For each={props.usage.limits}>{(meter) => <AgentMeterRow meter={meter} />}</For>
+          <For each={props.usage.limits} keyed={(meter) => meter.id}>
+            {(meter) => <AgentMeterRow meter={meter()} />}
+          </For>
           <Show when={props.usage.context}>{(meter) => <AgentMeterRow meter={meter()} separated={props.usage.limits.length > 0} />}</Show>
         </Match>
         <Match when={props.usage.summary}>{(summary) => <p {...stylex.attrs(styles.quiet)}>{summary()}</p>}</Match>

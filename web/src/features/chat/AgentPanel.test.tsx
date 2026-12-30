@@ -202,6 +202,16 @@ describe("Agent Settings", () => {
     ])
   })
 
+  it("shows a press that is on its way, also Compact beside the context", async () => {
+    const context = { id: `${AGENT_SETTING.context}`, label: "Context", control: { kind: "info" as const, text: "182k / 1M" } }
+    const { core } = await open({}, { [codex]: agentSettings({}, [context, { id: AGENT_SETTING.compact, label: "Compact", control: { kind: "button" } }]) })
+    await pressed(button("Agent Settings"))
+    expect(button("Compact", dialog())?.getAttribute("aria-disabled")).toBeNull()
+    core.setAgentSettings(codex, agentSettings({ pending: [AGENT_SETTING.compact] }, [context, { id: AGENT_SETTING.compact, label: "Compact", control: { kind: "button" } }]))
+    await settle()
+    expect(button("Compact", dialog())?.getAttribute("aria-disabled")).toBe("true")
+  })
+
   it("sets how the agent replies here, and everywhere", async () => {
     const { sent } = await open({}, { [codex]: agentSettings({ output: { offered: true, chosen: "friendly", usual: "detailed" } }) })
     await pressed(button("Agent Settings"))
