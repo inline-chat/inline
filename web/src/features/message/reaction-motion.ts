@@ -103,6 +103,11 @@ const pop = (element: Element, from: number, timing: Timing, delay: number, tran
     { ...timing, delay, fill: "backwards" },
   )
 
+/** Somebody's face springs in. */
+export const popFace = (face: Element, delay: number): void => {
+  pop(face, 0.01, timings().face, delay)
+}
+
 const played = new WeakSet<ReactionArrival>()
 
 /** Play an arrival on its chip, once however often the chip is handed over. */
@@ -143,10 +148,12 @@ export const playArrival = (chip: HTMLElement, arrival: ReactionArrival, context
 
 /**
  * The chip of a reaction the viewer takes back fades where it stood (Mac
- * `MessageReactionsView.animateRemove`), while others stay beside it. A copy
- * does: the chip itself is gone at once.
+ * `MessageReactionsView.animateRemove`), while others stay beside it.
  */
-export const playRemoval = (chip: HTMLElement): void => {
+export const playRemoval = (chip: HTMLElement): void => leaveCopy(chip, 0.96)
+
+/** Something leaves a message by fading and shrinking to `scale` where it stood. A copy does: the thing itself is gone at once. */
+export const leaveCopy = (chip: HTMLElement, scale: number, transformOrigin = "50% 50%"): void => {
   const row = chip.closest<HTMLElement>("[data-message-row]")
   if (!row || typeof chip.animate !== "function") return
   const { left, top, width, height } = chip.getBoundingClientRect()
@@ -164,10 +171,11 @@ export const playRemoval = (chip: HTMLElement): void => {
     margin: "0",
     zIndex: "1",
     pointerEvents: "none",
+    transformOrigin,
   })
   row.append(copy)
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches
-  const fade = copy.animate({ opacity: [1, 0], ...(still ? {} : { transform: ["scale(1)", "scale(0.96)"] }) }, { duration: 140, easing: "ease-in", fill: "forwards" })
+  const fade = copy.animate({ opacity: [1, 0], ...(still ? {} : { transform: ["scale(1)", `scale(${scale})`] }) }, { duration: 140, easing: "ease-in", fill: "forwards" })
   fade.onfinish = fade.oncancel = () => copy.remove()
 }
 

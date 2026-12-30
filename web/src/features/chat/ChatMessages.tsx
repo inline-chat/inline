@@ -90,6 +90,7 @@ export type RenderItemOptions = {
   readonly onReplyClick?: (rowId: MessageRowId, messageId: MessageID) => void
   /** A reaction chip: add or remove the viewer's reaction. */
   readonly onReactionClick?: (rowId: MessageRowId, reaction: ReactionSummary) => void
+  readonly onAckClick?: (rowId: MessageRowId) => void
   /** Hover quick actions and the context menu. */
   readonly actions?: MessageActionsController
   /** Find in chat: the active match's ranges per row (`FindHighlights.rangesFor`). */
@@ -172,6 +173,7 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
       canActivate: opensEntity,
       ...(options.onReplyClick ? { onReplyClick: options.onReplyClick } : {}),
       ...(options.onReactionClick ? { onReactionClick: options.onReactionClick } : {}),
+      ...(options.onAckClick ? { onAckClick: options.onAckClick } : {}),
     },
     ...(options.actions ? { actions: options.actions } : {}),
     ...(options.highlightRangesFor ? { highlightRangesFor: options.highlightRangesFor } : {}),

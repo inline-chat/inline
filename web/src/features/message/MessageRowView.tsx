@@ -26,6 +26,8 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Show } from "solid-js"
+import { nextAcks, type ShownAcks } from "./ack-motion"
+import { AckPill } from "./AckPill"
 import { REACTION_CHIP_ATTRIBUTE, type MessageActionsController } from "./actions"
 import type { ContentRenderOptions, ContentSlot, MessageRowContentSource } from "./content-slots"
 import type { FindRanges } from "./find"
@@ -59,6 +61,8 @@ export type MessageRowHandlers = MessageTextHandlers & {
   readonly onReplyClick?: (rowId: MessageRowId, messageId: MessageID) => void
   /** A reaction chip was activated. `reaction.mine` says whether this removes or adds. */
   readonly onReactionClick?: (rowId: MessageRowId, reaction: ReactionSummary) => void
+  /** The pill of those who acked was activated: ack the message, or take it back. */
+  readonly onAckClick?: (rowId: MessageRowId) => void
   /** The sender's name or avatar was clicked. */
   readonly onSenderClick?: (userId: UserID) => void
 }
@@ -195,6 +199,7 @@ export function MessageRowView(props: MessageRowViewProps) {
 
   const reactions = createMemo((previous?: ShownReactions) => nextReactions(previous, props.message.reactions))
   const hasReactions = () => reactions().list.length > 0
+  const acks = createMemo((previous?: ShownAcks) => nextAcks(previous, props.message.acks))
 
   // Slots, each built in its own memo so a change to one (find ranges move)
   // rebuilds that slot alone. A slot reads the message through `current`, so
@@ -308,7 +313,7 @@ export function MessageRowView(props: MessageRowViewProps) {
             >
               {picture()}
               <Show when={pictureAlone()}>
-                <Meta message={props.message} times={props.context.times} via={via()} bubble={bubble()} place={framed() ? "framedPicture" : "picture"} />
+                <Meta message={props.message} acks={acks()} context={props.context} via={via()} bubble={bubble()} place={framed() ? "framedPicture" : "picture"} />
               </Show>
             </div>
           </Show>
@@ -350,7 +355,8 @@ export function MessageRowView(props: MessageRowViewProps) {
               <Show when={!hasReactions() || layout().emoji !== "none"}>
                 <Meta
                   message={props.message}
-                  times={props.context.times}
+                  acks={acks()}
+                  context={props.context}
                   via={via()}
                   bubble={bubble()}
                   place={layout().emoji !== "none" ? "emoji" : timeUnder() ? "under" : "beside"}
@@ -362,7 +368,7 @@ export function MessageRowView(props: MessageRowViewProps) {
           <Show when={hasReactions() && !pictureAlone()}>
             <Reactions message={props.message} shown={reactions()} bubble={bubble()} context={props.context}>
               <Show when={layout().emoji === "none"}>
-                <Meta message={props.message} times={props.context.times} via={via()} bubble={bubble()} place="under" />
+                <Meta message={props.message} acks={acks()} context={props.context} via={via()} bubble={bubble()} place="under" />
               </Show>
             </Reactions>
           </Show>
@@ -438,10 +444,20 @@ function SenderName(props: { sender: SenderPresentation; onClick: ((userId: User
  */
 type TimePlace = "beside" | "under" | "framedPicture" | "picture" | "emoji"
 
-/** What sent the message for its sender, "edited", the time and the sending state. */
-function Meta(props: { message: MessageRow; times: MessageTimes; via: ViaModel | undefined; bubble: BubbleKind; place: TimePlace }) {
+/** What sent the message for its sender, "edited", the time and the sending state, then who acked it. */
+function Meta(props: {
+  message: MessageRow
+  acks: ShownAcks
+  context: MessageRowContext
+  via: ViaModel | undefined
+  bubble: BubbleKind
+  place: TimePlace
+}) {
+  const times = () => props.context.times
   const state = () => statePresentation(shownState(props.message), props.message.out)
   const inWords = () => props.place === "beside" || props.place === "under"
+  // The last on the line stands off the edge.
+  const place = () => (!inWords() || props.bubble !== "none") && metaPlaces[props.place]
   return (
     <span {...stylex.attrs(styles.metaLine)}>
       <span
@@ -449,11 +465,12 @@ function Meta(props: { message: MessageRow; times: MessageTimes; via: ViaModel |
           styles.meta,
           inWords() ? metaTones[props.bubble] : styles.metaPill,
           state()?.tone === "danger" && (inWords() && props.bubble === "none" ? styles.metaDanger : styles.metaDangerOnColor),
-          (!inWords() || props.bubble !== "none") && metaPlaces[props.place],
+          place(),
+          props.acks.acks !== undefined && styles.metaBeforeAck,
         )}
         onPointerEnter={(event) => {
           // The tooltip is formatted on first hover, not while rendering.
-          if (!event.currentTarget.title) event.currentTarget.title = props.times.tooltip(props.message.date)
+          if (!event.currentTarget.title) event.currentTarget.title = times().tooltip(props.message.date)
         }}
       >
         {/* A message that was not sent was not sent through anything. */}
@@ -470,7 +487,7 @@ function Meta(props: { message: MessageRow; times: MessageTimes; via: ViaModel |
         <Show when={props.message.editDate !== undefined}>
           <span {...stylex.attrs(styles.edited)}>edited</span>
         </Show>
-        <span>{state()?.insteadOfTime ?? props.times.time(props.message.date)}</span>
+        <span>{state()?.insteadOfTime ?? times().time(props.message.date)}</span>
         <Show when={state()}>
           {(state) => (
             <span
@@ -485,6 +502,20 @@ function Meta(props: { message: MessageRow; times: MessageTimes; via: ViaModel |
           )}
         </Show>
       </span>
+      <Show when={props.acks.acks}>
+        {(acks) => (
+          <AckPill
+            acks={acks()}
+            arrival={props.acks.arrival}
+            surface={!inWords() ? "overlay" : props.bubble === "outgoing" ? "accent" : "plain"}
+            out={props.message.out}
+            viewerId={props.context.viewerId}
+            personFor={props.context.personFor}
+            onClick={props.context.handlers.onAckClick && (() => props.context.handlers.onAckClick?.(props.message.id))}
+            style={place() ? ackPlaces[props.place] : undefined}
+          />
+        )}
+      </Show>
     </span>
   )
 }
@@ -887,6 +918,7 @@ const styles = stylex.create({
     backgroundColor: { default: "rgb(0 0 0 / 0.5)", "@media (prefers-contrast: more)": "rgb(0 0 0 / 0.8)" },
     color: { default: "rgb(255 255 255 / 0.8)", "@media (prefers-contrast: more)": "#ffffff" },
   },
+  metaBeforeAck: { marginInlineEnd: "3px" },
   // A bot's name can be long; the time stays whole.
   via: { minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis" },
   edited: { fontStyle: "italic" },
@@ -1056,6 +1088,15 @@ const metaPlaces = stylex.create({
   picture: { marginBlockStart: "-18px", marginBlockEnd: "5px", marginInlineEnd: "6px" },
   framedPicture: { marginBlockStart: "-17px", marginBlockEnd: "4px", marginInlineEnd: "5px" },
   emoji: { marginBlockStart: "1px", marginBlockEnd: "5px", marginInlineEnd: "6px" },
+})
+
+// The same edges, for a pill 2px taller above and 1px below.
+const ackPlaces = stylex.create({
+  under: { marginInlineEnd: TIME_OUTDENT },
+  beside: { marginInlineEnd: `clamp(${TIME_OUTDENT}, calc(160px - 100%), 0px)` },
+  picture: { marginBlockStart: "-20px", marginBlockEnd: "4px", marginInlineEnd: "6px" },
+  framedPicture: { marginBlockStart: "-19px", marginBlockEnd: "3px", marginInlineEnd: "5px" },
+  emoji: { marginBlockStart: "-1px", marginBlockEnd: "4px", marginInlineEnd: "6px" },
 })
 
 // Mac: tertiaryLabelColor, white at 70% in the accent bubble.

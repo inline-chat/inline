@@ -44,6 +44,7 @@ type More = {
   /** Answers the line this many lines before. */
   reply?: number
   react?: readonly [emoji: string, by: readonly Who[]]
+  ack?: readonly Who[]
   photo?: DemoPhotoShape
   file?: readonly [name: string, mimeType: string, size: number]
   voice?: number
@@ -116,10 +117,10 @@ const CHATS: readonly Chat[] = [
         { pinned: true, preview: { siteName: "Northwind", title: "Press kit", description: "Logos, screenshots, and who we are in two paragraphs" } },
       ],
       ["noah", 6, "Read it on the train. The second screenshot still shows the old sidebar"],
-      ["ava", 2, "Good catch, swapping it now"],
+      ["ava", 2, "Good catch, swapping it now", { ack: ["noah"] }],
       ["me", 9, "The pricing page is approved too, so only the changelog is missing"],
-      ["me", 1, "I can write that today"],
-      ["theo", 41, "Here is the header in the new colours", { photo: "wide", react: ["❤️", ["ava", "mia", "me"]] }],
+      ["me", 1, "I can write that today", { ack: ["ava", "priya"] }],
+      ["theo", 41, "Here is the header in the new colours", { photo: "wide", react: ["❤️", ["ava", "mia", "me"]], ack: ["ava", "mia", "noah", "me"] }],
       ["mia", 4, "Love it. Could we try it a little darker for the dark theme?"],
       ["theo", 3, "Sure, give me half an hour"],
       ["priya", 55, "Quick numbers from the beta: **412 people** signed up since Monday, and 63% came back the next day", { react: ["🎉", ["ava", "noah", "theo"]] }],
@@ -781,6 +782,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
         emoji: more.react![0],
         date: date + BigInt(30 * (index + 1)),
       })),
+      ...(more.ack ? { acks: more.ack.map((by) => ({ userId: idOf(by), revision: 0, cleared: false })) } : {}),
       ...(Object.keys(extras).length > 0 ? { extras } : {}),
     }
   }

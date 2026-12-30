@@ -470,6 +470,15 @@ export class DemoServerModel extends ServerModel {
     this.threadCalls.noteReactions(chatId, messageId)
   }
 
+  override acknowledge(...args: Parameters<ServerModel["acknowledge"]>) {
+    const live = super.acknowledge(...args)
+    if (live) {
+      this.markModified(args[0], args[1])
+      this.changed(args[0])
+    }
+    return live
+  }
+
   override readOnOtherDevice(chatId: bigint, maxId: bigint) {
     super.readOnOtherDevice(chatId, maxId)
     this.changed(chatId, true)
@@ -1048,14 +1057,12 @@ export class DemoServerModel extends ServerModel {
       case "getMessages": {
         const chat = this.chatFor(inputPeerChatId(input.getMessages.peerId))
         if (!chat) return fail(RpcError_Code.PEER_ID_INVALID, "peer")
-        const messages = input.getMessages.messageIds.flatMap((id) => {
-          const message = this.storedMessage(chat.id, id)
-          return message ? [this.encodeDemoMessage(message)] : []
-        })
+        const found = input.getMessages.messageIds.flatMap((id) => this.storedMessage(chat.id, id) ?? [])
+        const messages = found.map((message) => this.encodeDemoMessage(message))
         return {
           result: {
             oneofKind: "getMessages",
-            getMessages: { messages, seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
+            getMessages: { messages, messageAcks: this.messageAcks(found), seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
           },
         }
       }
@@ -1741,17 +1748,18 @@ export class DemoServerModel extends ServerModel {
       default:
         return badRequest("mode")
     }
-    const encoded = ids
+    const page = ids
       .sort(ascending)
       .reverse()
-      .flatMap((id) => {
-        const message = lazy ? lazy.peek(id) : messages.get(id)
-        return message ? [this.encodeDemoMessage(message)] : []
-      })
+      .flatMap((id) => (lazy ? lazy.peek(id) : messages.get(id)) ?? [])
     return {
       result: {
         oneofKind: "getChatHistory",
-        getChatHistory: { messages: encoded },
+        getChatHistory: {
+          messages: page.map((message) => this.encodeDemoMessage(message)),
+          messageAcks: this.messageAcks(page),
+          seq: BigInt(this.bucketSeq(`chat:${chat.id}`)),
+        },
       },
     }
   }
@@ -1803,6 +1811,7 @@ export class DemoServerModel extends ServerModel {
                     })),
                   }
                 : {}),
+              ...(message.acks ? { acks: message.acks.map((ack) => ({ ...ack, userId: ack.userId.toString() })) } : {}),
               ...(extras ? { extras: extrasToJson(extras) } : {}),
             }
           }),
@@ -1914,6 +1923,7 @@ export class DemoServerModel extends ServerModel {
                 date: BigInt(reaction.date),
               }))
             : (seeded?.reactions ?? []),
+          ...(message.acks ? { acks: message.acks.map((ack) => ({ ...ack, userId: BigInt(ack.userId) })) } : {}),
           ...(extras ? { extras } : {}),
         }
         this.importMessage(restored)

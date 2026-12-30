@@ -12,7 +12,7 @@
  * over the pane. The chat's attachments are the session's.
  */
 
-import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type UserRow } from "@inline/core-protocol"
+import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type MessageRowId, type UserRow } from "@inline/core-protocol"
 import { messagePreview, personPhoto, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { browserClock, computed, effect, signal, untracked, type ReadSignal, type ViewStore } from "@inline/reactive"
@@ -49,7 +49,7 @@ import { ComposerEmojiPicker } from "../emoji/composer-picker"
 import { ComposerEmojiButton } from "../emoji/ComposerEmojiButton"
 import { FindBar } from "../find/FindBar"
 import type { FindSender } from "../find/find-bar-controller"
-import { DayPill, MessageActionsController, MessageActionsRegion, reactorEntries } from "../message"
+import { ackEntries, DayPill, MessageActionsController, MessageActionsRegion, reactorEntries } from "../message"
 import { createTimelineSurface, TimelineView } from "../timeline"
 import { createComposeReporter } from "../typing/outgoing"
 import { type ContentEnv, MessageThumbnail } from "../content"
@@ -348,6 +348,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       selection,
       translation,
       emojiEngine: shell.emojiEngine,
+      viewerId: session.userId,
       focusComposer: () => composer.model.focus(),
     })
     selecting.set(selection)
@@ -362,18 +363,22 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   // is the target of the message commands (Mod+E, Mod+Backspace, ...).
   const rowActions = createModel(() => {
     const actions = session.actions
+    const { store } = session.client
+    const messageRow = (rowId: MessageRowId) => store.row("message", rowId).get() as MessageRow | undefined
+    // The menu on a chip or the pill: a click on somebody opens who they are.
+    const people = {
+      viewerId: session.userId,
+      nameOf: (userId: UserID) => {
+        const user = store.row("user", userId).get() as UserRow | undefined
+        return user && userDisplayName(user)
+      },
+      open: (userId: UserID) => void session.workspace.open({ kind: "user", userId }),
+    }
+    const when = reactionTimes(services.timeZone)
     const controller = new MessageActionsController({
       actionsFor: (rowId) => messageRowActions(actions, rowId),
-      reactionEntries: (rowId, emoji) =>
-        reactorEntries((session.client.store.row("message", rowId).get() as MessageRow | undefined)?.reactions?.find((reaction) => reaction.emoji === emoji), {
-          viewerId: session.userId,
-          nameOf: (userId) => {
-            const user = session.client.store.row("user", userId).get() as UserRow | undefined
-            return user && userDisplayName(user)
-          },
-          when: reactionTimes(services.timeZone),
-          open: (userId) => session.workspace.open({ kind: "user", userId }),
-        }),
+      reactionEntries: (rowId, emoji) => reactorEntries(messageRow(rowId)?.reactions?.find((reaction) => reaction.emoji === emoji), { ...people, when }),
+      ackEntries: (rowId) => ackEntries(messageRow(rowId)?.acks, people),
     })
     const stopFocus = effect(() => {
       const rowId = controller.focusedRowId.get()
@@ -412,6 +417,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         chat.timeline.jumpToMessage(messageId, { highlight: true, ...(from ? { from } : {}) })
       },
       onReactionClick: (rowId, reaction) => shell.messageActions.toggleReaction(rowId, reaction.emoji),
+      onAckClick: (rowId) => shell.messageActions.toggleAck(rowId),
       actions: rowActions.controller,
       highlightRangesFor: (rowId) => find.highlights.rangesFor(rowId),
       // Reaction chips: "thumbs up, 3, including you" once the emoji table is here; "You" in tooltips.

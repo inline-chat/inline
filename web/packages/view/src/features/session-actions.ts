@@ -39,6 +39,7 @@ export const messageCommandIds = {
   reply: "message.reply",
   edit: "message.edit",
   addReaction: "message.addReaction",
+  ack: "message.ack",
   copyLink: "message.copyLink",
   copyText: "message.copyText",
   resend: "message.resend",
@@ -305,6 +306,13 @@ export class SessionActions {
       },
       {
         ...common,
+        id: ids.ack,
+        title: "Ack",
+        enabled: can("ack"),
+        run: onFocused((target) => void this.toggleAck(target)),
+      },
+      {
+        ...common,
         id: ids.copyLink,
         title: "Copy Message Link",
         enabled: can("copyLink", "copyLink"),
@@ -464,6 +472,13 @@ export class SessionActions {
     const chat = this.#options.chat(target.chatId)
     if (!chat || target.messageId === undefined) return undefined
     return this.#report(chat.toggleReaction(target.messageId, emoji))
+  }
+
+  /** Ack the message, or take the viewer's Ack back. Refusals go to `notify`. */
+  toggleAck(target: MessageTarget): ActionHandle | undefined {
+    const chat = this.#options.chat(target.chatId)
+    if (!chat || target.messageId === undefined) return undefined
+    return this.#report(chat.toggleAck(target.messageId))
   }
 
   /** Press a bot button. The bot's answer goes to `answer`, a refusal to `notify`. */

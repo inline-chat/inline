@@ -11,7 +11,7 @@ import type { Dispose, ReadSignal, ViewStore } from "@inline/reactive"
 import type { ChatModel } from "@inline/view/features"
 import { emojiName } from "../emoji/display"
 import type { EmojiEngine } from "../emoji/engine"
-import type { MessageActionsController } from "../message"
+import { ackLabel, type MessageActionsController } from "../message"
 import type { TimelineSurface } from "../timeline"
 import { albumOf } from "./albums"
 import type { RowTranslation } from "./ChatMessages"
@@ -31,6 +31,7 @@ export type MessageReaderOptions = {
   readonly translation: RowTranslation
   readonly emojiEngine?: ReadSignal<EmojiEngine | undefined> | undefined
   readonly focusComposer: () => void
+  readonly viewerId: UserID
 }
 
 /** Attach to a chat's message area and the scroll container in it. */
@@ -56,6 +57,7 @@ export const attachMessageReader = (area: HTMLElement, scroller: HTMLElement, op
       text: textOf(message),
       emojiName: (emoji) => emojiName(emoji, options.emojiEngine?.peek()),
       selected: selection.active.peek() && selection.selected.peek().has(rowId),
+      ...(message.acks ? { acks: ackLabel(message.acks, (userId) => person(userId)?.name, options.viewerId) } : {}),
       ...(album !== undefined ? { album } : {}),
       ...(replyTo !== undefined ? { replyTo } : {}),
     })

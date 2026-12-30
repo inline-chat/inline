@@ -27,6 +27,7 @@ export type DemoPersistedMessage = {
   replyToMsgId?: string
   randomId?: string
   reactions?: Array<{ userId: string; emoji: string; date: number }>
+  acks?: Array<{ userId: string; revision: number; cleared: boolean }>
   extras?: unknown
 }
 

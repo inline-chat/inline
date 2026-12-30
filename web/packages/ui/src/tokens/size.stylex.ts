@@ -13,6 +13,7 @@ export const size = stylex.defineVars({
   sidebarItem: { default: "34px", [TOUCH]: "44px" },
   toolbar: "46px",
   icon: "16px",
+  avatarTiny: "12px",
   avatarMini: "16px",
   avatarSmall: "20px",
   avatarMedium: "24px",

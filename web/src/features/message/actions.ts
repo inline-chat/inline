@@ -14,6 +14,8 @@
 import type { MessageRowId } from "@inline/core-protocol"
 import { computed, type ReadSignal, signal } from "@inline/reactive"
 import { ContextMenuController, detectPlatform, type MenuEntry, type Part, type Rect } from "@inline/ui"
+import { ACK_PILL_ATTRIBUTE } from "./acks"
+import { isOnWords } from "./word-at"
 
 /** Icons the row views know how to draw. */
 export type MessageActionIcon =
@@ -96,6 +98,8 @@ export type MessageActionsOptions = {
   readonly actionsFor: MessageActionsSource
   /** What the menu shows on one of a row's reaction chips instead: who reacted. Empty for the row's own menu. */
   readonly reactionEntries?: (rowId: MessageRowId, emoji: string) => readonly MenuEntry[]
+  /** The same on the pill of those who acked. */
+  readonly ackEntries?: (rowId: MessageRowId) => readonly MenuEntry[]
   /** Accessible name of the context menu. Default "Message actions". */
   readonly label?: string
   readonly document?: Document
@@ -123,6 +127,10 @@ const reactionOf = (target: EventTarget | null): string | null => {
   return (target as Element).closest(`[${REACTION_CHIP_ATTRIBUTE}]`)?.getAttribute(REACTION_CHIP_ATTRIBUTE) ?? null
 }
 
+/** What has a use for its own clicks, and code, where a double click selects. */
+const OWN_CLICKS =
+  'a, button, input, textarea, select, summary, label, audio, video, pre, code, [role="button"], [role="link"], [role="slider"], [contenteditable]:not([contenteditable="false"]), [data-timeline-pin]'
+
 /** Keyboard focus only: a click that focuses something must not pin a row's quick actions. */
 const isFocusVisible = (target: EventTarget | null): boolean => {
   if (!target || typeof (target as Element).matches !== "function") return false
@@ -149,10 +157,14 @@ export class MessageActionsController {
   readonly #menuRow = signal<MessageRowId | null>(null)
   /** The reaction chip of that row the menu is open for. */
   readonly #menuReaction = signal<string | null>(null)
+  /** The menu is open for the pill of those who acked. */
+  readonly #menuAcks = signal(false)
   readonly #picker = signal<ReactionPickerAnchor | null>(null)
   readonly #selecting = signal(false)
   readonly #active = new Map<MessageRowId, ReadSignal<boolean>>()
   #listElement: HTMLElement | null = null
+  /** The kind of pointer that pressed last: a double click does not say. */
+  #pressedWith = "mouse"
 
   /** The row whose context menu is open. */
   readonly menuRowId: ReadSignal<MessageRowId | null> = this.#menuRow
@@ -174,8 +186,8 @@ export class MessageActionsController {
         const rowId = this.#menuRow.get()
         if (rowId === null) return []
         const emoji = this.#menuReaction.get()
-        const reactors = emoji === null ? undefined : options.reactionEntries?.(rowId, emoji)
-        return reactors?.length ? reactors : menuEntries(options.actionsFor(rowId), rowId)
+        const people = emoji !== null ? options.reactionEntries?.(rowId, emoji) : this.#menuAcks.get() ? options.ackEntries?.(rowId) : undefined
+        return people?.length ? people : menuEntries(options.actionsFor(rowId), rowId)
       },
       shouldOpen: (event) => {
         // Links keep the browser's menu (open in new tab, copy link); so do fields.
@@ -184,6 +196,7 @@ export class MessageActionsController {
         if (rowId === null) return false
         if (options.actionsFor(rowId).length === 0) return false
         this.#menuReaction.set(reactionOf(event.target))
+        this.#menuAcks.set((event.target as Element).closest(`[${ACK_PILL_ATTRIBUTE}]`) !== null)
         this.#menuRow.set(rowId)
         return true
       },
@@ -241,6 +254,7 @@ export class MessageActionsController {
     if (this.#options.actionsFor(rowId).length === 0) return
     menu.close({ restoreFocus: false })
     this.#menuReaction.set(null)
+    this.#menuAcks.set(false)
     this.#menuRow.set(rowId)
     this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false, button: options.button ?? null })
   }
@@ -287,6 +301,22 @@ export class MessageActionsController {
   }
 
   /**
+   * What a double click here does: acks the message, or takes the Ack back
+   * (Mac `MessageGestureAction.defaultDoubleClick`). Nothing on words, where
+   * it selects one (a finger's does not), on what has clicks of its own, and
+   * while messages are being selected.
+   */
+  #ackAt(event: MouseEvent): (() => void) | undefined {
+    if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || this.#selecting.peek()) return undefined
+    const target = event.target as Element
+    const rowId = rowIdOf(target)
+    if (rowId === null || target.closest(OWN_CLICKS)) return undefined
+    if (this.#pressedWith !== "touch" && isOnWords(target.ownerDocument, event.clientX, event.clientY)) return undefined
+    const action = this.actionsFor(rowId).find(({ id }) => id === "ack")
+    return action?.enabled ? () => action.run({ rowId, via: "quick" }) : undefined
+  }
+
+  /**
    * Attach to the list element (any ancestor of the rows): delegated hover and
    * focus tracking, and secondary click for the context menu.
    */
@@ -297,6 +327,10 @@ export class MessageActionsController {
         this.#hovered.set(rowIdOf(event.target))
       }
       const onPointerLeave = () => this.#hovered.set(null)
+      const onPointerDown = (event: PointerEvent) => {
+        this.#pressedWith = event.pointerType
+      }
+      element.addEventListener("pointerdown", onPointerDown)
       const onFocusIn = (event: FocusEvent) =>
         this.#focused.set(isFocusVisible(event.target) ? rowIdOf(event.target) : null)
       const onFocusOut = (event: FocusEvent) => {
@@ -310,8 +344,12 @@ export class MessageActionsController {
       // gives focus back there. Other presses keep their default: dragging selects text.
       const onMouseDown = (event: MouseEvent) => {
         if (isMenuPress(event) && !isLinkOrEditable(event.target) && rowIdOf(event.target) !== null) event.preventDefault()
+        // The browser would select the word nearest to a double click that is not on words.
+        else if (event.detail > 1 && this.#ackAt(event)) event.preventDefault()
       }
       element.addEventListener("mousedown", onMouseDown)
+      const onDoubleClick = (event: MouseEvent) => this.#ackAt(event)?.()
+      element.addEventListener("dblclick", onDoubleClick)
       element.addEventListener("focusin", onFocusIn)
       element.addEventListener("focusout", onFocusOut)
       const detachMenu = this.contextMenu.target.attach(element)
@@ -319,9 +357,11 @@ export class MessageActionsController {
       return () => {
         if (this.#listElement === element) this.#listElement = null
         detachMenu()
+        element.removeEventListener("pointerdown", onPointerDown)
         element.removeEventListener("pointerover", onPointerOver)
         element.removeEventListener("pointerleave", onPointerLeave)
         element.removeEventListener("mousedown", onMouseDown)
+        element.removeEventListener("dblclick", onDoubleClick)
         element.removeEventListener("focusin", onFocusIn)
         element.removeEventListener("focusout", onFocusOut)
         this.#hovered.set(null)

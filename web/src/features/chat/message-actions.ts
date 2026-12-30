@@ -64,7 +64,7 @@ export type ActionComposer = {
 export type MessageActionsOptions = {
   readonly session: {
     readonly userId: UserID
-    readonly actions: Pick<SessionActions, "target" | "toggleReaction"> &
+    readonly actions: Pick<SessionActions, "target" | "toggleReaction" | "toggleAck"> &
       Partial<Pick<SessionActions, "forwardTo" | "deleteMany">>
     attachActions(hooks: ActionHooks): () => void
   }
@@ -306,6 +306,12 @@ export class MessageActions {
   toggleReaction(rowId: MessageRowId, emoji: string): void {
     const target = this.#options.session.actions.target(rowId)
     if (target) this.#options.session.actions.toggleReaction(target, emoji)
+  }
+
+  /** The pill of those who acked a row: ack it, or take the viewer's Ack back. */
+  toggleAck(rowId: MessageRowId): void {
+    const target = this.#options.session.actions.target(rowId)
+    if (target) this.#options.session.actions.toggleAck(target)
   }
 
   /** A chat's composer, while its pane shows it. */

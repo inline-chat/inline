@@ -15,7 +15,7 @@
 
 export type DemoStorageKind = "opfs" | "memory"
 
-export type DemoOtherUserAction = "read" | "react" | "edit" | "delete" | "pin" | "unpin"
+export type DemoOtherUserAction = "read" | "react" | "ack" | "unack" | "edit" | "delete" | "pin" | "unpin"
 
 /** What a delivered message carries. */
 export type DemoDeliverContent =
@@ -397,6 +397,8 @@ export const isDemoCommand = (value: unknown): value is DemoCommand => {
       return (
         (value.action === "read" ||
           value.action === "react" ||
+          value.action === "ack" ||
+          value.action === "unack" ||
           value.action === "edit" ||
           value.action === "delete" ||
           value.action === "pin" ||

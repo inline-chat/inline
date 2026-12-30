@@ -26,6 +26,7 @@ import {
   type IntentResult,
   type MessageRow,
   type QueryDescriptor,
+  type AckSummary,
   type ReactionSummary,
   type RowKey,
   type TxId,
@@ -828,6 +829,15 @@ export class ChatModel {
     return undefined
   }
 
+  /** Ack a message, or take the viewer's Ack back. */
+  toggleAck(messageId: MessageID): ActionHandle {
+    const current = this.#messageRow(messageId)
+    const action = current?.acks?.mine ? "remove" : "add"
+    const acks = predictAcks(current?.acks, action, this.#options.userId)
+    const predicted: MessageRow | undefined = current && { ...withoutAcks(current), ...(acks ? { acks } : {}) }
+    return this.#action({ kind: "acknowledge", chatId: this.chatId, messageId, action }, "update the Ack", predicted)
+  }
+
   #reaction(messageId: MessageID, emoji: string, action: "add" | "remove"): ActionHandle {
     const current = this.#messageRow(messageId)
     const reactions = current ? predictReactions(current.reactions, emoji, action, this.#options.userId) : undefined
@@ -1011,6 +1021,18 @@ export const composerOutcome = (result: SendResult): ComposerSendOutcome => {
 const withoutEntities = (row: MessageRow): MessageRow => {
   const { entities: _entities, ...rest } = row
   return rest
+}
+
+const withoutAcks = (row: MessageRow): MessageRow => {
+  const { acks: _acks, ...rest } = row
+  return rest
+}
+
+/** Who has acked after the viewer does or takes it back, as the core lists them (`queries/rows.ts`). */
+export const predictAcks = (acks: AckSummary | undefined, action: "add" | "remove", me: UserID): AckSummary | undefined => {
+  const others = (acks?.userIds ?? []).filter((userId) => userId !== me)
+  if (action === "remove") return others.length > 0 ? { mine: false, userIds: others } : undefined
+  return { mine: true, userIds: [...others, me].sort((left, right) => (BigInt(left) < BigInt(right) ? -1 : 1)) }
 }
 
 const withoutReactions = (row: MessageRow): MessageRow => {

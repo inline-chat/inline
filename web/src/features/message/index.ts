@@ -28,6 +28,7 @@ export {
   type ReplyPresentation,
   type SenderPresentation,
 } from "./presentation"
+export { ackEntries, ackLabel } from "./acks"
 export { compareCodePoints, orderReactions, reactionChipTooltip, reactionLabel, reactorEntries } from "./reactions"
 export { statePresentation, type StateGlyph, type StatePresentation } from "./state"
 export { createMessageTextMemo, MessageTextMemo, type MessageTextContent, type MessageTextSource } from "./text-memo"

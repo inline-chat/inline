@@ -24,7 +24,7 @@ export function Badge(props: { children?: JSX.Element; count?: number; max?: num
   )
 }
 
-export type AvatarSize = "mini" | "small" | "medium" | "regular" | "large" | "hero"
+export type AvatarSize = "tiny" | "mini" | "small" | "medium" | "regular" | "large" | "hero"
 
 /**
  * A person's photo, or without one that can be shown their letter on the Apple apps' color for `seed`
@@ -183,6 +183,7 @@ const badgeTones = stylex.create({
 
 // The letter is 0.55 of the circle, as on the Mac (`InitialsCircle`), on a line as tall as the circle, which centers it.
 const avatarSizes = stylex.create({
+  tiny: { width: size.avatarTiny, height: size.avatarTiny, fontSize: "6.6px", lineHeight: size.avatarTiny },
   mini: { width: size.avatarMini, height: size.avatarMini, fontSize: "8.8px", lineHeight: size.avatarMini },
   small: { width: size.avatarSmall, height: size.avatarSmall, fontSize: "11px", lineHeight: size.avatarSmall },
   medium: { width: size.avatarMedium, height: size.avatarMedium, fontSize: "13.2px", lineHeight: size.avatarMedium },

@@ -19,6 +19,8 @@ export type MessageAbilities = {
   /** A send from this device still sending: deleting it cancels the send. */
   readonly cancel: boolean
   readonly react: boolean
+  /** Ack it, or take the Ack back. */
+  readonly ack: boolean
   /** A failed send from this device. */
   readonly resend: boolean
   readonly copyText: boolean
@@ -38,6 +40,7 @@ export const messageAbilities = (row: MessageRow, viewerId: UserID): MessageAbil
     delete: canDeleteMessage(row),
     cancel: sending && row.clientKey !== undefined,
     react: regular && row.service === undefined,
+    ack: regular && row.service === undefined,
     resend: row.state === "failed" && row.clientKey !== undefined,
     copyText: row.text.trim().length > 0,
     copyLink: regular,

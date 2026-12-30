@@ -791,7 +791,7 @@ export class DemoWorld {
     const target =
       command.messageId != null
         ? BigInt(command.messageId)
-        : command.action === "react" || command.action === "pin"
+        : command.action === "react" || command.action === "ack" || command.action === "pin"
           ? messages.latest()?.id
           : command.action === "unpin"
             ? model.pinnedMessageIds(chat.id)[0]
@@ -809,6 +809,16 @@ export class DemoWorld {
           command.emoji ?? this.random.pick(AGENT_EMOJI),
         )
         break
+      case "ack": {
+        const acked = messages.get(target)?.acks?.flatMap(({ userId, cleared }) => (cleared ? [] : userId)) ?? []
+        model.acknowledge(chat.id, target, this.random.pick(chat.others.filter((userId) => !acked.includes(userId))))
+        break
+      }
+      case "unack": {
+        const last = messages.get(target)?.acks?.findLast(({ userId, cleared }) => !cleared && userId !== model.selfUserId)
+        if (last) model.acknowledge(chat.id, target, last.userId, true)
+        break
+      }
       case "edit": {
         const current = messages.get(target)?.text ?? ""
         model.editMessage(chat.id, target, command.text ?? `${current} (edited)`)

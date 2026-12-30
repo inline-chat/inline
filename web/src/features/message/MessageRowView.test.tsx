@@ -83,6 +83,41 @@ describe("MessageRowSignalView", () => {
     expect(chip?.textContent).toBe("👍3")
   })
 
+  it("shows who acked after the time: a button that says who, gone when nobody does", () => {
+    const row = signal<MessageRow | undefined>(message("Hello"))
+    const clicked: string[] = []
+    const people: Record<string, string> = { 2: "Ada", 3: "Lin" }
+    const context: MessageRowContext = {
+      times,
+      isDM: true,
+      viewerId: "1",
+      handlers: { onAckClick: (rowId) => clicked.push(rowId) },
+      personFor: (userId) => ({ userId, name: people[userId]!, fullName: people[userId]!, seed: userId, color: "#c00" }),
+    }
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
+    const pill = () => mounted!.container.querySelector<HTMLButtonElement>("[data-ack-pill]")
+    const text = paragraph()
+    expect(pill()).toBeNull()
+
+    update(() => row.set(message("Hello", { acks: { mine: false, userIds: ["2", "3"] as UserID[] } })))
+    expect(pill()?.getAttribute("aria-label")).toBe("Ack by Ada and Lin")
+    expect(pill()?.getAttribute("aria-pressed")).toBe("false")
+    expect(pill()?.querySelectorAll("[data-ack-face]").length).toBe(2)
+    expect(paragraph()).toBe(text)
+    const drawn = pill()
+
+    // More people: a number, in the same pill.
+    update(() => row.set(message("Hello", { acks: { mine: true, userIds: ["1", "2", "3", "4"] as UserID[] } })))
+    expect(pill()).toBe(drawn)
+    expect(pill()?.textContent).toBe("4")
+    expect(pill()?.getAttribute("aria-pressed")).toBe("true")
+    pill()?.click()
+    expect(clicked).toEqual([message("Hello").id])
+
+    update(() => row.set(message("Hello")))
+    expect(pill()).toBeNull()
+  })
+
   it("says Failed where the time stands when a message was not sent, and the time again once it is", () => {
     const row = signal<MessageRow | undefined>(message("Hello", { out: true, state: "failed" }))
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {} }} />)

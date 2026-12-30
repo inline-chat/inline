@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { Command, Intent, MessageRow } from "@inline/core-protocol"
 import { rowKeyOf, sentMessageRowId } from "@inline/core-protocol"
 import { message } from "@inline/reactive/testing"
-import { ChatModel, predictReactions } from "./chat-model"
+import { ChatModel, predictAcks, predictReactions } from "./chat-model"
 import { IntentTracker, type ActionNotice } from "./intent-outcome"
 import { canDeleteMessage, canEditMessage, messageAbilities } from "./message-abilities"
 import { chatRow, cid, harness, keys, mid, uid, upserts, windowResource } from "./test-support"
@@ -237,6 +237,27 @@ describe("ChatModel actions", () => {
     s.model.toggleReaction(mid(1), "🎉")
     expect((s.lastIntent().intent as Extract<Intent, { kind: "react" }>).action).toBe("remove")
     expect(s.model.row(key).peek()?.reactions).toEqual([{ emoji: "👍", count: 2, mine: true }])
+  })
+
+  it("predicts an Ack and taking it back in the same task", async () => {
+    const s = setup()
+    await s.openWindow()
+    const acks = () => s.model.row(keyOf(s.history[0]!)).peek()?.acks
+    s.model.toggleAck(mid(1))
+    expect(s.lastIntent().intent).toEqual({ kind: "acknowledge", chatId: cid(5), messageId: mid(1), action: "add" })
+    expect(acks()).toEqual({ mine: true, userIds: [me] })
+    s.model.toggleAck(mid(1))
+    expect(s.lastIntent().intent).toMatchObject({ kind: "acknowledge", action: "remove" })
+    expect(acks()).toBeUndefined()
+  })
+
+  it("lists who acked as the core does", () => {
+    const viewer = uid(10)
+    const others = { mine: false, userIds: [uid(9), uid(12)] }
+    const all = { mine: true, userIds: [uid(9), viewer, uid(12)] }
+    expect(predictAcks(others, "add", viewer)).toEqual(all)
+    expect(predictAcks(all, "remove", viewer)).toEqual(others)
+    expect(predictAcks({ mine: true, userIds: [viewer] }, "remove", viewer)).toBeUndefined()
   })
 
   it("reacts to a send from this device found by its server ID", async () => {

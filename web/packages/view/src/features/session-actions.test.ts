@@ -95,17 +95,17 @@ describe("message commands", () => {
     const registry = s.session.registry
     const enabled = () =>
       Object.fromEntries(Object.entries(messageCommandIds).map(([name, id]) => [name, registry.isEnabled(id)]))
-    const none = { reply: false, edit: false, addReaction: false, copyLink: false, copyText: false, resend: false, cancel: false, delete: false }
+    const none = { reply: false, edit: false, addReaction: false, ack: false, copyLink: false, copyText: false, resend: false, cancel: false, delete: false }
     expect(enabled()).toEqual(none)
 
     // No hooks: only what the chat model does itself.
     s.session.actions.setFocused(own.id)
-    expect(enabled()).toEqual({ ...none, delete: true })
+    expect(enabled()).toEqual({ ...none, ack: true, delete: true })
 
     const detach = s.session.attachActions(s.hooks)
-    expect(enabled()).toEqual({ ...none, reply: true, edit: true, addReaction: true, copyLink: true, copyText: true, delete: true })
+    expect(enabled()).toEqual({ ...none, reply: true, edit: true, addReaction: true, ack: true, copyLink: true, copyText: true, delete: true })
     s.session.actions.setFocused(theirs.id)
-    expect(enabled()).toEqual({ ...none, reply: true, addReaction: true, copyLink: true, copyText: true, delete: true })
+    expect(enabled()).toEqual({ ...none, reply: true, addReaction: true, ack: true, copyLink: true, copyText: true, delete: true })
     s.session.actions.setFocused(sending.id)
     expect(enabled()).toEqual({ ...none, copyText: true, cancel: true, delete: true })
     s.session.actions.setFocused(failed.id)
@@ -264,7 +264,7 @@ describe("message row actions", () => {
     const s = await setup()
     s.session.attachActions(s.hooks)
     const actions = messageRowActions(s.session.actions, own.id)
-    expect(ids(actions)).toEqual(["reply", "edit", "react", "pin", "copyLink", "copyText", "delete"])
+    expect(ids(actions)).toEqual(["reply", "edit", "react", "ack", "pin", "copyLink", "copyText", "delete"])
     expect(actions.find((a) => a.id === "reply")).toMatchObject({ icon: "reply", group: "reply" })
     expect(actions.find((a) => a.id === "edit")?.shortcut).toBe("⌘E")
     expect(actions.find((a) => a.id === "copyText")?.shortcut).toBe("⌘C")
@@ -286,7 +286,7 @@ describe("message row actions", () => {
     const s = await setup({ platform: "windows" })
     s.session.attachActions(s.hooks)
     const actions = messageRowActions(s.session.actions, theirs.id)
-    expect(ids(actions)).toEqual(["reply", "react", "pin", "copyLink", "copyText", "delete"])
+    expect(ids(actions)).toEqual(["reply", "react", "ack", "pin", "copyLink", "copyText", "delete"])
     // A browser owns Ctrl+R: no hint for Reply there.
     expect(actions.find((a) => a.id === "reply")?.shortcut).toBeUndefined()
     expect(actions.find((a) => a.id === "delete")?.shortcut).toBe("Ctrl+Backspace")
@@ -336,7 +336,7 @@ describe("message row actions", () => {
   it("leaves out what has no hook, and passes the quick action's anchor and button to the picker", async () => {
     const s = await setup()
     // Pin needs no view hook: it is an intent.
-    expect(ids(messageRowActions(s.session.actions, own.id))).toEqual(["pin", "delete"])
+    expect(ids(messageRowActions(s.session.actions, own.id))).toEqual(["ack", "pin", "delete"])
     s.session.attachActions(s.hooks)
     const anchor = { x: 1, y: 2, width: 3, height: 4 }
     messageRowActions(s.session.actions, own.id).find((a) => a.id === "react")!.run({ rowId: own.id, via: "quick", anchor, button: "the button" })

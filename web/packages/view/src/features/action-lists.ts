@@ -43,7 +43,7 @@ export const SIDEBAR_NOTIFICATION_MODES: readonly { readonly mode: "default" | "
  *
  * Order (Mac `createMessageMenu`): Copy Selected Text while some of it is
  * selected; Reply, Quote, Reply in Thread or Open
- * Thread, Edit, Add Reaction…; Forward…, Pin; Copy Message Link, Copy
+ * Thread, Edit, Add Reaction…, Ack; Forward…, Pin; Copy Message Link, Copy
  * Text, Copy Image, Save; Select, Resend, Remove
  * Link Preview, then Cancel or Delete. Only what
  * applies to the row is listed: a message still sending has Copy Text and
@@ -99,6 +99,9 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
       enabled: resident,
       run: (invocation) => session.openReactionPicker(target, invocation.anchor, invocation.button),
     })
+  }
+  if (abilities.ack) {
+    add({ id: "ack", label: row.acks?.mine ? "Remove Ack" : "Ack", group: "reply", enabled: resident, run: () => void session.toggleAck(target) })
   }
   if (hooks.forward && target.messageId !== undefined && row.service === undefined && row.state === "sent") {
     add({ id: "forward", label: "Forward…", group: "copy", enabled: true, run: () => hooks.forward?.(target) })
