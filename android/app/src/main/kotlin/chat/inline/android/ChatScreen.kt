@@ -532,17 +532,20 @@ private fun commands(account: Account, chat: Long, listed: Listed?, writing: Wri
 
 /** What the plus beside the field offers. None of it needs a permission: the phone's own apps do the picking. */
 @Composable
-private fun attachments(core: Core, words: Words, pick: (Uri, Picked.How) -> Unit): List<Choice> {
+private fun attachments(core: Core, words: Words, pick: (Uri, Picked.How) -> Unit): () -> List<Choice> {
     val context = LocalContext.current; var camera by rememberSaveable { mutableStateOf<String?>(null) }; val scope = rememberCoroutineScope()
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(TOGETHER)) { all -> all.forEach { pick(it, Picked.How.Look) } }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { all -> all.take(TOGETHER).forEach { pick(it, Picked.How.File) }; if (all.size > TOGETHER) scope.launch { core.notices.show(words.count(R.plurals.at_once, TOGETHER)) } }
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> val from = camera; camera = null; if (taken && from != null) pick(Uri.parse(from), Picked.How.Camera) }
     fun open(launch: () -> Unit) { try { launch() } catch (_: ActivityNotFoundException) { scope.launch { core.notices.show(words[R.string.no_app]) } } }
-    return remember(words) { listOf(
+    val copied = remember { context.getSystemService(android.content.ClipboardManager::class.java) }; val take by rememberUpdatedState(pick)
+    return remember(words) { { listOfNotNull(
         Choice(words[R.string.photos_videos], Icons.Photo) { open { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } },
         Choice(words[R.string.camera], Icons.Camera) { open { val to = FileProvider.getUriForFile(context, "${context.packageName}.files", core.attach.camera()); camera = "$to"; photo.launch(to) } },
         Choice(words[R.string.files], Icons.File) { open { files.launch(arrayOf("*/*")) } },
-    ) }
+        // What was copied is looked at only when someone wants it: Android tells them that it was.
+        if (copied.primaryClipDescription?.hasMimeType("image/*") != true) null else Choice(words[R.string.paste_picture], Icons.Copy) { copied.primaryClip?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.take(TOGETHER).forEach { take(it, Picked.How.Look) } } },
+    ) } }
 }
 
 /** The words of a message by themselves, to take a part of them. */

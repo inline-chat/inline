@@ -239,7 +239,7 @@ class Outgoing(val text: String, val reply: Long? = null, val edited: Message? =
 class Stopping(val soon: Boolean, val stop: () -> Unit)
 
 @Composable
-internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard comes by itself. */ focus: Boolean, stopping: Stopping?, attach: List<Choice>, /** Outlives the page: what is sent goes out also when it is left at once. */ scope: CoroutineScope, send: suspend (Outgoing) -> Unit) {
+internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard comes by itself. */ focus: Boolean, stopping: Stopping?, attach: () -> List<Choice>, /** Outlives the page: what is sent goes out also when it is left at once. */ scope: CoroutineScope, send: suspend (Outgoing) -> Unit) {
     val words = LocalWords.current; val colors = Inline.colors; val focuser = remember { FocusRequester() }; val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(writing.wanted, focus) { if (writing.wants() || focus) { focuser.requestFocus(); keyboard?.show() } }
     fun send(silent: Boolean = false) {
@@ -259,8 +259,8 @@ internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard com
             if (writing.picked.isNotEmpty()) Tray(writing, words)
             Row(verticalAlignment = Alignment.Bottom) {
                 if (writing.editing == null) {
-                    var open by remember { mutableStateOf(false) }
-                    Box { Box(Modifier.size(42.dp).tap(CircleShape) { open = true }.semantics { contentDescription = words[R.string.attach] }, Alignment.Center) { Icon(Icons.Plus, null, size = 22.dp, color = colors.quiet) }; Menu(open, { open = false }, attach) }
+                    var open by remember { mutableStateOf(false) }; val offered = remember(open, attach) { attach() }
+                    Box { Box(Modifier.size(42.dp).tap(CircleShape) { open = true }.semantics { contentDescription = words[R.string.attach] }, Alignment.Center) { Icon(Icons.Plus, null, size = 22.dp, color = colors.quiet) }; Menu(open, { open = false }, offered) }
                 }
                 // Held sideways, a phone has little room above the keyboard.
                 val most = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * 0.3f).toDp() }.coerceAtLeast(70.dp)

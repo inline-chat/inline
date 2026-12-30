@@ -151,6 +151,7 @@
     <string name="attach">Attach</string>
     <string name="photos_videos">Photos and videos</string>
     <string name="camera">Camera</string>
+    <string name="paste_picture">Paste picture</string>
     <string name="files">Files</string>
     <string name="too_large">Files can have up to 500 MB.</string>
     <string name="empty_file">That file is empty.</string>
