@@ -40,6 +40,10 @@ import kotlinx.coroutines.flow.flowOf
     fun toNewest() { list?.toNewest() }
     /** False if the message isn't loaded. */
     fun go(id: Long): Boolean = list?.go(id) ?: false
+    /** The messages in sight right now, by number. */
+    fun inSight(): Set<Long> = list?.inSight().orEmpty()
+    /** The rows that are picked, by key. While this isn't null, a tap picks one and does nothing else. */
+    var picked by mutableStateOf<Set<Long>?>(null)
     /** What was lifted out goes back to its place. */
     fun release() { list?.held = null }
 }
@@ -55,6 +59,7 @@ fun Timeline(rows: Flow<List<Row>>, padding: PaddingValues, state: TimelineState
         val list = state.list ?: return@LaunchedEffect
         rows.combine(snapshotFlow { width }.filter { it > 0 }, ::Pair).conflate().collect { (rows, width) -> list.show(rows, width, drawing) }
     }
+    LaunchedEffect(state.list) { val list = state.list ?: return@LaunchedEffect; snapshotFlow { state.picked }.collect { list.picked = it } }
     LaunchedEffect(state.list, live) { val list = state.list ?: return@LaunchedEffect; live.collect { list.live = it } }
     AndroidView(
         factory = { context -> MessageList(context, actions, { pictures }, work) { state.far = it }.also { state.list = it } },

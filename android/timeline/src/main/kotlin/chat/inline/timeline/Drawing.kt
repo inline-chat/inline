@@ -220,7 +220,7 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
                 val wide = min(min(dp(132f + 6f * file.voice.seconds), dp(240f)), inner); val high = dp(36f)
                 parts += Voiced(file, bars(file.voice.loud, ((wide - dp(42f) - clock(ink, file) - dp(8f) + dp(2f)) / dp(4.5f)).toInt().coerceAtLeast(4)), y, high); used = max(used, wide); y += high + dp(6f); continue
             }
-            val room = (inner - dp(50f)).toInt(); val title = middle(file.title, ink.more, room); val under = build(file.under, ink.small, room, 1); val high = dp(40f)
+            val room = (inner - dp(50f)).toInt(); val title = middle(file.title, ink.more, room); val under = build(file.under, ink.small, room, 1); val high = max(dp(40f), title.high + under.high + dp(2f))
             parts += Filed(file, title, under, y + dp(1f), high); used = max(used, max(title.wide, under.wide) + dp(50f)); y += high + dp(6f)
         }
 
@@ -314,7 +314,7 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
             val last = chips.all.last(); beside = last.x + last.wide; base = last.y + dp(32f) - dp(3f); room = 1f
         }
         row.replies?.let { replies ->
-            val space = (inner - dp(22f) - faces(replies.faces.size) - dp(16f)).toInt(); val title = replies.title?.let { build(it, ink.more, space, 1) }; val text = build(replies.text, if (title == null) ink.more else ink.small, space, 1); val high = dp(if (title == null) 36f else 52f)
+            val space = (inner - dp(22f) - faces(replies.faces.size) - dp(16f)).toInt(); val title = replies.title?.let { build(it, ink.more, space, 1) }; val text = build(replies.text, if (title == null) ink.more else ink.small, space, 1); val high = if (title == null) max(dp(36f), text.high + dp(12f)) else max(dp(52f), title.high + text.high + dp(14f))
             parts += Thread(replies, title, text, y + dp(2f), high); used = max(used, max(dp(190f), max(title?.wide ?: 0f, text.wide) + dp(22f) + faces(replies.faces.size) + dp(16f))).coerceAtMost(inner); y += high + dp(6f); room = 0f
         }
         val last = parts.lastOrNull()
