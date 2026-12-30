@@ -29,6 +29,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /** Something that goes with the message that is being written. It is made ready while the person writes. */
@@ -49,6 +51,8 @@ class NotSent(val say: Int) : IOException()
  */
 class Attach(private val context: Context) {
     private val folder = File(context.cacheDir, "outgoing")
+    /** Ten photos at once are more than a phone has room for. Two are read at a time, and copied is as many as there are. */
+    private val doors = Semaphore(2)
     private fun new(end: String = "") = File(folder.apply { mkdirs() }, UUID.randomUUID().toString() + end)
     /** Where the camera app puts its picture. */
     fun camera(): File = File(File(context.cacheDir, "camera").apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
@@ -61,7 +65,7 @@ class Attach(private val context: Context) {
         name = Files.safe(name.ifBlank { words[R.string.file] }); if (size > MOST) throw NotSent(R.string.too_large)
         one.name = name; one.under = if (size > 0) words.size(size) else ""
         try {
-            if (one.how != Picked.How.File && type.startsWith("image/") && type != "image/gif") photo(one)?.let { return@withContext it }
+            if (one.how != Picked.How.File && type.startsWith("image/") && type != "image/gif") doors.withPermit { photo(one) }?.let { return@withContext it }
             if (one.how != Picked.How.File && type == "video/mp4") video(one, words)?.let { return@withContext it }
             document(one, name, type)
         } catch (trouble: NotSent) { throw trouble } catch (stopped: CancellationException) { throw stopped } catch (_: SecurityException) { throw NotSent(R.string.cant_open) } catch (_: IOException) { throw NotSent(R.string.cant_open) } catch (_: OutOfMemoryError) { throw NotSent(R.string.cant_open) } catch (_: RuntimeException) { /* Whatever goes wrong in the app that has the file is thrown here. */ throw NotSent(R.string.cant_open) }
@@ -108,7 +112,7 @@ class Attach(private val context: Context) {
             about.setDataSource(file.path); fun number(key: Int) = about.extractMetadata(key)?.toIntOrNull() ?: 0
             val turned = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0; val a = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH); val b = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT); val w = if (turned) b else a; val h = if (turned) a else b; val length = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
             if (w <= 0 || h <= 0) { file.delete(); return null }
-            val picture = about.getFrameAtTime(min(1_000L, length.toLong()) * 1_000)?.let { frame -> val by = min(1f, 1_280f / max(frame.width, frame.height)); if (by == 1f) frame else Bitmap.createScaledBitmap(frame, max(1, (frame.width * by).roundToInt()), max(1, (frame.height * by).roundToInt()), true) }
+            val picture = doors.withPermit { about.getFrameAtTime(min(1_000L, length.toLong()) * 1_000)?.let { frame -> val by = min(1f, 1_280f / max(frame.width, frame.height)); if (by == 1f) frame else Bitmap.createScaledBitmap(frame, max(1, (frame.width * by).roundToInt()), max(1, (frame.height * by).roundToInt()), true) } }
             val first = picture?.let { new().also { out -> out.outputStream().use { stream -> it.compress(Bitmap.CompressFormat.JPEG, 80, stream) } } }
             withContext(Dispatchers.Main) { one.video = true; one.preview = picture?.small(); one.under = words.length((length + 500) / 1000) }
             return Parcel(file, MessageMedia(video = MessageVideo(Video(

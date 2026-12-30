@@ -5,6 +5,13 @@ import chat.inline.protocol.BlockApproval
 import chat.inline.protocol.BlockDecisionState
 import chat.inline.protocol.BlockDiff
 import chat.inline.protocol.BlockDisclosure
+import chat.inline.protocol.BlockForm
+import chat.inline.protocol.BlockFormField
+import chat.inline.protocol.BlockFormNumber
+import chat.inline.protocol.BlockFormOption
+import chat.inline.protocol.BlockFormSelect
+import chat.inline.protocol.BlockFormText
+import chat.inline.protocol.BlockFormToggle
 import chat.inline.protocol.BlockList
 import chat.inline.protocol.BlockListItem
 import chat.inline.protocol.BlockQuote
@@ -61,6 +68,16 @@ class BlocksTest {
         assertEquals(listOf("✓ one", "● two", "○ three"), pieces(steps).say())
         assertEquals(listOf(Piece.Kind.Quote, Piece.Kind.Quote), pieces(Block(quote = BlockQuote(listOf(p("said"), p("so"))))).map { it.kind })
         assertEquals(listOf("May I?", "rm x", "approved"), pieces(Block(approval = BlockApproval(title = t("May I?"), command = t("rm x"), state = BlockDecisionState.BLOCK_DECISION_STATE_ACCEPTED))).say())
+    }
+
+    @Test fun `questions show what can be answered, and then what was`() {
+        fun form(closed: Boolean): Block { text.clear(); return Block(form = BlockForm(form_id = "f", title = t("Before I start"), closed = closed, fields = listOf(
+            BlockFormField(field_id = "a", header_ = t("Where"), label = t("Which phone?"), description = t("Pick one"), select = BlockFormSelect(listOf(BlockFormOption(option_id = "x", label = t("The slow one"), description = t("From the drawer")), BlockFormOption(option_id = "y", label = t("The new one"))), default_option_ids = listOf("y"))),
+            BlockFormField(field_id = "b", label = t("Name"), text = BlockFormText(default_value = "Robin")), BlockFormField(field_id = "c", label = t("Password"), text = BlockFormText(BlockFormText.Kind.KIND_SECRET, default_value = "hunter2")),
+            BlockFormField(field_id = "d", label = t("Draft"), toggle = BlockFormToggle(true)), BlockFormField(field_id = "e", label = t("Rounds"), number = BlockFormNumber(default_value = 2.5)),
+        ))) }
+        assertEquals(listOf("Before I start", "Where", "Which phone?", "Pick one", "• The slow one", "  From the drawer", "• The new one", "Name", "Password", "Draft", "Rounds"), pieces(form(false)).say())
+        assertEquals(listOf("Before I start", "Where", "Which phone?", "✓ The new one", "Name", "Robin", "Password", "Draft", "on", "Rounds", "2.5", "form_closed"), pieces(form(true)).say())
     }
 
     @Test fun `whatever ranges a message has, nothing breaks and nothing lies outside`() {

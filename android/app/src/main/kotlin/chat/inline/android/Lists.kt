@@ -3,6 +3,7 @@ package chat.inline.android
 import androidx.compose.runtime.Immutable
 import chat.inline.core.Account
 import chat.inline.core.data.Listed
+import chat.inline.protocol.DialogFollowMode
 import chat.inline.protocol.Space
 import chat.inline.protocol.User
 import chat.inline.ui.Face
@@ -21,7 +22,7 @@ import java.time.LocalDate
 /** A chat as the lists show it, ready to be drawn. */
 @Immutable data class ChatLine(
     val id: Long, val face: Face, val title: String, /** Who wrote the last message, where that isn't clear. */ val sender: String?, val text: String, val draft: String?, val time: String,
-    val unread: Boolean, val muted: Boolean, val pinned: Boolean, val open: Boolean, val archived: Boolean, val space: Long?, val day: LocalDate, /** Something in it that mentions or answers the person is unread. */ val meant: Boolean = false,
+    val unread: Boolean, val muted: Boolean, val pinned: Boolean, val open: Boolean, val archived: Boolean, val space: Long?, val day: LocalDate, /** Something in it that mentions or answers the person is unread. */ val meant: Boolean = false, /** Every message in it counts as new. Null: that can't be chosen there. */ val following: Boolean? = null,
 )
 
 @Immutable sealed interface Item {
@@ -70,7 +71,7 @@ class Lists(private val account: Account, drafts: StateFlow<Map<Long, String>>, 
         val sender = if (newest == null || chat.person != null || newest.service_message != null) null else if (newest.out_) words[R.string.you] else names[newest.from_id]?.let { it.first_name?.trim()?.ifEmpty { null } ?: words.name(it) }
         return ChatLine(
             chat.id, chat.face(), chat.title(words), sender, newest?.let(words::preview) ?: "", draft, if (newest == null && chat.date == 0L) "" else words.times.short(chat.date, today),
-            chat.unread, chat.muted, chat.pinned, chat.open, chat.archived, chat.dialog.space_id ?: chat.chat.space_id, words.times.date(chat.date), (chat.dialog.unread_mentions_count ?: 0) > 0,
+            chat.unread, chat.muted, chat.pinned, chat.open, chat.archived, chat.dialog.space_id ?: chat.chat.space_id, words.times.date(chat.date), (chat.dialog.unread_mentions_count ?: 0) > 0, if (chat.person == null) chat.dialog.follow_mode == DialogFollowMode.FOLLOWING else null,
         )
     }
 

@@ -151,6 +151,10 @@ class Core(private val context: Application) {
         // For the phone's own part, which is what is seen until the app is there.
         if (Build.VERSION.SDK_INT >= 31) context.getSystemService(UiModeManager::class.java).setApplicationNightMode(when (new) { null -> UiModeManager.MODE_NIGHT_AUTO; true -> UiModeManager.MODE_NIGHT_YES; false -> UiModeManager.MODE_NIGHT_NO })
     }
+    /** What a double tap on a message does. */
+    enum class Twice { Ack, Reply, Heart, ThumbsUp, Emoji, Nothing }
+    val twice by lazy { MutableStateFlow(Twice.entries.find { it.name == settings.getString("twice", null) } ?: Twice.Ack) }
+    fun twice(new: Twice) { twice.value = new; settings.edit { putString("twice", new.name) } }
     /** Numbers alone don't say how they are read, so it starts with a sign that does. */
     val version = "\u200E${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     private val secrets by lazy { Secrets(context) }
@@ -249,6 +253,8 @@ class Core(private val context: Application) {
             if (account.link.value == Link.Refused) scope.launch { change { if (open?.account === account) { leave(toEnd = false); scope.launch { notices.show(words.value[R.string.signed_out_elsewhere]) } } } }
         }
         work.launch { beside() }
+        // What couldn't be had without a connection is asked for again.
+        work.launch { account.link.collect { if (it == Link.Online) photos.back.update { count -> count + 1 } } }
         open = Open(account, store, work)
         val drafts = Drafts(context.getSharedPreferences(if (name == null) DEMO_DRAFTS else "$DRAFTS-${session?.user}", Context.MODE_PRIVATE))
         _state.value = State.SignedIn(account, Lists(account, drafts.all, words, work), drafts, work, this)

@@ -6,6 +6,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -38,7 +39,7 @@ class Files(private val folder: () -> File, private val http: () -> OkHttpClient
     /** Goes up when a file came or went. */
     private val _changed = MutableStateFlow(0); val changed: StateFlow<Int> = _changed.asStateFlow()
 
-    init { work.launch(Dispatchers.IO) { tidy() } }
+    init { work.launch(Dispatchers.IO) { tidy(first = true) } }
 
     private fun place(id: String, name: String) = File(File(files, digest(id).take(32)), safe(name))
     fun here(id: String, name: String): File? = place(id, name).takeIf { it.isFile }
@@ -57,19 +58,26 @@ class Files(private val folder: () -> File, private val http: () -> OkHttpClient
     private suspend fun load(wanted: Wanted): File? {
         _going.update { it + (wanted.id to 0f) }; val to = place(wanted.id, wanted.name)
         fetch(http(), wanted.url, wanted.renew, LARGEST, to) { part -> _going.update { it + (wanted.id to part) } }
-        return to.takeIf { it.isFile }
+        return to.takeIf { it.isFile }?.also { it.parentFile?.setLastModified(System.currentTimeMillis()); if (came.addAndGet(it.length()) > OFTEN) { came.set(0); tidy() } }
     }
 
     /** One of ours that is on the server now, so that nobody gets back what was here all the time. */
     fun keep(id: String, name: String, file: File) { val to = place(id, name); if (to.isFile) return; try { to.parentFile?.mkdirs(); file.copyTo(to, overwrite = true); _changed.update { it + 1 } } catch (_: IOException) { to.delete() } }
 
     /** The ones that weren't asked for for longest go first. */
-    private fun tidy() { var room = MOST; files.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach { one -> room -= one.listFiles().orEmpty().sumOf { it.length() }; if (room < 0) one.deleteRecursively() else one.listFiles().orEmpty().forEach { if (it.name.startsWith(PART)) it.delete() } } }
+    private fun tidy(first: Boolean = false) {
+        // One that is on its way is left alone, and so is what is left of another, until the app begins anew.
+        val busy = synchronized(jobs) { jobs.keys.mapTo(HashSet()) { digest(it).take(32) } }; var room = MOST; var gone = false
+        files.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach { one -> room -= one.listFiles().orEmpty().sumOf { it.length() }; if (one.name in busy) return@forEach; if (room < 0) { one.deleteRecursively(); gone = true } else if (first) one.listFiles().orEmpty().forEach { if (it.name.startsWith(PART)) it.delete() } }
+        if (gone) _changed.update { it + 1 }
+    }
+    /** How much came since that was done the last time. */
+    private val came = AtomicLong()
     /** Of the account that is leaving. */
     fun clear() { synchronized(jobs) { jobs.values.toList() }.forEach { it.cancel() }; files.deleteRecursively() }
 
     companion object {
-        private const val LARGEST = 520_000_000L; private const val MOST = 1_000_000_000L; private const val PART = ".part"
+        private const val LARGEST = 520_000_000L; private const val MOST = 1_000_000_000L; private const val OFTEN = 100_000_000L; private const val PART = ".part"
 
         /** Whoever sends a file picks its name. This way it can't be one of another file. */
         fun digest(name: String) = MessageDigest.getInstance("SHA-256").digest(name.toByteArray()).joinToString("") { "%02x".format(it) }

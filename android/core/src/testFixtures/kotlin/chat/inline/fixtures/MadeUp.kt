@@ -7,6 +7,13 @@ import chat.inline.protocol.BlockCode
 import chat.inline.protocol.BlockContent
 import chat.inline.protocol.BlockDiff
 import chat.inline.protocol.BlockDisclosure
+import chat.inline.protocol.BlockForm
+import chat.inline.protocol.BlockFormField
+import chat.inline.protocol.BlockFormNumber
+import chat.inline.protocol.BlockFormOption
+import chat.inline.protocol.BlockFormSelect
+import chat.inline.protocol.BlockFormText
+import chat.inline.protocol.BlockFormToggle
 import chat.inline.protocol.BlockHeading
 import chat.inline.protocol.BlockList
 import chat.inline.protocol.BlockListItem
@@ -26,6 +33,7 @@ import chat.inline.protocol.BotChatSettingsSection
 import chat.inline.protocol.BotChatSettingsSelect
 import chat.inline.protocol.BotChatSettingsSelectOption
 import chat.inline.protocol.BotChatSettingsToggle
+import chat.inline.protocol.BotCommand
 import chat.inline.protocol.Dialog
 import chat.inline.protocol.DialogNotificationSettings
 import chat.inline.protocol.Document
@@ -71,6 +79,8 @@ class Written {
     fun change(path: String, part: String, more: Int, less: Int) = apply { blocks += Block(diff = BlockDiff(path = range(path), text = range(part), additions = more, deletions = less)) }
     fun table(vararg rows: List<String>) = apply { blocks += Block(table = BlockTable(rows = rows.map { row -> BlockTableRow(row.map(::range)) }, alignments = rows[0].indices.map { if (it == 0) BlockTable.Alignment.ALIGNMENT_LEFT else BlockTable.Alignment.ALIGNMENT_RIGHT })) }
     fun steps(vararg steps: Pair<String, BlockStatus>) = apply { blocks += Block(steps = BlockSteps(steps.map { (words, status) -> BlockStep(text = range(words), status = status) })) }
+    /** Questions to be answered all at once. [inside] adds them, with the words that are theirs. */
+    fun form(id: String, name: String, submit: String? = null, closed: Boolean = false, inside: MutableList<BlockFormField>.((String) -> BlockText) -> Unit) = apply { val title = range(name); val fields = ArrayList<BlockFormField>(); fields.inside(::range); blocks += Block(form = BlockForm(form_id = id, title = title, fields = fields, submit_label = submit, closed = closed)) }
     fun whole() = text.toString() to BlockContent(blocks.toList())
 }
 
@@ -122,7 +132,16 @@ fun madeUpAccount(): PretendServer {
     say(12, 6, work.first, 40) { it.copy(block_content = work.second) }
     fun button(id: String, text: String, look: MessageAction.Style = MessageAction.Style.STYLE_DEFAULT, confirm: MessageActionConfirm? = null) = MessageAction(action_id = id, text = text, callback = MessageActionCallback(), style = look, confirm = confirm)
     say(12, 6, "Shall I put it on main?", 39) { it.copy(actions = MessageActions(listOf(MessageActionRow(listOf(button("yes", "Yes, go ahead", MessageAction.Style.STYLE_PRIMARY), button("no", "Not yet"))), MessageActionRow(listOf(button("drop", "Throw it away", MessageAction.Style.STYLE_DESTRUCTIVE, MessageActionConfirm("Throw it away?", "The change is gone for good."))))))) }
-    server.onPress = { _, action -> MessageActionResponseUi(toast = MessageActionToast(if (action == "yes") "It's on main" else "All right")) }; server.onStop = { server.works(12, 6, AgentRunState.AGENT_RUN_STATE_IDLE) }
+    val ask = Written().text("Two things before I start.").form("start", "How shall I do it?", "Start") { words ->
+        fun option(id: String, name: String, under: String? = null, sketch: String? = null, best: Boolean = false) = BlockFormOption(option_id = id, label = words(name), description = under?.let(words), preview = sketch?.let(words), recommended = best)
+        add(BlockFormField(field_id = "where", header_ = words("Where"), label = words("Where does the height come from?"), description = words("Both work with the messages people have now."), required = true, select = BlockFormSelect(listOf(option("server", "From the server", "It's sent with every message", "message Row {\n  int32 height = 1;\n}", best = true), option("phone", "From the phone", "Measured once and kept", "heights[key] = row.height")), allow_other = true)))
+        add(BlockFormField(field_id = "try", label = words("Where shall I try it?"), select = BlockFormSelect(listOf(option("old", "The slow phone"), option("new", "A new phone"), option("wide", "A tablet")), multiple = true, default_option_ids = listOf("old"))))
+        add(BlockFormField(field_id = "name", label = words("What shall the branch be called?"), required = true, text = BlockFormText(placeholder = "launch/heights", max_length = 40)))
+        add(BlockFormField(field_id = "rounds", label = words("How many rounds?"), number = BlockFormNumber(default_value = 3.0, min = 1.0, max = 10.0, integer = true)))
+        add(BlockFormField(field_id = "draft", label = words("Open it as a draft"), toggle = BlockFormToggle(true)))
+    }.whole()
+    say(12, 6, ask.first, 38) { it.copy(block_content = ask.second) }
+    server.onPress = { _, action -> MessageActionResponseUi(toast = MessageActionToast(when (action) { "yes" -> "It's on main"; "start" -> "Started. I'll write here when it's done."; else -> "All right" })) }; server.onStop = { server.works(12, 6, AgentRunState.AGENT_RUN_STATE_IDLE) }
     read(12) { it.copy(pinned = true, pinned_order = "a2") }
     fun option(id: String, name: String, under: String? = null, off: Boolean = false) = BotChatSettingsSelectOption(id, name, under, off)
     server.settings[12] = BotChatSettingsDocument(1, "1", listOf(
@@ -138,6 +157,8 @@ fun madeUpAccount(): PretendServer {
         )),
     ))
 
+    server.commands[6] = listOf(BotCommand("model", "Choose the model for this chat", 1, "name"), BotCommand("compact", "Shorten what it remembers of this chat", 2), BotCommand("clear", "Begin anew", 3), BotCommand("review", "Look over a change", 4, "what to look at"))
+
     server.chat(11, "Sara Lind", with = sara)
     say(11, 2, "I tried the new build on the train. No signal for half the way and nothing got lost 🎉", 190); say(11, 1, "That's the best thing I've heard all week", 186, liked(2L to "❤️"))
     say(11, 2, "", 90) { it.copy(message = null, media = picture(3, 1200, 1600)) }; say(11, 2, "View from the platform, by the way", 90); say(11, 1, "😍", 88); say(11, 2, "Are you coming tonight?", 4); read(11, new = 1); server.means(11, server.messages(11)[1].first, reaction = true)
@@ -147,6 +168,7 @@ fun madeUpAccount(): PretendServer {
     val shot = say(20, 4, "Here's how it looks with the new spacing", 259) { it.copy(media = picture(1, 1600, 1000)) }
     say(20, 9, "Much calmer. I'd keep the avatars at the bottom of a group, my eye goes there first.", 240, liked(4L to "👍", 2L to "👍", 1L to "👍"))
     val asked = say(20, 7, "Do we still want the name above every group? In small threads everyone knows who is who.", 180) { it.copy(replies = MessageReplies(40, reply_count = 3, has_unread = true, recent_replier_user_ids = listOf(9, 4))) }
+    server.acked(20, shot, 2, 9); server.acked(20, asked, 1)
     say(20, 1, "I'd keep it. New people join all the time.", 176) { it.copy(reply_to_msg_id = asked) }; say(20, 2, "+1", 175)
     say(20, 9, "", 60) { it.copy(message = null, media = MessageMedia(document = MessageDocument(Document(id = 5, file_name = "spacing-notes.pdf", mime_type = "application/pdf", size = 2_400_000, cdn_url = "https://$MADE_UP_PICTURES/spacing-notes.pdf")))) }
     val mentions = "Numbers are in there. @robin can you check the dark one? It's at https://inline.chat/docs"; val meant = say(20, 9, mentions, 58) { it.copy(entities = marks(mentions, "@robin" to MessageEntity.Type.TYPE_MENTION, "https://inline.chat/docs" to MessageEntity.Type.TYPE_URL)) }
@@ -159,7 +181,7 @@ fun madeUpAccount(): PretendServer {
     server.chat(40, "Re: Do we still want the name above every group?", space = 1, parent = 20); server.set(40, info = { it.copy(parent_message_id = asked, emoji = "\uD83C\uDFA8") }); server.members[40] = setOf(1, 4, 7, 9)
     say(40, 9, "Yes. It costs one line and answers a question.", 170); say(40, 4, "Only above the first of a group, though", 168); say(40, 9, "That's what the picture shows 👌", 165); read(40, new = 1) { it.copy(open_ = null) }
 
-    thread(23, "\uD83D\uDCB8", "Server costs", 1, 3, 5); say(23, 3, "Down 18% since we moved the pictures", 330); say(23, 5, "The rest is mostly the database. I'll have a look on Monday.", 320); read(23, new = 1) { it.copy(notification_settings = DialogNotificationSettings(DialogNotificationSettings.Mode.MODE_NONE)) }
+    thread(23, "\uD83D\uDCB8", "Server costs", 1, 3, 5); say(23, 3, "Down 18% since we moved the pictures", 330); say(23, 5, "The rest is mostly the database. I'll have a look on Monday.", 320); server.messages(23).last().first.let { server.acked(23, it, 1, 3) }; read(23, new = 1) { it.copy(notification_settings = DialogNotificationSettings(DialogNotificationSettings.Mode.MODE_NONE)) }
 
     // ---- before ----
 

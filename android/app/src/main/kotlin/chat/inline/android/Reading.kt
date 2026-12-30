@@ -2,6 +2,7 @@ package chat.inline.android
 
 import chat.inline.core.Account
 import chat.inline.core.data.Lines
+import chat.inline.core.data.acks
 import chat.inline.protocol.Message
 import chat.inline.protocol.User
 import chat.inline.timeline.Picture
@@ -44,7 +45,7 @@ internal class Reading(private val account: Account, private val chat: Long) {
             val about = listed.chat.parent_message_id?.let { id -> listed.chat.parent_chat_id?.let { account.quoted(it, setOf(id))[id] } }
             val who = HashSet<Long>()
             for (message in messages + listOfNotNull(about)) {
-                who += message.from_id; message.reactions?.reactions?.forEach { who += it.user_id }; message.replies?.recent_replier_user_ids?.let { who += it }
+                who += message.from_id; message.reactions?.reactions?.forEach { who += it.user_id }; message.acks.forEach { who += it.user_id }; message.replies?.recent_replier_user_ids?.let { who += it }
                 message.fwd_from?.let { who += it.from_id }; message.attachments?.attachments?.forEach { one -> one.external_task?.let { who += it.assigned_user_id } }
             }
             quotes.values.forEach { if (it != null) who += it.from_id }; who -= 0L

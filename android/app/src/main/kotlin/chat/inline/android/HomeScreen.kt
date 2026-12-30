@@ -189,6 +189,7 @@ private fun ChatEntry(item: Item.Chat, kind: Kind, doing: List<Doing>?, inline: 
             add(Choice(right.title, Icons.Unread, onTap = { read() }))
             if (kind != Kind.Archived) add(Choice(words[if (line.pinned) R.string.unpin else R.string.pin], if (line.pinned) Icons.Unpin else Icons.Pin, onTap = { pin() }))
             add(Choice(words[if (line.muted) R.string.unmute else R.string.mute], if (line.muted) Icons.Bell else Icons.Mute) { inline.act { mute(id, !line.muted) } })
+            line.following?.let { following -> add(Choice(words[if (following) R.string.unfollow else R.string.follow], Icons.Follow) { inline.act { follow(id, !following) } }) }
             if (kind == Kind.Archived) add(Choice(words[R.string.unarchive], Icons.Archive, apart = true, onTap = { restore() })) else {
                 add(if (line.open) Choice(words[R.string.close], Icons.Close, apart = true, onTap = { close() }) else Choice(words[R.string.keep_open], Icons.Open, apart = true) { inline.act { open(id, true) } })
                 add(Choice(words[R.string.archive], Icons.Archive, onTap = { archive() }))

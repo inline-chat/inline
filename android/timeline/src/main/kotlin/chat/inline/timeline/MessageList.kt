@@ -5,10 +5,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Parcelable
+import android.os.SystemClock
 import android.view.AbsSavedState
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -23,6 +23,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import chat.inline.ui.Pictures
 import chat.inline.ui.faded
+import chat.inline.ui.rest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -44,6 +45,8 @@ interface TimelineActions {
     /** A finger stays on a message. It is hidden here until [TimelineState.release]. */
     fun hold(held: Held) {}
     fun reply(row: Row) {}
+    /** Tapped twice, where there is nothing that a tap is for. Whether that did something. */
+    fun twice(row: Row): Boolean = false
     fun touch(row: Row, spot: Spot) {}
     /** While several are being picked: this one too, or not any more. */
     fun pick(row: Row) {}
@@ -358,10 +361,10 @@ internal class MessageList(context: Context, private val actions: TimelineAction
             if (asked.add(source to pixels)) work.launch {
                 val what = source to pixels; val got = all.get(source, pixels) != null; if (got) { vain -= what; again() }
                 // Not again with every picture of the screen, when it can't be had or has fewer pixels than it says. Each time later, since some are gone for good.
-                if (all.here(source, pixels) == null) delay(15_000L shl min(vain[what] ?: 0, 5))
+                val back = all.back.value; if (all.here(source, pixels) == null) all.rest(15_000L shl min(vain[what] ?: 0, 5))
                 asked -= what
                 // Those in sight ask for it again when they are drawn.
-                if (!got) { vain[what] = (vain[what] ?: 0) + 1; again() }
+                if (!got) { if (all.back.value == back) vain[what] = (vain[what] ?: 0) + 1 else vain -= what; again() }
             }
             return all.tiny(source)
         }
@@ -390,6 +393,8 @@ internal class MessageList(context: Context, private val actions: TimelineAction
     }
 
     private fun touch(view: RowView, spot: Spot?) { val row = view.measured?.row ?: return; if (picked != null) { if (canBePicked(row)) actions.pick(row) } else if (row.failed) actions.retry(row) else if (spot != null) actions.touch(row, spot) }
+
+    private fun twice(view: RowView): Boolean { val row = view.measured?.row ?: return false; if (picked != null || row.id <= 0 || row.kind != Row.Kind.Message || !actions.twice(row)) return false; view.performHapticFeedback(HapticFeedbackConstants.CONFIRM); return true }
 
     /** A message pulled to the left is answered, or to the right where that is the way back. */
     private inner class Pull : SimpleOnItemTouchListener() {
@@ -436,7 +441,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
     private inner class Rows : Adapter<Holder>() {
         var all = emptyList<Measured>()
         override fun getItemCount() = all.size
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(RowView(parent.context, photos, ::touch, ::hold, under::face) { (row, spot) -> if (picked == null) actions.touch(row, spot) else if (canBePicked(row)) actions.pick(row) }.apply { layoutParams = LayoutParams(-1, -2) })
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(RowView(parent.context, photos, ::touch, ::twice, ::hold, under::face) { (row, spot) -> if (picked == null) actions.touch(row, spot) else if (canBePicked(row)) actions.pick(row) }.apply { layoutParams = LayoutParams(-1, -2) })
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val measured = all[position]; val view = holder.view
             view.drawing = by; view.measured = shown(measured); view.hidden = held == measured.row.key; paces[measured.row.key]?.let { view.letters = it.letters }; mark(view)
@@ -460,7 +465,7 @@ internal fun wentOut(old: List<Row>, new: List<Row>): Boolean {
     return first.here && old.none { it.key == first.key && (!it.failed || first.failed) } && new.indexOfFirst { it.key == last.key } > 0
 }
 
-internal class RowView(context: Context, private val photos: Drawing.Photos, private val onTouch: (RowView, Spot?) -> Unit, private val onHold: (RowView) -> Boolean, /** Whether a face is drawn at that height of the list. */ private val onFace: (Float) -> Boolean, private val onSpot: (Pair<Row, Spot>) -> Unit) : View(context) {
+internal class RowView(context: Context, private val photos: Drawing.Photos, private val onTouch: (RowView, Spot?) -> Unit, private val onTwice: (RowView) -> Boolean, private val onHold: (RowView) -> Boolean, /** Whether a face is drawn at that height of the list. */ private val onFace: (Float) -> Boolean, private val onSpot: (Pair<Row, Spot>) -> Unit) : View(context) {
     var drawing: Drawing? = null
         set(value) { if (field !== value) { field = value; invalidate() } }
     /** While it is on its way to its own size. */
@@ -496,8 +501,12 @@ internal class RowView(context: Context, private val photos: Drawing.Photos, pri
     /** All but the fill of the bubble. */
     fun paint(canvas: Canvas) { measured?.let { drawing?.draw(canvas, it, bubble ?: it.bubble, letters, photos) } }
 
+    /** When the last tap was, and where. */
+    private var last = 0L; private var lastAt = Offset.Zero; private var down = Offset.Zero
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            down = Offset(event.x, event.y)
             val measured = measured ?: return false; val drawing = drawing ?: return false
             if (whole) { spot = null; return super.onTouchEvent(event) }
             spot = drawing.spot(measured, event.x, event.y).takeUnless { it == Spot.Face && !onFace(y + event.y) }
@@ -506,5 +515,9 @@ internal class RowView(context: Context, private val photos: Drawing.Photos, pri
         }
         return super.onTouchEvent(event)
     }
-    override fun performClick(): Boolean { super.performClick(); val at = spot; spot = null; onTouch(this, at); return true }
+    override fun performClick(): Boolean {
+        super.performClick(); val at = spot; spot = null; val now = SystemClock.uptimeMillis()
+        if (at == null && now - last < ViewConfiguration.getDoubleTapTimeout() && (down - lastAt).getDistance() < ViewConfiguration.get(context).scaledDoubleTapSlop && onTwice(this)) { last = 0; return true }
+        last = now; lastAt = down; onTouch(this, at); return true
+    }
 }

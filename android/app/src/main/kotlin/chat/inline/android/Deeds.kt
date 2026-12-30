@@ -9,15 +9,19 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.inline.core.engine.ConnectionLost
+import chat.inline.protocol.BlockForm
 import chat.inline.protocol.Message
 import chat.inline.protocol.MessageAction
 import chat.inline.protocol.MessageActionAlert
+import chat.inline.protocol.MessageFormSubmission
 import chat.inline.protocol.Peer
 import chat.inline.protocol.Video
 import chat.inline.timeline.Live
@@ -165,19 +169,34 @@ internal fun Message.thing(key: Long): Thing? {
     var asking by mutableStateOf<Pair<Row, MessageAction>?>(null)
     var alert by mutableStateOf<MessageActionAlert?>(null)
 
-    fun press(row: Row, id: String) { val action = page()?.message(row)?.actions?.rows.orEmpty().firstNotNullOfOrNull { line -> line.actions.find { it.action_id == id } } ?: return; if (action.confirm != null) asking = row to action else press(row, action) }
+    fun press(row: Row, id: String) { if (id.startsWith(Rows.FORM)) { if (row.key to id !in pressed.value) filling = row to id.removePrefix(Rows.FORM); return }; val action = page()?.message(row)?.actions?.rows.orEmpty().firstNotNullOfOrNull { line -> line.actions.find { it.action_id == id } } ?: return; if (action.confirm != null) asking = row to action else press(row, action) }
     fun press(row: Row, action: MessageAction) {
         asking = null; val message = page()?.message(row) ?: return; val name = row.key to action.action_id
         action.copy_text?.let { copy(context, it.text); if (android.os.Build.VERSION.SDK_INT < 33) scope.launch { core.notices.show(words[R.string.copied]) }; return }
         action.open_url?.let { open(context, it.url); return }
         action.compose?.let { write(it.text); return }
         action.open_link?.let { link -> scope.launch { inline.soon { place(link.peer_id, link.message_id)?.let(go) } }; return }
-        if (action.callback == null || name in pressed.value) return
+        if (action.callback != null) ask(row, message, name, action.action_id, null)
+    }
+
+    /** The form that is being filled in: its row, and its name. */
+    var filling by mutableStateOf<Pair<Row, String>?>(null)
+    private val filled = HashMap<Pair<Long, String>, Filling>()
+    /** What was filled in stays when the sheet is closed. */
+    fun filled(row: Row, form: String) = filled.getOrPut(row.key to form) { Filling() }
+    /** The bot has it, and hasn't answered. */
+    @Composable fun waits(row: Row, form: String): Boolean { val now by pressed.collectAsStateWithLifecycle(); return row.key to Rows.FORM + form in now }
+    fun form(message: Message, id: String): BlockForm? = message.forms().find { it.form_id == id && !it.closed }
+    fun answer(row: Row, message: Message, form: BlockForm, with: MessageFormSubmission) = ask(row, message, row.key to Rows.FORM + form.form_id, form.form_id, with) { filled(row, form.form_id).sent(form); if (filling?.first?.key == row.key) filling = null }
+
+    /** Tells the bot, and waits for what it says to that. */
+    private fun ask(row: Row, message: Message, name: Pair<Long, String>, id: String, form: MessageFormSubmission?, done: () -> Unit = {}) {
+        if (name in pressed.value) return
         pressed.update { it + (name to message) }; val since = System.nanoTime()
         scope.launch {
             // The message says by itself what came of it, often before the bot answers.
             val watch = launch { while (true) { delay(300); val now = page()?.message(row); if (now != null && now !== message && (now.message != message.message || now.actions != message.actions || now.block_content != message.block_content)) { pressed.update { it - name }; break } } }
-            try { account.press(chat, message.id, action.action_id)?.let { core.tell(it, context, (System.nanoTime() - since) / 1_000_000_000) { alert = it } } }
+            try { val answer = account.press(chat, message.id, id, form); done(); answer?.let { core.tell(it, context, (System.nanoTime() - since) / 1_000_000_000) { alert = it } } }
             catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { core.notices.show(words[if (trouble is ConnectionLost) R.string.no_connection else R.string.action_failed]) }
             finally { watch.cancel(); pressed.update { it - name } }
         }

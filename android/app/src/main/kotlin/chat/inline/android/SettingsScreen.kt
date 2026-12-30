@@ -93,7 +93,11 @@ private fun look(dark: Boolean?) = when (dark) { null -> R.string.look_phone; tr
 @Composable
 fun LookScreen(core: Core, way: Way) {
     val words = LocalWords.current; val dark by core.dark.collectAsStateWithLifecycle(); val all = listOf(null, false, true)
-    Cards(words[R.string.look], way::back) { Card { all.forEachIndexed { i, one -> ChoiceRow(words[look(one)], dark == one, i == all.size - 1) { core.dark(one) } } } }
+    val twice by core.twice.collectAsStateWithLifecycle(); val deeds = Core.Twice.entries
+    Cards(words[R.string.look], way::back) {
+        Card { all.forEachIndexed { i, one -> ChoiceRow(words[look(one)], dark == one, i == all.size - 1) { core.dark(one) } } }
+        Card(title = words[R.string.twice]) { deeds.forEachIndexed { i, one -> ChoiceRow(when (one) { Core.Twice.Ack -> words[R.string.ack]; Core.Twice.Reply -> words[R.string.reply]; Core.Twice.Heart -> "❤️"; Core.Twice.ThumbsUp -> "👍"; Core.Twice.Emoji -> words[R.string.more_emoji]; Core.Twice.Nothing -> words[R.string.twice_nothing] }, twice == one, i == deeds.size - 1) { core.twice(one) } } }
+    }
 }
 
 @Composable

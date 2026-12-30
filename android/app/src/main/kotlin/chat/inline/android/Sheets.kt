@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -48,10 +49,13 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import chat.inline.core.data.acks
+import chat.inline.protocol.Message
 import chat.inline.protocol.Reaction
 import chat.inline.protocol.User
 import chat.inline.ui.Empty
 import chat.inline.ui.FaceRow
+import chat.inline.ui.Icon
 import chat.inline.ui.Icons
 import chat.inline.ui.Inline
 import chat.inline.ui.Scrim
@@ -73,7 +77,7 @@ fun Sheet(onClosed: () -> Unit, content: @Composable ColumnScope.(close: () -> U
     Box(Modifier.fillMaxSize()) {
         Scrim({ shown.value.coerceIn(0f, 1f) }) { closing = true }
         Column(
-            Modifier.align(Alignment.BottomCenter).widthIn(max = 560.dp).fillMaxWidth().graphicsLayer { translationY = max(0f, (1 - shown.value) * size.height) + pull }
+            Modifier.align(Alignment.BottomCenter).statusBarsPadding().padding(top = 8.dp).widthIn(max = 560.dp).fillMaxWidth().graphicsLayer { translationY = max(0f, (1 - shown.value) * size.height) + pull }
                 .background(if (Inline.colors.dark) Inline.colors.card else Inline.colors.background, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).pointerInput(Unit) {}.imePadding().navigationBarsPadding(),
         ) {
             Box(Modifier.fillMaxWidth().height(24.dp).draggable(rememberDraggableState { pull = max(0f, pull + it) }, Orientation.Vertical, onDragStopped = { speed -> if (pull > far || speed > 1_500) closing = true else scope.launch { Animatable(pull).animateTo(0f, spring(1f, 700f)) { pull = value } } }), Alignment.Center) {
@@ -88,14 +92,16 @@ fun Sheet(onClosed: () -> Unit, content: @Composable ColumnScope.(close: () -> U
 @Composable
 internal fun WithoutKeyboard() { val focus = LocalFocusManager.current; val keyboard = LocalSoftwareKeyboardController.current; LaunchedEffect(Unit) { focus.clearFocus(); keyboard?.hide() } }
 
-/** Who answered a message with which emoji, the last one first. A tap goes to them. */
+/** Who has seen to a message, and who answered it with which emoji, the last one first. A tap goes to them. */
 @Composable
-internal fun Reactions(all: List<Reaction>, inline: Core.State.SignedIn, onPerson: (Long) -> Unit, onClosed: () -> Unit) = Sheet(onClosed) { close ->
+internal fun Reactions(message: Message, inline: Core.State.SignedIn, onPerson: (Long) -> Unit, onClosed: () -> Unit) = Sheet(onClosed) { close ->
+    // An ack stands here without an emoji.
+    val all = remember(message) { message.acks.map { Reaction(user_id = it.user_id, date = Long.MAX_VALUE) } + message.reactions?.reactions.orEmpty() }
     val words = LocalWords.current; val names by produceState(emptyMap<Long, User>(), all) { inline.account.people.collect { value = inline.account.users(all.mapTo(HashSet()) { it.user_id }) } }; val sorted = remember(all) { all.sortedByDescending { it.date } }
-    Text(words[R.string.reactions], Modifier.padding(start = 20.dp, bottom = 6.dp).semantics { heading() }, Type.title)
+    Text(words[if (message.reactions?.reactions.isNullOrEmpty()) R.string.acks else R.string.reactions], Modifier.padding(start = 20.dp, bottom = 6.dp).semantics { heading() }, Type.title)
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
         itemsIndexed(sorted, key = { _, it -> "${it.user_id} ${it.emoji}" }) { i, one -> val person = names[one.user_id]
-            FaceRow(person?.face() ?: Unknown, words.name(person), side = 20.dp, line = i < sorted.size - 1, onTap = { close(); onPerson(one.user_id) }) { Text(one.emoji, style = Type.title.copy(fontSize = 24.sp, lineHeight = 30.sp)) }
+            FaceRow(person?.face() ?: Unknown, words.name(person), side = 20.dp, line = i < sorted.size - 1, onTap = { close(); onPerson(one.user_id) }) { if (one.emoji.isEmpty()) Icon(Icons.Check, words[R.string.ack], color = Inline.colors.accent) else Text(one.emoji, style = Type.title.copy(fontSize = 24.sp, lineHeight = 30.sp)) }
         }
     }
 }

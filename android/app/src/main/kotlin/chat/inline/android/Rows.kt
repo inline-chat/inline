@@ -3,6 +3,7 @@ package chat.inline.android
 import chat.inline.core.data.Line
 import chat.inline.core.data.Lines
 import chat.inline.core.data.Sending
+import chat.inline.core.data.acks
 import chat.inline.protocol.Message
 import chat.inline.protocol.MessageAction
 import chat.inline.protocol.MessageEntity
@@ -10,6 +11,7 @@ import chat.inline.protocol.MessageFwdHeader
 import chat.inline.protocol.Photo
 import chat.inline.protocol.UrlPreview
 import chat.inline.protocol.User
+import chat.inline.timeline.Acks
 import chat.inline.timeline.Attached
 import chat.inline.timeline.Card
 import chat.inline.timeline.Mark
@@ -76,7 +78,7 @@ class Rows(private val words: Words) {
         around.about?.takeIf { lines.complete }?.let { message ->
             out += Row(-3, kind = Row.Kind.Note, time = words[if (all.isEmpty()) R.string.no_replies else R.string.replies_begin])
             // It is in another chat, where all that can be done with it is.
-            out += row(listOf(Line(ABOUT, message)), pieces(message, around.open[ABOUT].orEmpty()), around, first = true, last = true, words.day(words.times.date(message.date), around.today)).copy(id = 0, ids = emptyList(), quote = null, replies = null, reactions = emptyList(), buttons = emptyList())
+            out += row(listOf(Line(ABOUT, message)), pieces(message, around.open[ABOUT].orEmpty()), around, first = true, last = true, words.day(words.times.date(message.date), around.today)).copy(id = 0, ids = emptyList(), quote = null, reactions = emptyList(), buttons = emptyList(), acks = null, replies = message.chat_id.takeIf { it > 0 }?.let { Replies(it, words[R.string.show_in_chat]) })
         }
         return out
     }
@@ -96,7 +98,7 @@ class Rows(private val words: Words) {
             quote = line.message.reply_to_msg_id?.let { quote(it, line.message, around) }, pictures = items.mapNotNull { picture(it.message, it.key) }, files = items.mapNotNull { file(it.message, it.key) }, cards = items.flatMap { cards(it.message, around) }, buttons = buttons(message),
             reactions = reactions(message, around),
             replies = message.replies?.takeIf { it.reply_count > 0 }?.let { r -> Replies(r.chat_id, words.count(R.plurals.replies, r.reply_count), faces = r.recent_replier_user_ids.take(3).mapNotNull { around.people[it]?.face() }, new = r.has_unread) },
-            here = line.key != line.message.id, ids = items.map { it.message.id }.filter { it > 0 },
+            acks = if (sending == null) acks(message, around) else null, here = line.key != line.message.id, ids = items.map { it.message.id }.filter { it > 0 },
         )
     }
 
@@ -113,6 +115,13 @@ class Rows(private val words: Words) {
 
     private fun reactions(message: Message, around: Around): List<Reaction> = message.reactions?.reactions.orEmpty().groupBy { it.emoji }.map { (emoji, all) ->
         Reaction(emoji, all.size, all.any { it.user_id == around.me }, if (all.size <= 3) all.mapNotNull { around.people[it.user_id]?.face() }.takeIf { it.size == all.size }.orEmpty() else emptyList())
+    }
+
+    private fun acks(message: Message, around: Around): Acks? {
+        val all = message.acks.ifEmpty { return null }; val mine = all.any { it.user_id == around.me }
+        fun name(id: Long) = if (id == around.me) words[R.string.you] else around.people[id].let { it?.first_name?.trim()?.ifEmpty { null } ?: words.name(it) }
+        val some = all.take(if (all.size > 3) 2 else 3).joinToString(", ") { name(it.user_id) }
+        return Acks(all.size, mine, if (all.size > 3) words.with(R.string.acked_by_more, some, all.size - 2) else words.with(R.string.acked_by, some), words[if (mine) R.string.unack else R.string.ack], if (all.size <= 3) all.mapNotNull { around.people[it.user_id]?.face() }.takeIf { it.size == all.size }.orEmpty() else emptyList())
     }
 
     private fun picture(message: Message, key: Long): Picture? {
@@ -147,7 +156,7 @@ class Rows(private val words: Words) {
         row.actions.filter { it.action_id.isNotBlank() && it.text.isNotBlank() && (it.callback != null || it.copy_text != null || it.open_url != null || it.open_link != null || it.compose != null) }.take(8).map {
             Press(it.action_id, it.text.trim(), it.subtitle?.trim()?.ifEmpty { null }, when (it.style) { MessageAction.Style.STYLE_PRIMARY -> Press.Look.Main; MessageAction.Style.STYLE_DESTRUCTIVE -> Press.Look.Danger; else -> Press.Look.Plain })
         }
-    }.filter { it.isNotEmpty() }
+    }.filter { it.isNotEmpty() } + message.forms().filter { !it.closed && it.form_id.isNotBlank() && it.fields.isNotEmpty() }.map { listOf(Press(FORM + it.form_id, words[R.string.form_answer], look = Press.Look.Main)) }
 
     private fun pieces(message: Message, open: Map<Int, Boolean>): List<Piece> {
         val text = message.message.orEmpty(); val marks = marks(message).let { it + written(text, it) }; val media = message.media
@@ -157,7 +166,7 @@ class Rows(private val words: Words) {
         return if (picture(message, 0) != null || file(message, 0) != null) emptyList() else listOf(Piece(words[R.string.unknown_content], Piece.Kind.Small))
     }
 
-    companion object { private const val TOGETHER = 300L; private const val MOST = 10; /** The key of the row with the message that a thread is about. */ const val ABOUT = -2L }
+    companion object { private const val TOGETHER = 300L; private const val MOST = 10; /** The key of the row with the message that a thread is about. */ const val ABOUT = -2L; /** Before the name of a form, for the button that opens it. */ const val FORM = "form " }
 }
 
 internal fun Message.whose() = Whose.Message(chat_id, id)
