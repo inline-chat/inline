@@ -205,10 +205,10 @@ export type SidebarModelOptions = {
   readonly hooks?: SidebarHooks
   /** Start loading a chat that is likely to be opened next. */
   readonly warm?: (chatId: ChatID) => void
-  /** The rows that are closed, as `onClosed` last gave them. */
+  /** The rows that are closed, from what `onClosed` told. */
   readonly closed?: readonly string[]
-  /** A row was opened or closed: keep these for the next start. */
-  readonly onClosed?: (closed: readonly RowKey[]) => void
+  /** These rows were closed, or opened: to keep for the next start. Only what changed, since another tab may have closed others. */
+  readonly onClosed?: (keys: readonly RowKey[], closed: boolean) => void
   /** Item computeds kept for keys no longer listed before the cache is pruned. Default 64. */
   readonly itemCacheSlack?: number
   /**
@@ -550,7 +550,7 @@ export class SidebarModel {
     }
     if (next.size === this.#closed.peek().size) return
     this.#closed.set(next)
-    this.#onClosed?.([...next])
+    this.#onClosed?.(keys, closed)
   }
 
   /** Open every row that `key` is under. */

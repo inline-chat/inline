@@ -61,8 +61,8 @@ describe("the sidebar as a tree", () => {
   })
 
   it("leaves out what is under a closed row, keeps that for the next start, and tells only the rows it concerns", async () => {
-    const kept: (readonly RowKey[])[] = []
-    const { sidebar } = await setup({ onClosed: (closed) => kept.push(closed) })
+    const kept: [readonly RowKey[], boolean][] = []
+    const { sidebar } = await setup({ onClosed: (keys, closed) => kept.push([keys, closed]) })
     let others = 0
     const stop = effect(() => void (sidebar.node(k1).get(), (others += 1)))
     sidebar.setExpanded(f(9), false)
@@ -72,7 +72,7 @@ describe("the sidebar as a tree", () => {
     expect(sidebar.rows.peek()).toEqual([k1, f(9), k4])
     sidebar.setExpanded(f(9), true)
     expect(sidebar.rows.peek()).toEqual([k1, f(9), k2, k3, k4])
-    expect(kept).toEqual([[f(9)], [f(9), k4], [k4]])
+    expect(kept).toEqual([[[f(9)], true], [[k4], true], [[f(9)], false]])
     expect(others).toBe(1)
     stop()
     const next = await setup({ closed: [k4] })

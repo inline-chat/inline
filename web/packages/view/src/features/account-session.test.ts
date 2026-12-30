@@ -147,6 +147,17 @@ describe("AccountSession", () => {
     expect(storage.getItem(key)).toBeNull()
   })
 
+  it("keeps what another tab closed in the sidebar meanwhile", () => {
+    const storage = memoryStorage()
+    const kept = () => storage.getItem(sidebarClosedStorageKey(uid(1)))
+    const [one, two] = [setup({ storage }), setup({ storage })]
+    one.session.sidebar.setExpanded("folder:9" as RowKey, false)
+    two.session.sidebar.setExpanded("dialog:4" as RowKey, false)
+    expect(kept()).toBe("folder:9 dialog:4")
+    one.session.sidebar.setExpanded("folder:9" as RowKey, true)
+    expect(kept()).toBe("dialog:4")
+  })
+
   it("says a chat elsewhere is waiting only for prominent unread outside the sidebar's space", async () => {
     const s = setup()
     const inside = dialogRow(1, { unreadCount: 1, followMode: "following", spaceId: "9" as never })

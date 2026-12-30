@@ -357,7 +357,11 @@ export class AccountSession {
       core: this.core,
       warm: (chatId) => this.chats.warm(chatId),
       closed: this.#kept(sidebarClosedStorageKey(options.userId))?.split(" ") ?? [],
-      onClosed: (closed) => this.#keep(sidebarClosedStorageKey(this.userId), closed.join(" ")),
+      onClosed: (keys, closed) => {
+        const key = sidebarClosedStorageKey(this.userId)
+        const others = (this.#kept(key)?.split(" ") ?? []).filter((other) => !keys.includes(other as RowKey))
+        this.#keep(key, [...others, ...(closed ? keys : [])].join(" "))
+      },
       ...(options.sidebarHooks ? { hooks: options.sidebarHooks } : {}),
     })
     // The badge counts every non-archived chat, not only what the visible
