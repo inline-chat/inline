@@ -77,7 +77,7 @@ pub(crate) fn card(arguments: &Value, agent: &str, shared: bool) -> Result<Doc, 
             // bridge started again.
             field_id: (*name).to_owned(),
             label: Some(builder.span(&text(field, "label", 100).unwrap_or((*name).to_owned()))),
-            required: true,
+            required: field.get("optional").and_then(Value::as_bool) != Some(true),
             kind: Some(proto::block_form_field::Kind::Text(proto::BlockFormText {
                 kind: proto::block_form_text::Kind::Secret as i32,
                 ..Default::default()
@@ -121,14 +121,18 @@ fn is_name(name: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
-/// The names a card still asks for: none once it was answered.
-pub(crate) fn asked(doc: &Doc) -> Vec<String> {
+/// The names a card still asks for, and whether each has to be there: none
+/// once it was answered.
+pub(crate) fn asked(doc: &Doc) -> Vec<(String, bool)> {
     let form = doc.blocks.iter().find_map(|block| match &block.kind {
         Some(Kind::Form(form)) if is_form(&form.form_id) && !form.closed => Some(form),
         _ => None,
     });
     let fields = form.map(|form| form.fields.as_slice()).unwrap_or_default();
-    fields.iter().map(|field| field.field_id.clone()).collect()
+    fields
+        .iter()
+        .map(|field| (field.field_id.clone(), field.required))
+        .collect()
 }
 
 /// The answered card: its title and what came of it.
@@ -159,20 +163,23 @@ pub(crate) fn asked_again(mut doc: Doc, why: &str) -> Doc {
 }
 
 /// Writes each value into a file of its own that only this user can read.
-/// `None` when a value didn't arrive; nothing stays behind then.
+/// `None` when a value that has to be there didn't arrive; nothing stays
+/// behind then.
 pub(crate) fn save(
     folder: &Path,
-    names: &[String],
+    names: &[(String, bool)],
     values: &[FormValue],
 ) -> std::io::Result<Option<Vec<(String, PathBuf)>>> {
     let mut saved: Vec<(String, PathBuf)> = Vec::new();
-    for name in names {
+    for (name, required) in names {
         let value = values.iter().find(|value| value.field_id == *name);
         let value = match value.and_then(|value| value.value.as_ref()) {
-            Some(FormFieldValue::Text(text)) => text.trim(),
+            // A paste can bring a line break along; a space can be meant.
+            Some(FormFieldValue::Text(text)) => text.trim_matches(['\r', '\n']),
             _ => "",
         };
-        let written = match value.is_empty() {
+        let written = match value.trim().is_empty() {
+            true if !required => continue,
             true => Ok(None),
             false => write_private(folder, value).map(Some),
         };
@@ -184,12 +191,13 @@ pub(crate) fn save(
             }
         }
     }
-    Ok(Some(saved))
+    Ok((!saved.is_empty()).then_some(saved))
 }
 
 fn write_private(folder: &Path, value: &str) -> std::io::Result<PathBuf> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
+    let new = !folder.exists();
     let path = folder.join(uuid::Uuid::new_v4().simple().to_string());
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -203,6 +211,19 @@ fn write_private(folder: &Path, value: &str) -> std::io::Result<PathBuf> {
     }
     #[cfg(not(unix))]
     builder.create(folder)?;
+    // A backup would keep what goes after a day.
+    #[cfg(target_os = "macos")]
+    if new {
+        let left_out = std::process::Command::new("/usr/bin/tmutil")
+            .arg("addexclusion")
+            .arg(folder)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if !left_out.is_ok_and(|status| status.success()) {
+            log::warn!(target: "inline::bridge::v2", "Time Machine may keep saved secrets");
+        }
+    }
     let written = options
         .open(&path)
         .and_then(|mut file| file.write_all(value.as_bytes()));
@@ -234,16 +255,21 @@ pub(crate) fn sweep(folder: &Path, now: SystemTime) {
 }
 
 /// What the agent hears: where each value is, never the value.
-pub(crate) fn told(saved: &[(String, PathBuf)]) -> String {
+pub(crate) fn told(names: &[(String, bool)], saved: &[(String, PathBuf)]) -> String {
     let mut text = "Saved. Each value is in a file on this computer for 24 hours:\n".to_owned();
     for (name, path) in saved {
         text.push_str(&format!("- {name}: {}\n", path.display()));
+    }
+    for (name, _) in names {
+        if !saved.iter().any(|(known, _)| known == name) {
+            text.push_str(&format!("- {name}: left empty\n"));
+        }
     }
     let example = saved
         .first()
         .map(|(name, path)| format!("{name}=\"$(cat '{}')\" your-command", path.display()));
     text.push_str(&format!(
-        "Read it inside the command that needs it, such as: {}\nNever print it, and do not write it anywhere else.",
+        "Read it inside the command that needs it, such as: {}\nA file ends without a line break. Never print it, and do not write it anywhere else.",
         example.unwrap_or_default()
     ));
     text

@@ -6506,7 +6506,7 @@ impl Runtime {
             },
         };
         let (told, outcome) = match values {
-            Some(_) => (secrets::told(&saved), "Saved on the computer"),
+            Some(_) => (secrets::told(&names, &saved), "Saved on the computer"),
             None => (secrets::DECLINED.to_owned(), "Declined"),
         };
         // A No gives the agent nothing to do that Stop took away.

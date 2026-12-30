@@ -2209,6 +2209,7 @@ fn input_schema(name: &str) -> Value {
                         "properties": {
                             "name": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
                             "label": {"type": "string", "minLength": 1, "maxLength": 100},
+                            "optional": {"type": "boolean"},
                         },
                         "required": ["name"],
                     },

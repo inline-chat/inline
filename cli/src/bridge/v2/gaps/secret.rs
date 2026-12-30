@@ -89,7 +89,7 @@ fn the_card_says_who_can_read_the_key_and_only_the_owner_fills_it_in() {
 #[tokio::test]
 async fn a_key_goes_into_a_private_file_and_nowhere_else() {
     let (mut runtime, posted, harness, mut cleanup) = asked().await;
-    let submit = submitted(1, Some(&format!(" {KEY}\n")));
+    let submit = submitted(1, Some(&format!("{KEY}\r\n")));
     runtime.handle(&submit).await.unwrap();
     until(|| texts(&harness).len() == 1).await;
     let files = saved_files(&runtime);
@@ -156,7 +156,7 @@ async fn only_the_owner_answers_and_a_lost_key_is_asked_for_again() {
     let edits = posted.lock().unwrap().edits.clone();
     assert!(edits[0].contains(secrets::NOT_RECEIVED), "{edits:?}");
     let again = secrets::asked_again(secrets::card(&wants(), "Fault", false).unwrap(), "Again.");
-    assert_eq!(secrets::asked(&again), ["VERCEL_TOKEN"]);
+    assert_eq!(secrets::asked(&again), [("VERCEL_TOKEN".to_owned(), true)]);
     // It can still be answered.
     runtime.handle(&submitted(1, Some(KEY))).await.unwrap();
     until(|| texts(&harness).len() == 1).await;
@@ -169,13 +169,48 @@ fn a_key_goes_after_a_day() {
         field_id: "KEY".into(),
         value: Some(FormFieldValue::Text(KEY.into())),
     }];
-    let saved = secrets::save(folder.path(), &["KEY".to_owned()], &values);
+    let saved = secrets::save(folder.path(), &[("KEY".to_owned(), true)], &values);
     let path = saved.unwrap().unwrap().remove(0).1;
     let after = |hours: u64| std::time::SystemTime::now() + Duration::from_secs(hours * 3600);
     secrets::sweep(folder.path(), after(23));
     assert!(path.exists());
     secrets::sweep(folder.path(), after(25));
     assert!(!path.exists());
+}
+
+/// A space can belong to a password, and a passphrase can be left empty.
+#[test]
+fn a_value_is_kept_as_typed_and_an_optional_one_can_be_left_out() {
+    let asks = json!({
+        "label": "Mail server",
+        "fields": [{"name": "PASSWORD"}, {"name": "PASSPHRASE", "optional": true}],
+    });
+    let names = secrets::asked(&secrets::card(&asks, "Claude", false).unwrap());
+    let typed = |name: &str, value: &str| FormValue {
+        field_id: name.into(),
+        value: Some(FormFieldValue::Text(value.into())),
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().join("secrets");
+    let saved = secrets::save(&folder, &names, &[typed("PASSWORD", " a b ")]);
+    let saved = saved.unwrap().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(std::fs::read_to_string(&saved[0].1).unwrap(), " a b ");
+    let told = secrets::told(&names, &saved);
+    assert!(told.contains("- PASSPHRASE: left empty"), "{told}");
+    // Without the one that has to be there nothing stays behind.
+    let half = secrets::save(&folder, &names, &[typed("PASSPHRASE", "x")]);
+    assert!(half.unwrap().is_none());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    #[cfg(target_os = "macos")]
+    {
+        let left_out = std::process::Command::new("/usr/bin/tmutil")
+            .arg("isexcluded")
+            .arg(&folder)
+            .output();
+        let said = String::from_utf8(left_out.unwrap().stdout).unwrap();
+        assert!(said.contains("[Excluded]"), "{said}");
+    }
 }
 
 /// Declined after Stop: the card says so, and no turn starts for it.
