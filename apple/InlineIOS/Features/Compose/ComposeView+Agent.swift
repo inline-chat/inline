@@ -143,12 +143,13 @@ extension ComposeView {
   }
 
   func updateAgentReplyTarget() {
-    guard let agentChain, let peerId else { return }
-    let replyID = ChatState.shared.getState(peer: peerId).replyingMessageId
-    let fromID = replyID.flatMap { messageID in
-      try? FullMessage.get(messageId: messageID, chatId: chatId ?? 0)?.message.fromId
-    }
-    agentChain.updateReply(toUserID: fromID)
+    agentChain?.updateReply(toUserID: replyAuthor)
+  }
+
+  /// Who wrote the message this one replies to.
+  var replyAuthor: Int64? {
+    let replyID = peerId.flatMap { ChatState.shared.getState(peer: $0).replyingMessageId }
+    return replyID.flatMap { try? FullMessage.get(messageId: $0, chatId: chatId ?? 0)?.message.fromId }
   }
 
   /// The memory cache first, then the local database, so a DM whose user is

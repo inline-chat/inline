@@ -1217,7 +1217,18 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     }
   }
 
-  func sendMessage(sendMode: MessageSendMode? = nil) {
+  /// The agent this message could wait for. None for what cannot carry a command: an edit, a forward, an album,
+  /// a voice message, or media that isn't ready yet.
+  func agentToWaitFor() -> Int64? {
+    guard let peerId, let agent = AgentQueuedSend.agent(in: peerId),
+          editingMessageId == nil, pendingForward == nil, attachmentItems.count < 2,
+          pendingVideoAttachments.isEmpty, switchingAttachmentIds.isEmpty, !hasActiveAttachmentUploads
+    else { return nil }
+    let (text, entities) = ProcessEntities.fromAttributedString(attributedStringForSend(), threadLinkSpaceId: spaceId)
+    return AgentQueuedSend.canWait(text, entities: entities, replyTo: replyAuthor, for: agent) ? agent : nil
+  }
+
+  func sendMessage(sendMode: MessageSendMode? = nil, afterTurnOf agent: Int64? = nil) {
     commitKeyboardInput()
     textView.resetPastedLinks()
     guard let peerId else { return }
@@ -1244,10 +1255,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     }
 
     let attributedText = attributedStringForSend()
-    let (rawText, extractedEntities) = ProcessEntities.fromAttributedString(
-      attributedText,
-      threadLinkSpaceId: spaceId
-    )
+    let typed = ProcessEntities.fromAttributedString(attributedText, threadLinkSpaceId: spaceId)
+    let (rawText, extractedEntities) = AgentQueuedSend.message(typed.text, entities: typed.entities, for: agent)
     let hasText = !rawText.isEmpty
     let attachmentItemsSnapshot = attachmentItems
     let hasAttachmentItems = !attachmentItemsSnapshot.isEmpty
@@ -1320,7 +1329,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
       hasWindow: window != nil,
       isEmojiOnlyText: rawText.containsOnlyEmojis
     )
-    let shouldAttemptSendAnimation = SendMessageAnimationFeatureGate.shouldAttemptTextSend(
+    // With the command in front, the text isn't the one that would fly out of the composer.
+    let shouldAttemptSendAnimation = agent == nil && SendMessageAnimationFeatureGate.shouldAttemptTextSend(
       sendAnimationEligibility
     )
     SendMessageAnimationDiagnostics.event(

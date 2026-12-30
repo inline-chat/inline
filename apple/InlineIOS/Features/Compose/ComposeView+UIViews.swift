@@ -227,7 +227,16 @@ extension ComposeView {
         self?.sendMessage(sendMode: .modeSilent)
       }
     )
-    button.menu = UIMenu(children: [silentAction])
+    // Asked each time it opens: whether an agent works changes while the button shows.
+    let afterTurn = UIDeferredMenuElement.uncached { [weak self] done in
+      guard let self, let agent = agentToWaitFor() else { return done([]) }
+      done([UIAction(
+        title: String(localized: "Send after this turn"),
+        image: UIImage(systemName: "clock"),
+        handler: { [weak self] _ in self?.sendMessage(afterTurnOf: agent) }
+      )])
+    }
+    button.menu = UIMenu(children: [silentAction, afterTurn])
     button.showsMenuAsPrimaryAction = false
 
     button.configurationUpdateHandler = { [weak button] _ in
