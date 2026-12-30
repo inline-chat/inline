@@ -16,8 +16,8 @@ use inline_agent_bridge::harness::{
     InteractionKind, InteractionResponse, Item, ItemBody, ItemDelta, ItemId, ItemKind, ItemStatus,
     ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice, NoticeLevel, OpError, QuestionForm,
     RunState, TURN_STOPPED_NOTICE, TokenUsage, TurnPhase, UnavailableMcpServer, UsageUpdate,
-    UserId, WaitingOn, elicitation_answer, elicitation_decisions, elicitation_form,
-    elicitation_is_message_only,
+    UserId, WaitingOn, elicitation_answer, elicitation_form, elicitation_is_message_only,
+    link_decisions,
 };
 use inline_agent_bridge::{
     AgentMessagePhase, DriverSettingOption, PlanStep, PlanStepStatus, TurnId, TurnOutcome,
@@ -1221,13 +1221,14 @@ impl CodexMapper {
                     None => return self.cancel_dialog(id, method, params),
                 },
                 Some("url") => {
-                    let decisions = elicitation_decisions();
+                    let decisions = link_decisions();
                     (
                         InteractionKind::Approval {
-                            subject: ApprovalSubject::Other {
+                            subject: ApprovalSubject::Link {
                                 title: string(params.get("message"))
                                     .unwrap_or_else(|| "Open a link to continue".to_owned()),
-                                detail: string(params.get("url")),
+                                url: string(params.get("url")).unwrap_or_default(),
+                                server: string(params.get("serverName")),
                             },
                             decisions: decisions.clone(),
                         },
@@ -3119,6 +3120,37 @@ mod tests {
         assert_eq!(
             respond(&mut mapper, "12", "decline"),
             json!({"action": "decline", "content": null})
+        );
+    }
+
+    #[test]
+    fn a_link_an_mcp_server_asks_to_open_is_a_card() {
+        let mut mapper = CodexMapper::new("thread-1");
+        let (subject, decisions) = approval_of(mapper.server_request(
+            &json!(13),
+            "mcpServer/elicitation/request",
+            &json!({
+                "threadId": "thread-1",
+                "turnId": "turn-1",
+                "serverName": "stripe",
+                "mode": "url",
+                "message": "Confirm the payout",
+                "url": "https://dashboard.stripe.com/confirm/9f2",
+                "elicitationId": "e1"
+            }),
+        ));
+        assert_eq!(
+            subject,
+            ApprovalSubject::Link {
+                title: "Confirm the payout".to_owned(),
+                url: "https://dashboard.stripe.com/confirm/9f2".to_owned(),
+                server: Some("stripe".to_owned()),
+            }
+        );
+        assert_eq!(decisions[0].label, "Continue");
+        assert_eq!(
+            respond(&mut mapper, "13", "accept"),
+            json!({"action": "accept"})
         );
     }
 

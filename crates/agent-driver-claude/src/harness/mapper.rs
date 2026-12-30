@@ -17,7 +17,7 @@ use inline_agent_bridge::harness::{
     ItemStatus, ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice, NoticeLevel, OpError,
     QuestionForm, QueueEntryId, QueuedInput, RunState, TokenUsage, TurnPhase, UnavailableMcpServer,
     UsageUpdate, UserId, WaitingOn, elicitation_answer, elicitation_decisions, elicitation_form,
-    elicitation_is_message_only,
+    elicitation_is_message_only, link_decisions,
 };
 use inline_agent_bridge::{
     AgentMessagePhase, DriverSettingOption, DriverUsageWindow, PlanStep, PlanStepStatus, TurnId,
@@ -1877,11 +1877,17 @@ fn elicitation(raw: &Value, schema: Option<&Value>) -> Option<(InteractionKind, 
     };
     match raw["mode"].as_str() {
         Some("url") => {
-            let url = raw["url"].as_str()?;
-            Some(approval(
-                message.unwrap_or("Open a link to continue"),
-                from(Some(url)),
-            ))
+            let decisions = link_decisions();
+            let subject = ApprovalSubject::Link {
+                title: message.unwrap_or("Open a link to continue").to_owned(),
+                url: raw["url"].as_str()?.to_owned(),
+                server: server.map(str::to_owned),
+            };
+            let kind = InteractionKind::Approval {
+                subject,
+                decisions: decisions.clone(),
+            };
+            Some((kind, decisions))
         }
         None | Some("form") if elicitation_is_message_only(schema) => {
             Some(approval(message?, from(None)))
@@ -3428,17 +3434,19 @@ mod tests {
                     "message": "Sign in to Linear", "url": "https://linear.app/oauth",
                     "elicitation_id": "x"}),
             );
-            let InteractionKind::Approval {
-                subject: ApprovalSubject::Other { title, detail },
-                decisions,
-            } = kind
-            else {
+            let InteractionKind::Approval { subject, decisions } = kind else {
                 panic!("{kind:?}");
             };
-            assert_eq!(title, "Sign in to Linear");
-            let detail = detail.unwrap();
-            assert!(detail.contains("https://linear.app/oauth") && detail.contains("linear MCP"));
-            assert_eq!(decisions.len(), 3);
+            assert_eq!(
+                subject,
+                ApprovalSubject::Link {
+                    title: "Sign in to Linear".into(),
+                    url: "https://linear.app/oauth".into(),
+                    server: Some("linear".into()),
+                }
+            );
+            let labels: Vec<_> = decisions.iter().map(|it| it.label.as_str()).collect();
+            assert_eq!(labels, ["Continue", "Continue without it", "Cancel"]);
             assert_eq!(mapper.pending_interactions().len(), 1);
             let response = answered(
                 &mut mapper,

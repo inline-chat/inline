@@ -6072,19 +6072,26 @@ pub(crate) fn card_actions(
         .iter()
         .enumerate()
         .filter_map(|(index, action)| {
-            let data = serde_json::to_vec(&ActionData::Decision {
-                i: interaction.to_string(),
-                d: action.decision.clone(),
-            })
-            .ok()?;
+            let does = match &action.opens {
+                Some(url) => {
+                    let url = url.clone();
+                    proto::message_action::Action::OpenUrl(proto::MessageActionOpenUrl { url })
+                }
+                None => {
+                    let data = serde_json::to_vec(&ActionData::Decision {
+                        i: interaction.to_string(),
+                        d: action.decision.clone(),
+                    })
+                    .ok()?;
+                    proto::message_action::Action::Callback(proto::MessageActionCallback { data })
+                }
+            };
             Some(proto::MessageActionRow {
                 actions: vec![proto::MessageAction {
                     // The approval block names its buttons by these ids.
                     action_id: super::blocks::action_id(index),
                     text: button_text(&action.label),
-                    action: Some(proto::message_action::Action::Callback(
-                        proto::MessageActionCallback { data },
-                    )),
+                    action: Some(does),
                     style: action_style(action.style) as i32,
                     required_grant: proto::AgentGrantRequirement::Approve as i32,
                     ..Default::default()
@@ -6416,6 +6423,7 @@ mod tests {
             decision: "d".into(),
             label: label.clone(),
             style: ActionStyle::Default,
+            opens: None,
         };
         assert_eq!(long_labels(&[action]), [label]);
         assert_eq!(button_text("Approve"), "Approve");
@@ -6485,6 +6493,7 @@ mod tests {
                 decision: "accept".into(),
                 label: "Yes".into(),
                 style: ActionStyle::Primary,
+                opens: None,
             }],
         )
         .unwrap();

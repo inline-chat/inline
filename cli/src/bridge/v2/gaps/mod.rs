@@ -176,3 +176,5 @@ fn question(id: &str, prompts: &[&str]) -> Event {
 }
 
 mod form;
+
+mod link;

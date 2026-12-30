@@ -129,6 +129,8 @@ pub(crate) struct CardAction {
     pub decision: String,
     pub label: String,
     pub style: ActionStyle,
+    /// The page it opens for whoever presses it, instead of deciding.
+    pub opens: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2769,6 +2771,16 @@ fn row_detail(builder: &mut DocBuilder, body: &ItemBody, delta: &str, folder: Op
 fn card_actions(subject: &ApprovalSubject, decisions: &[Decision]) -> Vec<CardAction> {
     match subject {
         ApprovalSubject::Plan { .. } => blocks::plan_proposal::actions(decisions),
+        ApprovalSubject::Link { url, .. } => {
+            let open = blocks::approval::web_page(url).map(|page| CardAction {
+                decision: String::new(),
+                label: format!("Open {}", page.host_str().unwrap_or_default()),
+                style: ActionStyle::Default,
+                opens: Some(page.into()),
+            });
+            let decisions = decisions.iter().map(card_action);
+            open.into_iter().chain(decisions).collect()
+        }
         _ => decisions.iter().map(card_action).collect(),
     }
 }
@@ -2782,6 +2794,7 @@ pub(crate) fn card_action(decision: &Decision) -> CardAction {
             DecisionKind::Cancel | DecisionKind::DeclineAndRemember => ActionStyle::Destructive,
             _ => ActionStyle::Default,
         },
+        opens: None,
     }
 }
 
@@ -2813,11 +2826,11 @@ fn closed_card(
             InteractionKind::Approval {
                 subject, decisions, ..
             },
-        ) => decisions
-            .iter()
-            .zip(card_actions(subject, decisions))
-            .find(|(candidate, _)| &candidate.id == decision)
-            .map(|(candidate, action)| (candidate.kind, action.label)),
+        ) => card_actions(subject, decisions)
+            .into_iter()
+            .find(|action| action.decision == decision.as_str())
+            .zip(decisions.iter().find(|candidate| &candidate.id == decision))
+            .map(|(action, candidate)| (candidate.kind, action.label)),
         _ => None,
     };
     let (state, user, resolution) = match by {

@@ -486,6 +486,9 @@ impl Posted {
                 Some(proto::message_action::Action::Callback(callback)) => {
                     (action.text, callback.data)
                 }
+                Some(proto::message_action::Action::OpenUrl(open)) => {
+                    (action.text, open.url.into_bytes())
+                }
                 other => panic!("not a button of ours: {other:?}"),
             })
             .collect();
