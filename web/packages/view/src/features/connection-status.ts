@@ -4,8 +4,9 @@
  * (`RealtimeV2/Realtime/RealtimeState.swift`):
  *
  * - On cold start (the connection has never reached `connected` or
- *   `updating` in this session) a connecting state shows at once.
- * - After that, a connecting state shows only once it has lasted 1 s; a
+ *   `updating` in this session) a connecting state shows at once, when there
+ *   is nothing else to look at: this device has none of the chats yet.
+ * - After that, and at once with the chats on the device, a connecting state shows only once it has lasted 1 s; a
  *   reconnect that finishes sooner shows nothing.
  * - While shown, a change between connecting states shows at once, and
  *   `connected` hides it at once (the Mac hide delay is 0).
@@ -45,6 +46,8 @@ export interface ConnectionDisplay {
 export const createConnectionDisplay = (options: {
   readonly connection: ReadSignal<ConnectionState | undefined>
   readonly clock: Clock
+  /** The chats are on this device, so a start shows them and need not say what else it does. Default: they are not. */
+  readonly hasChats?: () => boolean
   readonly reconnectDelayMs?: number
 }): ConnectionDisplay => {
   const { clock } = options
@@ -69,7 +72,7 @@ export const createConnectionDisplay = (options: {
     } else if (displayed.peek() !== undefined) {
       displayed.set(state)
     } else if (showTimer === undefined) {
-      const wait = reachedConnected ? delay : 0
+      const wait = reachedConnected || options.hasChats?.() ? delay : 0
       if (wait <= 0) {
         displayed.set(state)
       } else {

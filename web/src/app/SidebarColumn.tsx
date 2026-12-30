@@ -77,9 +77,9 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           onFiles={(item, files) => props.shell.attachments.forChat(item.chatId).add(files)}
         />
       </div>
+      <SidebarStatus shell={props.shell} overList />
       {/* Between the list and the buttons, where the Mac's is: the list ends above it. */}
       <NowPlayingPlayer model={props.shell.nowPlaying} />
-      <SidebarStatus shell={props.shell} />
       <FolderDialog editor={props.shell.folderEditor} />
       <Footer services={props.services} shell={props.shell} />
     </nav>

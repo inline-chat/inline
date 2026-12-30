@@ -16,7 +16,7 @@ describe("the line above the sidebar's buttons", () => {
   })
 
   it("names the connection state the display rule lets through", () => {
-    expect(sidebarNotice({ kind: "header" }, "waitingForNetwork", { kind: "offline" })).toEqual({ text: "Waiting for network…" })
+    expect(sidebarNotice({ kind: "header" }, "waitingForNetwork", { kind: "offline" })).toEqual({ text: "Waiting for network…", passing: true })
   })
 
   it("offers a retry for chats that stopped updating, and stays quiet when a retry cannot help", () => {

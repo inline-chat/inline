@@ -5,10 +5,10 @@ import { manualTime, signal } from "@inline/reactive"
 import { chatSubtitle, createConnectionDisplay, sessionStatus } from "./connection-status"
 import { coreResource } from "./test-support"
 
-const setup = () => {
+const setup = (hasChats?: () => boolean) => {
   const time = manualTime()
   const connection = signal<ConnectionState | undefined>(undefined)
-  const display = createConnectionDisplay({ connection, clock: time })
+  const display = createConnectionDisplay({ connection, clock: time, ...(hasChats ? { hasChats } : {}) })
   return { time, connection, display, shown: () => display.displayed.peek() }
 }
 
@@ -22,6 +22,25 @@ describe("connection display", () => {
     expect(s.shown()).toBe("updating")
     s.connection.set("connected")
     expect(s.shown()).toBeUndefined()
+  })
+
+  it("a start with the chats on the device says nothing unless it takes longer than 1 s", () => {
+    const quick = setup(() => true)
+    quick.connection.set("connecting")
+    quick.time.advance(600)
+    quick.connection.set("updating")
+    quick.time.advance(300)
+    expect(quick.shown()).toBeUndefined()
+    quick.connection.set("connected")
+    quick.time.advance(2_000)
+    expect(quick.shown()).toBeUndefined()
+
+    const slow = setup(() => true)
+    slow.connection.set("connecting")
+    slow.time.advance(600)
+    slow.connection.set("updating")
+    slow.time.advance(400)
+    expect(slow.shown()).toBe("updating")
   })
 
   it("shows a reconnect only after it has lasted 1 s", () => {

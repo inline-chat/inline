@@ -319,6 +319,10 @@ export class AccountSession {
     this.#display = createConnectionDisplay({
       connection: computed(() => this.coreResource.get()?.connection),
       clock: options.clock,
+      hasChats: () => {
+        const core = this.coreResource.peek()
+        return core?.phase === "ready" && core.firstLoad === undefined
+      },
     })
     this.connection = this.#display.displayed
     this.status = sessionStatusSignal(this.coreResource, this.#display)

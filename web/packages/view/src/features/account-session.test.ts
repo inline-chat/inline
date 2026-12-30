@@ -56,9 +56,9 @@ describe("AccountSession", () => {
   it("derives the user-facing status from the core resource with the reconnect delay", async () => {
     const s = setup()
     expect(s.session.status.peek()).toBe("starting")
-    s.endpoint.patch({ resources: [{ sub: s.coreSub, value: coreResource({ connection: "connecting" }) }] })
+    s.endpoint.patch({ resources: [{ sub: s.coreSub, value: coreResource({ connection: "connecting", firstLoad: "loading" }) }] })
     await s.flush()
-    // Cold start: shown at once.
+    // The first start on a device: shown at once.
     expect(s.session.status.peek()).toBe("connecting")
     s.endpoint.patch({ resources: [{ sub: s.coreSub, value: coreResource() }] })
     await s.flush()
