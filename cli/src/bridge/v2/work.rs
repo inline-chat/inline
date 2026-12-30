@@ -198,14 +198,36 @@ pub(crate) struct Agent {
     /// What inputs that wait say since their messages were edited. Kept here,
     /// so a work that is busy opening its session still sends the newest.
     pub revised: std::sync::Mutex<HashMap<InputId, Revised>>,
+    /// Deleted after the agent was handed them: they don't run if it gives
+    /// them back unread.
+    pub taken_back: std::sync::Mutex<HashSet<InputId>>,
 }
 
 impl Agent {
     pub(crate) fn revise(&self, id: InputId, revised: Revised) {
+        self.taken_back
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&id);
         self.revised
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(id, revised);
+    }
+
+    /// The message behind an input the agent was handed was deleted.
+    pub(crate) fn take_back(&self, id: InputId) {
+        self.taken_back
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id);
+    }
+
+    fn was_taken_back(&self, id: &InputId) -> bool {
+        self.taken_back
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(id)
     }
 
     fn revision(&self, id: &InputId) -> Option<Revised> {
@@ -1553,13 +1575,13 @@ impl Actor {
                 revised.apply(input);
             }
             self.release_held().await;
-        } else if !self
-            .agent
-            .ledger
-            .get(id.as_str())
-            .is_ok_and(|record| record.is_some_and(|record| record.state == InputState::Received))
-        {
-            // Too late, unless its files still download.
+        } else if !self.agent.ledger.get(id.as_str()).is_ok_and(|record| {
+            record.is_some_and(|record| {
+                matches!(record.state, InputState::Received | InputState::Sent)
+            })
+        }) {
+            // Too late, unless its files still download or the agent gives it
+            // back unread.
             self.agent.revision(&id);
         }
     }
@@ -2713,6 +2735,12 @@ impl Actor {
     /// An input whose delivery was unknown is settled by the session: it ran.
     async fn settled(&mut self, input: &InputId) {
         self.answer_replies.remove(input);
+        self.agent.revision(input);
+        self.agent
+            .taken_back
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(input);
         if let Some(uncertain) = self.uncertain.remove(input)
             && uncertain.restarted
         {
@@ -4055,7 +4083,11 @@ impl Actor {
                 }
                 // It runs next, as in the agent's own app.
                 InputFact::Unread => {
-                    if self.inputs.contains_key(id) {
+                    if self.agent.was_taken_back(id) {
+                        self.mark(id, InputState::Discarded);
+                        self.forget_input(id);
+                        self.settled(id).await;
+                    } else if self.inputs.contains_key(id) {
                         self.wait(id, true);
                     }
                 }

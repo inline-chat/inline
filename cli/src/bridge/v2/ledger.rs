@@ -73,6 +73,12 @@ impl InputState {
         matches!(self, Self::Received | Self::Pending)
     }
 
+    /// The agent may have it, and has not shown reading it: a Stop can give
+    /// it back.
+    pub(crate) fn unread(self) -> bool {
+        self.waits() || self == Self::Sent
+    }
+
     /// The input reached a state that needs nothing more from the bridge.
     pub(crate) fn is_settled(self) -> bool {
         matches!(
@@ -320,8 +326,8 @@ impl Ledger {
         record(&connection, input_id)
     }
 
-    /// What a message gave the agent that no harness has yet.
-    pub(crate) fn waiting(
+    /// What a message gave the agent that it has not shown reading yet.
+    pub(crate) fn unread(
         &self,
         chat_id: i64,
         message_id: i64,
@@ -329,7 +335,7 @@ impl Ledger {
         let connection = self.connection.lock().expect("ledger poisoned");
         let mut statement = connection.prepare(
             "SELECT input_id, chat_id, message_id, sender_user_id, state FROM v2_inputs
-             WHERE state IN ('received', 'pending') AND chat_id = ?1 AND message_id = ?2",
+             WHERE state IN ('received', 'pending', 'sent') AND chat_id = ?1 AND message_id = ?2",
         )?;
         let rows = statement.query_map([chat_id, message_id], row_record)?;
         rows.filter_map(Result::transpose).collect()

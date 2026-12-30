@@ -783,6 +783,7 @@ impl Runtime {
             decisions: std::sync::Mutex::new(HashSet::new()),
             left: std::sync::Mutex::new(HashSet::new()),
             revised: std::sync::Mutex::new(HashMap::new()),
+            taken_back: std::sync::Mutex::new(HashSet::new()),
         });
         Ok(Self {
             config,
@@ -1314,7 +1315,13 @@ impl Runtime {
         if let Some(message) = held {
             self.discard(&message)?;
         }
-        for record in self.agent.ledger.waiting(chat_id, message_id)? {
+        for record in self.agent.ledger.unread(chat_id, message_id)? {
+            if record.state == InputState::Sent {
+                if let Ok(id) = InputId::new(&record.input_id) {
+                    self.agent.take_back(id);
+                }
+                continue;
+            }
             self.cancel_voice_hold(&record.input_id);
             let work = self.agent.ledger.input_work(&record.input_id, chat_id)?;
             // At once: its work may still be busy opening the session.
@@ -1328,11 +1335,10 @@ impl Runtime {
         Ok(())
     }
 
-    /// Whether a message was taken as input that no harness has yet.
-    fn waits(&self, chat_id: i64, message_id: i64) -> rusqlite::Result<bool> {
+    /// How far a message got that was taken as input.
+    fn input_state(&self, chat_id: i64, message_id: i64) -> rusqlite::Result<Option<InputState>> {
         let id = input_id(self.config.bot_user_id, chat_id, message_id, "direct");
-        let record = self.agent.ledger.get(&id)?;
-        Ok(record.is_some_and(|record| record.state.waits()))
+        Ok(self.agent.ledger.get(&id)?.map(|record| record.state))
     }
 
     /// A message that waits came again: the agent reads it as it is now.
@@ -3931,7 +3937,9 @@ impl Runtime {
         // for. One that became a command goes on below.
         if widget_call.is_none()
             && group.command().is_none_or(|(name, _)| name == "queue")
-            && self.waits(chat_id, group.message_id)?
+            && self
+                .input_state(chat_id, group.message_id)?
+                .is_some_and(InputState::unread)
         {
             let required = match group.command() {
                 Some(_) => Operation::Queue,
@@ -4199,7 +4207,10 @@ impl Runtime {
         // it is edited or updated (creating a reply thread updates its
         // parent), and must not run again: a second `/new` returned the same
         // thread and replaced its starting work.
-        let waits = widget_call.is_none() && self.waits(chat_id, group.message_id)?;
+        let input = self
+            .input_state(chat_id, group.message_id)?
+            .filter(|_| widget_call.is_none());
+        let waits = input.is_some_and(InputState::waits);
         if let Some((name, _)) = group.command()
             && name != "queue"
         {
@@ -4267,7 +4278,7 @@ impl Runtime {
             }
         }
         let typed = super::intake::as_typed(message, group);
-        if waits
+        if input.is_some_and(InputState::unread)
             && matches!(
                 group.command(),
                 Some((

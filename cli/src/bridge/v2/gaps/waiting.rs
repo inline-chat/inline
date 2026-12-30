@@ -256,3 +256,30 @@ async fn a_message_edited_while_its_chat_waits_runs_as_it_reads_now() {
     until(|| texts(&harness).len() == 3).await;
     assert_eq!(texts(&harness), ["elsewhere", "use staging", "then this"]);
 }
+
+/// The agent took it into its turn and gives it back unread at a Stop: it runs
+/// next as it reads by then, or not at all once it was deleted.
+#[tokio::test]
+async fn one_the_agent_gives_back_unread_runs_as_it_reads_now() {
+    for (change, runs) in [
+        (edited(801, "use staging"), vec!["use staging"]),
+        (deleted(801), vec![]),
+    ] {
+        let (backend, _posted, harness, ledger, _stop, _cleanup) = turn_running(true).await;
+        turn_started(&harness, &input_id(2, 9, 800, "direct"));
+        backend.push_event_batch(vec![typed(9, 801, "use production")]);
+        until(|| texts(&harness).len() == 2).await;
+        until(|| state_of(&ledger, 801) == Some(InputState::Sent)).await;
+        let unread = received(&harness)[1].id.clone();
+        *harness.session.unread.lock().unwrap() = vec![unread];
+        backend.push_event_batch(vec![change, typed(9, 802, "/stop")]);
+        until(|| harness.session.stops.lock().unwrap().len() == 1).await;
+        let expected = 2 + runs.len();
+        until(|| texts(&harness).len() == expected).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(texts(&harness)[2..], runs);
+        if runs.is_empty() {
+            assert_eq!(state_of(&ledger, 801), Some(InputState::Discarded));
+        }
+    }
+}
