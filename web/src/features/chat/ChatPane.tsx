@@ -403,6 +403,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       reactionEntries: (rowId, emoji) => reactorEntries(messageRow(rowId)?.reactions?.find((reaction) => reaction.emoji === emoji), { ...people, when }),
       ackEntries: (rowId) => ackEntries(messageRow(rowId)?.acks, people),
       previewEntries: (rowId, key) => previewMenu.entries(rowId, key),
+      onPreviewNear: (rowId) => previewMenu.followRole(rowId),
       onEmojiClick: (rowId, emoji) => {
         if (shell.messageActions.addReaction(rowId, emoji)) shell.emoji.services.usage.recordReaction(emoji)
       },

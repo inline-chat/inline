@@ -20,7 +20,7 @@ afterEach(() => {
   for (const stop of stops.splice(0).reverse()) stop()
 })
 
-const setup = async (preview: Partial<UrlPreviewAttachment>, options: { row?: Partial<MessageRow>; chat?: Partial<ChatRow>; role?: MemberRole } = {}) => {
+const setup = async (preview: Partial<UrlPreviewAttachment>, options: { row?: Partial<MessageRow>; chat?: Partial<ChatRow>; role?: MemberRole; late?: boolean } = {}) => {
   const t = testHarness({ me })
   t.core.setChat({ kind: "chat", id: chatId, title: "Launch", spaceId, ...options.chat })
   if (options.role) t.core.setSpaceMembers(spaceId, [{ userId: me, role: options.role }])
@@ -37,7 +37,10 @@ const setup = async (preview: Partial<UrlPreviewAttachment>, options: { row?: Pa
   await t.flush()
   const [openExternal, copy, openMedia] = [vi.fn(), vi.fn(), vi.fn()]
   const menu = new LinkPreviewMenu({ session, openExternal, copy, openMedia })
-  const entries = computed(() => menu.entries(row.id, "preview:70"))
+  if (!options.late) menu.followRole(row.id)
+  await t.flush()
+  const open = () => computed(() => menu.entries(row.id, "preview:70"))
+  const entries = open()
   // As the open menu reads it.
   const stop = effect(() => void entries.get())
   await t.flush()
@@ -47,12 +50,12 @@ const setup = async (preview: Partial<UrlPreviewAttachment>, options: { row?: Pa
     session.dispose()
     t.dispose()
   })
-  const labels = () => entries.peek().map((entry: MenuEntry) => (entry.type === "separator" ? "-" : entry.label))
+  const labels = (of = entries) => of.peek().map((entry: MenuEntry) => (entry.type === "separator" ? "-" : entry.label))
   const choose = (id: string) => {
     const entry = entries.peek().find((each) => each.id === id)
     if (entry?.type === "item") entry.onSelect?.()
   }
-  return { t, row, labels, choose, openExternal, copy, openMedia, intents: () => t.core.intents.map(({ intent }) => intent) }
+  return { t, menu, row, open, labels, choose, openExternal, copy, openMedia, intents: () => t.core.intents.map(({ intent }) => intent) }
 }
 
 it("opens and copies the link, and removes the card from a message of one's own", async () => {
@@ -87,6 +90,20 @@ it("lets the space's admins turn a site's previews off, in its threads", async (
   expect((await setup({}, { row: other, role: "member" })).labels()).toEqual(none)
   expect((await setup({}, { row: other, role: "owner", chat: { spaceId: undefined } as never })).labels()).toEqual(none)
   expect((await setup({ url: "https://example.com:8080/a" }, { row: other, role: "owner" })).labels()).toEqual(none)
+})
+
+it("keeps its entries in their places when the viewer's role comes while it is open", async () => {
+  const s = await setup({}, { role: "admin", late: true })
+  const without = ["Open Link", "Copy Link", "-", "Remove"]
+  expect(s.labels()).toEqual(without)
+  s.menu.followRole(s.row.id)
+  await s.t.flush()
+  expect(s.labels()).toEqual(without)
+  expect(s.labels(s.open())).toEqual(["Open Link", "Copy Link", "-", "Never Show Previews for www.example.com", "-", "Remove"])
+})
+
+it("leaves a message being sent without what needs the server", async () => {
+  expect((await setup({}, { role: "admin", row: { state: "sending" } })).labels()).toEqual(["Open Link", "Copy Link"])
 })
 
 it("leaves a preview without a safe link to the message's menu", async () => {

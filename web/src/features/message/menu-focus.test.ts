@@ -19,8 +19,10 @@ const setup = () => {
   row.setAttribute(MESSAGE_ROW_ATTRIBUTE, "7:1")
   row.tabIndex = -1
   const text = element("p", row)
+  const near: string[] = []
   const controller = new MessageActionsController({
     actionsFor: () => [{ id: "copy", label: "Copy Text", enabled: true, run: () => {} }],
+    onPreviewNear: (rowId) => near.push(rowId),
     previewEntries: (_rowId, key) => (key === "preview:7" ? [{ type: "item", id: "openLink", label: "Open Link" }] : []),
     reactionEntries: (_rowId, emoji) => (emoji === "👍" ? [{ type: "item", id: "2", label: "Theo" }] : []),
   })
@@ -45,7 +47,7 @@ const setup = () => {
     more.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
     controller.openMenu("7:1", { x: 10, y: 10, width: 24, height: 24 }, { button: more })
   }
-  return { composer, list, row, controller, menu: menu.menu, press, rightClick, clickMore }
+  return { composer, list, row, controller, near, menu: menu.menu, press, rightClick, clickMore }
 }
 
 describe("focus after a message menu", () => {
@@ -122,6 +124,19 @@ describe("the menu on a link preview", () => {
     t.menu.close()
     expect(secondaryClick(card(t, {}))[2]!.defaultPrevented).toBe(false)
     expect(t.menu.isOpen.peek()).toBe(false)
+  })
+
+  it("hears of the pointer or focus on it before it opens", () => {
+    const t = setup()
+    const over = (element: Element, pointerType: string) => element.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType }))
+    over(t.row, "mouse")
+    card(t, {}).parentElement!.focus()
+    expect(t.near).toEqual([])
+    const inside = card(t, { [LINK_PREVIEW_ATTRIBUTE]: "preview:7" })
+    over(inside, "mouse")
+    over(inside, "touch")
+    inside.parentElement!.focus()
+    expect(t.near).toEqual(["7:1", "7:1", "7:1"])
   })
 
   it("opens from the keyboard on the focused card", () => {

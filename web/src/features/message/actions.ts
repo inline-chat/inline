@@ -108,6 +108,8 @@ export type MessageActionsOptions = {
   readonly ackEntries?: (rowId: MessageRowId) => readonly MenuEntry[]
   /** What the menu shows on one of a row's link previews instead: what to do with the link. Empty for the row's own menu. */
   readonly previewEntries?: (rowId: MessageRowId, key: string) => readonly MenuEntry[]
+  /** The pointer or focus is on one of a row's link previews: what its menu needs can be asked for. */
+  readonly onPreviewNear?: (rowId: MessageRowId) => void
   /** An emoji in a message's text was clicked. */
   readonly onEmojiClick?: (rowId: MessageRowId, emoji: string) => void
   /** Accessible name of the context menu. Default "Message actions". */
@@ -375,7 +377,12 @@ export class MessageActionsController {
    */
   readonly list: Part = {
     attach: (element) => {
+      const nearPreview = (target: EventTarget | null) => {
+        const rowId = namedBy(target, LINK_PREVIEW_ATTRIBUTE) === null ? null : rowIdOf(target)
+        if (rowId !== null) this.#options.onPreviewNear?.(rowId)
+      }
       const onPointerOver = (event: PointerEvent) => {
+        nearPreview(event.target)
         if (event.pointerType === "touch") return
         this.#hovered.set(rowIdOf(event.target))
       }
@@ -384,8 +391,10 @@ export class MessageActionsController {
         this.#pressedWith = event.pointerType
       }
       element.addEventListener("pointerdown", onPointerDown)
-      const onFocusIn = (event: FocusEvent) =>
+      const onFocusIn = (event: FocusEvent) => {
+        nearPreview(event.target)
         this.#focused.set(isFocusVisible(event.target) ? rowIdOf(event.target) : null)
+      }
       const onFocusOut = (event: FocusEvent) => {
         const next = event.relatedTarget
         if (next instanceof Node && element.contains(next)) return

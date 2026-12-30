@@ -7,7 +7,6 @@
 import { type UrlPreviewModel, urlPreviewModel } from "@inline/chat-ui"
 import { memberRowId, type ChatRow, type MemberRow, type MessageRow, type MessageRowId } from "@inline/core-protocol"
 import type { SpaceID } from "@inline/ids"
-import { untracked } from "@inline/reactive"
 import type { MenuEntry } from "@inline/ui"
 import type { AccountSession } from "@inline/view/features"
 import type { OpenMediaInput } from "../content"
@@ -34,7 +33,10 @@ export class LinkPreviewMenu {
     this.#options = options
   }
 
-  /** The entries for one preview of a message, by its model's key. Tracked: they follow the message and the viewer's role. */
+  /**
+   * The entries for one preview of a message, by its model's key. Tracked: they follow the message. Not the viewer's
+   * role: an entry for admins that came late would take the place of Remove, under the pointer.
+   */
   entries(rowId: MessageRowId, key: string): readonly MenuEntry[] {
     const { session, openExternal, copy } = this.#options
     const row = session.client.store.row("message", rowId).get() as MessageRow | undefined
@@ -94,17 +96,27 @@ export class LinkPreviewMenu {
     }
   }
 
+  /** The viewer's role in the space of a message's thread: asked for as the pointer or focus nears a preview, so its menu opens with all its items. */
+  followRole(rowId: MessageRowId): void {
+    const { client } = this.#options.session
+    const row = client.store.row("message", rowId).peek() as MessageRow | undefined
+    const spaceId = row && this.#spaceOf(row)
+    if (spaceId === undefined || this.#spaces.has(spaceId)) return
+    const handle = client.subscribe({ kind: "spaceMembers", spaceId })
+    this.#spaces.set(spaceId, () => handle.unsubscribe())
+  }
+
+  #spaceOf(row: MessageRow): SpaceID | undefined {
+    const chat = this.#options.session.client.store.row("chat", row.chatId).peek() as ChatRow | undefined
+    return chat?.peerUserId === undefined ? chat?.spaceId : undefined
+  }
+
   /** The thread's space, when the viewer decides for it which sites have previews. */
   #managedSpace(row: MessageRow): SpaceID | undefined {
     const { client, userId } = this.#options.session
-    const chat = client.store.row("chat", row.chatId).get() as ChatRow | undefined
-    const spaceId = chat?.peerUserId === undefined ? chat?.spaceId : undefined
+    const spaceId = this.#spaceOf(row)
     if (spaceId === undefined) return undefined
-    if (!this.#spaces.has(spaceId)) {
-      const handle = untracked(() => client.subscribe({ kind: "spaceMembers", spaceId }))
-      this.#spaces.set(spaceId, () => handle.unsubscribe())
-    }
-    const member = client.store.row("member", memberRowId({ spaceId }, userId)).get() as MemberRow | undefined
+    const member = client.store.row("member", memberRowId({ spaceId }, userId)).peek() as MemberRow | undefined
     return member?.role === "owner" || member?.role === "admin" ? spaceId : undefined
   }
 }
