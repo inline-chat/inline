@@ -20,6 +20,7 @@ import { pauseVoice } from "../features/content/voice-playback"
 import { NowPlayingPlayer, roomForBar } from "../features/now-playing/NowPlayingPlayer"
 import { ChatInfoMenu } from "../features/chat/ChatInfoMenu"
 import { NewThreadPane } from "../features/new-thread/NewThreadPane"
+import { NewThreadIcon } from "../features/sidebar/icons"
 import { ChunkPane } from "./ChunkPane"
 import { focusOnce } from "./focus"
 import { InlineMark } from "./icons"
@@ -170,11 +171,31 @@ const accountPaneKey = (destination: Destination): string | undefined => {
 
 /** Create a Space, an invitation, a space, a profile: the account panes chunk. */
 function AccountPaneView(props: PaneViewProps) {
+  // A space's page starts a thread there; one that is not on the device has nothing to start.
+  const spaceId = () => {
+    const id = destinationOf(props.destination, "space")?.spaceId
+    return id !== undefined && props.shell.session.client.store.row("space", id).get() ? id : undefined
+  }
+  const trailing = () => (
+    <>
+      <Show when={spaceId()}>
+        {(id) => (
+          <IconButton
+            label="New Thread in This Space"
+            icon={<NewThreadIcon />}
+            size="small"
+            onClick={() => props.shell.session.workspace.open({ kind: "newThread", spaceId: id() })}
+          />
+        )}
+      </Show>
+      {props.trailing}
+    </>
+  )
   return (
     <ChunkPane
       title={destinationTitle(props.destination)}
       leading={props.leading}
-      trailing={props.trailing}
+      trailing={trailing()}
       services={props.services}
       chunk={props.services.views.accountPanes}
       failedText="This page couldn't load."

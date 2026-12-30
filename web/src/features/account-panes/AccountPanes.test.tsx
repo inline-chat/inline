@@ -243,22 +243,53 @@ describe("a space's page", () => {
 
   it("offers invitations only to its admins, whom alone the server lets invite", async () => {
     await open("member")
-    expect(document.body.textContent).toContain("Members (2)")
-    expect(document.body.textContent).not.toContain("Invite people")
-    expect(has("Show Invite Link")).toBe(false)
-    expect(document.querySelector('input[name="email"]')).toBeNull()
-    expect(has("New Thread in This Space")).toBe(true)
+    expect(document.querySelector("header")?.textContent).toBe("TTeam2 members")
+    expect(has("Invite People")).toBe(false)
     h.core.setSpaceMembers(team, [{ userId: me, role: "admin" }, { userId: ada }])
     await settle()
-    expect(has("Show Invite Link")).toBe(true)
-    expect(document.querySelector('input[name="email"]')).not.toBeNull()
+    expect(has("Invite People")).toBe(true)
+  })
+
+  it("invites from the members' first row, which opens the link and an email field in place", async () => {
+    await open()
+    expect(sent("spaceInviteLink")).toEqual([])
+    await press(button("Invite People"))
+    expect(button("Invite People").getAttribute("aria-expanded")).toBe("true")
+    expect(document.activeElement).toBe(input("email"))
+    // The link is asked for at once, and one is made only when that is pressed.
+    expect(sent("spaceInviteLink")).toEqual([{ kind: "spaceInviteLink", spaceId: team }])
+    await answer({ status: "confirmed" })
+    expect(document.body.textContent).toContain("This space has no invite link.")
+    await press(button("Create Link"))
+    expect(sent("spaceInviteLink").at(-1)).toEqual({ kind: "spaceInviteLink", spaceId: team, create: true })
+    await answer({ status: "confirmed", link: "https://inline.chat/invite/abc123" })
+    expect(document.querySelector("code")?.textContent).toBe("https://inline.chat/invite/abc123")
+    type("email", "bo@example.com")
+    await press(button("Send Invitation"))
+    expect(sent("inviteToSpace")).toEqual([{ kind: "inviteToSpace", spaceId: team, email: "bo@example.com" }])
+    await answer({ status: "confirmed" })
+    expect(document.body.textContent).toContain("Invited: bo@example.com")
+    // Closed and opened again, it has the link it got.
+    await press(button("Invite People"))
+    expect(document.querySelector('input[name="email"]')).toBeNull()
+    await press(button("Invite People"))
+    expect(document.querySelector("code")).not.toBeNull()
+    expect(sent("spaceInviteLink")).toHaveLength(2)
+  })
+
+  it("keeps the members' place while they are on their way", async () => {
+    h.core.setSpaceMembers(team, [], { complete: false, loading: true })
+    await show(() => <SpacePane session={session} spaceId={team} />)
+    expect(document.querySelector("header")?.textContent).toBe("TTeam")
+    expect(document.querySelector('[aria-label="Members"] [role="status"]')?.textContent).toBe("Loading members…")
+    expect(has("Leave Space…")).toBe(false)
   })
 
   it("lists the owner and the admins first", async () => {
     h.core.setUsers([{ kind: "user", id: userId("3"), firstName: "Bo" }])
     h.core.setSpaceMembers(team, [{ userId: me, role: "member" }, { userId: ada, role: "admin" }, { userId: userId("3"), role: "owner" }])
     await show(() => <SpacePane session={session} spaceId={team} />)
-    expect([...document.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["BBoOwner", "AAdaAdmin", "MMo"])
+    expect([...document.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["BBoOwner", "AAda@adaAdmin", "MMoYou"])
   })
 
   it("asks before it removes somebody, in an alert that gives the focus back and says what went wrong", async () => {

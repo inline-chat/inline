@@ -55,6 +55,7 @@ import { createChatMediaModel, type ChatMediaModel, type ChatMediaTabId } from "
 import { createMediaGrid, type MediaGrid } from "./media-grid"
 import { createMemberActions, type MemberActions, type MemberActionsOptions } from "./member-actions"
 import { createThreadsModel, type ThreadsModel } from "./threads-model"
+import { personParts, type PersonParts } from "./person-parts"
 import { createParticipantsModel, type ParticipantsModel, type ParticipantsModelOptions } from "./participants-model"
 
 export type ChatInfoPaneTab = "participants" | "threads" | ChatMediaTabId | "edit"
@@ -80,21 +81,12 @@ export type ChatInfoHeader = {
   /** "3:42 PM (+2 hr)": the time where a direct chat's person is, when that is not the viewer's. */
   readonly localTime?: string
   /** What is known about a direct chat's person or bot, for the card under the header. Each part only when it is shared. */
-  readonly person?: { readonly bio?: string; readonly username?: string; readonly email?: string }
+  readonly person?: PersonParts
   /** This device has not answered yet whether it has the list. The view waits for it, so the line appears whole. */
   readonly countPending?: boolean
   readonly avatar: AvatarInput
   /** "Messages auto-delete after 1 week", when they do. */
   readonly autoDelete?: string
-}
-
-const personParts = ({ bio, username, email }: UserRow): Pick<ChatInfoHeader, "person"> => {
-  const person = {
-    ...(bio?.trim() ? { bio: bio.trim() } : {}),
-    ...(username ? { username: `@${username}` } : {}),
-    ...(email ? { email } : {}),
-  }
-  return Object.keys(person).length > 0 ? { person } : {}
 }
 
 /** Where a thread lives (the Mac's place card): its space, and the chat it was started from. */
@@ -255,6 +247,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     () => {
       const row = chat.get()
       const user = peer.get()
+      const person = user && personParts(user)
       const counts = participants.counts.get()
       const source = participants.source.get()
       let countText: string | undefined
@@ -266,7 +259,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
         title: chatTitle(row, user, row?.peerUserId),
         kindLabel: kindLabel(row, user),
         ...(countText ? { countText } : {}),
-        ...(user ? personParts(user) : {}),
+        ...(person ? { person } : {}),
         ...(user && user.id !== options.viewerId && localTime.text.get() ? { localTime: localTime.text.get()! } : {}),
         ...(isThread.get() && participants.status.get() === "pending" ? { countPending: true } : {}),
         avatar: chatAvatar(chatId, row, user, row?.peerUserId),

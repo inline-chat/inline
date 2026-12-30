@@ -10,7 +10,6 @@ import { attach } from "@inline/reactive/solid"
 import { Avatar, Button, ContextMenuArea, Dialog, sx, Tabs, ThreadAvatar, ChevronIcon, ReplyThreadIcon } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
-import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { avatarPhoto } from "@inline/chat-ui"
@@ -24,6 +23,7 @@ import type { ChatInfoModel, ControlId } from "./chat-info-model"
 import type { ChatMediaTabId } from "./chat-media-model"
 import { ChatMediaTab } from "./ChatMediaTab"
 import { InfoActions } from "./InfoActions"
+import { AddPersonIcon, InfoHeader, InfoLine, InfoPage, MemberTag, PersonCard } from "./InfoParts"
 import { rows } from "./rows"
 import { tabIcons } from "./tab-icons"
 import { ThreadsTab } from "./ThreadsTab"
@@ -35,14 +35,14 @@ export function ChatInfoPane(props: {
   edit?: JSX.Element
 }) {
   return (
-    <section aria-label="Chat info" {...stylex.attrs(styles.pane)}>
+    <InfoPage label="Chat info">
       <div {...stylex.attrs(styles.top)}>
         <Header model={props.model} />
         <InfoActions actions={props.model.actions.get()} onAction={(id) => props.model.runAction(id)} notificationMenu={props.model.notificationMenu} />
         <ControlMessage model={props.model} control="notifications" />
         <ControlMessage model={props.model} control="follow" />
       </div>
-      <PersonCard model={props.model} />
+      <PersonCard person={props.model.header.get().person} onCopyUsername={props.model.copyUsername} />
       <PlaceCard model={props.model} />
       <Tabs
         wide
@@ -60,7 +60,7 @@ export function ChatInfoPane(props: {
           )
         }
       />
-    </section>
+    </InfoPage>
   )
 }
 
@@ -84,65 +84,24 @@ function Header(props: { model: ChatInfoModel }) {
     return avatar.kind === "chat" ? avatar : undefined
   }
   return (
-    <header {...stylex.attrs(styles.header)}>
-      <span aria-hidden="true" {...stylex.attrs(styles.avatarWrap)}>
+    <InfoHeader
+      picture={
         <Show when={person()} fallback={<ThreadAvatar size={88} emoji={thread()?.emoji} reply={thread()?.reply} />}>
           {(user) => <Avatar name={header().title} seed={user().seed} size="hero" {...avatarPhoto(user())} />}
         </Show>
-      </span>
-      <h2 dir="auto" {...stylex.attrs(styles.title)}>
-        {header().title}
-      </h2>
-      <p {...stylex.attrs(styles.subtitle)}>
-        {header().countPending ? null : [header().kindLabel, header().localTime, header().countText].filter(Boolean).join(" · ")}
-      </p>
-      <Show when={header().autoDelete}>{(text) => <p {...stylex.attrs(styles.subtitle)}>{text()}</p>}</Show>
-    </header>
-  )
-}
-
-/** What a direct chat's person shares: what they say about themselves, their username (a click copies it) and email. */
-function PersonCard(props: { model: ChatInfoModel }) {
-  const person = () => props.model.header.get().person
-  const field = (label: string, value: () => string | undefined) => (
-    <>
-      <span {...stylex.attrs(styles.fieldLabel)}>{label}</span>
-      <span dir="auto" {...stylex.attrs(styles.fieldValue)}>
-        {value()}
-      </span>
-    </>
-  )
-  return (
-    <Show when={person()}>
-      <div role="group" aria-label="About" {...stylex.attrs(rows.card)}>
-        <div {...stylex.attrs(rows.cardList)}>
-          <Show when={person()?.bio}>
-            <div {...stylex.attrs(styles.field, rows.line, styles.fieldText)}>{field("bio", () => person()?.bio)}</div>
-          </Show>
-          <Show when={person()?.username}>
-            {(username) => (
-              <button type="button" title="Copy username" onClick={() => props.model.copyUsername?.(username())} {...stylex.attrs(styles.field, rows.line, styles.fieldAction)}>
-                {field("username", username)}
-              </button>
-            )}
-          </Show>
-          <Show when={person()?.email}>
-            {(email) => (
-              <a href={`mailto:${encodeURIComponent(email()).replace("%40", "@")}`} title="Write an email" {...stylex.attrs(styles.field, rows.line, styles.fieldAction)}>
-                {field("email", email)}
-              </a>
-            )}
-          </Show>
-        </div>
-      </div>
-    </Show>
+      }
+      title={header().title}
+      subtitle={header().countPending ? "" : [header().kindLabel, header().localTime, header().countText].filter(Boolean).join(" · ")}
+    >
+      <Show when={header().autoDelete}>{(text) => <InfoLine>{text()}</InfoLine>}</Show>
+    </InfoHeader>
   )
 }
 
 /** Where a thread lives: its space, and the chat it was started from. */
 function PlaceCard(props: { model: ChatInfoModel }) {
   const row = (line: { title: () => string; detail: () => string; help: () => string; icon: () => JSX.Element; open: () => void }) => (
-    <button type="button" title={line.help()} onClick={() => line.open()} {...stylex.attrs(rows.row, styles.memberRow, styles.addRow, rows.line)}>
+    <button type="button" title={line.help()} onClick={() => line.open()} {...stylex.attrs(rows.row, rows.wide, rows.action, rows.line)}>
       <span aria-hidden="true" {...stylex.attrs(styles.placeIcon)}>
         {line.icon()}
       </span>
@@ -206,9 +165,9 @@ function ParticipantsPanel(props: { model: ChatInfoModel }) {
             type="button"
             ref={attach(props.model.addPeopleRow)}
             onClick={() => props.model.addPeople.open()}
-            {...stylex.attrs(rows.row, styles.memberRow, styles.addRow)}
+            {...stylex.attrs(rows.row, rows.wide, rows.action)}
           >
-            <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar, styles.addIcon)}>
+            <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar, rows.actionIcon)}>
               <AddPersonIcon />
             </span>
             Add People
@@ -302,7 +261,7 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
     <div
       ref={attach(props.model.list.option(props.id))}
       data-participant={props.id}
-      {...sx(rows.row, styles.memberRow, rows.line, props.model.list.isActive(props.id).get() && rows.rowActive)}
+      {...sx(rows.row, rows.wide, rows.line, props.model.list.isActive(props.id).get() && rows.rowActive)}
     >
       <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar)}>
         <Show when={item()}>
@@ -317,12 +276,12 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
         </Show>
       </span>
       <span {...stylex.attrs(rows.rowText)}>
-        <span {...stylex.attrs(styles.rowTitleLine)}>
+        <span {...stylex.attrs(rows.titleLine)}>
           <span dir="auto" {...stylex.attrs(rows.rowTitle)}>
             {item()?.name ?? ""}
           </span>
           <Show when={user()?.isViewer}>
-            <span {...stylex.attrs(styles.you)}>You</span>
+            <span {...stylex.attrs(rows.you)}>You</span>
           </Show>
         </span>
         <Show when={detail()}>
@@ -332,22 +291,14 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
         </Show>
       </span>
       <Show when={user()?.restricted}>
-        <span {...stylex.attrs(styles.role)}>Restricted</span>
+        <MemberTag label="Restricted" />
       </Show>
       <Show when={user()?.role}>
-        {(role) => <span {...sx(styles.role, role() === "owner" ? styles.owner : styles.admin)}>{role() === "owner" ? "Owner" : "Admin"}</span>}
+        {(role) => <MemberTag label={role() === "owner" ? "Owner" : "Admin"} />}
       </Show>
     </div>
   )
 }
-
-/** A person with a plus, as the Mac's row (`person.badge.plus`). */
-const AddPersonIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
-    <circle cx="8" cy="5.6" r="2.9" />
-    <path d="M2.4 15c.3-3 2.6-4.7 5.6-4.7 1 0 1.9.2 2.7.5M13.6 10.8v4.8M11.2 13.2H16" />
-  </svg>
-)
 
 /** What became of a button's press. One element always, so the live region exists before it speaks. */
 function ControlMessage(props: { model: ChatInfoModel; control: ControlId }) {
@@ -375,33 +326,7 @@ function ControlMessage(props: { model: ChatInfoModel; control: ControlId }) {
 }
 
 const styles = stylex.create({
-  pane: {
-    display: "flex",
-    flexDirection: "column",
-    gap: space.xxl,
-    boxSizing: "border-box",
-    inlineSize: "100%",
-    // The Mac's column: 640 and 20 at each side.
-    maxInlineSize: "680px",
-    marginInline: "auto",
-    paddingBlock: space.xxl,
-    paddingInline: space.xxl,
-    color: color.label,
-    fontFamily: font.familySystem,
-    fontSize: font.sizeBody,
-    lineHeight: font.lineHeightBody,
-  },
   top: { display: "flex", flexDirection: "column" },
-  header: { marginBlockEnd: "14px", display: "flex", flexDirection: "column", alignItems: "center", gap: space.sm, textAlign: "center" },
-  avatarWrap: { display: "inline-flex", marginBlockEnd: space.xs },
-  title: {
-    margin: 0,
-    fontSize: font.sizeTitle2,
-    fontWeight: font.weightSemibold,
-    maxInlineSize: "100%",
-    overflowWrap: "anywhere",
-  },
-  subtitle: { margin: 0, userSelect: "text", minBlockSize: "1lh", color: color.secondaryLabel, fontSize: font.sizeCallout },
   panel: { display: "flex", flexDirection: "column", gap: space.sm, minInlineSize: 0 },
   // In a form it is a field like the others.
   note: { margin: 0, paddingBlock: space.huge, textAlign: "center", color: color.secondaryLabel },
@@ -422,61 +347,6 @@ const styles = stylex.create({
   },
   // "Add People" is above the first row.
   listAfterAdd: { marginBlockStart: 0 },
-  // The Mac's field row: a small caption over the value.
-  field: {
-    boxSizing: "border-box",
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "stretch",
-    gap: "2px",
-    inlineSize: "100%",
-    paddingInline: space.lg,
-    paddingBlock: space.md,
-    borderWidth: 0,
-    color: color.label,
-    fontFamily: "inherit",
-    fontSize: "inherit",
-    lineHeight: font.lineHeightBody,
-    textAlign: "start",
-    textDecoration: "none",
-  },
-  fieldText: { userSelect: "text" },
-  fieldAction: {
-    cursor: "default",
-    backgroundColor: { default: "transparent", ":hover": color.controlHover },
-    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
-    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
-  },
-  fieldLabel: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, lineHeight: "calc(13em / 11)" },
-  fieldValue: { overflowWrap: "anywhere", whiteSpace: "pre-wrap" },
-  // The Mac's row: 42 with a name and a second line in it.
-  memberRow: { paddingInline: space.lg, borderRadius: 0 },
-  addRow: {
-    inlineSize: "100%",
-    borderWidth: 0,
-    color: color.label,
-    fontFamily: "inherit",
-    fontSize: "inherit",
-    textAlign: "start",
-    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
-    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
-  },
-  addIcon: { alignItems: "center", justifyContent: "center", color: color.accent },
-  rowTitleLine: { display: "flex", alignItems: "center", gap: space.sm, minInlineSize: 0 },
-  you: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, fontWeight: font.weightSemibold, flexShrink: 0 },
-  role: {
-    flexShrink: 0,
-    paddingBlock: "1px",
-    paddingInline: space.sm,
-    borderRadius: radius.small,
-    backgroundColor: color.controlTrack,
-    color: color.secondaryLabel,
-    fontSize: font.sizeFootnote,
-    fontWeight: font.weightSemibold,
-  },
-  // The Mac's purple and green on a tint of themselves, with enough of the label's colour to read at this size.
-  owner: { color: `color-mix(in srgb, ${color.purple} 80%, ${color.label})`, backgroundColor: `color-mix(in srgb, ${color.purple} 14%, transparent)` },
-  admin: { color: `color-mix(in srgb, ${color.green} 55%, ${color.label})`, backgroundColor: `color-mix(in srgb, ${color.green} 14%, transparent)` },
   placeIcon: { display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, inlineSize: "24px", color: color.secondaryLabel },
   chevron: { color: color.tertiaryLabel },
   // Under the buttons: no room of its own until it has something to say.

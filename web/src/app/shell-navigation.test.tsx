@@ -401,6 +401,18 @@ describe("a form page that was left", () => {
     expect(field('input[name="link"]')).toBe("iv1_abc")
   })
 
+  it("starts from a space's page too, from its title strip, once the space is here", async () => {
+    show()
+    open({ kind: "space", spaceId: spaceId("3"), page: "members" })
+    const start = () => document.querySelector<HTMLButtonElement>('button[aria-label="New Thread in This Space"]')
+    expect(start()).toBeNull()
+    h.core.setSpaces([{ kind: "space", id: spaceId("3"), name: "Acme" }])
+    await h.flush()
+    update(() => {})
+    update(() => start()!.click())
+    expect(shown()).toEqual({ kind: "newThread", spaceId: spaceId("3") })
+  })
+
   it("is empty once the thread is made, and the pane shows the thread", async () => {
     show()
     open({ kind: "newThread" })

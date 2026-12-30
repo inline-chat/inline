@@ -54,6 +54,22 @@ export const rows = stylex.create({
     containIntrinsicSize: "auto 42px",
     backgroundColor: { default: "transparent", ":hover": color.controlHover },
   },
+  // The Mac's row: 42 with a name and a second line in it, across its card.
+  wide: { paddingInline: space.lg, borderRadius: 0 },
+  // A row that is a button.
+  action: {
+    inlineSize: "100%",
+    borderWidth: 0,
+    color: color.label,
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    textAlign: "start",
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
+  },
+  actionIcon: { alignItems: "center", justifyContent: "center", color: color.accent },
+  titleLine: { display: "flex", alignItems: "center", gap: space.sm, minInlineSize: 0 },
+  you: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, fontWeight: font.weightSemibold, flexShrink: 0 },
   rowActive: {
     backgroundColor: color.unemphasizedSelectedContentBackground,
   },
