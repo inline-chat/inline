@@ -4,7 +4,8 @@
  * chat's notifications, a bell that shows the chat's mode (follow the
  * account, all, mentions, none) and changes it from its menu. In a strip as
  * narrow as a phone the title comes first: no faces, as the title opens Chat
- * Info too, and a bell only while it says something. Its menu is in "…" then.
+ * Info too, and a bell only while it says something, or none in the narrowest.
+ * Its menu is in "…" then.
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
@@ -221,8 +222,9 @@ function BellIcon(props: { mode: NotificationMode }) {
   )
 }
 
-/** A strip as narrow as a phone (`TitleStrip` is the container). */
+/** The strip's width (`TitleStrip` is the container): as narrow as a phone, and too narrow for any bell. */
 const NARROW_STRIP = "@container (max-width: 480px)"
+const NARROWEST_STRIP = "@container (max-width: 279px)"
 
 const styles = stylex.create({
   toolbar: { display: "flex", alignItems: "center", gap: space.xs },
@@ -241,7 +243,7 @@ const styles = stylex.create({
   },
   faces: { display: "flex", alignItems: "center" },
   nudge: { display: "flex", minInlineSize: size.controlSmall },
-  bell: { display: "flex" },
+  bell: { display: { default: "flex", [NARROWEST_STRIP]: "none" } },
   bellSilent: { display: { default: "flex", [NARROW_STRIP]: "none" } },
   // Three faces.
   peoplePlace: { display: { default: "flex", [NARROW_STRIP]: "none" }, justifyContent: "flex-end", minInlineSize: "68px" },

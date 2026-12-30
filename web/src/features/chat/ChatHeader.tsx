@@ -221,7 +221,7 @@ const styles = stylex.create({
     color: color.titleTextGray,
   },
   // The parts' padding hangs out, so their text starts under the title's.
-  place: { display: "flex", alignItems: "center", gap: space.xs, minInlineSize: 0, marginInlineStart: "-5px" },
+  place: { display: "flex", alignItems: "center", gap: space.xs, minInlineSize: 0, marginInlineStart: "-5px", overflow: "hidden" },
   placePart: {
     display: "block",
     flexShrink: 1,
