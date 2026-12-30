@@ -22,14 +22,22 @@ const localTime = signal<string | undefined>("3:42 PM")
 const onOpenInfo = vi.fn()
 const onOpenSpace = vi.fn()
 const onOpenParent = vi.fn()
+const onOpenMessage = vi.fn()
 
 beforeEach(() => {
   watched = watchConsole()
   header.set(base)
   subtitle.set({ kind: "none" })
-  for (const spy of [onOpenInfo, onOpenSpace, onOpenParent]) spy.mockReset()
+  for (const spy of [onOpenInfo, onOpenSpace, onOpenParent, onOpenMessage]) spy.mockReset()
   mounted = mount(() => (
-    <ChatHeader chat={{ header, subtitle, activity } as unknown as OpenChat} localTime={localTime} onOpenInfo={onOpenInfo} onOpenSpace={onOpenSpace} onOpenParent={onOpenParent} />
+    <ChatHeader
+      chat={{ header, subtitle, activity } as unknown as OpenChat}
+      localTime={localTime}
+      onOpenInfo={onOpenInfo}
+      onOpenSpace={onOpenSpace}
+      onOpenParent={onOpenParent}
+      onOpenMessage={onOpenMessage}
+    />
   ))
 })
 afterEach(() => {
@@ -66,4 +74,16 @@ it("the connection stands in that line's place, and a person's local time only i
   expect(document.querySelector('[role="status"]')?.textContent).toBe("3:42 PM")
   update(() => header.set({ ...base, isDirect: true, peerIsBot: true }))
   expect(document.body.textContent).not.toContain("3:42 PM")
+})
+
+it("an agent that waits for you is a way to its question", () => {
+  update(() => header.set({ ...base, place }))
+  update(() => subtitle.set({ kind: "waiting", text: "Agent is waiting for your approval", messageId: messageId("9") }))
+  expect(hasButton("Open Space Team")).toBe(false)
+  press("Agent is waiting for your approval")
+  expect(onOpenMessage.mock.calls).toEqual([[messageId("9")]])
+  // Its message is not known: words only.
+  update(() => subtitle.set({ kind: "waiting", text: "Agent is waiting for your answer" }))
+  expect(hasButton("Agent is waiting for your answer")).toBe(false)
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("Agent is waiting for your answer")
 })

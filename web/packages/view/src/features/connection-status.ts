@@ -12,7 +12,7 @@
  */
 
 import type { ConnectionState, CoreResource, SyncStall } from "@inline/core-protocol"
-import type { ChatID, SpaceID, UserID } from "@inline/ids"
+import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
 import {
   computed,
   effect,
@@ -220,25 +220,29 @@ export const isSyncStalledFor = (
   })
 
 /**
- * What replaces a chat's subtitle (connection, then typing, then
+ * What replaces a chat's subtitle (connection, then an agent that waits for you, then typing, then
  * other activity, then for direct messages bot status or local time). Typing,
  * activity and local time are not in the contract yet; the view passes what
  * it has.
  */
 export type ChatSubtitle =
   | { readonly kind: "connection"; readonly state: DisplayedConnection }
+  /** `messageId`: the message to answer, where it is known. */
+  | { readonly kind: "waiting"; readonly text: string; readonly messageId?: MessageID }
   | { readonly kind: "typing"; readonly text: string }
   | { readonly kind: "bot" }
   | { readonly kind: "none" }
 
 export const chatSubtitle = (input: {
   readonly connection: DisplayedConnection | undefined
+  readonly waiting?: { readonly text: string; readonly messageId?: MessageID } | undefined
   /** TODO(contract): typing is not on the protocol; pass the line when it is. */
   readonly typing?: string
   readonly isDirect: boolean
   readonly peerIsBot?: boolean
 }): ChatSubtitle => {
   if (input.connection) return { kind: "connection", state: input.connection }
+  if (input.waiting) return { kind: "waiting", ...input.waiting }
   if (input.typing) return { kind: "typing", text: input.typing }
   if (input.isDirect && input.peerIsBot) return { kind: "bot" }
   return { kind: "none" }

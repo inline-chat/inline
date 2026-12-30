@@ -40,6 +40,8 @@ export type ChatMenusOptions = {
   readonly chat: Pick<ChatModel, "chatId" | "send">
   readonly dialog: ReadSignal<DialogRow | undefined>
   readonly actions: ChatMenuActions
+  /** The agent's row under the composer, in a chat with an agent whose settings it can show. */
+  readonly agentControls?: { readonly offered: ReadSignal<boolean>; readonly shown: ReadSignal<boolean>; set(shown: boolean): void }
 }
 
 /** The menus of one title strip. Its lists are read in the menus' computeds: they follow the chat while open. */
@@ -92,6 +94,31 @@ export class ChatMenus {
     const archived = row?.archived === true
     const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true || (row?.unreadMentionsCount ?? 0) + (row?.unreadReactionsCount ?? 0) > 0
     const { copy, translation } = actions
+    const { agentControls } = this.options
+    const view: MenuEntry[] = [
+      ...(translation
+        ? [
+            {
+              type: "checkbox" as const,
+              id: "translate",
+              label: "Translate Messages",
+              checked: translation.enabled.get(),
+              onCheckedChange: (checked: boolean) => void translation.setEnabled(checked),
+            },
+          ]
+        : []),
+      ...(agentControls?.offered.get()
+        ? [
+            {
+              type: "checkbox" as const,
+              id: "agentControls",
+              label: "Show Agent Controls",
+              checked: agentControls.shown.get(),
+              onCheckedChange: (checked: boolean) => agentControls.set(checked),
+            },
+          ]
+        : []),
+    ]
     // The Mac's last group: Delete History, then the way out of the thread.
     const exit = chatExit(this.#chat(), session.userId)
     const nudges = this.nudges()
@@ -156,18 +183,7 @@ export class ChatMenus {
         label: archived ? "Unarchive" : "Archive",
         onSelect: () => session.actions.archiveChat(chatId, !archived),
       },
-      ...(translation
-        ? ([
-            { type: "separator", id: "translation" },
-            {
-              type: "checkbox",
-              id: "translate",
-              label: "Translate Messages",
-              checked: translation.enabled.get(),
-              onCheckedChange: (checked) => void translation.setEnabled(checked),
-            },
-          ] satisfies MenuEntry[])
-        : []),
+      ...(view.length > 0 ? [{ type: "separator" as const, id: "view" }, ...view] : []),
       ...(clearable || exit ? [{ type: "separator" as const, id: "danger" }] : []),
       ...(clearable
         ? [

@@ -22,6 +22,8 @@ export type Preferences = {
   readonly spellCheck: boolean
   /** Reply threads open in the other pane, keeping the chat visible. Mac `openReplyThreadsInSidePane`. */
   readonly replyThreadsInSidePane: boolean
+  /** An agent's model, folder and permissions show under the composer. Mac "Show Agent Controls". */
+  readonly agentControls: boolean
   /** Notifications play the system sound. Mac `!disableNotificationSound`. */
   readonly notificationSounds: boolean
   /** The unread badge in the tab title, the tab icon and the app icon. Mac `showDockBadgeUnreadDMs`. */
@@ -32,6 +34,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   sendKey: "enter",
   spellCheck: true,
   replyThreadsInSidePane: false,
+  agentControls: true,
   notificationSounds: true,
   appBadge: true,
 }
@@ -53,6 +56,7 @@ export const parsePreferences = (stored: string | null | undefined): Preferences
     sendKey: record?.sendKey === "modEnter" ? "modEnter" : "enter",
     spellCheck: on("spellCheck"),
     replyThreadsInSidePane: on("replyThreadsInSidePane"),
+    agentControls: on("agentControls"),
     notificationSounds: on("notificationSounds"),
     appBadge: on("appBadge"),
   }
@@ -65,6 +69,7 @@ export class PreferencesStore {
   readonly sendKey: ReadSignal<SendKey> = computed(() => this.#value.get().sendKey)
   readonly spellCheck: ReadSignal<boolean> = computed(() => this.#value.get().spellCheck)
   readonly replyThreadsInSidePane: ReadSignal<boolean> = computed(() => this.#value.get().replyThreadsInSidePane)
+  readonly agentControls: ReadSignal<boolean> = computed(() => this.#value.get().agentControls)
   readonly notificationSounds: ReadSignal<boolean> = computed(() => this.#value.get().notificationSounds)
   readonly appBadge: ReadSignal<boolean> = computed(() => this.#value.get().appBadge)
 

@@ -13,6 +13,7 @@
  */
 
 import type {
+  AgentSettingsResource,
   AgentWork,
   ChatMediaFilter,
   ChatMediaResource,
@@ -97,6 +98,7 @@ export class FakeChatCore {
   #compose: ComposeActivity[] = []
   #agentWork: readonly AgentWork[] = []
   #suggestion: string | undefined
+  readonly #agentSettings = new Map<UserID, AgentSettingsResource>()
   readonly #chatMedia = new Map<string, { rows: MessageRow[]; resource: Omit<ChatMediaResource, "kind"> }>()
   /** `ensure` commands, in order. */
   readonly ensures: { query: QueryDescriptor | undefined; range: Extract<Command, { kind: "ensure" }>["range"] }[] = []
@@ -238,6 +240,12 @@ export class FakeChatCore {
     this.publish()
   }
 
+  /** What an agent is set to, whatever the chat: every chat has the agents set here. */
+  setAgentSettings(botUserId: UserID, settings: AgentSettingsResource): void {
+    this.#agentSettings.set(botUserId, settings)
+    this.publish()
+  }
+
   // MARK: Subscriptions
 
   /** Live subscriptions. */
@@ -366,6 +374,19 @@ export class FakeChatCore {
       case "agentWork": {
         const users = this.#agentWork.flatMap(({ botUserId }) => this.#users.get(botUserId) ?? [])
         return { keys: users.map(rowKeyOf), rows: users, resource: { kind: "agentWork", work: [...this.#agentWork] } }
+      }
+      case "agentSettings": {
+        const resource = this.#agentSettings.get(query.botUserId)
+        const user = this.#users.get(query.botUserId)
+        return { keys: user ? [rowKeyOf(user)] : [], rows: user ? [user] : [], ...(resource ? { resource } : {}) }
+      }
+      case "chatAgents": {
+        const users = [...this.#agentSettings.keys()].flatMap((id) => this.#users.get(id) ?? [])
+        return {
+          keys: users.map(rowKeyOf),
+          rows: users,
+          resource: { kind: "chatAgents", agents: [...this.#agentSettings].map(([botUserId, { output, sections }]) => ({ botUserId, settings: sections !== undefined, output: output.offered })) },
+        }
       }
       case "composeActions": {
         const activities = this.#compose.filter((entry) => !query.chatId || entry.chatId === query.chatId)

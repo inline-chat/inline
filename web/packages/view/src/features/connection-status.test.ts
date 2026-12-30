@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { ConnectionState } from "@inline/core-protocol"
+import { messageId } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
 import { chatSubtitle, createConnectionDisplay, sessionStatus } from "./connection-status"
 import { coreResource } from "./test-support"
@@ -91,6 +92,9 @@ describe("sessionStatus", () => {
       kind: "typing",
       text: "Ada is typing",
     })
+    const waiting = { text: "Agent is waiting for your approval", messageId: messageId("7") }
+    expect(chatSubtitle({ connection: undefined, waiting, typing: "Ada is typing", isDirect: true })).toEqual({ kind: "waiting", ...waiting })
+    expect(chatSubtitle({ connection: "connecting", waiting, isDirect: true }).kind).toBe("connection")
     expect(chatSubtitle({ connection: undefined, isDirect: true, peerIsBot: true })).toEqual({ kind: "bot" })
     expect(chatSubtitle({ connection: undefined, isDirect: false, peerIsBot: true })).toEqual({ kind: "none" })
   })

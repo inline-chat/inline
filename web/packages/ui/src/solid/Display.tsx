@@ -60,7 +60,7 @@ export function Avatar(props: {
 }
 
 /** Determinate when `value` is given (0..1), indeterminate otherwise. */
-export function Progress(props: { value?: number; label: string; variant?: "bar" | "spinner" }) {
+export function Progress(props: { value?: number; label: string; variant?: "bar" | "spinner"; tone?: "warning" | undefined }) {
   const determinate = () => props.value !== undefined
   const value = () => Math.min(1, Math.max(0, props.value ?? 0))
   const percent = () => (determinate() ? Math.round(value() * 100) : undefined)
@@ -76,7 +76,7 @@ export function Progress(props: { value?: number; label: string; variant?: "bar"
           aria-valuenow={percent()}
           {...stylex.attrs(styles.track)}
         >
-          <span {...sx(styles.fill, determinate() ? dynamic.fillScale(value()) : styles.indeterminate)} />
+          <span {...sx(styles.fill, props.tone === "warning" && styles.fillWarning, determinate() ? dynamic.fillScale(value()) : styles.indeterminate)} />
         </span>
       }
     >
@@ -146,6 +146,7 @@ const styles = stylex.create({
     transitionProperty: "transform",
     transitionDuration: motion.durationNormal,
   },
+  fillWarning: { backgroundColor: color.orange },
   indeterminate: {
     width: { default: "40%", "@media (prefers-reduced-motion: reduce)": "100%" },
     opacity: { default: null, "@media (prefers-reduced-motion: reduce)": 0.4 },

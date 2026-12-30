@@ -56,6 +56,8 @@ export type ComposerViewProps = {
   trailing?: JSX.Element
   /** Round buttons between the field and the microphone (the agent's stop button). Out of sight while recording. */
   beside?: JSX.Element
+  /** A row under the text, inside the field (an agent's controls). Out of sight while recording. */
+  below?: JSX.Element
   /** The picture of the message being replied to or edited, beside its line. */
   thumbnail?: (message: () => MessageRow) => JSX.Element
   /** What draws `model.suggested` over the empty field, in the placeholder's place. */
@@ -119,6 +121,7 @@ function Composer(props: ComposerViewProps) {
             </div>
             <FieldEnd model={props.model} trailing={props.trailing} />
           </div>
+          <div {...sx(styles.below, recording() && styles.away)}>{props.below}</div>
         </div>
         <div {...sx(styles.beside, recording() && styles.away)}>{props.beside}</div>
         <Show when={recording() ? undefined : props.model.voice}>{(voice) => <MicButton model={props.model} voice={voice()} />}</Show>
@@ -388,6 +391,7 @@ const styles = stylex.create({
   },
   // No box of its own: empty, it leaves no gap.
   beside: { display: "contents" },
+  below: { display: "block" },
   // The glyph dims, the circle stays.
   sideIdle: { opacity: 1, color: color.tertiaryLabel },
   pill: {

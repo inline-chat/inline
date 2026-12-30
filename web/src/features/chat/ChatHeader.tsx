@@ -1,6 +1,6 @@
 /**
  * The chat's title area: its picture, the title and one subtitle line. The
- * subtitle is `chatSubtitle` from the session: typing, then "bot"
+ * subtitle is `chatSubtitle` from the session: an agent that waits for you, typing, then "bot"
  * for a direct message with a bot. While the sidebar is hidden the connection
  * state comes first (the sidebar's status line has it otherwise). Typing and other compose activity
  * draws as `TypingLine`: the accent color with the Mac's dots. With
@@ -26,6 +26,7 @@ export const subtitleText = (subtitle: ChatSubtitle): string | undefined => {
   switch (subtitle.kind) {
     case "connection":
       return connectionText[subtitle.state]
+    case "waiting":
     case "typing":
       return subtitle.text
     case "bot":
@@ -46,12 +47,18 @@ export function ChatHeader(props: {
   onOpenSpace: (spaceId: SpaceID) => void
   /** To the message the thread answers. */
   onOpenParent: (chatId: ChatID, messageId: MessageID) => void
+  /** To a message of this chat (what an agent waits for an answer to). */
+  onOpenMessage: (messageId: MessageID) => void
 }) {
   const header = () => props.chat.header.get()
   const subtitle = () => props.chat.subtitle.get()
   // A direct chat's quiet line: the peer's local time when it differs (Mac toolbar title).
   const text = () =>
     subtitleText(subtitle()) ?? (header().isDirect && !header().peerIsBot ? (props.localTime ?? noTime).get() : undefined)
+  const waiting = () => {
+    const now = subtitle()
+    return now.kind === "waiting" ? now.messageId : undefined
+  }
   const title = () => <span dir="auto">{header().title}</span>
   return (
     <div {...stylex.attrs(styles.row)}>
@@ -76,8 +83,19 @@ export function ChatHeader(props: {
             </Show>
           }
         >
-          <p role="status" {...sx(styles.subtitle, subtitle().kind === "connection" && styles.connection)}>
-            <Show when={subtitle().kind === "typing"} fallback={<span dir="auto">{text()}</span>}>
+          <p role="status" {...sx(styles.subtitle, subtitle().kind === "connection" && styles.connection, waiting() !== undefined && styles.waitingLine)}>
+            <Show
+              when={subtitle().kind === "typing"}
+              fallback={
+                <Show when={waiting()} fallback={<span dir="auto">{text()}</span>}>
+                  {(messageId) => (
+                    <button type="button" onClick={() => props.onOpenMessage(messageId())} {...stylex.attrs(styles.placePart, styles.waiting)}>
+                      <span dir="auto">{text()}</span>
+                    </button>
+                  )}
+                </Show>
+              }
+            >
               <ActivityLine chat={props.chat} />
             </Show>
           </p>
@@ -221,6 +239,9 @@ const styles = stylex.create({
     outlineColor: color.focusRing,
     outlineOffset: -1,
   },
+  // As wide as its line and the padding that hangs out of it.
+  waiting: { maxInlineSize: "calc(100% + 10px)", marginInline: "-5px", color: color.accent },
+  waitingLine: { overflow: "visible" },
   // Short of room, the space's name gives way first.
   placeSpace: { flexShrink: 1000 },
   placeSlash: { color: color.tertiaryLabel, fontSize: font.sizeSubheadline, lineHeight: font.lineHeightTight },

@@ -20,6 +20,23 @@ export function Switch(props: { controller: ToggleController; label: string }) {
   )
 }
 
+/** The same switch for a value kept elsewhere: it shows `on` and asks for the other with `onChange`. */
+export function SwitchButton(props: { on: boolean; onChange: (on: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-label={props.label}
+      aria-checked={props.on ? "true" : "false"}
+      disabled={props.disabled}
+      onClick={() => props.onChange(!props.on)}
+      {...sx(styles.track, shared.focusRing, props.on && styles.trackOn, props.disabled && styles.disabled)}
+    >
+      <span {...sx(styles.thumb, props.on && styles.thumbOn)} />
+    </button>
+  )
+}
+
 const styles = stylex.create({
   row: { display: "inline-flex", alignItems: "center", gap: space.md, cursor: "default" },
   disabled: { opacity: 0.5 },

@@ -46,6 +46,29 @@ const labels = (entries: readonly MenuEntry[]) => entries.map((entry) => (entry.
 const asked = (t: TestHarness, kind: QueryDescriptor["kind"]) =>
   t.core.scripted.posted.filter((command) => command.kind === "subscribe" && command.query.kind === kind).length
 
+describe("the agent's row", () => {
+  it("is shown and hidden from the menu, where there is an agent for it", async () => {
+    const { session, t } = await setup({})
+    const offered = signal(false)
+    const shown = signal(true)
+    const menus = new ChatMenus({
+      session,
+      chat: { chatId, send: vi.fn() as never },
+      dialog: session.dialogFor(chatId),
+      actions: { onOpenPeople: () => {}, ask: () => {} },
+      agentControls: { offered, shown, set: (on) => shown.set(on) },
+    })
+    expect(labels(menus.more())).not.toContain("Show Agent Controls")
+    offered.set(true)
+    const item = () => menus.more().find((entry) => entry.type === "checkbox" && entry.id === "agentControls") as Extract<MenuEntry, { type: "checkbox" }>
+    expect(item().checked).toBe(true)
+    item().onCheckedChange?.(false)
+    expect(item().checked).toBe(false)
+    menus.dispose()
+    await t.flush()
+  })
+})
+
 describe("the chat's menu", () => {
   it("offers a direct chat its everyday items and Delete History", async () => {
     const { menus } = await setup({ peerUserId: other }, { copy: () => {}, translation: { enabled: signal(true), setEnabled: vi.fn() } })

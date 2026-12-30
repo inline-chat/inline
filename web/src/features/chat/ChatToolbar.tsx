@@ -18,6 +18,9 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import type { AccountSession, ChatModel } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
+import type { AgentChanges } from "./agent-controls"
+import { AgentPanel } from "./agent-panel"
+import { AgentPanelButton } from "./AgentPanel"
 import { ChatMenuDialogs, ChatMenus, type ChatMenuActions } from "./chat-menus"
 import { NudgeButton } from "./NudgeButton"
 import { notificationMode, notificationModeLabel, type NotificationMode } from "./notification-modes"
@@ -32,6 +35,7 @@ class ToolbarModel {
   readonly menus: ChatMenus
   readonly notifications: ContextMenuController
   readonly more: ContextMenuController
+  readonly agents: AgentPanel
   readonly #stopChat: () => void
 
   constructor(session: AccountSession, chat: ChatModel, roster: boolean, toolbar: ChatToolbarProps) {
@@ -41,7 +45,18 @@ class ToolbarModel {
     this.#stopChat = () => chatSub.unsubscribe()
     this.dialog = session.dialogFor(chatId)
     const store = session.client.store
-    this.menus = new ChatMenus({ session, chat, dialog: this.dialog, actions: toolbar })
+    this.agents = new AgentPanel({ session, chatId, changes: toolbar.agentChanges })
+    this.menus = new ChatMenus({
+      session,
+      chat,
+      dialog: this.dialog,
+      actions: toolbar,
+      agentControls: {
+        offered: computed(() => this.agents.agents.get().some(({ settings }) => settings)),
+        shown: toolbar.agentControls,
+        set: (shown) => toolbar.showAgentControls(shown),
+      },
+    })
     this.notifications = new ContextMenuController({ label: "Notifications", items: () => this.menus.notifications() })
     this.more = new ContextMenuController({ label: "Chat actions", items: () => this.menus.more() })
     if (!roster) {
@@ -67,6 +82,7 @@ class ToolbarModel {
     this.#stopChat()
     this.notifications.dispose()
     this.more.dispose()
+    this.agents.dispose()
     this.menus.dispose()
   }
 }
@@ -75,6 +91,10 @@ type ChatToolbarProps = ChatMenuActions & {
   session: AccountSession
   chat: ChatModel
   isDirect: boolean
+  agentChanges: AgentChanges
+  /** Whether the agent's row shows under the composer. */
+  agentControls: ReadSignal<boolean>
+  showAgentControls: (shown: boolean) => void
 }
 
 export function ChatToolbar(props: ChatToolbarProps) {
@@ -128,6 +148,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
           <NudgeButton menus={model.menus} />
         </span>
       </Show>
+      <AgentPanelButton panel={model.agents} session={props.toolbar.session} />
       <IconButton
         label={`Notifications: ${notificationModeLabel(mode())}`}
         icon={<BellIcon mode={mode()} />}

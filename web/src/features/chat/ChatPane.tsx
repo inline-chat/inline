@@ -55,6 +55,8 @@ import { createComposeReporter } from "../typing/outgoing"
 import { type ContentEnv, MessageThumbnail } from "../content"
 import { pauseVoice } from "../content/voice-playback"
 import { ActivityButtons } from "./ActivityButtons"
+import { AgentChanges, AgentControls } from "./agent-controls"
+import { AgentControlsRow } from "./AgentControls"
 import { AgentRunButton } from "./AgentRunButton"
 import { createChatComposer } from "./chat-composer"
 import { ChatContent } from "./chat-content"
@@ -299,6 +301,22 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       attachments: { model: attachments, session: shell.attachments },
     }),
   )
+  const agentChanges = new AgentChanges({
+    session,
+    toast: (toast) => void shell.toasts.show({ duration: 5000, ...toast }),
+    openExternal: services.openExternal,
+  })
+  const agentControls = createModel(
+    () =>
+      new AgentControls({
+        session,
+        chatId: chat.chatId,
+        composer: composer.model.composer,
+        changes: agentChanges,
+        hidden: computed(() => !services.preferences.agentControls.get()),
+        hide: () => services.preferences.set("agentControls", false),
+      }),
+  )
   const emojiPicker = createModel(
     () =>
       new ComposerEmojiPicker({
@@ -479,6 +497,9 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
               session={session}
               chat={chat.model}
               isDirect={isDM()}
+              agentChanges={agentChanges}
+              agentControls={services.preferences.agentControls}
+              showAgentControls={(shown) => services.preferences.set("agentControls", shown)}
               onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
               copy={copyNoted}
               copyLater={(text) => services.copyText(text)}
@@ -496,6 +517,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           onOpenInfo={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
           onOpenSpace={(spaceId) => void session.workspace.openInPane(paneId, { kind: "space", spaceId, page: "members" })}
           onOpenParent={openMessage}
+          onOpenMessage={(messageId) => openMessage(chat.chatId, messageId)}
         />
       </TitleStrip>
       <ThreadAnchorBar
@@ -552,6 +574,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
                 thumbnail={(message) => <MessageThumbnail message={message()} env={content.env} />}
                 trailing={<ComposerEmojiButton controller={emojiPicker} style={styles.emojiButton} />}
                 suggestion={<SuggestedMessage session={session} chatId={chat.chatId} model={composer.model} />}
+                below={<AgentControlsRow controls={agentControls} session={session} focusComposer={() => composer.model.focus()} />}
                 beside={
                   <AgentRunButton
                     session={session}

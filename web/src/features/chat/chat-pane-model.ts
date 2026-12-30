@@ -26,7 +26,7 @@
  *   `onStage` marks each hand-off (`ChatPaneStage`).
  */
 
-import { rowKeyOf, type MessageRow, type RowKey, type UnseenDraft, type WindowAnchor } from "@inline/core-protocol"
+import { rowKeyOf, type AgentWorkResource, type MessageRow, type RowKey, type UnseenDraft, type UserRow, type WindowAnchor } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
 import { computed, effect, scope, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import {
@@ -42,6 +42,7 @@ import {
 } from "@inline/timeline"
 import { emptyDestination, sameDestination, type Destination, type PaneId, type Workspace } from "@inline/view"
 import {
+  agentWaitsFor,
   chatSubtitle,
   type AccountSession,
   type ChatHeader,
@@ -152,6 +153,7 @@ const sameSubtitle = (a: ChatSubtitle, b: ChatSubtitle): boolean => {
   if (a.kind !== b.kind) return false
   if (a.kind === "connection") return a.state === (b as typeof a).state
   if (a.kind === "typing") return a.text === (b as typeof a).text
+  if (a.kind === "waiting") return a.text === (b as typeof a).text && a.messageId === (b as typeof a).messageId
   return true
 }
 
@@ -175,7 +177,7 @@ export class OpenChat {
   readonly header: ReadSignal<ChatHeader>
   /**
    * The header's subtitle, the connection state, then
-   * typing and other compose activity (`activity`), then bot status for a
+   * an agent that waits for you, then typing and other compose activity (`activity`), then bot status for a
    * direct message with a bot.
    */
   readonly subtitle: ReadSignal<ChatSubtitle>
@@ -203,6 +205,7 @@ export class OpenChat {
   readonly #source = signal<OpenChatSource | undefined>(undefined)
   readonly #stop: Dispose
   #disposed = false
+  readonly #stopAgents: () => void
 
   constructor(target: ChatPaneTarget, options: ChatPaneOptions) {
     this.#target = target
@@ -222,12 +225,17 @@ export class OpenChat {
     const isDirect = computed(() => model.header.get().isDirect)
     this.#typing = createChatTyping({ client: options.session.client, chatId: target.chatId, isDirect })
     this.activity = this.#typing.status
+    const { client, userId } = options.session
+    const agents = client.subscribe({ kind: "agentWork", chatId: target.chatId })
+    this.#stopAgents = () => agents.unsubscribe()
     this.subtitle = computed(
       () => {
         const header = model.header.get()
+        const work = (agents.resource.get() as AgentWorkResource | undefined)?.work ?? []
         const typing = this.#typing.status.get()?.text
         return chatSubtitle({
           connection: connection.get(),
+          waiting: agentWaitsFor(work, userId, (id) => (client.store.row("user", id).get() as UserRow | undefined)?.firstName || "Agent"),
           ...(typing ? { typing } : {}),
           isDirect: header.isDirect,
           peerIsBot: header.peerIsBot,
@@ -375,6 +383,7 @@ export class OpenChat {
     this.timeline.leave()
     this.#stop()
     this.#typing.dispose()
+    this.#stopAgents()
     this.timeline.dispose()
     this.#lease.release()
   }

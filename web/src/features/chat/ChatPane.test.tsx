@@ -111,6 +111,7 @@ const setup = async () => {
       spellCheck: signal(true),
       sendKey: signal("enter"),
       replyThreadsInSidePane: signal(false),
+      agentControls: signal(true),
     },
     timeZone: "UTC",
     timelineClock: { now: () => t.time.now(), setTimeout: () => () => {} },
