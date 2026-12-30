@@ -137,6 +137,53 @@ const answerFind = (s: { h: TestHarness }, hits: FindInChatHit[]) => {
   })
 }
 
+describe("Search in Chat Info", () => {
+  const findOf = (s: Awaited<ReturnType<typeof setup>>, chatId: ChatID) =>
+    new ChatFind({ chatId, client: s.session.client, clock: s.h.time, jumpTo: () => {}, peekMessage: () => undefined })
+
+  it("goes back to the chat it was opened from and opens the find bar once the chat is there", async () => {
+    const s = await setup()
+    await s.open(thread.id)
+    const { workspace } = s.session
+    const entries = () => workspace.pane(s.paneId)!.entries.length
+    const before = entries()
+    workspace.openInPane(s.paneId, { kind: "chatInfo", chatId: thread.id })
+    s.shell.searchInChat(s.paneId, thread.id)
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "chat", chatId: thread.id })
+    // Back, not one more page.
+    expect(workspace.pane(s.paneId)!.index).toBe(before - 1)
+    const find = findOf(s, thread.id)
+    const unregister = s.shell.registerFind(s.paneId, find, () => null)
+    await flushAll(s.h)
+    expect(find.isOpen.peek()).toBe(true)
+    unregister()
+    find.dispose()
+    // Once: the next time the chat opens it is only the chat.
+    const again = findOf(s, thread.id)
+    const stop = s.shell.registerFind(s.paneId, again, () => null)
+    await flushAll(s.h)
+    expect(again.isOpen.peek()).toBe(false)
+    stop()
+    again.dispose()
+  })
+
+  it("is forgotten when something else opens before the chat came", async () => {
+    const s = await setup()
+    const { workspace } = s.session
+    workspace.open({ kind: "chatInfo", chatId: thread.id })
+    s.shell.searchInChat(s.paneId, thread.id)
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "chat", chatId: thread.id })
+    workspace.open({ kind: "newThread" })
+    workspace.open({ kind: "chat", chatId: thread.id })
+    const find = findOf(s, thread.id)
+    const stop = s.shell.registerFind(s.paneId, find, () => null)
+    await flushAll(s.h)
+    expect(find.isOpen.peek()).toBe(false)
+    stop()
+    find.dispose()
+  })
+})
+
 describe("find in chat in the pane", () => {
   it("opens on Mod+F for the focused pane's chat, and goes with the chat", async () => {
     const s = await setup()

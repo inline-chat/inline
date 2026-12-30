@@ -59,6 +59,7 @@ import type { EmojiEngine } from "../features/emoji"
 import { MentionPeople } from "../features/mentions/mention-people"
 import { createCoreMediaSources, type CoreMediaSources } from "../features/media/sources"
 import { createComposeActivityIndex, type ComposeActivityIndex } from "../features/typing/typing-model"
+import { cameFromChat } from "./chat-info-pane"
 import { createSessionEmoji, type SessionEmoji } from "./emoji-session"
 import { focusWithoutScroll, KEPT_FORM_ATTRIBUTE, regionOf } from "./focus"
 import { watchKeyboard } from "./keyboard-cover"
@@ -433,6 +434,9 @@ export class ShellModel {
         const destination = options.session.workspace.focusedDestination.peek()
         this.#clearSettingsBehind()
         this.#leaveListAddress(destination)
+        // Another page was opened before that chat came.
+        const searching = this.#searching
+        if (searching && destinationChatId(options.session.workspace.destination(searching.paneId) ?? destination) !== searching.chatId) this.#searching = undefined
         // Gone before the title field came: opening that chat info later is not a rename.
         if (destination.kind !== "chatInfo" || destination.chatId !== this.renaming.peek()) this.renaming.set(undefined)
       }),
@@ -675,10 +679,30 @@ export class ShellModel {
     return this.#composers.get(this.session.workspace.focusedPaneId.peek())
   }
 
+  /** Search in Chat Info: back to the chat, its find bar open. */
+  searchInChat(paneId: PaneId, chatId: ChatID): void {
+    const { workspace, registry } = this.session
+    workspace.focus(paneId)
+    this.#searching = { paneId, chatId }
+    // The Back command keeps the browser's history in step.
+    if (untracked(() => cameFromChat(workspace, paneId, chatId))) registry.run(navigationCommandIds.back)
+    else workspace.openInPane(paneId, { kind: "chat", chatId })
+  }
+
+  /** The chat whose find bar opens once it is here. */
+  #searching: { readonly paneId: PaneId; readonly chatId: ChatID } | undefined
+
   /** A pane's find in chat, while the pane shows that chat. */
   registerFind(paneId: PaneId, find: ChatFind, timeline: () => Element | null): Dispose {
     const entry: PaneFind = { find, timeline }
     this.#finds.set(new Map(this.#finds.peek()).set(paneId, entry))
+    if (this.#searching?.paneId === paneId && this.#searching.chatId === find.chatId) {
+      this.#searching = undefined
+      // Once the pane is in the document: opening the bar moves the focus to its field.
+      queueMicrotask(() => {
+        if (this.#finds.peek().get(paneId) === entry) find.open()
+      })
+    }
     return () => {
       if (this.#finds.peek().get(paneId) !== entry) return
       const next = new Map(this.#finds.peek())

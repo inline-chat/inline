@@ -1,4 +1,4 @@
-import type { ChatID, UserID } from "@inline/ids"
+import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
 import { manualTime } from "@inline/reactive"
 import { AccountSession } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
@@ -44,12 +44,30 @@ describe("chat info pane", () => {
     options.onTabChange?.("participants")
     expect(entries(s)).toHaveLength(before)
     expect(s.session.workspace.destination(s.paneId)).toEqual({ kind: "chatInfo", chatId: chat, tab: "participants" })
-    options.onTabChange?.("settings")
-    expect(s.session.workspace.destination(s.paneId)).toEqual({ kind: "chatInfo", chatId: chat, tab: "settings" })
+    options.onTabChange?.("edit")
+    expect(s.session.workspace.destination(s.paneId)).toEqual({ kind: "chatInfo", chatId: chat, tab: "edit" })
 
     options.onOpenProfile("3" as UserID)
     expect(s.session.workspace.destination(s.paneId)).toEqual({ kind: "user", userId: "3" })
     expect(entries(s)).toHaveLength(before + 1)
+  })
+
+  it("knows that it is over its own chat, and opens the chat, its space and its parent in the pane", () => {
+    const s = setup()
+    const { workspace } = s.session
+    const options = chatInfoOptions({ session: s.session, paneId: s.paneId, chatId: chat })
+    expect(options.overOwnChat?.get()).toBe(true)
+    options.onOpenSpace?.("7" as SpaceID)
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "space", spaceId: "7", page: "members" })
+    options.onOpenParent?.("8" as ChatID, "3" as MessageID)
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "message", chatId: "8", messageId: "3" })
+    options.onOpenParent?.("8" as ChatID, undefined)
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "chat", chatId: "8" })
+    // From another chat.
+    workspace.open({ kind: "chatInfo", chatId: chat })
+    expect(options.overOwnChat?.get()).toBe(false)
+    options.onOpenChat?.()
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "chat", chatId: chat })
   })
 
   it("passes the destination's tab and the session's offline state", () => {

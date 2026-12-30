@@ -14,6 +14,7 @@
 
 import type {
   AgentSettingsResource,
+  AccountNotificationMode,
   AgentWork,
   ChatMediaFilter,
   ChatMediaResource,
@@ -35,6 +36,7 @@ import type {
   RosterResource,
   Row,
   RowKey,
+  SettingsRow,
   SubId,
   TxId,
   UserGroupRow,
@@ -95,6 +97,7 @@ export class FakeChatCore {
   #spaces: readonly SpaceRow[] = []
   #connection: CoreResource["connection"] | undefined
   #firstLoad: CoreResource["firstLoad"]
+  #settings: SettingsRow | undefined
   #compose: ComposeActivity[] = []
   #agentWork: readonly AgentWork[] = []
   #suggestion: string | undefined
@@ -189,6 +192,12 @@ export class FakeChatCore {
   /** The account's spaces, all of them. */
   setSpaces(rows: readonly SpaceRow[]): void {
     this.#spaces = rows
+    this.publish()
+  }
+
+  /** The account's own notification choice. */
+  setAccountNotifications(mode: AccountNotificationMode): void {
+    this.#settings = { kind: "settings", id: "account", notifications: { mode } }
     this.publish()
   }
 
@@ -332,6 +341,8 @@ export class FakeChatCore {
           : { keys: [], rows: [], resource: { kind: "core", phase: "ready", connection: this.#connection, storage: "persistent", buildId: "test", ...(this.#firstLoad ? { firstLoad: this.#firstLoad } : {}) } }
       case "spaces":
         return { keys: this.#spaces.map(rowKeyOf), rows: [...this.#spaces] }
+      case "userSettings":
+        return this.#settings ? { keys: [rowKeyOf(this.#settings)], rows: [this.#settings] } : { keys: [], rows: [] }
       case "userGroups": {
         const groups = [...this.#groups.values()]
           .filter((group) => group.spaceId === query.spaceId)

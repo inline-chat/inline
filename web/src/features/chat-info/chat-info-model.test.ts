@@ -1,10 +1,10 @@
 import type { ChatRow, DialogRow, UserRow } from "@inline/core-protocol"
 import { memberRowId, rowKey } from "@inline/core-protocol"
-import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type DialogID, type UserID } from "@inline/ids"
+import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type DialogID, type MessageID, type UserID } from "@inline/ids"
 import { computed, effect, signal, type ReadSignal } from "@inline/reactive"
 import { IntentTracker } from "@inline/view/features"
 import { afterEach, describe, expect, it } from "vitest"
-import { createChatInfoModel, WAITING_TEXT, type ChatInfoModel, type ControlId } from "./chat-info-model"
+import { createChatInfoModel, WAITING_TEXT, type ChatInfoModel, type ChatInfoModelOptions, type ControlId } from "./chat-info-model"
 import { testHarness, type IntentMode, type TestHarness } from "./testing"
 
 const uid = (n: number) => toUserId(String(n))
@@ -44,7 +44,7 @@ afterEach(() => {
   h = undefined
 })
 
-const setup = async (chat: ChatRow = thread, extra: { offline?: ReadSignal<boolean>; opened?: UserID[]; archiving?: unknown[] } = {}) => {
+const setup = async (chat: ChatRow = thread, extra: { offline?: ReadSignal<boolean>; opened?: UserID[]; options?: Partial<ChatInfoModelOptions> } = {}) => {
   h = testHarness({ me })
   h.core.setUsers(users)
   for (const row of [thread, direct, botChat]) {
@@ -64,13 +64,14 @@ const setup = async (chat: ChatRow = thread, extra: { offline?: ReadSignal<boole
     dialog: sidebarDialog,
     intents: tracker,
     ...(extra.offline ? { offline: extra.offline } : {}),
-    onArchiving: (sent) => void extra.archiving?.push(sent),
     onOpenProfile: (id) => extra.opened?.push(id),
     clock: h.time,
+    ...extra.options,
   })
   const stop = effect(() => {
     model!.header.get()
-    model!.settings.get()
+    model!.actions.get()
+    model!.place.get()
     model!.participants.ids.get()
     model!.tabs.get()
   })
@@ -89,7 +90,7 @@ const watchControl = (m: ChatInfoModel, id: ControlId) => {
 }
 
 describe("chat info: header and tabs", () => {
-  it("shows a thread's title, kind, member count and ID, with the Mac's tabs and settings last", async () => {
+  it("shows a thread's title, kind, member count and ID, with the Mac's tabs and Edit last", async () => {
     const { m, stop } = await setup()
     expect(m.header.peek()).toEqual({
       title: "Launch plan",
@@ -97,7 +98,7 @@ describe("chat info: header and tabs", () => {
       countText: "3 members",
       avatar: { kind: "chat", chatId: thread.id, emoji: "🚀" },
     })
-    expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["participants", "media", "files", "voice", "links", "settings"])
+    expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["participants", "media", "files", "voice", "links", "edit"])
     expect(m.tabsController.selectedId.peek()).toBe("participants")
     stop()
   })
@@ -132,8 +133,8 @@ describe("chat info: header and tabs", () => {
     const { m, stop } = await setup(direct)
     expect(m.header.peek()).toMatchObject({ title: "Ada Lovelace", kindLabel: "Direct message", person: { username: "@ada" }, avatar: { kind: "user", userId: uid(2) } })
     expect(m.header.peek().countText).toBeUndefined()
-    // The Mac's tabs for a direct message: no Participants.
-    expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["media", "files", "voice", "links", "settings"])
+    // The Mac's tabs for a direct message: no Participants, and nothing of its own to edit.
+    expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["media", "files", "voice", "links"])
     expect(m.tabsController.selectedId.peek()).toBe("media")
     stop()
     model!.dispose()
@@ -162,10 +163,10 @@ describe("chat info: header and tabs", () => {
       clock: h.time,
     })
     expect(model.tabsController.selectedId.peek()).toBe("media")
-    model.tabsController.select("settings")
+    model.tabsController.select("edit")
     model.tabsController.select("participants")
     model.tabsController.select("links")
-    expect(tabs).toEqual(["settings", "participants", "links"])
+    expect(tabs).toEqual(["edit", "participants", "links"])
   })
 })
 
@@ -185,69 +186,127 @@ describe("chat info: participants", () => {
   })
 })
 
-describe("chat info: settings controls", () => {
-  it("knows a thread that notifies as its parent chat does", async () => {
+describe("chat info: the row of buttons", () => {
+  const labels = (m: ChatInfoModel) => m.actions.peek().map((action) => action.label)
+  const word = (m: ChatInfoModel, id: string) => m.actions.peek().find((action) => action.id === id)
+
+  it("has the Mac's buttons in its order, for a thread, a person, and the viewer's own chat", async () => {
+    const { t, m, stop } = await setup()
+    expect(labels(m)).toEqual(["Open", "Mute", "Follow", "Add"])
+    // Only who may add people sees Add.
+    t.core.setChat({ ...thread, isPublic: true })
+    await t.flush()
+    expect(labels(m)).toEqual(["Open", "Mute", "Follow"])
+    stop()
+    m.dispose()
+    t.dispose()
+    // Nothing to follow in a direct chat.
+    const person = await setup(direct)
+    expect(labels(person.m)).toEqual(["Message", "Mute"])
+    person.stop()
+    person.m.dispose()
+    person.t.dispose()
+    const own = await setup({ kind: "chat", id: cid(40), peerUserId: me })
+    own.t.core.setChat({ kind: "chat", id: cid(40), peerUserId: me })
+    own.t.client.subscribe({ kind: "chat", chatId: cid(40) })
+    await own.t.flush()
+    expect(labels(own.m)).toEqual(["Message"])
+    own.stop()
+  })
+
+  it("offers Search in place of Open over the chat it was opened from, and Add opens the picker on the members", async () => {
+    const calls: string[] = []
+    const over = signal(true)
+    const { m, stop } = await setup(thread, {
+      options: { overOwnChat: over, onSearch: () => calls.push("search"), onOpenChat: () => calls.push("open"), tab: "media" },
+    })
+    expect(labels(m)[0]).toBe("Search")
+    m.runAction("search")
+    over.set(false)
+    expect(labels(m)[0]).toBe("Open")
+    m.runAction("open")
+    expect(calls).toEqual(["search", "open"])
+    m.runAction("add")
+    expect(m.tabsController.selectedId.peek()).toBe("participants")
+    expect(m.addPeople.isOpen.peek()).toBe(true)
+    stop()
+  })
+
+  it("says in the Mute menu that a reply thread's Default is the parent chat's setting", async () => {
     const { t, m, stop } = await setup(thread)
-    expect(m.settings.peek().followsParent).toBe(false)
+    const details = () => {
+      m.notificationMenu.openAt({ x: 0, y: 0, width: 0, height: 0 })
+      return m.notificationMenu.menu.entries.peek().map((entry) => ("detail" in entry ? entry.detail : undefined))
+    }
+    expect(details()).toEqual([undefined, undefined, undefined, undefined])
+    m.notificationMenu.menu.close()
     t.core.setChat({ ...thread, parentChatId: toChatId("99") })
     await t.flush()
-    expect(m.settings.peek().followsParent).toBe(true)
+    expect(details()).toEqual(["Same as the parent chat", undefined, undefined, undefined])
     stop()
   })
 
-  it("posts each control's intent and moves the control in the same task", async () => {
-    const archiving: unknown[] = []
-    const { t, m, stop } = await setup(thread, { archiving })
-    m.setNotifications("mentions")
-    expect(m.settings.peek().notifications).toBe("mentions")
-    m.pinSwitch.toggle()
-    expect(m.settings.peek().pinned).toBe(true)
-    m.setFollowing(true)
-    m.setArchived(true)
-    // It can be taken back, as from the chat's menu.
-    expect(archiving).toHaveLength(1)
-    m.markUnread()
-    expect(m.settings.peek()).toMatchObject({ following: true, archived: true, unread: true })
-    expect(t.core.intents.map((entry) => entry.intent)).toEqual([
-      { kind: "setDialogNotifications", chatId: thread.id, mode: "mentions" },
-      { kind: "setDialogPinned", chatId: thread.id, pinned: true },
-      { kind: "setDialogFollow", chatId: thread.id, mode: "following" },
-      { kind: "setDialogArchived", chatId: thread.id, archived: true },
-      { kind: "markUnread", chatId: thread.id },
-    ])
-    await t.flush()
-    // Confirmed: the dialog row carries the values and the controls have nothing to say.
-    expect(m.settings.peek()).toMatchObject({ notifications: "mentions", pinned: true, following: true, archived: true, unread: true })
-    expect(m.pinSwitch.pressed.peek()).toBe(true)
-    for (const id of ["notifications", "pin", "follow", "archive", "unread"] as const) expect(m.control(id).peek()).toEqual({ kind: "idle" })
-    // Back to the default notification mode, and unfollow.
-    m.setNotifications("default")
-    m.followSwitch.toggle()
-    await t.flush()
-    expect(t.core.intents.slice(-2).map((entry) => entry.intent)).toEqual([
-      { kind: "setDialogNotifications", chatId: thread.id, mode: "default" },
-      { kind: "setDialogFollow", chatId: thread.id, mode: "unfollowed" },
-    ])
-    expect(m.settings.peek()).toMatchObject({ notifications: "default", following: false })
-    stop()
-  })
-
-  it.each<[IntentMode, string[], Partial<{ pinned: boolean }>]>([
-    ["confirm", ["idle", "pending", "idle"], { pinned: true }],
-    ["storageFull", ["idle", "pending", "failed:storageFull"], { pinned: false }],
-    ["reject", ["idle", "pending", "failed:refused"], { pinned: false }],
-    ["unavailable", ["idle", "pending", "failed:unavailable"], { pinned: false }],
-    ["offline", ["idle", "pending", "failed:offline"], { pinned: false }],
-    ["uncertain", ["idle", "pending", "uncertain:uncertain"], { pinned: true }],
-  ])("maps a %s outcome", async (mode, states, after) => {
+  it("mutes with a click and goes back to the account's choice with the next, also from the menu's choices", async () => {
     const { t, m, stop } = await setup()
-    const control = watchControl(m, "pin")
+    m.runAction("notifications")
+    // In the same task.
+    expect(word(m, "notifications")).toMatchObject({ label: "Unmute", highlighted: true })
+    await t.flush()
+    m.runAction("notifications")
+    await t.flush()
+    expect(word(m, "notifications")).toMatchObject({ label: "Mute", highlighted: false })
+    const items = () => m.notificationMenu.menu.entries.peek()
+    m.notificationMenu.openAt({ x: 0, y: 0, width: 0, height: 0 })
+    expect(items().map((item) => [item.type === "radio" && item.label, item.type === "radio" && item.checked])).toEqual([
+      ["Default", true],
+      ["All Messages", false],
+      ["Mentions", false],
+      ["None", false],
+    ])
+    const mentions = items()[2]!
+    if (mentions.type === "radio") mentions.onSelect?.()
+    await t.flush()
+    expect(word(m, "notifications")).toMatchObject({ label: "Mute", detail: "Mentions" })
+    expect(t.core.intents.map((entry) => entry.intent)).toEqual([
+      { kind: "setDialogNotifications", chatId: thread.id, mode: "none" },
+      { kind: "setDialogNotifications", chatId: thread.id, mode: "default" },
+      { kind: "setDialogNotifications", chatId: thread.id, mode: "mentions" },
+    ])
+    expect(m.control("notifications").peek()).toEqual({ kind: "idle" })
+    stop()
+  })
+
+  it("says Unmute when the account's own choice is none, and turns this chat on", async () => {
+    const { t, m, stop } = await setup()
+    t.core.setAccountNotifications("none")
+    await t.flush()
+    expect(word(m, "notifications")).toMatchObject({ label: "Unmute" })
+    m.runAction("notifications")
+    expect(t.core.intentsOf("setDialogNotifications")).toEqual([{ kind: "setDialogNotifications", chatId: thread.id, mode: "all" }])
+    expect(word(m, "notifications")).toMatchObject({ label: "Mute" })
+    stop()
+  })
+
+  it.each<[IntentMode, string[], boolean]>([
+    ["confirm", ["idle", "pending", "idle"], true],
+    ["storageFull", ["idle", "pending", "failed:storageFull"], false],
+    ["reject", ["idle", "pending", "failed:refused"], false],
+    ["unavailable", ["idle", "pending", "failed:unavailable"], false],
+    ["offline", ["idle", "pending", "failed:offline"], false],
+    ["uncertain", ["idle", "pending", "uncertain:uncertain"], true],
+  ])("follows, and maps a %s outcome", async (mode, states, after) => {
+    const { t, m, stop } = await setup()
+    const control = watchControl(m, "follow")
     t.core.intentMode = mode
-    m.setPinned(true)
+    m.runAction("follow")
+    expect(word(m, "follow")).toMatchObject({ label: "Following", on: true })
     await t.flush()
     expect(control.seen).toEqual(states)
-    expect(m.settings.peek()).toMatchObject(after)
-    expect(m.pinSwitch.pressed.peek()).toBe(after.pinned)
+    expect(word(m, "follow")?.on).toBe(after)
+    if (after && mode === "confirm") {
+      m.runAction("follow")
+      expect(t.core.intentsOf("setDialogFollow").map((intent) => intent.mode)).toEqual(["following", "unfollowed"])
+    }
     control.stop()
     stop()
   })
@@ -257,10 +316,10 @@ describe("chat info: settings controls", () => {
     const { t, m, stop } = await setup(thread, { offline })
     const control = watchControl(m, "notifications")
     t.core.intentMode = "hold"
-    m.setNotifications("none")
+    m.runAction("notifications")
     await t.flush()
     expect(m.control("notifications").peek()).toEqual({ kind: "waiting", text: WAITING_TEXT })
-    expect(m.settings.peek().notifications).toBe("none")
+    expect(word(m, "notifications")?.label).toBe("Unmute")
     offline.set(false)
     t.core.settleHeld("confirmed")
     await t.flush()
@@ -272,27 +331,60 @@ describe("chat info: settings controls", () => {
   it("shows the server's late refusal and lets the user dismiss it", async () => {
     const { t, m, stop } = await setup()
     t.core.intentMode = "hold"
-    m.markUnread()
+    m.runAction("follow")
     await t.flush()
-    expect(m.control("unread").peek()).toEqual({ kind: "pending" })
+    expect(m.control("follow").peek()).toEqual({ kind: "pending" })
     t.core.settleHeld("rejected", "server")
     await t.flush()
-    const state = m.control("unread").peek()
-    expect(state.kind === "failed" && state.notice.title).toBe("Couldn't mark the chat as unread")
-    m.dismiss("unread")
-    expect(m.control("unread").peek()).toEqual({ kind: "idle" })
+    const state = m.control("follow").peek()
+    expect(state.kind === "failed" && state.notice.title).toBe("Couldn't follow the thread")
+    m.dismiss("follow")
+    expect(m.control("follow").peek()).toEqual({ kind: "idle" })
     stop()
   })
 
-  it("does nothing without a dialog row, and disables the switches", async () => {
+  it("does nothing without a dialog row, and disables what needs one", async () => {
     h = testHarness({ me })
     h.core.setChat(thread)
     model = createChatInfoModel({ client: h.client, chatId: thread.id, viewerId: me, dialog: signal(undefined), onOpenProfile: () => {}, clock: h.time })
-    const stop = effect(() => void model!.settings.get())
-    model.setPinned(true)
-    model.markUnread()
+    const stop = effect(() => void model!.actions.get())
+    h.client.subscribe({ kind: "chat", chatId: thread.id })
+    await h.flush()
+    model.runAction("notifications")
+    model.runAction("follow")
     expect(h.core.intents).toEqual([])
-    expect(model.pinSwitch.disabled.peek()).toBe(true)
+    expect(model.actions.peek().map((action) => !!action.disabled)).toEqual([false, true, true, false])
+    stop()
+  })
+})
+
+describe("chat info: where a thread lives", () => {
+  it("names the space and the chat it was started from, and opens them", async () => {
+    const opened: unknown[] = []
+    const { t, m, stop } = await setup(thread, {
+      options: { onOpenSpace: (id) => opened.push(id), onOpenParent: (...at) => opened.push(at) },
+    })
+    t.client.subscribe({ kind: "spaces" })
+    t.core.setSpaces([{ kind: "space", id: space, name: "Harbor" }])
+    await t.flush()
+    expect(m.place.peek()).toEqual({ space: { id: space, name: "Harbor" } })
+    // The other chat is not on the device yet.
+    t.core.setChat({ ...thread, parentChatId: cid(50), parentMessageId: "9" as MessageID })
+    await t.flush()
+    expect(m.place.peek()?.parent).toEqual({ chatId: cid(50), messageId: "9", title: "Parent thread" })
+    t.core.setChat({ kind: "chat", id: cid(50), title: "General" })
+    t.client.subscribe({ kind: "chat", chatId: cid(50) })
+    await t.flush()
+    expect(m.place.peek()?.parent?.title).toBe("General")
+    m.openSpace(space)
+    m.openParent()
+    expect(opened).toEqual([space, [cid(50), "9"]])
+    stop()
+  })
+
+  it("is nothing for a direct chat", async () => {
+    const { m, stop } = await setup(direct)
+    expect(m.place.peek()).toBeUndefined()
     stop()
   })
 })

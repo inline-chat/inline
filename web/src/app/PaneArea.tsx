@@ -18,6 +18,7 @@ import { For, Show, untrack, type Component } from "solid-js"
 import { ChatPane } from "../features/chat"
 import { pauseVoice } from "../features/content/voice-playback"
 import { NowPlayingPlayer, roomForBar } from "../features/now-playing/NowPlayingPlayer"
+import { ChatInfoMenu } from "../features/chat/ChatInfoMenu"
 import { NewThreadPane } from "../features/new-thread/NewThreadPane"
 import { ChunkPane } from "./ChunkPane"
 import { focusOnce } from "./focus"
@@ -104,8 +105,31 @@ function StartPane(props: PaneViewProps) {
 /** Chat info (`/c/<id>/info`): its body, model included, is the chat info chunk. Keyed by chat: another chat is another model. */
 function ChatInfoPaneView(props: PaneViewProps) {
   const destination = () => destinationOf(props.destination, "chatInfo")
+  const copy = (text: string, what: string) =>
+    void props.services.copyText(text).then((copied) => {
+      if (copied) void props.shell.toasts.show({ duration: 3000, title: what })
+    })
+  const trailing = () => (
+    <>
+      <Show when={destination()?.chatId} keyed>
+        {(chatId) => (
+          <ChatInfoMenu
+            session={props.shell.session}
+            chatId={chatId}
+            actions={{
+              copy,
+              copyLater: (text) => props.services.copyText(text),
+              toast: (toast) => void props.shell.toasts.show({ duration: 3000, ...toast }),
+              ask: (request) => props.shell.messageActions.ask(request),
+            }}
+          />
+        )}
+      </Show>
+      {props.trailing}
+    </>
+  )
   return (
-    <ChunkPane title="Chat Info" leading={props.leading} trailing={props.trailing} services={props.services} chunk={props.services.views.chatInfo} failedText="Chat info couldn't load." scrolls>
+    <ChunkPane title="Chat Info" leading={props.leading} trailing={trailing()} services={props.services} chunk={props.services.views.chatInfo} failedText="Chat info couldn't load." scrolls>
       {(chunk) => (
         <Show when={destination()?.chatId} keyed>
           {(chatId) => (

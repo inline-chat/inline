@@ -64,11 +64,7 @@ export class ClosedChats {
 
   /** Archive a chat. `onArchived` gets what takes it back, once it is archived here. */
   archive(chatId: ChatID, onArchived?: (undo: () => void) => void): void {
-    this.archiving(chatId, this.#options.send({ kind: "setDialogArchived", chatId, archived: true }, "archive the chat"), onArchived)
-  }
-
-  /** A chat is being archived with an intent of the caller's own. */
-  archiving(chatId: ChatID, sent: ActionHandle, onArchived?: (undo: () => void) => void): void {
+    const sent = this.#options.send({ kind: "setDialogArchived", chatId, archived: true }, "archive the chat")
     const entry: Entry = { archived: chatId, sent }
     this.#remember(entry)
     void sent.then((first) => {

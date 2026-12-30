@@ -16,7 +16,7 @@ import type { ChatID } from "@inline/ids"
 import { computed } from "@inline/reactive"
 import type { ToastTone } from "@inline/ui"
 import type { ChatInfoTab, PaneId } from "@inline/view"
-import type { AccountSession } from "@inline/view/features"
+import { destinationChatId, type AccountSession } from "@inline/view/features"
 import type { ChatInfoMediaOptions, ChatInfoModel, ChatInfoModelOptions } from "../features/chat-info/chat-info-model"
 import type { OpenMediaInput } from "../features/content/env"
 
@@ -35,10 +35,12 @@ export type ChatInfoMediaInput = {
 }
 
 export type ChatInfoPaneInput = {
-  readonly session: Pick<AccountSession, "client" | "userId" | "dialogFor" | "intents" | "health" | "workspace" | "chats" | "actions">
+  readonly session: Pick<AccountSession, "client" | "userId" | "dialogFor" | "intents" | "health" | "workspace" | "chats">
   readonly paneId: PaneId
   readonly chatId: ChatID
   readonly tab?: ChatInfoTab
+  /** To the chat with its find bar open (`ShellModel.searchInChat`). */
+  readonly search?: () => void
   /** Write to the clipboard; false when the browser refused. */
   readonly copyText?: (text: string) => Promise<boolean>
   /** The viewer's time zone. */
@@ -48,6 +50,13 @@ export type ChatInfoPaneInput = {
   readonly toast?: (toast: ChatInfoToast) => void
   /** The model these options are for, once made (the viewer steps through its Media tab's rows). */
   readonly model?: () => Pick<ChatInfoModel, "mediaTab"> | undefined
+}
+
+/** Whether Back goes to the chat itself: the pane showed it before its chat info. */
+export const cameFromChat = (workspace: Pick<AccountSession["workspace"], "panes">, paneId: PaneId, chatId: ChatID): boolean => {
+  const pane = workspace.panes.get().find(({ id }) => id === paneId)
+  const before = pane?.entries[pane.index - 1]?.destination
+  return before !== undefined && before.kind !== "chatInfo" && destinationChatId(before) === chatId
 }
 
 /** The Media tab's rows, oldest first (the viewer's order), from the store. */
@@ -80,7 +89,12 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
     ...(input.tab ? { tab: input.tab } : {}),
     onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, tab: next }, paneId),
     onOpenProfile: (userId) => void session.workspace.openInPane(paneId, { kind: "user", userId }),
-    onArchiving: (sent) => session.actions.archiving(chatId, sent),
+    overOwnChat: computed(() => cameFromChat(session.workspace, paneId, chatId)),
+    onOpenChat: () => void session.workspace.openInPane(paneId, { kind: "chat", chatId }),
+    ...(input.search ? { onSearch: input.search } : {}),
+    onOpenSpace: (spaceId) => void session.workspace.openInPane(paneId, { kind: "space", spaceId, page: "members" }),
+    onOpenParent: (parentId, messageId) =>
+      void session.workspace.openInPane(paneId, messageId ? { kind: "message", chatId: parentId, messageId } : { kind: "chat", chatId: parentId }),
     ...(input.copyText
       ? {
           copyUsername: (username: string) =>

@@ -7,8 +7,8 @@
 import { rowKey, type SpaceRow } from "@inline/core-protocol"
 import { computed, effect, untracked, type ReadSignal } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
-import { avatarLetter, ContextMenuController, type MenuEntry } from "@inline/ui"
-import { keepFocus, MenuContent, shownPhoto } from "@inline/ui/solid"
+import { ContextMenuController, type MenuEntry } from "@inline/ui"
+import { keepFocus, MenuContent } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -16,12 +16,7 @@ import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { HomeIcon } from "./icons"
-
-/** A space's name without the emoji it starts with, which its picture shows (Mac `Space.displayName`). */
-export const spaceTitle = (name: string): string =>
-  name
-    .trim()
-    .replace(/^\p{Extended_Pictographic}[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{FE0F}\u{200D}]*\s*/u, "") || "Untitled Space"
+import { SpacePicture, spaceTitle } from "./SpacePicture"
 
 export class SpacePickerModel {
   readonly menu: ContextMenuController
@@ -122,7 +117,7 @@ export function SpacePicker(props: { session: AccountSession }) {
         {...stylex.attrs(styles.button, styles.picker)}
       >
         <Show when={inSpace()} fallback={<HomeIcon />}>
-          <SpacePicture space={model.space.get()} />
+          <SpacePicture space={model.space.get()} size={18} />
         </Show>
         <span dir="auto" {...stylex.attrs(styles.name)}>
           {inSpace() ? spaceTitle(model.space.get()?.name ?? "Space") : "Home"}
@@ -130,18 +125,6 @@ export function SpacePicker(props: { session: AccountSession }) {
       </button>
       <MenuContent menu={model.menu.menu} />
     </div>
-  )
-}
-
-/** Mac `SpaceAvatar`: the space's photo, or its first letter or emoji, in a square a third round. */
-function SpacePicture(props: { space: SpaceRow | undefined }) {
-  const { photo, missing } = shownPhoto(() => props.space?.photoUrl)
-  return (
-    <span aria-hidden="true" {...stylex.attrs(styles.picture)}>
-      <Show when={photo()} fallback={avatarLetter(props.space?.name ?? "")}>
-        {(src) => <img src={src()} alt="" draggable="false" decoding="async" onError={() => missing(src())} {...stylex.attrs(styles.photo)} />}
-      </Show>
-    </span>
   )
 }
 
@@ -189,20 +172,4 @@ const styles = stylex.create({
   divider: { flexShrink: 0, inlineSize: "1px", blockSize: "18px", backgroundColor: color.separator },
   picker: { gap: "10px", minInlineSize: 0 },
   name: { minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  picture: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-    inlineSize: "18px",
-    blockSize: "18px",
-    overflow: "hidden",
-    borderRadius: "6px",
-    backgroundColor: color.spaceIcon,
-    color: color.secondaryLabel,
-    fontSize: "10px",
-    fontWeight: font.weightSemibold,
-    lineHeight: "18px",
-  },
-  photo: { display: "block", inlineSize: "100%", blockSize: "100%", objectFit: "cover" },
 })

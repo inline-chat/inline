@@ -41,7 +41,6 @@ const boot = async ({ online = true, from, isIn = () => true }: { online?: boole
   const calls: RpcCall["input"][] = []
   const agent = new DemoAgentSettings({
     botUserId: BOT,
-    ownerUserId: SELF,
     now: () => mh.time.nowSeconds(),
     isIn,
     bot: () => ({ id: BOT, firstName: "Codex", bot: true }) as never,
@@ -53,7 +52,9 @@ const boot = async ({ online = true, from, isIn = () => true }: { online?: boole
   })
   mh.respond = (_method, input) => {
     calls.push(input)
-    return agent.handle(input)
+    if (input.oneofKind !== "getAgentAccess") return agent.handle(input)
+    const access = [{ botUserId: BOT, isOwner: true, operations: [], ownerUserId: SELF, canMessage: true, canReply: false }]
+    return { result: { oneofKind: "getAgentAccess", getAgentAccess: { isOwner: true, operations: [], access } } }
   }
   if (from) Object.assign(mh, { disk: from.disk })
   else {

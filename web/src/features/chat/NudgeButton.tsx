@@ -15,7 +15,8 @@ import { NUDGE_HOLD } from "./nudge"
 
 export function NudgeButton(props: { menus: ChatMenus }) {
   // The strip builds this anew with its menus: they are fixed for its life.
-  const nudge = props.menus.nudge
+  // The title strip's menus always send.
+  const nudge = props.menus.nudge!
   const menu = createModel(() => new ContextMenuController({ label: "Nudge", items: () => props.menus.nudges() }))
   const hold = createModel(() => {
     const holding = signal(false)

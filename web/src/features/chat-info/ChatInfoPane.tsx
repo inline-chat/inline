@@ -1,12 +1,13 @@
 /**
- * The chat info pane: header, then the kit's Tabs: Participants (threads),
- * Media, Files, Voice, Links (`ChatMediaTab.tsx`) and Settings. Renders a
+ * The chat info pane: header, its row of buttons, what a person shares or
+ * where a thread lives, then the kit's Tabs: Participants (threads), Media,
+ * Files, Voice, Links (`ChatMediaTab.tsx`) and a thread's Edit. Renders a
  * `ChatInfoModel`; every list row reads only its own computed, so one member
  * changing renders one row.
  */
 
 import { attach } from "@inline/reactive/solid"
-import { Avatar, Button, ContextMenuArea, Dialog, SegmentedControl, Switch, sx, Tabs, ThreadAvatar } from "@inline/ui/solid"
+import { Avatar, Button, ContextMenuArea, Dialog, sx, Tabs, ThreadAvatar, ChevronIcon, ReplyThreadIcon } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -14,50 +15,47 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { avatarPhoto } from "@inline/chat-ui"
 import type { RowKey } from "@inline/core-protocol"
-import type { ChatID, MessageID, SpaceID } from "@inline/ids"
-import type { ChatPlace } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
 import type { AddPeopleModel } from "./add-people"
 import { AddPeopleBody } from "./AddPeople"
-import { NOTIFICATION_CHOICES, type ChatInfoModel, type ControlId, type NotificationChoice } from "./chat-info-model"
+import type { ChatInfoModel, ControlId } from "./chat-info-model"
 import type { ChatMediaTabId } from "./chat-media-model"
 import { ChatMediaTab } from "./ChatMediaTab"
+import { InfoActions } from "./InfoActions"
 import { rows } from "./rows"
+import { SpacePicture, spaceTitle } from "../../app/SpacePicture"
 
 export function ChatInfoPane(props: {
   model: ChatInfoModel
-  /** More settings under the dialog's (rename and delete a thread), from the app. */
-  settingsExtra?: JSX.Element
-  /** Where the thread lives, for a finger: with a mouse the title strip has it (`ChatHeader`). */
-  place?: ChatPlace | undefined
-  onOpenSpace?: (spaceId: SpaceID) => void
-  /** To the message the thread answers. */
-  onOpenParent?: (chatId: ChatID, messageId: MessageID) => void
+  /** A thread's Edit tab, from the app: its name, icon, place, and deleting it. */
+  edit?: JSX.Element
 }) {
-  const tabs = () => props.model.tabs.get()
   return (
     <section aria-label="Chat info" {...stylex.attrs(styles.pane)}>
-      <Header model={props.model} />
+      <div {...stylex.attrs(styles.top)}>
+        <Header model={props.model} />
+        <InfoActions actions={props.model.actions.get()} onAction={(id) => props.model.runAction(id)} notificationMenu={props.model.notificationMenu} />
+        <ControlMessage model={props.model} control="notifications" />
+        <ControlMessage model={props.model} control="follow" />
+      </div>
       <PersonCard model={props.model} />
-      <Show when={props.place}>{(place) => <PlaceCard place={place()} onOpenSpace={props.onOpenSpace} onOpenParent={props.onOpenParent} />}</Show>
-      <Show when={tabs().length > 1} fallback={<SettingsPanel model={props.model} extra={props.settingsExtra} />}>
-        <Tabs
-          wide
-          controller={props.model.tabsController}
-          tabs={tabs()}
-          renderPanel={(id) =>
-            id === "participants" ? (
-              <ParticipantsPanel model={props.model} />
-            ) : id === "settings" ? (
-              <SettingsPanel model={props.model} extra={props.settingsExtra} />
-            ) : (
-              <ChatMediaTab model={props.model} tab={id as ChatMediaTabId} />
-            )
-          }
-        />
-      </Show>
+      <PlaceCard model={props.model} />
+      <Tabs
+        wide
+        controller={props.model.tabsController}
+        tabs={props.model.tabs.get()}
+        renderPanel={(id) =>
+          id === "participants" ? (
+            <ParticipantsPanel model={props.model} />
+          ) : id === "edit" ? (
+            <div {...stylex.attrs(styles.panel)}>{props.edit}</div>
+          ) : (
+            <ChatMediaTab model={props.model} tab={id as ChatMediaTabId} />
+          )
+        }
+      />
     </section>
   )
 }
@@ -136,29 +134,53 @@ function PersonCard(props: { model: ChatInfoModel }) {
   )
 }
 
-/** A thread's space, and the chat of the message it answers. Each opens. */
-function PlaceCard(props: {
-  place: ChatPlace
-  onOpenSpace: ((spaceId: SpaceID) => void) | undefined
-  onOpenParent: ((chatId: ChatID, messageId: MessageID) => void) | undefined
-}) {
-  const row = (label: string, value: () => string, open: () => void) => (
-    <button type="button" onClick={open} {...stylex.attrs(styles.field, styles.memberLine, styles.fieldAction)}>
-      <span {...stylex.attrs(styles.fieldLabel)}>{label}</span>
-      <span dir="auto" {...stylex.attrs(styles.fieldValue)}>
-        {value()}
+/** Where a thread lives: its space, and the chat it was started from. */
+function PlaceCard(props: { model: ChatInfoModel }) {
+  const row = (line: { title: () => string; detail: () => string; help: () => string; icon: () => JSX.Element; open: () => void }) => (
+    <button type="button" title={line.help()} onClick={() => line.open()} {...stylex.attrs(rows.row, styles.memberRow, styles.addRow, styles.memberLine)}>
+      <span aria-hidden="true" {...stylex.attrs(styles.placeIcon)}>
+        {line.icon()}
       </span>
+      <span {...stylex.attrs(rows.rowText)}>
+        <span dir="auto" {...stylex.attrs(rows.rowTitle)}>
+          {line.title()}
+        </span>
+        <span {...stylex.attrs(rows.rowSubtitle)}>{line.detail()}</span>
+      </span>
+      <ChevronIcon size={12} style={styles.chevron} />
     </button>
   )
   return (
-    <div role="group" aria-label="Place" {...stylex.attrs(styles.card, styles.place)}>
-      <div {...stylex.attrs(styles.list)}>
-        <Show when={props.place.space}>{(space) => row("space", () => space().name, () => props.onOpenSpace?.(space().id))}</Show>
-        <Show when={props.place.parent}>
-          {(parent) => row("parent chat", () => parent().title, () => props.onOpenParent?.(parent().chatId, parent().messageId))}
-        </Show>
-      </div>
-    </div>
+    <Show when={props.model.place.get()}>
+      {(place) => (
+        <div role="group" aria-label="Place" {...stylex.attrs(styles.card)}>
+          <div {...stylex.attrs(styles.list)}>
+            <Show when={place().space}>
+              {(space) =>
+                row({
+                  title: () => spaceTitle(space().name),
+                  detail: () => "Space",
+                  help: () => "Open this space",
+                  icon: () => <SpacePicture space={space()} size={24} />,
+                  open: () => props.model.openSpace(space().id),
+                })
+              }
+            </Show>
+            <Show when={place().parent}>
+              {(parent) =>
+                row({
+                  title: () => parent().title,
+                  detail: () => (parent().messageId ? "Started from a message here" : "Parent thread"),
+                  help: () => (parent().messageId ? "Show the message this thread started from" : "Open the parent thread"),
+                  icon: () => <ReplyThreadIcon size={16} />,
+                  open: () => props.model.openParent(),
+                })
+              }
+            </Show>
+          </div>
+        </div>
+      )}
+    </Show>
   )
 }
 
@@ -322,70 +344,7 @@ const AddPersonIcon = () => (
   </svg>
 )
 
-// MARK: Settings
-
-function SettingsPanel(props: { model: ChatInfoModel; extra?: JSX.Element }) {
-  const settings = () => props.model.settings.get()
-  return (
-    <div {...stylex.attrs(styles.panel, styles.settings)}>
-      <SettingRow
-        model={props.model}
-        control="notifications"
-        label="Notifications"
-        {...(settings().followsParent ? { description: "Default is the same as the parent chat." } : {})}
-      >
-        <SegmentedControl<NotificationChoice>
-          label="Notifications"
-          options={NOTIFICATION_CHOICES}
-          value={settings().notifications}
-          onChange={(value) => props.model.setNotifications(value)}
-        />
-      </SettingRow>
-      <Show when={settings().isThread}>
-        <SettingRow
-          model={props.model}
-          control="follow"
-          description={
-            settings().following
-              ? "New messages bring this thread to the sidebar."
-              : "Mentions and replies still bring this thread to the sidebar."
-          }
-        >
-          <Switch controller={props.model.followSwitch} label="Follow thread" />
-        </SettingRow>
-      </Show>
-      <SettingRow model={props.model} control="pin">
-        <Switch controller={props.model.pinSwitch} label="Pin in sidebar" />
-      </SettingRow>
-      <SettingRow model={props.model} control="archive">
-        <Switch controller={props.model.archiveSwitch} label="Archived" />
-      </SettingRow>
-      <SettingRow model={props.model} control="unread">
-        <Button disabled={!settings().available} busy={settings().unread} onClick={() => props.model.markUnread()}>
-          Mark as Unread
-        </Button>
-      </SettingRow>
-      {props.extra}
-    </div>
-  )
-}
-
-function SettingRow(props: { model: ChatInfoModel; control: ControlId; label?: string; description?: string; children: JSX.Element }) {
-  return (
-    <div {...stylex.attrs(styles.settingRow)}>
-      <Show when={props.label}>
-        <span {...stylex.attrs(styles.settingLabel)}>{props.label}</span>
-      </Show>
-      <div {...stylex.attrs(styles.settingControl)}>{props.children}</div>
-      <Show when={props.description}>
-        <p {...stylex.attrs(styles.settingDescription)}>{props.description}</p>
-      </Show>
-      <ControlMessage model={props.model} control={props.control} />
-    </div>
-  )
-}
-
-/** A control's outcome line. One element always, so the live region exists before it speaks. */
+/** What became of a button's press. One element always, so the live region exists before it speaks. */
 function ControlMessage(props: { model: ChatInfoModel; control: ControlId }) {
   const state = () => props.model.control(props.control).get()
   const quiet = () => state().kind === "idle" || state().kind === "pending"
@@ -399,7 +358,7 @@ function ControlMessage(props: { model: ChatInfoModel; control: ControlId }) {
     return current.kind === "waiting" ? current.text : `${current.notice.title}. ${current.notice.text}`
   }
   return (
-    <p role={state().kind === "failed" ? "alert" : "status"} {...sx(styles.message, tone())}>
+    <p role={state().kind === "failed" ? "alert" : "status"} {...sx(styles.message, styles.outcome, tone())}>
       <Show when={!quiet()}>
         {text()}{" "}
         <button type="button" onClick={() => props.model.dismiss(props.control)} {...stylex.attrs(styles.dismiss, rows.focusRing)}>
@@ -427,7 +386,8 @@ const styles = stylex.create({
     fontSize: font.sizeBody,
     lineHeight: font.lineHeightBody,
   },
-  header: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.sm, textAlign: "center" },
+  top: { display: "flex", flexDirection: "column" },
+  header: { marginBlockEnd: "14px", display: "flex", flexDirection: "column", alignItems: "center", gap: space.sm, textAlign: "center" },
   avatarWrap: { display: "inline-flex", marginBlockEnd: space.xs },
   title: {
     margin: 0,
@@ -462,7 +422,6 @@ const styles = stylex.create({
     borderColor: color.separator,
     backgroundColor: color.textBackground,
   },
-  place: { display: { default: "none", "@media (pointer: coarse)": "flex" } },
   // Every row draws its line above it: the card's edge cuts the first one off, unless "Add People" is above.
   list: {
     display: "flex",
@@ -539,11 +498,10 @@ const styles = stylex.create({
   // The Mac's purple and green on a tint of themselves, with enough of the label's colour to read at this size.
   owner: { color: `color-mix(in srgb, ${color.purple} 80%, ${color.label})`, backgroundColor: `color-mix(in srgb, ${color.purple} 14%, transparent)` },
   admin: { color: `color-mix(in srgb, ${color.green} 55%, ${color.label})`, backgroundColor: `color-mix(in srgb, ${color.green} 14%, transparent)` },
-  settings: { gap: space.xl },
-  settingRow: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space.xs },
-  settingLabel: { fontWeight: font.weightSemibold },
-  settingControl: { display: "flex", alignItems: "center", gap: space.md },
-  settingDescription: { margin: 0, color: color.secondaryLabel, fontSize: font.sizeCallout },
+  placeIcon: { display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, inlineSize: "24px", color: color.secondaryLabel },
+  chevron: { color: color.tertiaryLabel },
+  // Under the buttons: no room of its own until it has something to say.
+  outcome: { textAlign: "center", marginBlockStart: { default: space.sm, ":empty": 0 } },
   message: { margin: 0, fontSize: font.sizeCallout, color: color.secondaryLabel, minBlockSize: 0 },
   messageError: { color: color.red },
   messageWarning: { color: color.orange },

@@ -6,7 +6,7 @@
  */
 import type { ChatRow, DialogRow, MessageRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
-import { chatId as toChatId, messageId as toMessageId, spaceId as toSpaceId, userId as toUserId, type DialogID } from "@inline/ids"
+import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type DialogID } from "@inline/ids"
 import { computed, signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { IntentTracker } from "@inline/view/features"
@@ -85,7 +85,7 @@ const setup = async (media?: ChatInfoMediaOptions) => {
     ...(media ? { media } : {}),
   })
   const m = model
-  mounted = mount(() => <ChatInfoPane model={m} />)
+  mounted = mount(() => <ChatInfoPane model={m} edit={<p>Its name</p>} />)
   await t.flush()
   update(() => {})
   return { t, m, container: mounted.container }
@@ -98,24 +98,6 @@ describe("ChatInfoPane", () => {
     expect(container.querySelectorAll("[data-participant]").length).toBe(3)
     expect(container.textContent).toContain("Ada Lovelace")
     expect(container.textContent).toContain("You")
-  })
-
-  it("opens the space and the parent chat of a thread", async () => {
-    const { m } = await setup()
-    mounted?.unmount()
-    const opened: string[] = []
-    mounted = mount(() => (
-      <ChatInfoPane
-        model={m}
-        place={{ space: { id: toSpaceId("7"), name: "Team" }, parent: { chatId: toChatId("4"), messageId: toMessageId("40"), title: "Plans" } }}
-        onOpenSpace={(id) => opened.push(`space ${id}`)}
-        onOpenParent={(id, message) => opened.push(`message ${id}/${message}`)}
-      />
-    ))
-    const rows = [...mounted.container.querySelectorAll<HTMLElement>('[aria-label="Place"] button')]
-    expect(rows.map((row) => row.textContent)).toEqual(["spaceTeam", "parent chatPlans"])
-    for (const row of rows) row.click()
-    expect(opened).toEqual(["space 7", "message 4/40"])
   })
 
   it("shows what a direct chat's person shares: about, a username that copies, an email link, and their time", async () => {
@@ -187,7 +169,7 @@ describe("ChatInfoPane", () => {
     expect([...container.querySelectorAll("[data-participant]")].map((row) => row.lastElementChild?.textContent)).toEqual(["Owner", "Admin", "HelperBot"])
   })
 
-  it("switches to the media and settings tabs", async () => {
+  it("switches to the media tabs and a thread's Edit", async () => {
     const { t, m, container } = await setup()
     update(() => m.tabsController.select("files"))
     await t.flush()
@@ -196,24 +178,23 @@ describe("ChatInfoPane", () => {
     update(() => m.tabsController.select("media"))
     await t.flush()
     update(() => {})
-    update(() => m.tabsController.select("settings"))
-    expect(container.textContent).toContain("Mark as Unread")
+    update(() => m.tabsController.select("edit"))
+    expect(container.querySelector('[role="tabpanel"]:not([hidden])')?.textContent).toBe("Its name")
   })
 
-  it("Mark as Unread keeps the focus once it has nothing left to do", async () => {
-    const { t, m, container } = await setup()
-    update(() => m.tabsController.select("settings"))
-    const button = [...container.querySelectorAll("button")].find((one) => one.textContent === "Mark as Unread")!
-    expect(button.hasAttribute("aria-disabled")).toBe(false)
-    button.focus()
-    update(() => button.click())
+  it("has the row of buttons under the name, which keeps the focus as a button changes its word", async () => {
+    const { t, container } = await setup()
+    const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Actions"] button')]
+    expect(buttons().map((button) => button.textContent)).toEqual(["Open", "Mute", "Follow", "Add"])
+    const follow = buttons()[2]!
+    expect(follow.getAttribute("aria-pressed")).toBe("false")
+    follow.focus()
+    update(() => follow.click())
+    expect([follow.textContent, follow.getAttribute("aria-pressed"), document.activeElement === follow]).toEqual(["Following", "true", true])
+    // Every choice is a right click away.
+    update(() => buttons()[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })))
+    expect([...container.ownerDocument.querySelectorAll('[role="menuitemradio"]')].map((item) => item.textContent)).toEqual(["Default", "All Messages", "Mentions", "None"])
     await t.flush()
-    update(() => {})
-    expect(m.settings.peek().unread).toBe(true)
-    expect([button.disabled, button.getAttribute("aria-disabled")]).toEqual([false, "true"])
-    const sent = t.core.intents.length
-    update(() => button.click())
-    expect(t.core.intents.length).toBe(sent)
   })
 
   it("saves a file from its row, showing how far it is with Cancel in place of Download", async () => {

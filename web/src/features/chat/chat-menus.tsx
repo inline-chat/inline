@@ -37,12 +37,16 @@ export type ChatMenuActions = {
 
 export type ChatMenusOptions = {
   readonly session: AccountSession
-  readonly chat: Pick<ChatModel, "chatId" | "send">
+  /** Without `send` nothing offers a nudge. */
+  readonly chat: Pick<ChatModel, "chatId"> & Partial<Pick<ChatModel, "send">>
   readonly dialog: ReadSignal<DialogRow | undefined>
-  readonly actions: ChatMenuActions
+  /** Without `onOpenPeople`, in Chat Info itself, its item is left out. */
+  readonly actions: Omit<ChatMenuActions, "onOpenPeople"> & Partial<Pick<ChatMenuActions, "onOpenPeople">>
   /** The agent's row under the composer, in a chat with an agent whose settings it can show. */
   readonly agentControls?: { readonly offered: ReadSignal<boolean>; readonly shown: ReadSignal<boolean>; set(shown: boolean): void }
 }
+
+const isSending = (chat: ChatMenusOptions["chat"]): chat is Pick<ChatModel, "chatId" | "send"> => chat.send !== undefined
 
 /** The menus of one title strip. Its lists are read in the menus' computeds: they follow the chat while open. */
 export class ChatMenus {
@@ -50,16 +54,19 @@ export class ChatMenus {
   /** The dialog an item opened. Each choice is a new object, and a fresh dialog. */
   readonly clearing = signal<object | undefined>(undefined)
   readonly exiting = signal<{ readonly exit: ChatExit } | undefined>(undefined)
-  readonly nudge: Nudge
+  readonly nudge: Nudge | undefined
   #stopSpace: Dispose | undefined
 
   constructor(options: ChatMenusOptions) {
     this.options = options
-    this.nudge = new Nudge({
-      chat: options.chat,
-      ask: (request) => options.actions.ask(request),
-      toast: (toast) => options.actions.toast?.(toast),
-    })
+    const { chat } = options
+    this.nudge = isSending(chat)
+      ? new Nudge({
+          chat,
+          ask: (request) => options.actions.ask(request),
+          toast: (toast) => options.actions.toast?.(toast),
+        })
+      : undefined
   }
 
   /** The bell: like the account, all, mentions, none. */
@@ -80,11 +87,12 @@ export class ChatMenus {
 
   /** Nudge and Urgent Nudge, in a direct chat with a person. */
   nudges(): MenuEntry[] {
-    if (!offersNudge(this.#chat(), this.#peer())) return []
-    const disabled = this.nudge.sending.get()
+    const { nudge } = this
+    if (!nudge || !offersNudge(this.#chat(), this.#peer())) return []
+    const disabled = nudge.sending.get()
     return [
-      { type: "item", id: "nudge", label: "Nudge", disabled, onSelect: () => this.nudge.send() },
-      { type: "item", id: "urgentNudge", label: "Urgent Nudge…", destructive: true, disabled, onSelect: () => this.nudge.askUrgent() },
+      { type: "item", id: "nudge", label: "Nudge", disabled, onSelect: () => nudge.send() },
+      { type: "item", id: "urgentNudge", label: "Urgent Nudge…", destructive: true, disabled, onSelect: () => nudge.askUrgent() },
     ]
   }
 
@@ -131,13 +139,13 @@ export class ChatMenus {
     if (chat && chat.peerUserId === undefined) {
       place.push({ type: "item", id: "rename", label: "Rename Chat…", onSelect: () => session.actions.renameThread(chatId) })
       const role = this.#member()?.role
-      // Those who may move it, as the form this opens (Chat Info, Settings).
+      // Those who may move it, as the form this opens (Chat Info, Edit).
       if (chat.createdBy === session.userId || role === "owner" || role === "admin") {
         place.push({
           type: "item",
           id: "move",
           label: chat.spaceId === undefined ? "Move to Space…" : "Move Out of Space…",
-          onSelect: () => session.workspace.open({ kind: "chatInfo", chatId, tab: "settings" }),
+          onSelect: () => session.workspace.open({ kind: "chatInfo", chatId, tab: "edit" }),
         })
       }
     }
@@ -149,8 +157,9 @@ export class ChatMenus {
         onSelect: () => this.#run({ kind: "setDialogOpen", chatId, open: true }, "keep the chat"),
       })
     }
-    return [
-      { type: "item", id: "info", label: "Chat Info", onSelect: () => actions.onOpenPeople() },
+    const { onOpenPeople } = actions
+    const entries: MenuEntry[] = [
+      ...(onOpenPeople ? [{ type: "item" as const, id: "info", label: "Chat Info", onSelect: () => onOpenPeople() }] : []),
       ...(options.notifications ? [{ type: "submenu" as const, id: "notifications", label: "Notifications", items: () => this.notifications() }] : []),
       ...(nudges.length > 0 ? [{ type: "separator" as const, id: "nudges" }, ...nudges] : []),
       ...(copy
@@ -211,6 +220,8 @@ export class ChatMenus {
           ]
         : []),
     ]
+    // A group starts with its line: the first one has nothing above it.
+    return entries[0]?.type === "separator" ? entries.slice(1) : entries
   }
 
   /** The chat's title, for the dialogs. */

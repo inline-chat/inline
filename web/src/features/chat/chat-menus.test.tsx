@@ -104,6 +104,13 @@ describe("the chat's menu", () => {
     expect(JSON.stringify([...send.mock.calls, ...t.core.scripted.posted])).toContain('"mode":"none"')
   })
 
+  it("has no Chat Info and no nudges in Chat Info's own title strip", async () => {
+    const { session } = await setup({ peerUserId: other })
+    const menus = new ChatMenus({ session, chat: { chatId }, dialog: session.dialogFor(chatId), actions: { ask: () => {}, copy: () => {} } })
+    expect(labels(menus.more()).slice(0, 4)).toEqual(["Copy Link", "Copy Chat ID", "-", "Pin"])
+    menus.dispose()
+  })
+
   it("leaves out what the viewer may not do, and says how to get out of a thread", async () => {
     const { menus } = await setup({ createdBy: other, spaceId, isPublic: false })
     expect(labels(menus.more())).toEqual(["Chat Info", "-", "Rename Chat…", "-", "Pin", "Mark as Unread", "Archive", "-", "Leave Chat…"])
@@ -133,7 +140,7 @@ describe("the chat's menu", () => {
     choose("Rename Chat…")
     expect(renameThread).toHaveBeenCalledWith(chatId)
     choose("Move to Space…")
-    expect(session.workspace.focusedDestination.peek()).toEqual({ kind: "chatInfo", chatId, tab: "settings" })
+    expect(session.workspace.focusedDestination.peek()).toEqual({ kind: "chatInfo", chatId, tab: "edit" })
     expect(choose("Pin")).toEqual({ kind: "setDialogPinned", chatId, pinned: true })
 
     dialog.set({ ...row, open: false })
@@ -169,7 +176,7 @@ describe("the chat's menu", () => {
     expect(menus.nudges().every((entry) => entry.type === "item" && entry.disabled)).toBe(true)
     choose("nudge")
     expect(send).toHaveBeenCalledTimes(1)
-    await vi.waitFor(() => expect(menus.nudge.sending.peek()).toBe(false))
+    await vi.waitFor(() => expect(menus.nudge!.sending.peek()).toBe(false))
     choose("urgentNudge")
     expect(send).toHaveBeenCalledTimes(1)
     expect(ask.mock.calls[0]![0]).toMatchObject({ title: "Send an Urgent Nudge?", confirmLabel: "Send Urgent Nudge" })

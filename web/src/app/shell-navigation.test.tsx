@@ -625,19 +625,19 @@ describe("Rename Thread", () => {
     h.core.setChat({ kind: "chat", id: chatId("5"), title: "Ops" })
   })
 
-  it("opens chat info at its settings with the title selected, also when chat info is already there", async () => {
+  it("opens chat info at Edit with the title selected, also when chat info is already there", async () => {
     mounted = mount(() => <PaneArea services={info} shell={shell} />)
     open(chat("5"))
     await rename()
-    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5"), tab: "settings" })
-    expect(tab()).toBe("Settings")
+    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5"), tab: "edit" })
+    expect(tab()).toBe("Edit")
     expect(document.activeElement).toBe(title())
     expect([title().value, title().selectionStart, title().selectionEnd]).toEqual(["Ops", 0, 3])
 
     update(() => find<HTMLElement>('[role="tab"]').click())
     expect(tab()).toBe("Members")
     await rename()
-    expect(tab()).toBe("Settings")
+    expect(tab()).toBe("Edit")
     expect(document.activeElement).toBe(title())
   })
 

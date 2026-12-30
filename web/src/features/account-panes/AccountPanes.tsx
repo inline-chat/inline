@@ -821,7 +821,7 @@ export function ThreadSettings(
           event.preventDefault()
           void submitKeepingFocus(event.currentTarget, () => draft().save())
         }}
-        {...stylex.attrs(styles.form, styles.secondaryForm)}
+        {...stylex.attrs(styles.form)}
       >
         <h3 {...stylex.attrs(styles.subtitle)}>Thread</h3>
         <div {...stylex.attrs(styles.actions, styles.start, styles.threadIconRow)}>

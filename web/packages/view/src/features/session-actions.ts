@@ -538,11 +538,6 @@ export class SessionActions {
     else void this.#dialogIntent({ kind: "setDialogArchived", chatId, archived }, "unarchive the chat")
   }
 
-  /** Something else is archiving a chat, and says itself when it could not (Chat Info's switch): the same Undo. */
-  archiving(chatId: ChatID, sent: ActionHandle): void {
-    this.#closed.archiving(chatId, sent, this.#offerUndo)
-  }
-
   #offerUndo = (undo: () => void) => this.#hooks.peek().archived?.(undo)
 
   /** Follow a thread, or stop. */
