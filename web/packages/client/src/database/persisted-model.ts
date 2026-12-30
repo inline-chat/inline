@@ -13,7 +13,7 @@ export const preparePersistedModel = <O extends DbModel>(
   object: O,
 ): O => {
   if (object.kind !== DbObjectKind.Message) return object
-  const { reactionIntents: _reactionIntents, ...message } =
+  const { reactionIntents: _reactionIntents, ackIntents: _ackIntents, ...message } =
     object as Message
   return message as O
 }

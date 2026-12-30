@@ -266,7 +266,7 @@ describe("realtime update application", () => {
     ).toEqual(update)
   })
 
-  it("keeps acknowledgement updates on disk, out of memory, and applies translation to the stored dialog", async () => {
+  it("keeps updates it has no model for on disk, out of memory, and applies translation to the stored dialog", async () => {
     const store = createSqliteMemoryPersistenceStore()
     const db = new Db({ autoHydrate: false, persistenceStore: store })
     db.insert({
@@ -275,19 +275,10 @@ describe("realtime update application", () => {
       chatId: threadChatId,
       peerThreadId: threadChatId,
     })
-    const acknowledgement = Update.create({
+    const unknown = Update.create({
       seq: 18,
       date: 1_021n,
-      update: {
-        oneofKind: "acknowledgement",
-        acknowledgement: {
-          chatId: 801n,
-          userId: 7n,
-          maxId: 41n,
-          revision: 1n,
-          cleared: false,
-        },
-      },
+      update: { oneofKind: "agentSettings", agentSettings: {} },
     })
     const translation = Update.create({
       seq: 19,
@@ -301,7 +292,7 @@ describe("realtime update application", () => {
       },
     })
 
-    expect(applyUpdates(db, [acknowledgement, translation])).toEqual({
+    expect(applyUpdates(db, [unknown, translation])).toEqual({
       applied: 1,
       ephemeral: 0,
       syncHint: 0,
@@ -314,9 +305,9 @@ describe("realtime update application", () => {
     await db.flushPersistence()
     const deferred = await store.collection(DbObjectKind.DeferredUpdate).getAll()
     expect(deferred.map((item) => [item.bucketId, item.updateType])).toEqual([
-      ["chat:chat:801", "acknowledgement"],
+      ["unbucketed", "agentSettings"],
     ])
-    expect(Update.fromBinary(deferred[0]!.payload)).toEqual(acknowledgement)
+    expect(Update.fromBinary(deferred[0]!.payload)).toEqual(unknown)
     expect(
       db.get(db.ref(DbObjectKind.Dialog, threadDialogId))?.translationEnabled,
     ).toBe(true)

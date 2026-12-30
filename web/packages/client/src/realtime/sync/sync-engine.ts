@@ -45,6 +45,7 @@ import { changeRevision, wasPurgedSince } from "../updates/account-context"
 import { markRosterIncomplete, purgeChat, purgeSpace, reconcileSpaceMember } from "../updates/membership"
 import { applySpaceSettings } from "../updates/settings"
 import { replayProjectedDeferredUpdates } from "../updates/deferred-replay"
+import { applyPageAcks } from "../updates/message-ack-update"
 import { countUnread } from "../updates/unread-count"
 import { DbSyncStorage } from "./db-sync-storage"
 import { FetchLimiter } from "./fetch-limiter"
@@ -1227,6 +1228,7 @@ export class SyncEngine {
     }
 
     const repairedId = chatId(chatResult.getChat.chat.id)
+    const pagesRead = [historyResult.getChatHistory]
     const messages = historyResult.getChatHistory.messages.slice()
     const proven = provenRanges({ mode: "latest", limit: repairHistoryLimit }, messages.map((message) => message.id)) ?? []
     // An open chat that followed its newest message goes on following: the pages before, until they meet its list.
@@ -1247,9 +1249,11 @@ export class SyncEngine {
         )
         // The latest page is enough for a repair: the list then says there is more.
         .catch(() => undefined)
-      const page = older?.oneofKind === "getChatHistory" ? older.getChatHistory.messages : undefined
-      const range = page && provenRanges({ mode: "older", beforeId: from, limit: repairHistoryLimit }, page.map((message) => message.id))?.[0]
-      if (!page || !range) break
+      if (older?.oneofKind !== "getChatHistory") break
+      const page = older.getChatHistory.messages
+      const range = provenRanges({ mode: "older", beforeId: from, limit: repairHistoryLimit }, page.map((message) => message.id))?.[0]
+      if (!range) break
+      pagesRead.push(older.getChatHistory)
       messages.push(...page)
       proven.push(range)
     }
@@ -1273,6 +1277,7 @@ export class SyncEngine {
         for (const message of messages) {
           upsertMessage(this.db, message)
         }
+        for (const page of pagesRead) applyPageAcks(this.db, repairedId, page)
 
         // The bucket skipped who came and went (InlineKit marks it too).
         markRosterIncomplete(this.db, repairedId)

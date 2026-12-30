@@ -35,6 +35,8 @@ export type ModelReaction = {
   date: bigint
 }
 
+export type ModelAck = { userId: bigint; revision: number; cleared: boolean }
+
 export type ModelMessage = {
   id: bigint
   chatId: bigint
@@ -48,6 +50,8 @@ export type ModelMessage = {
   randomId?: bigint
   replyToMsgId?: bigint
   reactions: ModelReaction[]
+  /** Who has said "I've got this", undone ones too: they keep their revision, which is the chat's sequence. */
+  acks?: ModelAck[]
   /** Photo, video, document or voice, as the wire carries it (`SEARCH_MESSAGES` filters on it). */
   media?: MessageMedia
   /** The text holds a link (`FILTER_LINKS`). */

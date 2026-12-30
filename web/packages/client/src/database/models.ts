@@ -243,6 +243,10 @@ export interface Message extends DbModelBase<DbObjectKind.Message, MessageKey> {
    * not replay-safe on the current server.
    */
   reactionIntents?: ReactionMutationIntent[]
+  /** Who has said "I've got this". One taken back stays, with its revision (`message-ack-update.ts`). */
+  acks?: MessageAckState[]
+  /** The same for acks made here and not answered yet: on top until they are. */
+  ackIntents?: AckMutationIntent[]
   entities?: MessageEntities
   sendMode?: MessageSendMode
   fwdFrom?: MessageFwdHeader
@@ -269,6 +273,19 @@ export type ReactionMutationIntent = {
   emoji: string
   userId: UserID
   action: "add" | "delete"
+}
+
+/** `revision`: the chat's sequence it was recorded at. The highest is how it stands. */
+export type MessageAckState = {
+  userId: UserID
+  revision: number
+  cleared: boolean
+}
+
+export type AckMutationIntent = {
+  id: string
+  userId: UserID
+  clear: boolean
 }
 
 export enum MessageSendingStatus {

@@ -256,6 +256,13 @@ export type ReactionSummary = {
   dates?: Readonly<Record<UserID, number>>
 }
 
+/** Acks of a message: not reactions, not a read receipt. One each, given and taken back by the person alone. */
+export type AckSummary = {
+  mine: boolean
+  /** In the order of their IDs, on every device. Their user rows come with the message's. */
+  userIds: readonly UserID[]
+}
+
 export type MessageRow = {
   kind: "message"
   id: MessageRowId
@@ -276,6 +283,8 @@ export type MessageRow = {
   editWaiting?: true
   state: MessageState
   reactions?: ReactionSummary[]
+  /** Who has said "I've got this". Absent when nobody has. */
+  acks?: AckSummary
   /**
    * True when the message carries something this build does not represent
    * on the row: a media, attachment, service or button kind it does not
@@ -645,6 +654,8 @@ export type Intent =
       clientKeys?: string[]
     }
   | { kind: "react"; chatId: ChatID; messageId: MessageID; emoji: string; action: "add" | "remove" }
+  /** "I've got this" on a message (`MessageRow.acks`), or take it back. */
+  | { kind: "acknowledge"; chatId: ChatID; messageId: MessageID; action: "add" | "remove" }
   | { kind: "markRead"; chatId: ChatID; maxId: MessageID }
   /** `unseen`: typed before the stored draft was known, so it is joined to that one whatever their revisions. */
   | { kind: "saveDraft"; chatId: ChatID; text: string; entities?: Entity[]; revision: number; unseen?: UnseenDraft }

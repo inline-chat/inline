@@ -769,7 +769,7 @@ class SQLiteCollection<K extends DbObjectKind>
     return rows(
       db,
       `SELECT payload FROM deferred_update
-       WHERE update_type IN (SELECT value FROM json_each(?))
+       WHERE update_type IN (SELECT value FROM json_each(?)) AND target_key IS NULL
        ORDER BY date, seq, id`,
       [JSON.stringify(Array.from(new Set(updateTypes)))],
     ).map((row) => decodeRow(this.kind, row))

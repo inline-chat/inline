@@ -1269,7 +1269,7 @@ export class RealtimeClient {
     if (transaction.leaves) await this.commitPassage(transaction, "leaves")
     wrapper.asked = changeRevision(this.db)
     try {
-      const msgId = await this.client.sendRpc(transaction.method, transaction.input(transaction.context))
+      const msgId = await this.client.sendRpc(transaction.method, transaction.input(transaction.context, this.db))
       this.transactions.running(wrapper.id, msgId)
       return "processed"
     } catch (error) {

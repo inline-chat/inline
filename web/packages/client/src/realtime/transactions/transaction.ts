@@ -86,7 +86,8 @@ export interface Transaction<Context = unknown> {
     chatId: ChatID
   }
 
-  input(context: Context): RpcCall["input"]
+  /** Asked for each time it goes out, so it can say what is here by then. */
+  input(context: Context, db: Db): RpcCall["input"]
   /** Of a message: the same one to this thread, which the one it was written in turned out to be. */
   inThread?(chatId: ChatID): Transaction<Context>
   /**

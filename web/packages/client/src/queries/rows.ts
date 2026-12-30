@@ -23,6 +23,7 @@ import {
   type EntityType,
   type MessageRow,
   type MessageState,
+  type AckSummary,
   type ReactionSummary,
   type SpaceRow,
   type UserRow,
@@ -216,6 +217,19 @@ const reactionSummaries = (
     }))
 }
 
+const ackSummary = ({ acks, ackIntents }: Message, me: UserID | undefined): AckSummary | undefined => {
+  const users = new Set((acks ?? []).filter(({ cleared }) => !cleared).map(({ userId }) => userId))
+  for (const { userId, clear } of ackIntents ?? []) {
+    if (clear) users.delete(userId)
+    else users.add(userId)
+  }
+  if (users.size === 0) return undefined
+  return {
+    mine: me != null && users.has(me),
+    userIds: [...users].sort((left, right) => (BigInt(left) < BigInt(right) ? -1 : 1)),
+  }
+}
+
 /**
  * A message row. `clientKey` is the session's identity for a message sent
  * from this device; it decides the row ID (see `core-protocol`).
@@ -227,6 +241,7 @@ export const messageRow = (
 ): MessageRow => {
   const entities = entitiesFromProtocol(message.entities)
   const reactions = reactionSummaries(message, me)
+  const acks = ackSummary(message, me)
   const content = messageContent(message)
   return {
     kind: "message",
@@ -247,6 +262,7 @@ export const messageRow = (
     ...(message.editWaiting ? { editWaiting: true } : {}),
     state: messageState(message),
     ...(reactions.length > 0 ? { reactions } : {}),
+    ...(acks ? { acks } : {}),
     ...(content.unsupported ? { hasUnsupportedContent: true } : {}),
     ...(message.mentioned ? { mentioned: true } : {}),
     ...(message.sendMode === MessageSendMode.MODE_SILENT ? { silent: true } : {}),

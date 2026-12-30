@@ -111,7 +111,7 @@ export const hostSend = (
   ...(inner.outgoing ? { outgoing: inner.outgoing } : {}),
   ...(inner.lane === undefined ? {} : { lane: inner.lane }),
   ...(inner.recordedIn === undefined ? {} : { recordedIn: inner.recordedIn }),
-  input: (context) => inner.input(context),
+  input: (context, db) => inner.input(context, db),
   get stale() {
     return inner.stale ?? false
   },

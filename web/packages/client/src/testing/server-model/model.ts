@@ -1,7 +1,9 @@
 import {
+  ChatAcknowledgement,
   type DialogNotificationSettings_Mode,
   GetChatHistoryMode,
   GetUpdatesResult_ResultType,
+  MessageAcks,
   Method,
   RpcError_Code,
   Space,
@@ -23,6 +25,7 @@ import {
   encodeUser,
   inputPeerChatId,
   latestMessage,
+  type ModelAck,
   type ModelChat,
   type ModelDialog,
   type ModelMessage,
@@ -119,6 +122,8 @@ export type AuthoritativeChat = {
     fromId: bigint
     text: string
     reactions: Array<{ userId: bigint; emoji: string }>
+    /** Who has acked it. */
+    acks: bigint[]
     randomId?: bigint
   }>
   lastMsgId?: bigint
@@ -526,6 +531,50 @@ export class ServerModel {
     })
   }
 
+  /**
+   * Somebody acks a message, or takes it back (`messages.acknowledgeMessages.ts`): journaled, and the revision is the
+   * record's sequence. `expected` is the state the caller saw of its own; another one now, or nothing to change,
+   * leaves it as it is.
+   */
+  acknowledge(chatId: bigint, messageId: bigint, userId: bigint, clear = false, expected?: number, exceptSession?: number): Update | undefined {
+    const message = this.requireMessage(chatId, messageId)
+    const stored = message.acks?.find((ack) => ack.userId === userId)
+    if (clear ? !stored || stored.cleared : stored?.cleared === false) return undefined
+    if (expected !== undefined && expected !== (stored?.revision ?? 0)) return undefined
+    const live = this.journalChat(chatId, (seq, date) =>
+      Update.create({
+        seq,
+        date: BigInt(date),
+        update: { oneofKind: "acknowledgement", acknowledgement: this.encodeAck(chatId, messageId, { userId, revision: seq, cleared: clear }) },
+      }),
+    )
+    message.acks = [...(message.acks ?? []).filter((ack) => ack.userId !== userId), { userId, revision: live.seq!, cleared: clear }]
+    this.publish(chatId, { updates: [live], kind: "durable" }, exceptSession)
+    return live
+  }
+
+  private encodeAck(chatId: bigint, messageId: bigint, { userId, revision, cleared }: ModelAck): ChatAcknowledgement {
+    const user = this.users.get(userId)
+    const state = { userId, revision: BigInt(revision), cleared }
+    return ChatAcknowledgement.create({
+      chatId,
+      ...state,
+      maxId: messageId,
+      messageAck: { messageId, ...state },
+      ...(user ? { user: { ...encodeUser(user), min: true } } : {}),
+      peerId: chatPeer(chatId),
+    })
+  }
+
+  /** Every ack of these messages, undone ones too, as a page has them (`getMessageAcknowledgements`). */
+  protected messageAcks(messages: readonly ModelMessage[]): MessageAcks {
+    const acks = messages.flatMap(({ id, acks = [] }) =>
+      acks.map(({ userId, revision, cleared }) => ({ messageId: id, userId, revision: BigInt(revision), cleared })),
+    )
+    const users = new Set(acks.flatMap(({ userId }) => this.users.get(userId) ?? []))
+    return MessageAcks.create({ acks, users: Array.from(users, (user) => ({ ...encodeUser(user), min: true })) })
+  }
+
   /** Whether the account can reach the chat. */
   hasAccess(chatId: bigint) {
     return this.chats.has(chatId) && !this.lost.has(chatId)
@@ -814,6 +863,7 @@ export class ServerModel {
         reactions: message.reactions
           .map(({ userId, emoji }) => ({ userId, emoji }))
           .sort(compareReactions),
+        acks: (message.acks ?? []).filter(({ cleared }) => !cleared).map(({ userId }) => userId),
         ...(message.randomId != null ? { randomId: message.randomId } : {}),
       }))
     const latest = latestMessage(chat)
@@ -923,6 +973,19 @@ export class ServerModel {
         const live = this.setPinned(chat.id, messageId, !unpin)
         return { result: { oneofKind: "pinMessage", pinMessage: { updates: live ? [live] : [] } } }
       }
+      case "acknowledgeMessages": {
+        const { messageId, maxId, clear, expectedRevision } = input.acknowledgeMessages
+        const chat = this.reachable(inputPeerChatId(input.acknowledgeMessages.peerId))
+        if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
+        if (messageId === undefined || maxId !== 0n) return rpcError(RpcError_Code.BAD_REQUEST, "one message by its own ID")
+        const message = chat.messages.get(messageId)
+        if (!message) return clear ? { result: { oneofKind: "acknowledgeMessages", acknowledgeMessages: { updates: [] } } } : rpcError(RpcError_Code.BAD_REQUEST, "message")
+        const live = this.acknowledge(chat.id, messageId, this.selfUserId, clear, Number(expectedRevision), sessionId)
+        // Nothing changed: the answer says how it stands, without a sequence.
+        const stands = message.acks?.find((ack) => ack.userId === this.selfUserId)
+        const update = live ?? (stands && Update.create({ update: { oneofKind: "acknowledgement", acknowledgement: this.encodeAck(chat.id, messageId, stands) } }))
+        return { result: { oneofKind: "acknowledgeMessages", acknowledgeMessages: { updates: update ? [update] : [] } } }
+      }
       case "editMessage": {
         const chat = this.reachable(inputPeerChatId(input.editMessage.peerId))
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
@@ -961,14 +1024,12 @@ export class ServerModel {
         const chat = this.reachable(chatId)
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
         // In the order asked for; one that is gone is left out (`messages.getMessages.ts`).
-        const messages = Array.from(new Set(input.getMessages.messageIds)).flatMap((id) => {
-          const message = chat.messages.get(id)
-          return message ? [encodeMessage(message, this.selfUserId)] : []
-        })
+        const found = Array.from(new Set(input.getMessages.messageIds)).flatMap((id) => chat.messages.get(id) ?? [])
+        const messages = found.map((message) => encodeMessage(message, this.selfUserId))
         return {
           result: {
             oneofKind: "getMessages",
-            getMessages: { messages, seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
+            getMessages: { messages, messageAcks: this.messageAcks(found), seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
           },
         }
       }
@@ -1028,7 +1089,7 @@ export class ServerModel {
         return {
           result: {
             oneofKind: "getChatHistory",
-            getChatHistory: { messages, seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
+            getChatHistory: { messages, messageAcks: this.messageAcks(page), seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
           },
         }
       }

@@ -1,6 +1,6 @@
 /**
  * Work the server cannot take twice (edits, deletes, reactions, pins,
- * forwards), done while there is no connection. It is kept on this device
+ * forwards), and acks, which show as reactions do, done while there is no connection. It is kept on this device
  * until the moment it goes out, so closing the app does not lose it.
  *
  * One host record (`durable.ts`) for each, committed before it is accepted.
@@ -30,7 +30,7 @@ const WAITING = "waiting"
 
 export type WaitingIntent = Extract<
   Intent,
-  { kind: "editText" | "deleteMessages" | "react" | "forwardMessages" | "pinMessage" }
+  { kind: "editText" | "deleteMessages" | "react" | "acknowledge" | "forwardMessages" | "pinMessage" }
 >
 
 /** The pins there were before a pin made here, to go back to if the server refuses it. */

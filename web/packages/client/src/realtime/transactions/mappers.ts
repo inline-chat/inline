@@ -519,6 +519,7 @@ export const upsertMessage = (
   if (existing?.reactionIntents?.length) {
     model.reactionIntents = existing.reactionIntents
   }
+  if (existing?.ackIntents?.length) model.ackIntents = existing.ackIntents
   const attachments = !options.withoutAttachments
   if (existing) {
     clearOmitted(db, existing, model, [

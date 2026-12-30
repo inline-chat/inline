@@ -15,7 +15,9 @@
  * flight when the connection drops settles `uncertain`.
  * - `react` keeps its optimistic overlay on the message row (the reaction
  *   transactions' `reactionIntents`, committed with the row but never
- *   written to disk); `accepted` follows that commit.
+ *   written to disk); `accepted` follows that commit. `acknowledge` is the
+ *   same, but for a dropped connection: the server can take it twice, so it
+ *   goes again.
  * - `editText` and `deleteMessages` show through the host's display overlay
  *   (`overlay.ts`): `accepted` once it is installed, since nothing durable
  *   changes on this device until the server answers. Edits of one message
@@ -58,6 +60,7 @@ import {
 import { DbQueryPlanType } from "../database/types"
 import type { RealtimeClient } from "../realtime/realtime"
 import {
+  acknowledgeMessage,
   addReaction,
   deleteMessages,
   deleteReaction,
@@ -270,7 +273,8 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     case "deleteMessages":
       return await runDelete(account, tx, intent, report, now, kept)
     case "react":
-      return await runReact(account, tx, intent, report, now, kept)
+    case "acknowledge":
+      return await runMark(account, tx, intent, report, now, kept)
     case "markRead":
     case "setDialogOpen":
       return await runDialogIntent(account, tx, intent, report)
@@ -567,22 +571,22 @@ const runEdit = async (
   }
 }
 
-const runReact = async (
+/** A reaction or an ack: on the message at once, and gone again if the server refuses it. */
+const runMark = async (
   account: IntentAccount,
   tx: TxId,
-  intent: Extract<Intent, { kind: "react" }>,
+  intent: Extract<Intent, { kind: "react" | "acknowledge" }>,
   report: IntentReport,
   now: number,
   kept?: KeptWork,
 ) => {
-  const context = {
-    chatId: intent.chatId,
-    messageId: intent.messageId,
-    emoji: intent.emoji,
-    peerId: inputPeerForChat(account.db, intent.chatId),
-  }
-  const rows = [messageRowKey(account, intent.chatId, intent.messageId)]
-  const change = intent.action === "add" ? addReaction(context) : deleteReaction(context)
+  const { chatId, messageId, action } = intent
+  const about = { chatId, messageId, peerId: inputPeerForChat(account.db, chatId) }
+  const rows = [messageRowKey(account, chatId, messageId)]
+  const change =
+    intent.kind === "acknowledge"
+      ? acknowledgeMessage({ ...about, clear: action === "remove" })
+      : (action === "add" ? addReaction : deleteReaction)({ ...about, emoji: intent.emoji })
   await reportAccepted((onAccepted) => sendOrKeep(account, change, { tx, intent, now, kept, onAccepted }), tx, rows, report)
 }
 

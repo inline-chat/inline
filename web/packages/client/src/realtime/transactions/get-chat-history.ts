@@ -18,6 +18,7 @@ import {
 import { syncBucketId } from "../sync/sync-types"
 import { lostSince, readFresh } from "./asked"
 import { chatIdForPeer } from "./dialog-for-peer"
+import { applyPageAcks } from "../updates/message-ack-update"
 import { messageModel, upsertMessage } from "./mappers"
 import { Query, type Transaction } from "./transaction"
 import { toBigInt } from "./helpers"
@@ -108,6 +109,7 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
       if (returned.some((message) => String(message.chatId) !== chatId)) {
         return
       }
+      applyPageAcks(db, chatId, result.getChatHistory)
       const ranges = provenRanges(
         this.pageRequest(),
         returned.map((message) => message.id),

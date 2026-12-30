@@ -301,12 +301,13 @@ class Collector {
     return { key, last, lastKey }
   }
 
-  /** A message row (through the account's identity), and the rows of its sender and of who reacted. */
+  /** A message row (through the account's identity), and the rows of its sender and of who reacted or acked. */
   addMessage(account: QueryAccount, message: Message): RowKey {
     const entry = messageRowOf(message, account)
     const key = this.add(entry)
     this.addUser(message.fromId)
     for (const reaction of entry.row.reactions ?? []) for (const userId of reaction.userIds ?? []) this.addUser(userId)
+    for (const userId of entry.row.acks?.userIds ?? []) this.addUser(userId)
     return key
   }
 
