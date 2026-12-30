@@ -2,7 +2,7 @@
 // prints how even the pictures were that reached the screen. The app's own count (gfxinfo) calls pictures late that weren't.
 import { spawnSync } from "node:child_process"
 
-const app = "chat.inline.android.demo"
+const app = `chat.inline.android.demo${process.env.INLINE_BESIDE ?? ""}`
 const rounds = Number(process.argv[2] ?? 3)
 if (!Number.isInteger(rounds) || rounds < 1) {
   console.error("speed takes a number of rounds")
