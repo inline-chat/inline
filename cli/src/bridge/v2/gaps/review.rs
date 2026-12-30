@@ -17,6 +17,7 @@ async fn words_after_review_are_a_branch_only_when_there_is_one() {
     let author = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
     let commit = ["commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "x"];
     git(&[&author[..], &commit[..]].concat());
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let tx = spawn_work(&runtime, &mut cleanup);
     let (_, command) = input(&runtime, 830);
     tx.send(command).await.unwrap();
@@ -24,6 +25,7 @@ async fn words_after_review_are_a_branch_only_when_there_is_one() {
     for words in [
         None,
         Some("trunk"),
+        Some("main"),
         Some("focus on the login"),
         Some("--all"),
     ] {
@@ -41,6 +43,10 @@ async fn words_after_review_are_a_branch_only_when_there_is_one() {
             ReviewTarget::UncommittedChanges,
             ReviewTarget::BaseBranch {
                 branch: "trunk".into()
+            },
+            // Only where it was cloned from.
+            ReviewTarget::BaseBranch {
+                branch: "origin/main".into()
             },
             custom("focus on the login"),
             custom("--all"),

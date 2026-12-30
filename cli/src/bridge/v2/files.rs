@@ -145,21 +145,26 @@ fn children(paths: &[String], base: &str) -> Vec<WorkEntry> {
     entries
 }
 
-/// Whether Git knows `name` in `folder`, such as a branch.
-pub(super) async fn is_commit(folder: &Path, name: &str) -> bool {
-    let commit = format!("{name}^{{commit}}");
-    let known = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-        .arg(commit)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .status();
-    let known = tokio::time::timeout(std::time::Duration::from_secs(5), known).await;
-    known.is_ok_and(|status| status.is_ok_and(|status| status.success()))
+/// What Git knows as `name` in `folder`, such as a branch: here, or only
+/// where it was cloned from.
+pub(super) async fn branch(folder: &Path, name: &str) -> Option<String> {
+    for name in [name.to_owned(), format!("origin/{name}")] {
+        let known = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+            .arg(format!("{name}^{{commit}}"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        let known = tokio::time::timeout(std::time::Duration::from_secs(5), known).await;
+        if known.is_ok_and(|status| status.is_ok_and(|status| status.success())) {
+            return Some(name);
+        }
+    }
+    None
 }
 
 /// `git ls-files` for tracked and untracked, non-ignored files under `base`.
