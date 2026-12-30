@@ -178,7 +178,8 @@ export const createComposerController = (options: ComposerOptions) => {
 
   const chat = options.chatText ?? createChatText()
   /** The chat's newest text is not stored yet: go on with it. */
-  const left = chat.shown.at(-1)?.state() ?? chat.left
+  const beside = chat.shown.at(-1)
+  const left = beside?.state() ?? chat.left
   const start = left?.doc ?? options.initial
   const initial = start ? createDoc({ text: start.text, entities: start.entities ?? [], revision: start.revision }) : createDoc()
   const doc = signal<DocState>(initial)
@@ -196,7 +197,8 @@ export const createComposerController = (options: ComposerOptions) => {
   let original: EditContent | null = null
   /** The text from before the store answered. */
   let from = left ? left.from : initial.text
-  let lastSaved = left?.saved ?? initial.revision
+  /** The text of a composer beside this one is that one's to save: from here it could go over what is typed there next. */
+  let lastSaved = (beside ? undefined : left?.saved) ?? initial.revision
   /**
    * The stored draft revision this composer's content answers to: restored, saved or sent from here.
    * 0 once nothing is stored: revisions are counted per tab, so the next draft may start lower.
@@ -211,7 +213,7 @@ export const createComposerController = (options: ComposerOptions) => {
   /** The start of the document that came back from refused sends, in the order they were sent. */
   let returned = left?.returned ?? ""
   /** The revision of a text taken over while the message it was typed after is on its way: saved with the answer. */
-  let held = left && left.saved !== left.doc.revision ? left.doc.revision : -1
+  let held = left && !beside && left.saved !== left.doc.revision ? left.doc.revision : -1
   /** The message with files that is on its way: it keeps the composer until the answer. */
   let withFiles: DocState | null = null
   let saveTimer: unknown = null

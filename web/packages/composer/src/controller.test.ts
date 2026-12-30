@@ -50,6 +50,75 @@ const key = (k: string, mods: Partial<KeyInput> = {}): KeyInput => ({
   ...mods,
 })
 
+describe("one chat in two panes", () => {
+  type Row = { text: string; revision: number }
+  /** The stored draft both panes follow; `answer` lets it take the next save. */
+  const twoPanes = () => {
+    const time = manualTime()
+    const chatText = createChatText()
+    const open = new Set<ReturnType<typeof createComposerController>>()
+    const jobs: { row: Row; done: () => void }[] = []
+    let row: Row | null = null
+    const pane = () => {
+      const { controller } = setup({
+        clock: time,
+        chatText,
+        ...(row ? { initial: row } : {}),
+        saveDraft: (text, _entities, revision) => new Promise<void>((done) => jobs.push({ row: { text, revision }, done })),
+      })
+      controller.followStored(row)
+      open.add(controller)
+      return controller
+    }
+    const answer = async () => {
+      const job = jobs.shift()
+      if (!job) return
+      if (!row || row.revision <= job.row.revision) row = job.row
+      for (const controller of open) controller.followStored(row)
+      job.done()
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+    const rest = async () => {
+      for (let i = 0; i < 6; i++) {
+        time.advance(1_000)
+        await answer()
+      }
+    }
+    return { time, pane, answer, rest, close: (controller: ReturnType<typeof createComposerController>) => (controller.dispose(), open.delete(controller)), row: () => row }
+  }
+
+  it("keeps what is typed on in the first after the second opened, before the text was saved", async () => {
+    const { time, pane, answer, rest, row } = twoPanes()
+    const first = pane()
+    first.insertText("one")
+    time.advance(100)
+    const second = pane()
+    expect(second.doc.peek().text).toBe("one")
+    time.advance(250)
+    first.insertText(" two three")
+    await answer()
+    await rest()
+    expect(first.doc.peek().text).toBe("one two three")
+    expect(second.doc.peek().text).toBe("one two three")
+    expect(row()?.text).toBe("one two three")
+  })
+
+  it("keeps the text when the pane it was typed in closes before it was saved", async () => {
+    const { pane, rest, row, close } = twoPanes()
+    const first = pane()
+    first.insertText("one")
+    const second = pane()
+    first.insertText(" two")
+    close(first)
+    expect(second.doc.peek().text).toBe("one two")
+    second.insertText(" three")
+    await rest()
+    expect(second.doc.peek().text).toBe("one two three")
+    expect(row()?.text).toBe("one two three")
+  })
+})
+
 describe("draft persistence", () => {
   it("saves once after the debounce, with the latest revision", () => {
     const { time, saves, controller } = setup()
