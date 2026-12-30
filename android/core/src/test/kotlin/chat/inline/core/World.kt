@@ -32,7 +32,9 @@ const val TEAM = 10L
 @OptIn(ExperimentalCoroutinesApi::class)
 class World(val test: TestScope, seed: Int = 1) {
     val random = Random(seed)
-    val clock = { START + test.currentTime }
+    /** Milliseconds that the phone was asleep. Nothing that waits hears of that time. */
+    var slept = 0L
+    val clock = { START + test.currentTime + slept }
     val server = PretendServer(clock = clock)
     private val dispatcher = StandardTestDispatcher(test.testScheduler)
     private val database = InlineDatabase.open(Room.inMemoryDatabaseBuilder<InlineDatabase>(), dispatcher)

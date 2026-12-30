@@ -48,7 +48,7 @@ internal class SecureTransport(
         return line.orClose {
             // This is also what makes the server send us updates. The token stays here: the key says who we are.
             val welcome = wait<ConnectionOpen> { answer ->
-                talk!!.invoke(RealtimeV3Request(connection_init = ConnectionInit())) { said ->
+                talk!!.invoke(RealtimeV3Request(connection_init = ConnectionInit(supports_working = true))) { said ->
                     // An older server has no answer to this, and that is fine.
                     said.getOrNull()?.let { messages.trySend(ServerProtocolMessage(connection_open = it.connection_open ?: ConnectionOpen())); welcomed = true }
                     answer(said.map { it.connection_open ?: ConnectionOpen() })

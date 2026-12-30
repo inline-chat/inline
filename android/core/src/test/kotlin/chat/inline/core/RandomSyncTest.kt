@@ -1,5 +1,6 @@
 package chat.inline.core
 
+import chat.inline.core.data.acks
 import chat.inline.core.engine.Conditions
 import chat.inline.core.engine.CallFailed
 import chat.inline.core.engine.Link
@@ -42,7 +43,7 @@ class RandomSyncTest {
         start()
         repeat(120) { step ->
             val chat = chats.random(dice); val ids = there.getValue(chat)
-            when (dice.nextInt(54)) {
+            when (dice.nextInt(57)) {
                 in 0..5 -> ids += server.post(chat, if (dice.nextInt(5) == 0) 1 else BOB, "s$step").id
                 6, 7 -> ids.randomOrNull(dice)?.let { server.edit(chat, it, "e$step") }
                 8 -> ids.randomOrNull(dice)?.let { server.delete(chat, it); ids -= it }
@@ -55,6 +56,8 @@ class RandomSyncTest {
                 16 -> server.reachable = dice.nextBoolean()
                 17 -> refusing = dice.nextInt(12)
                 19, 20 -> ids.randomOrNull(dice)?.let { server.react(chat, it, listOf(BOB, 3L).random(dice), listOf("a", "b").random(dice)) }
+                54, 55 -> ids.randomOrNull(dice)?.let { server.ack(chat, it, listOf(1, BOB, 3L).random(dice), dice.nextBoolean()) }
+                56 -> { val id = ids.randomOrNull(dice); val on = dice.nextBoolean(); if (id != null) test.backgroundScope.launch { try { account.ack(chat, id, on) } catch (_: CallFailed) {} } }
                 21 -> server.readElsewhere(chat, ids.randomOrNull(dice))
                 22 -> server.openElsewhere(chat, dice.nextInt(3) > 0)
                 23 -> server.rename(chat, "t$step")
@@ -119,6 +122,8 @@ class RandomSyncTest {
             assertEquals(server.title(chat), account.chat(chat).first()?.chat?.title); assertEquals(server.newest(chat), account.chat(chat).first()?.newest?.id, "what the list shows of $chat")
             // Nobody repeats a reaction that was missed. They come with the newest page, which is read again for whoever opens the chat.
             assertEquals(server.reactions(chat).entries.toList().takeLast(50).associate { it.toPair() }, lines.lines.take(50).associate { it.message.id to it.message.reactions?.reactions.orEmpty().map { r -> r.user_id to r.emoji }.toSet() })
+            // Who has seen to a message has a number like any change, so nothing of it is missed.
+            for (line in lines.lines) assertEquals(server.acks(chat, line.message.id), line.message.acks.map { it.user_id }.toSet(), "seen to ${line.message.id} in $chat")
             assertEquals(lines.lines.size, lines.lines.distinctBy { it.key }.size)
             // Whoever wrote has a name, if not at once.
             val who = lines.lines.mapTo(HashSet()) { it.message.from_id }; if (account.users(who).size < who.size) wait(); assertEquals(server.names(who), account.users(who).mapValues { it.value.first_name })

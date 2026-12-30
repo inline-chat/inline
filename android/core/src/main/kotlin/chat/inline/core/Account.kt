@@ -7,14 +7,25 @@ import chat.inline.core.data.OutgoingRow
 import chat.inline.core.data.Store
 import chat.inline.core.data.Wish
 import chat.inline.core.data.letter
+import chat.inline.core.data.states
+import chat.inline.core.data.with
 import chat.inline.core.data.withWishes
 import chat.inline.core.engine.Bucket
 import chat.inline.core.engine.ConnectionLost
 import chat.inline.core.engine.Engine
 import chat.inline.core.engine.Link
+import chat.inline.core.engine.NoAnswer
 import chat.inline.core.engine.Refusal
 import chat.inline.core.engine.Step
 import chat.inline.protocol.*
+import chat.inline.protocol.AcknowledgeMessagesInput
+import chat.inline.protocol.GetPeerBotCommandsInput
+import chat.inline.protocol.InputMedia
+import chat.inline.protocol.InputMediaNudge
+import chat.inline.protocol.MessageAck
+import chat.inline.protocol.MessageFormSubmission
+import chat.inline.protocol.MessageSendMode
+import chat.inline.protocol.PeerBotCommands
 import chat.inline.protocol.UpdateComposeAction.ComposeAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -82,7 +93,7 @@ class Account(
 
     /** Keeps everything level with the server and sends what is waiting, until cancelled or signed out by the server. */
     suspend fun run() = coroutineScope {
-        launch { deliver() }; launch { upload() }; launch { meet() }; launch { fetch() }; launch { listen() }
+        launch { deliver() }; launch { upload() }; launch { meet() }; launch { fetch() }; launch { forget() }; launch { listen() }
         launch { store.outgoingChanges.collectLatest { delay(MESSAGE_COMES_BACK); settle() } }
         engine.run()
         coroutineContext.cancelChildren()
@@ -116,6 +127,12 @@ class Account(
         val here = store.messages(chat, ids); val known = far.value; val (seen, new) = (ids - here.keys).partition { chat to it in known }
         if (new.isNotEmpty()) wanted.update { it + new.map { id -> chat to id } }
         return seen.associateWith { known[chat to it] } + here
+    }
+
+    /** Those that changed or went since are asked for again, once someone wants to see them. */
+    private suspend fun forget(): Unit = store.elsewhere.collect { changed ->
+        val all = changed.filter { it.second == 0L }.mapTo(HashSet()) { it.first }; val old = far.value.keys.filter { it in changed || it.first in all }
+        if (old.isNotEmpty()) { far.update { it - old.toSet() }; store.people.update { it + 1 } }
     }
 
     private suspend fun fetch(): Unit = wanted.collect {
@@ -157,7 +174,9 @@ class Account(
             if (link != Link.Online) return@collectLatest
             coroutineScope {
                 launch { stubbornly { around(chat) } }; launch { stubbornly { agents(chat) } }; launch { meant(chat) }
-                stubbornly { refresh(chat) }; store.bare(chat).collect { stubbornly { refresh(chat) } }
+                stubbornly { refresh(chat) }
+                launch { store.unsure(chat, MOST_MESSAGES).collect { some -> stubbornly { complete(chat, some) } } }
+                store.bare(chat).collect { stubbornly { refresh(chat) } }
             }
         }
     }
@@ -198,6 +217,11 @@ class Account(
     suspend fun renew(person: Long): User? {
         val now = clock(); val before = renewed.put(0L to person, now); if (before != null && now - before < 60_000) { renewed[0L to person] = before; return store.users(setOf(person))[person] }
         val found = engine.call(RpcCall(Method.GET_USERS, getUsers = GetUsersInput(listOf(person)))).getUsers?.users.orEmpty().filter { it.named() }; store.put(found); return found.firstOrNull()
+    }
+
+    /** A chat that was read as a whole came without who has seen to its messages. */
+    private suspend fun complete(chat: Long, some: List<Long>) {
+        store.asking(chat) { asked -> engine.call(RpcCall(Method.GET_MESSAGES, getMessages = GetMessagesInput(store.peer(chat), some))).getMessages?.let { store.renew(asked, it) } }
     }
 
     private suspend fun refresh(chat: Long) {
@@ -328,6 +352,11 @@ class Account(
 
     /** The bots in a chat, and what each can do there. */
     suspend fun bots(chat: Long): List<PeerBot> = engine.call(RpcCall(Method.GET_PEER_BOTS, getPeerBots = GetPeerBotsInput(store.peer(chat)))).getPeerBots!!.let { found -> store.put(found.bots.mapNotNull { it.bot }.map { it.copy(min = true) }); found.bots.sortedByDescending { it.bot?.id == found.suggested_bot_user_id } }
+    private val _commands = MutableStateFlow(emptyMap<Long, List<PeerBotCommands>>())
+    /** What can be asked of the bots in a chat with a word after a slash, as it was last heard. Whoever one talks to comes first. */
+    val commands: StateFlow<Map<Long, List<PeerBotCommands>>> = _commands.asStateFlow()
+    suspend fun askCommands(chat: Long) { val found = engine.call(RpcCall(Method.GET_PEER_BOT_COMMANDS, getPeerBotCommands = GetPeerBotCommandsInput(store.peer(chat)))).getPeerBotCommands!!.bots; _commands.update { it + (chat to found) } }
+
     /** How a bot is set in a chat, such as the model it uses. The bot itself says it, so it has to be there. */
     suspend fun settings(chat: Long, bot: Long): BotChatSettingsResponse = engine.call(RpcCall(Method.REQUEST_BOT_CHAT_SETTINGS, requestBotChatSettings = RequestBotChatSettingsInput(store.peer(chat), bot, SETTINGS))).requestBotChatSettings!!.response!!
     /** Changes one of them, or presses a button among them. [revision] is that of the settings on screen. Once only, as with the buttons under messages. */
@@ -343,8 +372,8 @@ class Account(
      * Presses a button that someone's bot put under a message, and waits for what it says. Null: it has nothing to say, or is
      * silent for long. Once only: pressed twice it could do twice what it does. The answer can be here before the server says which one it will be.
      */
-    suspend fun press(chat: Long, message: Long, action: String): MessageActionResponseUi? {
-        val id = engine.call(RpcCall(Method.INVOKE_MESSAGE_ACTION, invokeMessageAction = InvokeMessageActionInput(store.peer(chat), message, action)), again = false).invokeMessageAction?.interaction_id ?: 0
+    suspend fun press(chat: Long, message: Long, action: String, /** What was filled in, when it is a form that is sent. */ form: MessageFormSubmission? = null): MessageActionResponseUi? {
+        val id = engine.call(RpcCall(Method.INVOKE_MESSAGE_ACTION, invokeMessageAction = InvokeMessageActionInput(store.peer(chat), message, action, form)), again = false).invokeMessageAction?.interaction_id ?: 0
         if (id == 0L) return null
         val answer = withTimeoutOrNull(ANSWERS_WITHIN) { answers.first { id in it }.getValue(id) }; answers.update { it - id }
         return answer?.ui
@@ -540,6 +569,22 @@ class Account(
         }
     }
 
+    /** Says to everyone in the chat that the person has seen to a message, or takes that back. */
+    suspend fun ack(chat: Long, message: Long, on: Boolean) {
+        val me = store.self.first { it != null }!!.id
+        wish(Wish(chat, message = { it.with(MessageAck(message, me, Long.MAX_VALUE, cleared = !on)) }, messages = setOf(message)), Bucket.Chat(chat)) {
+            var known = store.messages(chat, setOf(message))[message]?.states?.find { it.user_id == me }?.revision ?: 0
+            repeat(3) {
+                val updates = engine.call(RpcCall(Method.ACKNOWLEDGE_MESSAGES, acknowledgeMessages = AcknowledgeMessagesInput(store.peer(chat), clear = !on, expected_revision = known, message_id = message))).acknowledgeMessages!!.updates
+                // The server takes it only from someone who knows how it stands. It was changed on another device, or a moment ago here, and the answer says to what.
+                val now = updates.firstNotNullOfOrNull { it.acknowledgement?.message_ack }
+                if (now == null || now.cleared == !on || now.revision == known) return@wish updates
+                known = now.revision
+            }
+            throw NoAnswer()
+        }
+    }
+
     /** Thrown away before it was sent. */
     suspend fun discard(line: Long) = store.discard(line)
 
@@ -580,16 +625,19 @@ class Account(
      * goes away. Each of [parcels] is a message of its own, and the words go with the first. Photos and videos that are
      * sent together are shown as one, and so are other files.
      */
-    suspend fun send(chat: Long, text: String, replyTo: Long? = null, parcels: List<Parcel> = emptyList()) = withContext(NonCancellable) {
-        val peer = store.peer(chat); val now = clock() / 1000; val words = text.ifEmpty { null }
-        if (parcels.isEmpty()) return@withContext number().let { store.enqueue(chat, now, listOf(Letter(SendMessageInput(peer, text, replyTo, it, parse_markdown = true)))) }
+    suspend fun send(chat: Long, text: String, replyTo: Long? = null, parcels: List<Parcel> = emptyList(), /** Who is mentioned in it, where the words themselves don't say so. */ mentions: MessageEntities? = null, /** Nobody's phone rings. */ silent: Boolean = false) = withContext(NonCancellable) {
+        val peer = store.peer(chat); val now = clock() / 1000; val words = text.ifEmpty { null }; val mode = if (silent) MessageSendMode.MODE_SILENT else null
+        if (parcels.isEmpty()) return@withContext number().let { store.enqueue(chat, now, listOf(Letter(SendMessageInput(peer, text, replyTo, it, entities = mentions, parse_markdown = true, send_mode = mode)))) }
         // What can be looked at first, and then the rest. Each in the order it was picked.
         val groups = parcels.groupBy { if (it.media.voice != null) 2 else if (it.media.document != null) 1 else 0 }.toSortedMap().flatMap { (kind, all) -> all.chunked(if (kind == 2) 1 else MOST_TOGETHER) }
         val all = groups.flatMap { some -> val group = if (some.size > 1) random.nextLong(1, Long.MAX_VALUE) else null; some.map { Triple(number(), it, group) } }
         outbox.take(all.map { (number, parcel) -> number to parcel }) { media ->
-            store.enqueue(chat, now, all.mapIndexed { i, (number, _, group) -> Letter(SendMessageInput(peer, words.takeIf { i == 0 }, replyTo.takeIf { i == 0 }, number, parse_markdown = true, grouped_id = group), media[i]) })
+            store.enqueue(chat, now, all.mapIndexed { i, (number, _, group) -> Letter(SendMessageInput(peer, words.takeIf { i == 0 }, replyTo.takeIf { i == 0 }, number, entities = mentions.takeIf { i == 0 }, parse_markdown = true, send_mode = mode, grouped_id = group), media[i]) })
         }
     }
+
+    /** Gives someone a poke. It is a message that has nothing in it but that. */
+    suspend fun nudge(chat: Long) = withContext(NonCancellable) { store.enqueue(chat, clock() / 1000, listOf(Letter(SendMessageInput(store.peer(chat), NUDGE, null, number(), media = InputMedia(nudge = InputMediaNudge()))))) }
 
     /** Above every message ID, so that a line's key is never both. */
     private fun number() = (1L shl 62) + random.nextLong(1L shl 62)
@@ -612,6 +660,7 @@ class Account(
     /** Two at a time, in the order they were written. The messages wait for them. */
     private suspend fun upload() = coroutineScope {
         val going = HashMap<Long, Job>(); val room = Semaphore(2)
+        stubbornly { store.abandon(clock() / 1000 - ABANDONED_AFTER) }
         store.outgoingChanges.collect {
             stubbornly {
                 val rows = store.toUpload(); val there = rows.mapTo(HashSet()) { it.random }
@@ -698,6 +747,9 @@ class Account(
         const val ANSWERS_WITHIN = 120_000L
         /** The form of a bot's settings that we can show. */
         const val SETTINGS = 1
+        const val NUDGE = "👋"
+        /** In seconds. */
+        const val ABANDONED_AFTER = 7 * 86_400L
         val LEADS = setOf(chat.inline.protocol.Member.Role.OWNER, chat.inline.protocol.Member.Role.ADMIN)
     }
 }

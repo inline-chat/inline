@@ -41,7 +41,11 @@ class Engine(
     /** Works until it is cancelled, or until the server ends the session ([Link.Refused]). */
     suspend fun run() = withContext(thread) {
         coroutineScope {
-            val sync = Sync(ledger, connection::callInTurn, problem, this)
+            val sync = Sync(ledger, connection::callInTurn, problem, this) { missed ->
+                // Read later than it was said. What agents do and what is unread is asked for by itself, and an old word on it would only be wrong.
+                for (update in missed) if (update.message_action_answered != null) _passing.tryEmit(update)
+                missed.filter { it.pinned_messages != null }.associateBy { it.pinned_messages!!.peer_id }.values.forEach { _passing.tryEmit(it) }
+            }
             var again: Job? = null
             launch {
                 for (event in connection.events) try {

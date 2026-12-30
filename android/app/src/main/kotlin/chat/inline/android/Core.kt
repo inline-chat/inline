@@ -221,7 +221,7 @@ class Core(private val context: Application) {
         if (!new.named) { _state.value = State.Nameless; return }
         val hello = ConnectionInit(
             token = new.token, build_number = device.build, layer = LAYER, client_version = device.app, os_version = device.os, device_id = device.id, device_name = device.name,
-            client_type = "android", time_zone = device.timeZone,
+            client_type = "android", time_zone = device.timeZone, supports_working = true,
         )
         val transport = ChoosingTransport(http, BuildConfig.SERVER, new, secrets.keys(), BuildConfig.DEBUG, { Log.i("Inline", "realtime: $it") }, SystemClock::elapsedRealtime)
         open("account-${new.user}", transport, hello, transport::prepare)
