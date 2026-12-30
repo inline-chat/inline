@@ -97,6 +97,29 @@ async fn a_deleted_waiting_message_does_not_run() {
     }
 }
 
+/// Deleted while it was being handed to a turn that takes nothing.
+#[tokio::test]
+async fn a_message_deleted_as_a_turn_refuses_it_does_not_run() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend.clone());
+    let agent = runtime.agent.clone();
+    let _stop = run_loop(runtime, &mut cleanup).await;
+    backend.push_event_batch(vec![typed(9, 800, "start")]);
+    until(|| live(&harness)).await;
+    turn_started(&harness, &input_id(2, 9, 800, "direct"));
+    harness.session.takes_nothing.store(true, Ordering::SeqCst);
+    agent.take_back(
+        inline_agent_bridge::harness::InputId::new(input_id(2, 9, 801, "direct")).unwrap(),
+    );
+    backend.push_event_batch(vec![typed(9, 801, "drop the old table")]);
+    until(|| state_of(&agent.ledger, 801) == Some(InputState::Discarded)).await;
+    harness.session.takes_nothing.store(false, Ordering::SeqCst);
+    finish(&harness, Completed);
+    backend.push_event_batch(vec![typed(9, 802, "last")]);
+    until(|| texts(&harness).len() == 2).await;
+    assert_eq!(texts(&harness), ["start", "last"]);
+}
+
 /// Stop ends the turn; what waits runs next, one turn each, with every agent.
 #[tokio::test]
 async fn queued_messages_run_one_by_one_after_a_stop() {

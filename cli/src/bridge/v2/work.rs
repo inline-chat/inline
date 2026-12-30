@@ -2916,6 +2916,18 @@ impl Actor {
         })
     }
 
+    /// A message the agent didn't take, deleted while it had it: it doesn't
+    /// run.
+    async fn drop_taken_back(&mut self, id: &InputId) -> bool {
+        let deleted = self.agent.was_taken_back(id);
+        if deleted {
+            self.mark(id, InputState::Discarded);
+            self.forget_input(id);
+            self.settled(id).await;
+        }
+        deleted
+    }
+
     /// Records the native session as this thread's work (owner-authenticated).
     /// What Inline calls this session: its own name, or that of the one whose
     /// place it took.
@@ -3229,6 +3241,9 @@ impl Actor {
                 self.return_reports(reports);
                 if let Some((kept, _, _)) = self.inputs.get_mut(&pending.id) {
                     kept.content = without_reports.unwrap_or_else(|| input.content.clone());
+                }
+                if self.drop_taken_back(&pending.id).await {
+                    return;
                 }
                 self.hold_input(&pending.id, message_id, true, !was_held && !queued)
                     .await;
@@ -4083,11 +4098,7 @@ impl Actor {
                 }
                 // It runs next, as in the agent's own app.
                 InputFact::Unread => {
-                    if self.agent.was_taken_back(id) {
-                        self.mark(id, InputState::Discarded);
-                        self.forget_input(id);
-                        self.settled(id).await;
-                    } else if self.inputs.contains_key(id) {
+                    if !self.drop_taken_back(id).await && self.inputs.contains_key(id) {
                         self.wait(id, true);
                     }
                 }
