@@ -31,6 +31,8 @@ class Outbox(
     internal val disk: CoroutineDispatcher = Dispatchers.IO,
     /** Before the chat shows the server's own, so that nobody loads what was here all the time. */
     internal val arrived: suspend (Arrived) -> Unit = {},
+    /** Where a file came from, and the address that it has in the message from now on. */
+    private val moved: (File, String) -> Unit = { _, _ -> },
 ) {
     private val turn = Mutex()
 
@@ -42,16 +44,16 @@ class Outbox(
 
     /** Moves them in, and [then] writes down what they belong to. Without that they would be cleared away. If it comes to nothing, such as on a full phone, they are back where they were, and it can be tried again. */
     internal suspend fun <T> take(parcels: List<Pair<Long, Parcel>>, then: suspend (List<MessageMedia>) -> T): T = turn.withLock {
-        val moved = ArrayList<Pair<File, File>>()
+        val done = ArrayList<Pair<File, File>>()
         try {
             withContext(disk) {
                 if (!folder.isDirectory && !folder.mkdirs()) throw IOException("no folder")
-                fun move(from: File, to: File) { from.into(to); moved += from to to }
+                fun move(from: File, to: File) { from.into(to); done += from to to; moved(from, OWN + to.name) }
                 for ((number, parcel) in parcels) { move(parcel.file, file(number)); parcel.first?.let { move(it, File(folder, "$number-first")) } }
             }
             then(parcels.map { (number, parcel) -> parcel.media.at("$OWN$number", if (parcel.first != null) "$OWN$number-first" else null) })
         } catch (trouble: Throwable) {
-            withContext(NonCancellable + disk) { for ((from, to) in moved) try { to.into(from) } catch (_: IOException) {} }
+            withContext(NonCancellable + disk) { for ((from, to) in done) try { to.into(from) } catch (_: IOException) {} }
             throw trouble
         }
     }

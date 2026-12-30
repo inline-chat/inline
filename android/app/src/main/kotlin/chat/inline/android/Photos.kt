@@ -9,9 +9,11 @@ import chat.inline.core.Account
 import chat.inline.protocol.Block
 import chat.inline.protocol.Message
 import chat.inline.protocol.Photo
+import chat.inline.protocol.PhotoSize
 import chat.inline.protocol.UserProfilePhoto
 import chat.inline.ui.Pictures
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
@@ -35,8 +37,8 @@ data class Owned(val photo: Any, val whose: Whose)
 
 /** Gets photos from the server and keeps them: small ones in memory, and the files in the cache, which Android clears when the phone is full. */
 class Photos(folder: () -> File, private val http: () -> OkHttpClient, private val work: CoroutineScope) : Pictures {
-    /** A file on the server, or one of ours that is on its way there. [least]: how many pixels its shorter side has, if that is known. */
-    private class Source(val key: String, val url: String, val least: Int?, val whose: Whose?)
+    /** A file on the server, or one of ours that is on its way there. [least]: how many pixels its shorter side has, if that is known. [larger]: the same photo with more pixels. */
+    private class Source(val key: String, val url: String, val least: Int?, val whose: Whose?, val larger: List<String> = emptyList())
     /** The account that is open. It knows the files that are on their way, and can ask for new addresses. */
     @Volatile var account: Account? = null
 
@@ -52,9 +54,14 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     init { work.launch(Dispatchers.IO) { tidy(first = true) } }
 
     override fun tiny(photo: Any): Bitmap? {
-        val bytes = when (photo) { is Owned -> return tiny(photo.photo); is Photo -> photo.sizes.firstNotNullOfOrNull { it.bytes?.takeIf { bytes -> bytes.size > 3 } }; is UserProfilePhoto -> photo.stripped_thumb; else -> null } ?: return null
+        val bytes = when (photo) { is Owned -> return tiny(photo.photo); is Photo -> { photo.sizes.firstOrNull()?.cdn_url?.let { small[it] }?.let { return it }; photo.sizes.firstNotNullOfOrNull { it.bytes?.takeIf { bytes -> bytes.size > 3 } } }; is UserProfilePhoto -> photo.stripped_thumb; else -> null } ?: return null
         return dots[bytes] ?: dots(bytes)?.also { dots.put(bytes, it) }
     }
+
+    /** What is sent from here, as it was shown above the field: by its file first, and then by the address that it has while it is on its way. */
+    private val small = LruCache<String, Bitmap>(24)
+    fun small(file: File, picture: Bitmap) { small.put(file.path, picture) }
+    fun moved(from: File, address: String) { small.remove(from.path)?.let { small.put(address, it) } }
 
     /** All of a photo's pixels, as far as it was read whole. The server can call it larger than it is. */
     private val whole = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -72,11 +79,13 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     /** The smallest one with enough pixels, or else the largest. */
     private fun source(photo: Any, pixels: Int, whose: Whose? = null): Source? = when (photo) {
         is Owned -> source(photo.photo, pixels, photo.whose)
-        is Photo -> photo.sizes.filter { it.cdn_url != null && it.w > 0 && it.h > 0 }.sortedBy { min(it.w, it.h) }.let { all -> all.firstOrNull { min(it.w, it.h) >= pixels } ?: all.lastOrNull() }?.let { Source(it.file_unique_id ?: "${photo.id}-${it.type}", it.cdn_url!!, min(it.w, it.h), whose) }
+        is Photo -> photo.sizes.filter { it.cdn_url != null && it.w > 0 && it.h > 0 }.sortedBy { min(it.w, it.h) }.let { all -> val at = all.indexOfFirst { min(it.w, it.h) >= pixels }.let { if (it < 0) all.size - 1 else it }; all.getOrNull(at)?.let { Source(photo.key(it), it.cdn_url!!, min(it.w, it.h), whose, all.drop(at + 1).map { one -> photo.key(one) }) } }
         is UserProfilePhoto -> photo.cdn_url?.let { Source(photo.file_unique_id ?: "person-${photo.photo_id}", it, null, whose) }
         is SpacePhoto -> Source(photo.id, photo.url, null, null)
         else -> null
     }
+
+    private fun Photo.key(size: PhotoSize) = size.file_unique_id ?: "$id-${size.type}"
 
     private suspend fun load(source: Source, pixels: Int, now: Int, keep: Boolean): Bitmap? = try {
         if (round != now) return null
@@ -92,14 +101,15 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
             if (!keep) return bitmap
             // Its key first: whoever finds the picture asks whether it is all of it.
             if (full) whole += source.key else whole -= source.key
-            bitmap.also { memory.put(source.key, it) }
+            bitmap.also { memory.put(source.key, it); if (file.parentFile != files) sizes[file.name] = source.key to pixels }
         }
     } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null } catch (_: OutOfMemoryError) { memory.evictAll(); null }
 
     /** One that is on its way to the server lies in a folder of its own. */
     private suspend fun file(source: Source): File? {
         account?.outbox?.file(source.url)?.let { return it }
-        val file = place(source.key)
+        // One that was sent from here is there only as it was sent, and none of the smaller ones that the server makes of it.
+        val file = (listOf(source.key) + source.larger).map(::place).find { it.exists() } ?: place(source.key)
         // Those that have to be got wait for each other, and never hold up one that is here.
         if (!file.exists()) { if (!roads.withPermit { file.exists() || Files.fetch(http(), source.url, { renew(source) }, LARGEST, file) }) return null; if (came.addAndGet(file.length()) > OFTEN) { came.set(0); tidy() } }
         file.setLastModified(System.currentTimeMillis()); return file
@@ -111,7 +121,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     private suspend fun renew(source: Source): String? = try {
         val account = account
         when (val whose = source.whose) {
-            is Whose.Message -> account?.renew(whose.chat, whose.id)?.photos()?.firstNotNullOfOrNull { photo -> photo.sizes.find { it.file_unique_id == source.key || "${photo.id}-${it.type}" == source.key }?.cdn_url }
+            is Whose.Message -> account?.renew(whose.chat, whose.id)?.photos()?.firstNotNullOfOrNull { photo -> photo.sizes.find { photo.key(it) == source.key }?.cdn_url }
             is Whose.Person -> account?.renew(whose.id)?.profile_photo?.takeIf { it.file_unique_id == source.key || "person-${it.photo_id}" == source.key }?.cdn_url
             null -> null
         }
@@ -119,8 +129,12 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
 
     /** One of ours that is on the server now. Its picture is here already, under the name it has there. */
     fun keep(photo: Photo, file: File) {
-        val largest = photo.best() ?: return; val key = largest.file_unique_id ?: "${photo.id}-${largest.type}"; val to = place(key); if (!to.exists()) Files.put(file, to)
+        val to = place(photo.key(photo.best() ?: return)); if (!to.exists()) Files.put(file, to)
+        // What is on screen stays there under its new name, or it would be a few dots of color for a moment.
+        sizes.remove(file.name)?.let { (before, pixels) -> val new = source(photo, pixels)?.key ?: return; if (before in whole) whole += new; memory[before]?.let { memory.put(new, it) } }
     }
+    /** What was read of files that are on their way: under which name it is in memory, and for how many pixels. */
+    private val sizes = ConcurrentHashMap<String, Pair<String, Int>>()
 
     /** The file of a photo as it is on the server, to save or share it. */
     suspend fun file(photo: Any): File? = withContext(Dispatchers.IO) { try { source(photo, Int.MAX_VALUE)?.let { file(it) }?.takeIf { it.isFile } } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null } }
@@ -135,7 +149,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     private val came = AtomicLong()
 
     /** Of the account that is leaving. */
-    fun clear() { round++; memory.evictAll(); whole.clear(); dots.evictAll(); files.deleteRecursively() }
+    fun clear() { round++; sizes.clear(); small.evictAll(); memory.evictAll(); whole.clear(); dots.evictAll(); files.deleteRecursively() }
 
     companion object {
         private const val LARGEST = 40_000_000L; private const val MOST = 200_000_000L; private const val OFTEN = 20_000_000L
