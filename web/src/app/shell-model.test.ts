@@ -4,6 +4,8 @@ import { createManualClock, ToastQueue } from "@inline/ui"
 import { navigationCommandIds, opensInWindow, type Destination } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
+import type { MediaViewerChunk } from "../features/chat/media-viewer-chunk"
+import type { MediaViewerChunkSource, OpenMediaRequest } from "../features/chat/media-viewer-host"
 import { layoutStorageKey, type ShellHooks } from "./runtime"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import { SIDEBAR_PANE, ShellModel } from "./shell-model"
@@ -190,7 +192,7 @@ describe("ShellModel", () => {
     expect((["here", "otherPane", "newPane", "newTab", "newWindow"] as const).filter(opensInWindow)).toEqual(["here", "otherPane", "newPane"])
   })
 
-  const quickSearchShell = (load: () => Promise<(session: AccountSession) => QuickSearchWiring>, document?: Document) => {
+  const quickSearchShell = (load: () => Promise<(session: AccountSession) => QuickSearchWiring>, document?: Document, mediaViewerChunk?: MediaViewerChunkSource) => {
     const time = manualTime()
     const harness = coreHarness(time)
     const session = new AccountSession({ userId: "7" as UserID, token: "t", connect: () => harness.connection, clock: time })
@@ -203,6 +205,7 @@ describe("ShellModel", () => {
       nextFrame: (fn) => void frames.push(fn),
       quickSearch: load,
       ...(document ? { document } : {}),
+      ...(mediaViewerChunk ? { mediaViewerChunk } : {}),
     })
     return { session, shell, frames, hooks: () => shellHooks }
   }
@@ -397,6 +400,26 @@ describe("ShellModel", () => {
     // Back goes to the chat.
     workspace.back()
     expect(workspace.focusedDestination.peek()).toEqual(chat)
+  })
+
+  it("closes the photo that is open when an address is opened from outside: it would cover it", async () => {
+    const calls: string[] = []
+    class Viewer {
+      open = () => void calls.push("open")
+      dispose = () => void calls.push("dispose")
+    }
+    const chunk = { viewerItems: () => ({ items: [{}], index: 0 }), MediaViewerModel: Viewer } as unknown as MediaViewerChunk
+    const s = quickSearchShell(async () => () => ({ open: () => {}, dispose: () => {} }) as unknown as QuickSearchWiring, undefined, {
+      value: signal<MediaViewerChunk | undefined>(chunk),
+      load: async () => chunk,
+    })
+    for (const destination of [{ kind: "chat", chatId: toChatId("5") }, { kind: "search" }] as const) {
+      await s.shell.mediaViewer!.open({ rows: () => [] } as unknown as OpenMediaRequest)
+      expect(s.shell.mediaViewer!.viewer.peek()).toBeDefined()
+      s.hooks()!.openAddress!(destination)
+      expect(s.shell.mediaViewer!.viewer.peek()).toBeUndefined()
+    }
+    expect(calls).toEqual(["open", "dispose", "open", "dispose"])
   })
 
   it("detaches its hooks on dispose", () => {

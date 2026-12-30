@@ -446,7 +446,8 @@ export class ShellModel {
 
   /** An address opened in this window from outside. One that is no page leaves the pane as it is. */
   #openAddress(destination: Destination): void {
-    // It would cover what was opened.
+    // They would cover what was opened.
+    this.mediaViewer?.close()
     if (destination.kind !== "search") this.#quickSearch.peek()?.close()
     const page = this.#pageOf(destination)
     if (page.kind !== "empty") this.session.workspace.open(page)
