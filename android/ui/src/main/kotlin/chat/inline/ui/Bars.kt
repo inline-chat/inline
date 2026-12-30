@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -50,7 +52,7 @@ val BarHeight = 60.dp
  */
 @Composable
 fun Screen(bar: @Composable RowScope.() -> Unit, modifier: Modifier = Modifier, background: Color = Inline.colors.background, bottomRoom: Dp = 0.dp, bottom: @Composable BoxScope.() -> Unit = { Foot(background) }, content: @Composable (PaddingValues) -> Unit) {
-    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(); val below = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val top = topEdge(); val below = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Box(modifier.fillMaxSize().background(background)) {
         // Held sideways, a phone has its camera and its buttons at the sides.
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) { content(PaddingValues(top = top + BarHeight, bottom = below + bottomRoom)) }
@@ -59,6 +61,10 @@ fun Screen(bar: @Composable RowScope.() -> Unit, modifier: Modifier = Modifier, 
         bottom()
     }
 }
+
+/** What the phone keeps for itself at the top. The clock can be hidden while the camera is still there. Not `safeDrawing`, which changes with every step of the keyboard. */
+@Composable
+fun topEdge(): Dp = WindowInsets.statusBars.union(WindowInsets.displayCutout).asPaddingValues().calculateTopPadding()
 
 /** Keeps the phone's own buttons readable over what scrolls behind them. */
 @Composable

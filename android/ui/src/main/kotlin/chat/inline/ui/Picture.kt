@@ -7,6 +7,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.delay
 
 /** Gets the pictures that [Face.photo] and photos in messages name. The app has one that asks the server and keeps them. */
 interface Pictures {
@@ -25,6 +26,10 @@ val LocalPictures = staticCompositionLocalOf<Pictures?> { null }
 @Composable
 fun rememberPicture(photo: Any?, size: Dp): Bitmap? {
     val pictures = LocalPictures.current; val pixels = with(LocalDensity.current) { size.roundToPx() }
-    val picture by produceState(photo?.let { pictures?.here(it, pixels) }, photo, pictures, pixels) { value = photo?.let { pictures?.here(it, pixels) ?: pictures?.get(it, pixels) } }
+    val picture by produceState(photo?.let { pictures?.here(it, pixels) }, photo, pictures, pixels) {
+        if (photo == null || pictures == null) { value = null; return@produceState }
+        // One that can't be had now is asked for again, and each time later.
+        value = pictures.here(photo, pixels); var wait = 5_000L; while (value == null) { value = pictures.get(photo, pixels) ?: run { delay(wait); wait = minOf(wait * 3, 120_000); null } }
+    }
     return picture ?: photo?.let { pictures?.tiny(it) }
 }
