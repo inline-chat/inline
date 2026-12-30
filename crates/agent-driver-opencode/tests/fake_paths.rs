@@ -58,6 +58,8 @@ struct Script {
     children: Vec<String>,
     /// What MCP servers ask in the folder; OpenCode names no session.
     folder_forms: Vec<Value>,
+    /// The folder isn't in Git: an undo takes no files back, 2.2.6.
+    no_snapshots: bool,
     /// Background jobs (`Job.Info`), as `GET /api/experimental/job` lists them.
     jobs: Vec<Value>,
 }
@@ -596,9 +598,22 @@ async fn no_content(State(fake): State<Fake>, axum::Json(body): axum::Json<Value
     StatusCode::NO_CONTENT
 }
 
-async fn revert_stage(State(fake): State<Fake>, axum::Json(body): axum::Json<Value>) -> StatusCode {
+async fn revert_stage(
+    State(fake): State<Fake>,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::Json<Value> {
     record(&fake, "revert", json!({"stage": body})).await;
-    StatusCode::OK
+    let mut undone = json!({"messageID": "msg_1", "files": []});
+    if !fake.script.lock().unwrap().no_snapshots {
+        undone["snapshot"] = json!("4b825dc6");
+        undone["files"] = json!([{"file": "app.ts", "status": "modified"}]);
+    }
+    axum::Json(json!({"data": undone}))
+}
+
+async fn revert_clear(State(fake): State<Fake>) -> StatusCode {
+    record(&fake, "revert", json!("clear")).await;
+    StatusCode::NO_CONTENT
 }
 
 async fn revert_commit(State(fake): State<Fake>) -> StatusCode {
@@ -698,6 +713,10 @@ async fn serve_as(folder: &std::path::Path, script: Script, pid: u32) -> (Fake, 
         .route("/api/session/{id}/interrupt", post(interrupt))
         .route("/api/session/{id}/fork", post(fork))
         .route("/api/session/{id}/model", post(no_content))
+        .route(
+            "/api/session/{id}/revert",
+            axum::routing::delete(revert_clear),
+        )
         .route("/api/session/{id}/revert/stage", post(revert_stage))
         .route("/api/session/{id}/revert/commit", post(revert_commit))
         .route("/api/experimental/session/{id}/log", get(log))
@@ -1452,9 +1471,34 @@ async fn an_undo_is_settled_before_the_next_message() {
     let to = RewindPoint::Turn {
         turn: TurnId::new("msg_1").unwrap(),
     };
-    session.control(Op::RewindFiles { to }).await.unwrap();
+    let undone = session.control(Op::RewindFiles { to }).await.unwrap();
+    let OpOutcome::Accepted { native } = undone else {
+        panic!("{undone:?}");
+    };
+    assert_eq!(native["files"][0]["file"], "app.ts");
     let staged = json!({"stage": {"messageID": "msg_1", "files": true}});
     assert_eq!(fake.requests("revert"), vec![staged, json!("commit")]);
+}
+
+/// Without copies of the files an undo takes back only the messages, and says
+/// it worked: then nothing is undone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undo_that_leaves_the_files_is_taken_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = Script {
+        no_snapshots: true,
+        ..Script::default()
+    };
+    let (fake, url) = serve(folder.path(), script).await;
+    let harness = harness(&fake, url).await;
+    let session = harness.open(resume(folder.path())).await.unwrap();
+    let to = RewindPoint::Turn {
+        turn: TurnId::new("msg_1").unwrap(),
+    };
+    let undone = session.control(Op::RewindFiles { to }).await;
+    assert!(matches!(undone, Err(OpError::Rejected(why)) if why.contains("Git folder")));
+    let staged = json!({"stage": {"messageID": "msg_1", "files": true}});
+    assert_eq!(fake.requests("revert"), vec![staged, json!("clear")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

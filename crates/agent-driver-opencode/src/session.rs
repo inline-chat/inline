@@ -1228,6 +1228,19 @@ impl SessionInner {
                     })?
                     .map(data)
                     .unwrap_or_default();
+                // It keeps copies of the files only in a Git folder, and
+                // takes the messages back all the same: nobody could then ask
+                // it to put the files right.
+                if !native.get("snapshot").is_some_and(Value::is_string) {
+                    let path = self.path("/revert");
+                    api.send(Method::DELETE, &path, Query::new(), None)
+                        .await
+                        .map_err(op_error)?;
+                    return Err(OpError::Rejected(
+                        "OpenCode keeps no copies of this folder's files. It does so only in a Git folder"
+                            .to_owned(),
+                    ));
+                }
                 // The next prompt would settle the undo, and drop the note
                 // put in just before it: who wrote it, and the thread around.
                 let settled = api.post(&self.path("/revert/commit"), json!({})).await;

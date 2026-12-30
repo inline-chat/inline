@@ -3873,15 +3873,22 @@ impl Actor {
         if self.turn.is_some() || session.live_work().turn.is_some() {
             return Some(format!("{agent} is working. Stop it first, then /undo."));
         }
-        if let Err(error) = session.control(Op::RewindFiles { to }).await {
-            return Some(format!("Not available: {}", error.reason()));
-        }
+        let undone = match session.control(Op::RewindFiles { to }).await {
+            Ok(undone) => undone,
+            Err(error) => {
+                let why = error.reason();
+                return Some(format!(
+                    "Nothing was undone: {}.",
+                    why.trim_end_matches('.')
+                ));
+            }
+        };
         // Once: again it would put the same files back over newer changes.
         if let Err(error) = self.agent.ledger.forget_undo_point(self.chat_id) {
             log::warn!(target: "inline::bridge::v2", "chat={} undo point kept: {error}", self.chat_id);
         }
         Some(if self.agent.vocabulary == Vocabulary::OpenCode {
-            "Undid the last turn: its file changes and its messages.".to_owned()
+            undid(&undone)
         } else {
             // Claude puts back what its own edits changed since that message,
             // and still remembers the work.
@@ -5820,6 +5827,55 @@ async fn stop_background(
         Err(_) => Err(OpError::Unknown(
             "it did not confirm that its background work stopped".to_owned(),
         )),
+    }
+}
+
+/// What OpenCode took back. It compares the folder before and after a turn, so
+/// the files are named: someone else may have changed one meanwhile.
+fn undid(undone: &inline_agent_bridge::harness::OpOutcome) -> String {
+    let inline_agent_bridge::harness::OpOutcome::Accepted { native } = undone else {
+        return "Undid the last turn.".to_owned();
+    };
+    let files = native.get("files").and_then(serde_json::Value::as_array);
+    let names: Vec<&str> = files
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file.get("file")?.as_str())
+        .collect();
+    let named = match names.as_slice() {
+        [] => return "Undid the last turn: its messages. No files had changed.".to_owned(),
+        [one] => (*one).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [first, second, more @ ..] => format!("{first}, {second} and {} more", more.len()),
+    };
+    format!("Undid the last turn: its messages and the changes in {named}.")
+}
+
+#[cfg(test)]
+#[test]
+fn an_undo_names_the_files_it_put_back() {
+    let files = ["a.ts", "b.ts", "c.ts", "d.ts"].map(|file| serde_json::json!({ "file": file }));
+    for (count, says) in [
+        (
+            0,
+            "Undid the last turn: its messages. No files had changed.",
+        ),
+        (
+            1,
+            "Undid the last turn: its messages and the changes in a.ts.",
+        ),
+        (
+            2,
+            "Undid the last turn: its messages and the changes in a.ts and b.ts.",
+        ),
+        (
+            4,
+            "Undid the last turn: its messages and the changes in a.ts, b.ts and 2 more.",
+        ),
+    ] {
+        let native = serde_json::json!({ "files": files[..count] });
+        let undone = inline_agent_bridge::harness::OpOutcome::Accepted { native };
+        assert_eq!(undid(&undone), says);
     }
 }
 

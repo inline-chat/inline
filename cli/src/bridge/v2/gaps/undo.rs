@@ -125,7 +125,7 @@ async fn opencode_undoes_the_turn_and_says_its_messages_went_too() {
     until(|| *runtime.works[&9].phase.borrow() == WorkPhase::Idle).await;
     assert_eq!(
         undo(&mut runtime).await,
-        "Undid the last turn: its file changes and its messages."
+        "Undid the last turn: its messages. No files had changed."
     );
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
