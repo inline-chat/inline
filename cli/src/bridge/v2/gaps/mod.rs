@@ -103,6 +103,8 @@ fn deleted(message_id: i64) -> ClientEvent {
     }
 }
 
+mod waiting;
+
 /// Asks each of `prompts`, one after another on one card, with two choices.
 fn question(id: &str, prompts: &[&str]) -> Event {
     use inline_agent_bridge::harness::{

@@ -432,6 +432,18 @@ impl Runtime {
         }
     }
 
+    /// A voice message was deleted while it waited for its transcript.
+    pub(super) fn cancel_voice_hold(&mut self, input_id: &str) {
+        let Some(hold) = self.voice_holds.get(input_id) else {
+            return;
+        };
+        let chat_id = hold.chat_id;
+        self.forget_voice_hold(input_id);
+        self.send_voice_working(chat_id, false);
+        self.voice_working_due = None;
+        self.refresh_voice_working();
+    }
+
     /// `/stop` and the apps' Stop: the thread's voice messages stop waiting
     /// and their late transcripts no longer follow. How many were still
     /// waiting.

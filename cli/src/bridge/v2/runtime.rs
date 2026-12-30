@@ -58,7 +58,7 @@ use super::skills::{self, Skill, SkillPublisher};
 use super::tools::Tools;
 use super::work::{
     AccessSource, ActionData, Agent, Command, CommandSender, Control, Known, LookupError,
-    OwnerCalls, SessionOp, WorkHandle, button_rows, paragraph,
+    OwnerCalls, Revised, SessionOp, WorkHandle, button_rows, paragraph,
 };
 use super::workspaces::{self, NO_PROJECT_ID};
 
@@ -780,6 +780,7 @@ impl Runtime {
             known_folders: std::sync::Mutex::new(Vec::new()),
             decisions: std::sync::Mutex::new(HashSet::new()),
             left: std::sync::Mutex::new(HashSet::new()),
+            revised: std::sync::Mutex::new(HashMap::new()),
         });
         Ok(Self {
             config,
@@ -1051,7 +1052,18 @@ impl Runtime {
     /// Handles one delivery and acknowledges it, or holds it with its chat.
     /// An error means the acknowledgement failed and the run must end.
     async fn deliver(&mut self, delivery: LosslessEventDelivery) -> Result<(), String> {
-        let message = match delivery.event() {
+        let event = delivery.event().clone();
+        self.deliver_as(delivery, &event).await
+    }
+
+    /// As [`Self::deliver`], for a delivery whose message reads like `event`
+    /// by now.
+    async fn deliver_as(
+        &mut self,
+        delivery: LosslessEventDelivery,
+        event: &ClientEvent,
+    ) -> Result<(), String> {
+        let message = match event {
             ClientEvent::MessageStored { message } => {
                 Some((message.chat_id.get(), message.message_id.get()))
             }
@@ -1060,15 +1072,15 @@ impl Runtime {
         // Behind a held message the chat's later ones wait too, so the agent
         // reads them in order. A stop goes ahead and drops them.
         if let Some((chat_id, _)) = message
-            && !stops_work(delivery.event())
+            && !stops_work(event)
             && let Some(held) = self.held.get_mut(&chat_id)
         {
             held.deliveries.push_back(delivery);
             return Ok(());
         }
         let started = Instant::now();
-        let failure = self.handle(delivery.event()).await.err();
-        note_slow(event_step(delivery.event()), started);
+        let failure = self.handle(event).await.err();
+        note_slow(event_step(event), started);
         if let Some(error) = failure {
             // Inline could not say whether this is for the agent or which
             // work the chat has (a reconnect): the message is not taken yet,
@@ -1213,8 +1225,20 @@ impl Runtime {
                 break;
             }
         }
+        // One edited while it waited goes as it reads now, in its old place.
+        let mut newest = HashMap::new();
+        for delivery in &held.deliveries {
+            if let ClientEvent::MessageStored { message } = delivery.event() {
+                newest.insert(message.message_id, delivery.event().clone());
+            }
+        }
         for delivery in held.deliveries {
-            self.deliver(delivery).await?;
+            let now = match delivery.event() {
+                ClientEvent::MessageStored { message } => newest.get(&message.message_id),
+                _ => None,
+            };
+            let event = now.unwrap_or(delivery.event()).clone();
+            self.deliver_as(delivery, &event).await?;
         }
         // Still there when it failed, or when none was for the agent.
         self.looked_up.remove(&chat_id);
@@ -1266,6 +1290,94 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    /// A message was deleted, or became a command: what no harness took of it
+    /// yet does not run.
+    async fn withdraw(&mut self, chat_id: i64, message_id: i64) -> rusqlite::Result<()> {
+        // It waits with its chat, and is passed over when the chat goes on.
+        let held = self.held.get(&chat_id).and_then(|held| {
+            held.deliveries
+                .iter()
+                .find_map(|delivery| match delivery.event() {
+                    ClientEvent::MessageStored { message }
+                        if message.message_id.get() == message_id =>
+                    {
+                        Some(message.clone())
+                    }
+                    _ => None,
+                })
+        });
+        if let Some(message) = held {
+            self.discard(&message)?;
+        }
+        for record in self.agent.ledger.waiting(chat_id, message_id)? {
+            self.cancel_voice_hold(&record.input_id);
+            let work = self.agent.ledger.input_work(&record.input_id, chat_id)?;
+            // At once: its work may still be busy opening the session.
+            if self.agent.ledger.withdraw(&record.input_id)?
+                && let (Some(work), Ok(id)) =
+                    (self.works.get(&work), InputId::new(&record.input_id))
+            {
+                let _ = work.tx.send(Command::Withdraw(id)).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a message was taken as input that no harness has yet.
+    fn waits(&self, chat_id: i64, message_id: i64) -> rusqlite::Result<bool> {
+        let id = input_id(self.config.bot_user_id, chat_id, message_id, "direct");
+        let record = self.agent.ledger.get(&id)?;
+        Ok(record.is_some_and(|record| record.state.waits()))
+    }
+
+    /// A message that waits came again: the agent reads it as it is now.
+    async fn revise(&mut self, message: &MessageRecord, mut input: Input) -> rusqlite::Result<()> {
+        let chat_id = message.chat_id.get();
+        self.take_content(message, &mut input);
+        if super::intake::command_name(message).is_none() {
+            let Ok(agent_id) = self.agent_profile(message, chat_id).await else {
+                return Ok(());
+            };
+            input.content.text = self.as_skilled_agent(agent_id, input.content.text).await;
+        }
+        let work = self.agent.ledger.input_work(input.id.as_str(), chat_id)?;
+        if let Some(work) = self.works.get(&work) {
+            let revised = Revised {
+                text: input.content.text,
+                delivery: input.delivery,
+                native_command: input.content.native_command,
+            };
+            self.agent.revise(input.id.clone(), revised);
+            let _ = work.tx.send(Command::Revised(input.id)).await;
+        }
+        Ok(())
+    }
+
+    /// Fills in what a message says beside its text, returning its files.
+    /// Media reaches the harness as local files, like v1. A voice message's
+    /// transcript stands in for its audio.
+    fn take_content(
+        &self,
+        message: &MessageRecord,
+        input: &mut Input,
+    ) -> Vec<inline_agent_bridge::InputAttachment> {
+        let Some(content) = crate::bridge::runtime::normalize_inbound_content(
+            &message.content,
+            &message.metadata.entities,
+            self.config.bot_user_id,
+        ) else {
+            return Vec::new();
+        };
+        if let voice::VoiceText::Transcript { duration_ms } = voice::VoiceText::of(message) {
+            input.content.text = voice::transcript_text(duration_ms, &content.text);
+            return Vec::new();
+        }
+        if input.content.text.trim().is_empty() {
+            input.content.text = content.text;
+        }
+        content.attachments
     }
 
     /// Takes a message a previous run never sent, as Inline has it now, like
@@ -1588,6 +1700,10 @@ impl Runtime {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         match event {
             ClientEvent::MessageStored { message } => self.on_message(message).await,
+            ClientEvent::MessageDeleted {
+                chat_id,
+                message_id,
+            } => Ok(self.withdraw(chat_id.get(), message_id.get()).await?),
             ClientEvent::MessageActionInvoked {
                 interaction_id,
                 chat_id,
@@ -3808,6 +3924,33 @@ impl Runtime {
                 author_name: self.agent.names.of(message.sender_id.get()).await,
             },
         );
+        // An edit of a message that waits changes what it says, not whom it is
+        // for. One that became a command goes on below.
+        if widget_call.is_none()
+            && group.command().is_none_or(|(name, _)| name == "queue")
+            && self.waits(chat_id, group.message_id)?
+        {
+            let required = match group.command() {
+                Some(_) => Operation::Queue,
+                None => Operation::Steer,
+            };
+            let id = input_id(self.config.bot_user_id, chat_id, group.message_id, "direct");
+            if let Some(input) = direct_input(
+                &IntakeDecision::Act {
+                    reason: DirectReason::WorkThread,
+                    join: false,
+                    required,
+                },
+                &group,
+                self.config.owner_user_id,
+                InputId::new(id)?,
+                None,
+                None,
+            ) {
+                self.revise(message, input).await?;
+            }
+            return Ok(None);
+        }
         let mut meant = group.clone();
         if open.is_some()
             && let Some(reply) = &mut meant.reply_to
@@ -4052,6 +4195,7 @@ impl Runtime {
         // it is edited or updated (creating a reply thread updates its
         // parent), and must not run again: a second `/new` returned the same
         // thread and replaced its starting work.
+        let waits = widget_call.is_none() && self.waits(chat_id, group.message_id)?;
         if let Some((name, _)) = group.command()
             && name != "queue"
         {
@@ -4065,6 +4209,7 @@ impl Runtime {
                 self.agent
                     .ledger
                     .begin(&id, chat_id, group.message_id, group.author.user_id)?
+                && !waits
             {
                 return Ok(());
             }
@@ -4117,6 +4262,17 @@ impl Runtime {
                 return Ok(());
             }
         }
+        if waits
+            && matches!(
+                group.command(),
+                Some((
+                    "new" | "fork" | "sessions" | "stop" | "release" | "close" | "terminal",
+                    _
+                ))
+            )
+        {
+            self.withdraw(chat_id, group.message_id).await?;
+        }
         let control = match group.command().map(|(name, _)| name) {
             Some("new") => return self.new_thread(group, grants, participation, false).await,
             Some("fork") => return self.new_thread(group, grants, participation, true).await,
@@ -4148,6 +4304,9 @@ impl Runtime {
             && !forward
             && skill.is_none()
         {
+            if waits {
+                self.withdraw(chat_id, group.message_id).await?;
+            }
             let arguments = command_arguments(&group.text, name);
             let answer = self
                 .command(
@@ -4280,6 +4439,9 @@ impl Runtime {
                 .ledger
                 .begin(&id, chat_id, group.message_id, group.author.user_id)?
         {
+            if waits {
+                self.revise(message, input).await?;
+            }
             return Ok(());
         }
         let agent_id = if group.command().is_none() {
@@ -4294,22 +4456,7 @@ impl Runtime {
             None
         };
         let voice = voice::VoiceText::of(message);
-        // Media reaches the harness as local files, like v1. A voice
-        // message's transcript stands in for its audio.
-        let mut attachments = Vec::new();
-        if let Some(content) = crate::bridge::runtime::normalize_inbound_content(
-            &message.content,
-            &message.metadata.entities,
-            self.config.bot_user_id,
-        ) {
-            attachments = content.attachments;
-            if let voice::VoiceText::Transcript { duration_ms } = voice {
-                input.content.text = voice::transcript_text(duration_ms, &content.text);
-                attachments.clear();
-            } else if input.content.text.trim().is_empty() {
-                input.content.text = content.text;
-            }
-        }
+        let attachments = self.take_content(message, &mut input);
         let opened = match self.look_up_for_message(chat_id).await {
             Ok(()) => self.ensure_work(chat_id, participation.as_ref()).await,
             Err(error) => Err(error.into()),

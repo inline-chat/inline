@@ -68,6 +68,11 @@ impl InputState {
         })
     }
 
+    /// No harness has it, so it can still change or be dropped.
+    pub(crate) fn waits(self) -> bool {
+        matches!(self, Self::Received | Self::Pending)
+    }
+
     /// The input reached a state that needs nothing more from the bridge.
     pub(crate) fn is_settled(self) -> bool {
         matches!(
@@ -253,8 +258,10 @@ impl Ledger {
     pub(crate) fn set(&self, input_id: &str, state: InputState) -> rusqlite::Result<()> {
         let mut connection = self.connection.lock().expect("ledger poisoned");
         let tx = connection.transaction()?;
+        // One that was dropped stays dropped, whoever still has it in hand.
         tx.execute(
-            "UPDATE v2_inputs SET state = ?2, updated_at = ?3 WHERE input_id = ?1",
+            "UPDATE v2_inputs SET state = ?2, updated_at = ?3
+             WHERE input_id = ?1 AND state != 'discarded'",
             params![input_id, state.as_str(), now_seconds()],
         )?;
         // A voice input handed to the work stays the hold's to deliver until
@@ -288,9 +295,44 @@ impl Ledger {
         tx.commit()
     }
 
+    /// Drops an input unless an agent has it by now. Whether it was dropped.
+    pub(crate) fn withdraw(&self, input_id: &str) -> rusqlite::Result<bool> {
+        let mut connection = self.connection.lock().expect("ledger poisoned");
+        let tx = connection.transaction()?;
+        let dropped = tx.execute(
+            "UPDATE v2_inputs SET state = 'discarded', updated_at = ?2
+             WHERE input_id = ?1 AND state IN ('received', 'pending')",
+            params![input_id, now_seconds()],
+        )? > 0;
+        if dropped {
+            tx.execute(
+                "DELETE FROM v2_voice_holds WHERE input_id = ?1
+                 AND state IN ('transcript', 'audio', 'follow_up')",
+                [input_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(dropped)
+    }
+
     pub(crate) fn get(&self, input_id: &str) -> rusqlite::Result<Option<InputRecord>> {
         let connection = self.connection.lock().expect("ledger poisoned");
         record(&connection, input_id)
+    }
+
+    /// What a message gave the agent that no harness has yet.
+    pub(crate) fn waiting(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+    ) -> rusqlite::Result<Vec<InputRecord>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let mut statement = connection.prepare(
+            "SELECT input_id, chat_id, message_id, sender_user_id, state FROM v2_inputs
+             WHERE state IN ('received', 'pending') AND chat_id = ?1 AND message_id = ?2",
+        )?;
+        let rows = statement.query_map([chat_id, message_id], row_record)?;
+        rows.filter_map(Result::transpose).collect()
     }
 
     /// Inputs a previous run left without a confirmed outcome.

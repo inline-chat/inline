@@ -25,9 +25,9 @@ use inline_agent_bridge::harness::{
     Acceptance, CatalogScope, Decision, DecisionId, Delivery, DeliveryKind, Envelope, Event,
     EventStream, FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input,
     InputDisposition, InputFact, InputId, Interaction, InteractionId, InteractionResponse, Op,
-    OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode, QuestionForm, QueueOp,
-    RunState, RuntimeHealth, SendError, Session, SettingsChange, SteerPriority, TakeOverError,
-    TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
+    OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode, QuestionForm, RunState,
+    RuntimeHealth, SendError, Session, SettingsChange, SteerPriority, TakeOverError, TurnPhase,
+    UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
@@ -193,9 +193,49 @@ pub(crate) struct Agent {
     pub decisions: std::sync::Mutex<HashSet<(i64, i64)>>,
     /// Messages from before this start that never ran, by their input id.
     pub left: std::sync::Mutex<HashSet<String>>,
+    /// What inputs that wait say since their messages were edited. Kept here,
+    /// so a work that is busy opening its session still sends the newest.
+    pub revised: std::sync::Mutex<HashMap<InputId, Revised>>,
 }
 
 impl Agent {
+    pub(crate) fn revise(&self, id: InputId, revised: Revised) {
+        self.revised
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id, revised);
+    }
+
+    fn revision(&self, id: &InputId) -> Option<Revised> {
+        self.revised
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id)
+    }
+
+    /// Takes over the last edit of a waiting input's message. False when the
+    /// message was deleted meanwhile.
+    fn as_it_reads_now(&self, input: &mut Input) -> bool {
+        if let Some(revised) = self.revision(&input.id) {
+            revised.apply(input);
+        }
+        !self.dropped(&input.id)
+    }
+
+    fn changed(&self, id: &InputId) -> bool {
+        let revised = self
+            .revised
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        revised.contains_key(id) || self.dropped(id)
+    }
+
+    fn dropped(&self, id: &InputId) -> bool {
+        self.ledger
+            .get(id.as_str())
+            .is_ok_and(|record| record.is_some_and(|record| record.state == InputState::Discarded))
+    }
+
     /// Claims a decision card; false when it is already being decided or
     /// was decided.
     pub(crate) fn claim_decision(&self, chat_id: i64, message_id: i64) -> bool {
@@ -356,6 +396,13 @@ pub(crate) enum Command {
         /// is the answer in the person's own words.
         reply_to: Option<i64>,
     },
+    /// The message of an input that waits here was edited: it runs as it
+    /// reads now, in its old place.
+    /// The new text is in [`Agent::revised`].
+    Revised(InputId),
+    /// The message of an input that waits here was deleted, or is not for the
+    /// agent any more: it does not run. The ledger has it dropped already.
+    Withdraw(InputId),
     /// A message the agent observes without a turn; batched until the next
     /// native boundary.
     Passive {
@@ -416,6 +463,14 @@ pub(crate) enum Command {
     /// The DM lead's tasks reported; they run as one turn between the
     /// lead's own turns.
     LeadReports(Vec<super::ledger::LeadEventRecord>),
+}
+
+/// What an edit changes in an input.
+#[derive(Clone, Debug)]
+pub(crate) struct Revised {
+    pub text: String,
+    pub delivery: Delivery,
+    pub native_command: bool,
 }
 
 /// Operations on the work's native session from Agent Settings, the
@@ -631,7 +686,6 @@ pub(crate) fn spawn(
         events: None,
         inputs: HashMap::new(),
         held: VecDeque::new(),
-        removing: HashSet::new(),
         stopping: false,
         turn: None,
         turn_started: None,
@@ -815,11 +869,11 @@ struct Actor {
     /// Inputs not known to have run, by ID.
     inputs: HashMap<InputId, (Input, PendingInput, i64)>,
     /// Input that waits, oldest first: for the session to open, or for the
-    /// running turn of a harness without mid-turn input (ACP). There each goes
-    /// out as its own turn when the one before ends, however it ended.
+    /// running turn (`/queue`, and anything for a harness without mid-turn
+    /// input, ACP). There each goes out as its own turn when the one before
+    /// ends, however it ended. Until then its message can be edited or
+    /// deleted, so it is never put in a queue of the harness's own.
     held: VecDeque<InputId>,
-    /// Inputs this bridge is taking out of the native queue.
-    removing: HashSet<InputId>,
     stopping: bool,
     turn: Option<TurnId>,
     turn_started: Option<i64>,
@@ -930,6 +984,14 @@ struct Actor {
     reopened_for: Option<InputId>,
 }
 
+impl Revised {
+    fn apply(self, input: &mut Input) {
+        input.content.text = self.text;
+        input.content.native_command = self.native_command;
+        input.delivery = self.delivery;
+    }
+}
+
 impl Actor {
     async fn run(mut self, mut rx: mpsc::Receiver<AdmittedCommand>) {
         let mut tick = tokio::time::interval(TICK);
@@ -994,7 +1056,12 @@ impl Actor {
     // Commands
     // ---------------------------------------------------------------
 
-    async fn command(&mut self, command: Command) {
+    async fn command(&mut self, mut command: Command) {
+        if let Command::Input { input, .. } = &mut command
+            && !self.agent.as_it_reads_now(input)
+        {
+            return;
+        }
         match command {
             Command::Input {
                 input,
@@ -1043,6 +1110,14 @@ impl Actor {
                 // A session that just closed opens again for this.
                 self.read_ready().await;
                 self.run_input(pending).await;
+            }
+            Command::Revised(id) => self.revised(id).await,
+            // One that is not here yet is dropped when it comes.
+            Command::Withdraw(id) => {
+                if self.held.contains(&id) {
+                    self.forget_input(&id);
+                    self.report().await;
+                }
             }
             Command::Passive { message } => self.passive.push(message),
             Command::Control {
@@ -1366,11 +1441,6 @@ impl Actor {
         let text = (again.is_none() && self.session.is_some())
             .then(|| format!("Releasing {agent}. How to continue follows once it lets go."));
         let held = self.held_session();
-        if let Some(session) = &held
-            && let Err(error) = self.take_queued(session).await
-        {
-            log::debug!(target: "inline::bridge::v2", "chat={} handing back with its queue: {error:?}", self.chat_id);
-        }
         // Both at once: the agent stops however long Inline takes to show it.
         let telling = async {
             match &text {
@@ -1407,35 +1477,32 @@ impl Actor {
         again
     }
 
-    /// Takes this bridge's input out of the native queue, so nothing starts
-    /// when the turn ends: it waits here instead.
-    async fn take_queued(&mut self, session: &Arc<dyn Session>) -> Result<(), OpError> {
-        for queued in session.live_work().queued {
-            // Someone else's queued input (a terminal) stays.
-            let Some(input) = queued.input.filter(|input| self.inputs.contains_key(input)) else {
-                continue;
-            };
-            self.removing.insert(input.clone());
-            let remove = Op::Queue {
-                action: QueueOp::Remove {
-                    entry: queued.entry,
-                },
-            };
-            match session.control(remove).await {
-                Ok(_) => {
-                    self.wait(&input, false);
-                }
-                // It ran before it could be taken out.
-                Err(OpError::NotQueued) => {
-                    self.removing.remove(&input);
-                }
-                Err(error) => {
-                    self.removing.remove(&input);
-                    return Err(error);
-                }
+    fn forget_input(&mut self, id: &InputId) {
+        self.held.retain(|held| held != id);
+        self.inputs.remove(id);
+        self.answer_replies.remove(id);
+        self.agent.revision(id);
+    }
+
+    /// An edit counts while its message waits; the agent has read any other as
+    /// it was. One that no longer says `/queue` may go out at once.
+    async fn revised(&mut self, id: InputId) {
+        if self.held.contains(&id) {
+            if let Some((input, _, _)) = self.inputs.get_mut(&id)
+                && let Some(revised) = self.agent.revision(&id)
+            {
+                revised.apply(input);
             }
+            self.release_held().await;
+        } else if !self
+            .agent
+            .ledger
+            .get(id.as_str())
+            .is_ok_and(|record| record.is_some_and(|record| record.state == InputState::Received))
+        {
+            // Too late, unless its files still download.
+            self.agent.revision(&id);
         }
-        Ok(())
     }
 
     /// Drops what waits here, returning how much that was.
@@ -2277,6 +2344,13 @@ impl Actor {
         })
     }
 
+    /// A turn runs and the input is not for it, or this harness cannot take
+    /// it (ACP), so it waits for the turn to end. A turn a message has just
+    /// started counts, though the agent may not have said so yet.
+    fn runs_after_turn(&self, session: &Arc<dyn Session>, delivery: &Delivery) -> bool {
+        (self.turn.is_some() || live_turn(session).is_some()) && !takes_mid_turn(session, delivery)
+    }
+
     /// Shows working and the starting progress before the session opens,
     /// as the native apps show their spinner at once.
     async fn show_starting(&mut self) {
@@ -2868,9 +2942,15 @@ impl Actor {
     }
 
     async fn deliver(&mut self, pending: PendingInput) {
-        let Some((mut input, _, message_id)) = self.inputs.get(&pending.id).cloned() else {
+        let agent = self.agent.clone();
+        let Some((waiting, _, message_id)) = self.inputs.get_mut(&pending.id) else {
             return;
         };
+        if !agent.as_it_reads_now(waiting) {
+            self.forget_input(&pending.id);
+            return;
+        }
+        let (mut input, message_id) = (waiting.clone(), *message_id);
         // Grants are rechecked after any wait (spec §7). While Inline can't
         // say, it waits on.
         let (grants, unknown) = self.agent.access.known(pending.sender.0).await;
@@ -2890,11 +2970,22 @@ impl Actor {
             return;
         };
         // What waits goes first, so input runs in order. A turn the harness
-        // cannot join ends first, and Inline has to say who may send it.
-        let behind = self.held.front().is_some_and(|first| first != &pending.id);
-        let waits = waits_for_turn(&session, &input.delivery);
+        // cannot join ends first, and Inline has to say who may send it. What
+        // waits for the turn's end lets a message pass that can join it.
+        let queued = input.delivery == Delivery::Queue;
+        let behind = self
+            .held
+            .iter()
+            .take_while(|held| *held != &pending.id)
+            .any(|held| {
+                self.inputs
+                    .get(held)
+                    .is_some_and(|(ahead, _, _)| !self.runs_after_turn(&session, &ahead.delivery))
+            });
+        let waits = self.runs_after_turn(&session, &input.delivery);
         if behind || waits || !allowed {
-            self.hold_input(&pending.id, message_id, false, waits).await;
+            self.hold_input(&pending.id, message_id, false, waits && !queued)
+                .await;
             if behind {
                 Box::pin(self.release_held()).await;
             }
@@ -2921,6 +3012,11 @@ impl Actor {
             .sync_settings()
             .await
             .filter(|_| self.settings_pending && !self.settings_told);
+        // Edited or deleted during all that: once more from the start.
+        if self.agent.changed(&pending.id) {
+            Box::pin(self.deliver(pending)).await;
+            return;
+        }
         let was_held = self.held.contains(&pending.id);
         self.held.retain(|held| held != &pending.id);
         // A session that takes the place of one that is gone first learns
@@ -2999,15 +3095,9 @@ impl Actor {
             self.taken_reports
                 .extend(reports.iter().map(|report| report.event_id.clone()));
         }
-        if !matches!(input.delivery, Delivery::Queue | Delivery::Passive)
-            || (input.delivery == Delivery::Queue
-                && !session
-                    .availability()
-                    .delivery(DeliveryKind::Queue)
-                    .is_supported())
-        {
-            // Without a native queue, queued input reaches here only once
-            // nothing runs, so it starts the next turn.
+        if input.delivery != Delivery::Passive {
+            // Queued input reaches here only once nothing runs, so it starts
+            // the next turn.
             input.delivery = match live_turn(&session) {
                 Some(turn) => Delivery::Steer {
                     expected_turn: turn,
@@ -3045,14 +3135,14 @@ impl Actor {
                 expected_turn: active.clone(),
                 priority: SteerPriority::Next,
             };
-            if !takes_mid_turn(&session, &input.delivery) {
+            if queued || !takes_mid_turn(&session, &input.delivery) {
                 // A turn started first: this waits for it, ahead of the rest,
                 // and keeps the context it already took.
                 self.return_reports(reports);
                 if let Some((kept, _, _)) = self.inputs.get_mut(&pending.id) {
                     kept.content = input.content.clone();
                 }
-                self.hold_input(&pending.id, message_id, true, !was_held)
+                self.hold_input(&pending.id, message_id, true, !was_held && !queued)
                     .await;
                 return;
             }
@@ -3063,13 +3153,8 @@ impl Actor {
         }
         // Reports the harness took (or may have: never resent) are done;
         // the rest wait for the next input.
-        let taken = match &result {
-            // Queued input can still be taken back out; the reports wait.
-            Ok(receipt) => !matches!(receipt.disposition, InputDisposition::Queued { .. }),
-            Err(SendError::Unknown(_)) => true,
-            Err(_) => false,
-        };
-        if taken {
+        // What the harness took, or may have taken.
+        if matches!(&result, Ok(_) | Err(SendError::Unknown(_))) {
             for report in &reports {
                 let _ = self.agent.ledger.remove_lead_event(&report.event_id);
             }
@@ -3218,26 +3303,25 @@ impl Actor {
     }
 
     /// Runs what waits, oldest first, while the session is open and no turn is
-    /// in the way. Without mid-turn input each starts its own turn, so the
-    /// rest wait for that one to end.
+    /// in the way. Each that waits for the turn starts its own, so the rest
+    /// wait for that one to end.
     async fn release_held(&mut self) {
         // An agent that exits ends its turn first, then says it is gone.
         self.read_ready().await;
-        while let (Some(session), Some(id)) = (self.held_session(), self.held.front().cloned()) {
-            let Some((input, pending, _)) = self.inputs.get(&id).cloned() else {
-                self.held.pop_front();
-                continue;
-            };
-            if waits_for_turn(&session, &input.delivery) {
+        while let Some(session) = self.held_session() {
+            self.held.retain(|id| self.inputs.contains_key(id));
+            let next = self.held.iter().find_map(|id| {
+                let (input, pending, _) = self.inputs.get(id)?;
+                (!self.runs_after_turn(&session, &input.delivery)).then(|| pending.clone())
+            });
+            let Some(pending) = next else {
                 return;
-            }
+            };
+            let id = pending.id.clone();
             Box::pin(self.run_input(pending)).await;
-            if self.held.front() == Some(&id) {
-                // Waiting on the session, or held again.
-                if self.inputs.contains_key(&id) {
-                    return;
-                }
-                self.held.pop_front();
+            // Waiting on the session, or held again.
+            if self.held.contains(&id) && self.inputs.contains_key(&id) {
+                return;
             }
         }
     }
@@ -3916,8 +4000,6 @@ impl Actor {
                         self.wait(id, true);
                     }
                 }
-                // Taken out of the queue by this bridge (`take_queued`).
-                InputFact::Cancelled if self.removing.remove(id) => {}
                 InputFact::Cancelled => {
                     self.mark(id, InputState::Failed);
                     if let Some((_, _, message_id)) = self.inputs.remove(id) {
@@ -5317,21 +5399,17 @@ async fn stop_background(
     }
 }
 
-/// Whether the session can take this delivery while a turn runs. A direct
-/// message joins the turn as a steer.
+/// Whether this delivery goes out while a turn runs. A direct message joins
+/// the turn as a steer, where the harness can; `/queue` never does.
 fn takes_mid_turn(session: &Arc<dyn Session>, delivery: &Delivery) -> bool {
-    let kind = match delivery {
-        Delivery::Passive => return true,
-        Delivery::Queue => DeliveryKind::Queue,
-        Delivery::Turn | Delivery::Steer { .. } => DeliveryKind::SteerNext,
-    };
-    session.availability().delivery(kind).is_supported()
-}
-
-/// A turn runs and this harness cannot take the input into it or its queue
-/// (ACP has neither), so the input waits for the turn to end.
-fn waits_for_turn(session: &Arc<dyn Session>, delivery: &Delivery) -> bool {
-    live_turn(session).is_some() && !takes_mid_turn(session, delivery)
+    match delivery {
+        Delivery::Passive => true,
+        Delivery::Queue => false,
+        Delivery::Turn | Delivery::Steer { .. } => session
+            .availability()
+            .delivery(DeliveryKind::SteerNext)
+            .is_supported(),
+    }
 }
 
 /// The gate's JSON answer; anything unreadable is quiet.
@@ -6327,7 +6405,6 @@ pub(crate) mod recovery_tests {
             events: None,
             inputs: HashMap::new(),
             held: VecDeque::new(),
-            removing: HashSet::new(),
             stopping: false,
             turn: None,
             turn_started: None,
