@@ -239,7 +239,12 @@ function Status(props: { commands: boolean; empty: QuickSearchEmptyState; hasIte
     return "No results"
   }
   // Older messages can be on the server only.
-  const deviceOnly = () => props.empty === "noResults" && props.messages.status === "done"
+  const deviceOnly = () => props.messages.status === "done" && (props.hasItems || props.empty === "noResults")
+  const note = () => (
+    <Show when={deviceOnly()}>
+      <div {...sx(styles.statusNote, props.hasItems && styles.statusNoteUnder)}>Only messages on this device were searched</div>
+    </Show>
+  )
   return (
     <Switch>
       <Match when={!props.hasItems && props.empty === "loading"}>
@@ -248,9 +253,7 @@ function Status(props: { commands: boolean; empty: QuickSearchEmptyState; hasIte
       <Match when={!props.hasItems}>
         <div role="status">
           <div {...stylex.attrs(styles.statusRow)}>{emptyText()}</div>
-          <Show when={deviceOnly()}>
-            <div {...stylex.attrs(styles.statusNote)}>Only messages on this device were searched</div>
-          </Show>
+          {note()}
         </div>
       </Match>
       <Match when={props.hasItems}>
@@ -261,7 +264,7 @@ function Status(props: { commands: boolean; empty: QuickSearchEmptyState; hasIte
             </div>
           )}
         </For>
-        <Show when={pending()}>
+        <Show when={pending()} fallback={note()}>
           <Searching />
         </Show>
       </Match>
@@ -575,6 +578,8 @@ const styles = stylex.create({
     opacity: 0.8,
   },
   searching: { opacity: 0.9 },
+  // Under the last row, as far as one section is from the next.
+  statusNoteUnder: { paddingBlock: space.md },
   statusNote: { paddingInline: space.xs, color: color.secondaryLabel, fontSize: font.sizeSubheadline },
   footer: {
     // They are all about keys.

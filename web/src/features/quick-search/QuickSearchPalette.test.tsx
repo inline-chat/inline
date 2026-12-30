@@ -143,6 +143,21 @@ describe("QuickSearchPalette", () => {
     expect(await status("ж")).toEqual(["No results"])
   })
 
+  it("says under what it found that only messages on this device were searched, once they were", async () => {
+    const { model } = await opened()
+    const says = async (query: string) => {
+      update(() => model.setQuery(query))
+      await vi.waitFor(async () => {
+        await settle()
+        expect(model.isLoading.peek()).toBe(false)
+      })
+      expect(options().length).toBeGreaterThan(0)
+      return mounted!.container.textContent!.includes("Only messages on this device were searched")
+    }
+    expect(await says("")).toBe(false)
+    expect(await says("la")).toBe(true)
+  })
+
   it("brings the active row into view when the arrows take it past the edge", async () => {
     const { fire } = await opened()
     const list = mounted!.container.querySelector<HTMLElement>("[role=listbox]")!
