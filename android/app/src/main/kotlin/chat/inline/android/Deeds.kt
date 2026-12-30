@@ -12,6 +12,7 @@ import android.webkit.MimeTypeMap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
@@ -187,7 +188,10 @@ internal fun Message.thing(key: Long): Thing? {
     /** The bot has it, and hasn't answered. */
     @Composable fun waits(row: Row, form: String): Boolean { val now by pressed.collectAsStateWithLifecycle(); return row.key to Rows.FORM + form in now }
     fun form(message: Message, id: String): BlockForm? = message.forms().find { it.form_id == id && !it.closed }
-    fun answer(row: Row, message: Message, form: BlockForm, with: MessageFormSubmission) = ask(row, message, row.key to Rows.FORM + form.form_id, form.form_id, with) { filled(row, form.form_id).sent(form); if (filling?.first?.key == row.key) filling = null }
+    fun answer(row: Row, message: Message, form: BlockForm, with: MessageFormSubmission) = ask(row, message, row.key to Rows.FORM + form.form_id, form.form_id, with) { filled(row, form.form_id).sent(form); done[row.key to form.form_id] = form; if (filling?.first?.key == row.key) filling = null }
+    /** Those that the bot has, as they were then. It closes one that is answered. Until then nobody answers it a second time, unless the bot asks something else in it. */
+    private val done = mutableStateMapOf<Pair<Long, String>, BlockForm>()
+    fun answered(row: Row, form: BlockForm) = done[row.key to form.form_id] == form
 
     /** Tells the bot, and waits for what it says to that. */
     private fun ask(row: Row, message: Message, name: Pair<Long, String>, id: String, form: MessageFormSubmission?, done: () -> Unit = {}) {

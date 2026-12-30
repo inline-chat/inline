@@ -110,7 +110,7 @@ internal fun BlockText?.of(text: String): String? { if (this == null) return nul
             // The bot can have taken away what was picked.
             val value = value(field)?.let { one -> one.selection?.let { picked -> val there = field.select?.options.orEmpty().mapTo(HashSet()) { it.option_id }; one.copy(selection = picked.copy(option_ids = picked.option_ids.filter { it in there }, other_text = picked.other_text?.trim()?.ifEmpty { null })) } ?: one }
             val empty = value == null || value.text?.isBlank() ?: value.selection?.let { it.option_ids.isEmpty() && it.other_text == null } ?: false
-            if (empty) { if (field.required) return no(field, R.string.form_required) } else out += value!!
+            if (empty) { if (field.required) return no(field, R.string.form_required) } else out += value
         }
         return MessageFormSubmission(out)
     }
@@ -141,16 +141,17 @@ internal fun BlockText?.of(text: String): String? { if (this == null) return nul
 
 /** The questions of a bot, to be answered all at once. */
 @Composable
-internal fun FormSheet(message: Message, form: BlockForm, filling: Filling, /** It is on its way. */ busy: Boolean, onSend: (MessageFormSubmission) -> Unit, onClosed: () -> Unit) = Sheet(onClosed) { _ ->
+internal fun FormSheet(message: Message, form: BlockForm, filling: Filling, /** It is on its way. */ busy: Boolean, /** The bot has it. */ sent: Boolean, onSend: (MessageFormSubmission) -> Unit, onClosed: () -> Unit) = Sheet(onClosed) { _ ->
     val words = LocalWords.current; val text = message.message.orEmpty(); val colors = Inline.colors
     Text(form.title.of(text) ?: words[R.string.form_answer], Modifier.padding(horizontal = 20.dp).padding(bottom = 10.dp).semantics { heading() }, Type.title)
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 6.dp), Arrangement.spacedBy(20.dp)) {
         for (field in form.fields) Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Column(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(2.dp)) {
                 field.header_.of(text)?.let { Text(it, style = Type.tiny, color = colors.quiet) }
-                Text(field.label.of(text).orEmpty(), Modifier.semantics { heading() }, Type.name); field.description.of(text)?.let { Text(it, style = Type.small, color = colors.quiet) }
+                // Of one that is on or off, it stands beside the switch.
+                if (field.toggle == null) Text(field.label.of(text).orEmpty(), Modifier.semantics { heading() }, Type.name); field.description.of(text)?.let { Text(it, style = Type.small, color = colors.quiet) }
             }
-            Column(Modifier.fillMaxWidth().clip(Shapes.card).background(colors.fill)) { Question(field, field.label.of(text).orEmpty(), text, filling, !busy, words) }
+            Column(Modifier.fillMaxWidth().clip(Shapes.card).background(colors.fill)) { Question(field, field.label.of(text).orEmpty(), text, filling, !busy && !sent, words) }
             filling.wrong?.takeIf { it.first == field.field_id }?.let { (_, say) ->
                 val about = field.number; val range = listOfNotNull(about?.min, about?.max).map { Filling.show(it, words.locale) }
                 Text(if (say != R.string.form_range) words[say] else if (range.size == 2) words.with(R.string.form_range, range[0], range[1]) else words.with(if (about?.min != null) R.string.form_least else R.string.form_most, range[0]), Modifier.padding(horizontal = 4.dp), Type.small, colors.danger)
@@ -159,7 +160,7 @@ internal fun FormSheet(message: Message, form: BlockForm, filling: Filling, /** 
     }
     // A field further up can be the one that is wrong.
     filling.wrong?.let { (id, _) -> form.fields.find { it.field_id == id }?.label.of(text)?.let { Text(words.with(R.string.form_look_at, it), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), Type.small, colors.danger, 1) } }
-    MainButton(form.submit_label?.trim()?.ifEmpty { null } ?: words[R.string.form_send], Modifier.padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 14.dp), busy = busy) { filling.all(form, words.locale)?.let(onSend) }
+    MainButton(if (sent) words[R.string.form_sent] else form.submit_label?.trim()?.ifEmpty { null } ?: words[R.string.form_send], Modifier.padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 14.dp), enabled = !sent, busy = busy) { filling.all(form, words.locale)?.let(onSend) }
 }
 
 @Composable

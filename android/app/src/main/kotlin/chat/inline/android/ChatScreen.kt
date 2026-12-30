@@ -342,7 +342,7 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
         deeds.filling?.let { (row, id) ->
             // It can be gone or closed by now, and then so is the sheet.
             val about = page.value?.message(row); val form = about?.let { deeds.form(it, id) }; if (form == null) LaunchedEffect(Unit) { deeds.filling = null }
-            else FormSheet(about, form, remember(row.key, id) { deeds.filled(row, id) }, deeds.waits(row, id), { deeds.answer(row, about, form, it) }) { deeds.filling = null }
+            else FormSheet(about, form, remember(row.key, id) { deeds.filled(row, id) }, deeds.waits(row, id), deeds.answered(row, form), { deeds.answer(row, about, form, it) }) { deeds.filling = null }
         }
     }
     deeds.asking?.let { (row, action) -> Question(action.confirm?.title?.ifBlank { null } ?: action.text, action.confirm?.text?.ifBlank { null }, action.confirm?.confirm_text?.ifBlank { null } ?: action.text, words[R.string.cancel], danger = action.style == MessageAction.Style.STYLE_DESTRUCTIVE, onNo = { deeds.asking = null }) { deeds.press(row, action) } }
@@ -474,7 +474,7 @@ private fun choices(
             if (here) add(Choice(words[if (pinned) R.string.unpin_message else R.string.pin_message], if (pinned) Icons.Unpin else Icons.Pin) { deeds.pin(row.id, !pinned) })
             if (here && row.out && text != null && message.fwd_from == null) add(Choice(words[R.string.edit], Icons.Edit) { writing.edit(message) })
             if (here && row.acks != null) add(Choice(row.acks!!.text, Icons.People) { answers() }) else if (here && row.reactions.isNotEmpty()) add(Choice(words[R.string.reactions], Icons.Heart) { answers() })
-            if (here) add(Choice(words[R.string.pick], Icons.Select) { pick(row) })
+            if (here) add(Choice(words[R.string.pick], Icons.Pick) { pick(row) })
             if (here && (row.out || leads)) add(Choice(words[R.string.delete], Icons.Trash, danger = true, apart = true) { delete(row) })
         }
     }
@@ -552,10 +552,9 @@ private fun SelectText(text: String, /** Answers what is selected. */ onQuote: (
     Box(Modifier.fillMaxSize().background(Inline.colors.background)) {
         // A field that nobody can write in: it says what is selected.
         BasicTextField(value, { value = it }, Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(horizontal = 20.dp).padding(top = 68.dp, bottom = 24.dp), readOnly = true, textStyle = Type.body.copy(color = Inline.colors.text))
-        Row(Modifier.fillMaxWidth().safeDrawingPadding().padding(12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            RoundButton(Icons.Close, words[R.string.close], onTap = onClose)
-            if (part.isNotBlank()) Row(Modifier.floating(), verticalAlignment = Alignment.CenterVertically) { val context = LocalContext.current; TextButton(words[R.string.copy]) { copy(context, part); onClose() }; if (onQuote != null) TextButton(words[R.string.quote]) { onQuote(part) } }
-        }
+        RoundButton(Icons.Close, words[R.string.close], Modifier.safeDrawingPadding().padding(12.dp), onTap = onClose)
+        // At the bottom: Android's own bar, with which one copies, comes above the text.
+        if (part.isNotBlank() && onQuote != null) Box(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(16.dp).floating()) { TextButton(words[R.string.quote]) { onQuote(part) } }
     }
 }
 
