@@ -16,6 +16,10 @@ import UIKit
 final class MediaGalleryViewController: UIViewController {
   struct Actions {
     var showInChat: ((MediaGalleryItem) -> Void)?
+    /// Answers the item's own message, also when it is one of an album.
+    var reply: ((MediaGalleryItem) -> Void)?
+    var canReply: (MediaGalleryItem) -> Bool = { $0.message?.canReply == true }
+    /// Forwards the item's own message, not the album it is in.
     var forward: ((MediaGalleryItem) -> Void)?
     /// Deletes the item's message. The gallery confirms first.
     var delete: ((MediaGalleryItem) -> Void)?
@@ -283,6 +287,13 @@ final class MediaGalleryViewController: UIViewController {
   override var canBecomeFirstResponder: Bool {
     true
   }
+
+  /// Nothing is typed here. Without a view of its own, iOS brings a keyboard up over the gallery while the menu is open.
+  override var inputView: UIView? {
+    noInputView
+  }
+
+  private let noInputView = UIView()
 
   override var prefersHomeIndicatorAutoHidden: Bool {
     !chromeVisible
@@ -1044,10 +1055,24 @@ final class MediaGalleryViewController: UIViewController {
       )
       children.append(UIMenu(options: .displayInline, children: [speed]))
     }
+    var messageActions: [UIAction] = []
     if let showInChat = actions.showInChat {
-      children.append(UIAction(title: String(localized: "Show in Chat"), image: UIImage(systemName: "text.bubble")) { [weak self] _ in
+      messageActions.append(UIAction(title: String(localized: "Show in Chat"), image: UIImage(systemName: "text.bubble")) { [weak self] _ in
         self?.performAfterDismiss { showInChat(item) }
       })
+    }
+    if let reply = actions.reply, actions.canReply(item) {
+      messageActions.append(UIAction(title: String(localized: "Reply"), image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+        self?.performAfterDismiss { reply(item) }
+      })
+    }
+    if let forward = actions.forward, item.message != nil {
+      messageActions.append(UIAction(title: String(localized: "Forward"), image: UIImage(systemName: "arrowshape.turn.up.right")) { [weak self] _ in
+        self?.performAfterDismiss { forward(item) }
+      })
+    }
+    if !messageActions.isEmpty {
+      children.append(UIMenu(options: .displayInline, children: messageActions))
     }
     children.append(UIAction(
       title: item.kind == .video ? String(localized: "Save Video") : String(localized: "Save to Photos"),
@@ -1061,11 +1086,6 @@ final class MediaGalleryViewController: UIViewController {
     children.append(UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
       self?.share(item)
     })
-    if actions.forward != nil, item.message != nil {
-      children.append(UIAction(title: String(localized: "Forward"), image: UIImage(systemName: "arrowshape.turn.up.right")) { [weak self] _ in
-        self?.forward(item)
-      })
-    }
     if canDelete(item) {
       children.append(UIMenu(options: .displayInline, children: [
         UIAction(title: String(localized: "Delete"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
@@ -1130,11 +1150,6 @@ final class MediaGalleryViewController: UIViewController {
       action()
     }
     animateOut()
-  }
-
-  private func forward(_ item: MediaGalleryItem) {
-    guard let forward = actions.forward else { return }
-    performAfterDismiss { forward(item) }
   }
 
   private func confirmDelete(_ item: MediaGalleryItem) {

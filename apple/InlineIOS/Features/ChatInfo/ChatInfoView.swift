@@ -787,7 +787,7 @@ struct ChatInfoView: View {
       }
     case .media:
       if let model = resources.media {
-        MediaTabView(mediaViewModel: model, onShowInChat: showMessageInChat)
+        MediaTabView(mediaViewModel: model, onShowInChat: showMessageInChat, onOpenChat: openChat)
       } else {
         resourceResolutionView
       }

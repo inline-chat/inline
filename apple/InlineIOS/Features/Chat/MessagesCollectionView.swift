@@ -4834,9 +4834,15 @@ private extension MessagesCollectionView {
       actions.showInChat = { [weak collectionView] item in
         collectionView?.scrollToMessageWhenAvailable(item.id)
       }
+      actions.reply = { item in
+        guard let message = item.message else { return }
+        ChatState.shared.setReplyingMessageId(peer: message.peerId, id: message.messageId)
+      }
+      // The message a thread hangs from is of another chat, whose composer isn't here.
+      actions.canReply = { item in item.message.map { $0.canReply && $0.chatId == chatId } ?? false }
       actions.forward = { [weak self] item in
         guard let self, let message = item.message,
-              let fullMessage = try? FullMessage.get(messageId: message.messageId, chatId: chatId)
+              let fullMessage = try? FullMessage.get(messageId: message.messageId, chatId: message.chatId)
         else { return }
         presentForwardSheet(fullMessage)
       }

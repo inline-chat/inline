@@ -324,7 +324,7 @@ final class TimelineMessageMenu: NSObject {
     if let action = customHoldAction(for: message) {
       endPress(animated: false)
       if let messageView = rowView.shownMessageView {
-        messageView.performMessageGestureAction(action)
+        messageView.performMessageGestureAction(action, at: gesture.location(in: messageView))
       } else {
         MessageViewActions.perform(action, on: message, onReactionsMenu: { [weak self] in
           self?.actions.showReactionEmojiPicker(for: $0)
@@ -363,6 +363,7 @@ final class TimelineMessageMenu: NSObject {
     if message.message.isServiceMessage { return actions.serviceMenu(for: message.message) }
     return actions.actionsMenu(
       for: message,
+      in: content.album,
       photo: { [weak self] in Self.photo(in: self?.list?.view(for: id) as? TimelineRowView, for: message) },
       openDocument: { [weak self] in Self.openDocument(in: self?.list?.view(for: id) as? TimelineRowView, for: message) },
       richCopy: { [weak self] in Self.richCopy(in: self?.list?.view(for: id) as? TimelineRowView, for: message) },
@@ -504,6 +505,7 @@ final class TimelineMessageMenu: NSObject {
       colors: .forBubble(outgoing: message.out == true, tint: actions.theme.primary.uiColor)
     )
     let actions = actions
+    let album = row.content.album
 
     let controller = MessageContextMenuController(
       source: MessageContextMenuController.Source(
@@ -530,6 +532,7 @@ final class TimelineMessageMenu: NSObject {
           if message.isServiceMessage { return actions.serviceMenu(for: message) }
           return actions.actionsMenu(
             for: fullMessage,
+            in: album,
             photo: { [weak rowView] in Self.photo(in: rowView, for: fullMessage) },
             openDocument: { [weak rowView] in Self.openDocument(in: rowView, for: fullMessage) },
             richCopy: { [weak rowView] in Self.richCopy(in: rowView, for: fullMessage) },
@@ -699,7 +702,7 @@ extension TimelineMessageMenu: UIContextMenuInteractionDelegate {
     else { return nil }
     if let action = customHoldAction(for: target.message) {
       if let messageView = target.row.shownMessageView {
-        messageView.performMessageGestureAction(action)
+        messageView.performMessageGestureAction(action, at: list.convert(location, to: messageView))
       } else {
         MessageViewActions.perform(action, on: target.message, onReactionsMenu: { [weak self] in
           self?.actions.showReactionEmojiPicker(for: $0)
@@ -717,6 +720,7 @@ extension TimelineMessageMenu: UIContextMenuInteractionDelegate {
     } else {
       menu = actions.actionsMenu(
         for: fullMessage,
+        in: row(id)?.content.album,
         photo: { [weak self] in Self.photo(in: self?.list?.view(for: id) as? TimelineRowView, for: fullMessage) },
         openDocument: { [weak self] in Self.openDocument(in: self?.list?.view(for: id) as? TimelineRowView, for: fullMessage) },
         richCopy: { [weak self] in Self.richCopy(in: self?.list?.view(for: id) as? TimelineRowView, for: fullMessage) }
