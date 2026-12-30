@@ -258,18 +258,68 @@ describe("invariant 5: certified history is stored apart from cached rows", () =
   })
 
   it("invariant 5: proves only what a page can prove", () => {
+    const rows = (...ids: bigint[]) => ids.map((id) => ({ id, fromId: 2n }))
     // A full latest page proves from its oldest row up; a short one from 1.
-    expect(provenRanges({ mode: "latest", limit: 3 }, [8n, 9n, 10n])).toEqual([[8n, HISTORY_TOP]])
-    expect(provenRanges({ mode: "latest", limit: 3 }, [9n, 10n])).toEqual([[1n, HISTORY_TOP]])
+    expect(provenRanges({ mode: "latest", limit: 3 }, rows(8n, 9n, 10n))).toEqual([[8n, HISTORY_TOP]])
+    expect(provenRanges({ mode: "latest", limit: 3 }, rows(9n, 10n))).toEqual([[1n, HISTORY_TOP]])
     // An older page proves below its boundary only.
-    expect(provenRanges({ mode: "older", beforeId: 50n, limit: 2 }, [48n, 49n])).toEqual([[48n, 49n]])
+    expect(provenRanges({ mode: "older", beforeId: 50n, limit: 2 }, rows(48n, 49n))).toEqual([[48n, 49n]])
     // An excluded anchor stays a gap.
     expect(
-      provenRanges({ mode: "around", anchorId: 10n, beforeLimit: 2, afterLimit: 2, includeAnchor: false }, [8n, 9n, 11n, 12n]),
+      provenRanges({ mode: "around", anchorId: 10n, beforeLimit: 2, afterLimit: 2, includeAnchor: false }, rows(8n, 9n, 11n, 12n)),
     ).toEqual([[8n, 9n], [11n, 12n]])
     // A page that does not match its request proves nothing.
-    expect(provenRanges({ mode: "older", beforeId: 50n, limit: 2 }, [49n, 50n])).toBeUndefined()
+    expect(provenRanges({ mode: "older", beforeId: 50n, limit: 2 }, rows(49n, 50n))).toBeUndefined()
     expect(provenRanges({ mode: "latest", limit: 500 }, [])).toBeUndefined()
+  })
+
+  describe("invariant 5: a page longer than asked for", () => {
+    type Row = { id: bigint; fromId: bigint; groupedId?: bigint }
+    /** Messages of one sender; `album`: the ones that share a group. */
+    const rows = (from: number, to: number, album: [number, number] = [0, 0], groupedId = 7n): Row[] =>
+      range(from, to).map((id) => ({ id: BigInt(id), fromId: 2n, ...(id >= album[0] && id <= album[1] ? { groupedId } : {}) }))
+    const older = { mode: "older", beforeId: 21n, limit: 10 } as const
+    const around = { mode: "around", anchorId: 50n, beforeLimit: 5, afterLimit: 5, includeAnchor: true } as const
+
+    it("proves history to the end of the album at its edge", () => {
+      // Asked for 11..20.
+      expect(provenRanges(older, rows(9, 20, [9, 12]))).toEqual([[9n, 20n]])
+      expect(provenRanges(older, rows(2, 20, [2, 11]))).toEqual([[2n, 20n]])
+      expect(provenRanges({ mode: "latest", limit: 10 }, rows(9, 20, [9, 12]))).toEqual([[9n, HISTORY_TOP]])
+      expect(provenRanges({ mode: "newer", afterId: 10n, limit: 10 }, rows(11, 22, [19, 22]))).toEqual([[11n, 22n]])
+      // Asked for 45..55.
+      expect(provenRanges(around, rows(43, 55, [43, 46]))).toEqual([[43n, 55n]])
+      expect(provenRanges(around, rows(45, 58, [54, 58]))).toEqual([[45n, 58n]])
+      // Only the other side is short: all there is below, and the album above.
+      expect(provenRanges(around, rows(48, 58, [54, 58]))).toEqual([[1n, 58n]])
+      // Nothing asked for before the anchor, which is inside an album.
+      expect(provenRanges({ ...around, beforeLimit: 0 }, rows(48, 55, [48, 51]))).toEqual([[48n, 55n]])
+    })
+
+    it("proves nothing with any other message too many", () => {
+      const other = rows(9, 20, [9, 12]).map((row) => (row.id === 9n ? { ...row, fromId: 3n } : row))
+      const mixed = rows(9, 20, [9, 12]).map((row) => (row.id === 10n ? { ...row, groupedId: 8n } : row))
+      for (const [request, returned] of [
+        [older, rows(10, 20)],
+        // The album ends below the edge, or starts above it.
+        [older, rows(9, 20, [9, 10])],
+        [older, rows(9, 20, [11, 14])],
+        // Another sender's, another album, no album (0).
+        [older, other],
+        [older, mixed],
+        [older, rows(9, 20, [9, 12], 0n)],
+        // More than an album holds.
+        [older, rows(1, 20, [1, 11])],
+        // At the wrong end: next to where the page was asked from, there is nothing to add.
+        [{ mode: "newer", afterId: 8n, limit: 10 }, rows(9, 20, [9, 12])],
+        [{ mode: "latest", limit: 10 }, rows(9, 20, [18, 20])],
+        [around, rows(44, 55)],
+        [around, rows(45, 56)],
+        [{ ...around, beforeLimit: 0, afterLimit: 0 }, rows(48, 49, [48, 51])],
+      ] as const) {
+        expect(provenRanges(request, returned), `${request.mode}: ${returned.map(({ id }) => id)}`).toBeUndefined()
+      }
+    })
   })
 
   describe("invariant 5: pages through the real history transaction join into one range", () => {

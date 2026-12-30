@@ -49,6 +49,8 @@ export type ModelMessage = {
   /** Set for messages the model's own user sent through `sendMessage`. */
   randomId?: bigint
   replyToMsgId?: bigint
+  /** The messages of one album share it. */
+  groupedId?: bigint
   reactions: ModelReaction[]
   /** Who has said "I've got this", undone ones too: they keep their revision, which is the chat's sequence. */
   acks?: ModelAck[]
@@ -110,6 +112,7 @@ export const encodeMessage = (message: ModelMessage, selfUserId: bigint): Messag
   rev: message.rev ?? 0n,
   ...(message.editDate != null ? { editDate: message.editDate } : {}),
   ...(message.replyToMsgId != null ? { replyToMsgId: message.replyToMsgId } : {}),
+  ...(message.groupedId != null ? { groupedId: message.groupedId } : {}),
   ...(message.media ? { media: message.media } : {}),
   ...(message.hasLink ? { hasLink: true } : {}),
   ...(message.replies != null ? { replies: { chatId: message.replies, replyCount: 0, hasUnread: false, recentReplierUserIds: [] } } : {}),

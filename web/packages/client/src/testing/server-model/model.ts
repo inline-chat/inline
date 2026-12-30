@@ -285,6 +285,27 @@ export class ServerModel {
   }
 
   /**
+   * `completeAlbumEdges`: at the edges a page reads toward, the messages past
+   * it that go on the album of its last one come too, up to 9.
+   */
+  private withWholeAlbums(newestFirst: readonly ModelMessage[], page: ModelMessage[], mode: GetChatHistoryMode): ModelMessage[] {
+    const first = page[0]
+    const last = page.at(-1)
+    if (!first || !last) return page
+    const continued = (edge: ModelMessage, past: readonly ModelMessage[]) => {
+      const end = past.findIndex((message) => !edge.groupedId || message.groupedId !== edge.groupedId || message.fromId !== edge.fromId)
+      return past.slice(0, Math.min(end < 0 ? past.length : end, 9))
+    }
+    const newer = continued(first, newestFirst.slice(0, newestFirst.indexOf(first)).reverse()).reverse()
+    const older = continued(last, newestFirst.slice(newestFirst.indexOf(last) + 1))
+    return [
+      ...(mode === GetChatHistoryMode.HISTORY_MODE_NEWER || mode === GetChatHistoryMode.HISTORY_MODE_AROUND ? newer : []),
+      ...page,
+      ...(mode === GetChatHistoryMode.HISTORY_MODE_NEWER ? [] : older),
+    ]
+  }
+
+  /**
    * Bulk-load an existing message (seeded history). Nothing is journaled;
    * pair it with `setBucketHead` so the bucket's sequence covers the import.
    */
@@ -333,6 +354,7 @@ export class ServerModel {
     fromId: bigint
     text: string
     replyToMsgId?: bigint
+    groupedId?: bigint
     media?: ModelMessage["media"]
     hasLink?: boolean
     quiet?: boolean
@@ -347,6 +369,7 @@ export class ServerModel {
       date,
       ...(options.replyToMsgId != null ? { replyToMsgId: options.replyToMsgId } : {}),
       reactions: [],
+      ...(options.groupedId != null ? { groupedId: options.groupedId } : {}),
       ...(options.media ? { media: options.media } : {}),
       ...(options.hasLink ? { hasLink: true } : {}),
       ...(options.quiet ? { quiet: true } : {}),
@@ -1085,7 +1108,7 @@ export class ServerModel {
           default:
             return rpcError(RpcError_Code.BAD_REQUEST, "unknown history mode")
         }
-        const messages = page.map((message) => encodeMessage(message, this.selfUserId))
+        const messages = this.withWholeAlbums(newestFirst, page, history.mode).map((message) => encodeMessage(message, this.selfUserId))
         return {
           result: {
             oneofKind: "getChatHistory",

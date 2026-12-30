@@ -180,40 +180,66 @@ const validLimit = (
     : undefined
 }
 
+/** What a returned message says about its place: the protocol's `Message` fits. */
+export type HistoryPageRow = { id: bigint; fromId: bigint; groupedId?: bigint }
+
+/** Clients split larger picks, so an album never has more messages (the server's `maxAlbumSize`). */
+const MAX_ALBUM = 10
+
+/** `sameAlbum` on the server. */
+const sameAlbum = (a: HistoryPageRow, b: HistoryPageRow) =>
+  a.groupedId != null && a.groupedId !== 0n && a.groupedId === b.groupedId && a.fromId === b.fromId
+
+/**
+ * Whether the rows a page has besides the ones asked for, `rows[start..end)`,
+ * only go on the album at that edge. A page never ends inside an album: the
+ * server adds the rest of it (`completeAlbumEdges`), read right past the
+ * edge, so the page is as unbroken as one of the size asked for. Any other
+ * row too many is not a page for this request.
+ */
+const completesAlbums = (rows: readonly HistoryPageRow[], start: number, end: number) => {
+  const goesOn = (edge: HistoryPageRow | undefined, past: readonly HistoryPageRow[]) =>
+    past.length < MAX_ALBUM && past.every((row) => edge !== undefined && sameAlbum(edge, row))
+  const asked = rows.slice(start, end)
+  return goesOn(asked[0], rows.slice(0, start)) && goesOn(asked.at(-1), rows.slice(end))
+}
+
 /**
  * The ranges one `getChatHistory` page proves complete, from the request and
- * the IDs it returned (InlineKit's `provenCoverages`). A short page proves
- * history down to message 1 (or up to the top); an empty page proves its
- * whole requested side. Returns undefined for a page that does not match its
+ * the messages it returned (InlineKit's `provenCoverages`). A short page
+ * proves history down to message 1 (or up to the top); an empty page proves
+ * its whole requested side; one that finishes an album proves down (or up) to
+ * the album's end. Returns undefined for a page that does not match its
  * request, which then certifies nothing.
  */
 export const provenRanges = (
   request: HistoryPageRequest,
-  returned: readonly bigint[],
+  returned: readonly HistoryPageRow[],
 ): HistoryRange[] | undefined => {
-  if (returned.some((id) => id < 1n || id > HISTORY_TOP)) return undefined
-  if (new Set(returned).size !== returned.length) return undefined
+  if (returned.some(({ id }) => id < 1n || id > HISTORY_TOP)) return undefined
+  if (new Set(returned.map(({ id }) => id)).size !== returned.length) return undefined
   const requested = validLimit(request.limit, 60)
   if (requested == null) return undefined
-  const ids = returned.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const rows = returned.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const ids = rows.map(({ id }) => id)
   const first = ids[0]
   const last = ids.at(-1)
   switch (request.mode) {
     case "latest": {
-      if (ids.length > requested) return undefined
+      if (!completesAlbums(rows, Math.max(0, rows.length - requested), rows.length)) return undefined
       return [[ids.length < requested ? 1n : first ?? 1n, HISTORY_TOP]]
     }
     case "older": {
       const before = request.beforeId
-      if (before == null || ids.length > requested) return undefined
-      if (ids.some((id) => id >= before)) return undefined
+      if (before == null || ids.some((id) => id >= before)) return undefined
+      if (!completesAlbums(rows, Math.max(0, rows.length - requested), rows.length)) return undefined
       if (before <= 1n) return []
       return [[ids.length < requested ? 1n : first ?? 1n, before - 1n]]
     }
     case "newer": {
       const after = request.afterId
-      if (after == null || ids.length > requested) return undefined
-      if (ids.some((id) => id <= after)) return undefined
+      if (after == null || ids.some((id) => id <= after)) return undefined
+      if (!completesAlbums(rows, 0, requested)) return undefined
       if (after >= HISTORY_TOP) return []
       return [
         [after + 1n, ids.length < requested ? HISTORY_TOP : last ?? HISTORY_TOP],
@@ -244,21 +270,20 @@ export const provenRanges = (
       const older = ids.filter((id) => id < anchor)
       const newer = ids.filter((id) => id > anchor)
       if (
-        older.length > beforeLimit ||
-        newer.length > afterLimit ||
-        (!includeAnchor && ids.includes(anchor))
+        (!includeAnchor && ids.includes(anchor)) ||
+        !completesAlbums(rows, Math.max(0, older.length - beforeLimit), rows.length - Math.max(0, newer.length - afterLimit))
       ) {
         return undefined
       }
       const ranges: HistoryRange[] = []
-      if (beforeLimit > 0 && anchor > 1n) {
+      if (beforeLimit + older.length > 0 && anchor > 1n) {
         ranges.push([
           older.length < beforeLimit ? 1n : older[0] ?? 1n,
           anchor - 1n,
         ])
       }
       if (includeAnchor) ranges.push([anchor, anchor])
-      if (afterLimit > 0 && anchor < HISTORY_TOP) {
+      if (afterLimit + newer.length > 0 && anchor < HISTORY_TOP) {
         ranges.push([
           anchor + 1n,
           newer.length < afterLimit ? HISTORY_TOP : newer.at(-1) ?? HISTORY_TOP,

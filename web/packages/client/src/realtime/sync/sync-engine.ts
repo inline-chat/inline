@@ -1230,7 +1230,7 @@ export class SyncEngine {
     const repairedId = chatId(chatResult.getChat.chat.id)
     const pagesRead = [historyResult.getChatHistory]
     const messages = historyResult.getChatHistory.messages.slice()
-    const proven = provenRanges({ mode: "latest", limit: repairHistoryLimit }, messages.map((message) => message.id)) ?? []
+    const proven = provenRanges({ mode: "latest", limit: repairHistoryLimit }, messages) ?? []
     // An open chat that followed its newest message goes on following: the pages before, until they meet its list.
     const followed = this.db.residentMessageWindowFollowed(repairedId)?.through
     for (let pages = 1; followed != null && pages < REPAIR_PAGES; pages += 1) {
@@ -1251,7 +1251,7 @@ export class SyncEngine {
         .catch(() => undefined)
       if (older?.oneofKind !== "getChatHistory") break
       const page = older.getChatHistory.messages
-      const range = provenRanges({ mode: "older", beforeId: from, limit: repairHistoryLimit }, page.map((message) => message.id))?.[0]
+      const range = provenRanges({ mode: "older", beforeId: from, limit: repairHistoryLimit }, page)?.[0]
       if (!range) break
       pagesRead.push(older.getChatHistory)
       messages.push(...page)

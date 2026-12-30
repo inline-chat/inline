@@ -110,10 +110,7 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
         return
       }
       applyPageAcks(db, chatId, result.getChatHistory)
-      const ranges = provenRanges(
-        this.pageRequest(),
-        returned.map((message) => message.id),
-      )
+      const ranges = provenRanges(this.pageRequest(), returned)
       if (!ranges) return
       db.admitHistoryPage(
         chatId,
