@@ -108,7 +108,8 @@ export type SidebarNode = { readonly key: RowKey; readonly parent?: RowKey } & (
  * The inbox as it shows, each row followed by what is under it: a chat in its
  * folder, else a reply thread under the chat it is in, when that is listed too
  * and pinned or not as the thread is, or pinned. What is under a row keeps the
- * order it has in the list. The folders stand among the other rows, by the same
+ * order it has in the list, but for a pinned chat in a folder: its place there
+ * is its `order`, as it is for the server. The folders stand among the other rows, by the same
  * orders. `entries`: `sortSidebar`'s inbox. Without `folders` (a space lists
  * none) their chats stand by themselves.
  */
@@ -152,6 +153,11 @@ export const sidebarTree = (entries: readonly SidebarEntry[], folders: readonly 
     else under.set(parent, [node])
   }
 
+  for (const key of folderKeys.values()) {
+    // A stable sort: only a pinned one moves.
+    under.get(key)?.sort((left, right) => ("entry" in left && "entry" in right ? comparePlaces(inFolder(left.entry), inFolder(right.entry)) : 0))
+  }
+
   const tree: SidebarNode[] = []
   const add = (node: SidebarNode) => {
     tree.push(node)
@@ -164,6 +170,8 @@ export const sidebarTree = (entries: readonly SidebarEntry[], folders: readonly 
 
 /** Where a row that is under no other stands. */
 type Place = { readonly pinned: boolean; readonly order: string | undefined }
+
+const inFolder = ({ dialog }: SidebarEntry): Place => ({ pinned: false, order: dialog.order })
 
 const comparePlaces = (left: Place, right: Place): number => {
   if (left.pinned !== right.pinned) return left.pinned ? -1 : 1

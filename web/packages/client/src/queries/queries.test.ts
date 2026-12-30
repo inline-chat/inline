@@ -102,6 +102,16 @@ describe("the inbox as a tree (Mac rules)", () => {
     expect(tree(entries, folders)).toEqual(["F8", "F8>5", "6", "1", "F7", "F7>4", "F7>3", "2", "F9"])
   })
 
+  it("orders the chats of a folder by their place in it alone, pinned or not", () => {
+    const entries = [
+      entry(1, { ...inFolder(7), order: "n" }),
+      entry(2, { ...inFolder(7), order: "p", pinned: true, pinnedOrder: "a" }),
+      entry(3, { ...inFolder(7), order: "~local:4" }),
+      entry(4, { ...inFolder(7) }),
+    ]
+    expect(tree(entries, [folder(7, { pinnedOrder: "b" })])).toEqual(["F7", "F7>3", "F7>1", "F7>2", "F7>4"])
+  })
+
   it("leaves a chat whose folder is not known where its own order is", () => {
     expect(tree([entry(1, { ...inFolder(7), order: "b" }), entry(2, { open: true, order: "a" })])).toEqual(["2", "1"])
   })
