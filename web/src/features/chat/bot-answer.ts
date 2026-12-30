@@ -3,18 +3,26 @@ import { safeLink } from "@inline/chat-ui"
 import type { ActionAnswer } from "@inline/core-protocol"
 import type { ContentToast } from "./chat-content"
 
-const OWN_MACHINE = new Set(["localhost", "127.0.0.1", "[::1]"])
+/** The agent's own machine (Mac `BotResponseURLResolver`). */
+const OWN_MACHINE = /^(localhost|.+\.localhost|127\..+|\[::1\])$/
+
+/** A page opens by itself this long after the press that asked for it. */
+const OPEN_MS = 5_000
 
 /**
- * The toast for an answer; undefined for one whose page opened. A browser
- * opens a page by itself only right after a press, and a page on the bot's own
- * machine may not be there from here: those wait for a click on the toast. The
- * address is never shown, since it may sign its reader in.
+ * The toast for an answer; undefined for one whose page opened. A page opens
+ * by itself only right after its own press: later, somebody types or reads
+ * elsewhere, and a tab that comes up takes the keys. That one waits for a
+ * click on the toast, as does one the browser would not open, and one on the
+ * bot's own machine, which may not be there from here. The address is never
+ * shown, since it may sign its reader in.
  */
 export const answerToast = (
   answer: ActionAnswer,
   openExternal: (url: string) => void,
-  justPressed: () => boolean = () => navigator.userActivation?.isActive === true,
+  /** When the button was pressed (`Date.now`). */
+  pressedAt: number,
+  { isActive = () => navigator.userActivation?.isActive === true, now = Date.now } = {},
 ): ContentToast | undefined => {
   if (answer.kind !== "url") {
     return answer.kind === "alert" && answer.title
@@ -25,8 +33,8 @@ export const answerToast = (
   if (link?.kind !== "web") return { title: "This page can’t be opened here.", tone: "error" }
   const open = () => openExternal(link.href)
   const { hostname } = new URL(link.href)
-  const onItsMachine = OWN_MACHINE.has(hostname)
-  if (!onItsMachine && justPressed()) {
+  const onItsMachine = OWN_MACHINE.test(hostname)
+  if (!onItsMachine && now() - pressedAt < OPEN_MS && isActive()) {
     open()
     return undefined
   }

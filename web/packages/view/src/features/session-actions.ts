@@ -100,8 +100,8 @@ export type ActionHooks = {
   readonly forward?: (target: MessageTarget) => void
   /** A chat was archived; `undo` takes it back (the toast's Undo). */
   readonly archived?: (undo: () => void) => void
-  /** Show a bot's answer to a button or form (a toast or an alert). */
-  readonly answer?: (answer: ActionAnswer) => void
+  /** Show a bot's answer to a button or form (a toast or an alert), and when it was pressed (`Date.now`). */
+  readonly answer?: (answer: ActionAnswer, pressedAt: number) => void
   /**
    * True while the user has text selected in the message list. Copy Text's
    * shortcut then leaves Cmd/Ctrl+C to the browser, which copies the selection.
@@ -572,6 +572,7 @@ export class SessionActions {
 
   /** Tell the user about a refusal or an uncertain outcome, once; pass a bot's answer on. */
   #report(handle: ActionHandle): ActionHandle {
+    const pressedAt = Date.now()
     void handle.then((first) => {
       if (first.status !== "accepted") {
         this.notify(first.notice)
@@ -579,7 +580,7 @@ export class SessionActions {
       }
       void handle.outcome.then((outcome) => {
         if (outcome.status === "confirmed") {
-          if (outcome.answer) this.#hooks.peek().answer?.(outcome.answer)
+          if (outcome.answer) this.#hooks.peek().answer?.(outcome.answer, pressedAt)
         } else if (outcome.status === "rejected" || !first.created) {
           // What is here already and still on its way goes out on the next connection: nothing to say.
           this.notify(outcome.notice)

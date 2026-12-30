@@ -44,9 +44,10 @@ export class AgentChanges {
   async run(intent: Intent): Promise<void> {
     const { openExternal, session, toast } = this.options
     const { client, intents: tracker } = session
+    const pressedAt = Date.now()
     const outcome = await actionHandle(client.intent(intent), "change this setting", { store: client.store, tracker }).outcome
     if (outcome.status !== "confirmed") return toast(noticeToast(outcome.notice))
-    const answer = outcome.answer && answerToast(outcome.answer, openExternal)
+    const answer = outcome.answer && answerToast(outcome.answer, openExternal, pressedAt)
     if (answer) toast(answer)
   }
 }

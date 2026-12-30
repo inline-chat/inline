@@ -180,6 +180,7 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
       })
     },
     onSubmitForm: async ({ rowId, formId, values }) => {
+      const pressedAt = Date.now()
       const handle = options.submitForm?.(rowId, formId, values)
       if (!handle) throw new FormRefused(unavailableActionText)
       const first = await handle
@@ -189,7 +190,7 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
       }
       const outcome = await handle.outcome
       if (outcome.status === "confirmed") {
-        const toast = outcome.answer && answerToast(outcome.answer, options.openExternal)
+        const toast = outcome.answer && answerToast(outcome.answer, options.openExternal, pressedAt)
         if (toast) options.toast?.(toast)
         return
       }

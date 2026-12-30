@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest"
-import { answerToast } from "./bot-answer"
+import { answerToast as toastFor } from "./bot-answer"
+
+const pressedAt = 1_000_000
+const answerToast = (answer: Parameters<typeof toastFor>[0], open: (url: string) => void, isActive = () => true, after = 800) =>
+  toastFor(answer, open, pressedAt, { isActive, now: () => pressedAt + after })
 
 describe("a bot's answer", () => {
   it("shows its words", () => {
@@ -22,9 +26,16 @@ describe("a bot's answer", () => {
     expect(open).toHaveBeenCalledOnce()
   })
 
-  it("says that a page on the agent's own machine may not open here", () => {
+  it("waits for a click when the answer comes late, whatever was typed or pressed meanwhile", () => {
     const open = vi.fn()
-    const answer = { kind: "url" as const, url: "http://127.0.0.1:4100/x", host: "Studio", unreachable: "Turn on Tailscale." }
+    const toast = answerToast({ kind: "url", url: "https://example.com/login" }, open, () => true, 9_000)!
+    expect(open).not.toHaveBeenCalled()
+    expect(toast).toMatchObject({ title: "A page is ready.", action: { label: "Open" } })
+  })
+
+  it.each(["127.0.0.1:4100", "127.0.0.2", "localhost:3000", "agent.localhost", "[::1]:80"])("says that a page on the agent's own machine may not open here: %s", (host) => {
+    const open = vi.fn()
+    const answer = { kind: "url" as const, url: `http://${host}/x`, host: "Studio", unreachable: "Turn on Tailscale." }
     expect(answerToast(answer, open, () => true)).toMatchObject({ title: "This page opens on Studio.", description: "Turn on Tailscale." })
     expect(open).not.toHaveBeenCalled()
   })

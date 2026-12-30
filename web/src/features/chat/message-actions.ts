@@ -278,8 +278,8 @@ export class MessageActions {
       notify: (notice: ActionNotice) =>
         options.toast({ id: `action:${notice.kind}`, title: notice.title, description: notice.text, tone: notice.tone }),
       archived: (undo) => options.toast({ id: "archived", title: "Chat archived", tone: "success", duration: 6000, action: { label: "Undo", onAction: undo } }),
-      answer: (answer: ActionAnswer) => {
-        const toast = answerToast(answer, options.openExternal)
+      answer: (answer: ActionAnswer, pressedAt: number) => {
+        const toast = answerToast(answer, options.openExternal, pressedAt)
         if (toast) options.toast(toast)
       },
       ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward(albumTargets(target, options.session.actions)) } : {}),

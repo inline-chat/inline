@@ -57,6 +57,7 @@ export function AgentRunButton(props: {
   const stop = async (agent: AgentWork) => {
     if (stopping(agent)) return
     model.asked.set(agent.sessionId)
+    const pressedAt = Date.now()
     const outcome = await actionHandle(client.intent({ kind: "stopAgent", chatId: props.chatId, sessionId: agent.sessionId }), "stop the agent", {
       store: client.store,
       tracker: intents,
@@ -64,7 +65,7 @@ export function AgentRunButton(props: {
     if (model.asked.peek() === agent.sessionId) model.asked.set(undefined)
     if (outcome.status !== "confirmed") props.toast(noticeToast(outcome.notice))
     else {
-      const toast = outcome.answer && answerToast(outcome.answer, props.openExternal)
+      const toast = outcome.answer && answerToast(outcome.answer, props.openExternal, pressedAt)
       if (toast) props.toast(toast)
     }
   }
