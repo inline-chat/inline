@@ -109,6 +109,8 @@ export type MenuOpenOptions = {
   focus?: boolean
   /** Anchor to a point or rectangle instead of the trigger (context menus). */
   anchor?: Rect
+  /** All items at once rather than all of the anchor, where only one of the two can be seen (a finger's menu). */
+  whole?: boolean
   /**
    * Where focus returns on close, when known better than "what has focus
    * now".
@@ -167,6 +169,7 @@ export class MenuController {
   #layer: DismissLayer | null = null
   #restoreTarget: HTMLElement | null = null
   #anchor: Rect | null = null
+  #whole = false
   #focusOnShow = true
   #pendingHover: string | null = null
   #suppressClick = false
@@ -275,6 +278,7 @@ export class MenuController {
       this.#restoreTarget = active instanceof HTMLElement && active !== doc.body ? active : this.#triggerElement
     }
     this.#anchor = options.anchor ?? null
+    this.#whole = options.whole ?? false
     this.#button = options.button ?? null
     this.#focusOnShow = options.focus ?? true
     if (doc) {
@@ -731,6 +735,7 @@ export class MenuController {
       alignOffset: this.parent ? -5 : 0,
       padding: 8,
       flipAlign: !!this.#anchor || !!this.parent,
+      whole: this.#whole,
     }
   }
 

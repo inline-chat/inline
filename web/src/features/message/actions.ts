@@ -190,7 +190,7 @@ export class MessageActionsController {
   readonly #active = new Map<MessageRowId, ReadSignal<boolean>>()
   #listElement: HTMLElement | null = null
   /** The kind of pointer that pressed last: a double click does not say. */
-  #pressedWith = "mouse"
+  readonly #pressedWith = signal("mouse")
 
   /** The row whose context menu is open. */
   readonly menuRowId: ReadSignal<MessageRowId | null> = this.#menuRow
@@ -249,6 +249,10 @@ export class MessageActionsController {
         this.#setMenu(rowId, partOf(event.target))
         return true
       },
+      touchAnchor: (target) => {
+        const bubble = this.#menuPart.peek() === null && target.closest(`[${MESSAGE_ROW_ATTRIBUTE}]`)?.querySelector("[data-message-bubble]")
+        return bubble ? bubble.getBoundingClientRect() : null
+      },
       onOpenChange: (open) => {
         if (!open) this.#menuRow.set(null)
       },
@@ -261,8 +265,9 @@ export class MessageActionsController {
   }
 
   /**
-   * True while the row is hovered, holds focus, or has its menu open, but not
-   * while messages are being selected: a click only selects then. Cached
+   * True while the row is hovered, holds focus, or has its menu open (not by
+   * a finger, which has no use for the bar of quick actions), but not while
+   * messages are being selected: a click only selects then. Cached
    * per row; the cache is dropped wholesale past a bound, and rows simply get
    * a fresh signal on their next render.
    */
@@ -275,8 +280,7 @@ export class MessageActionsController {
           !this.#selecting.get() &&
           (this.#hovered.get() === rowId ||
             this.#focused.get() === rowId ||
-            this.#menuRow.get() === rowId ||
-            this.#picker.get()?.rowId === rowId),
+            (this.#pressedWith.get() !== "touch" && (this.#menuRow.get() === rowId || this.#picker.get()?.rowId === rowId))),
       )
       this.#active.set(rowId, active)
     }
@@ -366,7 +370,7 @@ export class MessageActionsController {
     const target = event.target as Element
     const rowId = rowIdOf(target)
     if (rowId === null || target.closest(OWN_CLICKS)) return undefined
-    if (this.#pressedWith !== "touch" && isOnWords(target.ownerDocument, event.clientX, event.clientY)) return undefined
+    if (this.#pressedWith.peek() !== "touch" && isOnWords(target.ownerDocument, event.clientX, event.clientY)) return undefined
     const action = this.actionsFor(rowId).find(({ id }) => id === "ack")
     return action?.enabled ? () => action.run({ rowId, via: "quick" }) : undefined
   }
@@ -388,7 +392,7 @@ export class MessageActionsController {
       }
       const onPointerLeave = () => this.#hovered.set(null)
       const onPointerDown = (event: PointerEvent) => {
-        this.#pressedWith = event.pointerType
+        this.#pressedWith.set(event.pointerType)
       }
       element.addEventListener("pointerdown", onPointerDown)
       const onFocusIn = (event: FocusEvent) => {

@@ -25,6 +25,8 @@ export type ContextMenuInvocation = {
   /** A zero-size point for a pointer, the target's rectangle for the keyboard. */
   readonly anchor: Rect
   readonly keyboard: boolean
+  /** A finger held on the target. */
+  readonly touch?: boolean
   /** Where the request happened (the event's target); null for a request made in code. */
   readonly target: Element | null
   /** What had focus when the menu was asked for: focus returns there when it closes. */
@@ -138,6 +140,8 @@ export class ContextMenuTrigger {
   readonly #options: ContextMenuTriggerOptions
   /** Set by a pointer press, cleared by a key press: tells pointer and keyboard requests apart. */
   #pointerPressed = false
+  /** That press was a finger's. */
+  #touched = false
   /** A keydown opened the menu; the platform's `contextmenu` for the same key is not a second request. */
   #keyboardOpened = false
   /** What was selected at the pointer press. */
@@ -154,6 +158,7 @@ export class ContextMenuTrigger {
         this.#options.onInvoke({
           anchor: point ? { x: point.x, y: point.y, width: 0, height: 0 } : rectOf(source),
           keyboard,
+          touch: !keyboard && this.#touched,
           target: source,
           returnFocus: focusedElement(element.ownerDocument),
         })
@@ -163,8 +168,9 @@ export class ContextMenuTrigger {
         listen(
           element,
           "pointerdown",
-          () => {
+          (event: PointerEvent) => {
             this.#pointerPressed = true
+            this.#touched = event.pointerType === "touch"
             this.#keyboardOpened = false
             this.#selectionAtPress = selectedRange(element.ownerDocument)
           },

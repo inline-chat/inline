@@ -167,6 +167,8 @@ const styles = stylex.create({
   },
   text: { flexGrow: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   shortcut: {
+    // A phone has no such keys.
+    display: { default: null, "@media (pointer: coarse)": "none" },
     marginInlineStart: space.xl,
     color: color.tertiaryLabel,
     fontSize: font.sizeBody,

@@ -96,6 +96,21 @@ describe("focus after a message menu", () => {
   })
 })
 
+describe("the menu a finger opens", () => {
+  it("brings no buttons beside the message, as a mouse's does", () => {
+    const t = setup()
+    const active = t.controller.isActive("7:1")
+    t.rightClick()
+    expect(active.peek()).toBe(true)
+    t.menu.close()
+    const { firstElementChild: text } = t.row
+    text!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch" }))
+    text!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }))
+    expect(t.menu.isOpen.peek()).toBe(true)
+    expect(active.peek()).toBe(false)
+  })
+})
+
 describe("the menu on a link preview", () => {
   const card = (t: ReturnType<typeof setup>, attributes: Record<string, string>) => {
     const link = t.row.appendChild(document.createElement("a"))
