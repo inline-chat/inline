@@ -181,6 +181,8 @@ export type QuickSearchOptions = {
   readonly now?: () => number
   readonly local?: QuickSearchLocalSource
   readonly commands?: CommandRegistry
+  /** Whether commands are listed. Default: they are. */
+  readonly listsCommands?: ReadSignal<boolean>
   /** Commands never listed. Defaults to `app.quickSearch`. */
   readonly excludeCommands?: readonly string[]
   readonly messages?: QuickSearchMessageSource
@@ -773,7 +775,7 @@ export class QuickSearchModel {
 
   #commandItems(query: PreparedQuery | undefined): QuickSearchItem[] {
     const registry = this.#options.commands
-    if (!registry) return []
+    if (!registry || this.#options.listsCommands?.get() === false) return []
     const ranked: { command: Command; match?: Match; order: number }[] = []
     registry.commands.get().forEach((command, order) => {
       if (command.inPalette === false || this.#exclude.has(command.id) || !command.enabled.get()) return

@@ -20,7 +20,7 @@
 import { personPhoto, type PersonPhoto } from "@inline/chat-ui"
 import { rowKey, type ChatRow, type DialogRow, type RowKey, type SpaceRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
-import { computed, effect, untracked, type Clock, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
+import { computed, effect, signal, untracked, type Clock, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
 import { detectOS, type CommandRegistry, type Destination, type OpenIntent, type OS, type ScopeId } from "@inline/view"
 import { destinationChatId, threadPicture, type AccountSession, type ThreadPicture } from "@inline/view/features"
 import {
@@ -71,6 +71,8 @@ export type QuickSearchWiringOptions = {
   readonly remote?: QuickSearchRemoteSource
   /** Subscribe the `all` and `archived` sidebar lists so they are searchable. Default true. */
   readonly includeAllChats?: boolean
+  /** Whether commands are listed (not on a phone: they are for the keyboard). Default: they are. */
+  readonly listsCommands?: ReadSignal<boolean>
   /** Timing overrides (tests, labs). */
   readonly timing?: { readonly messageDebounceMs?: number; readonly remoteDelayMs?: number }
   /**
@@ -93,6 +95,7 @@ export interface QuickSearchWiring {
   readonly model: QuickSearchModel
   readonly usage: UsageStore
   readonly platform: OS
+  readonly listsCommands: ReadSignal<boolean>
   /** The session's command registry (titles and shortcuts of command rows). */
   readonly commands: CommandRegistry
   /** The local candidates, for tests and labs. */
@@ -227,11 +230,13 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     clock: options.clock,
   })
 
+  const listsCommands = options.listsCommands ?? signal(true)
   const model = new QuickSearchModel({
     clock: options.clock,
     now,
     local,
     commands: session.registry,
+    listsCommands,
     usage,
     context,
     ...(options.messages ? { messages: options.messages } : {}),
@@ -318,6 +323,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     model,
     usage,
     platform,
+    listsCommands,
     commands: session.registry,
     local,
     context,

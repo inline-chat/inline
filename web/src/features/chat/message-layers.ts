@@ -15,6 +15,8 @@ import type { ChatID } from "@inline/ids"
 import { signal, type ReadSignal } from "@inline/reactive"
 import { DialogController, PopoverController, type Rect } from "@inline/ui"
 import type { MessageTarget } from "@inline/view/features"
+import { touchFirst } from "../../app/touch"
+import { pickerFocus } from "../emoji/focus"
 import { albumTargets } from "./albums"
 import type { ConfirmRequest, MessageLayersHost, PickerAnchors } from "./message-actions"
 
@@ -56,7 +58,9 @@ export class MessageLayers {
       offset: 6,
       role: "dialog",
       label: "Add reaction",
-      anchor: () => this.#pickerAnchor,
+      // All emoji are as wide as a phone: there they stand at its bottom, not over the message.
+      anchor: () => (this.#pickerFull && touchFirst.peek() ? { x: 0, y: innerHeight, width: innerWidth, height: 0 } : this.#pickerAnchor),
+      initialFocus: pickerFocus(() => this.picker),
       onOpenChange: (open) => {
         if (open) return
         this.#pickerTarget.set(undefined)

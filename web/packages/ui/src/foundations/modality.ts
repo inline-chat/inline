@@ -51,6 +51,18 @@ export const createModalityTracker = (doc: Document): ModalityTracker => {
   }
 }
 
+/**
+ * Whether the last press was a finger's: a field that takes focus then brings
+ * the keyboard up. Known while something follows the modality, as every
+ * control with a tooltip does.
+ */
+export const usesTouch = (doc: Document): boolean => {
+  const { tracker, release } = acquireModality(doc)
+  const touch = tracker.modality.peek() === "touch"
+  release()
+  return touch
+}
+
 const shared = new WeakMap<Document, { tracker: ModalityTracker; users: number }>()
 
 /** A shared tracker per document, reference counted. Call the returned release when done. */

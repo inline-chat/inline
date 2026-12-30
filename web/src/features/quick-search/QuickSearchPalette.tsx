@@ -2,6 +2,7 @@
  * Quick Search (Cmd/Ctrl+K): a modal palette in the top layer, near the top
  * of the window as on the Mac (`QuickSearchPopover.swift`: 510 wide, 56 below
  * the window's top, rows of the sidebar's height, 11 px section headings).
+ * In the narrow layout it is a page of its own, with Cancel to leave it.
  *
  * Mount it once in the signed-in shell with the session's wiring; it renders
  * nothing visible until the model opens. Rows read only whether they are
@@ -54,10 +55,13 @@ function Palette(props: QuickSearchPaletteProps) {
             type="text"
             dir="auto"
             aria-label="Search"
-            placeholder={props.placeholder ?? "Search chats, members, and messages"}
+            placeholder={props.placeholder ?? (props.quickSearch.listsCommands.get() ? "Search chats, members, and messages" : "Search chats and messages")}
             enterkeyhint="go"
             {...stylex.attrs(styles.input)}
           />
+          <button type="button" onClick={() => controller.model.close()} {...stylex.attrs(styles.cancel)}>
+            Cancel
+          </button>
         </div>
         <div aria-hidden="true" {...stylex.attrs(styles.divider)} />
         <Show when={controller.model.isOpen.get()} fallback={<div {...stylex.attrs(styles.scroller)} />}>
@@ -83,6 +87,7 @@ function Results(props: { controller: QuickSearchPaletteController }) {
         </For>
       </div>
       <Status
+        commands={props.controller.quickSearch.listsCommands.get()}
         empty={model().emptyState.get()}
         hasItems={sections().length > 0}
         messages={model().messagesState.get()}
@@ -219,7 +224,7 @@ function RowIcon(props: { visual: RowVisual }) {
 // ---------------------------------------------------------------------------
 // Empty, loading and error states
 
-function Status(props: { empty: QuickSearchEmptyState; hasItems: boolean; messages: AsyncSectionState; global: AsyncSectionState }) {
+function Status(props: { commands: boolean; empty: QuickSearchEmptyState; hasItems: boolean; messages: AsyncSectionState; global: AsyncSectionState }) {
   // Below everything shown, so it never moves a row that is already there.
   const pending = () => props.messages.status === "pending" || props.global.status === "pending"
   const errors = createMemo(() => {
@@ -230,7 +235,7 @@ function Status(props: { empty: QuickSearchEmptyState; hasItems: boolean; messag
   })
   const emptyText = () => {
     if (props.empty === "error") return "Failed to load"
-    if (props.empty === "blank") return "Type to search chats, people and commands"
+    if (props.empty === "blank") return props.commands ? "Type to search chats, people and commands" : "Type to search chats and people"
     // Older messages can be on the server only: nothing found here is not "no results".
     return props.messages.status === "done" ? "Searched messages on this device" : "No results found"
   }
@@ -335,15 +340,18 @@ function PlusGlyph() {
 // Styles
 
 const TOP_INSET = "min(56px, 8vh)"
+/** The narrow layout (`NARROW_WIDTH`). */
+const NARROW = "@media (max-width: 700px)"
+const TOUCH = "@media (pointer: coarse)"
 
 const styles = stylex.create({
   dialog: {
     // Modal <dialog> is fixed and centered by the UA; pin it near the top instead.
-    marginBlockStart: `calc(${TOP_INSET} + ${covered.top})`,
+    marginBlockStart: { default: `calc(${TOP_INSET} + ${covered.top})`, [NARROW]: 0 },
     marginBlockEnd: "auto",
     marginInline: "auto",
     // `--quick-search-viewport-width` lets the lab try window widths; unset in the app.
-    inlineSize: "min(510px, calc(var(--quick-search-viewport-width, 100vw) - 32px))",
+    inlineSize: { default: "min(510px, calc(var(--quick-search-viewport-width, 100vw) - 32px))", [NARROW]: "100%" },
     maxInlineSize: "none",
     maxHeight: "none",
     padding: 0,
@@ -361,13 +369,19 @@ const styles = stylex.create({
     display: "flex",
     flexDirection: "column",
     boxSizing: "border-box",
-    height: `min(400px, calc(100vh - ${TOP_INSET} - 16px - ${covered.keyboard} - ${covered.bottom}))`,
+    height: {
+      default: `min(400px, calc(100vh - ${TOP_INSET} - 16px - ${covered.keyboard} - ${covered.bottom}))`,
+      [NARROW]: `calc(100dvh - ${covered.keyboard})`,
+    },
+    paddingBlockStart: { default: 0, [NARROW]: covered.top },
+    paddingLeft: { default: 0, [NARROW]: covered.left },
+    paddingRight: { default: 0, [NARROW]: covered.right },
     minHeight: "160px",
     overflow: "hidden",
-    backgroundColor: color.popoverBackground,
-    backdropFilter: "blur(24px) saturate(1.6)",
-    borderRadius: radius.dialog,
-    boxShadow: shadow.dialog,
+    backgroundColor: { default: color.popoverBackground, [NARROW]: color.windowBackground },
+    backdropFilter: { default: "blur(24px) saturate(1.6)", [NARROW]: "none" },
+    borderRadius: { default: radius.dialog, [NARROW]: 0 },
+    boxShadow: { default: shadow.dialog, [NARROW]: "none" },
     borderWidth: { default: 0, "@media (prefers-contrast: more)": "1px", "@media (forced-colors: active)": "1px" },
     borderStyle: "solid",
     borderColor: { default: "transparent", "@media (prefers-contrast: more)": color.layerBorder, "@media (forced-colors: active)": "CanvasText" },
@@ -398,6 +412,22 @@ const styles = stylex.create({
     outline: "none",
     "::placeholder": { color: color.secondaryLabel },
   },
+  cancel: {
+    display: { default: "none", [NARROW]: "inline-flex" },
+    alignItems: "center",
+    flexShrink: 0,
+    minBlockSize: size.control,
+    paddingInline: space.sm,
+    marginInlineEnd: `calc(-1 * ${space.sm})`,
+    borderWidth: 0,
+    borderRadius: radius.control,
+    backgroundColor: "transparent",
+    color: color.accent,
+    fontFamily: "inherit",
+    fontSize: font.sizeTitle3,
+    cursor: "default",
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+  },
   divider: {
     flexShrink: 0,
     height: "1px",
@@ -410,6 +440,7 @@ const styles = stylex.create({
     overflowX: "hidden",
     overscrollBehavior: "contain",
     paddingBlock: "10px",
+    paddingBlockEnd: { default: "10px", [NARROW]: `calc(10px + ${covered.bottom})` },
     paddingInline: "10px",
     boxSizing: "border-box",
     scrollbarWidth: "thin",
@@ -527,7 +558,7 @@ const styles = stylex.create({
     fontSize: font.sizeCallout,
     whiteSpace: "nowrap",
   },
-  shortcut: { display: "inline-flex" },
+  shortcut: { display: { default: "inline-flex", [TOUCH]: "none" } },
   kind: { fontVariantNumeric: "tabular-nums" },
   statusRow: {
     display: "flex",
@@ -542,7 +573,7 @@ const styles = stylex.create({
   searching: { opacity: 0.9 },
   footer: {
     // They are all about keys.
-    display: { default: "flex", "@media (pointer: coarse)": "none" },
+    display: { default: "flex", [TOUCH]: "none" },
     alignItems: "center",
     flexWrap: "wrap",
     columnGap: space.lg,

@@ -9,6 +9,7 @@
  * `EmojiPicker.tsx` and `ComposerEmojiButton.tsx`. Frames are injected.
  */
 
+import { TooltipController } from "@inline/ui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ComposerEmojiPicker } from "./composer-picker"
 import { createEmojiEngine } from "./engine"
@@ -289,6 +290,39 @@ describe("composer emoji button focus", () => {
     expect(composer.popover.isOpen.peek()).toBe(true)
     detachButton()
     detachContent()
+    composer.dispose()
+  })
+
+  it("a finger's press leaves the search field alone, so no keyboard covers the emoji; a mouse's focuses it", async () => {
+    const composer = new ComposerEmojiPicker({ services: services(), onInsert: () => undefined })
+    const content = element("div", { popover: "manual" })
+    const button = element("button", { "aria-label": "Emoji" })
+    setRect(button, 600, 700, 28, 28)
+    document.body.append(content, button)
+    const stops = [new TooltipController().trigger.attach(button), composer.popover.content.attach(content), composer.trigger.attach(button)]
+    const pressWith = (pointerType: string) => {
+      button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType }))
+      button.click()
+    }
+    pressWith("touch")
+    await vi.waitFor(() => expect(composer.picker.peek()).toBeDefined())
+    const picker = composer.picker.peek() as EmojiPickerController
+    const first = renderFullPicker(content, picker)
+    expect(document.activeElement).toBe(content)
+    first.detach()
+    composer.popover.close()
+
+    // Opened again with the field already drawn.
+    const again = renderFullPicker(content, picker)
+    pressWith("touch")
+    expect(document.activeElement).toBe(content)
+    again.detach()
+    composer.popover.close()
+
+    pressWith("mouse")
+    const { search } = renderFullPicker(content, picker)
+    expect(document.activeElement).toBe(search)
+    for (const stop of stops) stop?.()
     composer.dispose()
   })
 })

@@ -98,6 +98,17 @@ describe("QuickSearchPalette", () => {
     return { model: wiring.model, input, fire }
   }
 
+  it("Cancel closes it", async () => {
+    lab = new QuickSearchLab({ toggleTheme: () => {} })
+    const wiring = lab.quickSearch
+    mounted = mount(() => <QuickSearchPalette quickSearch={wiring} />)
+    update(() => wiring.open())
+    await settle()
+    const cancel = Array.from(mounted.container.querySelectorAll("button")).find((button) => button.textContent === "Cancel")!
+    update(() => cancel.click())
+    expect(wiring.isOpen.peek()).toBe(false)
+  })
+
   it("waits for an input method's word: no search for half of it, and its keys move and open nothing", async () => {
     const { model, input, fire } = await opened()
     fire(new CompositionEvent("compositionstart", { bubbles: true }))

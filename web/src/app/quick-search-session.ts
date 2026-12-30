@@ -11,10 +11,14 @@
  */
 
 import type { SpaceID } from "@inline/ids"
+import { computed } from "@inline/reactive"
 import { actionHandle, type AccountSession, type ActionNotice } from "@inline/view/features"
 import { createCoreMessageSource, createCoreRemoteSource } from "../features/quick-search/core-sources"
 import { wireQuickSearch, type QuickSearchWiring, type QuickSearchWiringOptions } from "../features/quick-search/wiring"
 import { openPerson } from "./open-person"
+import { touchFirst } from "./touch"
+
+const listsCommands = computed(() => !touchFirst.get())
 
 /** Opens the thread once the server has made it. When it will not, `refused` gets the reason and New Thread opens for another title. */
 export const createThread = async (session: AccountSession, spaceId: SpaceID, title: string, refused?: (notice: ActionNotice) => void) => {
@@ -40,6 +44,7 @@ export const wireSessionQuickSearch = (
       if (trimmed) void createThread(session, spaceId, trimmed, refused)
       else session.workspace.open({ kind: "newThread", spaceId })
     },
+    listsCommands,
     ...options,
     messages: createCoreMessageSource({ client: session.client, coreResource: session.coreResource }),
     remote: createCoreRemoteSource({ client: session.client }),

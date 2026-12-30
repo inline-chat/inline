@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { rowKeyOf, type ChatRow, type DialogRow, type QueryDescriptor, type Row, type SpaceRow, type SubId, type UserRow } from "@inline/core-protocol"
 import type { ChatID, DialogID, MessageID, SpaceID, UserID } from "@inline/ids"
-import { createScheduler, createStoreClient, manualTime } from "@inline/reactive"
+import { createScheduler, createStoreClient, manualTime, signal } from "@inline/reactive"
 import { scriptedEndpoint } from "@inline/reactive/testing"
 import { navigationCommandIds } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
@@ -274,6 +274,19 @@ describe("wireQuickSearch", () => {
     s.quickSearch.open()
     s.quickSearch.model.setQuery("quick search")
     expect(s.quickSearch.model.items.peek().some((i) => i.kind === "command" && i.commandId === navigationCommandIds.quickSearch)).toBe(false)
+  })
+
+  it("lists no commands where there is no keyboard for them, and still offers to make a thread", async () => {
+    const s = setup({ listsCommands: signal(false) })
+    await s.seed(standardData())
+    s.session.workspace.open({ kind: "chat", chatId: cid(11) })
+    s.quickSearch.open()
+    const commands = () => s.quickSearch.model.items.peek().filter((item) => item.kind === "command")
+    expect(commands()).toEqual([])
+    s.quickSearch.model.setQuery("toggle sidebar")
+    expect(commands()).toEqual([])
+    s.quickSearch.model.setQuery("zzqx")
+    expect(titles(s)).toEqual(['commands:Create "zzqx"'])
   })
 
   it("finds the Mac's commands by what people call them", async () => {
