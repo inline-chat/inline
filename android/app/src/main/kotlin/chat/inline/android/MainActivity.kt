@@ -1,5 +1,6 @@
 package chat.inline.android
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
@@ -9,8 +10,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -27,6 +28,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +68,7 @@ class MainActivity : ComponentActivity() {
         val core = (application as InlineApp).core
         // For scripts: opens the made-up account if there is no other and a chat in it. Does nothing in release builds.
         if (savedInstanceState == null && demo != null && intent.getBooleanExtra("demo", false)) lifecycleScope.launch { demo?.invoke(core) }
+        if (savedInstanceState == null) shared(intent)
         val first = if (demo != null) intent.getLongExtra("chat", 0).takeIf { it != 0L } else null
         setContent {
             val chosen by core.dark.collectAsStateWithLifecycle(); val dark = chosen ?: isSystemInDarkTheme(); val words by core.words.collectAsStateWithLifecycle()
@@ -74,6 +77,16 @@ class MainActivity : ComponentActivity() {
             InlineTheme(dark) { CompositionLocalProvider(LocalWords provides words, LocalPictures provides core.photos) { Root(core, first) } }
         }
         if (core.empty) hold(core)
+    }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); shared(intent) }
+
+    /** Something that another app shares. A chat is picked for it. */
+    private fun shared(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        val files = (0 until (intent.clipData?.itemCount ?: 0)).mapNotNull { intent.clipData!!.getItemAt(it).uri }.take(MOST); val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.take(20_000).orEmpty()
+        if (files.isEmpty() && text.isEmpty()) return
+        val core = (application as InlineApp).core; core.handed = Handed(text, files); core.asked.value++
     }
 
     /** What Android shows while the app starts stays until we have something to show, so that no empty page comes between. After a second it goes anyway. */
@@ -88,6 +101,7 @@ class MainActivity : ComponentActivity() {
             }
         })
     }
+    private companion object { /** Files that are shared at once. */ const val MOST = 20 }
 }
 
 val LocalWords = staticCompositionLocalOf<Words> { error("there are no words") }
@@ -99,6 +113,8 @@ sealed interface Place : NavKey {
     data class Chat(val id: Long, /** To go to in it. */ val message: Long? = null) : Place
     data class Info(val chat: Long) : Place
     data class Add(val chat: Long) : Place
+    /** Picks a chat for what is forwarded or shared. */
+    data object Pick : Place
     data object Settings : Place
     data object Me : Place
     data object Look : Place
@@ -106,7 +122,7 @@ sealed interface Place : NavKey {
     data object Parts : Place
 
     companion object {
-        private val plain = listOf(Home, Archive, Settings, Me, Look, Devices, Parts)
+        private val plain = listOf(Home, Archive, Pick, Settings, Me, Look, Devices, Parts)
         fun text(it: Place) = when (it) { is Chat -> "chat ${it.id}"; is Info -> "info ${it.chat}"; is Add -> "add ${it.chat}"; else -> it.toString() }
         fun of(text: String): Place? { val id = text.substringAfter(' ', "").toLongOrNull() ?: 0; return when (text.substringBefore(' ')) { "chat" -> Chat(id); "info" -> Info(id); "add" -> Add(id); else -> plain.find { it.toString() == text } } }
     }
@@ -159,6 +175,9 @@ private fun Pages(core: Core, inline: Core.State.SignedIn, first: Long?) {
     LaunchedEffect(chat, inline.account) {
         if (chat != null) inline.account.chat(chat).map { it != null }.distinctUntilChanged().dropWhile { !it }.collectLatest { there -> if (!there) { delay(2_000); scope.launch { core.notices.show(words[R.string.chat_gone]) }; way.without(chat) } }
     }
+    // Something was shared: once, also when the phone was turned since.
+    val asked by core.asked.collectAsStateWithLifecycle(); var answered by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(asked) { if (asked != answered && core.handed != null) { answered = asked; way.go(Place.Pick) } }
     // The page below moves a little, too.
     val back = ContentTransform(slideInHorizontally(glide) { -side * it / 4 }, slideOutHorizontally(glide) { side * it }, targetContentZIndex = -1f)
     NavDisplay(
@@ -170,6 +189,7 @@ private fun Pages(core: Core, inline: Core.State.SignedIn, first: Long?) {
             entry<Place.Chat>(clazzContentKey = { "chat ${it.id}" }) { ChatScreen(core, inline, it.id, it.message, way) }
             entry<Place.Info> { InfoScreen(inline, it.chat, way) }
             entry<Place.Add> { AddScreen(inline, it.chat, way) }
+            entry<Place.Pick> { PickScreen(core, inline, way) }
             entry<Place.Settings> { SettingsScreen(core, inline, way) }
             entry<Place.Me> { MeScreen(core, inline, way) }
             entry<Place.Look> { LookScreen(core, way) }

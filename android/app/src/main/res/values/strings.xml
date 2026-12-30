@@ -27,6 +27,9 @@
     <string name="offline">Waiting for a network</string>
     <string name="no_connection">Can’t reach Inline right now.</string>
     <string name="refused">That didn’t work.</string>
+    <string name="ok">OK</string>
+    <string name="share">Share</string>
+    <string name="copied">Copied</string>
 
     <!-- The lists -->
     <string name="home">Home</string>
@@ -89,6 +92,56 @@
     <string name="delete_message_under">It’s deleted for everyone in this chat.</string>
     <string name="deleted_message">Deleted message</string>
     <string name="forwarded">Forwarded</string>
+    <string name="forwarded_from">Forwarded from %1$s</string>
+    <string name="forward">Forward</string>
+    <plurals name="forward_messages"><item quantity="one">Forward %1$d message</item><item quantity="other">Forward %1$d messages</item></plurals>
+    <string name="forward_to">Forward to…</string>
+    <string name="share_to">Send to…</string>
+    <string name="copy_link">Copy link</string>
+    <string name="select_text">Select text</string>
+    <string name="save_to_phone">Save to phone</string>
+    <string name="saved">Saved</string>
+    <!-- How fast voice messages are played, such as 1.5× -->
+    <string name="speed">Speed: %1$s×</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="position">Position</string>
+    <string name="cant_get">Can’t get this file right now.</string>
+    <string name="cant_open">This file can’t be opened.</string>
+    <string name="no_app">There’s no app that opens this.</string>
+    <string name="too_far">That message is too far back to go to.</string>
+    <string name="thread_not_found">You don’t have a thread with that name.</string>
+    <!-- Adding something to a message -->
+    <string name="attach">Attach</string>
+    <string name="photos_videos">Photos and videos</string>
+    <string name="camera">Camera</string>
+    <string name="files">Files</string>
+    <string name="too_large">Files can have up to 500 MB.</string>
+    <string name="empty_file">That file is empty.</string>
+    <string name="not_attached">%1$s: %2$s</string>
+    <!-- The message on top of a chat -->
+    <string name="pinned_message">Pinned message</string>
+    <string name="pin_message">Pin</string>
+    <string name="unpin_message">Unpin</string>
+    <!-- People to mention. Tapping someone who isn’t in the thread brings them in -->
+    <string name="adds_to_thread">Not in this thread yet. Tap to add.</string>
+    <!-- Agents -->
+    <string name="working">Working…</string>
+    <string name="is_working">%1$s is working…</string>
+    <string name="waits_for_you">Waiting for an answer</string>
+    <string name="stopping">Stopping…</string>
+    <string name="stop">Stop</string>
+    <string name="action_failed">That action failed.</string>
+    <string name="details">Details</string>
+    <string name="plan">Plan</string>
+    <string name="approved">Approved</string>
+    <string name="declined">Declined</string>
+    <string name="expired">Expired</string>
+    <string name="superseded">Replaced by a newer one</string>
+    <string name="form_elsewhere">Fill this in on a computer.</string>
+    <string name="will_do">%1$s will do</string>
+    <string name="made_issue">%1$s has the issue</string>
+    <plurals name="more_lines"><item quantity="one">%1$d more line</item><item quantity="other">%1$d more lines</item></plurals>
     <string name="via">Sent via %1$s · %2$s</string>
     <string name="photo">Photo</string>
     <string name="sticker">Sticker</string>

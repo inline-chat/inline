@@ -18,6 +18,7 @@ enum class Icons(@param:DrawableRes internal val id: Int) {
     Reply(R.drawable.ic_reply), Forward(R.drawable.ic_forward), Thread(R.drawable.ic_thread), Copy(R.drawable.ic_copy), Edit(R.drawable.ic_edit), Trash(R.drawable.ic_trash), Retry(R.drawable.ic_retry), Smile(R.drawable.ic_smile), Follow(R.drawable.ic_follow),
     Person(R.drawable.ic_person), People(R.drawable.ic_people), Home(R.drawable.ic_home), Settings(R.drawable.ic_settings), Look(R.drawable.ic_look), Device(R.drawable.ic_device), Help(R.drawable.ic_help), Info(R.drawable.ic_info), Leave(R.drawable.ic_leave),
     Lock(R.drawable.ic_lock), Mail(R.drawable.ic_mail), Parts(R.drawable.ic_parts),
+    Play(R.drawable.ic_play), Pause(R.drawable.ic_pause), Stop(R.drawable.ic_stop), Save(R.drawable.ic_save), Share(R.drawable.ic_share), Photo(R.drawable.ic_photo), Camera(R.drawable.ic_camera), File(R.drawable.ic_file), Link(R.drawable.ic_link), Select(R.drawable.ic_select), Speed(R.drawable.ic_speed),
 }
 
 /** [label] is for a screen reader. Null when words beside it say the same. */
