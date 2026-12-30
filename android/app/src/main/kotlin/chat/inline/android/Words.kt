@@ -61,7 +61,7 @@ class Words(val times: Times, val locale: Locale, private val say: (Int, Array<o
 
     fun name(user: User?): String = user?.fullName()?.ifEmpty { null } ?: this[R.string.nobody]
     fun day(day: LocalDate, today: LocalDate): String = when (day) { today -> this[R.string.today]; today.minusDays(1) -> this[R.string.yesterday]; else -> times.day(day, today) }
-    fun size(bytes: Int): String = sized(bytes.toLong())
+    fun size(bytes: Int): String = sized(bytes.toLong()); fun size(bytes: Long): String = sized(bytes)
     fun length(seconds: Int): String = String.format(locale, "%d:%02d", seconds / 60, seconds % 60)
 
     /** A message in one line. */

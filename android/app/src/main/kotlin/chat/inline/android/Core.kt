@@ -14,8 +14,10 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.room3.Room
 import chat.inline.core.Account
+import chat.inline.core.Arrived
 import chat.inline.core.CodeSent
 import chat.inline.core.Device
+import chat.inline.core.Outbox
 import chat.inline.core.Session
 import chat.inline.core.SignIn
 import chat.inline.core.SignInFailed
@@ -31,7 +33,10 @@ import chat.inline.core.engine.Transport
 import chat.inline.core.engine.secure.ChoosingTransport
 import chat.inline.protocol.ConnectionInit
 import chat.inline.ui.Notices
+import java.io.File
 import java.io.IOException
+import java.util.TimeZone
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,9 +54,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import java.util.TimeZone
-import java.util.UUID
 
 class InlineApp : Application() {
     val core by lazy { Core(this) }
@@ -96,6 +100,17 @@ class Core(private val context: Application) {
     val words = MutableStateFlow(Words(context))
     val notices = Notices()
     val photos = Photos({ context.cacheDir }, { http }, scope)
+    val files = Files({ context.cacheDir }, { http }, scope)
+    val sound = Sound(context, scope) { words.value.length(it) }
+    val attach = Attach(context)
+    /** What goes to a chat that is still to be picked. */
+    @Volatile var handed: Handed? = null
+    /** Goes up when another app shares something. */
+    val asked = MutableStateFlow(0)
+    private val given = MutableStateFlow<Pair<Long, Handed>?>(null)
+    fun handTo(chat: Long, what: Handed) { handed = null; given.value = chat to what }
+    /** For the screen of a chat: what someone wants to send there. It is given once. */
+    suspend fun given(chat: Long, take: (Handed) -> Unit) { given.collect { if (it?.first == chat) { given.value = null; take(it.second) } } }
     private val settings by lazy { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     /** Light or dark, whatever the phone is. Null: as the phone. */
     val dark by lazy {
@@ -132,6 +147,7 @@ class Core(private val context: Application) {
 
     fun start() {
         watchPhone()
+        scope.launch(Dispatchers.IO) { attach.tidy() }
         scope.launch { http }
         starting = scope.launch {
             val kept = try { patiently(read = secrets::session) } catch (_: IOException) { Log.w("Inline", "the session can't be read"); null }
@@ -197,7 +213,8 @@ class Core(private val context: Application) {
         val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
         // An error of the database can say what was in it.
         val problem = { trouble: Throwable -> Log.w("Inline", if (BuildConfig.DEBUG) "$trouble" else trouble.javaClass.simpleName); Unit }
-        val account = Account(store, Engine(connection, store, problem), problem = problem)
+        val account = Account(store, Engine(connection, store, problem), Outbox(File(context.filesDir, if (name == null) "outbox-demo" else OUTBOX), arrived = ::arrived), problem = problem)
+        photos.account = account
         val work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
         work.launch {
             account.run()
@@ -209,6 +226,15 @@ class Core(private val context: Application) {
         _state.value = State.SignedIn(account, Lists(account, drafts.all, words, work), drafts, work, this)
     }
 
+    /** What was sent from here is kept under the names that the server gave it. */
+    private suspend fun arrived(one: Arrived) = withContext(Dispatchers.IO) {
+        val here = one.here
+        here.photo?.let { photos.keep(it, one.file) }
+        here.video?.let { video -> files.keep(video.file_unique_id ?: "video-${video.id}", videoName(video), one.file); val first = one.first; val photo = video.photo; if (first != null && photo != null) photos.keep(photo, first) }
+        here.document?.let { files.keep(it.file_unique_id ?: "document-${it.id}", it.file_name, one.file) }
+        here.voice?.let { files.keep(it.file_unique_id ?: "voice-${it.id}", VOICE, one.file) }
+    }
+
     /** Ends the session and removes everything of the account from the phone. */
     suspend fun signOut() = change { leave(toEnd = true) }
     /** For a screen that is gone when it is done. */
@@ -218,7 +244,7 @@ class Core(private val context: Application) {
         val old = open; val real = session != null
         // First, so that it stays out even if the phone goes off right after.
         if (real) secrets.forget(toEnd)
-        open = null; session = null
+        open = null; session = null; photos.account = null; scope.launch(Dispatchers.Main) { sound.stop() }
         _state.value = State.SignedOut
         old?.let { it.work.coroutineContext.job.cancelAndJoin(); it.store.close() }
         if (real) { removeDatabases(); scope.launch { endSessions() } }
@@ -226,7 +252,7 @@ class Core(private val context: Application) {
 
     private fun removeDatabases(but: Long? = null) {
         // With the files SQLite and Room keep beside them.
-        if (but == null) { context.deleteSharedPreferences(DRAFTS); photos.clear() }
+        if (but == null) { context.deleteSharedPreferences(DRAFTS); photos.clear(); files.clear(); File(context.filesDir, OUTBOX).deleteRecursively() }
         for (name in context.databaseList()) if (name.startsWith("account-") && !name.startsWith("account-$but.db")) context.getDatabasePath(name).delete()
     }
 
@@ -254,5 +280,5 @@ class Core(private val context: Application) {
     /** The phone's language or its clock is another one now. */
     fun reword() { val new = Words(context); if (new.times != words.value.times || new.locale != words.value.locale) words.value = new }
 
-    private companion object { const val LAYER = 2; const val DRAFTS = "drafts" }
+    private companion object { const val LAYER = 2; const val DRAFTS = "drafts"; const val OUTBOX = "outbox" }
 }

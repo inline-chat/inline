@@ -5,9 +5,17 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.util.Base64
 import android.util.LruCache
+import chat.inline.core.Account
+import chat.inline.protocol.Block
+import chat.inline.protocol.Message
 import chat.inline.protocol.Photo
 import chat.inline.protocol.UserProfilePhoto
 import chat.inline.ui.Pictures
+import java.io.File
+import java.io.IOException
+import kotlin.math.max
+import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -15,20 +23,21 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okio.ByteString
-import okio.buffer
-import okio.sink
-import java.io.File
-import java.security.MessageDigest
-import kotlin.math.max
-import kotlin.math.min
+
+/** What a photo belongs to, so that its address can be asked for again: those of the server are good for a week. */
+sealed interface Whose { data class Message(val chat: Long, val id: Long) : Whose; data class Person(val id: Long) : Whose }
+/** A photo that knows whose it is. */
+data class Owned(val photo: Any, val whose: Whose)
 
 /** Gets photos from the server and keeps them: small ones in memory, and the files in the cache, which Android clears when the phone is full. */
 class Photos(folder: () -> File, private val http: () -> OkHttpClient, private val work: CoroutineScope) : Pictures {
-    /** A file on the server. [least]: how many pixels its shorter side has, if that is known. */
-    private class Source(val key: String, val url: String, val least: Int?)
+    /** A file on the server, or one of ours that is on its way there. [least]: how many pixels its shorter side has, if that is known. */
+    private class Source(val key: String, val url: String, val least: Int?, val whose: Whose?)
+    /** The account that is open. It knows the files that are on their way, and can ask for new addresses. */
+    @Volatile var account: Account? = null
 
     private val files by lazy { File(folder(), "photos") }
     private val memory = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) { override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount }
@@ -42,12 +51,14 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     init { work.launch(Dispatchers.IO) { tidy() } }
 
     override fun tiny(photo: Any): Bitmap? {
-        val bytes = when (photo) { is Photo -> photo.sizes.firstNotNullOfOrNull { it.bytes?.takeIf { bytes -> bytes.size > 3 } }; is UserProfilePhoto -> photo.stripped_thumb; else -> null } ?: return null
+        val bytes = when (photo) { is Owned -> return tiny(photo.photo); is Photo -> photo.sizes.firstNotNullOfOrNull { it.bytes?.takeIf { bytes -> bytes.size > 3 } }; is UserProfilePhoto -> photo.stripped_thumb; else -> null } ?: return null
         return dots[bytes] ?: dots(bytes)?.also { dots.put(bytes, it) }
     }
 
+    /** All of a photo's pixels, as far as it was read whole. The server can call it larger than it is. */
+    private val whole = java.util.Collections.synchronizedSet(HashSet<String>())
     override fun here(photo: Any, pixels: Int): Bitmap? = source(photo, pixels)?.let { source -> memory[source.key]?.takeIf { it.enough(source, pixels) } }
-    private fun Bitmap.enough(source: Source, pixels: Int) = min(width, height) * 1.25f >= min(pixels, source.least ?: Int.MAX_VALUE)
+    private fun Bitmap.enough(source: Source, pixels: Int) = min(width, height) * 1.25f >= min(pixels, source.least ?: Int.MAX_VALUE) || source.key in whole
 
     override suspend fun get(photo: Any, pixels: Int): Bitmap? {
         val source = source(photo, pixels) ?: return null; memory[source.key]?.takeIf { it.enough(source, pixels) }?.let { return it }
@@ -57,40 +68,73 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     }
 
     /** The smallest one with enough pixels, or else the largest. */
-    private fun source(photo: Any, pixels: Int): Source? = when (photo) {
-        is Photo -> photo.sizes.filter { it.cdn_url != null && it.w > 0 && it.h > 0 }.sortedBy { min(it.w, it.h) }.let { all -> all.firstOrNull { min(it.w, it.h) >= pixels } ?: all.lastOrNull() }?.let { Source(it.file_unique_id ?: "${photo.id}-${it.type}", it.cdn_url!!, min(it.w, it.h)) }
-        is UserProfilePhoto -> photo.cdn_url?.let { Source(photo.file_unique_id ?: "person-${photo.photo_id}", it, null) }
-        is SpacePhoto -> Source(photo.id, photo.url, null)
+    private fun source(photo: Any, pixels: Int, whose: Whose? = null): Source? = when (photo) {
+        is Owned -> source(photo.photo, pixels, photo.whose)
+        is Photo -> photo.sizes.filter { it.cdn_url != null && it.w > 0 && it.h > 0 }.sortedBy { min(it.w, it.h) }.let { all -> all.firstOrNull { min(it.w, it.h) >= pixels } ?: all.lastOrNull() }?.let { Source(it.file_unique_id ?: "${photo.id}-${it.type}", it.cdn_url!!, min(it.w, it.h), whose) }
+        is UserProfilePhoto -> photo.cdn_url?.let { Source(photo.file_unique_id ?: "person-${photo.photo_id}", it, null, whose) }
+        is SpacePhoto -> Source(photo.id, photo.url, null, null)
         else -> null
     }
 
     private suspend fun load(source: Source, pixels: Int, now: Int): Bitmap? = doors.withPermit {
         try {
             if (round != now) return@withPermit null
-            // Whoever sends a photo picks its name. This way it can't be one of another file.
-            val file = File(files, MessageDigest.getInstance("SHA-256").digest(source.key.toByteArray()).joinToString("") { "%02x".format(it) })
-            if (!file.exists() && !download(source.url, file)) return@withPermit null
-            if (round != now) { file.delete(); return@withPermit null }
-            file.setLastModified(System.currentTimeMillis())
-            val bitmap = try { ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ -> decoder.setTargetSampleSize(max(1, Integer.highestOneBit(max(1, min(info.size.width, info.size.height) / max(1, pixels))))) } } catch (broken: Exception) { file.delete(); throw broken }
+            val file = file(source) ?: return@withPermit null
+            if (round != now) { if (file.parentFile == files) file.delete(); return@withPermit null }
+            var full = false
+            val bitmap = try {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                    val sample = sample(info.size.width, info.size.height, pixels); full = sample == 1; decoder.setTargetSampleSize(sample)
+                }
+            } catch (broken: Exception) { if (file.parentFile == files) file.delete(); throw broken }
+            // Its key first: whoever finds the picture asks whether it is all of it.
+            if (full) whole += source.key else whole -= source.key
             bitmap.also { memory.put(source.key, it) }
-        } catch (_: Exception) { null }
+        } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null } catch (_: OutOfMemoryError) { memory.evictAll(); null }
     }
 
-    private fun download(url: String, to: File): Boolean = http().newCall(Request.Builder().url(url).build()).execute().use { answer ->
-        if (!answer.isSuccessful || answer.body.contentLength() > LARGEST) return false
-        files.mkdirs(); val part = File.createTempFile("part", null, files)
-        try { part.sink().buffer().use { out -> val from = answer.body.source(); while (true) { val read = from.read(out.buffer, 64 * 1024); if (read < 0) break; out.emitCompleteSegments(); if (part.length() > LARGEST) return false } }; part.renameTo(to) } finally { part.delete() }
+    /** One that is on its way to the server lies in a folder of its own. */
+    private suspend fun file(source: Source): File? {
+        account?.outbox?.file(source.url)?.let { return it }
+        val file = place(source.key)
+        if (!file.exists() && !Files.fetch(http(), source.url, { renew(source) }, LARGEST, file)) return null
+        file.setLastModified(System.currentTimeMillis()); return file
     }
+    // Whoever sends a photo picks its name. This way it can't be one of another file.
+    private fun place(key: String) = File(files, Files.digest(key))
+
+    /** Asks the server for what the photo belongs to, and finds the same photo in it. */
+    private suspend fun renew(source: Source): String? = try {
+        val account = account
+        when (val whose = source.whose) {
+            is Whose.Message -> account?.renew(whose.chat, whose.id)?.photos()?.firstNotNullOfOrNull { photo -> photo.sizes.find { it.file_unique_id == source.key || "${photo.id}-${it.type}" == source.key }?.cdn_url }
+            is Whose.Person -> account?.renew(whose.id)?.profile_photo?.takeIf { it.file_unique_id == source.key || "person-${it.photo_id}" == source.key }?.cdn_url
+            null -> null
+        }
+    } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null }
+
+    /** One of ours that is on the server now. Its picture is here already, under the name it has there. */
+    fun keep(photo: Photo, file: File) {
+        val largest = photo.best() ?: return; val key = largest.file_unique_id ?: "${photo.id}-${largest.type}"; val to = place(key); if (to.exists()) return
+        try { files.mkdirs(); file.copyTo(to) } catch (_: IOException) { to.delete() }
+    }
+
+    /** The file of a photo as it is on the server, to save or share it. */
+    suspend fun file(photo: Any): File? = withContext(Dispatchers.IO) { try { source(photo, Int.MAX_VALUE)?.let { file(it) }?.takeIf { it.isFile } } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null } }
 
     /** The ones that weren't looked at for longest go first. */
-    private fun tidy() { var room = MOST; files.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach { room -= it.length(); if (room < 0 || it.name.startsWith("part")) it.delete() } }
+    private fun tidy() { var room = MOST; files.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach { room -= it.length(); if (room < 0 || it.name.startsWith(".part")) it.delete() } }
 
     /** Of the account that is leaving. */
-    fun clear() { round++; memory.evictAll(); dots.evictAll(); files.deleteRecursively() }
+    fun clear() { round++; memory.evictAll(); whole.clear(); dots.evictAll(); files.deleteRecursively() }
 
     companion object {
         private const val LARGEST = 40_000_000L; private const val MOST = 200_000_000L
+        /** What is drawn and kept in memory of one photo, at most: as much as a large phone has pixels, three times. */
+        private const val PIXELS = 12_000_000L
+
+        /** Reads a photo at its half, its quarter and so on: as small as [pixels] on its shorter side allows. One that is very long is read smaller. */
+        fun sample(wide: Int, high: Int, pixels: Int): Int { var sample = max(1, Integer.highestOneBit(max(1, min(wide, high) / max(1, pixels)))); while (wide.toLong() / sample * (high.toLong() / sample) > PIXELS) sample *= 2; return sample }
 
         /** The server leaves out what all of them begin with. */
         fun dots(bytes: ByteString): Bitmap? = jpeg(bytes, Base64.decode(HEAD, Base64.DEFAULT))?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
@@ -103,3 +147,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
         internal const val HEAD = "/9j/2wBDACgcHiMeGSgjISMtKygwPGRBPDc3PHtYXUlkkYCZlo+AjIqgtObDoKrarYqMyP/L2u71////m8H////6/+b9//j/2wBDASstLTw1PHZBQXb4pYyl+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj/wAARCAAAAAADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9o="
     }
 }
+
+/** Every photo that comes with a message. */
+internal fun Message.photos(): List<Photo> = listOfNotNull(media?.photo?.photo, media?.video?.video?.photo, media?.document?.document?.photo) + attachments?.attachments.orEmpty().flatMap { one -> one.url_preview?.let { listOfNotNull(it.photo, it.media?.photo, it.media?.video?.photo) }.orEmpty() } + block_content?.blocks.orEmpty().flatMap { it.photos() }
+private fun Block.photos(): List<Photo> = listOfNotNull(image?.ready) + album?.images.orEmpty().mapNotNull { it.ready } + (quote?.children ?: disclosure?.children ?: callout?.children ?: plan_proposal?.children ?: approval?.children ?: list?.items?.flatMap { it.children }).orEmpty().flatMap { it.photos() }

@@ -6,12 +6,16 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,23 +25,32 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -50,25 +63,31 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.inline.core.Account
-import chat.inline.core.data.Lines
+import chat.inline.core.TooFar
 import chat.inline.core.data.Listed
 import chat.inline.core.engine.CallFailed
 import chat.inline.core.engine.Link
+import chat.inline.protocol.AgentRunState
 import chat.inline.protocol.Message
+import chat.inline.protocol.MessageAction
+import chat.inline.protocol.UpdateComposeAction.ComposeAction
 import chat.inline.protocol.User
 import chat.inline.protocol.UserStatus
+import chat.inline.timeline.Attached
 import chat.inline.timeline.Held
-import chat.inline.timeline.Picture
+import chat.inline.timeline.Row as MessageRow
 import chat.inline.timeline.Sent
 import chat.inline.timeline.Spot
 import chat.inline.timeline.Timeline
@@ -78,6 +97,7 @@ import chat.inline.ui.Avatar
 import chat.inline.ui.Badge
 import chat.inline.ui.Choice
 import chat.inline.ui.Fade
+import chat.inline.ui.Icon
 import chat.inline.ui.Icons
 import chat.inline.ui.Inline
 import chat.inline.ui.Menu
@@ -86,48 +106,22 @@ import chat.inline.ui.RoundButton
 import chat.inline.ui.Screen
 import chat.inline.ui.Text
 import chat.inline.ui.Type
+import chat.inline.ui.floating
 import chat.inline.ui.tap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import chat.inline.timeline.Row as MessageRow
-
-/** The messages of a chat as they are read for its screen. */
-private class Page(val lines: Lines, val rows: List<MessageRow>)
-
-private class Reading(private val account: Account, private val chat: Long) {
-    private val names = HashMap<Long, User>(); private var people = -1
-
-    /** [read]: what comes after it is new. */
-    fun pages(limit: Int, words: Words, read: Long?): Flow<Page> {
-        val rows = Rows(words)
-        return combine(account.lines(chat, limit), account.people, Times.today, ::Triple).conflate().map { (lines, now, today) ->
-            if (now != people) { names.clear(); people = now }
-            val listed = account.chat(chat).filterNotNull().first(); val me = account.self.filterNotNull().first().id; val direct = listed.person != null; val all = lines.lines.map { it.message }
-            val here = all.associateBy { it.id }; val answered = all.mapNotNullTo(HashSet()) { it.reply_to_msg_id }
-            val quotes = answered.mapNotNull { here[it] }.associateBy<Message, Long, Message?>({ it.id }, { it }) + (answered - here.keys).let { if (it.isEmpty()) emptyMap() else account.quoted(chat, it) }
-            val about = listed.chat.parent_message_id?.let { id -> listed.chat.parent_chat_id?.let { account.quoted(it, setOf(id))[id] } }
-            val who = HashSet<Long>()
-            for (message in all) { who += message.from_id; message.reactions?.reactions?.forEach { who += it.user_id }; message.replies?.recent_replier_user_ids?.let { who += it } }
-            quotes.values.forEach { if (it != null) who += it.from_id }; about?.let { who += it.from_id }
-            if (names.keys.containsAll(who).not()) names += account.users(who - names.keys)
-            Page(lines, rows.of(lines, Around(me, direct, HashMap(names), quotes, read, about, today)))
-        }
-    }
-}
 
 @Composable
-fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Long?, way: Way) {
+internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Long?, way: Way) {
     val account = inline.account; val scope = rememberCoroutineScope(); val words = LocalWords.current; val context = LocalContext.current; val density = LocalDensity.current
     val listed by remember(chat) { account.chat(chat) }.collectAsStateWithLifecycle(null); val link by account.link.collectAsStateWithLifecycle()
 
@@ -138,16 +132,18 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
     var read by rememberSaveable { mutableStateOf<Long?>(null) }
     // While a longer page is read, the shorter one stays on screen.
     val pages = remember(chat) { MutableStateFlow<Page?>(null) }; val shown by pages.collectAsStateWithLifecycle(); val reading = remember(chat) { Reading(account, chat) }
+    val writing = rememberWriting(chat, inline.drafts); val current by rememberUpdatedState(shown)
+    val deeds = remember(chat) { Deeds(core, inline, chat, context, scope, { pages.value }, writing::add, way::go) }
     LifecycleStartEffect(chat, words) {
         val job = scope.launch(Dispatchers.Default) {
             val dialog = account.chat(chat).filterNotNull().first().dialog
             if (read == null) { val new = dialog.unread_count ?: 0; read = if (new > 0) dialog.read_max_id ?: 0 else -1; limit = maxOf(limit, minOf(new + 20, MOST_NEW)) }
-            snapshotFlow { limit }.collectLatest { limit -> reading.pages(limit, words, read?.takeIf { it >= 0 }).collect { pages.value = it } }
+            snapshotFlow { limit }.collectLatest { limit -> reading.pages(limit, words, read?.takeIf { it >= 0 }, deeds.open).collect { pages.value = it } }
         }
         onStopOrDispose { job.cancel() }
     }
     // Straight to the list: by way of the screen, what is sent would show 40 ms later.
-    val rows = remember(pages) { pages.filterNotNull().map { it.rows } }
+    val rows = remember(pages) { pages.filterNotNull().map { it.rows } }; val live = remember(deeds) { deeds.live(pages.filterNotNull()) }
     LaunchedEffect(chat) { account.watch(chat) }
 
     val list = remember(chat) { TimelineState() }; var seen by remember(chat) { mutableLongStateOf(0) }; var visible by remember { mutableStateOf(false) }
@@ -162,7 +158,6 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
     }
 
     var loading by remember { mutableStateOf(false) }; var missing by remember { mutableStateOf(false) }
-    val current by rememberUpdatedState(shown)
     // Reads what is shown now, not what was shown when the list was made.
     val older = remember(chat) { older@{
         val lines = current?.lines ?: return@older
@@ -180,7 +175,8 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
     /** To a message, wherever it is. What is before it is brought first. */
     suspend fun go(id: Long) {
         if (list.go(id)) return
-        var found: Int? = null; val known = quietly { found = account.reach(chat, id) }; val count = found
+        var found: Int? = null; var far = false; val known = quietly { try { found = account.reach(chat, id) } catch (_: TooFar) { far = true } }; val count = found
+        if (far) { core.notices.show(words[R.string.too_far]); return }
         if (count == null) { core.notices.show(words[if (known) R.string.deleted_message else R.string.no_connection]); return }
         limit = maxOf(limit, count + 20)
         repeat(100) { if (list.go(id)) return; delay(30) }
@@ -191,7 +187,16 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
 
     // ---- what is written ----
 
-    val writing = rememberWriting(chat, inline.drafts)
+    fun pick(from: Uri, how: Picked.How) {
+        val one = Picked(from, how); writing.picked += one
+        scope.launch {
+            val parcel = try { core.attach.prepare(one, words) } catch (trouble: NotSent) { writing.picked.remove(one); launch { core.notices.show(if (one.name.isEmpty()) words[trouble.say] else words.with(R.string.not_attached, one.name, words[trouble.say])) }; return@launch }
+            // It can have been left out while it was made ready.
+            if (one in writing.picked) one.parcel = parcel else withContext(Dispatchers.IO) { parcel.file.delete(); parcel.first?.delete() }
+        }
+    }
+    val attach = attachments(core, words, ::pick)
+    LaunchedEffect(chat) { core.given(chat) { what -> what.forward?.let(writing::forward); if (what.text.isNotEmpty()) writing.add(what.text); what.files.forEach { pick(it, Picked.How.Look) } } }
     LifecycleStartEffect(chat) { onStopOrDispose { inline.drafts.set(chat, writing.draft()) } }
     LaunchedEffect(chat) { snapshotFlow { writing.draft() }.collectLatest { delay(1_000); inline.drafts.set(chat, it) } }
     LaunchedEffect(chat) {
@@ -209,23 +214,27 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
 
     // ---- what is done with a message ----
 
-    var lifted by remember { mutableStateOf<Held?>(null) }; var doomed by remember { mutableStateOf<Message?>(null) }; var photo by remember { mutableStateOf<Picture?>(null) }
-    fun message(row: MessageRow) = current?.lines?.lines?.find { it.key == row.key }?.message
+    var lifted by remember { mutableStateOf<Held?>(null) }; var doomed by remember { mutableStateOf<MessageRow?>(null) }; var selecting by remember { mutableStateOf<String?>(null) }
+    fun message(row: MessageRow) = current?.message(row)
     val actions = remember(chat) {
         object : TimelineActions {
             override fun older() = older.invoke()
             override fun seen(id: Long) { if (id > seen) seen = id }
             override fun take(): Sent? = writing.take()
-            override fun retry(row: MessageRow) { scope.launch { quietly { account.retry(row.key) } } }
+            override fun retry(row: MessageRow) { scope.launch { quietly { row.keys().forEach { account.retry(it) } } } }
+            override fun seek(file: Attached, to: Float) = deeds.seek(file.key, to)
             override fun hold(held: Held) { lifted = held }
             override fun reply(row: MessageRow) { message(row)?.let(writing::reply) }
             override fun touch(row: MessageRow, spot: Spot) {
                 when (spot) {
-                    is Spot.Link -> open(context, spot.to)
+                    is Spot.Link -> if (!deeds.follow(spot.to)) open(context, spot.to)
                     is Spot.Quote -> scope.launch { go(spot.id) }
                     is Spot.Reaction -> inline.act { react(chat, row.id, spot.emoji, row.reactions.none { it.emoji == spot.emoji && it.mine }) }
                     is Spot.Replies -> way.go(Place.Chat(spot.chat))
-                    is Spot.Picture -> spot.picture.link?.let { open(context, it) } ?: run { photo = spot.picture }
+                    is Spot.Picture -> deeds.view(spot.picture)
+                    is Spot.File -> deeds.touch(spot.file.key)
+                    is Spot.Press -> deeds.press(row, spot.press.id)
+                    is Spot.Fold -> deeds.fold(row, spot.fold.id, spot.fold.open)
                     Spot.Face -> message(row)?.from_id?.let { person -> scope.launch { inline.attempt { way.go(Place.Chat(direct(person))) } } }
                 }
             }
@@ -235,6 +244,9 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
     // ---- on screen ----
 
     var high by remember { mutableIntStateOf(0) }
+    val pins by account.pins.collectAsStateWithLifecycle(); val pinned = pins[chat].orEmpty(); val above by rememberUpdatedState(if (pinned.isEmpty()) 0.dp else PINNED + 6.dp)
+    val sessions by account.sessions.collectAsStateWithLifecycle(); val busy = sessions[chat].orEmpty().filter { it.state?.run_state in BUSY }
+    val mentions = mentions(account, chat, listed, writing)
     // Read where the list is laid out and not here, so that nothing is put together anew while the keyboard moves.
     val below = WindowInsets.ime.union(WindowInsets.navigationBars); val top = WindowInsets.statusBars.asPaddingValues()
     Box {
@@ -244,28 +256,39 @@ fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Lon
                 Fade(with(density) { (high + below.getBottom(density)).toDp() } + 16.dp, up = true)
                 Column(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).windowInsetsPadding(below.only(WindowInsetsSides.Bottom)), horizontalAlignment = Alignment.End) {
                     ToNewest(list.far, listed?.dialog?.unread_count ?: 0, Modifier.padding(end = 14.dp, bottom = 8.dp)) { list.toNewest() }
-                    Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused) { text, reply, edited ->
-                        if (edited == null) account.send(chat, text, reply)
+                    Mentions(mentions, words, Modifier.padding(bottom = 2.dp)) { one -> writing.mention(one.person.username.orEmpty()); if (!one.inside) inline.act { add(chat, one.person.id); askMembers(chat) } }
+                    val stopping = if (busy.isEmpty()) null else Stopping(busy.all { it.state?.run_state == AgentRunState.AGENT_RUN_STATE_STOPPING }) { busy.forEach { one -> inline.act { stop(one.id) } } }
+                    Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused, stopping, attach) { out ->
+                        val edited = out.edited; val text = out.text
+                        if (edited == null) {
+                            if (text.isNotEmpty() || out.parcels.isNotEmpty()) account.send(chat, text, out.reply, out.parcels)
+                            // The words come first, as on the iPhone. The server is asked once: twice would be two of each.
+                            out.forward?.let { inline.act { forward(it.from, it.ids, chat) } }
+                        }
                         else inline.act { try { edit(chat, edited.id, text, Source.kept(edited, text)) } catch (failed: CallFailed) { withContext(Dispatchers.Main) { writing.again(edited, text) }; throw failed } }
                     }
                 }
             },
         ) { bar ->
             val room = remember(bar, below, density) { object : PaddingValues {
-                override fun calculateTopPadding(): Dp = bar.calculateTopPadding()
+                override fun calculateTopPadding(): Dp = bar.calculateTopPadding() + above
                 override fun calculateBottomPadding(): Dp = with(density) { (high + below.getBottom(density)).toDp() } + 6.dp
                 override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 0.dp
                 override fun calculateRightPadding(layoutDirection: LayoutDirection) = 0.dp
             } }
-            Timeline(rows, room, list, actions)
+            Timeline(rows, room, list, actions, live = live)
+            if (pinned.isNotEmpty()) PinnedBar(account, chat, pinned, words, Modifier.padding(top = bar.calculateTopPadding()), { inline.act { pinMessage(chat, it, false) } }) { scope.launch { go(it) } }
         }
         lifted?.let { now ->
             val of = message(now.row)
-            MessageMenu(now, choices(now.row, of, listed, writing, account, scope, context, words, { doomed = it }) { about -> scope.launch { inline.attempt { way.go(Place.Chat(thread(chat, about))) } } }, { emoji, on -> inline.act { react(chat, now.row.id, emoji, on) } }) { list.release(); lifted = null }
+            MessageMenu(now, choices(now.row, of, listed, writing, core, deeds, account, scope, context, words, now.row.id in pinned, { doomed = it }, { selecting = it }, way) { about -> scope.launch { inline.attempt { way.go(Place.Chat(thread(chat, about))) } } }, { emoji, on -> inline.act { react(chat, now.row.id, emoji, on) } }) { list.release(); lifted = null }
         }
-        photo?.let { PhotoView(it) { photo = null } }
+        deeds.viewed?.let { (all, at) -> Viewer(core, deeds, all, at) { deeds.viewed = null } }
+        selecting?.let { SelectText(it) { selecting = null } }
     }
-    doomed?.let { message -> Question(words[R.string.delete_message], words[R.string.delete_message_under], words[R.string.delete], words[R.string.cancel], onNo = { doomed = null }) { doomed = null; inline.act { delete(chat, setOf(message.id)) } } }
+    deeds.asking?.let { (row, action) -> Question(action.confirm?.title?.ifBlank { null } ?: action.text, action.confirm?.text?.ifBlank { null }, action.confirm?.confirm_text?.ifBlank { null } ?: action.text, words[R.string.cancel], danger = action.style == MessageAction.Style.STYLE_DESTRUCTIVE, onNo = { deeds.asking = null }) { deeds.press(row, action) } }
+    deeds.alert?.let { alert -> Question(alert.title?.ifBlank { null }, alert.text, words[R.string.ok], null, danger = false, onNo = { deeds.alert = null }) { deeds.alert = null } }
+    doomed?.let { row -> Question(words[R.string.delete_message], words[R.string.delete_message_under], words[R.string.delete], words[R.string.cancel], onNo = { doomed = null }) { doomed = null; inline.act { delete(chat, row.ids.toSet()) } } }
 }
 
 @Composable
@@ -302,6 +325,11 @@ private fun under(inline: Core.State.SignedIn, chat: Long, listed: Listed, link:
     LaunchedEffect(here) { val new = here.mapTo(HashSet()) { it.person } - names.keys; if (new.isNotEmpty() && listed.person == null) names = names + account.users(new) }
     if (link == Link.Waiting) return words[R.string.offline] to false
     if (link == Link.Connecting) return words[R.string.connecting] to false
+    val sessions by account.sessions.collectAsStateWithLifecycle(); val states = sessions[chat].orEmpty().mapNotNull { it.state?.run_state }
+    if (AgentRunState.AGENT_RUN_STATE_STOPPING in states) return words[R.string.stopping] to true
+    if (AgentRunState.AGENT_RUN_STATE_WORKING in states) return words[R.string.working] to true
+    if (AgentRunState.AGENT_RUN_STATE_WAITING in states) return words[R.string.waits_for_you] to true
+    if (here.isNotEmpty() && here.all { it.action == ComposeAction.WORKING }) return (if (listed.person == null && here.size == 1) names[here[0].person]?.let { words.with(R.string.is_working, it.first_name?.trim()?.ifEmpty { null } ?: words.name(it)) } else null).let { it ?: words[R.string.working] } to true
     if (here.isNotEmpty()) return (if (listed.person != null) words[R.string.typing] else if (here.size == 1) names[here[0].person]?.let { words.with(R.string.is_typing, it.first_name?.trim()?.ifEmpty { null } ?: words.name(it)) } ?: words[R.string.typing] else words.count(R.plurals.are_typing, here.size)) to true
     // Where it belongs: a thread under a message to that chat, and any other to its space.
     val person = listed.person ?: return (listed.chat.parent_chat_id?.let { parent -> shown.lines.find { it.id == parent }?.title } ?: shown.spaces.find { it.id == listed.chat.space_id }?.name)?.let { it to false }
@@ -324,33 +352,110 @@ private fun ToNewest(shown: Boolean, new: Int, modifier: Modifier, onTap: () -> 
 }
 
 /** What can be done with a message. */
-private fun choices(row: MessageRow, message: Message?, chat: Listed?, writing: Writing, account: Account, scope: kotlinx.coroutines.CoroutineScope, context: Context, words: Words, delete: (Message) -> Unit, thread: (Message) -> Unit): List<Choice> = buildList {
-    val text = message?.message?.takeIf { it.isNotBlank() }
+private fun choices(
+    row: MessageRow, message: Message?, chat: Listed?, writing: Writing, core: Core, deeds: Deeds, account: Account, scope: CoroutineScope, context: Context, words: Words, pinned: Boolean, delete: (MessageRow) -> Unit, select: (String) -> Unit, way: Way, thread: (Message) -> Unit,
+): List<Choice> = buildList {
+    val text = message?.message?.takeIf { it.isNotBlank() }; val lines = row.keys()
     val copy = text?.let { Choice(words[R.string.copy], Icons.Copy) { copy(context, it) } }
     when (row.state) {
-        MessageRow.State.Failed -> { add(Choice(words[R.string.try_again], Icons.Retry) { scope.launch { quietly { account.retry(row.key) } } }); copy?.let(::add); add(Choice(words[R.string.delete], Icons.Trash, danger = true, apart = true) { scope.launch { quietly { account.discard(row.key) } } }) }
-        MessageRow.State.Sending -> { copy?.let(::add); add(Choice(words[R.string.dont_send], Icons.Close, danger = true) { scope.launch { quietly { account.discard(row.key) } } }) }
-        else -> if (message != null && row.id > 0) {
-            add(Choice(words[R.string.reply], Icons.Reply) { writing.reply(message) })
-            if (chat?.chat?.parent_message_id == null) add(Choice(words[R.string.reply_in_thread], Icons.Thread) { thread(message) })
+        MessageRow.State.Failed -> { add(Choice(words[R.string.try_again], Icons.Retry) { scope.launch { quietly { lines.forEach { account.retry(it) } } } }); copy?.let(::add); add(Choice(words[R.string.delete], Icons.Trash, danger = true, apart = true) { scope.launch { quietly { lines.forEach { account.discard(it) } } } }) }
+        MessageRow.State.Sending -> { copy?.let(::add); add(Choice(words[R.string.dont_send], Icons.Close, danger = true) { scope.launch { quietly { lines.forEach { account.discard(it) } } } }) }
+        else -> if (message != null) {
+            // The one that a thread is about is in another chat, so there is less to be done with it here.
+            val here = row.id > 0
+            if (here) add(Choice(words[R.string.reply], Icons.Reply) { writing.reply(message) })
+            if (here && chat?.chat?.parent_message_id == null) add(Choice(words[R.string.reply_in_thread], Icons.Thread) { thread(message) })
+            if (here) add(Choice(words[R.string.forward], Icons.Forward) { core.handed = Handed(forward = Forward(chat?.id ?: message.chat_id, row.ids, words.preview(message))); way.go(Place.Pick) })
             copy?.let(::add)
-            if (row.out && text != null && message.fwd_from == null) add(Choice(words[R.string.edit], Icons.Edit) { writing.edit(message) })
-            if (row.out) add(Choice(words[R.string.delete], Icons.Trash, danger = true, apart = true) { delete(message) })
+            text?.let { add(Choice(words[R.string.select_text], Icons.Select) { select(it) }) }
+            val file = row.files.singleOrNull()?.let { deeds.thing(it.key) }; val picture = row.pictures.singleOrNull()?.takeIf { !it.sticker }
+            if (picture != null) { add(Choice(words[R.string.save_to_phone], Icons.Save) { deeds.save(picture) }); add(Choice(words[R.string.share], Icons.Share) { deeds.share(picture) }) }
+            else if (row.pictures.size > 1) add(Choice(words[R.string.save_to_phone], Icons.Save) { deeds.save(row.pictures) })
+            else if (file != null) {
+                if (file.kind == Thing.Kind.Voice) { val next = when (core.sound.speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }; add(Choice(words.with(R.string.speed, "%s".format(words.locale, if (next % 1 == 0f) "${next.toInt()}" else "$next")), Icons.Speed) { core.sound.speed(next) }) }
+                add(Choice(words[R.string.save_to_phone], Icons.Save) { deeds.save(file) }); add(Choice(words[R.string.share], Icons.Share) { deeds.share(file) })
+            }
+            if (here) add(Choice(words[if (pinned) R.string.unpin_message else R.string.pin_message], if (pinned) Icons.Unpin else Icons.Pin) { deeds.pin(row.id, !pinned) })
+            if (here && row.out && text != null && message.fwd_from == null) add(Choice(words[R.string.edit], Icons.Edit) { writing.edit(message) })
+            // Outside of a space anyone can take a message away, as the server sees it.
+            if (here && (row.out || chat != null && chat.chat.space_id == null)) add(Choice(words[R.string.delete], Icons.Trash, danger = true, apart = true) { delete(row) })
         }
+    }
+}
+
+/** The messages that are pinned in the chat, one at a time, the newest first. A tap goes to it, and the next tap to the one before. */
+@Composable
+private fun PinnedBar(account: Account, chat: Long, ids: List<Long>, words: Words, modifier: Modifier, unpin: (Long) -> Unit, onGo: (Long) -> Unit) {
+    val all = ids.sortedDescending(); var at by remember(all) { mutableIntStateOf(0) }; val id = all[at.coerceIn(all.indices)]; val colors = Inline.colors
+    val messages by produceState(emptyMap<Long, Message?>(), all) { quietly { value = account.quoted(chat, all.toSet()) } }
+    Row(modifier.padding(horizontal = 12.dp).fillMaxWidth().height(PINNED).floating(RoundedCornerShape(16.dp)).tap(RoundedCornerShape(16.dp), label = words[R.string.open]) { onGo(id); at = (at + 1) % all.size }.padding(start = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Icon(Icons.Pin, null, size = 18.dp, color = colors.accent)
+        Column(Modifier.weight(1f)) {
+            Text(words[R.string.pinned_message] + if (all.size > 1) "  ${at + 1}/${all.size}" else "", style = Type.tiny, color = colors.accent, lines = 1)
+            Text(if (id in messages) messages[id]?.let { words.preview(it) } ?: words[R.string.deleted_message] else "", style = Type.small, lines = 1)
+        }
+        Box(Modifier.size(PINNED).tap(CircleShape) { unpin(id) }.semantics { contentDescription = words[R.string.unpin_message] }, Alignment.Center) { Icon(Icons.Close, null, size = 16.dp, color = colors.quiet) }
+    }
+}
+
+/** Those who can be mentioned with what is written after the @: people of the thread, then others that can be brought in. */
+@Composable
+private fun mentions(account: Account, chat: Long, listed: Listed?, writing: Writing): List<Mentioned> {
+    val asked = writing.mentioning; var all by remember(chat) { mutableStateOf(emptyList<Mentioned>()) }
+    LaunchedEffect(asked, listed?.person == null) {
+        // Between two people everything is said to the other one.
+        if (asked == null || listed == null || listed.person != null) { all = emptyList(); return@LaunchedEffect }
+        val everyone = listed.chat.is_public == true && listed.chat.parent_chat_id == null; val me = account.self.filterNotNull().first().id; var inside = account.members(chat)
+        fun fits(user: User) = user.id != me && !user.username.isNullOrBlank() && (user.username!!.startsWith(asked, ignoreCase = true) || user.fullName().split(' ').any { it.startsWith(asked, ignoreCase = true) })
+        fun show(others: List<User>) { val here = inside.orEmpty().map { it.person }; val names = here.mapTo(HashSet()) { it.id }; all = (here.filter(::fits).map { Mentioned(it, true) } + others.filter { it.id !in names && fits(it) }.distinctBy { it.id }.map { Mentioned(it, everyone) }).take(12) }
+        val known = account.chats.first().mapNotNull { it.person }; show(known)
+        if (inside == null) { quietly { inside = account.askMembers(chat) }; show(known) }
+        if (asked.isNotEmpty()) { delay(250); quietly { val found = account.people(asked); show(known + found) } }
+    }
+    return all
+}
+
+/** What the plus beside the field offers. None of it needs a permission: the phone's own apps do the picking. */
+@Composable
+private fun attachments(core: Core, words: Words, pick: (Uri, Picked.How) -> Unit): List<Choice> {
+    val context = LocalContext.current; var camera by rememberSaveable { mutableStateOf<String?>(null) }; val scope = rememberCoroutineScope()
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(TOGETHER)) { all -> all.forEach { pick(it, Picked.How.Look) } }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { all -> all.take(TOGETHER).forEach { pick(it, Picked.How.File) } }
+    val photo = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> val from = camera; camera = null; if (taken && from != null) pick(Uri.parse(from), Picked.How.Camera) }
+    fun open(launch: () -> Unit) { try { launch() } catch (_: ActivityNotFoundException) { scope.launch { core.notices.show(words[R.string.no_app]) } } }
+    return listOf(
+        Choice(words[R.string.photos_videos], Icons.Photo) { open { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } },
+        Choice(words[R.string.camera], Icons.Camera) { open { val to = FileProvider.getUriForFile(context, "${context.packageName}.files", core.attach.camera()); camera = "$to"; photo.launch(to) } },
+        Choice(words[R.string.files], Icons.File) { open { files.launch(arrayOf("*/*")) } },
+    )
+}
+
+/** The words of a message by themselves, to take a part of them. */
+@Composable
+private fun SelectText(text: String, onClose: () -> Unit) {
+    val words = LocalWords.current; BackHandler(onBack = onClose)
+    Box(Modifier.fillMaxSize().background(Inline.colors.background)) {
+        SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(horizontal = 20.dp).padding(top = 68.dp, bottom = 24.dp)) { Text(text) }
+        RoundButton(Icons.Close, words[R.string.close], Modifier.safeDrawingPadding().padding(12.dp), onTap = onClose)
     }
 }
 
 fun copy(context: Context, text: String) = context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, text))
 
-/** Only web pages and mails: whoever wrote the message picked the address. */
-fun open(context: Context, address: String) {
-    if (listOf("https://", "http://", "mailto:").none { address.startsWith(it, ignoreCase = true) }) return
-    try { context.startActivity(Intent(if (address.startsWith("mailto:", ignoreCase = true)) Intent.ACTION_SENDTO else Intent.ACTION_VIEW, Uri.parse(address))) } catch (_: ActivityNotFoundException) {}
+/** Only web pages and mails: whoever wrote the message picked the address. False: nothing opened. */
+fun open(context: Context, address: String): Boolean {
+    if (listOf("https://", "http://", "mailto:").none { address.startsWith(it, ignoreCase = true) }) return false
+    return try { context.startActivity(Intent(if (address.startsWith("mailto:", ignoreCase = true)) Intent.ACTION_SENDTO else Intent.ACTION_VIEW, Uri.parse(address).normalizeScheme())); true } catch (_: ActivityNotFoundException) { false }
 }
 
 /** For what needs no answer on screen: it is done again when the reason for it comes up again. */
 suspend fun quietly(work: suspend () -> Unit): Boolean = try { work(); true } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
 
+private val PINNED = 48.dp
+/** What an agent does that can be ended. */
+private val BUSY = setOf(AgentRunState.AGENT_RUN_STATE_WORKING, AgentRunState.AGENT_RUN_STATE_WAITING, AgentRunState.AGENT_RUN_STATE_STOPPING)
+/** Photos or files that are picked at once. */
+private const val TOGETHER = 10
 private const val PAGE = 60
 private const val FEW = 30
 private const val MOST_NEW = 400

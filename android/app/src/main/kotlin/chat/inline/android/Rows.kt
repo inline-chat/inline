@@ -3,21 +3,24 @@ package chat.inline.android
 import chat.inline.core.data.Line
 import chat.inline.core.data.Lines
 import chat.inline.core.data.Sending
-import chat.inline.protocol.Block
-import chat.inline.protocol.BlockList
-import chat.inline.protocol.BlockText
 import chat.inline.protocol.Message
+import chat.inline.protocol.MessageAction
 import chat.inline.protocol.MessageEntity
+import chat.inline.protocol.MessageFwdHeader
 import chat.inline.protocol.Photo
+import chat.inline.protocol.UrlPreview
 import chat.inline.protocol.User
 import chat.inline.timeline.Attached
+import chat.inline.timeline.Card
 import chat.inline.timeline.Mark
 import chat.inline.timeline.Picture
 import chat.inline.timeline.Piece
+import chat.inline.timeline.Press
 import chat.inline.timeline.Quote
 import chat.inline.timeline.Reaction
 import chat.inline.timeline.Replies
 import chat.inline.timeline.Row
+import chat.inline.timeline.Voice
 import java.time.LocalDate
 import kotlin.math.abs
 
@@ -34,11 +37,13 @@ data class Around(
     /** The message that the thread is about. */
     val about: Message? = null,
     val today: LocalDate = LocalDate.now(),
+    /** What someone opened or closed by hand in what agents write, by the key of the row. */
+    val open: Map<Long, Map<Int, Boolean>> = emptyMap(),
 )
 
 /** Makes the list's rows out of messages, newest first. For one list at a time: it keeps what it made for the next time. */
 class Rows(private val words: Words) {
-    private class Made(val message: Message, val pieces: List<Piece>)
+    private class Made(val message: Message, val open: Map<Int, Boolean>?, val pieces: List<Piece>)
     private var made = HashMap<Long, Made>()
 
     fun of(lines: Lines, around: Around): List<Row> {
@@ -49,41 +54,53 @@ class Rows(private val words: Words) {
             val a = all.getOrNull(newer)?.message ?: return false; val b = all.getOrNull(older)?.message ?: return false
             return a.from_id == b.from_id && days[newer] == days[older] && abs(a.date - b.date) <= TOGETHER && newer != new && notice(a) == null && notice(b) == null
         }
-        all.forEachIndexed { i, line ->
-            val message = line.message; val day = words.day(days[i], around.today)
-            val notice = notice(message)
-            out += if (notice != null) Row(line.key, kind = Row.Kind.Note, id = message.id, time = notice, day = day) else {
-                val same = before[line.key]?.takeIf { it.message === message } ?: Made(message, pieces(message)); made[line.key] = same
-                row(line, same.pieces, around, first = !together(i, i + 1), last = !together(i - 1, i), day)
+        var i = 0
+        while (i < all.size) {
+            val line = all[i]; val message = line.message; val day = words.day(days[i], around.today); val notice = notice(message); var end = i
+            if (notice != null) out += Row(line.key, kind = Row.Kind.Note, id = message.id, time = notice, day = day)
+            else {
+                // Photos and files that were sent together are one row. Each is a message of its own, and more can still come.
+                val group = message.grouped_id?.takeIf { it != 0L && message.fits() }
+                if (group != null) while (end + 1 < all.size && end - i < MOST - 1 && end != new && days[end + 1] == days[i] && all[end + 1].message.let { it.grouped_id == group && it.from_id == message.from_id && it.fits() }) end++
+                val items = (end downTo i).map { all[it] }
+                val pieces = items.map { one ->
+                    val open = around.open[one.key]; val same = before[one.key]?.takeIf { it.message === one.message && it.open == open } ?: Made(one.message, open, pieces(one.message, open.orEmpty())); made[one.key] = same; same.pieces
+                }
+                out += row(items, pieces.singleOrNull() ?: pieces.flatten(), around, first = !together(end, end + 1), last = !together(i - 1, i), day)
             }
-            if (i == new) out += Row(-1, kind = Row.Kind.Unread, time = words[R.string.new_messages], day = day)
+            if (new != null && new in i..end) out += Row(-1, kind = Row.Kind.Unread, time = words[R.string.new_messages], day = day)
             // Someone's clock can be wrong, and then a day comes twice.
-            if (if (i == all.size - 1) lines.complete else days[i] != days[i + 1]) out += Row((-10 - days[i].toEpochDay()).let { if (keys.add(it)) it else -(1L shl 40) - message.id }, kind = Row.Kind.Day, time = day, day = day)
+            if (if (end == all.size - 1) lines.complete else days[end] != days[end + 1]) out += Row((-10 - days[end].toEpochDay()).let { if (keys.add(it)) it else -(1L shl 40) - all[end].message.id }, kind = Row.Kind.Day, time = day, day = day)
+            i = end + 1
         }
         around.about?.takeIf { lines.complete }?.let { message ->
-            val line = Line(-2, message)
             out += Row(-3, kind = Row.Kind.Note, time = words[if (all.isEmpty()) R.string.no_replies else R.string.replies_begin])
             // It is in another chat, where all that can be done with it is.
-            out += row(line, pieces(message), around, first = true, last = true, words.day(words.times.date(message.date), around.today)).copy(id = 0, quote = null, replies = null, reactions = emptyList())
+            out += row(listOf(Line(ABOUT, message)), pieces(message, around.open[ABOUT].orEmpty()), around, first = true, last = true, words.day(words.times.date(message.date), around.today)).copy(id = 0, ids = emptyList(), quote = null, replies = null, reactions = emptyList(), buttons = emptyList())
         }
         return out
     }
 
     private fun notice(message: Message) = message.service_message?.let(words::notice)
 
-    private fun row(line: Line, pieces: List<Piece>, around: Around, first: Boolean, last: Boolean, day: String): Row {
-        val message = line.message; val mine = message.out_ || message.from_id == around.me; val named = !mine && !around.direct; val user = around.people[message.from_id]
+    /** [items]: the messages that make up the row, the oldest first. What can be done with a message is done with the one that has the words, or else with the first. */
+    private fun row(items: List<Line>, pieces: List<Piece>, around: Around, first: Boolean, last: Boolean, day: String): Row {
+        val line = items.first(); val message = (items.find { !it.message.message.isNullOrBlank() } ?: line).message; val mine = message.out_ || message.from_id == around.me; val named = !mine && !around.direct; val user = around.people[message.from_id]
+        val sending = if (items.any { it.sending == Sending.Failed }) Sending.Failed else items.firstNotNullOfOrNull { it.sending }; val from = line.message.fwd_from?.let { forwarded(it, around) }
         return Row(
-            line.key, mine, pieces, time(message), id = message.id,
+            line.key, mine, if (from == null) pieces else listOf(from) + pieces, time(items.last().message), id = if (sending == null) message.id else 0,
             // While a name is on its way its place is kept: without one, the message would seem to be from whoever wrote the one before.
             sender = if (named && first) user?.let(words::name) ?: " " else null, face = if (named) user?.face() ?: Unknown else null, first = first, last = last, day = day,
-            state = if (!mine) null else when (line.sending) { null -> Row.State.Sent; Sending.OnItsWay -> Row.State.Sending; Sending.Failed -> Row.State.Failed },
-            unsent = when (line.sending) { null -> null; Sending.OnItsWay -> words[R.string.sending]; Sending.Failed -> words[R.string.failed_to_send] },
-            quote = message.reply_to_msg_id?.let { quote(it, message, around) }, picture = picture(message), file = file(message), reactions = reactions(message, around),
+            state = if (!mine) null else when (sending) { null -> Row.State.Sent; Sending.OnItsWay -> Row.State.Sending; Sending.Failed -> Row.State.Failed },
+            unsent = when (sending) { null -> null; Sending.OnItsWay -> words[R.string.sending]; Sending.Failed -> words[R.string.failed_to_send] },
+            quote = line.message.reply_to_msg_id?.let { quote(it, line.message, around) }, pictures = items.mapNotNull { picture(it.message, it.key) }, files = items.mapNotNull { file(it.message, it.key) }, cards = items.flatMap { cards(it.message, around) }, buttons = buttons(message),
+            reactions = reactions(message, around),
             replies = message.replies?.takeIf { it.reply_count > 0 }?.let { r -> Replies(r.chat_id, words.count(R.plurals.replies, r.reply_count), faces = r.recent_replier_user_ids.take(3).mapNotNull { around.people[it]?.face() }, new = r.has_unread) },
-            here = line.key != message.id,
+            here = line.key != line.message.id, ids = items.map { it.message.id }.filter { it > 0 },
         )
     }
+
+    private fun forwarded(from: MessageFwdHeader, around: Around): Piece = Piece(around.people[from.from_id]?.let { words.with(R.string.forwarded_from, words.name(it)) } ?: words[R.string.forwarded], Piece.Kind.Small)
 
     private fun time(message: Message): String { val time = words.times.time(message.date); return message.via?.name?.ifBlank { null }?.let { words.with(R.string.via, it, time) } ?: time }
 
@@ -98,38 +115,60 @@ class Rows(private val words: Words) {
         Reaction(emoji, all.size, all.any { it.user_id == around.me }, if (all.size <= 3) all.mapNotNull { around.people[it.user_id]?.face() }.takeIf { it.size == all.size }.orEmpty() else emptyList())
     }
 
-    private fun picture(message: Message): Picture? {
+    private fun picture(message: Message, key: Long): Picture? {
         val media = message.media ?: return null; val video = media.video?.video; val photo = media.photo?.photo ?: video?.photo ?: return null
         val size = photo.best() ?: return null
-        return Picture(photo, size.w, size.h, words.attached(message).orEmpty(), video?.takeIf { it.duration > 0 }?.let { words.length(it.duration) }, video?.cdn_url?.takeIf(::web))
+        return Picture(Owned(photo, message.whose()), size.w, size.h, words.attached(message).orEmpty(), video?.takeIf { it.duration > 0 }?.let { words.length(it.duration) }, key, video = video != null, sticker = message.is_sticker == true && video == null)
     }
 
-    private fun file(message: Message): Attached? {
+    private fun file(message: Message, key: Long): Attached? {
         val media = message.media ?: return null
-        media.document?.document?.let { return Attached(it.file_name.ifBlank { words[R.string.file] }, words.size(it.size), it.cdn_url?.takeIf(::web)) }
-        media.voice?.voice?.let { return Attached(words[R.string.voice], words.length(it.duration), it.cdn_url?.takeIf(::web), voice = true) }
+        media.document?.document?.let { return Attached(it.file_name.ifBlank { words[R.string.file] }, words.size(it.size), key) }
+        media.voice?.voice?.let { return Attached(words[R.string.voice], words.length(it.duration), key, Voice(it.duration, it.waveform.toByteArray().map { level -> (level.toInt() and 0xFF) / 255f })) }
         // A video without a first picture.
-        media.video?.video?.takeIf { it.photo?.best() == null }?.let { return Attached(words[R.string.video], words.length(it.duration), it.cdn_url?.takeIf(::web)) }
+        media.video?.video?.takeIf { it.photo?.best() == null }?.let { return Attached(words[R.string.video], words.length(it.duration), key) }
         return null
     }
 
-    private fun pieces(message: Message): List<Piece> {
-        val text = message.message.orEmpty(); val marks = marks(message).let { it + written(text, it) }; val media = message.media
-        val from = listOfNotNull(message.fwd_from?.let { Piece(words[R.string.forwarded], Piece.Kind.Small) })
-        // A kind of block this version can't show yet: the text has everything the sender wrote in words.
-        val written = message.block_content?.blocks?.takeIf { it.isNotEmpty() }?.let { Pieces(text, marks).all(it) } ?: if (text.isEmpty()) emptyList() else listOf(Piece(text, marks = marks))
-        if (written.isNotEmpty()) return from + written
-        if (media?.nudge != null) return from + Piece("👋")
-        return from + if (picture(message) != null || file(message) != null) emptyList() else listOf(Piece(words[R.string.unknown_content], Piece.Kind.Small))
+    /** What links lead to, and tasks that were made of the message. */
+    private fun cards(message: Message, around: Around): List<Card> = message.attachments?.attachments.orEmpty().mapNotNull { one ->
+        one.external_task?.let { task ->
+            val who = around.people[task.assigned_user_id]?.let { it.first_name?.trim()?.ifEmpty { null } ?: words.name(it) } ?: return@mapNotNull null
+            return@mapNotNull Card(task.url.takeIf(::web), task.title.ifBlank { task.number }, words.with(if (task.application.equals("linear", ignoreCase = true)) R.string.made_issue else R.string.will_do, who), task = true)
+        }
+        val page = one.url_preview ?: return@mapNotNull null; val photo = page.photo ?: page.media?.photo ?: page.media?.video?.photo; val size = photo?.best(); val video = page.media_type == UrlPreview.MediaType.MEDIA_TYPE_VIDEO; val length = page.duration?.takeIf { it > 0 }?.let { words.length(it.toInt()) }
+        val about = page.description?.replace(Regex("\\s+"), " ")?.trim()?.take(110)?.ifEmpty { null }; val site = page.site_name?.ifBlank { null } ?: page.display_url?.ifBlank { null } ?: page.provider?.ifBlank { null }
+        val title = page.title?.replace(Regex("\\s+"), " ")?.trim()?.ifEmpty { null } ?: page.author?.ifBlank { null } ?: about ?: page.url
+        Card(page.url?.takeIf(::web), title, listOfNotNull(site, length, about.takeIf { it != title }).joinToString(" • ").ifEmpty { null }, size?.let { Picture(Owned(photo, message.whose()), it.w, it.h, words[R.string.photo], length, video = video) }, large = page.layout?.let { it.has_large_media && it.show_large_media } ?: video)
     }
 
-    private companion object { const val TOGETHER = 300L }
+    /** Only those that this version knows how to press. */
+    private fun buttons(message: Message): List<List<Press>> = message.actions?.rows.orEmpty().take(8).map { row ->
+        row.actions.filter { it.action_id.isNotBlank() && it.text.isNotBlank() && (it.callback != null || it.copy_text != null || it.open_url != null || it.open_link != null || it.compose != null) }.take(8).map {
+            Press(it.action_id, it.text.trim(), it.subtitle?.trim()?.ifEmpty { null }, when (it.style) { MessageAction.Style.STYLE_PRIMARY -> Press.Look.Main; MessageAction.Style.STYLE_DESTRUCTIVE -> Press.Look.Danger; else -> Press.Look.Plain })
+        }
+    }.filter { it.isNotEmpty() }
+
+    private fun pieces(message: Message, open: Map<Int, Boolean>): List<Piece> {
+        val text = message.message.orEmpty(); val marks = marks(message).let { it + written(text, it) }; val media = message.media
+        val written = message.block_content?.blocks?.takeIf { it.isNotEmpty() }?.let { Blocks(text, marks, words, message.whose(), open).all(it) }?.ifEmpty { null } ?: if (text.isEmpty()) emptyList() else listOf(Piece(text, marks = marks))
+        if (written.isNotEmpty()) return written
+        if (media?.nudge != null) return listOf(Piece("👋"))
+        return if (picture(message, 0) != null || file(message, 0) != null) emptyList() else listOf(Piece(words[R.string.unknown_content], Piece.Kind.Small))
+    }
+
+    companion object { private const val TOGETHER = 300L; private const val MOST = 10; /** The key of the row with the message that a thread is about. */ const val ABOUT = -2L }
 }
+
+internal fun Message.whose() = Whose.Message(chat_id, id)
+
+/** It can stand beside others that were sent with it. */
+private fun Message.fits() = is_sticker != true && (media?.photo != null || media?.video != null || media?.document != null)
 
 /** The largest one there is. */
 fun Photo.best() = sizes.filter { it.cdn_url != null && it.w > 0 && it.h > 0 }.maxByOrNull { it.w.toLong() * it.h }
 
-private fun web(address: String) = address.startsWith("https://") || address.startsWith("http://")
+private fun web(address: String) = address.startsWith("https://", ignoreCase = true) || address.startsWith("http://", ignoreCase = true)
 
 private fun marks(message: Message): List<Mark> = message.entities?.entities.orEmpty().mapNotNull {
     val kind = when (it.type) {
@@ -159,44 +198,13 @@ private fun written(text: String, marks: List<Mark>): List<Mark> = WEB.findAll(t
 private const val INSIDE = "[^\\s<>\\[\\]{}。、，！？；：「」『』（）“”«»‹›]"
 private val WEB = Regex("(?<![A-Za-z0-9_])https?://$INSIDE*[\\p{L}\\p{N}/]$INSIDE*", RegexOption.IGNORE_CASE)
 
-/** Where a tap goes. Whoever wrote the message picks the address, so it can only be a web page or a mail. */
+/** Where a tap goes. Whoever wrote the message picks the address, so it can only be a web page or a mail, or something in the app that says itself what it is. */
 private fun address(entity: MessageEntity, text: String): String? = when (entity.type) {
-    MessageEntity.Type.TYPE_URL -> if ("://" in text) text else "https://$text"
-    MessageEntity.Type.TYPE_TEXT_URL -> entity.text_url?.url
-    MessageEntity.Type.TYPE_EMAIL -> "mailto:$text"
-    else -> null
-}?.takeIf { address -> listOf("https://", "http://", "mailto:").any { address.startsWith(it, ignoreCase = true) } }
-
-/** Blocks name ranges of the message's text, counted the way Kotlin counts. */
-private class Pieces(private val text: String, private val marks: List<Mark>) {
-    private val out = ArrayList<Piece>()
-
-    /** Null when there is a block among them that can't be shown. */
-    fun all(blocks: List<Block>): List<Piece>? = if (blocks.all { add(it, 0, null, false) }) out else null
-
-    private fun add(block: Block, depth: Int, lead: String?, quoted: Boolean): Boolean {
-        val body = if (quoted) Piece.Kind.Quote else Piece.Kind.Body
-        when {
-            block.paragraph != null -> add(block.paragraph!!, body, depth, lead)
-            block.heading != null -> add(block.heading!!.text, Piece.Kind.Title, depth, lead)
-            block.code != null -> add(block.code!!.text, Piece.Kind.Code, depth, null)
-            block.footer != null -> add(block.footer!!, Piece.Kind.Small, depth, lead)
-            block.separator != null -> Unit
-            block.quote != null -> return block.quote!!.children.all { add(it, depth, null, true) }
-            block.list != null -> return add(block.list!!, depth, quoted)
-            else -> return false
-        }
-        return true
-    }
-
-    private fun add(list: BlockList, depth: Int, quoted: Boolean): Boolean = list.items.withIndex().all { (i, item) ->
-        val lead = when { item.checked != null -> if (item.checked!!) "☑" else "☐"; list.kind == BlockList.Kind.KIND_ORDERED -> "${(list.start ?: 1) + i}."; else -> "•" }
-        item.children.withIndex().all { (j, child) -> add(child, depth + if (child.list != null) 1 else 0, if (j == 0) lead else null, quoted) }
-    }
-
-    private fun add(range: BlockText?, kind: Piece.Kind, depth: Int, lead: String?) {
-        val start = (range?.offset ?: 0).coerceIn(0, text.length.toLong()).toInt(); val end = (start + (range?.length ?: 0)).coerceIn(0, text.length.toLong()).toInt()
-        val own = marks.mapNotNull { mark -> mark.copy(start = maxOf(mark.start, start) - start, end = minOf(mark.end, end) - start).takeIf { it.start < it.end && !(kind == Piece.Kind.Code && (it.kind == Mark.Kind.Code || it.kind == Mark.Kind.Link)) } }
-        out += Piece(text.substring(start, end), kind, own, lead, depth)
-    }
+    MessageEntity.Type.TYPE_MENTION -> entity.mention?.user_id?.let { "$PERSON$it" }
+    MessageEntity.Type.TYPE_THREAD -> entity.thread?.chat_id?.let { "$CHAT$it" }
+    MessageEntity.Type.TYPE_THREAD_TITLE -> entity.thread_title?.let { "$THREAD${it.space_id}:${it.title}" }
+    // It goes into the field and isn't sent by itself: many of them want to know more.
+    MessageEntity.Type.TYPE_BOT_COMMAND -> "$SAY$text "
+    MessageEntity.Type.TYPE_PHONE_NUMBER, MessageEntity.Type.TYPE_CODE -> "$COPY$text"
+    else -> when (entity.type) { MessageEntity.Type.TYPE_URL -> if ("://" in text) text else "https://$text"; MessageEntity.Type.TYPE_TEXT_URL -> entity.text_url?.url; MessageEntity.Type.TYPE_EMAIL -> "mailto:$text"; else -> null }?.takeIf { address -> web(address) || address.startsWith("mailto:", ignoreCase = true) }
 }
