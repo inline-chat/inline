@@ -167,6 +167,7 @@ export function ChatPane(props: ChatPaneProps) {
       toast: (toast) => void shell.toasts.show({ duration: 4000, ...toast }),
       downloads: shell.downloads,
       forms: shell.forms,
+      playback: shell.playback,
       ...(shell.mediaViewer
         ? {
             openMedia: (input, sources) =>

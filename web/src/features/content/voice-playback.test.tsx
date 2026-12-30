@@ -3,37 +3,12 @@ import type { MessageRow } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createContentEnv } from "./env"
+import { FakeAudio } from "./fake-audio"
 import { MessageContent } from "./MessageContent"
 import type { MediaSource, MediaSourceState } from "./sources"
 import { pauseVoice, type VoiceNote, VoicePlayback } from "./voice-playback"
-
-/** An `<audio>` that does what the test says. */
-class FakeAudio extends EventTarget {
-  src = ""
-  currentTime = 0
-  duration = Number.NaN
-  paused = true
-  plays = 0
-  play(): Promise<void> {
-    this.plays += 1
-    this.paused = false
-    return Promise.resolve()
-  }
-  pause(): void {
-    if (this.paused) return
-    this.paused = true
-    this.dispatchEvent(new Event("pause"))
-  }
-  fire(type: string): void {
-    this.dispatchEvent(new Event(type))
-  }
-  at(seconds: number): void {
-    this.currentTime = seconds
-    this.fire("timeupdate")
-  }
-}
 
 const playbacks: VoicePlayback[] = []
 const setup = () => {
@@ -245,6 +220,38 @@ describe("VoicePlayback", () => {
     expect([audios[1]?.src, audios[1]?.currentTime, audios[1]?.paused]).toEqual(["blob:server", 5, false])
     audios[1]!.fire("playing")
     expect([playback.statusOf(landed.key), sent.log.held]).toEqual(["playing", 0])
+  })
+})
+
+describe("rows on screen", () => {
+  it("says whether a note's row can be seen, in any pane, and not once it is gone", () => {
+    let report: (entries: { target: Element; isIntersecting: boolean }[]) => void = () => {}
+    const watched = new Set<Element>()
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: typeof report) {
+          report = callback
+        }
+        observe = (element: Element) => void watched.add(element)
+        unobserve = (element: Element) => void watched.delete(element)
+        disconnect() {}
+      },
+    )
+    const { playback } = setup()
+    const [here, beside] = [document.createElement("div"), document.createElement("div")]
+    const leave = playback.row("7:1").attach(here)
+    const leaveBeside = playback.row("7:1").attach(beside)
+    expect(playback.isOnScreen("7:1")).toBe(false)
+    report([here, beside].map((target) => ({ target, isIntersecting: true })))
+    expect([playback.isOnScreen("7:1"), playback.isOnScreen("7:2")]).toEqual([true, false])
+    leave()
+    expect(playback.isOnScreen("7:1")).toBe(true)
+    report([{ target: beside, isIntersecting: false }])
+    expect(playback.isOnScreen("7:1")).toBe(false)
+    leaveBeside()
+    expect(watched.size).toBe(0)
+    vi.unstubAllGlobals()
   })
 })
 

@@ -24,6 +24,7 @@ import type { ToastTone } from "@inline/ui"
 import type { Destination, OpenIntent } from "@inline/view"
 import type { ActionHandle } from "@inline/view/features"
 import { createContentEnv, type ContentEnv, type FormAnswers, type MediaSources, type OpenMediaInput, type RowDownloads } from "../content"
+import type { VoicePlayback } from "../content/voice-playback"
 import { contentHandlers, contentNames } from "./content-handlers"
 import type { ConfirmRequest } from "./message-actions"
 
@@ -72,12 +73,15 @@ export type ChatContentOptions = {
   readonly forms?: FormAnswers
   /** The session's file downloads. */
   readonly downloads?: RowDownloads
+  /** The session's voice player: a note goes on when its chat is left. Default: one that ends with this content. */
+  readonly playback?: VoicePlayback
 }
 
 export class ChatContent {
   /** The list's content environment: the same object for the pane's life. */
   readonly env: ContentEnv
   readonly #visibility: ContentVisibility | undefined
+  readonly #ownPlayback: VoicePlayback | undefined
   #scroller: Element | undefined
   #detachVisibility: Dispose | undefined
   #disposed = false
@@ -91,7 +95,9 @@ export class ChatContent {
       downloads: options.downloads,
       ...(options.forms ? { forms: options.forms } : {}),
       ...(sources ? { sources } : {}),
+      ...(options.playback ? { playback: options.playback } : {}),
     })
+    this.#ownPlayback = options.playback ? undefined : this.env.playback
     this.#visibility = sources?.createVisibility?.()
   }
 
@@ -105,8 +111,6 @@ export class ChatContent {
     this.#scroller = element
     this.#detachVisibility = this.#visibility?.attach(element)
     return () => {
-      // The chat's list left the pane, and with it the controls of a voice note that plays.
-      this.env.playback.stop()
       if (this.#scroller !== element) return
       this.#scroller = undefined
       this.#detachVisibility?.()
@@ -120,6 +124,6 @@ export class ChatContent {
     this.#detachVisibility?.()
     this.#visibility?.dispose()
     this.env.previews.dispose()
-    this.env.playback.dispose()
+    this.#ownPlayback?.dispose()
   }
 }

@@ -11,12 +11,12 @@
  *
  * Per session it also owns: the find commands (Mod+F, Mod+G, Mod+Shift+G)
  * acting on the focused pane's `ChatFind`; the media layer; the attachments
- * (`SessionAttachments`); the file downloads; and the media viewer
- * (`MediaViewerHost`).
+ * (`SessionAttachments`); the file downloads; the voice player with the small
+ * player's state (`NowPlaying`); and the media viewer (`MediaViewerHost`).
  */
 
 import type { ChatID } from "@inline/ids"
-import { computed, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { SplitViewController, ToastQueue, type SplitViewState } from "@inline/ui"
 import {
   closePageCommand,
@@ -48,6 +48,8 @@ import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import type { ChatCandidate } from "@inline/view/quick-search"
 import { FolderEditor } from "../features/sidebar/folder-editor"
+import { VoicePlayback } from "../features/content/voice-playback"
+import { NowPlaying } from "../features/now-playing/now-playing"
 import { SidebarHandle } from "../features/sidebar/handle"
 import type { SidebarTypingSource } from "../features/sidebar/activity"
 import type { SidebarOpenEvent } from "../features/sidebar/sidebar-controller"
@@ -192,6 +194,10 @@ export class ShellModel {
   readonly downloads: FileDownloads
   /** What is typed in bots' forms: it outlives the chat's view, not the page. */
   readonly forms: FormAnswers
+  /** The session's voice player: a voice message plays on when its chat is left. */
+  readonly playback = new VoicePlayback()
+  /** What the small player shows while the message that plays is not on screen. */
+  readonly nowPlaying: NowPlaying
   /** The media viewer (its chunk loads on the first photo opened). */
   readonly mediaViewer: MediaViewerHost | undefined
   /** Emoji for this account: the reaction picker, the composer's `:` list and button, recents. */
@@ -332,6 +338,11 @@ export class ShellModel {
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
     })
     this.forms = new FormAnswers(formGone(options.session))
+    this.nowPlaying = new NowPlaying({
+      playback: this.playback,
+      session: this.session,
+      save: (rowId, media, where) => void this.downloads.start(rowId, media, where),
+    })
     const viewerChunk = options.mediaViewerChunk
     this.mediaViewer = viewerChunk
       ? new MediaViewerHost(viewerChunk, options.keyboard, {
@@ -352,6 +363,10 @@ export class ShellModel {
 
     let wasSettings = this.settingsOpen.peek()
     this.#detach.push(
+      // Signing out, or the data cannot be used: what plays has no controls there.
+      effect(() => {
+        if (this.surface.get().kind === "screen") untracked(() => this.playback.stop())
+      }),
       this.messageActions.attach(),
       registerFindCommands(options.session.registry, {
         target: this.findTarget,
@@ -839,6 +854,8 @@ export class ShellModel {
     this.folderEditor.dispose()
     this.mentionPeople.dispose()
     this.mediaViewer?.dispose()
+    this.nowPlaying.dispose()
+    this.playback.dispose()
     this.attachments.dispose()
     this.downloads.dispose()
     this.forms.dispose()

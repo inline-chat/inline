@@ -283,6 +283,8 @@ const styles = stylex.create({
     gap: space.md,
     flexShrink: 0,
     blockSize: size.toolbar,
+    // The small player's slim bar goes in this room (`SettingsPage`).
+    marginBlockEnd: "var(--pane-bar, 0px)",
     paddingInline: space.md,
     userSelect: "none",
   },

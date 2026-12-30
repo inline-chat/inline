@@ -19,6 +19,7 @@ import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "./focus"
 import { BackIcon, BellIcon, ChevronIcon, GearIcon, PlusIcon, SearchIcon, SidebarIcon } from "./icons"
+import { NowPlayingPlayer } from "../features/now-playing/NowPlayingPlayer"
 import { SidebarView } from "../features/sidebar"
 import { modeLabels, switchModes } from "../features/sidebar/labels"
 import { FolderDialog } from "../features/sidebar/FolderDialog"
@@ -74,6 +75,8 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           onMove={props.shell.session.actions.moveInSidebar}
         />
       </div>
+      {/* Between the list and the buttons, where the Mac's is: the list ends above it. */}
+      <NowPlayingPlayer model={props.shell.nowPlaying} />
       <SidebarStatus shell={props.shell} />
       <FolderDialog editor={props.shell.folderEditor} />
       <Footer services={props.services} shell={props.shell} />

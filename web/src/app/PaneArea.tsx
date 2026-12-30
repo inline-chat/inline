@@ -7,7 +7,7 @@
  */
 
 import { attach, Contained } from "@inline/reactive/solid"
-import { Button, CloseIcon, IconButton, keepFocus } from "@inline/ui/solid"
+import { Button, CloseIcon, IconButton, keepFocus, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -17,6 +17,7 @@ import * as stylex from "@stylexjs/stylex"
 import { For, Show, untrack, type Component } from "solid-js"
 import { ChatPane } from "../features/chat"
 import { pauseVoice } from "../features/content/voice-playback"
+import { NowPlayingPlayer, roomForBar } from "../features/now-playing/NowPlayingPlayer"
 import { NewThreadPane } from "../features/new-thread/NewThreadPane"
 import { ChunkPane } from "./ChunkPane"
 import { focusOnce } from "./focus"
@@ -206,6 +207,8 @@ function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: Pane
   const destination = () => props.pane.entries[props.pane.index]?.destination ?? emptyDestination
   // Escape leaves a space's page alone (`isPage`), whose forms are only there; a click on Back is meant.
   const showBack = () => !props.shell.narrow.get() && (isPage(destination()) || destination().kind === "space")
+  // Where the sidebar, which has the small player, is hidden.
+  const bar = () => props.showToggle && props.shell.nowPlaying.shown.get()
   const focus = () => {
     const workspace = props.shell.session.workspace
     if (workspace.focusedPaneId.peek() !== props.pane.id) workspace.focus(props.pane.id)
@@ -231,8 +234,11 @@ function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: Pane
     <section
       ref={[onCapture("focusin", focus), onCapture("pointerdown", focus), attach((element) => props.shell.registerPane(props.pane.id, () => focusOnce(element)))]}
       aria-label={destinationTitle(destination())}
-      {...stylex.attrs(styles.frame, props.separated && styles.separated)}
+      {...sx(styles.frame, props.separated && styles.separated, bar() && roomForBar)}
     >
+      <Show when={bar()}>
+        <NowPlayingPlayer model={props.shell.nowPlaying} bar />
+      </Show>
       {/* A pane that cannot be shown leaves the sidebar and the other panes working; going elsewhere in it tries again. */}
       <Contained
         retryOn={destination()}
@@ -266,6 +272,7 @@ const styles = stylex.create({
     minBlockSize: 0,
   },
   frame: {
+    position: "relative",
     display: "flex",
     flexDirection: "column",
     flexGrow: 1,

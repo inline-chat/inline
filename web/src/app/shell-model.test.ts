@@ -3,9 +3,9 @@ import { manualTime, signal } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
 import { navigationCommandIds, opensInWindow, type Destination } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
-import { describe, expect, it } from "vitest"
 import type { MediaViewerChunk } from "../features/chat/media-viewer-chunk"
 import type { MediaViewerChunkSource, OpenMediaRequest } from "../features/chat/media-viewer-host"
+import { describe, expect, it, vi } from "vitest"
 import { layoutStorageKey, type ShellHooks } from "./runtime"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import { SIDEBAR_PANE, ShellModel } from "./shell-model"
@@ -34,7 +34,7 @@ const setup = (stored?: string, options: { threadsInSidePane?: () => boolean } =
     nextFrame: (fn) => void frames.push(fn),
     ...options,
   })
-  return { session, storage, shell, userId, hooks: () => shellHooks, frames }
+  return { session, storage, shell, userId, hooks: () => shellHooks, frames, core: harness.core, time }
 }
 
 const composer = (calls: string[], name: string) => ({
@@ -430,5 +430,19 @@ describe("ShellModel", () => {
     // The session's toggle no longer reaches the disposed shell.
     s.session.registry.run(navigationCommandIds.toggleSidebar)
     expect(s.shell.sidebarCollapsed.peek()).toBe(false)
+  })
+})
+
+describe("a voice message that plays", () => {
+  it("stops when the core signs the account out, and with the shell", async () => {
+    const s = setup()
+    const stop = vi.spyOn(s.shell.playback, "stop")
+    s.core({ signingOut: true })
+    s.time.frame()
+    await microtasks()
+    expect(s.shell.surface.peek().kind).toBe("screen")
+    expect(stop).toHaveBeenCalledTimes(1)
+    s.shell.dispose()
+    expect(stop).toHaveBeenCalledTimes(2)
   })
 })

@@ -25,7 +25,7 @@ export function TitleStrip(props: {
   const leading = children(() => props.leading)
   const trailing = children(() => props.trailing)
   return (
-    <header {...stylex.attrs(styles.strip, props.tone === "sidebar" && styles.sidebar)}>
+    <header {...stylex.attrs(styles.strip, props.tone === "sidebar" ? styles.sidebar : styles.pane)}>
       <Show when={leading()}>
         <div {...stylex.attrs(styles.controls, styles.leading)}>{leading()}</div>
       </Show>
@@ -61,6 +61,8 @@ const styles = stylex.create({
     backgroundColor: color.windowBackground,
     userSelect: "none",
   },
+  // The small player's slim bar goes in this room, when the pane has one (`PaneArea`).
+  pane: { marginBlockEnd: "var(--pane-bar, 0px)" },
   sidebar: {
     backgroundColor: color.sidebarBackground,
   },

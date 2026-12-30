@@ -143,6 +143,16 @@ describe("bot buttons", () => {
   })
 })
 
+describe("voice messages", () => {
+  it("play on when the chat is left and when the pane goes: the player is the session's", () => {
+    const playback = { stopped: 0, stop: () => void (playback.stopped += 1), dispose: () => void (playback.stopped += 1) }
+    const s = setup({ playback: playback as never })
+    s.content.scroller({} as Element)()
+    s.content.dispose()
+    expect([s.content.env.playback, playback.stopped]).toEqual([playback, 0])
+  })
+})
+
 describe("downloads", () => {
   it("are the session's", () => {
     const downloads = { progress: () => undefined, start: () => {}, cancel: () => {} }

@@ -1,17 +1,17 @@
 /**
- * Voice notes. One plays at a time in the app, apart from its row: the
- * timeline takes rows away when they are scrolled off, and the note goes on.
- * A row only shows where its note is, and says play, pause and seek.
+ * Voice notes. One plays at a time in the app, apart from its row: rows go
+ * when they are scrolled off or another chat opens, and the note goes on. A
+ * row only shows where its note is, and says play, pause and seek; while it
+ * is not on screen the small player does (`features/now-playing/`).
  *
- * - A `VoicePlayback` belongs to a pane's message list and stops when the
- *   list goes (`stop`): nothing on screen could pause the note then.
+ * - One `VoicePlayback` per signed-in session, shared by every pane.
  * - A note left part-way goes on from there the next time.
  * - Playing asks for a file that is not on the device (one outside the
  *   account's auto-download limits, one that failed) and starts once it is.
  */
 
-import { batch, type Dispose, effect, signal, untracked } from "@inline/reactive"
-import type { MediaSource, MediaSourceState } from "./sources"
+import { batch, computed, type Dispose, effect, type ReadSignal, signal, untracked } from "@inline/reactive"
+import type { ElementPart, MediaSource, MediaSourceState } from "./sources"
 
 export type VoiceStatus = "idle" | "loading" | "playing" | "paused" | "failed"
 
@@ -40,10 +40,10 @@ type Track = {
   close: Dispose
 }
 
-/** The one that plays now, in whichever pane. */
+/** The one that plays now. */
 const audible: { player?: VoicePlayback | undefined } = {}
 
-/** Pause the voice message that plays, in whichever pane: a video starts, or the microphone would hear it. */
+/** Pause the voice message that plays, wherever it was started: a video starts, or the microphone would hear it. */
 export const pauseVoice = (): void => audible.player?.pause()
 
 export class VoicePlayback {
@@ -54,10 +54,48 @@ export class VoicePlayback {
   readonly #duration = signal(0)
   /** Seconds, for notes left part-way. */
   readonly #places = signal<ReadonlyMap<string, number>>(new Map())
+  /** The boxes of rows on screen now, and which note each plays. */
+  readonly #onScreen = signal<ReadonlyMap<Element, string>>(new Map())
+  readonly #rows = new Map<Element, string>()
+  #observer: IntersectionObserver | undefined
   #disposed = false
+
+  /** The note that plays, or is paused or failed; undefined once it ended or was stopped. */
+  readonly current: ReadSignal<VoiceNote | undefined> = computed(() => this.#track.get()?.note)
 
   constructor(options: VoicePlaybackOptions = {}) {
     this.#createAudio = options.createAudio ?? (() => document.createElement("audio"))
+  }
+
+  /** For a row's own box: whether the note can be seen, and paused, where it is. */
+  row(key: string): ElementPart {
+    return {
+      attach: (element) => {
+        if (typeof IntersectionObserver === "undefined") return () => {}
+        this.#observer ??= new IntersectionObserver((entries) => this.#see(entries.map((entry) => [entry.target, entry.isIntersecting] as const)))
+        this.#rows.set(element, key)
+        this.#observer.observe(element)
+        return () => {
+          this.#observer?.unobserve(element)
+          this.#rows.delete(element)
+          this.#see([[element, false]])
+        }
+      },
+    }
+  }
+
+  isOnScreen(key: string): boolean {
+    return [...this.#onScreen.get().values()].includes(key)
+  }
+
+  #see(changes: Iterable<readonly [Element, boolean]>): void {
+    const next = new Map(this.#onScreen.peek())
+    for (const [element, seen] of changes) {
+      const key = this.#rows.get(element)
+      if (seen && key !== undefined) next.set(element, key)
+      else next.delete(element)
+    }
+    this.#onScreen.set(next)
   }
 
   // What a row shows. Signals underneath: read them in a view.
@@ -137,6 +175,7 @@ export class VoicePlayback {
   dispose(): void {
     this.#disposed = true
     this.stop()
+    this.#observer?.disconnect()
   }
 
   #open(note: VoiceNote): Track {
