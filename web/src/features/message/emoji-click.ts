@@ -3,11 +3,11 @@
  * `MessageEmojiClick`, iPhone `handleEmojiTap`). It is only a shortcut, so a
  * press that could mean something else does nothing: a hold, a drag, a
  * modifier, one that ends a text selection, one on a link, a mention or code,
- * a tap that only closes the keyboard, and a double click, which it waits out.
+ * one that only closes a menu or the keyboard, and a double click, which it waits out.
  */
 
 import type { MessageRowId } from "@inline/core-protocol"
-import { type Clock, type Part, systemClock, Timer } from "@inline/ui"
+import { type Clock, hasOpenLayer, type Part, systemClock, Timer } from "@inline/ui"
 import { messageEmojiAt } from "../emoji/quick"
 
 /** A longer press is on its way to being a hold. */
@@ -69,6 +69,8 @@ export const emojiClicks = (
       waiting.stop()
       press = undefined
       if (event.button !== 0 || !event.isPrimary || !(event.target instanceof Node) || !element.contains(event.target)) return
+      // It only closes what is open.
+      if (hasOpenLayer(doc)) return
       // Its click only ends the selection.
       const selection = doc.getSelection()
       if (selection && !selection.isCollapsed && element.contains(selection.anchorNode)) return
@@ -92,12 +94,14 @@ export const emojiClicks = (
       // Fingers resting on the trackpad send wheel events that don't move.
       if (event.deltaX !== 0 || event.deltaY !== 0) waiting.stop()
     }
-    doc.addEventListener("pointerdown", onPress, true)
+    // Ahead of the document's own listeners: one of them closes an open menu.
+    const first = doc.defaultView ?? doc
+    first.addEventListener("pointerdown", onPress as EventListener, true)
     doc.addEventListener("wheel", onWheel, { capture: true, passive: true })
     element.addEventListener("click", onClick)
     return () => {
       waiting.stop()
-      doc.removeEventListener("pointerdown", onPress, true)
+      first.removeEventListener("pointerdown", onPress as EventListener, true)
       doc.removeEventListener("wheel", onWheel, true)
       element.removeEventListener("click", onClick)
     }

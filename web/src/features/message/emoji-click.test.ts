@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createManualClock } from "@inline/ui"
+import { createManualClock, MenuController } from "@inline/ui"
 import { afterEach, describe, expect, it } from "vitest"
 import { messageEmojiAt } from "../emoji/quick"
 import { emojiClicks } from "./emoji-click"
@@ -158,5 +158,24 @@ describe("a click on an emoji in a message", () => {
     s.release(60)
     s.clock.advance(1000)
     expect(s.reacted).toEqual([])
+  })
+
+  it("only closes a menu that is open, also one from before the list was there", () => {
+    const menu = new MenuController({ label: "More", items: [{ type: "item", id: "copy", label: "Copy" }] })
+    menu.open()
+    const s = page("Done 🎉")
+    const click = () => {
+      s.press(60)
+      s.release(60)
+      s.clock.advance(1000)
+      return s.reacted.splice(0)
+    }
+    expect(click()).toEqual([])
+    expect(menu.isOpen.peek()).toBe(false)
+    expect(click()).toEqual(["7:1 🎉"])
+    menu.open()
+    expect(click()).toEqual([])
+    expect(click()).toEqual(["7:1 🎉"])
+    menu.dispose()
   })
 })
