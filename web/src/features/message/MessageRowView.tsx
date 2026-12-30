@@ -226,7 +226,7 @@ export function MessageRowView(props: MessageRowViewProps) {
   )
   /** The picture reaches to the bubble's edges. A sticker has an outline of its own. */
   const framed = () => picture() !== null && bubble() !== "none" && plan()?.sticker !== true
-  /** Its line has room of its own above and below the waveform. */
+  /** Its speed, or that it cannot be played, stands under its line: the same room over words as over the time. */
   const voice = () => props.message.media?.kind === "voice"
   /** Something stands under the bubble. The avatar stays beside the bubble's bottom, where the tail points. */
   const reactionsUnder = () => hasReactions() && pictureAlone()
@@ -318,7 +318,7 @@ export function MessageRowView(props: MessageRowViewProps) {
             </div>
           </Show>
           <Show when={file() !== null}>
-            <div {...sx(styles.slot, hasText() ? !voice() && styles.fileOverWords : styles.fileOverTime)}>{file()}</div>
+            <div {...sx(styles.slot, hasText() && !voice() ? styles.fileOverWords : styles.fileOverTime)}>{file()}</div>
           </Show>
           <Show when={blocks() !== null}>
             <div {...stylex.attrs(styles.slot)}>{blocks()}</div>

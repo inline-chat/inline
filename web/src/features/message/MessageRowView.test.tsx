@@ -52,6 +52,18 @@ const rowElement = () => mounted!.container.querySelector("[data-message-row]")
 const paragraph = () => mounted!.container.querySelector("[data-message-bubble] p, [data-message-bubble] [data-kind='paragraph']")
 
 describe("MessageRowSignalView", () => {
+  it("leaves room under a voice message for its speed, also over a caption", () => {
+    const voice = (text: string) =>
+      message(text, { media: { kind: "voice", voice: { id: "6", duration: 12, size: 1, mimeType: "audio/ogg" } as never } })
+    const row = signal<MessageRow | undefined>(voice(""))
+    const content = slottedContent((_message, slot) => <span data-slot={slot} />)
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {}, content }} />)
+    const slot = () => mounted!.container.querySelector("[data-slot=file]")!.parentElement!.className
+    const room = slot()
+    update(() => row.set(voice("About the invoices")))
+    expect(slot()).toBe(room)
+  })
+
   it("renders nothing while the row is missing, then the row once it is there", () => {
     const row = signal<MessageRow | undefined>(undefined)
     const context: MessageRowContext = { times, isDM: true, handlers: {} }
