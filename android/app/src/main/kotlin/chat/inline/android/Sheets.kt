@@ -58,6 +58,7 @@ import chat.inline.ui.FaceRow
 import chat.inline.ui.Icon
 import chat.inline.ui.Icons
 import chat.inline.ui.Inline
+import chat.inline.ui.OnSheet
 import chat.inline.ui.Scrim
 import chat.inline.ui.SearchField
 import chat.inline.ui.Text
@@ -83,7 +84,7 @@ fun Sheet(onClosed: () -> Unit, content: @Composable ColumnScope.(close: () -> U
             Box(Modifier.fillMaxWidth().height(24.dp).draggable(rememberDraggableState { pull = max(0f, pull + it) }, Orientation.Vertical, onDragStopped = { speed -> if (pull > far || speed > 1_500) closing = true else scope.launch { Animatable(pull).animateTo(0f, spring(1f, 700f)) { pull = value } } }), Alignment.Center) {
                 Box(Modifier.size(36.dp, 5.dp).background(Inline.colors.faint, CircleShape))
             }
-            content { closing = true }
+            OnSheet { content { closing = true } }
         }
     }
 }
