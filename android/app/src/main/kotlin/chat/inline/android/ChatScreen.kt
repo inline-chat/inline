@@ -135,6 +135,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 @Composable
 internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, message: Long?, way: Way) {
@@ -315,7 +316,7 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
                             // So that they are there at once, until the large ones are read.
                             for (one in writing.picked) one.preview?.let { small -> one.parcel?.let { core.photos.small(it.first ?: it.file, small) } }
                             // The words come first, as on the iPhone. On a full phone all of it stays where it is, and whoever wrote it hears about it.
-                            try { account.send(chat, text, out.reply, out.parcels, out.mentions, out.silent, out.forward?.let { Account.From(it.from, it.ids) }) } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { inline.lasting.launch { core.notices.show(words[if (trouble is ConnectionLost) R.string.no_connection else R.string.refused]) }; throw trouble }
+                            try { account.send(chat, text, out.reply, out.parcels, out.mentions, out.silent, out.forward?.let { Account.From(it.from, it.ids) }) } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { inline.lasting.launch { /* The page can be gone by now, and it left these words out of the draft. */ yield(); inline.drafts.set(chat, writing.draft(), writing.names()); core.notices.show(words[if (trouble is ConnectionLost) R.string.no_connection else R.string.refused]) }; throw trouble }
                             // It is on its way, so it isn't a draft any more, also when Android ends the app right now.
                             inline.drafts.set(chat, "")
                         }

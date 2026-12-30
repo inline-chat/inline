@@ -1,6 +1,7 @@
 package chat.inline.core
 
 import chat.inline.core.data.Sending
+import chat.inline.core.data.pairs
 import chat.inline.core.engine.CallFailed
 import chat.inline.protocol.AgentRunState
 import chat.inline.protocol.BotChatSettingsDocument
@@ -9,9 +10,15 @@ import chat.inline.protocol.BotChatSettingsSection
 import chat.inline.protocol.BotChatSettingsSelect
 import chat.inline.protocol.BotChatSettingsSelectOption
 import chat.inline.protocol.BotChatSettingsValue
+import chat.inline.protocol.Message
 import chat.inline.protocol.MessageActionResponseUi
 import chat.inline.protocol.MessageActionToast
+import chat.inline.protocol.MessageFwdHeader
+import chat.inline.protocol.MessageMedia
+import chat.inline.protocol.MessagePhoto
 import chat.inline.protocol.Method
+import chat.inline.protocol.Photo
+import chat.inline.protocol.PhotoSize
 import chat.inline.protocol.RpcError
 import chat.inline.protocol.SearchMessagesFilter
 import chat.inline.protocol.UrlPreview
@@ -94,6 +101,29 @@ class TogetherTest {
         server.refuse = { null }; val failed = lines(11).lines.filter { it.sending == Sending.Failed }.reversed(); account.discard(failed[0].key); account.retry(failed[1].key); wait(30); assertEquals(listOf("after", "two"), texts(11)); assertTrue(lines(11).lines.all { it.sending == null })
         // The server is in trouble for a while.
         var times = 0; server.refuse = { call -> RpcError.Code.INTERNAL_ERROR.takeIf { call.method == Method.FORWARD_MESSAGES && ++times < 3 } }; account.forward(TEAM, listOf(first.id), 11); wait(120); assertEquals(listOf("after", "two", "one"), texts(11))
+    }
+
+    @Test fun `something else that says the same is not taken for the copy`() = world {
+        server.chat(11, "Other"); server.chat(12, "Third"); val ok = server.post(TEAM, BOB, "ok"); watched()
+        // Once the server says no, and once it is in trouble for longer than anyone waits.
+        for (code in listOf(RpcError.Code.BAD_REQUEST, RpcError.Code.INTERNAL_ERROR)) {
+            server.refuse = { call -> code.takeIf { call.method == Method.FORWARD_MESSAGES } }; val before = texts(11).size
+            account.forward(TEAM, listOf(ok.id), 11); wait(900); val line = lines(11).lines.single { it.sending == Sending.Failed }; server.refuse = { null }
+            account.send(11, "ok"); wait(); account.retry(line.key); wait(60); assertEquals(before + 2, texts(11).size); assertEquals(listOf(null, BOB), whose(11).takeLast(2)); assertTrue(lines(11).lines.all { it.sending == null })
+        }
+        // It went there from another device while this phone had no network, and the first try here is lost on its way.
+        away(); account.forward(TEAM, listOf(ok.id), 12); server.forward(TEAM, ok.id, 12); val calls = forwards()
+        server.dropCall = Method.FORWARD_MESSAGES; back(60); assertEquals(null, server.dropCall); assertEquals(calls + 1, forwards()); assertEquals(listOf("ok", "ok"), texts(12)); assertTrue(lines(12).lines.all { it.sending == null })
+    }
+
+    @Test fun `copies without a name on them are told apart by what is in them`() {
+        fun photo(id: Long, w: Int, text: String? = null) = Message(id = id, from_id = 1, message = text, media = MessageMedia(photo = MessagePhoto(Photo(id = id, sizes = listOf(PhotoSize(type = "f", w = w, h = 100, size = w), PhotoSize(type = "s", w = 10, h = 10))))))
+        val first = photo(1, 200); val second = photo(2, 300); val made = photo(70, 300).let { it.copy(media = it.media!!.copy(photo = MessagePhoto(Photo(id = 9, sizes = listOf(PhotoSize(type = "f", w = 300, h = 100, size = 300)))))) }
+        // The first was deleted.
+        assertEquals(listOf(1 to 70L), pairs(listOf(first, second), listOf(made), sure = true).map { (i, one) -> i to one.id })
+        // It says where it is from, and the other is something that was written here.
+        val copy = first.copy(fwd_from = MessageFwdHeader(from_id = 2, from_message_id = 1)); assertEquals(emptyList(), pairs(listOf(copy), listOf(photo(71, 200)), sure = false)); assertEquals(1, pairs(listOf(copy), listOf(photo(72, 200).copy(fwd_from = copy.fwd_from)), sure = false).size)
+        assertEquals(emptyList(), pairs(listOf(first), listOf(photo(73, 200).copy(fwd_from = copy.fwd_from)), sure = false))
     }
 
     @Test fun `one that is deleted meanwhile is left out, and the others go on`() = world {

@@ -185,9 +185,9 @@ import kotlinx.coroutines.launch
     /** Starts to send. The words stay in the field until the list takes them from there. Null: there is nothing to send, or it is on its way. */
     internal fun go(): (() -> Unit)? {
         if (!ready || going != null) return null
-        val now = Any(); going = now; sent = text; val with = picked.toList()
+        val now = Any(); going = now; sent = text; val with = picked.toList(); val to = answering; val on = forward
         // Of this one only: the next can be on its way when this runs for the second time.
-        return { if (going === now) { val rest = left(); val names = named.map { it.copy(from = it.from - (text.length - rest.length)) }.filter { it.from >= 0 }; put(rest); named = names; picked.removeAll(with); going = null; answering = null; forward = null } }.also { taken = it }
+        return { if (going === now) { val rest = left(); val names = named.map { it.copy(from = it.from - (text.length - rest.length)) }.filter { it.from >= 0 }; put(rest); named = names; picked.removeAll(with); going = null; if (answering === to) answering = null; if (forward === on) forward = null } }.also { taken = it }
     }
     internal fun stay() { going = null }
     /** There is something to send, and all of it is there. */

@@ -156,7 +156,7 @@ class Rows(private val words: Words) {
         row.actions.filter { it.action_id.isNotBlank() && it.text.isNotBlank() && (it.callback != null || it.copy_text != null || it.open_url != null || it.open_link != null || it.compose != null) }.take(8).map {
             Press(it.action_id, it.text.trim(), it.subtitle?.trim()?.ifEmpty { null }, when (it.style) { MessageAction.Style.STYLE_PRIMARY -> Press.Look.Main; MessageAction.Style.STYLE_DESTRUCTIVE -> Press.Look.Danger; else -> Press.Look.Plain })
         }
-    }.filter { it.isNotEmpty() } + message.forms().filter { !it.closed && it.form_id.isNotBlank() && it.fields.isNotEmpty() }.map { listOf(Press(FORM + it.form_id, words[R.string.form_answer], look = Press.Look.Main)) }
+    }.filter { it.isNotEmpty() } + /* Nobody waits for an answer to a copy. */ (if (message.id > 0 && message.fwd_from == null) message.forms() else emptyList()).filter { !it.closed && it.form_id.isNotBlank() && it.fields.isNotEmpty() }.map { listOf(Press(FORM + it.form_id, words[R.string.form_answer], look = Press.Look.Main)) }
 
     private fun pieces(message: Message, open: Map<Int, Boolean>): List<Piece> {
         val text = message.message.orEmpty(); val marks = marks(message).let { it + written(text, it) }; val media = message.media

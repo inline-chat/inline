@@ -5,6 +5,7 @@ import chat.inline.protocol.InputPeer
 import chat.inline.protocol.Message
 import chat.inline.protocol.MessageFwdHeader
 import chat.inline.protocol.MessageMedia
+import chat.inline.protocol.Photo
 import chat.inline.protocol.SendMessageInput
 import com.squareup.wire.FieldEncoding
 import com.squareup.wire.ProtoReader
@@ -79,8 +80,17 @@ internal fun pairs(copies: List<Message>, made: List<Message>, sure: Boolean): L
     var next = 0
     return copies.mapIndexedNotNull { i, copy -> (next until made.size).find { copy.became(made[it]) }?.let { next = it + 1; i to made[it] } }
 }
-internal fun Message.became(made: Message): Boolean {
+private fun Message.became(made: Message): Boolean {
     val from = fwd_from; val now = made.fwd_from
-    return if (from != null && now != null) from.from_message_id == now.from_message_id && from.from_id == now.from_id else message.orEmpty() == made.message.orEmpty() && media.kind() == made.media.kind()
+    // Each says where it is from, or neither does. Anything else is something that was written here.
+    if (from == null || now == null) return from == null && now == null && message.orEmpty() == made.message.orEmpty() && media.about() == made.media.about()
+    val one = from.from_peer_id?.chat?.chat_id; val other = now.from_peer_id?.chat?.chat_id
+    return from.from_message_id == now.from_message_id && from.from_id == now.from_id && (one == null || other == null || one == other)
 }
-private fun MessageMedia?.kind() = when { this == null -> 0; photo != null -> 1; video != null -> 2; document != null -> 3; voice != null -> 4; else -> 5 }
+/** What stays the same of a file when the server copies it, since the copy has names of its own. */
+private fun MessageMedia?.about(): List<Any?> {
+    val video = this?.video?.video; val document = this?.document?.document; val voice = this?.voice?.voice
+    // The smaller sizes of a photo can come later than the photo.
+    val photo = (this?.photo?.photo ?: video?.photo)?.sizes?.maxByOrNull { it.w.toLong() * it.h }
+    return listOf(photo?.w, photo?.h, photo?.size, video?.duration, video?.size, document?.file_name, document?.size, voice?.duration, voice?.size)
+}

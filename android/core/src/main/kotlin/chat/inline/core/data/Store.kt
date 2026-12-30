@@ -263,9 +263,8 @@ class Store(
 
     /** Those that go on together and still wait, in their order. */
     internal suspend fun batch(chat: Long, batch: Long): List<OutgoingRow> = whileOpen { tables.waiting(chat) }.filter { it.letter().onward?.batch == batch }
-    /** The server is about to be asked for these, and their copies come after the message that is the chat's newest now. */
-    internal suspend fun asked(chat: Long, rows: List<OutgoingRow>) = write {
-        val after = maxOf(tables.chat(chat)?.newest ?: 0, tables.outgoing(chat).maxOfOrNull { it.message ?: 0 } ?: 0)
+    /** The server is about to be asked for these, and their copies come after this message. Null: it said no, so there are none. */
+    internal suspend fun asked(rows: List<OutgoingRow>, after: Long?) = write {
         for (row in rows) tables.sending(row.random)?.takeIf { it.message == null }?.let { now -> now.letter().let { letter -> letter.onward?.let { tables.put(now.with(Letter(letter.input, letter.file, Onward(it.from, it.copy, it.batch, after)))) } } }
     }
 
