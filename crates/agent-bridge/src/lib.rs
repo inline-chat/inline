@@ -41,8 +41,9 @@ pub use model::{
 pub use policy::{OperatorPolicy, OperatorPolicyError};
 pub use presentation::{
     ActivityKind, NativeToolActivity, VisibilityMode, WORKING_STATUS, native_tool_activity,
-    sanitize_diagnostic_text, sanitize_shared_output, sanitize_visible_command,
-    sanitize_visible_text, sanitize_visible_transcript, semantic_activity_title,
+    sanitize_diagnostic_text, sanitize_shared_command, sanitize_shared_output,
+    sanitize_visible_command, sanitize_visible_text, sanitize_visible_transcript,
+    semantic_activity_title,
 };
 pub use process_host::{
     ProcessHostConfig, ProcessHostError, reap_stale_process_host, run_process_host,

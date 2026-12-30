@@ -61,8 +61,8 @@ pub(crate) fn card(
                 Subject::Command
             } as i32;
             approval.title = Some(builder.span(&title));
-            // Secrets are hidden, as in the progress row below the card.
-            let command = inline_agent_bridge::sanitize_shared_output(command)
+            // Secrets are hidden, never a part of what would run.
+            let command = inline_agent_bridge::sanitize_shared_command(command)
                 .unwrap_or_else(|| command.clone());
             approval.command = labelled(&mut builder, "Command", &head(&command, MAX_DETAIL_CHARS));
             approval.cwd = labelled(
