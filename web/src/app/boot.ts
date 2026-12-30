@@ -340,6 +340,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     reloaded: (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type === "reload",
     storage: tabStorage,
     open: (destination) => runtime.openAddress(destination),
+    load: (address) => location.assign(address),
   })
   for (const spec of appearanceCommands(appearance)) runtime.app.registry.register(spec)
 

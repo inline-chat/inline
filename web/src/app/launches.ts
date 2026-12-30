@@ -21,11 +21,16 @@ export type LaunchesOptions = {
   /** This window's own storage, which a reload keeps. */
   readonly storage: Pick<Storage, "getItem" | "setItem"> | undefined
   readonly open: (destination: Destination) => void
+  /** Load an address as a page (`location.assign`). */
+  readonly load: (address: string) => void
 }
+
+const isProviderReturn = (address: string, origin: string) =>
+  URL.canParse(address) && new URL(address).origin === origin && new URL(address).searchParams.has("code_challenge")
 
 const LAST_KEY = "inline.launch.last"
 
-export const bindLaunches = ({ queue, openedAt, reloaded, storage, open }: LaunchesOptions): void => {
+export const bindLaunches = ({ queue, openedAt, reloaded, storage, open, load }: LaunchesOptions): void => {
   if (!queue) return
   const last = (() => {
     try {
@@ -38,16 +43,19 @@ export const bindLaunches = ({ queue, openedAt, reloaded, storage, open }: Launc
   let starting = true
   queue.setConsumer(({ targetURL }) => {
     if (!targetURL) return
+    // The launch this page was loaded for: the address bar already has it.
+    const here = starting && (targetURL === openedAt || targetURL === last)
+    // Back from Google or Apple: only a load redeems the ticket (`provider-return.ts`). After a reload it is spent.
+    if (isProviderReturn(targetURL, origin)) return here || (starting && reloaded) ? undefined : load(targetURL)
+    const destination = parseLink(targetURL, { appOrigins: [origin] })
+    // The app's own icon, or an address that names nothing: the window is in front, and stays where it is.
+    if (!destination || destination.kind === "empty") return
     try {
       storage?.setItem(LAST_KEY, targetURL)
     } catch {
       // Not kept: at worst a reload goes to the last link again.
     }
-    // The launch this page was loaded for: the address bar already has it.
-    if (starting && (targetURL === openedAt || targetURL === last)) return
-    const destination = parseLink(targetURL, { appOrigins: [origin] })
-    // The app's own icon, or an address that names nothing: the window is in front, and stays where it is.
-    if (destination && destination.kind !== "empty") open(destination)
+    if (!here) open(destination)
   })
   starting = false
 }

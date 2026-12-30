@@ -9,8 +9,11 @@ const ORIGIN = "https://alpha.inline.chat"
 const appWindow = () => {
   const storage = memoryStorage()
   const opened: Destination[] = []
+  const loaded: string[] = []
   return {
     opened,
+    loaded,
+    kept: () => storage.getItem("inline.launch.last"),
     load(path: string, options: { queued?: string[]; reloaded?: boolean } = {}) {
       let consumer: ((launch: { targetURL?: string | null }) => void) | undefined
       bindLaunches({
@@ -24,6 +27,7 @@ const appWindow = () => {
         reloaded: options.reloaded ?? false,
         storage,
         open: (destination) => void opened.push(destination),
+        load: (address) => void loaded.push(address),
       })
       return (link: string | null) => consumer?.({ targetURL: link })
     },
@@ -40,10 +44,10 @@ describe("a link opened in the installed app", () => {
     expect(opened).toEqual([{ kind: "message", chatId: "12", messageId: "3" }, { kind: "newThread" }, { kind: "search" }])
   })
 
-  it("leaves the window where it is for the app's icon, a sign-in return and what it does not know", () => {
+  it("leaves the window where it is for the app's icon and what it does not know", () => {
     const { load, opened } = appWindow()
     const launch = load("/c/5")
-    for (const link of [`${ORIGIN}/`, `${ORIGIN}/?ticket=T&code_challenge=C`, `${ORIGIN}/nothing/here`, "https://elsewhere.test/c/1", "javascript:alert(1)", null]) launch(link)
+    for (const link of [`${ORIGIN}/`, `${ORIGIN}/nothing/here`, "https://elsewhere.test/c/1", "javascript:alert(1)", null]) launch(link)
     expect(opened).toEqual([])
   })
 
@@ -65,7 +69,20 @@ describe("a link opened in the installed app", () => {
     expect(opened).toHaveLength(2)
   })
 
+  it("loads the page for a return from Google or Apple, and keeps no ticket", () => {
+    const back = `${ORIGIN}/?ticket=T&code_challenge=C`
+    const { load, opened, loaded, kept } = appWindow()
+    load("/")(back)
+    expect(loaded).toEqual([back])
+    // That load is handed the same address: it is taken off the address bar there, once.
+    load("/?ticket=T&code_challenge=C", { queued: ["/?ticket=T&code_challenge=C"] })
+    load("/", { queued: ["/?ticket=T&code_challenge=C"], reloaded: true })
+    expect([loaded.length, opened, kept()]).toEqual([1, [], null])
+    load("/")(`https://elsewhere.test/?ticket=T&code_challenge=C`)
+    expect(loaded).toHaveLength(1)
+  })
+
   it("does nothing in a browser without it", () => {
-    expect(() => bindLaunches({ queue: undefined, openedAt: ORIGIN, reloaded: false, storage: undefined, open: () => {} })).not.toThrow()
+    expect(() => bindLaunches({ queue: undefined, openedAt: ORIGIN, reloaded: false, storage: undefined, open: () => {}, load: () => {} })).not.toThrow()
   })
 })
