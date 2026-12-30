@@ -77,6 +77,31 @@ struct MessageAlbumsTests {
     #expect(files.bubbleMessage.documentInfo == nil)
   }
 
+  @Test("forward takes the whole album, less what never reached the server")
+  func forwardable() throws {
+    let sent = try #require(MessageAlbum(items: [message(1, group: 7), file(2, group: 7), message(3, group: 7)]))
+    #expect(sent.forwardable.map(\.message.messageId) == [1, 2, 3])
+    let partly = try #require(MessageAlbum(items: [
+      message(1, group: 7), message(2, group: 7, status: .failed), message(-3, group: 7, status: .sending),
+      message(4, group: 7, status: .sent),
+    ]))
+    #expect(partly.forwardable.map(\.message.messageId) == [1, 4])
+  }
+
+  @Test("a thread on an item is the album's, unless the item already has its own")
+  func threadItem() throws {
+    var threaded = message(3, group: 7)
+    threaded.message.contentPayload = .with {
+      $0.replies.chatID = 50
+      $0.replies.replyCount = 2
+    }
+    let album = try #require(MessageAlbum(items: [
+      message(1, group: 7), message(2, group: 7, text: "caption"), threaded,
+    ]))
+    #expect(album.threadItem(for: album.items[0]).message.messageId == 2)
+    #expect(album.threadItem(for: album.items[2]).message.messageId == 3)
+  }
+
   @Test("a run longer than ten splits")
   func maxSize() {
     let rows = MessageAlbums.rows(in: (1 ... 12).map { message($0, group: 3) })

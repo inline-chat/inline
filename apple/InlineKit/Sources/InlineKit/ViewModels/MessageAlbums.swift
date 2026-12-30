@@ -46,6 +46,18 @@ public struct MessageAlbum: Codable, Hashable, Sendable {
   /// the caption's item, else the oldest.
   public var primary: FullMessage { captionItem ?? lead }
 
+  /// What Forward sends from the album's bubble or any of its items: all of it, less what the
+  /// server doesn't have yet.
+  public var forwardable: [FullMessage] {
+    items.filter { $0.message.messageId > 0 && ($0.message.status == nil || $0.message.status == .sent) }
+  }
+
+  /// The message "Reply in Thread" on `item` opens the thread of: the album's own, whose replies the
+  /// bubble shows, unless `item` already has a thread.
+  public func threadItem(for item: FullMessage) -> FullMessage {
+    item.message.hasThreadCard || primary.message.messageId <= 0 ? item : primary
+  }
+
   /// Failed if any item failed, else sending if any is still sending.
   public var status: MessageSendingStatus? {
     if items.contains(where: { $0.message.status == .failed }) { return .failed }
