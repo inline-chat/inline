@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Stands in for launchd on Mo's Mac: runs a job as a plain process of this test, never in the real session."""
+import json, os, plistlib, signal, subprocess, sys, time
+root = os.environ["SOAK_SHIM_DIR"]; os.makedirs(root, exist_ok=True)
+args = sys.argv[1:]; verb = args[0] if args else ""
+with open(f"{root}/calls.log", "a") as f: f.write(f"{time.time():.1f} {' '.join(args)}\n")
+def path(label, kind): return f"{root}/{label}.{kind}"
+def pid(label):
+    try:
+        p = int(open(path(label, "pid")).read()); os.kill(p, 0); return p
+    except Exception: return None
+def loaded(label):
+    # As the real one (measured 24 December): bootout returns at once, the job stays listed until its process has ended, and a bootstrap before that fails.
+    if os.path.exists(path(label, "leaving")) and not pid(label):
+        for kind in ("plist", "leaving"):
+            try: os.remove(path(label, kind))
+            except FileNotFoundError: pass
+    return os.path.exists(path(label, "plist"))
+def spawn(label):
+    if pid(label): return
+    if os.path.exists(f"{root}/hold"): return  # old-messages.ts: set up, but not started yet
+    keeper = subprocess.Popen([sys.executable, __file__, "--keep", label], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    open(path(label, "pid"), "w").write(str(keeper.pid))
+if verb == "--keep":
+    label = args[1]; job = plistlib.load(open(path(label, "plist"), "rb")); child = None; stopping = 0
+    def stop(*_):
+        global stopping
+        stopping = time.time()
+        if child: 
+            try: os.kill(child.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+    signal.signal(signal.SIGTERM, stop)
+    # launchd gives a job only a bare environment; the test's own settings stand in for `launchctl setenv`.
+    env = {k: v for k, v in os.environ.items() if k in ("HOME", "TMPDIR", "USER", "LANG", "SOAK_SHIM_DIR", "INLINE_CLI_TELEMETRY", "INLINE_DISABLE_AUTOUPDATE", "INLINE_PROTOCOL_PUBLIC_RING", "INLINE_BRIDGE_LAUNCH_AGENT_DIR")}
+    env.update(job.get("EnvironmentVariables", {}))
+    while loaded(label):
+        out = open(job["StandardOutPath"], "ab"); err = open(job["StandardErrorPath"], "ab")
+        child = subprocess.Popen(job["ProgramArguments"], env=env, cwd=job.get("WorkingDirectory"), stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        open(path(label, "child"), "w").write(str(child.pid))
+        code = None
+        while code is None:
+            code = child.poll(); time.sleep(0.05)
+            if stopping and time.time() - stopping > 25: child.kill()
+        with open(f"{root}/calls.log", "a") as f: f.write(f"{time.time():.1f} job {label} ended {code}\n")
+        if code == 0 or stopping: break
+        until = time.time() + job.get("ThrottleInterval", 10)
+        while time.time() < until and not stopping: time.sleep(0.1)
+        if stopping: break
+    sys.exit(0)
+if verb == "bootstrap":
+    job = plistlib.load(open(args[2], "rb")); label = job["Label"]
+    if loaded(label): print("Bootstrap failed: 5: Input/output error", file=sys.stderr) or sys.exit(5)
+    open(path(label, "plist"), "wb").write(open(args[2], "rb").read()); spawn(label); sys.exit(0)
+label = args[-1].split("/")[-1]
+if verb == "print-disabled":
+    print("disabled services = {"); [print(f'\t"{n[:-9]}" => disabled') for n in os.listdir(root) if n.endswith(".disabled")]; print("}"); sys.exit(0)
+if verb == "enable":
+    if os.path.exists(path(label, "disabled")): os.remove(path(label, "disabled"))
+elif verb == "disable": open(path(label, "disabled"), "w").close()
+elif verb == "print":
+    if not loaded(label): sys.exit(113)
+    print(f"{args[-1]} = {{\n\tstate = {'running' if pid(label) else 'not running'}\n}}")
+elif verb == "bootout":
+    if not loaded(label): sys.exit(3)
+    open(path(label, "leaving"), "w").close(); p = pid(label)
+    if p: os.kill(p, signal.SIGTERM)
+elif verb == "kickstart":
+    if not loaded(label): sys.exit(113)
+    spawn(label)
+elif verb == "kill":
+    try: os.kill(int(open(path(label, "child")).read()), signal.SIGTERM)
+    except Exception: sys.exit(3)

@@ -1,0 +1,72 @@
+diff --git a/server/src/realtime/message.ts b/server/src/realtime/message.ts
+index 0171848..6fa93ba 100644
+--- a/server/src/realtime/message.ts
++++ b/server/src/realtime/message.ts
+@@ -1,3 +1,4 @@
++import { soakCount, soakFault, soakOpenCalls } from "@in/server/soakCount"
+ import { admitPreauthMessage } from "./admission"
+ import { connectionManager } from "@in/server/ws/connections"
+ import {
+@@ -124,6 +125,7 @@ let rpcHandlerModulePromise: Promise<typeof import("@in/server/realtime/handlers
+  * the socket. Pings, acks and other frames do not count.
+  */
+ export const MAX_IN_FLIGHT_RPC_CALLS = 64
++const SOAK_BOT_OPEN_CALLS = soakOpenCalls(64)
+ const RPC_IN_FLIGHT_RETRY_AFTER_SECONDS = 1
+ const inFlightRpcCalls = new Map<string, number>()
+ 
+@@ -234,17 +236,25 @@ export const handleMessage = async (message: ClientMessage, rootContext: RootCon
+         break
+ 
+       case "rpcCall": {
++        const fault = handlerContext.isBot ? soakFault(getMethodName(message.body.rpcCall.method)) : undefined
++        if (fault === "refuse") throw RealtimeRpcError.RateLimit(1)
++        if (fault === "error") throw RealtimeRpcError.InternalError()
++        if (fault === "cut") { ws.close(); break }
++        if (fault === "silent") break
+         const inFlight = inFlightRpcCalls.get(connectionId) ?? 0
+-        if (inFlight >= MAX_IN_FLIGHT_RPC_CALLS) {
++        if (inFlight >= (handlerContext.isBot ? SOAK_BOT_OPEN_CALLS : MAX_IN_FLIGHT_RPC_CALLS)) {
++          soakCount({ k: "refused", c: connectionId, bot: handlerContext.isBot, method: getMethodName(message.body.rpcCall.method), open: inFlight })
+           throw RealtimeRpcError.RateLimit(RPC_IN_FLIGHT_RETRY_AFTER_SECONDS)
+         }
+         inFlightRpcCalls.set(connectionId, inFlight + 1)
++        soakCount({ k: "call", c: connectionId, bot: handlerContext.isBot, method: getMethodName(message.body.rpcCall.method), open: inFlight + 1 })
+         try {
+           // Import lazily to avoid circular dependency with function registry during module init.
+           // Cache the promise so we only pay the dynamic import cost once.
+           const { handleRpcCall } = await (rpcHandlerModulePromise ??= import("@in/server/realtime/handlers/_rpc"))
+           const result = await handleRpcCall(message.body.rpcCall, handlerContext)
+-          sendRpcReply(result)
++          if (fault === "answerlost") ws.close()
++          else sendRpcReply(result)
+         } finally {
+           const remaining = (inFlightRpcCalls.get(connectionId) ?? 1) - 1
+           if (remaining > 0) inFlightRpcCalls.set(connectionId, remaining)
+diff --git a/server/src/soakCount.ts b/server/src/soakCount.ts
+new file mode 100644
+index 0000000..c6f3526
+--- /dev/null
++++ b/server/src/soakCount.ts
+@@ -0,0 +1,21 @@
++// Soak only: writes down every frame, call, refusal and forced close with its time. Changes no behaviour.
++import { appendFileSync, readFileSync } from "node:fs"
++const file = process.env["SOAK_SERVER_COUNT"]
++let lines: string[] = []
++const flush = () => { if (lines.length && file) { const out = lines.join(""); lines = []; appendFileSync(file, out) } }
++if (file) setInterval(flush, 250).unref()
++process.on("exit", flush)
++export const soakCount = (event: Record<string, unknown>) => { if (file) lines.push(JSON.stringify({ t: Math.round((performance.timeOrigin + performance.now()) * 10) / 10, ...event }) + "\n") }
++/** The limit under test, lowered on purpose for the run that has to reach it. */
++export const soakOpenCalls = (normal: number) => Number(process.env["SOAK_SERVER_OPEN_CALLS"] ?? normal)
++
++/** One armed failure at a time: {"id","method","fault","times"} in the file the test writes. Returns the fault while some are left. */
++const used = new Map<string, number>(), faultFile = process.env["SOAK_SERVER_FAULTS"]
++export const soakFault = (method: string): string | undefined => {
++  if (!faultFile) return undefined
++  try {
++    const armed = JSON.parse(readFileSync(faultFile, "utf8")), n = used.get(armed.id) ?? 0
++    if (armed.method !== method || n >= armed.times) return undefined
++    used.set(armed.id, n + 1); soakCount({ k: "fault", id: armed.id, method, fault: armed.fault }); return armed.fault
++  } catch { return undefined }
++}

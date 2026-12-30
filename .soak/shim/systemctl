@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Stands in for `systemctl --user` on a test machine: runs a person's bridge as a plain process, so many people can have one each. The Linux half of `launchctl` here."""
+import os, shlex, signal, subprocess, sys, time
+root = os.environ["SOAK_SHIM_DIR"]; os.makedirs(root, exist_ok=True)
+args = [a for a in sys.argv[1:] if a not in ("--user", "--quiet", "--now")]; now = "--now" in sys.argv; verb = args[0] if args else ""; unit = args[-1] if len(args) > 1 else ""
+if verb != "--keep":
+    with open(f"{root}/calls.log", "a") as f: f.write(f"{time.time():.1f} {' '.join(sys.argv[1:])}\n")
+folder = os.environ.get("INLINE_BRIDGE_SYSTEMD_USER_DIR") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ["HOME"], ".config"), "systemd/user")
+def path(kind, name=None): return f"{root}/{name or unit}.{kind}"
+def pid(kind="pid"):
+    try:
+        p = int(open(path(kind)).read()); os.kill(p, 0); return p
+    except Exception: return None
+def read(name):
+    out = {}
+    for line in open(os.path.join(folder, name)):
+        k, sep, v = line.strip().partition("=")
+        if sep and not k.startswith("#"): out.setdefault(k.strip(), []).append(v.strip())
+    return out
+def words(v): return [w.replace("%%", "%").replace("$$", "$") for w in shlex.split(v)]
+def start():
+    if pid() or os.path.exists(f"{root}/hold"): return
+    keeper = subprocess.Popen([sys.executable, __file__, "--keep", unit], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    open(path("pid"), "w").write(str(keeper.pid))
+def stop():
+    p = pid()
+    if not p: return
+    os.kill(p, signal.SIGTERM); end = time.time() + 40
+    while time.time() < end:
+        # the keeper is a child of an earlier call of this script, so nobody else waits for it
+        try: os.kill(p, 0)
+        except ProcessLookupError: break
+        if open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[0] == "Z" if os.path.exists(f"/proc/{p}/stat") else False: break
+        time.sleep(0.05)
+    if os.path.exists(path("pid")): os.remove(path("pid"))
+if verb == "--keep":
+    job = read(unit); child = None; stopping = 0
+    def end(*_):
+        global stopping
+        stopping = time.time()
+        if child:
+            try: os.kill(child.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+    signal.signal(signal.SIGTERM, end)
+    env = {k: v for k, v in os.environ.items() if k in ("HOME", "TMPDIR", "USER", "LANG", "SOAK_SHIM_DIR", "INLINE_CLI_TELEMETRY", "INLINE_DISABLE_AUTOUPDATE", "INLINE_PROTOCOL_PUBLIC_RING", "INLINE_BRIDGE_SYSTEMD_USER_DIR", "XDG_CONFIG_HOME")}
+    for line in job.get("Environment", []):
+        for w in words(line): k, _, v = w.partition("="); env[k] = v
+    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin"); cwd = job.get("WorkingDirectory", [None])[-1]
+    while not stopping:
+        log = open(f"{root}/{unit}.log", "ab"); child = subprocess.Popen(words(job["ExecStart"][-1]), env=env, cwd=cwd.replace("%%", "%") if cwd else None, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        open(path("child"), "w").write(str(child.pid)); code = None
+        while code is None:
+            code = child.poll(); time.sleep(0.05)
+            if stopping and time.time() - stopping > 25: child.kill()
+        with open(f"{root}/calls.log", "a") as f: f.write(f"{time.time():.1f} job {unit} ended {code}\n")
+        if stopping or str(code) in " ".join(job.get("RestartPreventExitStatus", [])).split() or (code == 0 and job.get("Restart", ["no"])[-1] != "always"): break
+        until = time.time() + float("".join(c for c in job.get("RestartSec", ["1"])[-1] if c.isdigit() or c == ".") or 1)
+        while time.time() < until and not stopping: time.sleep(0.1)
+    sys.exit(0)
+if verb in ("show-environment", "daemon-reload", "set-environment", "reset-failed"): sys.exit(0)
+if verb == "enable": open(path("enabled"), "w").close(); start() if now else None
+elif verb == "disable":
+    if os.path.exists(path("enabled")): os.remove(path("enabled"))
+    if now: stop()
+elif verb == "is-enabled": sys.exit(0 if os.path.exists(path("enabled")) else 1)
+elif verb == "is-active": sys.exit(0 if pid() else 3)
+elif verb == "start": start()
+elif verb == "restart": stop(); start()
+elif verb == "stop": stop()
+elif verb == "kill":
+    p = pid("child"); os.kill(p, signal.SIGTERM) if p else sys.exit(1)
+else: sys.exit(f"stand-in systemctl: {verb!r} is not known")
