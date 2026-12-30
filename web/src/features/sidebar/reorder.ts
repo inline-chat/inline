@@ -55,7 +55,7 @@ export type ReorderHost = {
   readonly listbox: HTMLElement
   readonly element: (key: RowKey) => HTMLElement | undefined
   readonly arrange: (arrangement: Arrangement | undefined) => void
-  /** False when the move was refused. */
+  /** Resolves once the move is made, a folder's when the server has made it. False when it was refused. */
   readonly move: (moved: SidebarNeighbor, place: SidebarPlace) => Promise<boolean>
 }
 
@@ -67,7 +67,7 @@ const SCROLL_PX_PER_MS = 0.3
 const GLIDE = `transform ${motion.durationNormal} ${motion.easeOut}`
 /** The glide and a frame more. */
 const GLIDE_MS = 180
-/** When the core's list never shows the move (another device undid it, say), go by the list again after this. */
+/** When the core's list does not show a move that was made (another device undid it, say), go by the list again after this. */
 const FOLLOW_MS = 3000
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
@@ -295,7 +295,6 @@ export const dragRow = (host: ReorderHost, key: RowKey, press: PointerEvent, gra
       clearTimeout(waiting)
       if (arranged) show(last)
     }
-    waiting = setTimeout(() => goBy(undefined), FOLLOW_MS)
     unfollow = effect(() => {
       const current = host.keys.get()
       const now = home()
@@ -309,6 +308,7 @@ export const dragRow = (host: ReorderHost, key: RowKey, press: PointerEvent, gra
     }
     void host.move(moved, place).then((done) => {
       if (!done) refused()
+      else if (arranged) waiting = setTimeout(() => goBy(undefined), FOLLOW_MS)
     }, refused)
   }
 

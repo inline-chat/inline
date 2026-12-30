@@ -172,7 +172,7 @@ describe("dragging a row", () => {
   /** The rows and what each nested one is under. */
   let tree: (order: (DialogRow | FolderRow)[], parents: Record<RowKey, RowKey>) => void
   let moves: { chat: SidebarNeighbor; place: SidebarPlace }[]
-  let answer: boolean
+  let answer: boolean | Promise<boolean>
   let clientHeight: PropertyDescriptor | undefined
 
   const row = (n: number) => mounted.container.querySelector<HTMLElement>(`[data-sidebar-key="${keyOf(n)}"]`)!
@@ -452,6 +452,33 @@ describe("dragging a row", () => {
       await release()
       expect(order()).toEqual(["1", "2", "B", "A", "3", "4", "5"])
       expect(moves).toEqual([{ chat: { folderId: "A" }, place: { pinned: false, after: { folderId: "B" }, before: cid(5) } }])
+    })
+
+    it("keeps a folder where it was put while the server takes its time, and puts it back when that says no", async () => {
+      let say = (_: boolean) => {}
+      const drag = async () => {
+        answer = new Promise((resolve) => (say = resolve))
+        grab(A)(1.2)
+        await release()
+        await later(10_000)
+        expect(order()).toEqual(["1", "2", "B", "A", "3", "4", "5"])
+      }
+      await drag()
+      say(false)
+      await later(400)
+      expect(order()).toEqual(["1", "2", "A", "3", "4", "B", "5"])
+      await drag()
+      say(true)
+      tree([one, two, folder("B"), folder("A"), three, four, five], { [keyOf(3)]: A, [keyOf(4)]: A })
+      await later(20)
+      // From now on the core's order is what shows.
+      tree([one, two, folder("A"), three, four, folder("B"), five], { [keyOf(3)]: A, [keyOf(4)]: A })
+      expect(order()).toEqual(["1", "2", "A", "3", "4", "B", "5"])
+      await drag()
+      say(true)
+      // It never shows there: another device moved it on, say.
+      await later(4000)
+      expect(order()).toEqual(["1", "2", "A", "3", "4", "B", "5"])
     })
 
     it("puts a chat into a folder that is closed, and it is gone from the list", async () => {
