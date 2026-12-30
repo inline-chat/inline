@@ -67,6 +67,19 @@ class Attach(private val context: Context) {
         } catch (trouble: NotSent) { throw trouble } catch (stopped: CancellationException) { throw stopped } catch (_: SecurityException) { throw NotSent(R.string.cant_open) } catch (_: IOException) { throw NotSent(R.string.cant_open) } catch (_: OutOfMemoryError) { throw NotSent(R.string.cant_open) }
     }
 
+    /** The middle of a photo, as a face: a square, and no larger than anyone sees it. */
+    suspend fun face(from: Uri): File = withContext(Dispatchers.IO) {
+        try {
+            val whole = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, from)) { decoder, info, _ ->
+                val by = min(1f, FACE.toFloat() / min(info.size.width, info.size.height)); val w = max(1, (info.size.width * by).roundToInt()); val h = max(1, (info.size.height * by).roundToInt()); val side = min(w, h)
+                decoder.setTargetSize(w, h); decoder.crop = android.graphics.Rect((w - side) / 2, (h - side) / 2, (w + side) / 2, (h + side) / 2); decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+            }
+            // JPEG has nothing that can be seen through, and would make it black.
+            val solid = if (!whole.hasAlpha()) whole else Bitmap.createBitmap(whole.width, whole.height, Bitmap.Config.ARGB_8888).also { to -> android.graphics.Canvas(to).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(whole, 0f, 0f, null) } }
+            new(".jpg").also { file -> file.outputStream().use { if (!solid.compress(Bitmap.CompressFormat.JPEG, 88, it)) throw IOException() } }
+        } catch (_: IOException) { throw NotSent(R.string.cant_open) } catch (_: SecurityException) { throw NotSent(R.string.cant_open) } catch (_: OutOfMemoryError) { throw NotSent(R.string.cant_open) }
+    }
+
     /** Null: as a photo nobody could see anything of it, so it goes as a file. */
     private suspend fun photo(one: Picked): Parcel? {
         val longest = if (one.how == Picked.How.Camera) 1_600 else 2_560; var strange = false
@@ -121,5 +134,5 @@ class Attach(private val context: Context) {
     /** What nobody sent the last time. */
     fun tidy() { val old = System.currentTimeMillis() - 24 * 3_600_000; for (name in listOf("outgoing", "camera", "shared")) File(context.cacheDir, name).listFiles().orEmpty().forEach { if (it.lastModified() < old) it.delete() } }
 
-    private companion object { const val MOST = 500_000_000L }
+    private companion object { const val MOST = 500_000_000L; /** Pixels. */ const val FACE = 640 }
 }

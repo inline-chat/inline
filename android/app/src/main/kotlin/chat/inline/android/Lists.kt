@@ -21,7 +21,7 @@ import java.time.LocalDate
 /** A chat as the lists show it, ready to be drawn. */
 @Immutable data class ChatLine(
     val id: Long, val face: Face, val title: String, /** Who wrote the last message, where that isn't clear. */ val sender: String?, val text: String, val draft: String?, val time: String,
-    val unread: Boolean, val muted: Boolean, val pinned: Boolean, val open: Boolean, val archived: Boolean, val space: Long?, val day: LocalDate,
+    val unread: Boolean, val muted: Boolean, val pinned: Boolean, val open: Boolean, val archived: Boolean, val space: Long?, val day: LocalDate, /** Something in it that mentions or answers the person is unread. */ val meant: Boolean = false,
 )
 
 @Immutable sealed interface Item {
@@ -32,8 +32,11 @@ import java.time.LocalDate
 
 @Immutable class Shown(
     val all: List<Item> = emptyList(), val open: List<Item> = emptyList(), val archived: List<Item> = emptyList(), /** Unread ones that are open. */ val count: Int = 0,
-    val spaces: List<Space> = emptyList(), val space: Space? = null, val me: User? = null, /** Every chat, also of other spaces, for the search. */ val lines: List<ChatLine> = emptyList(), val ready: Boolean = false,
-)
+    val spaces: List<Space> = emptyList(), val space: Space? = null, val me: User? = null, /** Every chat, also of other spaces, for the search. */ val lines: List<ChatLine> = emptyList(), /** What the phone has was read. */ val ready: Boolean = false,
+) {
+    /** The server told us which chats there are. */
+    val known get() = me != null
+}
 
 /** What the lists of the app's first screen show, put together away from it. It lives as long as the account, so that they are there at once. */
 class Lists(private val account: Account, drafts: StateFlow<Map<Long, String>>, words: StateFlow<Words>, work: CoroutineScope) {
@@ -67,7 +70,7 @@ class Lists(private val account: Account, drafts: StateFlow<Map<Long, String>>, 
         val sender = if (newest == null || chat.person != null || newest.service_message != null) null else if (newest.out_) words[R.string.you] else names[newest.from_id]?.let { it.first_name?.trim()?.ifEmpty { null } ?: words.name(it) }
         return ChatLine(
             chat.id, chat.face(), chat.title(words), sender, newest?.let(words::preview) ?: "", draft, if (newest == null && chat.date == 0L) "" else words.times.short(chat.date, today),
-            chat.unread, chat.muted, chat.pinned, chat.open, chat.archived, chat.dialog.space_id ?: chat.chat.space_id, words.times.date(chat.date),
+            chat.unread, chat.muted, chat.pinned, chat.open, chat.archived, chat.dialog.space_id ?: chat.chat.space_id, words.times.date(chat.date), (chat.dialog.unread_mentions_count ?: 0) > 0,
         )
     }
 

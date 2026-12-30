@@ -18,7 +18,6 @@ import chat.inline.core.engine.ConnectionLost
 import chat.inline.protocol.Message
 import chat.inline.protocol.MessageAction
 import chat.inline.protocol.MessageActionAlert
-import chat.inline.protocol.MessageActionResponseUi
 import chat.inline.protocol.Peer
 import chat.inline.protocol.Video
 import chat.inline.timeline.Live
@@ -172,31 +171,24 @@ internal fun Message.thing(key: Long): Thing? {
         action.copy_text?.let { copy(context, it.text); if (android.os.Build.VERSION.SDK_INT < 33) scope.launch { core.notices.show(words[R.string.copied]) }; return }
         action.open_url?.let { open(context, it.url); return }
         action.compose?.let { write(it.text); return }
-        action.open_link?.let { link -> scope.launch { inline.attempt { place(link.peer_id, link.message_id)?.let(go) } }; return }
+        action.open_link?.let { link -> scope.launch { inline.soon { place(link.peer_id, link.message_id)?.let(go) } }; return }
         if (action.callback == null || name in pressed.value) return
         pressed.update { it + (name to message) }; val since = System.nanoTime()
         scope.launch {
             // The message says by itself what came of it, often before the bot answers.
             val watch = launch { while (true) { delay(300); val now = page()?.message(row); if (now != null && now !== message && (now.message != message.message || now.actions != message.actions || now.block_content != message.block_content)) { pressed.update { it - name }; break } } }
-            try { account.press(chat, message.id, action.action_id)?.let { answer(it, (System.nanoTime() - since) / 1_000_000_000) } }
+            try { account.press(chat, message.id, action.action_id)?.let { core.tell(it, context, (System.nanoTime() - since) / 1_000_000_000) { alert = it } } }
             catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { core.notices.show(words[if (trouble is ConnectionLost) R.string.no_connection else R.string.action_failed]) }
             finally { watch.cancel(); pressed.update { it - name } }
         }
     }
     private suspend fun place(peer: Peer?, message: Long?): Place? = (peer?.chat?.chat_id ?: peer?.user?.user_id?.let { account.direct(it) })?.let { Place.Chat(it, message) }
 
-    private suspend fun answer(ui: MessageActionResponseUi, seconds: Long) {
-        ui.toast?.text?.ifBlank { null }?.let { core.notices.show(it) }
-        ui.alert?.let { alert = it }
-        // Whoever pressed long ago does something else by now, and a page that opens by itself would be in the way. Its address can be a secret, so it is neither kept nor logged.
-        ui.open_url?.let { if (seconds <= 30 && !open(context, it.url)) core.notices.show(it.unreachable_text?.ifBlank { null } ?: words[R.string.no_app]) }
-    }
-
     // ---- where links lead ----
 
     /** Those in messages that this app made itself, and pages of Inline that are chats. False: it is for a browser. */
     fun follow(link: String): Boolean {
-        fun to(text: String, then: suspend (Long) -> Place?) { val id = text.toLongOrNull() ?: return; scope.launch { inline.attempt { then(id)?.let(go) } } }
+        fun to(text: String, then: suspend (Long) -> Place?) { val id = text.toLongOrNull() ?: return; scope.launch { inline.soon { then(id)?.let(go) } } }
         when {
             link.startsWith(PERSON) -> to(link.removePrefix(PERSON)) { Place.Chat(account.direct(it)) }
             link.startsWith(CHAT) -> to(link.removePrefix(CHAT)) { Place.Chat(it) }

@@ -23,6 +23,7 @@ import chat.inline.core.SignIn
 import chat.inline.core.SignInFailed
 import chat.inline.core.data.InlineDatabase
 import chat.inline.core.data.Store
+import chat.inline.core.data.ruined
 import chat.inline.core.engine.CallFailed
 import chat.inline.core.engine.Conditions
 import chat.inline.core.engine.Connection
@@ -44,10 +45,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -55,6 +58,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
 class InlineApp : Application() {
@@ -63,6 +67,7 @@ class InlineApp : Application() {
         super.onCreate()
         // Writes to the log what is slow on the main thread and what is left open.
         if (BuildConfig.DEBUG) StrictMode.enableDefaults()
+        core.report.watch()
         core.start()
     }
     override fun onConfigurationChanged(new: Configuration) { super.onConfigurationChanged(new); core.reword() }
@@ -75,13 +80,26 @@ class Core(private val context: Application) {
         data object SignedOut : State
         /** Signed in to a new account, which needs a name first. */
         data object Nameless : State
-        class SignedIn(val account: Account, val lists: Lists, val drafts: Drafts, private val work: CoroutineScope, private val core: Core) : State {
+        class SignedIn(val account: Account, val lists: Lists, val drafts: Drafts, private val work: CoroutineScope, internal val core: Core) : State {
+            /** What was looked for in all chats. */
+            internal val looking = Looking(account)
             /** Does something, and says so if it comes to nothing: without a connection, when the server doesn't want it, or on a full phone. */
             suspend fun attempt(work: suspend Account.() -> Unit) {
                 try { account.work() } catch (cancelled: CancellationException) { throw cancelled } catch (trouble: Exception) {
                     if (trouble !is CallFailed) Log.w("Inline", trouble.javaClass.simpleName)
                     core.notices.show(core.words.value[if (trouble is ConnectionLost) R.string.no_connection else R.string.refused])
                 }
+            }
+            /**
+             * The same, for what someone waits for before the next page comes. Without a connection that would take a minute, so
+             * after some seconds it is said instead. What is on the phone needs none.
+             */
+            suspend fun soon(work: suspend Account.() -> Unit) = attempt {
+                core.waiting.update { it + 1 }
+                try { coroutineScope {
+                    val watch = launch { while (true) { if (withTimeoutOrNull(PATIENCE) { link.first { it == Link.Online } } == null) throw ConnectionLost(); link.first { it != Link.Online } } }
+                    work(); watch.cancel()
+                } } finally { core.waiting.update { it - 1 } }
             }
             /** The same, and it goes on also when its screen is gone. */
             fun act(work: suspend Account.() -> Unit): Job = this.work.launch { attempt(work) }
@@ -103,10 +121,14 @@ class Core(private val context: Application) {
     val files = Files({ context.cacheDir }, { http }, scope)
     val sound = Sound(context, scope) { words.value.length(it) }
     val attach = Attach(context)
+    val emoji = Emoji(context)
+    val report = Report(context)
     /** What goes to a chat that is still to be picked. */
     @Volatile var handed: Handed? = null
     /** Goes up when another app shares something. */
     val asked = MutableStateFlow(0)
+    /** How many pages are on their way that someone tapped for. */
+    val waiting = MutableStateFlow(0)
     private val given = MutableStateFlow<Pair<Long, Handed>?>(null)
     fun handTo(chat: Long, what: Handed) { handed = null; given.value = chat to what }
     /** For the screen of a chat: what someone wants to send there. It is given once. */
@@ -123,7 +145,6 @@ class Core(private val context: Application) {
         // For the phone's own part, which is what is seen until the app is there.
         if (Build.VERSION.SDK_INT >= 31) context.getSystemService(UiModeManager::class.java).setApplicationNightMode(when (new) { null -> UiModeManager.MODE_NIGHT_AUTO; true -> UiModeManager.MODE_NIGHT_YES; false -> UiModeManager.MODE_NIGHT_NO })
     }
-    /** What the server knows this version as. */
     /** Numbers alone don't say how they are read, so it starts with a sign that does. */
     val version = "\u200E${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     private val secrets by lazy { Secrets(context) }
@@ -136,7 +157,7 @@ class Core(private val context: Application) {
     private val device by lazy {
         val kept = context.getSharedPreferences("device", Context.MODE_PRIVATE)
         val id = kept.getString("id", null) ?: UUID.randomUUID().toString().also { kept.edit { putString("id", it) } }
-        Device(id, "${Build.MANUFACTURER.replaceFirstChar(Char::uppercase)} ${Build.MODEL}", BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, Build.VERSION.RELEASE, TimeZone.getDefault().id)
+        Device(id, "${Build.MANUFACTURER.replaceFirstChar(Char::uppercase)} ${Build.MODEL}", /* The server takes only numbers with dots between them, and nothing else says which build it is. */ "${BuildConfig.VERSION_NAME}.${BuildConfig.VERSION_CODE}", BuildConfig.VERSION_CODE, Build.VERSION.RELEASE, TimeZone.getDefault().id)
     }
     private val signIn by lazy { SignIn(http, BuildConfig.SERVER, device) }
 
@@ -152,7 +173,7 @@ class Core(private val context: Application) {
         starting = scope.launch {
             val kept = try { patiently(read = secrets::session) } catch (_: IOException) { Log.w("Inline", "the session can't be read"); null }
             // Signing out can have been cut short.
-            if (secrets.isEmpty) removeDatabases()
+            if (secrets.isEmpty) removeData()
             if (kept != null) enter(kept) else _state.value = State.SignedOut
         }
         scope.launch { conditions.map { it.network != null }.distinctUntilChanged().collect { if (it) endSessions() } }
@@ -169,7 +190,7 @@ class Core(private val context: Application) {
         // One that couldn't be read when the app started.
         if (!secrets.isEmpty) secrets.forget(toEnd = true)
         keep(new)
-        removeDatabases(but = new.user)
+        removeData(but = new.user)
         enter(new)
     }
 
@@ -209,22 +230,33 @@ class Core(private val context: Application) {
 
     private fun open(name: String?, transport: Transport, hello: ConnectionInit, beside: suspend () -> Unit = {}) {
         val builder = if (name == null) Room.inMemoryDatabaseBuilder<InlineDatabase>(context) else Room.databaseBuilder<InlineDatabase>(context, "$name.db")
-        val store = Store(InlineDatabase.open(builder, Dispatchers.IO), Dispatchers.Default)
-        val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
         // An error of the database can say what was in it.
-        val problem = { trouble: Throwable -> Log.w("Inline", if (BuildConfig.DEBUG) "$trouble" else trouble.javaClass.simpleName); Unit }
+        val problem = { trouble: Throwable -> Log.w("Inline", if (BuildConfig.DEBUG) "$trouble" else trouble.javaClass.simpleName); if (name != null && trouble.ruined()) anew(name); Unit }
+        val store = Store(InlineDatabase.open(builder, Dispatchers.IO), Dispatchers.Default, problem)
+        val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
         val account = Account(store, Engine(connection, store, problem), Outbox(File(context.filesDir, if (name == null) "outbox-demo" else OUTBOX), arrived = ::arrived), problem = problem)
         photos.account = account
         val work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
+        work.launch { try { store.check() } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { problem(trouble) } }
         work.launch {
             account.run()
-            if (account.link.value == Link.Refused) scope.launch { change { if (open?.account === account) leave(toEnd = false) } }
+            if (account.link.value == Link.Refused) scope.launch { change { if (open?.account === account) { leave(toEnd = false); scope.launch { notices.show(words.value[R.string.signed_out_elsewhere]) } } } }
         }
         work.launch { beside() }
         open = Open(account, store, work)
-        val drafts = Drafts(context.getSharedPreferences(if (name == null) "drafts-demo" else DRAFTS, Context.MODE_PRIVATE))
+        val drafts = Drafts(context.getSharedPreferences(if (name == null) DEMO_DRAFTS else "$DRAFTS-${session?.user}", Context.MODE_PRIVATE))
         _state.value = State.SignedIn(account, Lists(account, drafts.all, words, work), drafts, work, this)
     }
+
+    private var renewed = false
+    /** What the phone has of the account can't be used any more, so all of it is brought from the server again. What wasn't sent yet is lost with it. Once is enough: if that doesn't help, nothing here does. */
+    private fun anew(name: String) { scope.launch { change {
+        val old = open; val whose = session
+        if (renewed || old == null || whose == null || name != "account-${whose.user}") return@change
+        renewed = true; Log.w("Inline", "the database is ruined, and made anew")
+        open = null; photos.account = null; old.work.coroutineContext.job.cancelAndJoin(); old.store.close()
+        context.deleteDatabase("$name.db"); File(context.filesDir, OUTBOX).deleteRecursively(); enter(whose)
+    } } }
 
     /** What was sent from here is kept under the names that the server gave it. */
     private suspend fun arrived(one: Arrived) = withContext(Dispatchers.IO) {
@@ -247,13 +279,16 @@ class Core(private val context: Application) {
         open = null; session = null; photos.account = null; scope.launch(Dispatchers.Main) { sound.stop() }
         _state.value = State.SignedOut
         old?.let { it.work.coroutineContext.job.cancelAndJoin(); it.store.close() }
-        if (real) { removeDatabases(); scope.launch { endSessions() } }
+        if (real) { removeData(); scope.launch { endSessions() } }
     }
 
-    private fun removeDatabases(but: Long? = null) {
+    /** What is here of accounts. [but]: except of this person, who had one here before. */
+    private fun removeData(but: Long? = null) {
+        val all = context.databaseList()
+        if (but == null || all.none { it == "account-$but.db" }) { photos.clear(); files.clear(); File(context.filesDir, OUTBOX).deleteRecursively() }
         // With the files SQLite and Room keep beside them.
-        if (but == null) { context.deleteSharedPreferences(DRAFTS); photos.clear(); files.clear(); File(context.filesDir, OUTBOX).deleteRecursively() }
-        for (name in context.databaseList()) if (name.startsWith("account-") && !name.startsWith("account-$but.db")) context.getDatabasePath(name).delete()
+        for (name in all) if (name.startsWith("account-") && !name.startsWith("account-$but.db")) context.getDatabasePath(name).delete()
+        for (file in File(context.dataDir, "shared_prefs").list().orEmpty()) file.removeSuffix(".xml").let { if (it.startsWith(DRAFTS) && it != "$DRAFTS-$but" && it != DEMO_DRAFTS) context.deleteSharedPreferences(it) }
     }
 
     /** Tells the server which sessions are over. Tried again with the next network and the next start. */
@@ -280,5 +315,5 @@ class Core(private val context: Application) {
     /** The phone's language or its clock is another one now. */
     fun reword() { val new = Words(context); if (new.times != words.value.times || new.locale != words.value.locale) words.value = new }
 
-    private companion object { const val LAYER = 2; const val DRAFTS = "drafts"; const val OUTBOX = "outbox" }
+    private companion object { const val LAYER = 2; const val DRAFTS = "drafts"; const val DEMO_DRAFTS = "drafts-demo"; const val OUTBOX = "outbox"; /** Milliseconds without a connection. */ const val PATIENCE = 5_000L }
 }

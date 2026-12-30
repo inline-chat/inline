@@ -17,6 +17,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
@@ -68,6 +69,7 @@ import chat.inline.timeline.Picture
 import chat.inline.timeline.Row as MessageRow
 import chat.inline.ui.Choice
 import chat.inline.ui.Choices
+import chat.inline.ui.Icon
 import chat.inline.ui.Icons
 import chat.inline.ui.Inline
 import chat.inline.ui.LocalPictures
@@ -86,16 +88,16 @@ import kotlin.math.roundToInt
 
 /** A message lifted out of the chat, with emoji to answer it by above it and what else can be done below. */
 @Composable
-fun MessageMenu(held: Held, choices: List<Choice>, onEmoji: (String, Boolean) -> Unit, onClosed: () -> Unit) {
+fun MessageMenu(held: Held, choices: List<Choice>, onMore: () -> Unit, onEmoji: (String, Boolean) -> Unit, onClosed: () -> Unit) {
     val shown = remember { Animatable(0f) }; var closing by remember { mutableStateOf(false) }; val row = held.row; val emoji = row.id > 0
     LaunchedEffect(closing) { if (!closing) shown.animateTo(1f, spring(0.86f, 480f)) else { shown.animateTo(0f, spring(1f, 1_000f)); onClosed() } }
     BackHandler { closing = true }
-    val head = WindowInsets.statusBars; val foot = WindowInsets.ime.union(WindowInsets.navigationBars)
+    val head = WindowInsets.statusBars.union(WindowInsets.displayCutout); val foot = WindowInsets.ime.union(WindowInsets.navigationBars)
     Scrim({ shown.value.coerceIn(0f, 1f) }) { closing = true }
     Layout({
         Canvas(Modifier) { clipRect { drawIntoCanvas { held.draw(it.nativeCanvas) } } }
         Choices(choices) { closing = true }
-        if (emoji) EmojiBar(row) { sign, on -> closing = true; onEmoji(sign, on) }
+        if (emoji) EmojiBar(row, { closing = true; onMore() }) { sign, on -> closing = true; onEmoji(sign, on) }
     }, Modifier.fillMaxSize()) { parts, room ->
         val gap = 8.dp.roundToPx(); val top = head.getTop(this) + gap; val bottom = room.maxHeight - foot.getBottom(this) - gap; val loose = Constraints(maxWidth = max(0, room.maxWidth - 2 * gap), maxHeight = max(0, bottom - top))
         val bar = parts.getOrNull(2)?.measure(loose); val above = bar?.let { it.height + gap } ?: 0; val menu = parts[1].measure(loose.copy(maxHeight = max(0, bottom - top - above - 60.dp.roundToPx()))); val below = menu.height + gap
@@ -117,9 +119,10 @@ fun MessageMenu(held: Held, choices: List<Choice>, onEmoji: (String, Boolean) ->
 private val EMOJI = listOf("👍", "❤️", "😂", "🔥", "🎉", "👀", "🙏", "✅", "😮", "😢", "👏", "💯", "🚀", "🤔", "👎", "😍", "😅", "🙌", "👌", "💪", "🤯", "😭", "☕", "🐛")
 
 @Composable
-private fun EmojiBar(row: MessageRow, onEmoji: (String, Boolean) -> Unit) {
+private fun EmojiBar(row: MessageRow, onMore: () -> Unit, onEmoji: (String, Boolean) -> Unit) {
+    val words = LocalWords.current
     val mine = row.reactions.filter { it.mine }.mapTo(HashSet()) { it.emoji }; val all = remember(row) { (row.reactions.map { it.emoji } + EMOJI).distinct() }
-    Row(Modifier.widthIn(max = 330.dp).floating().clip(CircleShape).horizontalScroll(rememberScrollState()).padding(4.dp)) {
+    Row(Modifier.widthIn(max = 330.dp).floating().clip(CircleShape).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) { Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()).padding(4.dp)) {
         for (one in all) Box(Modifier.size(44.dp).background(if (one in mine) Inline.colors.accent.copy(alpha = 0.18f) else Color.Transparent, CircleShape).tap(CircleShape) { onEmoji(one, one !in mine) }.semantics { selected = one in mine }, Alignment.Center) { Text(one, style = Type.title.copy(fontSize = 25.sp, lineHeight = 30.sp)) }
-    }
+    }; Box(Modifier.size(44.dp).tap(CircleShape, onTap = onMore).semantics { contentDescription = words[R.string.more_emoji] }, Alignment.Center) { Icon(Icons.Plus, null, size = 22.dp, color = Inline.colors.quiet) } }
 }
