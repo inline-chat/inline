@@ -179,12 +179,12 @@ private fun ColumnScope.Question(field: BlockFormField, label: String, text: Str
 }
 
 @Composable
-private fun ColumnScope.Choices(field: BlockFormField, select: BlockFormSelect, text: String, filling: Filling, enabled: Boolean, words: Words, room: Modifier) {
+private fun ColumnScope.Choices(field: BlockFormField, select: BlockFormSelect, text: String, filling: Filling, enabled: Boolean, words: Words, modifier: Modifier) {
     val now = filling.value(field)?.selection; val picked = now?.option_ids.orEmpty()
     select.options.forEachIndexed { i, option ->
         val on = option.option_id in picked; val name = option.label.of(text).orEmpty()
         CardRow(if (option.recommended) words.with(R.string.form_recommended, name) else name, Modifier.semantics { selected = on }, under = option.description.of(text), last = i == select.options.size - 1 && !select.allow_other, enabled = enabled, onTap = { filling.pick(field, option.option_id) }) { if (on) Icon(Icons.Check, null, size = 20.dp, color = Inline.colors.accent) }
         if (on) option.preview.of(text)?.let { Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).background(Inline.colors.fill, Shapes.button).padding(12.dp)) { Text(it, style = Type.small.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Normal)) } }
     }
-    if (select.allow_other) PlainField(now?.other_text.orEmpty(), { filling.other(field, it) }, words[R.string.form_other], room, enabled = enabled, keyboard = KeyboardOptions(KeyboardCapitalization.Sentences))
+    if (select.allow_other) PlainField(now?.other_text.orEmpty(), { filling.other(field, it) }, words[R.string.form_other], modifier, enabled = enabled, keyboard = KeyboardOptions(KeyboardCapitalization.Sentences))
 }

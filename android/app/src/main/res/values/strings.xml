@@ -96,7 +96,8 @@
     <string name="acks">Acks</string>
     <!-- Names -->
     <string name="acked_by">Ack by %1$s</string>
-    <string name="acked_by_more">Ack by %1$s and %2$d more</string>
+    <!-- After the names of some people -->
+    <plurals name="others"><item quantity="one">%1$d other</item><item quantity="other">%1$d others</item></plurals>
     <string name="send_silently">Send without sound</string>
     <string name="quote">Quote</string>
     <!-- Sends 👋, to get someone’s attention -->
