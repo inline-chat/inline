@@ -85,6 +85,7 @@ export type CoreRole = "connecting" | "leader" | "follower" | "handoff" | "super
 export type NotificationSession = Pick<AccountSession, "userId" | "client" | "chats" | "dialogFor" | "intents" | "openChat" | "actions" | "drafts"> & {
   readonly workspace: Pick<Workspace, "open"> & {
     readonly panes: ReadSignal<readonly PaneState[]>
+    readonly focusedPane: ReadSignal<PaneState>
     readonly focusedDestination: ReadSignal<Destination>
   }
 }
@@ -127,6 +128,8 @@ export type NotificationControllerOptions = {
   /** Shares which chats each context is viewing (a `BroadcastChannel` per account). */
   readonly channel?: ViewingChannel
   readonly contextId?: string
+  /** Whether the window has room for the focused pane only (a phone). Default: it shows them all. */
+  readonly onePane?: ReadSignal<boolean>
   readonly settings?: NotificationSettings
   /** Hook for notification sounds (Phase 3). Called after a notification with sound is shown. */
   readonly onSound?: (event: NotificationSoundEvent) => void
@@ -201,8 +204,12 @@ export const createNotificationController = (options: NotificationControllerOpti
   disposers.push(() => feed.unsubscribe())
 
   const viewing = createViewingTracker({
-    // Settings covers them all.
-    panes: computed(() => (session.workspace.focusedDestination.get().kind === "settings" ? [] : session.workspace.panes.get())),
+    panes: computed(() => {
+      const { focusedDestination, focusedPane, panes } = session.workspace
+      // Settings covers them all.
+      if (focusedDestination.get().kind === "settings") return []
+      return options.onePane?.get() ? [focusedPane.get()] : panes.get()
+    }),
     visible: options.lifecycle.visible,
     focused: options.lifecycle.focused,
     contextId: options.contextId ?? randomContextId(),

@@ -11,9 +11,10 @@
  * messages, not an event stream; the badge is set from the current count.
  */
 
-import type { Dispose } from "@inline/reactive"
+import { signal, type Dispose } from "@inline/reactive"
 import { AccountSettings, type AccountSession } from "@inline/view/features"
 import { attachBadge, createNotificationController, type AttachNotificationsOptions } from "../features/notifications"
+import { NARROW_WIDTH } from "./narrow"
 import { attachWindowTitle } from "./window-title"
 
 export type MessageNotificationsOptions = Omit<AttachNotificationsOptions, "storage" | "session"> & {
@@ -37,12 +38,17 @@ export const attachMessageNotifications = (options: MessageNotificationsOptions)
   })
   const stopTitle = attachWindowTitle(session, platform.window)
   const account = new AccountSettings({ client: session.client })
+  const width = matchMedia(`(max-width: ${NARROW_WIDTH}px)`)
+  const narrow = signal(width.matches)
+  const onWidth = () => narrow.set(width.matches)
+  width.addEventListener("change", onWidth)
   const controller = createNotificationController({
     session,
     notifications: platform.notifications,
     lifecycle: platform.lifecycle,
     clock: options.clock,
     pictureReady,
+    onePane: narrow,
     ...(options.role ? { role: options.role } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.contextId !== undefined ? { contextId: options.contextId } : {}),
@@ -52,6 +58,7 @@ export const attachMessageNotifications = (options: MessageNotificationsOptions)
   })
   return () => {
     controller.dispose()
+    width.removeEventListener("change", onWidth)
     account.dispose()
     stopTitle()
     stopBadge()

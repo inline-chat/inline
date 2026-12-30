@@ -342,6 +342,24 @@ describe("message notifications", () => {
     expect(c.fake.notifications.shown.map((n) => [n.body, n.urgent])).toEqual([["\u{1F6A8} Urgent nudge", true]])
   })
 
+  it("notifies for a chat a phone does not show: one behind the list, or in a pane there is no room for", async () => {
+    const c = setup()
+    const onePane = signal(false)
+    c.attach({ onePane })
+    await dmWithAnn(c)
+    const { workspace } = c.session
+    workspace.open({ kind: "chat", chatId: cid(5) })
+    workspace.open({ kind: "empty" }, { intent: "newPane" })
+    await c.arrive(5, message(5, 51))
+    expect(c.fake.notifications.shown).toEqual([])
+    onePane.set(true)
+    await c.arrive(5, message(5, 52))
+    expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 52)])
+    workspace.open({ kind: "chat", chatId: cid(5) })
+    await c.arrive(5, message(5, 53))
+    expect(c.fake.notifications.shown).toHaveLength(1)
+  })
+
   it("does not notify while another tab of the account shows the chat in a focused window", async () => {
     const hub = channelHub()
     const c = setup()

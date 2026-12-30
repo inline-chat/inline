@@ -62,13 +62,12 @@ import { createComposeActivityIndex, type ComposeActivityIndex } from "../featur
 import { createSessionEmoji, type SessionEmoji } from "./emoji-session"
 import { focusWithoutScroll, KEPT_FORM_ATTRIBUTE, regionOf } from "./focus"
 import { watchKeyboard } from "./keyboard-cover"
+import { NARROW_WIDTH } from "./narrow"
 import { paneViewKind } from "./pane-registry"
 import { layoutStorageKey, type AppRuntime } from "./runtime"
 import { statusSurface, type StatusSurface } from "./status"
 
 export const SIDEBAR_PANE = "sidebar"
-/** Below this window width the shell is one column (the list or the chat), as on a phone. */
-export const NARROW_WIDTH = 700
 /** The toasts' distance from the message list's inline-end and block-end edges (the kit's advice for that container). */
 export const TOAST_OFFSET = { inline: 12, block: 12 } as const
 export const MAIN_PANE = "main"

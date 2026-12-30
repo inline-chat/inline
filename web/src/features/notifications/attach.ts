@@ -48,6 +48,8 @@ export type AttachNotificationsOptions = {
    */
   readonly channel?: ViewingChannel & { close?(): void }
   readonly contextId?: string
+  /** Whether the window has room for the focused pane only (a phone). */
+  readonly onePane?: ReadSignal<boolean>
   readonly settings?: NotificationSettings
   /** The user's badge setting. Default on. */
   readonly badgeEnabled?: ReadSignal<boolean>
@@ -79,6 +81,7 @@ export const attachNotifications = (options: AttachNotificationsOptions): Notifi
     ...(options.role ? { role: options.role } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.contextId !== undefined ? { contextId: options.contextId } : {}),
+    ...(options.onePane ? { onePane: options.onePane } : {}),
     ...(options.settings ? { settings: options.settings } : {}),
     ...(options.pictureReady ? { pictureReady: options.pictureReady } : {}),
     ...(options.onSound ? { onSound: options.onSound } : {}),
