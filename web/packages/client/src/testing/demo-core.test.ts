@@ -207,7 +207,13 @@ describe("demo core", () => {
     await synced(entry)
     const server = entry.world.server!
     const made = Array.from(server.chats.values()).find((chat) => server.encodeDemoChat(chat).title === "Fresh thread")!
-    const place = () => sidebarRows(ui).filter((row) => !row.pinned).findIndex((row) => row.chatId === String(made.id))
+    const place = () => {
+      const sidebar = ui.state.resources.get(2)
+      // A reply thread stands under its pinned chat, not pinned itself.
+      const nested = sidebar?.kind === "sidebar" ? sidebar.parents : {}
+      const rows = ui.list(2).filter((key) => !nested[key]).map((key) => ui.state.rows.get(key))
+      return rows.flatMap((row) => (row?.kind === "dialog" && !row.pinned ? [row.chatId] : [])).indexOf(String(made.id) as ChatID)
+    }
     expect(place()).toBe(0)
     ui.post({ kind: "intent", tx: "send", intent: { kind: "sendText", chatId: String(made.id) as ChatID, clientKey: "777000333", text: "Hi" } })
     await until(() => ui.result("send", "confirmed") != null, "sent")

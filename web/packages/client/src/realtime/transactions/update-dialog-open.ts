@@ -31,7 +31,7 @@ import {
 /** What opening a chat changes here. */
 const openedFields = ["open", "order", "archived", "chatListHidden"] as const
 /** Closing it leaves the rest alone: a copy that comes meanwhile says whether it is archived. */
-const closedFields = ["open", "order"] as const
+const closedFields = ["open", "order", "folderId"] as const
 
 export type UpdateDialogOpenContext = {
   peerId: InputPeer
@@ -116,6 +116,7 @@ export class UpdateDialogOpenTransaction
           order: this.context.open
             ? this.context.optimisticOrder
             : undefined,
+          folderId: this.context.open ? dialog.folderId : undefined,
         },
         this.fields,
       )
@@ -145,6 +146,7 @@ export class UpdateDialogOpenTransaction
       order: this.context.open
         ? this.context.optimisticOrder
         : undefined,
+      folderId: this.context.open ? dialog.folderId : undefined,
     })
   }
 

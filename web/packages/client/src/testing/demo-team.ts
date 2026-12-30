@@ -95,6 +95,9 @@ const GROUPS = [
   { name: "Support", description: "Answers customers, in turns", people: ["priya", "layla", "jonas"], threads: [] },
 ] as const satisfies readonly { name: string; description: string; people: readonly Who[]; threads: readonly string[] }[]
 
+/** It stands where the first of its chats would. */
+const FOLDER = { title: "Planning", emoji: "🗓️", chats: ["Weekly planning", "Q1 roadmap", "Customer calls"] }
+
 const HOUR = 60
 const DAY = 24 * HOUR
 
@@ -637,7 +640,10 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
 
   let pins = 0
   const rank = new Map(CHATS.toSorted((left, right) => left.ago - right.ago).map((chat, index) => [chat, index]))
+  const orderOf = (chat: Chat) => `o${rank.get(chat)!.toString(36).padStart(4, "0")}`
+  const folder = { id: 1n, title: FOLDER.title, emoji: FOLDER.emoji, order: orderOf(CHATS.find(({ title }) => title === FOLDER.chats[0])!) }
   const chats: DemoChatPlan[] = CHATS.map((chat, index) => {
+    const place = FOLDER.chats.indexOf(chat.title ?? "")
     const id = FIRST_CHAT + BigInt(index)
     const others = chat.people.map(idOf)
     const older = chat.older ?? 0
@@ -668,7 +674,8 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
       ...(chat.pinned ? { pinnedOrder: `p${pins++}` } : {}),
       archived: chat.archived ?? false,
       open: !chat.archived && !chat.closed,
-      ...(chat.archived || chat.closed ? {} : { order: `o${rank.get(chat)!.toString(36).padStart(4, "0")}` }),
+      ...(chat.archived || chat.closed ? {} : { order: place < 0 ? orderOf(chat) : `${folder.order}${place + 1}` }),
+      ...(place < 0 ? {} : { folderId: folder.id }),
       voice: 0,
     }
   })
@@ -798,6 +805,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
     users,
     spaces,
     groups,
+    folders: [folder],
     chats,
     totalMessages: chats.reduce((sum, chat) => sum + chat.count, 0),
     voices: [LIVE_LINES],

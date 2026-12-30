@@ -286,6 +286,7 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     case "setDialogFollow":
     case "setDialogPinned":
     case "moveDialog":
+    case "restoreDialog":
     case "setDialogArchived":
     case "setDialogTranslation":
     case "markUnread":

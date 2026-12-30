@@ -372,7 +372,12 @@ export type QueryDescriptor =
   | { kind: "core" }
   /** The signed-in user. List of one user row. */
   | { kind: "me" }
-  /** Ordered dialog rows; the chat and peer user rows they need come with them. */
+  /**
+   * Ordered dialog rows; the chat and peer user rows they need come with them.
+   * The inbox is a tree, each row followed by what is under it: without a
+   * space it has the account's `folder` rows too, and a reply thread stands
+   * under the chat it is in. `SidebarResource` names the row above each.
+   */
   | { kind: "sidebar"; mode: "inbox" | "all" | "archived"; spaceId?: SpaceID }
   /** A contiguous window of message rows, oldest first, with a window resource. */
   | { kind: "chatWindow"; chatId: ChatID; anchor: WindowAnchor }
@@ -605,8 +610,15 @@ export type WindowResource = {
   certifiedThrough?: MessageID
 }
 
+/** Of the inbox `sidebar` query: the row each nested one is directly under. */
+export type SidebarResource = {
+  kind: "sidebar"
+  parents: Readonly<Record<RowKey, RowKey>>
+}
+
 export type ResourceValue =
   | CoreResource
+  | SidebarResource
   | WindowResource
   | RosterResource
   | MediaResource
@@ -818,10 +830,30 @@ export type Intent =
    * Put a chat somewhere else in the sidebar's own order (dragging its row):
    * below `after` and above `before`, the one that is not there left out,
    * among the pinned chats or the others. That also pins or unpins it, and
-   * keeps a chat the list only showed because it is selected. `invalid` when
-   * a neighbor is gone or its order is still on its way. Durable.
+   * keeps a chat the list only showed because it is selected. With `folderId`
+   * it goes into that folder, between two of its chats, at the end without
+   * them (`pinned` is the folder's then); without, out of the one it is in.
+   * `invalid` when a neighbor is gone or its order is still on its way. Durable.
    */
-  | { kind: "moveDialog"; chatId: ChatID; pinned: boolean; after?: ChatID; before?: ChatID }
+  | { kind: "moveDialog"; chatId: ChatID; pinned: boolean; folderId?: string; after?: SidebarNeighbor; before?: SidebarNeighbor }
+  /**
+   * Put back a chat that was closed (undo) with the order it had: in its
+   * folder when that is still there, among the pinned chats with a
+   * `pinnedOrder`, else among the others. Durable.
+   */
+  | { kind: "restoreDialog"; chatId: ChatID; order?: string; pinnedOrder?: string; folderId?: string }
+  /** A folder in the sidebar with these chats, on top or where `place` says. Without a title the server names it after them. Online. */
+  | { kind: "createFolder"; chatIds: ChatID[]; title?: string; emoji?: string; place?: { order: string; pinnedOrder?: string } }
+  /** Rename a folder (no title: "New Folder"), or give it an emoji (none: `null`). Online. */
+  | { kind: "updateFolder"; folderId: string; title?: string; emoji?: string | null }
+  /**
+   * Put a folder with its chats somewhere else, as `moveDialog` does a chat.
+   * Without neighbors a pinned one goes below the others, and one that is not
+   * pinned any more back to where it was. Online.
+   */
+  | { kind: "moveFolder"; folderId: string; pinned: boolean; after?: SidebarNeighbor; before?: SidebarNeighbor }
+  /** Take a folder away and leave its chats where they are, or close them too. Online. */
+  | { kind: "deleteFolder"; folderId: string; closeChats: boolean }
   /** Durable. */
   | { kind: "setDialogArchived"; chatId: ChatID; archived: boolean }
   /** Translate the chat's messages for this account (synced to its other sessions). Durable. */
@@ -934,6 +966,9 @@ export type Intent =
   | { kind: "removeChatParticipant"; chatId: ChatID; userId?: UserID; groupId?: string }
 
 export type IntentKind = Intent["kind"]
+
+/** What stands beside something in the sidebar: a chat, or a folder. */
+export type SidebarNeighbor = ChatID | { readonly folderId: string }
 
 /**
  * One submitted form value (`MessageFormValue`). Empty answers are left out,

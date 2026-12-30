@@ -2,8 +2,9 @@
  * Settings intents: account settings and per-dialog state.
  *
  * Durable through the realtime outbox (its registry restores them):
- * `setDialogFollow` (`update_dialog_follow_mode`), `setDialogPinned`
- * and `moveDialog` (`update_dialog_order`), `markUnread` (`mark_as_unread`).
+ * `setDialogFollow` (`update_dialog_follow_mode`), `setDialogPinned`,
+ * `moveDialog` and `restoreDialog` (`update_dialog_order`), `markUnread`
+ * (`mark_as_unread`).
  *
  * Durable through host records (`durable.ts`), because their transactions
  * are new and the outbox registry does not know them: `updateUserSettings`,
@@ -20,6 +21,7 @@ import type { RealtimeClient } from "../realtime/realtime"
 import {
   markAsUnread,
   updateDialogFollowMode,
+  updateDialogOpen,
   updateDialogOrder,
   updateUserSettings,
   TransactionFailure,
@@ -46,7 +48,7 @@ import {
   type UpdateUserSettingsContext,
 } from "../realtime/transactions/update-user-settings"
 import { readUserSettings } from "../realtime/updates/settings"
-import { dialogPlace } from "./dialog-place"
+import { dialogPlace, formerPlace } from "./dialog-place"
 import { commitHostWork, sendHostWork, type HostRecordPayload } from "./durable"
 import { rejectionReason } from "./errors"
 import { inputPeerForChat } from "./peers"
@@ -60,6 +62,7 @@ export type SettingsIntent = Extract<
       | "setDialogFollow"
       | "setDialogPinned"
       | "moveDialog"
+      | "restoreDialog"
       | "setDialogArchived"
       | "setDialogTranslation"
       | "markUnread"
@@ -209,6 +212,11 @@ export const runSettingsIntent = async (
       const place = dialogPlace(account.db, intent)
       if (!place) return report({ tx, status: "rejected", reason: "invalid" })
       return runOutbox(account, tx, updateDialogOrder({ peerId, ...place }), report)
+    }
+    case "restoreDialog": {
+      const place = formerPlace(account.db, intent)
+      // Its place is not known: on top, as a chat that is opened.
+      return runOutbox(account, tx, place ? updateDialogOrder({ peerId, ...place }) : updateDialogOpen({ peerId, open: true }), report)
     }
     case "markUnread":
       return runOutbox(account, tx, markAsUnread({ peerId }), report)

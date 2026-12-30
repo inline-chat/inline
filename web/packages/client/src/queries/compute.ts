@@ -4,6 +4,7 @@
  * and the dependencies that decide whether a later change can affect it.
  */
 import {
+  rowKey,
   rowKeyOf,
   type ChatMediaFilter,
   type ChatRow,
@@ -49,7 +50,7 @@ import {
   spaceRow,
   userRow,
 } from "./rows"
-import { sortSidebar, type SidebarEntry } from "./sidebar"
+import { sidebarTree, sortSidebar, type SidebarEntry, type SidebarNode } from "./sidebar"
 import { chatMediaMatches } from "./chat-media"
 import {
   compareFolders,
@@ -621,6 +622,8 @@ const spaceMembers = (collect: Collector, account: QueryAccount, spaceId: string
  * The sidebar: ordered dialog rows, each with what its row view shows (the
  * Mac `ChatListItemSnapshot`): the chat, the peer user, the last message and
  * its sender, the draft, the space and, for a reply thread, the parent chat.
+ * The inbox has the account's folders between them, and says which row each
+ * nested one is under (`sidebarTree`).
  *
  * It recomputes on any dialog, chat or draft change and on a change to a
  * listed last message, and diffs: a new last message in one chat sends that
@@ -642,7 +645,21 @@ const sidebar = (
   })
   const keys: RowKey[] = []
   const missing: string[] = []
-  for (const { dialog, chat } of sortSidebar(entries, mode, spaceId)) {
+  const listed = sortSidebar(entries, mode, spaceId)
+  const parents: Record<RowKey, RowKey> = {}
+  let nodes: readonly SidebarNode[] = listed.map((entry) => ({ key: rowKey("dialog", entry.dialog.id), entry }))
+  if (mode === "inbox") {
+    // A space lists its chats without the folders, which are the account's, as on the Mac.
+    if (spaceId == null) collect.deps.kinds.add(DbObjectKind.DialogFolder)
+    nodes = sidebarTree(listed, spaceId == null ? view.all(DbObjectKind.DialogFolder).sort(compareFolders) : [])
+  }
+  for (const node of nodes) {
+    if (node.parent) parents[node.key] = node.parent
+    if ("folder" in node) {
+      keys.push(collect.add(keyed(folderRow(node.folder))))
+      continue
+    }
+    const { dialog, chat } = node.entry
     keys.push(collect.add(dialogRowOf(dialog)))
     collect.addUser(dialog.peerUserId ?? chat?.peerUserId)
     const draftKey = draftKeyFor(dialog, chat)
@@ -658,7 +675,7 @@ const sidebar = (
     if (chat.parentChatId) addParent(collect, account, chat.parentChatId)
   }
   if (missing.length > 0) account.wantMessages?.(missing)
-  return collect.result(keys)
+  return collect.result(keys, mode === "inbox" ? { kind: "sidebar", parents } : undefined)
 }
 
 /** A thread's parent chat, with its peer for the title of a direct chat. */

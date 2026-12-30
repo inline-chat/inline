@@ -22,8 +22,6 @@ import {
   type AgentSession,
   type InputPeer,
   type MessageActionResponseUi,
-  type RpcCall,
-  type RpcResult,
 } from "@inline-chat/protocol/core"
 import { ACTION_ANSWER_TIMEOUT_MS } from "@inline/core-protocol"
 import type { ActionAnswer, BotCommandInfo, BotSummary, ChatTranscript, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
@@ -45,21 +43,19 @@ import { DbObjectKind } from "../database/models"
 import { entitiesFromProtocol } from "../queries/rows"
 import type { RealtimeClient } from "../realtime/realtime"
 import type { CreateThreadInput } from "../realtime/realtime-service"
-import {
-  TransactionFailure,
-  type Transaction,
-} from "../realtime/transactions"
+import { TransactionFailure } from "../realtime/transactions"
 import { createSubthread } from "../realtime/transactions/create-subthread"
 import { ForwardMessagesTransaction } from "../realtime/transactions/forward-messages"
 import { GetChatTransaction } from "../realtime/transactions/get-chat"
 import { upsertChat, upsertDialog, upsertSpace, upsertUser } from "../realtime/transactions/mappers"
 import { pinMessage } from "../realtime/transactions/pin-message"
 import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
-import { Mutation, Query } from "../realtime/transactions/transaction"
 import { applyAnswer } from "../realtime/updates"
 import { deleteUserGroup, purgeSpace, putOwnUserGroup } from "../realtime/updates/membership"
 import { rejectionReason } from "./errors"
+import { runFolderAction } from "./folder-actions"
 import { dialogForChat, directChatWith, inputPeerForChat } from "./peers"
+import { RpcActionTransaction, RpcQueryTransaction } from "./rpc-action"
 import { sendOrKeep, type KeptWork } from "./waiting"
 
 export type AccountActionIntent = Extract<
@@ -99,6 +95,10 @@ export type AccountActionIntent = Extract<
       | "createUserGroup"
       | "updateUserGroup"
       | "deleteUserGroup"
+      | "createFolder"
+      | "updateFolder"
+      | "moveFolder"
+      | "deleteFolder"
       | "listBots"
       | "createBot"
       | "revealBotToken"
@@ -121,32 +121,6 @@ export type AccountActionsAccount = {
 }
 
 type Report = (result: IntentResult) => void
-
-/**
- * One RPC whose result is applied in the commit that settles it. Transient:
- * the realtime client refuses it offline and never replays it. The context
- * names the chat it is about, so that one still being made is made first.
- */
-class RpcActionTransaction implements Transaction<{ readonly chatId?: ChatID }> {
-  readonly kind = Mutation({ transient: true })
-  constructor(
-    readonly method: Method,
-    private readonly rpcInput: RpcCall["input"],
-    private readonly applyResult: (result: RpcResult["result"] | undefined, db: Db) => void = () => undefined,
-    readonly context: { readonly chatId?: ChatID } = {},
-  ) {}
-  input(): RpcCall["input"] {
-    return this.rpcInput
-  }
-  apply(result: RpcResult["result"] | undefined, db: Db) {
-    this.applyResult(result, db)
-  }
-}
-
-/** A read the server answers without side effects (an invite link). */
-class RpcQueryTransaction extends RpcActionTransaction {
-  override readonly kind = Query()
-}
 
 /** What a person reads when the server refuses an action for a reason it names. */
 const refusalMessage = (code: number | undefined, message: string | undefined): string | undefined => {
@@ -942,6 +916,12 @@ const perform = async (
       )
       return confirmed()
     }
+
+    case "createFolder":
+    case "updateFolder":
+    case "moveFolder":
+    case "deleteFolder":
+      return (await runFolderAction(account, intent)) ? confirmed() : { tx, status: "rejected", reason: "invalid" }
 
     case "deleteUserGroup": {
       await realtime.execute(

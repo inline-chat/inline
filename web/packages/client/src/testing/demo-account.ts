@@ -1,4 +1,5 @@
 import { seededContent, seededHole, type DemoModelMessage } from "./demo-content"
+import type { DemoFolder } from "./demo-folder-calls"
 import { AGENT_USER_ID, demoSpaces, demoUserName, demoUsers, type DemoGroup, type DemoSpace, type DemoUser } from "./demo-people"
 import { createTeamAccount } from "./demo-team"
 import { SeededRandom } from "./rng"
@@ -67,6 +68,8 @@ export type DemoChatPlan = {
   archived: boolean
   open: boolean
   order?: string
+  /** Of `DemoAccount.folders`. */
+  folderId?: bigint
   /** Index into `DemoAccount.voices`. */
   voice: number
   /** A direct message with this user (no space, no title). */
@@ -105,6 +108,7 @@ export type DemoAccount = {
   readonly users: ReadonlyArray<DemoUser>
   readonly spaces: ReadonlyArray<DemoSpace>
   readonly groups?: ReadonlyArray<DemoGroup>
+  readonly folders?: ReadonlyArray<DemoFolder>
   /** Ordered by ID. */
   readonly chats: readonly DemoChatPlan[]
   readonly totalMessages: number

@@ -51,6 +51,8 @@ import {
   type DemoPersistedChat,
   type DemoPersistedState,
 } from "./demo-persisted-state"
+import { orderBetween } from "../host/dialog-place"
+import { DemoFolderCalls } from "./demo-folder-calls"
 import { DemoSpaceCalls } from "./demo-space-calls"
 import { DemoThreadCalls } from "./demo-thread-calls"
 import { DemoTransferError, DemoTransfers } from "./demo-transfers"
@@ -174,6 +176,7 @@ export class DemoServerModel extends ServerModel {
   private readonly shownReplies = new Map<bigint, string>()
   readonly accountCalls: DemoAccountCalls
   readonly spaceCalls: DemoSpaceCalls
+  readonly folderCalls: DemoFolderCalls
   readonly threadCalls: DemoThreadCalls
   /** Extras for a message being created right now, before its object exists. */
   private readonly pending = new Map<string, DemoExtras>()
@@ -208,6 +211,7 @@ export class DemoServerModel extends ServerModel {
     for (const user of account.users) this.addUser(user.id, user.firstName)
     this.accountCalls = new DemoAccountCalls(this, account.self ?? SELF_USER)
     this.spaceCalls = new DemoSpaceCalls(this, account)
+    this.folderCalls = new DemoFolderCalls(this, account.folders ?? [])
     this.threadCalls = new DemoThreadCalls(this)
     this.userSettings = UserSettings.create({
       notificationSettings: { mode: NotificationSettings_Mode.ALL, silent: false, disableDmNotifications: false, reactions: true },
@@ -610,6 +614,35 @@ export class DemoServerModel extends ServerModel {
    * The account changes a dialog on another device (or this one, through an
    * RPC): user-bucket records as the server writes them.
    */
+  // For the folders, which tell of all their chats at once.
+  has = (chatId: bigint): boolean => this.chats.has(chatId) && this.hasAccess(chatId)
+
+  dialogOf(chatId: bigint): Dialog | undefined {
+    const chat = this.chats.get(chatId)
+    return chat && this.encodeDemoDialog(chat)
+  }
+
+  dialogOrders(match: (dialog: Dialog, chatId: bigint) => boolean, lane: "order" | "pinnedOrder" = "order"): string[] {
+    return Array.from(this.chats.keys()).flatMap((id) => {
+      const dialog = this.dialogOf(id)!
+      return match(dialog, id) ? (dialog[lane] ?? []) : []
+    })
+  }
+
+  chatsInFolder(folderId: bigint): bigint[] {
+    const inside = Array.from(this.chats.keys()).flatMap((id) => {
+      const dialog = this.dialogOf(id)!
+      return dialog.folderId === folderId ? [{ id, order: dialog.order ?? "" }] : []
+    })
+    return inside.sort((left, right) => (left.order < right.order ? -1 : 1)).map(({ id }) => id)
+  }
+
+  /** Only sets it; `updateDialog` tells the other sessions too. */
+  setDialog(chatId: bigint, change: DemoDialogOverrides) {
+    this.dialogState.set(chatId, { ...this.dialogState.get(chatId), ...change })
+    this.changed(chatId, true)
+  }
+
   updateDialog(chatId: bigint, change: DemoDialogOverrides, exceptSession?: number): Update[] {
     const chat = this.requireDemoChat(chatId)
     const state = { ...this.dialogState.get(chatId), ...change }
@@ -859,6 +892,7 @@ export class DemoServerModel extends ServerModel {
     const peerUserId = this.userForChat.get(chat.id)
     const pinnedOrder = state.pinnedOrder === undefined ? plan?.pinnedOrder : (state.pinnedOrder ?? undefined)
     const order = state.order === undefined ? plan?.order : (state.order ?? undefined)
+    const folderId = state.folderId === undefined ? plan?.folderId : state.folderId === null ? undefined : BigInt(state.folderId)
     return {
       ...encodeDialog(chat, dialog, this.unreadCount(chat.id)),
       ...(peerUserId != null ? { peer: userPeer(peerUserId) } : {}),
@@ -873,6 +907,7 @@ export class DemoServerModel extends ServerModel {
       ...(state.translation != null ? { translationEnabled: state.translation } : {}),
       ...(order ? { order } : {}),
       ...(pinnedOrder ? { pinnedOrder } : {}),
+      ...(folderId != null ? { folderId } : {}),
       ...(state.followMode != null ? { followMode: state.followMode as DialogFollowMode } : {}),
     }
   }
@@ -1026,7 +1061,10 @@ export class DemoServerModel extends ServerModel {
   private dispatchDemo(sessionId: number, input: RpcCall["input"]): RpcOutcome | undefined {
     if (input.oneofKind && TRANSFER_KINDS.has(input.oneofKind)) return this.transfer(input)
     const answered =
-      this.accountCalls.answer(sessionId, input) ?? this.spaceCalls.answer(sessionId, input) ?? this.threadCalls.answer(sessionId, input)
+      this.accountCalls.answer(sessionId, input) ??
+      this.spaceCalls.answer(sessionId, input) ??
+      this.folderCalls.answer(sessionId, input) ??
+      this.threadCalls.answer(sessionId, input)
     if (answered) return answered
     switch (input.oneofKind) {
       case "getChats":
@@ -1306,9 +1344,11 @@ export class DemoServerModel extends ServerModel {
             change.archived = false
             change.hidden = false
           }
+          if (value.pinned === true) change.folderId = null
         } else if (input.oneofKind === "updateDialogOpen") {
           change.open = input.updateDialogOpen.open
-          if (input.updateDialogOpen.open) {
+          if (!input.updateDialogOpen.open) change.folderId = null
+          else {
             change.order = input.updateDialogOpen.order ?? this.nextOrder()
             change.archived = false
           }
@@ -1317,7 +1357,11 @@ export class DemoServerModel extends ServerModel {
           change.open = true
           change.order = this.encodeDemoDialog(chat).order ?? this.nextOrder()
         }
-        this.updateDialog(chat.id, change, sessionId)
+        const destination = input.oneofKind === "updateDialogOrder" ? input.updateDialogOrder.destination?.destination : undefined
+        if (destination?.oneofKind) {
+          const folderId = destination.oneofKind === "folderId" ? destination.folderId : undefined
+          if (!this.folderCalls.place(chat.id, folderId, change, sessionId)) return badRequest("folder")
+        } else this.updateDialog(chat.id, change, sessionId)
         const peerUserId = this.userForChat.get(chat.id)
         const response = {
           chat: this.encodeDemoChat(chat),
@@ -1399,22 +1443,14 @@ export class DemoServerModel extends ServerModel {
   }
 
   private nextPinnedOrder() {
-    let low = "p0"
-    for (const chat of this.chats.values()) {
-      const order = this.encodeDemoDialog(chat).pinnedOrder
-      if (order && order < low) low = order
-    }
     // Before every other pinned row.
-    return `${low.slice(0, -1)}${String.fromCharCode(Math.max(33, low.charCodeAt(low.length - 1) - 1))}0`
+    const orders = this.dialogOrders((dialog) => dialog.pinnedOrder !== undefined, "pinnedOrder").filter((order) => /^\w+$/.test(order))
+    return orderBetween(undefined, orders.sort()[0]) ?? "p0"
   }
 
   nextOrder() {
-    let low: string | undefined
-    for (const chat of this.chats.values()) {
-      const order = this.encodeDemoDialog(chat).order
-      if (order && (!low || order < low)) low = order
-    }
-    return low ? `${low.slice(0, -1)}${String.fromCharCode(Math.max(33, low.charCodeAt(low.length - 1) - 1))}0` : "o0000"
+    const orders = this.dialogOrders(() => true).filter((order) => /^\w+$/.test(order))
+    return orderBetween(undefined, orders.sort()[0]) ?? "o0000"
   }
 
   /** A chat-bucket message record (re-read when served, as the base model's are). */
@@ -1688,7 +1724,7 @@ export class DemoServerModel extends ServerModel {
           spaces: this.spaceCalls.encodeSpaces(),
           users: userIds.flatMap((id) => this.encodeDemoUserOrEmpty(id)),
           messages,
-          folders: [],
+          folders: this.folderCalls.encode(),
         },
       },
     }
@@ -1838,6 +1874,7 @@ export class DemoServerModel extends ServerModel {
     }
     const account = this.accountCalls.persisted()
     const spaces = this.spaceCalls.persisted()
+    const folders = this.folderCalls.persisted()
     return {
       version: 2,
       seed: this.account.seed,
@@ -1849,6 +1886,7 @@ export class DemoServerModel extends ServerModel {
       ...(this.dropped.size > 0 ? { dropped: Array.from(this.dropped, String) } : {}),
       ...(account ? { account } : {}),
       ...(spaces ? { spaces } : {}),
+      ...(folders ? { folders } : {}),
       ...(this.settingsChanged ? { userSettings: UserSettings.toJson(this.userSettings) } : {}),
     }
   }
@@ -1893,6 +1931,7 @@ export class DemoServerModel extends ServerModel {
     }
     if (state.account) this.accountCalls.restore(state.account)
     if (state.spaces) this.spaceCalls.restore(state.spaces)
+    if (state.folders) this.folderCalls.restore(state.folders)
     for (const id of state.dropped ?? []) this.dropChat(BigInt(id))
     for (const saved of state.chats) {
       const chatId = BigInt(saved.id)
