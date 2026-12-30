@@ -381,6 +381,9 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       actionsFor: (rowId) => messageRowActions(actions, rowId),
       reactionEntries: (rowId, emoji) => reactorEntries(messageRow(rowId)?.reactions?.find((reaction) => reaction.emoji === emoji), { ...people, when }),
       ackEntries: (rowId) => ackEntries(messageRow(rowId)?.acks, people),
+      onEmojiClick: (rowId, emoji) => {
+        if (shell.messageActions.addReaction(rowId, emoji)) shell.emoji.services.usage.recordReaction(emoji)
+      },
     })
     const stopFocus = effect(() => {
       const rowId = controller.focusedRowId.get()

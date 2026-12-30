@@ -65,7 +65,7 @@ export type MessageActionsOptions = {
   readonly session: {
     readonly userId: UserID
     readonly actions: Pick<SessionActions, "target" | "toggleReaction" | "toggleAck"> &
-      Partial<Pick<SessionActions, "forwardTo" | "deleteMany">>
+      Partial<Pick<SessionActions, "addReaction" | "forwardTo" | "deleteMany">>
     attachActions(hooks: ActionHooks): () => void
   }
   /** Write text to the clipboard, and `html` for apps that take formatting. */
@@ -314,6 +314,12 @@ export class MessageActions {
   toggleAck(rowId: MessageRowId): void {
     const target = this.#options.session.actions.target(rowId)
     if (target) this.#options.session.actions.toggleAck(target)
+  }
+
+  /** An emoji clicked in a message's text: only ever adds it. False when it did not. */
+  addReaction(rowId: MessageRowId, emoji: string): boolean {
+    const target = this.#options.session.actions.target(rowId)
+    return target !== undefined && this.#options.session.actions.addReaction?.(target, emoji) !== undefined
   }
 
   /** A chat's composer, while its pane shows it. */

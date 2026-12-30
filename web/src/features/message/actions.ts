@@ -15,6 +15,7 @@ import type { MessageRowId } from "@inline/core-protocol"
 import { computed, type ReadSignal, signal } from "@inline/reactive"
 import { ContextMenuController, detectPlatform, type MenuEntry, type Part, type Rect } from "@inline/ui"
 import { ACK_PILL_ATTRIBUTE } from "./acks"
+import { emojiClicks } from "./emoji-click"
 import { isOnWords } from "./word-at"
 
 /** Icons the row views know how to draw. */
@@ -100,6 +101,8 @@ export type MessageActionsOptions = {
   readonly reactionEntries?: (rowId: MessageRowId, emoji: string) => readonly MenuEntry[]
   /** The same on the pill of those who acked. */
   readonly ackEntries?: (rowId: MessageRowId) => readonly MenuEntry[]
+  /** An emoji in a message's text was clicked. */
+  readonly onEmojiClick?: (rowId: MessageRowId, emoji: string) => void
   /** Accessible name of the context menu. Default "Message actions". */
   readonly label?: string
   readonly document?: Document
@@ -318,7 +321,7 @@ export class MessageActionsController {
 
   /**
    * Attach to the list element (any ancestor of the rows): delegated hover and
-   * focus tracking, and secondary click for the context menu.
+   * focus tracking, secondary click for the context menu, and clicks on emoji.
    */
   readonly list: Part = {
     attach: (element) => {
@@ -353,11 +356,14 @@ export class MessageActionsController {
       element.addEventListener("focusin", onFocusIn)
       element.addEventListener("focusout", onFocusOut)
       const detachMenu = this.contextMenu.target.attach(element)
+      const { onEmojiClick } = this.#options
+      const detachEmoji = onEmojiClick ? emojiClicks(rowIdOf, onEmojiClick).attach(element) : undefined
       this.#listElement = element
       return () => {
         if (this.#listElement === element) this.#listElement = null
         detachMenu()
         element.removeEventListener("pointerdown", onPointerDown)
+        detachEmoji?.()
         element.removeEventListener("pointerover", onPointerOver)
         element.removeEventListener("pointerleave", onPointerLeave)
         element.removeEventListener("mousedown", onMouseDown)

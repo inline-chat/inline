@@ -480,6 +480,14 @@ export class SessionActions {
     return this.#report(chat.toggleAck(target.messageId))
   }
 
+  /** Add a reaction, never removing it: undefined when the viewer's is already there, or the message can't be reacted to. */
+  addReaction(target: MessageTarget, emoji: string): ActionHandle | undefined {
+    const chat = this.#options.chat(target.chatId)
+    if (!chat || target.messageId === undefined || !messageAbilities(target.row, this.#options.viewerId).react) return undefined
+    if (target.row.reactions?.some((reaction) => reaction.emoji === emoji && reaction.mine)) return undefined
+    return this.#report(chat.react(target.messageId, emoji))
+  }
+
   /** Press a bot button. The bot's answer goes to `answer`, a refusal to `notify`. */
   invokeAction(target: MessageTarget, actionId: string): ActionHandle | undefined {
     const chat = this.#options.chat(target.chatId)

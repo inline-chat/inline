@@ -185,6 +185,20 @@ describe("message commands", () => {
     expect(s.notices).toEqual([expect.objectContaining({ kind: "offline", title: "You're offline" })])
   })
 
+  it("adds a reaction from an emoji in the text, and never takes one away", async () => {
+    const s = await setup()
+    const { actions } = s.session
+    expect(actions.addReaction(actions.target(theirs.id)!, "🎉")).toBeDefined()
+    expect(s.lastIntent().intent).toEqual({ kind: "react", chatId: cid(5), messageId: theirs.messageId, emoji: "🎉", action: "add" })
+    const before = s.lastIntent()
+    const mine = { emoji: "🎉", count: 1, mine: true, userIds: [] } as never
+    const target = actions.target(theirs.id)!
+    expect(actions.addReaction({ ...target, row: { ...target.row, reactions: [mine] } }, "🎉")).toBeUndefined()
+    // Not on its way yet.
+    expect(actions.addReaction(actions.target(sending.id)!, "🎉")).toBeUndefined()
+    expect(s.lastIntent()).toBe(before)
+  })
+
   it("tells the view when an accepted action ends uncertain, and passes a bot's answer on", async () => {
     const s = await setup()
     const answers: unknown[] = []

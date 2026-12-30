@@ -70,6 +70,23 @@ export const isMessageEmoji = (grapheme: string): boolean => {
   return emojiPresentation.test(head) || first > 0x238c || grapheme.includes("️")
 }
 
+const drawnAsEmoji = /[\p{Emoji_Presentation}\u{FE0F}\u{20E3}]/u
+const tag = /[\u{E0020}-\u{E007F}]/u
+const regionalIndicator = /^\p{Regional_Indicator}/u
+
+/**
+ * The emoji drawn at a UTF-16 `index` of `text`, whole and with its skin tone, for a click on it, and where it starts
+ * (`messageEmoji(in:at:)`). Narrower than the suggestions: symbols drawn as plain text (✔, ❤︎), and sequences the
+ * server takes no reaction for (half a flag, the flags of England, Scotland and Wales), are none.
+ */
+export const messageEmojiAt = (text: string, index: number): { readonly emoji: string; readonly start: number } | undefined => {
+  if (index < 0 || index >= text.length) return undefined
+  const found = graphemes(text).containing(index)
+  if (!found || !isMessageEmoji(found.segment) || !drawnAsEmoji.test(found.segment) || tag.test(found.segment)) return undefined
+  if (regionalIndicator.test(found.segment) && found.segment.length !== 4) return undefined
+  return { emoji: found.segment, start: found.index }
+}
+
 /**
  * The message's own emoji first, as written (tone kept), then the usual
  * suggestions, without repeats, up to `limit` (`prioritizingMessageEmojis`, lines 29-47).
