@@ -77,6 +77,13 @@ const rawBody = (message: MessageRow): string => {
 export const notificationBody = (message: MessageRow): string =>
   previewText(rawBody(message), { maxGraphemes: NOTIFICATION_BODY_GRAPHEMES, fallback: "New message" })
 
+/** What came of a pressed button. Whole, with its lines: it can hold the only copy of an unsent reply. */
+export const noticeBody = (text: string): string =>
+  text
+    .split("\n")
+    .map((line) => previewText(line, { maxGraphemes: line.length }))
+    .join("\n")
+
 export type NotificationContentInput = {
   readonly message: MessageRow
   readonly sender: UserRow | undefined

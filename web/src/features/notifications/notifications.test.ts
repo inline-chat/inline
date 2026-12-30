@@ -3,9 +3,10 @@
  * scripted core and the fake platform, on manual clocks.
  */
 
-import { rowKeyOf, type DialogRow, type MessageRow } from "@inline/core-protocol"
+import { rowKeyOf, type DialogRow, type MessageActionButton, type MessageRow } from "@inline/core-protocol"
 import { signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
+import { OWNER_WAIT_MS } from "./buttons"
 import { AUTHOR_WAIT_MS, type NotificationSettings } from "./notification-controller"
 import { PROMPT_DISMISSED_KEY } from "./permission"
 import { createViewingTracker, type ViewingChannel } from "./viewing"
@@ -114,6 +115,7 @@ describe("message notifications", () => {
         group: "chat_5",
         silent: false,
         urgent: false,
+        url: "/c/5/m/51",
         data: { kind: "message", chatId: "5", messageId: "51", userId: ME },
       },
     ])
@@ -575,6 +577,7 @@ describe("reaction notifications", () => {
         group: "chat_6",
         silent: false,
         urgent: false,
+        url: "/c/6/m/40",
         data: { kind: "message", chatId: "6", messageId: "40", userId: ME },
       },
     ])
@@ -633,6 +636,141 @@ describe("reaction notifications", () => {
     c.attach()
     await c.react([liked], team())
     await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(41) })] })
+    expect(c.fake.notifications.openTags()).toEqual([])
+  })
+})
+
+describe("notification buttons", () => {
+  const button = (actionId: string, text: string, extra: Partial<MessageActionButton> = {}): MessageActionButton => ({
+    actionId,
+    text,
+    style: "default",
+    action: { kind: "callback" },
+    ...extra,
+  })
+  /** A chat with a bot, whose message 51 came with these buttons. */
+  const fromBot = async (actions: MessageActionButton[], bot = true) => {
+    const c = setup({ notificationButtons: 4 })
+    c.attach()
+    await c.sidebar([
+      userRow(1, "Deployer", { bot }),
+      chatRow(5, { peerUserId: uid(1) }),
+      dialogRow(5, { peerUserId: uid(1), unreadCount: 1 }),
+    ])
+    await c.arrive(5, message(5, 51, "Deploy?", { actions: [actions] }))
+    return c
+  }
+  const labels = (c: Context) => c.fake.notifications.shown.at(-1)?.actions?.map(({ label }) => label)
+  const notice = (c: Context) => c.fake.notifications.shown.find((each) => each.tag === `${tag(5, 51)}.notice`)
+
+  it("are a bot's own that need no second step, three at most, and Reply", async () => {
+    const c = await fromBot([
+      button("a", " Approve "),
+      button("b", "Delete", { confirm: { title: "Sure?" } }),
+      button("c", "Site", { action: { kind: "openUrl", url: "https://example.com" } }),
+      button("a", "Approve again"),
+      button("d", "Later"),
+      button("e", "x".repeat(80)),
+      button("f", "Fourth"),
+    ])
+    expect(labels(c)).toEqual(["Approve again", "Later", "x".repeat(64), "Reply"])
+  })
+
+  it("are only Reply for a person's message", async () => {
+    expect(labels(await fromBot([button("a", "Approve")], false))).toEqual(["Reply"])
+  })
+
+  it("press a bot's button without opening the chat, and show its answer", async () => {
+    const c = await fromBot([button("yes", "Approve")])
+    c.fake.notifications.click(tag(5, 51), "bot:yes")
+    expect(c.intent("invokeAction").intent).toEqual({ kind: "invokeAction", chatId: cid(5), messageId: mid(51), actionId: "yes" })
+    expect(c.session.workspace.focusedDestination.peek().kind).toBe("empty")
+    await c.settle("invokeAction", { answer: { kind: "alert", title: "Done", text: "Deployed" } })
+    expect(notice(c)).toMatchObject({ title: "Deployer", body: "Done\nDeployed", silent: true, url: "/c/5/m/51" })
+    // A click on it opens the chat.
+    c.fake.notifications.click(`${tag(5, 51)}.notice`)
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId: cid(5), messageId: mid(51) })
+  })
+
+  it("say when a press did not go through, or may not have", async () => {
+    const refused = await fromBot([button("yes", "Approve")])
+    refused.fake.notifications.click(tag(5, 51), "bot:yes")
+    await refused.settle("invokeAction", { status: "rejected", reason: "offline" })
+    expect(notice(refused)?.body).toBe("Couldn’t send “Approve”. Open the chat to try again.")
+
+    const unknown = await fromBot([button("yes", "Approve")])
+    unknown.fake.notifications.click(tag(5, 51), "bot:yes")
+    await unknown.settle("invokeAction", { status: "uncertain" })
+    expect(notice(unknown)?.body).toBe("Your answer may not have been sent. Open the chat to check.")
+  })
+
+  it("send what was typed as a reply, and mark the message read", async () => {
+    const c = await fromBot([])
+    c.fake.notifications.click(tag(5, 51), "reply", "  see **this**  ")
+    expect(c.intent("sendText").intent).toMatchObject({
+      chatId: cid(5),
+      text: "see this",
+      entities: [{ type: "bold", offset: 4, length: 4 }],
+      replyToMessageId: mid(51),
+    })
+    expect(c.session.workspace.focusedDestination.peek().kind).toBe("empty")
+    await c.settle("sendText", { status: "accepted" })
+    expect(c.intent("markRead").intent).toMatchObject({ chatId: cid(5), maxId: mid(51) })
+    expect(notice(c)).toBeUndefined()
+  })
+
+  it("keep a reply that could not be sent on screen", async () => {
+    const c = await fromBot([])
+    c.fake.notifications.click(tag(5, 51), "reply", "on it")
+    await c.settle("sendText", { status: "rejected", reason: "storageFull" })
+    expect(notice(c)?.body).toBe("Couldn’t send “on it”. Open the chat to try again.")
+    expect(c.endpoint.commands("intent").some(({ intent }) => intent.kind === "markRead")).toBe(false)
+  })
+
+  it("open the chat with the reply set where the notification has no field", async () => {
+    const c = await fromBot([])
+    c.fake.notifications.click(tag(5, 51), "reply")
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId: cid(5), messageId: mid(51) })
+    // For the composer that opens with the chat.
+    expect(c.session.drafts.leftReplies.get(cid(5))).toBe(mid(51))
+  })
+
+  it("that only some may press wait to hear whether the bot is the user's", async () => {
+    const gated = [button("yes", "Approve", { requiredGrant: "approve" })]
+    const own = await fromBot(gated)
+    expect(own.fake.notifications.shown).toEqual([])
+    await own.settle("listBots", { bots: [{ userId: uid(1), name: "Deployer" }] })
+    expect(labels(own)).toEqual(["Approve", "Reply"])
+    // Known from here on.
+    await own.arrive(5, message(5, 52, "Again?", { actions: [gated] }))
+    expect(labels(own)).toEqual(["Approve", "Reply"])
+    expect(own.fake.notifications.shown).toHaveLength(2)
+
+    const other = await fromBot(gated)
+    await other.settle("listBots", { bots: [] })
+    expect(labels(other)).toEqual(["Reply"])
+
+    const slow = await fromBot(gated)
+    slow.fake.clock.advance(OWNER_WAIT_MS)
+    await slow.flush()
+    expect(labels(slow)).toEqual(["Reply"])
+  })
+
+  it("are left out where the browser shows none, without asking anything", async () => {
+    const c = setup()
+    c.attach()
+    await c.sidebar([userRow(1, "Deployer", { bot: true }), chatRow(5, { peerUserId: uid(1) }), dialogRow(5, { peerUserId: uid(1) })])
+    await c.arrive(5, message(5, 51, "Deploy?", { actions: [[button("yes", "Approve", { requiredGrant: "owner" })]] }))
+    expect(c.fake.notifications.shown).toHaveLength(1)
+    expect(c.fake.notifications.shown[0]).not.toHaveProperty("actions")
+    expect(c.endpoint.commands("intent")).toEqual([])
+  })
+
+  it("leave no notice behind when the page goes", async () => {
+    const c = await fromBot([])
+    c.fake.notifications.click(tag(5, 51), "reply", "on it")
+    await c.settle("sendText", { status: "rejected", reason: "storageFull" })
+    c.fake.lifecycle.pageHide(false)
     expect(c.fake.notifications.openTags()).toEqual([])
   })
 })

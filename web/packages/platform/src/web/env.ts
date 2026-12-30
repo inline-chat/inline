@@ -7,7 +7,7 @@
 
 import type { Clock } from "../clock"
 import { systemClock } from "../clock"
-import type { NotificationPermissionState, StorageEstimate } from "../platform"
+import type { NotificationAction, NotificationClick, NotificationData, NotificationPermissionState, StorageEstimate } from "../platform"
 import type { FaviconRenderer } from "./favicon"
 
 /* oxlint-disable typescript/no-explicit-any -- DOM event listener parameters are bivariant by design */
@@ -78,8 +78,31 @@ export interface PageNotificationOptions {
 
 export interface NotificationApiLike {
   readonly permission: string
+  /** How many buttons a notification can have; absent where none. */
+  readonly maxActions?: number
   requestPermission(): Promise<string>
   new (title: string, options?: PageNotificationOptions): PageNotificationLike
+}
+
+export interface WorkerNotificationOptions extends PageNotificationOptions {
+  readonly tag: string
+  readonly actions: readonly NotificationAction[]
+  readonly url: string
+  /** What a click on it reports, with the button pressed. */
+  readonly click: { readonly tag: string; readonly title: string; readonly data: NotificationData }
+}
+
+/**
+ * Notifications shown through the service worker (`web/src/sw/notifications.ts`).
+ * They can have buttons, and Chrome on Android shows no others.
+ */
+export interface WorkerNotifier {
+  /** Whether a worker that handles their clicks runs. Until then the page shows its own. */
+  ready(): boolean
+  /** `failed`: the browser refused it after all. The result's `onclick` is never called; see `onClick`. */
+  show(title: string, options: WorkerNotificationOptions, failed: () => void): PageNotificationLike
+  /** Clicks this page was asked to take. */
+  onClick(listener: (click: NotificationClick) => boolean): void
 }
 
 export interface WebEnv {

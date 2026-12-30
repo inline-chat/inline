@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest"
 import type { NotificationClick, Notifications } from "../platform"
+import type { WorkerNotificationOptions, WorkerNotifier } from "./env"
 import { BURST_MS, createWebNotifications, SHOWN_TAG_MEMORY } from "./notifications"
 import { flush, makeTestEnv } from "./web-env.fixture"
 
@@ -9,6 +10,22 @@ const setup = (permission = "granted") => {
   const created = createWebNotifications(t.env)
   if (!created.capability.available) throw new Error("expected notifications")
   return { t, n: created.capability as Notifications, dispose: created.dispose }
+}
+
+/** Service worker notifications, on screen until closed. */
+const fakeWorker = (ready: boolean) => {
+  const shown: { title: string; options: WorkerNotificationOptions; failed: () => void; closed: boolean }[] = []
+  let listener: ((click: NotificationClick) => boolean) | undefined
+  const notifier: WorkerNotifier = {
+    ready: () => ready,
+    show(title, options, failed) {
+      const entry = { title, options, failed, closed: false }
+      shown.push(entry)
+      return { onclick: null, onclose: null, close: () => void (entry.closed = true) }
+    },
+    onClick: (each) => void (listener = each),
+  }
+  return { notifier, shown, click: (click: NotificationClick) => listener?.(click) }
 }
 
 const message = (tag: string, chatId = "1") => ({
@@ -92,7 +109,7 @@ describe("web notifications", () => {
   it("a click focuses the window, closes it and reports its data", () => {
     const { t, n } = setup()
     const clicks: NotificationClick[] = []
-    n.onClick((c) => clicks.push(c))
+    n.onClick((c) => clicks.push(c) > 0)
     n.show(message("m1", "42"))
     t.notifications.instances[0]?.onclick?.({})
     expect(t.focusCalls.count).toBe(1)
@@ -169,7 +186,7 @@ describe("web notifications", () => {
       n.withdraw("m3")
       expect(instances.at(-1)).toMatchObject({ title: "Mo", closed: false, options: { body: "line 1", tag: "chat_1", silent: true } })
       const clicks: NotificationClick[] = []
-      n.onClick((event) => clicks.push(event))
+      n.onClick((event) => clicks.push(event) > 0)
       instances.at(-1)?.onclick?.({})
       expect(clicks.map(({ tag }) => tag)).toEqual(["m1"])
       n.show(lunch(4))
@@ -193,6 +210,75 @@ describe("web notifications", () => {
     expect(n.show(message("a"))).toBe(false)
     t.notifications.state.throwOnCreate = false
     expect(n.show(message("a"))).toBe(true)
+  })
+
+  describe("through the service worker", () => {
+    const withWorker = (options: { userAgent?: string; ready?: boolean } = {}) => {
+      const t = makeTestEnv({ notificationPermission: "granted", ...(options.userAgent ? { userAgent: options.userAgent } : {}) })
+      const worker = fakeWorker(options.ready ?? true)
+      Object.assign(t.notifications.api, { maxActions: 2 })
+      const { capability } = createWebNotifications(t.env, worker.notifier)
+      if (!capability.available) throw new Error("expected notifications")
+      return { t, worker, n: capability as Notifications }
+    }
+    const asked = {
+      ...message("a"),
+      url: "/c/1/m/a",
+      actions: ["yes", "no", "reply"].map((id) => ({ id, label: id })),
+    }
+
+    it("shows it there, with as many buttons as the browser has, and closes it", () => {
+      const { t, worker, n } = withWorker()
+      expect(n.buttons()).toBe(2)
+      expect(n.show(asked)).toBe(true)
+      expect(t.notifications.instances).toHaveLength(0)
+      expect(worker.shown).toMatchObject([
+        {
+          title: "Mo",
+          closed: false,
+          options: {
+            tag: "a",
+            body: "hello",
+            url: "/c/1/m/a",
+            actions: [{ id: "yes" }, { id: "no" }],
+            click: { tag: "a", title: "Mo", data: asked.data },
+          },
+        },
+      ])
+      n.close("a")
+      expect(worker.shown[0]?.closed).toBe(true)
+    })
+
+    it("reports a click, and whether it was taken", () => {
+      const { worker, n } = withWorker()
+      const clicks: NotificationClick[] = []
+      const click: NotificationClick = { tag: "a", data: asked.data, press: { id: "yes", label: "yes", title: "Mo" } }
+      expect(worker.click(click)).toBe(false)
+      n.onClick((each) => clicks.push(each) > 0)
+      expect(worker.click(click)).toBe(true)
+      expect(clicks).toEqual([click])
+    })
+
+    it("the page shows it, without buttons, until the worker is ready or when the browser refuses", () => {
+      const waiting = withWorker({ ready: false })
+      expect(waiting.n.buttons()).toBe(0)
+      waiting.n.show(asked)
+      expect(waiting.worker.shown).toEqual([])
+      expect(waiting.t.notifications.instances).toHaveLength(1)
+
+      const refused = withWorker()
+      refused.n.show(asked)
+      refused.worker.shown[0]?.failed()
+      expect(refused.t.notifications.instances).toHaveLength(1)
+      refused.n.close("a")
+      expect(refused.t.notifications.instances[0]?.closed).toBe(true)
+    })
+
+    it("works in Chrome on Android", () => {
+      const { n, worker } = withWorker({ userAgent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36" })
+      expect(n.show(asked)).toBe(true)
+      expect(worker.shown).toHaveLength(1)
+    })
   })
 
   it("shows nothing after dispose", () => {

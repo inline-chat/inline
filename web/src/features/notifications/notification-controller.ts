@@ -26,6 +26,7 @@
  *   `chatNotificationGroup(chatId)` (the Mac identifiers), title and body from
  *   `notificationContent`.
  * - Click: the platform focuses the window; this opens the chat at the message.
+ * - Buttons, where the browser has them (`buttons.ts`): a bot's own, and Reply.
  * - Read: when the chat's read frontier reaches a shown message, its
  *   notification closes (Mac `NotificationSyncOps`: `messageId <= readUpTo`).
  *   A reaction is to a message read long ago: its notification closes when the
@@ -67,9 +68,10 @@ import {
   type Notifications,
 } from "@inline/platform"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
-import type { Destination, PaneState, Workspace } from "@inline/view"
+import { encodeDestination, type Destination, type PaneState, type Workspace } from "@inline/view"
 import { chatTitle, compareMessageIds, inheritedNotificationMode, messageNotificationFacts, type AccountSession } from "@inline/view/features"
-import { isCallTranscript, isNudge, isUrgentNudge, notificationContent, reactionContent } from "./content"
+import { isCallTranscript, isNudge, isUrgentNudge, noticeBody, notificationContent, reactionContent } from "./content"
+import { NotificationButtons } from "./buttons"
 import { createViewingTracker, type ViewingChannel, type ViewingTracker } from "./viewing"
 
 /** Link roles (`LinkRole` from `@inline/link`; `AppRuntime.role` in `web/src/app`). */
@@ -80,7 +82,7 @@ export type CoreRole = "connecting" | "leader" | "follower" | "handoff" | "super
  * `dialogFor` is the session's chat-to-dialog lookup (`ChatRow.dialogId`),
  * the same as `dialogRowOf` below.
  */
-export type NotificationSession = Pick<AccountSession, "userId" | "client" | "chats" | "dialogFor"> & {
+export type NotificationSession = Pick<AccountSession, "userId" | "client" | "chats" | "dialogFor" | "intents" | "openChat" | "actions"> & {
   readonly workspace: Pick<Workspace, "open"> & {
     readonly panes: ReadSignal<readonly PaneState[]>
     readonly focusedDestination: ReadSignal<Destination>
@@ -191,6 +193,7 @@ export const createNotificationController = (options: NotificationControllerOpti
   const open = new Map<string, OpenNotification>()
   const openChats = signal<readonly ChatID[]>([])
   const disposers: Dispose[] = []
+  let disposed = false
 
   const feed = session.client.subscribe({ kind: "newMessages" })
   disposers.push(() => feed.unsubscribe())
@@ -340,8 +343,29 @@ export const createNotificationController = (options: NotificationControllerOpti
     () => waiting.set([]),
   )
 
+  const urlOf = (chatId: ChatID, messageId: MessageID) => encodeDestination({ kind: "message", chatId, messageId })
+  /** Tags of notices about pressed buttons: nothing closes them but the user and the page's end. */
+  const notices = new Set<string>()
+  const buttons = new NotificationButtons({
+    session,
+    clock,
+    notice(chatId, messageId, title, body) {
+      if (!options.notifications.available) return
+      const tag = `${messageNotificationTag(chatId, messageId)}.notice`
+      const data: MessageNotificationData = { kind: "message", chatId, messageId, userId: me }
+      notices.add(tag)
+      options.notifications.show({ tag, title, body: noticeBody(body), silent: true, url: urlOf(chatId, messageId), data })
+    },
+  })
+
   /** Show a notification about `message`: that it came, or (`reaction`) that somebody reacted to it. */
-  const show = (message: MessageRow, messageId: MessageID, decision: { readonly silent: boolean; readonly urgent: boolean }, reaction?: NewReaction) => {
+  const show = (
+    message: MessageRow,
+    messageId: MessageID,
+    decision: { readonly silent: boolean; readonly urgent: boolean },
+    reaction?: NewReaction,
+    ownerAsked = false,
+  ) => {
     const notifications = options.notifications
     if (!notifications.available) return
     const chatId = message.chatId
@@ -349,6 +373,16 @@ export const createNotificationController = (options: NotificationControllerOpti
     const chat = peek<ChatRow>("chat", chatId)
     const dialog = dialogOf(chatId)
     const sender = peek<UserRow>("user", reaction?.userId ?? message.fromId)
+    const hasButtons = !reaction && notifications.buttons() > 0
+    if (hasButtons && !ownerAsked && buttons.mustAsk(message, sender)) {
+      const key = rowKeyOf(message)
+      void buttons.ask(message.fromId).then(() => {
+        const now = disposed || !isLeader() ? undefined : store.peekRow(key)
+        const again = now?.kind === "message" ? decide(now) : undefined
+        if (now?.kind === "message" && again?.notify) show(now, messageId, again, undefined, true)
+      })
+      return
+    }
     const about = {
       message,
       sender,
@@ -367,6 +401,8 @@ export const createNotificationController = (options: NotificationControllerOpti
       ...(sender?.photoUrl && options.pictureReady?.(sender.photoUrl) ? { icon: sender.photoUrl } : {}),
       silent: decision.silent,
       urgent: decision.urgent,
+      ...(hasButtons ? { actions: buttons.of(message, sender) } : {}),
+      url: urlOf(chatId, messageId),
       data,
     })
     if (!shown) return
@@ -454,22 +490,26 @@ export const createNotificationController = (options: NotificationControllerOpti
 
   if (options.notifications.available) {
     disposers.push(
-      options.notifications.onClick(({ tag, data }) => {
-        if (!isMessageData(data) || data.userId !== me) return
+      options.notifications.onClick(({ tag, data, press }) => {
+        if (!isMessageData(data) || data.userId !== me) return false
+        const chatId = data.chatId as ChatID
+        const messageId = data.messageId as MessageID
         forget(tag)
-        session.workspace.open({ kind: "message", chatId: data.chatId as ChatID, messageId: data.messageId as MessageID })
+        if (press) buttons.press(press, chatId, messageId)
+        else session.workspace.open({ kind: "message", chatId, messageId })
+        return true
       }),
     )
   }
 
   const closeAll = () => {
-    if (options.notifications.available) for (const tag of open.keys()) options.notifications.close(tag)
+    if (options.notifications.available) for (const tag of [...open.keys(), ...notices]) options.notifications.close(tag)
     open.clear()
+    notices.clear()
     publishOpenChats()
   }
   if (options.lifecycle.onPageHide) disposers.push(options.lifecycle.onPageHide(closeAll))
 
-  let disposed = false
   return {
     openTags: () => [...open.keys()],
     decide: (message) => decide(message),

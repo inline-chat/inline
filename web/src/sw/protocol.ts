@@ -80,14 +80,67 @@ export type PageMessage =
   | { readonly type: "inline-sw:hello"; readonly buildId: string }
   /** Which build are you? Answered with `inline-sw:build` to the asking window. */
   | { readonly type: "inline-sw:which-build" }
+  /** Whether this window took the click it was asked to (`inline-sw:notification-click`). */
+  | { readonly type: "inline-sw:click-answer"; readonly ask: string; readonly taken: boolean }
 
 /** Worker to page. */
 export type WorkerMessage = { readonly type: "inline-sw:build"; readonly buildId: string }
 
+/** Worker to page, about notifications. A window of an older build ignores them, so a click then goes to another one. */
+export type NotificationMessage =
+  /** Take this click, unless it is `until` (milliseconds since the epoch) already. Answered with `inline-sw:click-answer`. */
+  | {
+      readonly type: "inline-sw:notification-click"
+      readonly ask: string
+      readonly until: number
+      readonly tag: string
+      readonly data: ShownNotification["click"]["data"]
+      readonly press?: NotificationPress
+    }
+  /** The user clicked or dismissed it. */
+  | { readonly type: "inline-sw:notification-gone"; readonly id: string }
+
+export interface NotificationPress {
+  readonly id: string
+  readonly label: string
+  readonly title: string
+  readonly reply?: string
+}
+
+/** What a notification carries (`Notification.data`): all the worker needs for a click on it. */
+export interface ShownNotification {
+  /** One per notification shown. */
+  readonly id: string
+  /** The page that shows it, which holds `notificationOwnerLock(owner)`. Empty: nobody's, it stays until the user has seen it. */
+  readonly owner: string
+  /** Where a click goes when no window takes it: a path of the app. */
+  readonly url: string
+  readonly actions: readonly { readonly id: string; readonly label: string; readonly reply?: string }[]
+  readonly click: {
+    readonly tag: string
+    readonly title: string
+    readonly data: { readonly [key: string]: string | number | boolean | null }
+  }
+}
+
+/** Held by a page as long as it lives, so that the next one knows whose notifications were left behind. */
+export const notificationOwnerLock = (owner: string): string => `inline-notifications/${owner}`
+
+/** Only this app shows notifications here, so the shape of one of ours is all there is to check. */
+export const isShownNotification = (data: unknown): data is ShownNotification => {
+  const { id, owner, url, actions, click } = (data ?? {}) as Partial<ShownNotification>
+  return typeof id === "string" && typeof owner === "string" && typeof url === "string" && Array.isArray(actions) && typeof click?.tag === "string"
+}
+
+export const isNotificationMessage = (data: unknown): data is NotificationMessage => {
+  const type = (data as { type?: unknown } | null)?.type
+  return type === "inline-sw:notification-click" || type === "inline-sw:notification-gone"
+}
+
 export const isPageMessage = (data: unknown): data is PageMessage => {
   if (typeof data !== "object" || data === null) return false
   const type = (data as { type?: unknown }).type
-  if (type === "inline-sw:skip-waiting" || type === "inline-sw:which-build") return true
+  if (type === "inline-sw:skip-waiting" || type === "inline-sw:which-build" || type === "inline-sw:click-answer") return true
   return type === "inline-sw:hello" && typeof (data as { buildId?: unknown }).buildId === "string"
 }
 

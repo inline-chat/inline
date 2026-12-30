@@ -14,7 +14,7 @@ describe("fake platform", () => {
     const fake = createFakePlatform()
     const n = notificationsOf(fake)
     const clicks: NotificationClick[] = []
-    n.onClick((c) => clicks.push(c))
+    n.onClick((c) => clicks.push(c) > 0)
     expect(n.show({ tag: "a", title: "A", data: { chatId: "1" } })).toBe(true)
     expect(n.show({ tag: "a", title: "A again", data: { chatId: "1" } })).toBe(false)
     n.show({ tag: "b", title: "B", data: { chatId: "2" } })

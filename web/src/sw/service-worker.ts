@@ -17,10 +17,12 @@
  *   0.4 ms per MB). On a mismatch the cache is dropped and rebuilt and the
  *   request goes to the network. The shell is served with the build's content
  *   policy as a header too (`shellPolicy`).
+ * - notifications: a click goes to a window, or opens one (`notification-clicks.ts`).
  *
  * Imports nothing outside this directory: the build checks the bundle for it.
  */
 
+import { handleNotificationClicks } from "./notification-clicks"
 import {
   CLIENT_BUILDS_PATH,
   COMPLETE_MARKER_PATH,
@@ -372,6 +374,8 @@ export const installServiceWorker = (
 
   scope.addEventListener("fetch", onFetch)
 
+  const clicks = handleNotificationClicks(scope)
+
   scope.addEventListener("message", (event: MessageEventLike) => {
     const { data, source } = event
     if (!isPageMessage(data)) return
@@ -384,6 +388,9 @@ export const installServiceWorker = (
         return
       case "inline-sw:which-build":
         if (isClient(source)) source.postMessage({ type: "inline-sw:build", buildId: config.buildId } satisfies WorkerMessage)
+        return
+      case "inline-sw:click-answer":
+        clicks.answered(data.ask, data.taken)
         return
     }
   })

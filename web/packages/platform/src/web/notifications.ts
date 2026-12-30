@@ -1,9 +1,11 @@
 /**
- * Page notifications (`new Notification`), so no action buttons: those need a
- * service worker registration's `showNotification`.
+ * Notifications through the service worker (`WorkerNotifier`): with buttons,
+ * and the only ones Chrome on Android shows. Until a worker is ready, and
+ * without one (development), page notifications (`new Notification`), which
+ * have no buttons.
  *
  * Identity: one tag per message; a tag already shown in this context is
- * ignored, so a replayed update cannot notify twice. Page notifications have
+ * ignored, so a replayed update cannot notify twice. Web notifications have
  * no groups, so a group (a conversation) has one notification, which shows
  * its newest message and how many it stands for; messages that follow each
  * other closely change it without a sound. Cross-tab de-duplication is the
@@ -19,7 +21,7 @@ import type {
   NotificationRequest,
   Notifications,
 } from "../platform"
-import { toPermissionState, type PageNotificationLike, type PermissionStatusLike, type WebEnv } from "./env"
+import { toPermissionState, type PageNotificationLike, type PageNotificationOptions, type PermissionStatusLike, type WebEnv, type WorkerNotifier } from "./env"
 
 /** How many tags a context remembers for de-duplication. */
 export const SHOWN_TAG_MEMORY = 500
@@ -40,14 +42,14 @@ export interface WebNotifications {
   dispose(): void
 }
 
-export const createWebNotifications = (env: WebEnv): WebNotifications => {
+export const createWebNotifications = (env: WebEnv, worker?: WorkerNotifier): WebNotifications => {
   const api = env.Notification
   if (!api) {
     return { capability: unavailable("no-notification-api"), dispose: () => {} }
   }
   // Chrome on Android, and what is built on it, has the constructor and refuses every call: only a service worker shows
-  // one there. Until ours does, nothing should ask for a permission that brings no notification. Firefox shows them.
-  if (/\bAndroid\b(?!.*\bFirefox\/)/.test(env.navigator.userAgent)) {
+  // one there. Without ours nothing should ask for a permission that brings no notification. Firefox shows them.
+  if (!worker && /\bAndroid\b(?!.*\bFirefox\/)/.test(env.navigator.userAgent)) {
     return { capability: unavailable("page-notifications-refused"), dispose: () => {} }
   }
 
@@ -57,7 +59,7 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
   /** When each group last showed a message. */
   const lastShown = new Map<string, number>()
   const shownTags = new Set<string>()
-  const clickListeners = new Set<(click: NotificationClick) => void>()
+  const clickListeners = new Set<(click: NotificationClick) => boolean>()
   let disposed = false
 
   // Follow changes the user makes in browser settings, where supported.
@@ -100,35 +102,62 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
   /** Put the newest of `requests` on screen under `key`, in place of what the browser shows with that tag. */
   const put = (key: string, requests: readonly NotificationRequest[], silent: boolean): boolean => {
     const request = requests.at(-1)!
-    let notification: PageNotificationLike
-    try {
-      notification = new api(requests.length > 1 ? `${request.title} · ${requests.length} new` : request.title, {
-        tag: key,
-        ...(request.body !== undefined ? { body: request.body } : {}),
-        ...(request.icon !== undefined ? { icon: request.icon } : {}),
-        ...(request.silent || silent ? { silent: true } : {}),
-        ...(request.urgent ? { requireInteraction: true } : {}),
-      })
-    } catch {
-      // Chrome on Android throws: page notifications need a service worker there.
-      return false
+    const { data, tag } = request
+    const title = requests.length > 1 ? `${request.title} · ${requests.length} new` : request.title
+    const options: PageNotificationOptions = {
+      tag: key,
+      ...(request.body !== undefined ? { body: request.body } : {}),
+      ...(request.icon !== undefined ? { icon: request.icon } : {}),
+      ...(request.silent || silent ? { silent: true } : {}),
+      ...(request.urgent ? { requireInteraction: true } : {}),
     }
-    const data = request.data
-    open.set(key, { notification, data, requests })
-    notification.onclick = () => {
-      try {
-        env.window.focus()
-      } catch {
-        // Focus is best effort.
+    const hold = (notification: PageNotificationLike) => {
+      open.set(key, { notification, data, requests })
+      notification.onclose = () => {
+        if (open.get(key)?.notification === notification) open.delete(key)
       }
-      remove(key)
-      for (const listener of Array.from(clickListeners)) listener({ tag: request.tag, data })
     }
-    notification.onclose = () => {
-      if (open.get(key)?.notification === notification) open.delete(key)
+    const showInPage = (): boolean => {
+      let notification: PageNotificationLike
+      try {
+        notification = new api(title, options)
+      } catch {
+        // Chrome on Android throws.
+        return false
+      }
+      hold(notification)
+      notification.onclick = () => {
+        try {
+          env.window.focus()
+        } catch {
+          // Focus is best effort.
+        }
+        remove(key)
+        clicked({ tag, data })
+      }
+      return true
     }
+    if (!worker?.ready()) return showInPage()
+    const notification = worker.show(
+      title,
+      {
+        ...options,
+        tag: key,
+        actions: (request.actions ?? []).slice(0, notifications.buttons()),
+        url: request.url ?? "/",
+        click: { tag, title: request.title, data },
+      },
+      () => {
+        if (open.get(key)?.notification === notification && !showInPage()) open.delete(key)
+      },
+    )
+    hold(notification)
     return true
   }
+
+  /** Whether somebody took it. */
+  const clicked = (click: NotificationClick): boolean => Array.from(clickListeners, (listener) => listener(click)).includes(true)
+  worker?.onClick(clicked)
 
   const closeOne = (tag: string, othersStay: boolean) => {
     for (const [key, entry] of open) {
@@ -159,6 +188,7 @@ export const createWebNotifications = (env: WebEnv): WebNotifications => {
         return result
       }
     },
+    buttons: () => (worker?.ready() ? (api.maxActions ?? 0) : 0),
     show(request) {
       if (disposed) return false
       if (toPermissionState(api.permission) !== "granted") return false

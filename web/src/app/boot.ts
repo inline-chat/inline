@@ -39,6 +39,7 @@ import { BUILD_ID } from "../core/build"
 import { connectAccount } from "../core/connect"
 import { createPermissionPrompt, type PermissionPrompt } from "../features/notifications/permission"
 import { PreferencesStore } from "../features/settings/preferences"
+import { pageWorkerNotifier } from "../sw/notifications"
 import { readBootSnapshot } from "./boot-snapshot"
 import { eraseKeptComposers } from "./kept-composers"
 import { eraseKeptText } from "./kept-text"
@@ -128,7 +129,9 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     ...(snapshotRead.kind === "discarded" ? { reason: snapshotRead.reason } : {}),
   })
 
-  const platform = createWebPlatform({ isSafeExternalUrl: isExternalLink })
+  // Only a production build has the worker (`registerServiceWorker` below).
+  const workerNotifier = import.meta.env.PROD ? pageWorkerNotifier(BUILD_ID) : undefined
+  const platform = createWebPlatform({ isSafeExternalUrl: isExternalLink, ...(workerNotifier ? { workerNotifier } : {}) })
   const scheduler = browserScheduler()
   const warmup = new Warmup({
     afterPaint: browserAfterPaint,
