@@ -4,17 +4,18 @@
  * kind, so the mapping is tested without a view framework.
  *
  * `chat` is one pane for a chat, a message and a thread, so switching between
- * them reuses it. An address of a list, a search or signing in shows nothing
- * itself: `ShellModel` goes to what it names.
+ * them reuses it. `start` is one for the start page, where nothing is open,
+ * and New Thread: both write a new thread. An address of a list, a search or
+ * signing in shows nothing itself: `ShellModel` goes to what it names.
  */
 
 import { destinationChatId } from "@inline/view/features"
 import { type Destination, type DestinationKind } from "@inline/view"
 
-export type PaneViewKind = "chat" | "chatInfo" | "settings" | "account" | "empty"
+export type PaneViewKind = "chat" | "chatInfo" | "settings" | "account" | "start"
 
 /** Destinations the account panes chunk draws (`account-panes-chunk.ts`). */
-const accountKinds: ReadonlySet<DestinationKind> = new Set(["newThread", "createSpace", "invite", "joinSpace", "space", "user"])
+const accountKinds: ReadonlySet<DestinationKind> = new Set(["createSpace", "invite", "joinSpace", "space", "user"])
 
 const chatKinds: ReadonlySet<DestinationKind> = new Set(["chat", "message", "thread"])
 
@@ -23,7 +24,7 @@ export const paneViewKind = (destination: Destination): PaneViewKind => {
   if (destination.kind === "chatInfo") return "chatInfo"
   if (accountKinds.has(destination.kind)) return "account"
   if (chatKinds.has(destination.kind) && destinationChatId(destination) !== undefined) return "chat"
-  return "empty"
+  return "start"
 }
 
 /** The destination as kind `kind`, or undefined: narrows in `<Show>` and `<Match>`. */
@@ -31,7 +32,7 @@ export const destinationOf = <K extends Destination["kind"]>(destination: Destin
   destination.kind === kind ? (destination as Extract<Destination, { kind: K }>) : undefined
 
 const destinationTitles: Record<DestinationKind, string> = {
-  empty: "No chat selected",
+  empty: "Start",
   chat: "Chat",
   message: "Message",
   thread: "Thread",

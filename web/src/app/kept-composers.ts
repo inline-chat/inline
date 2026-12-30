@@ -16,7 +16,12 @@ import type { SnapshotStorage } from "./boot-snapshot"
 export const KEPT_COMPOSERS_KEY = "inline:composers"
 const VERSION = 1
 
-type Kept = { readonly chats: Record<string, unknown>; readonly newThread?: unknown }
+type Kept = {
+  readonly chats: Record<string, unknown>
+  readonly newThread?: unknown
+  /** The last thread made in a space was open to everyone in it. */
+  readonly newThreadPublic?: boolean
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 
@@ -64,9 +69,9 @@ export class KeptComposers implements ComposerStates {
   }
 
   write(chatId: ChatID, state: ComposerState): boolean {
-    const { chats, newThread } = this.#read()
-    const { [chatId]: _, ...others } = chats
-    return this.#write({ chats: Object.keys(state).length > 0 ? { ...others, [chatId]: state } : others, newThread })
+    const kept = this.#read()
+    const { [chatId]: _, ...others } = kept.chats
+    return this.#write({ ...kept, chats: Object.keys(state).length > 0 ? { ...others, [chatId]: state } : others })
   }
 
   readNewThread(): KeptNewThread | undefined {
@@ -75,7 +80,15 @@ export class KeptComposers implements ComposerStates {
   }
 
   writeNewThread(newThread: KeptNewThread | undefined): boolean {
-    return this.#write({ chats: this.#read().chats, newThread })
+    return this.#write({ ...this.#read(), newThread })
+  }
+
+  readNewThreadPublic(): boolean {
+    return this.#read().newThreadPublic === true
+  }
+
+  writeNewThreadPublic(on: boolean): void {
+    this.#write({ ...this.#read(), newThreadPublic: on })
   }
 
   /** The account ended here: what is kept goes, and a composer closing after this writes nothing back. */
@@ -92,7 +105,7 @@ export class KeptComposers implements ComposerStates {
       if (!text) return { chats: {} }
       const value: unknown = JSON.parse(text)
       if (isRecord(value) && value.version === VERSION && value.user === this.userId && isRecord(value.chats)) {
-        return { chats: value.chats, newThread: value.newThread }
+        return { chats: value.chats, newThread: value.newThread, newThreadPublic: value.newThreadPublic === true }
       }
     } catch {
       // Damaged: removed below.
@@ -101,11 +114,14 @@ export class KeptComposers implements ComposerStates {
     return { chats: {} }
   }
 
-  #write({ chats, newThread }: Kept): boolean {
+  #write({ chats, newThread, newThreadPublic }: Kept): boolean {
     if (this.#ended || !this.storage) return false
     try {
-      if (Object.keys(chats).length === 0 && newThread === undefined) this.storage.removeItem(KEPT_COMPOSERS_KEY)
-      else this.storage.setItem(KEPT_COMPOSERS_KEY, JSON.stringify({ version: VERSION, user: this.userId, chats, newThread }))
+      if (Object.keys(chats).length === 0 && newThread === undefined && !newThreadPublic) this.storage.removeItem(KEPT_COMPOSERS_KEY)
+      else {
+        const kept = { version: VERSION, user: this.userId, chats, newThread, ...(newThreadPublic ? { newThreadPublic } : {}) }
+        this.storage.setItem(KEPT_COMPOSERS_KEY, JSON.stringify(kept))
+      }
       return true
     } catch {
       // Full: what was kept before stays.

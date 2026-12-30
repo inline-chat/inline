@@ -14,16 +14,15 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { avatarPhoto } from "@inline/chat-ui"
 import type { RowKey } from "@inline/core-protocol"
-import { isComposingEvent } from "@inline/view"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { For, Show, untrack } from "solid-js"
-import type { UserID } from "@inline/ids"
+import { For, Show } from "solid-js"
 import type { AddPeopleModel } from "./add-people"
+import { AddPeopleBody } from "./AddPeople"
 import { NOTIFICATION_CHOICES, type ChatInfoModel, type ControlId, type NotificationChoice } from "./chat-info-model"
 import type { ChatMediaTabId } from "./chat-media-model"
-import type { ParticipantAvatar } from "./participants-model"
 import { ChatMediaTab } from "./ChatMediaTab"
+import { rows } from "./rows"
 
 export function ChatInfoPane(props: {
   model: ChatInfoModel
@@ -146,9 +145,9 @@ function ParticipantsPanel(props: { model: ChatInfoModel }) {
             type="button"
             ref={attach(props.model.addPeopleRow)}
             onClick={() => props.model.addPeople.open()}
-            {...stylex.attrs(styles.row, styles.memberRow, styles.addRow)}
+            {...stylex.attrs(rows.row, styles.memberRow, styles.addRow)}
           >
-            <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar, styles.addIcon)}>
+            <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar, styles.addIcon)}>
               <AddPersonIcon />
             </span>
             Add People
@@ -162,7 +161,7 @@ function ParticipantsPanel(props: { model: ChatInfoModel }) {
           </ContextMenuArea>
         </Show>
       </div>
-      <p role="status" {...stylex.attrs(styles.listStatus)}>
+      <p role="status" {...stylex.attrs(rows.listStatus)}>
         {status() === "loading" ? "Updating…" : status() === "failed" ? "Couldn't refresh the list. Showing what's on this device." : ""}
       </p>
       <MemberActionLine model={props.model} />
@@ -176,121 +175,6 @@ function AddPeople(props: { model: AddPeopleModel }) {
     <Show when={props.model.isOpen.get()}>
       <AddPeopleBody model={props.model} />
     </Show>
-  )
-}
-
-/** The people picker; `embedded` leaves out Cancel and Add (New Thread uses its own button). */
-export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean }) {
-  const picker = () => props.model
-  const query = () => picker().query.get()
-  const matches = () => picker().matches.get()
-  const picked = () => picker().pickedPeople.get()
-  const active = () => picker().listbox.activeId.get()
-  return (
-    <div role="group" aria-label="Add people" {...stylex.attrs(styles.addPanel, !!props.embedded && styles.addPanelInForm)}>
-      <Show when={picked().length > 0}>
-        <ul aria-label="Picked" {...stylex.attrs(styles.chips)}>
-          <For each={picked()} keyed={(person) => person.userId}>
-            {(person) => (
-              <li {...stylex.attrs(styles.chip)}>
-                <span dir="auto">{person().name}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${person().name}`}
-                  onClick={() => picker().toggle(person().userId)}
-                  {...stylex.attrs(styles.chipRemove, styles.focusRing)}
-                >
-                  ×
-                </button>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-      <input
-        ref={attach(props.embedded ? null : focusOnMount)}
-        type="search"
-        dir="auto"
-        aria-label="Search people"
-        placeholder="Search people"
-        role="combobox"
-        aria-expanded={matches().length > 0 ? "true" : "false"}
-        aria-controls={picker().listbox.id}
-        aria-activedescendant={active() === null ? undefined : picker().listbox.optionDomId(active()!)}
-        value={query()}
-        onInput={(event) => picker().setQuery(event.currentTarget.value)}
-        onKeyDown={(event) => {
-          if (!isComposingEvent(event) && picker().handleKey(event.key)) event.preventDefault()
-        }}
-        {...stylex.attrs(styles.search, styles.focusRing)}
-      />
-      <div ref={attach(picker().listbox.passiveRoot)} aria-label="People" aria-multiselectable="true" {...stylex.attrs(styles.addList)}>
-        <For each={matches()} keyed={(person) => person.userId}>
-          {(person) => (
-            <AddPeopleRow
-              model={picker()}
-              userId={person().userId}
-              name={person().name}
-              username={person().username}
-              avatar={person().avatar}
-            />
-          )}
-        </For>
-      </div>
-      <Show when={picker().statusText.get()}>{(text) => <p {...stylex.attrs(styles.listStatus)}>{text()}</p>}</Show>
-      <Show when={!props.embedded}>
-        <div {...stylex.attrs(styles.addActions)}>
-          <Button size="small" onClick={() => picker().close()}>
-            Cancel
-          </Button>
-          <Button size="small" variant="primary" disabled={picked().length === 0} onClick={() => picker().submit()}>
-            Add
-          </Button>
-        </div>
-      </Show>
-    </div>
-  )
-}
-
-/** Focus the search field when the picker opens (once it is in the document), without scrolling. */
-const focusOnMount = (element: HTMLInputElement) => {
-  element.focus({ preventScroll: true })
-}
-
-function AddPeopleRow(props: {
-  model: AddPeopleModel
-  userId: UserID
-  name: string
-  username: string | undefined
-  avatar: ParticipantAvatar
-}) {
-  // A row is keyed by its user: `userId` is fixed for its life.
-  const picked = () => props.model.isPicked(props.userId).get()
-  return (
-    <div
-      ref={attach(untrack(() => props.model.listbox.option(props.userId)))}
-      aria-selected={picked() ? "true" : "false"}
-      {...sx(styles.row, props.model.listbox.isActive(props.userId).get() && styles.rowActive)}
-    >
-      <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar)}>
-        <Avatar name={props.avatar.name} seed={props.avatar.seed} size="regular" src={props.avatar.src} transparent={props.avatar.transparent} />
-      </span>
-      <span {...stylex.attrs(styles.rowText)}>
-        <span dir="auto" {...stylex.attrs(styles.rowTitle)}>
-          {props.name}
-        </span>
-        <Show when={props.username}>
-          <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
-            @{props.username}
-          </span>
-        </Show>
-      </span>
-      <Show when={picked()}>
-        <span aria-hidden="true" {...stylex.attrs(styles.check)}>
-          ✓
-        </span>
-      </Show>
-    </div>
   )
 }
 
@@ -311,7 +195,7 @@ function MemberActionLine(props: { model: ChatInfoModel }) {
       <Show when={state().kind !== "idle"}>
         {text()}{" "}
         <Show when={state().kind !== "pending"}>
-          <button type="button" onClick={() => props.model.members.dismiss()} {...stylex.attrs(styles.dismiss, styles.focusRing)}>
+          <button type="button" onClick={() => props.model.members.dismiss()} {...stylex.attrs(styles.dismiss, rows.focusRing)}>
             Dismiss
           </button>
         </Show>
@@ -357,9 +241,9 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
     <div
       ref={attach(props.model.list.option(props.id))}
       data-participant={props.id}
-      {...sx(styles.row, styles.memberRow, styles.memberLine, props.model.list.isActive(props.id).get() && styles.rowActive)}
+      {...sx(rows.row, styles.memberRow, styles.memberLine, props.model.list.isActive(props.id).get() && rows.rowActive)}
     >
-      <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar)}>
+      <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar)}>
         <Show when={item()}>
           {(current) => (
             <Avatar
@@ -371,9 +255,9 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
           )}
         </Show>
       </span>
-      <span {...stylex.attrs(styles.rowText)}>
+      <span {...stylex.attrs(rows.rowText)}>
         <span {...stylex.attrs(styles.rowTitleLine)}>
-          <span dir="auto" {...stylex.attrs(styles.rowTitle)}>
+          <span dir="auto" {...stylex.attrs(rows.rowTitle)}>
             {item()?.name ?? ""}
           </span>
           <Show when={user()?.isViewer}>
@@ -381,7 +265,7 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
           </Show>
         </span>
         <Show when={detail()}>
-          <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
+          <span dir="auto" {...stylex.attrs(rows.rowSubtitle)}>
             {detail()}
           </span>
         </Show>
@@ -479,7 +363,7 @@ function ControlMessage(props: { model: ChatInfoModel; control: ControlId }) {
     <p role={state().kind === "failed" ? "alert" : "status"} {...sx(styles.message, tone())}>
       <Show when={!quiet()}>
         {text()}{" "}
-        <button type="button" onClick={() => props.model.dismiss(props.control)} {...stylex.attrs(styles.dismiss, styles.focusRing)}>
+        <button type="button" onClick={() => props.model.dismiss(props.control)} {...stylex.attrs(styles.dismiss, rows.focusRing)}>
           Dismiss
         </button>
       </Show>
@@ -515,47 +399,7 @@ const styles = stylex.create({
   },
   subtitle: { margin: 0, userSelect: "text", minBlockSize: "1lh", color: color.secondaryLabel, fontSize: font.sizeCallout },
   panel: { display: "flex", flexDirection: "column", gap: space.sm, minInlineSize: 0 },
-  addPanel: {
-    display: "flex",
-    flexDirection: "column",
-    gap: space.sm,
-    padding: space.md,
-    borderRadius: radius.content,
-    borderWidth: space.hairline,
-    borderStyle: "solid",
-    borderColor: color.separator,
-    backgroundColor: color.textBackground,
-  },
   // In a form it is a field like the others.
-  addPanelInForm: { padding: 0, borderRadius: 0, borderWidth: 0, backgroundColor: "transparent" },
-  chips: { display: "flex", flexWrap: "wrap", gap: space.xs, margin: 0, padding: 0, listStyle: "none" },
-  chip: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: space.xs,
-    paddingInlineStart: space.sm,
-    borderRadius: radius.pill,
-    backgroundColor: color.controlTrack,
-    fontSize: font.sizeCallout,
-  },
-  chipRemove: { borderWidth: 0, backgroundColor: "transparent", color: color.secondaryLabel, cursor: "pointer", fontSize: font.sizeBody },
-  search: {
-    boxSizing: "border-box",
-    inlineSize: "100%",
-    blockSize: size.control,
-    paddingInline: space.md,
-    borderRadius: radius.control,
-    borderWidth: space.hairline,
-    borderStyle: "solid",
-    borderColor: color.controlBorder,
-    backgroundColor: color.textBackground,
-    color: color.label,
-    fontFamily: "inherit",
-    fontSize: font.sizeBody,
-  },
-  addList: { display: "flex", flexDirection: "column", maxBlockSize: "280px", overflowY: "auto", outline: "none" },
-  addActions: { display: "flex", justifyContent: "flex-end", gap: space.sm },
-  check: { color: color.accent, flexShrink: 0 },
   note: { margin: 0, paddingBlock: space.huge, textAlign: "center", color: color.secondaryLabel },
   missing: {
     display: "grid",
@@ -568,7 +412,6 @@ const styles = stylex.create({
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
   },
-  listStatus: { margin: 0, minBlockSize: "1.2em", color: color.secondaryLabel, fontSize: font.sizeCallout },
   // Clipped by its corners, so rows and the focus ring reach the edge.
   card: {
     display: "flex",
@@ -616,31 +459,7 @@ const styles = stylex.create({
   },
   fieldLabel: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, lineHeight: "13px" },
   fieldValue: { overflowWrap: "anywhere", whiteSpace: "pre-wrap" },
-  focusRing: {
-    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
-    outlineOffset: "1px",
-  },
   // The Mac's row: 42 with a name and a second line in it.
-  row: {
-    boxSizing: "border-box",
-    display: "flex",
-    alignItems: "center",
-    gap: space.lg,
-    minBlockSize: "42px",
-    paddingInline: space.md,
-    paddingBlock: space.sm,
-    lineHeight: "16px",
-    borderRadius: radius.menuItem,
-    cursor: "default",
-    userSelect: "none",
-    // Long lists: rows off screen skip layout and paint.
-    contentVisibility: "auto",
-    containIntrinsicSize: "auto 42px",
-    backgroundColor: { default: "transparent", ":hover": color.controlHover },
-  },
-  rowActive: {
-    backgroundColor: color.unemphasizedSelectedContentBackground,
-  },
   memberRow: { paddingInline: space.lg, borderRadius: 0 },
   memberLine: {
     position: "relative",
@@ -665,18 +484,7 @@ const styles = stylex.create({
     outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
   },
   addIcon: { alignItems: "center", justifyContent: "center", color: color.accent },
-  rowAvatar: { display: "inline-flex", flexShrink: 0, inlineSize: size.avatar, blockSize: size.avatar },
-  rowText: { display: "flex", flexDirection: "column", minInlineSize: 0, flexGrow: 1 },
   rowTitleLine: { display: "flex", alignItems: "center", gap: space.sm, minInlineSize: 0 },
-  rowTitle: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
-  rowSubtitle: {
-    color: color.secondaryLabel,
-    fontSize: font.sizeSubheadline,
-    lineHeight: "13px",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
   you: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, fontWeight: font.weightSemibold, flexShrink: 0 },
   role: {
     flexShrink: 0,

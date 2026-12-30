@@ -1,5 +1,4 @@
 import { spaceId, userId } from "@inline/ids"
-import { scoped } from "@inline/reactive"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, beforeEach, expect, it } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
@@ -30,19 +29,8 @@ const answer = async (result: { status: "confirmed"; created?: object } | { stat
 
 it("counts as unsaved while something is filled in", () => {
   expect(forms.unsaved).toBe(false)
-  forms.newThread.people.toggle(userId("2"))
-  expect(forms.unsaved).toBe(true)
-  forms.newThread.people.toggle(userId("2"))
-  expect(forms.unsaved).toBe(false)
   forms.createSpace.link.set("iv1_abcdef")
   expect(forms.unsaved).toBe(true)
-})
-
-it("New Thread still searches for people after the pane that first asked for it is gone", () => {
-  const [thread, endPane] = scoped(() => forms.newThread)
-  endPane()
-  thread.people.setQuery("de")
-  expect(thread.people.loading.peek()).toBe(true)
 })
 
 it("Create a Space clears what was used, and an ended session answers nothing", async () => {

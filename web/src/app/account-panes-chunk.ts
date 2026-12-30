@@ -1,5 +1,5 @@
 /**
- * The account panes' chunk: New Thread, Create a Space, an invitation, a
+ * The account panes' chunk: Create a Space, an invitation, a
  * space's invitations and a person's profile (`features/account-panes`),
  * loaded when a pane opens one of them, or after the shell's first paint.
  */

@@ -107,6 +107,9 @@ const type = (selector: string, text: string) =>
   })
 const field = (selector: string) => find<HTMLInputElement>(selector).value
 
+/** Who is in a new thread, above its composer. */
+const peoplePill = () => find<HTMLButtonElement>('button[aria-haspopup="dialog"][aria-expanded]')
+
 describe("a pane that cannot be shown", () => {
   it("says so, and going elsewhere in it works, also to another page of the same kind", () => {
     const reported = vi.fn()
@@ -234,14 +237,16 @@ describe("Escape on a page", () => {
     expect(shown()).toEqual(chat("5"))
   })
 
-  it("leaves a form page from a field with text, but a search field there clears first", () => {
+  it("leaves a form page from a field with text, but closes what is open over it first", () => {
     show()
     open(chat("5"))
     open({ kind: "newThread" })
-    update(() => find<HTMLButtonElement>('button[aria-expanded="false"]').click())
+    update(() => peoplePill().click())
+    // What is typed now is a name, not the message.
+    expect(document.activeElement).toBe(find('input[type="search"]'))
     type('input[type="search"]', "sam")
-    expect(escape(find('input[type="search"]')).defaultPrevented).toBe(false)
-    expect(shown()).toEqual({ kind: "newThread" })
+    escape(find('input[type="search"]'))
+    expect([shown(), document.querySelector('input[type="search"]')]).toEqual([{ kind: "newThread" }, null])
     write("Launch plan")
     escape(find('[contenteditable]'))
     expect(shown()).toEqual(chat("5"))
@@ -354,6 +359,8 @@ describe("a form page that was left", () => {
     const { tx } = h.core.intents.at(-1)!
     h.core.publish([{ tx, status: "confirmed", created }])
     await h.flush()
+    // The message goes out once the thread is there.
+    await h.flush()
     update(() => {})
   }
   const submit = async () => {
@@ -365,12 +372,16 @@ describe("a form page that was left", () => {
 
   it("has its text, place and people again: Back, another chat, the phone's list", async () => {
     h.core.setUsers([{ kind: "user", id: toUserId("2"), firstName: "Dena" }])
+    h.core.setDialog({ kind: "dialog", id: "20", chatId: "20", peerUserId: toUserId("2") } as never)
     show()
     open(chat("5"))
     open({ kind: "newThread" })
     write("Launch plan")
-    update(() => find<HTMLButtonElement>('button[aria-expanded="false"]').click())
+    update(() => peoplePill().click())
     type('input[type="search"]', "de")
+    await h.flush()
+    update(() => find('[role="option"]').click())
+    expect(peoplePill().textContent).toBe("Dena")
     const leave: (() => void)[] = [
       () => back()!.click(),
       () => void session.workspace.open(chat("6")),
@@ -378,11 +389,11 @@ describe("a form page that was left", () => {
     ]
     for (const [index, go] of leave.entries()) {
       update(go)
-      expect(document.querySelector('[aria-label="Where"]')).toBeNull()
+      expect(document.querySelector('[aria-label^="Where"]')).toBeNull()
       if (index === leave.length - 1) show()
       open({ kind: "newThread" })
       expect(written()).toBe("Launch plan")
-      expect(field('input[type="search"]')).toBe("de")
+      expect(peoplePill().textContent).toBe("Dena")
     }
   })
 
@@ -408,6 +419,38 @@ describe("a form page that was left", () => {
     expect(shown()).toEqual(chat("9"))
     open({ kind: "newThread" })
     expect(written()).toBe("")
+  })
+
+  it("is what the start page shows too: New Thread there goes to its composer, and Back from the thread returns", async () => {
+    show()
+    expect(shown()).toEqual({ kind: "empty" })
+    write("Launch plan")
+    update(() => (document.activeElement as HTMLElement | null)?.blur())
+    h.core.setSpaces([{ kind: "space", id: spaceId("3"), name: "Acme" }])
+    // The composer hands its text over after the key.
+    await new Promise((done) => setTimeout(done))
+    await h.flush()
+    update(() => session.sidebar.setSpace(spaceId("3")))
+    update(() => session.openNewThread())
+    expect([shown(), session.workspace.canGoBack.peek()]).toEqual([{ kind: "empty" }, false])
+    expect(document.activeElement?.getAttribute("contenteditable")).toBe("true")
+    // What is written stays with the place it was meant for.
+    expect([written(), shell.newThread.where.peek()]).toEqual(["Launch plan", undefined])
+    await submit()
+    await confirm({ chatId: chatId("9") })
+    expect(shown()).toEqual(chat("9"))
+    update(() => void session.workspace.back())
+    expect([shown(), written()]).toEqual([{ kind: "empty" }, ""])
+  })
+
+  it("takes the space the sidebar is in, on the start page as well", async () => {
+    show()
+    h.core.setSpaces([{ kind: "space", id: spaceId("3"), name: "Acme" }])
+    await h.flush()
+    update(() => session.sidebar.setSpace(spaceId("3")))
+    expect(shell.newThread.where.peek()).toBe("3")
+    update(() => session.sidebar.setSpace(undefined))
+    expect(shell.newThread.where.peek()).toBeUndefined()
   })
 
   it("left while the thread is being made: the answer clears it and does not move the user", async () => {
@@ -446,6 +489,7 @@ describe("focus in the chat a page made", () => {
     update(go)
     await h.flush()
     h.core.publish([{ tx: h.core.intents.at(-1)!.tx, status: "confirmed", created: { chatId: chatId("9") } }])
+    await h.flush()
     await h.flush()
     update(() => {})
     expect(shown()).toEqual(chat("9"))

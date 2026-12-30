@@ -23,6 +23,9 @@ export type AttachmentWindow = {
   readonly window: ReadSignal<{ readonly atLatest: boolean }>
 }
 
+/** Stands for the thread that is not made yet. It never leaves this device: each send of these files names their chat (`to`). */
+const NEW_THREAD = "new-thread" as ChatID
+
 export class SessionAttachments {
   readonly #drafts: AttachmentDrafts
   readonly #windows = new Map<ChatID, AttachmentWindow[]>()
@@ -39,6 +42,11 @@ export class SessionAttachments {
   /** The chat's attachments: the same object for the session, never disposed by a composer. */
   forChat(chatId: ChatID): ComposerAttachments {
     return this.#drafts.forChat(chatId)
+  }
+
+  /** The files waiting on New Thread. */
+  forNewThread(): ComposerAttachments {
+    return this.#drafts.forChat(NEW_THREAD)
   }
 
   /** The files waiting in one chat go to another. */

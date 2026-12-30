@@ -4,6 +4,7 @@ import { chatId, spaceId, userId } from "@inline/ids"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
+import { SessionAttachments } from "../chat/chat-attachments"
 import { NewThread, placeholderTitle, type KeptNewThread } from "./new-thread"
 
 const space = (id: string) => ({ kind: "space" as const, id: spaceId(id), name: `Space ${id}` })
@@ -187,10 +188,11 @@ describe("New Thread", () => {
     composer.dispose()
   })
 
-  it("goes where it is opened when the people picked are not for the space it shows", () => {
+  it("goes where it is opened when the people picked are not in the thread: everyone in the space is", () => {
     h.core.setSpaces([space("3"), space("4")])
     thread.people.toggle(userId("2"))
     thread.choose(spaceId("3"))
+    thread.setPublic(true)
     session.workspace.open({ kind: "newThread", spaceId: spaceId("4") })
     expect(thread.where.peek()).toBe("4")
   })
@@ -237,6 +239,177 @@ describe("New Thread", () => {
   })
 })
 
+describe("who is in a new thread", () => {
+  const user = (id: string, firstName: string) => ({ kind: "user" as const, id: userId(id), firstName })
+  const mention = (id: string) => ({ type: "mention", userId: userId(id) }) as const
+  const group = (id: string) => ({ type: "groupMention", groupId: id }) as const
+  const member = (id: string) => ({ userId: userId(id) })
+  const design = { kind: "userGroup" as const, id: "4", spaceId: spaceId("3"), name: "Design", memberCount: 2, userIds: [userId("2")], currentUserIsMember: false }
+  beforeEach(async () => {
+    h.core.setUsers([user("1", "Mo"), user("2", "Dena"), user("5", "Sam")])
+    h.core.setSpaces([space("3")])
+    h.core.setSpaceMembers(spaceId("3"), [member("1"), member("2")])
+    h.core.setGroups([design])
+    h.core.setConnection("connected")
+    await h.flush()
+  })
+  const inSpace = (isPublic = false) => {
+    thread.choose(spaceId("3"))
+    thread.setPublic(isPublic)
+  }
+
+  it("is private in a space until it is made public, and says which to the server", async () => {
+    const composer = pane()
+    for (const isPublic of [false, true]) {
+      inSpace(isPublic)
+      thread.people.toggle(userId("2"))
+      composer.insertText("Launch")
+      await finish(composer.send())
+    }
+    expect(h.core.intentsOf("createThread")).toEqual([
+      { kind: "createThread", placeholderTitle: "Launch", spaceId: "3", isPublic: false, participantIds: ["2"] },
+      { kind: "createThread", placeholderTitle: "Launch", spaceId: "3", isPublic: true },
+    ])
+    composer.dispose()
+  })
+
+  it("has who was picked and who is mentioned, each once, and says their names", async () => {
+    const composer = pane()
+    thread.people.toggle(userId("2"))
+    composer.insertAtom(mention("2"), "@Dena")
+    composer.insertAtom(mention("5"), "@Sam")
+    composer.insertAtom(mention("1"), "@Mo")
+    composer.flushDraft()
+    const reading = [userId("2"), userId("5")].map((id) => h.client.subscribe({ kind: "user", userId: id }))
+    await h.flush()
+    expect(thread.names.peek()).toEqual(["Dena", "Sam"])
+    await finish(composer.send())
+    expect(h.core.intentsOf("createThread")).toMatchObject([{ participantIds: ["2", "5"] }])
+    expect(thread.names.peek()).toEqual([])
+    for (const user of reading) user.unsubscribe()
+    composer.dispose()
+  })
+
+  it("does not ask for somebody who is not in the space, and keeps the message", async () => {
+    inSpace()
+    const composer = pane()
+    composer.insertAtom(mention("5"), "@Sam")
+    composer.flushDraft()
+    const sam = h.client.subscribe({ kind: "user", userId: userId("5") })
+    await h.flush()
+    await composer.send()
+    expect(h.core.intents).toEqual([])
+    expect(composer.error.peek()).toBe("Sam isn't in Space 3, so can't be in its threads. Choose Home, or take them out.")
+    // Everyone in the space reads a public one; a mention adds nobody.
+    thread.setPublic(true)
+    await finish(composer.send())
+    expect(h.core.intentsOf("createThread")).toEqual([expect.not.objectContaining({ participantIds: expect.anything() })])
+    sam.unsubscribe()
+    composer.dispose()
+  })
+
+  it("leaves it to the server while the space's members are not all known", async () => {
+    h.core.setSpaceMembers(spaceId("3"), [member("1")], { complete: false })
+    inSpace()
+    const composer = pane()
+    composer.insertAtom(mention("5"), "@Sam")
+    composer.flushDraft()
+    await h.flush()
+    await finish(composer.send())
+    expect(h.core.intentsOf("createThread")).toMatchObject([{ participantIds: ["5"] }])
+    composer.dispose()
+  })
+
+  it("adds a mentioned group before the message goes out", async () => {
+    inSpace()
+    const reading = h.client.subscribe({ kind: "userGroups", spaceId: spaceId("3") })
+    const composer = pane()
+    composer.insertAtom(group("4"), "@Design")
+    await h.flush()
+    const sent = composer.send()
+    await h.flush()
+    // Not with an ID kept for it: the group goes into a thread the server has.
+    expect(h.core.intents.map(({ intent }) => intent.kind)).toEqual(["createThread"])
+    await answer({ status: "confirmed", created: { chatId: chatId("9") } })
+    expect(h.core.intentsOf("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: "9", userIds: [], groupIds: ["4"] }])
+    expect(h.core.intentsOf("sendText")).toEqual([])
+    await answer({ status: "rejected", reason: "server", message: "You can't add this group." } as never)
+    await sent
+    expect([composer.error.peek(), made]).toEqual(["You can't add this group.", []])
+    // Tried again, it is the same thread.
+    const again = composer.send()
+    await answer({ status: "confirmed" })
+    await finish(again)
+    expect(h.core.intents.map(({ intent }) => intent.kind)).toEqual(["createThread", "addChatParticipants", "addChatParticipants", "sendText"])
+    expect(made).toEqual(["9"])
+    reading.unsubscribe()
+    composer.dispose()
+  })
+
+  it("says so when a mentioned group cannot be added: offline, or another space's", async () => {
+    const reading = h.client.subscribe({ kind: "userGroups", spaceId: spaceId("3") })
+    const composer = pane()
+    composer.insertAtom(group("4"), "@Design")
+    await h.flush()
+    await composer.send()
+    expect(composer.error.peek()).toMatch(/^A group mentioned here belongs to another space/)
+    inSpace()
+    h.core.setConnection("connecting")
+    await h.flush()
+    await composer.send()
+    expect(composer.error.peek()).toMatch(/^You're offline/)
+    expect(h.core.intents).toEqual([])
+    reading.unsubscribe()
+    composer.dispose()
+  })
+})
+
+describe("what else New Thread sends", () => {
+  const withFiles = () => {
+    thread.dispose()
+    const attachments = new SessionAttachments({ client: h.client, userId: userId("1") })
+    thread = new NewThread(session, { attachments })
+    return attachments
+  }
+
+  it("makes no thread for a file that could not be read, and keeps the file", async () => {
+    const attachments = withFiles()
+    const composer = pane()
+    h.core.intentMode = "storageFull"
+    composer.pasteFiles([new File(["x"], "notes.pdf", { type: "application/pdf" })])
+    await h.flush()
+    expect([attachments.unsaved, composer.canSend.peek()]).toEqual([true, true])
+    h.core.intentMode = "hold"
+    await finish(composer.send())
+    expect(composer.error.peek()).toBe("attachmentFailed")
+    expect(h.core.intentsOf("createThread")).toEqual([])
+    expect(attachments.forNewThread().items.peek()).toHaveLength(1)
+    composer.dispose()
+    attachments.dispose()
+  })
+
+  it("makes the thread for a voice message, which goes into it", async () => {
+    const sentTo: string[] = []
+    const voice = thread.voiceChat((id) => made.push(id))
+    await finish(voice(async (id) => (sentTo.push(id), true)))
+    expect(h.core.intentsOf("createThread")).toEqual([{ kind: "createThread", placeholderTitle: "Message" }])
+    expect([sentTo, made]).toEqual([["9"], ["9"]])
+    const untaken = voice(async () => false)
+    await h.flush()
+    expect([await untaken, made]).toEqual([false, ["9"]])
+  })
+
+  it("sends silently, and the thread goes on that way", async () => {
+    const composer = pane()
+    thread.silent.set(true)
+    composer.insertText("Launch")
+    await finish(composer.send())
+    expect(h.core.intentsOf("sendText")).toMatchObject([{ text: "Launch", silent: true }])
+    expect(session.drafts.silent(chatId("9")).peek()).toBe(true)
+    composer.dispose()
+  })
+})
+
 it("names the thread after its message, on one line", () => {
   expect(placeholderTitle("  a\n\n b ")).toBe("a b")
   expect(placeholderTitle("👋".repeat(70))).toBe("👋".repeat(60))
@@ -247,6 +420,7 @@ describe("New Thread after a reload", () => {
   /** The device, and a page that is closed and opened again. */
   const device = () => {
     let kept: string | undefined
+    let isPublic = false
     const flushes = new Set<() => void>()
     const keeping = {
       read: () => (kept ? (JSON.parse(kept) as KeptNewThread) : undefined),
@@ -254,6 +428,8 @@ describe("New Thread after a reload", () => {
         kept = state && JSON.stringify(state)
         return true
       },
+      readPublic: () => isPublic,
+      writePublic: (on: boolean) => void (isPublic = on),
       onFlush: (flush: () => void) => {
         flushes.add(flush)
         return () => flushes.delete(flush)
@@ -261,7 +437,7 @@ describe("New Thread after a reload", () => {
     }
     const open = () => {
       thread.dispose()
-      thread = new NewThread(session, keeping)
+      thread = new NewThread(session, { keeping })
       const composer = pane()
       thread.follow(composer)
       return composer
@@ -295,6 +471,19 @@ describe("New Thread after a reload", () => {
     page.hide()
     page.open()
     expect(thread.where.peek()).toBe("7")
+  })
+
+  it("has whether the last thread in a space was public", () => {
+    const page = device()
+    page.open()
+    h.core.setSpaces([space("3")])
+    thread.setPublic(true)
+    page.open()
+    thread.choose(spaceId("3"))
+    expect(thread.isPublic.peek()).toBe(true)
+    // One at Home never is.
+    thread.choose(undefined)
+    expect(thread.isPublic.peek()).toBe(false)
   })
 
   it("keeps the words of a message on its way until it is made", async () => {

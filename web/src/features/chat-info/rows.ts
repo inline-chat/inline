@@ -1,0 +1,47 @@
+/** Rows of people, in chat info and in the people picker. */
+
+import { color } from "@inline/ui/tokens/color.stylex"
+import { font } from "@inline/ui/tokens/font.stylex"
+import { radius } from "@inline/ui/tokens/radius.stylex"
+import { size } from "@inline/ui/tokens/size.stylex"
+import { space } from "@inline/ui/tokens/space.stylex"
+import * as stylex from "@stylexjs/stylex"
+
+export const rows = stylex.create({
+  focusRing: {
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: "1px",
+  },
+  row: {
+    boxSizing: "border-box",
+    display: "flex",
+    alignItems: "center",
+    gap: space.lg,
+    minBlockSize: "42px",
+    paddingInline: space.md,
+    paddingBlock: space.sm,
+    lineHeight: "16px",
+    borderRadius: radius.menuItem,
+    cursor: "default",
+    userSelect: "none",
+    // Long lists: rows off screen skip layout and paint.
+    contentVisibility: "auto",
+    containIntrinsicSize: "auto 42px",
+    backgroundColor: { default: "transparent", ":hover": color.controlHover },
+  },
+  rowActive: {
+    backgroundColor: color.unemphasizedSelectedContentBackground,
+  },
+  rowAvatar: { display: "inline-flex", flexShrink: 0, inlineSize: size.avatar, blockSize: size.avatar },
+  rowText: { display: "flex", flexDirection: "column", minInlineSize: 0, flexGrow: 1 },
+  rowTitle: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
+  rowSubtitle: {
+    color: color.secondaryLabel,
+    fontSize: font.sizeSubheadline,
+    lineHeight: "13px",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  listStatus: { margin: 0, minBlockSize: "1.2em", color: color.secondaryLabel, fontSize: font.sizeCallout },
+})

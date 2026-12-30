@@ -135,6 +135,8 @@ export type UploadActivity = "uploadingPhoto" | "uploadingVideo" | "uploadingDoc
 
 /** A send whose caller wants to know when its messages are in the list, which is after the core described each file. */
 export type AttachmentSendRequest = SendRequest & {
+  /** Makes the chat they go to, once every file is ready, when these are not a chat's own (New Thread's). */
+  readonly to?: () => Promise<ChatID | Extract<SendOutcome, { status: "rejected" }>>
   /** The rows were just added (the pane brings the list to them, as after a text send). Not called when nothing was sent. */
   readonly onShown?: () => void
 }
@@ -571,12 +573,14 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       const reason = error instanceof Error && error.message === "attachmentFailed" ? "attachmentFailed" : "attachmentNotReady"
       return { status: "rejected", reason }
     }
+    const into = request.to ? await request.to() : chatId
+    if (typeof into !== "string") return into
     if (disposed) return { status: "rejected", reason: "unavailable" }
     for (const item of batchItems) item.clientKey ??= makeClientKey()
     const date = Math.floor(clock.now() / 1000)
     const groupIds = albumGroupIds(infos.map((info) => info.kind))
     const intents = mediaSendIntents({
-      chatId,
+      chatId: into,
       ...(request.text ? { text: request.text } : {}),
       ...(request.entities.length > 0 ? { entities: request.entities as Entity[] } : {}),
       ...(request.replyTo ? { replyToMessageId: request.replyTo.messageId } : {}),
@@ -714,17 +718,17 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
  *
  *     createComposerModel(withAttachments({ send, saveDraft, safeUrl, ... }, attachments))
  */
-export const withAttachments = (options: ComposerModelOptions, attachments: ComposerAttachments): ComposerModelOptions => {
+export const withAttachments = <Options extends Pick<ComposerModelOptions, "send" | "onFiles" | "errorText">>(options: Options, attachments: ComposerAttachments) => {
   const describe = options.errorText ?? sendErrorText
   return {
     ...options,
     send: attachments.wrapSend(options.send),
-    onFiles: (files) => {
+    onFiles: (files: readonly File[]) => {
       attachments.add(files)
       options.onFiles?.(files)
     },
     hasAttachments: attachments.hasAttachments,
-    errorText: (reason, editing) => attachmentSendErrorText(reason) ?? describe(reason, editing),
+    errorText: (reason: string, editing: boolean) => attachmentSendErrorText(reason) ?? describe(reason, editing),
   }
 }
 

@@ -85,6 +85,8 @@ export type SessionViewHooks = {
   readonly openQuickSearch: () => void
   readonly toggleSidebar: () => void
   readonly openSettings?: () => void
+  /** Write the new thread where the user is, when that page is there already. False: it is opened. */
+  readonly startThread?: (spaceId: SpaceID | undefined) => boolean
 }
 
 export type AccountSessionOptions = {
@@ -580,6 +582,7 @@ export class AccountSession {
   /** The new-thread page, in the space the sidebar shows (Mac `NewThreadAction`). */
   openNewThread(): void {
     const spaceId = this.sidebar.space.peek()
+    if (this.#view.startThread?.(spaceId)) return
     this.workspace.open({ kind: "newThread", ...(spaceId !== undefined ? { spaceId } : {}) })
   }
 

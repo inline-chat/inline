@@ -26,8 +26,8 @@ export const MATCHED_THREADS = 8
 
 export type ThreadLinksOptions = {
   readonly client: Pick<StoreClient, "subscribe" | "store">
-  /** The chat being written in. */
-  readonly chatId: ChatID
+  /** The chat being written in, unless it is not made yet. */
+  readonly chatId?: ChatID
 }
 
 const none: readonly ComposerSuggestion[] = []

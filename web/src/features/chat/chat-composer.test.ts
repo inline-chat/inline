@@ -10,8 +10,8 @@ import type { OpenChat } from "./chat-pane-model"
 
 /** The recorder's own code is tested beside it (`voice-message.ts`): here, only what the composer hands it. */
 const voiceMessages = vi.hoisted(() => [] as { takeReply?: () => string | undefined }[])
-vi.mock("./voice-message", () => ({
-  VoiceMessage: class {
+vi.mock("./voice-message", () => {
+  class Voice {
     readonly recorder = { state: signal("idle"), elapsed: signal(0), level: signal(0) }
     readonly error = signal(null)
     constructor(options: (typeof voiceMessages)[number]) {
@@ -19,8 +19,9 @@ vi.mock("./voice-message", () => ({
     }
     start() {}
     dispose() {}
-  },
-}))
+  }
+  return { newVoiceMessage: (options: (typeof voiceMessages)[number]) => new Voice(options) }
+})
 
 type Outcome = Awaited<ReturnType<OpenChat["send"]>>
 
@@ -357,20 +358,12 @@ describe("a chat's composer", () => {
       }
     })
 
-    it("goes with a voice message, and is not there for the next message", async () => {
-      vi.stubGlobal("window", {})
-      vi.stubGlobal("MediaRecorder", { isTypeSupported: () => true })
-      vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => {} } })
-      try {
-        const s = setup()
-        const { model } = s.open({ voice: {} as never })
-        model.composer.setReply(nine)
-        expect(voiceMessages.at(-1)!.takeReply!()).toBe("9")
-        expect(model.composer.reply.peek()).toBeNull()
-        expect(voiceMessages.at(-1)!.takeReply!()).toBeUndefined()
-      } finally {
-        vi.unstubAllGlobals()
-      }
+    it("goes with a voice message, and is not there for the next message", () => {
+      const { model } = setup().open({ voice: {} as never })
+      model.composer.setReply(nine)
+      expect(voiceMessages.at(-1)!.takeReply!()).toBe("9")
+      expect(model.composer.reply.peek()).toBeNull()
+      expect(voiceMessages.at(-1)!.takeReply!()).toBeUndefined()
     })
 
     it("waits behind an unfinished edit", () => {

@@ -16,7 +16,7 @@
  */
 
 import type { ChatID } from "@inline/ids"
-import { computed, signal, type Dispose, type ReadSignal } from "@inline/reactive"
+import { computed, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { SplitViewController, ToastQueue, type SplitViewState } from "@inline/ui"
 import {
   closePageCommand,
@@ -40,7 +40,7 @@ import { registerFindCommands } from "../features/find/commands"
 import { selectedContent, toClip } from "../features/chat/clipboard"
 import { chatSelectionText } from "../features/find/selection"
 import type { ComposerModel } from "../features/composer/model"
-import type { NewThreadKeeping } from "../features/new-thread/new-thread"
+import { NewThread } from "../features/new-thread/new-thread"
 import { type HeldTyping, holdTyping } from "../features/composer/hold-typing"
 import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
@@ -209,6 +209,7 @@ export class ShellModel {
   readonly #quickSearch = signal<QuickSearchWiring | undefined>(undefined)
   readonly #finds = signal<ReadonlyMap<PaneId, PaneFind>>(new Map())
   #pageForms: { readonly unsaved: boolean; dispose(): void } | undefined
+  #newThread: NewThread | undefined
   #quickSearchLoad: Promise<QuickSearchWiring | undefined> | undefined
   /** What is typed while Quick Search loads for a Mod+K. */
   #quickSearchTyping: HeldTyping | undefined
@@ -352,6 +353,11 @@ export class ShellModel {
         focusRegion: (region) => this.focusRegion(region),
         openQuickSearch: () => this.openQuickSearch(),
         toggleSidebar: () => this.toggleSidebar(),
+        startThread: (spaceId) => {
+          if (this.narrow.peek() || this.session.workspace.focusedDestination.peek().kind !== "empty") return false
+          this.newThread.openFor(spaceId)
+          return this.focusComposer()
+        },
         // Already open: it stays at its page, as the Mac's window does.
         openSettings: () => {
           if (!this.settingsOpen.peek()) this.session.workspace.open({ kind: "settings" })
@@ -395,7 +401,7 @@ export class ShellModel {
           this.focusComposer()
         },
         restoreFocus: (byPointer) => this.restoreFocus(byPointer),
-        unsaved: () => (this.#pageForms?.unsaved ?? false) || this.attachments.unsaved || [...this.#heldPages.values()].some((held) => held()),
+        unsaved: () => (this.#newThread?.unsaved ?? false) || (this.#pageForms?.unsaved ?? false) || this.attachments.unsaved || [...this.#heldPages.values()].some((held) => held()),
       }),
     )
     this.#clearSettingsBehind()
@@ -561,18 +567,34 @@ export class ShellModel {
   }
 
   /**
-   * The forms of New Thread and Create a Space (`PageForms`, from the account
+   * The forms of Create a Space and Settings (`PageForms`, from the account
    * panes' chunk), made when one first opens: they outlive their panes, and
-   * end with the session. `keeping`: where the New Thread page outlives the window.
+   * end with the session.
    */
-  pageForms<T extends { readonly unsaved: boolean; dispose(): void }>(create: (keeping: NewThreadKeeping | undefined) => T): T {
-    if (!this.#pageForms) {
+  pageForms<T extends { readonly unsaved: boolean; dispose(): void }>(create: () => T): T {
+    return (this.#pageForms ??= create()) as T
+  }
+
+  /**
+   * The thread being written on the start page and New Thread, there from the first frame with what it
+   * was left with. The session's: made untracked, as a pane asks for it and its effects must not end with that pane.
+   */
+  get newThread(): NewThread {
+    return (this.#newThread ??= untracked(() => {
       const { keptComposers: kept, unsavedWork } = this.#options.runtime
-      this.#pageForms = create(
-        kept && unsavedWork && { read: () => kept.readNewThread(), write: (state) => kept.writeNewThread(state), onFlush: (flush) => unsavedWork.onFlush(flush) },
-      )
-    }
-    return this.#pageForms as T
+      return new NewThread(this.session, {
+        attachments: this.attachments,
+        mentions: this.mentionPeople,
+        keeping: kept &&
+          unsavedWork && {
+            read: () => kept.readNewThread(),
+            write: (state) => kept.writeNewThread(state),
+            readPublic: () => kept.readNewThreadPublic(),
+            writePublic: (on) => kept.writeNewThreadPublic(on),
+            onFlush: (flush) => unsavedWork.onFlush(flush),
+          },
+      })
+    }))
   }
 
   /** A pane's message list registers how to focus it while mounted. */
@@ -626,8 +648,8 @@ export class ShellModel {
     queueMicrotask(() => {
       if (this.#disposed || this.#pendingComposerFocus !== pending) return
       const composer = this.activeComposer()
-      const chatId = destinationChatId(this.session.workspace.focusedDestination.peek())
-      if (!composer || chatId === undefined || this.#composerChats.get(composer) !== chatId) return
+      // The start page's composer is of no chat, as the page shows none.
+      if (!composer || this.#composerChats.get(composer) !== destinationChatId(this.session.workspace.focusedDestination.peek())) return
       clearTimeout(pending)
       this.#pendingComposerFocus = undefined
       composer.focus()
@@ -788,6 +810,8 @@ export class ShellModel {
     this.mediaSources.dispose()
     this.#pageForms?.dispose()
     this.#pageForms = undefined
+    this.#newThread?.dispose()
+    this.#newThread = undefined
     this.#finds.set(new Map())
     this.toasts.dispose()
     this.#composers.clear()

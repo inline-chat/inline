@@ -7,7 +7,7 @@ import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { flush } from "solid-js"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createAddPeople } from "./add-people"
-import { AddPeopleBody } from "./ChatInfoPane"
+import { AddPeopleBody } from "./AddPeople"
 import { testHarness, type TestHarness } from "./testing"
 
 const me = toUserId("1")

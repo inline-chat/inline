@@ -20,7 +20,6 @@ import { createChatText, prepareOutgoingText, type ChatText } from "@inline/comp
 import { rowKey, type Entity, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { messagePreview, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID } from "@inline/ids"
-import { pageVoiceEnv, voiceMimeType } from "@inline/platform"
 import { effect, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
 import { receivedMessageKey, type ComposerSendRequest, type UnfinishedEdit } from "@inline/view/features"
@@ -33,7 +32,7 @@ import type { SessionAttachments } from "./chat-attachments"
 import type { SendKey } from "../settings/preferences"
 import type { UnsavedWork } from "../../app/unsaved-work"
 import { followDraft, type OpenChat } from "./chat-pane-model"
-import { VoiceMessage, type VoiceMessageOptions } from "./voice-message"
+import { newVoiceMessage, type VoiceMessageOptions } from "./voice-message"
 
 export type ChatComposerDeps = {
   readonly chat: OpenChat
@@ -140,29 +139,25 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const bringToLatest = () => {
     if (!chat.disposed) chat.timeline.userSent()
   }
-  // Voice messages where the browser can record a type the server takes.
-  const voiceEnv = pageVoiceEnv()
-  const voice =
-    deps.voice && voiceEnv && voiceMimeType(voiceEnv.isTypeSupported)
-      ? new VoiceMessage({
-          ...deps.voice,
-          env: voiceEnv,
-          placeRow: (row) => {
-            // Once the row is in the list, in this same task: the list goes to it, as for text.
-            queueMicrotask(bringToLatest)
-            return deps.voice?.placeRow?.(row) ?? { row }
-          },
-          chatId: chat.chatId,
-          silent: () => silent.peek(),
-          takeReply: () => {
-            const reply = model.composer.reply.peek()
-            if (reply) model.composer.setReply(null)
-            // Also when the chat was left while the recording was on its way.
-            leftReplies.delete(chat.chatId)
-            return reply?.messageId
-          },
-        })
-      : undefined
+  const voice = deps.voice
+    ? newVoiceMessage({
+        ...deps.voice,
+        placeRow: (row) => {
+          // Once the row is in the list, in this same task: the list goes to it, as for text.
+          queueMicrotask(bringToLatest)
+          return deps.voice?.placeRow?.(row) ?? { row }
+        },
+        chatId: chat.chatId,
+        silent: () => silent.peek(),
+        takeReply: () => {
+          const reply = model.composer.reply.peek()
+          if (reply) model.composer.setReply(null)
+          // Also when the chat was left while the recording was on its way.
+          leftReplies.delete(chat.chatId)
+          return reply?.messageId
+        },
+      })
+    : undefined
   const model: ComposerModel = createComposerModel({
     ...withFiles,
     silent: { value: silent, set: (on) => silent.set(on) },

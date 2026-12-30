@@ -10,15 +10,19 @@
  * Framework-free; the composer view draws it (`ComposerView.tsx`).
  */
 
-import { newClientKey, type AttachmentInfo, type IntentResult, type MessageRow } from "@inline/core-protocol"
+import { newClientKey, type AttachmentId, type AttachmentInfo, type IntentResult, type MessageRow } from "@inline/core-protocol"
 import { mediaSendIntents, newAttachmentId, optimisticMediaRow } from "@inline/core-protocol/media-sends"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { MAX_VOICE_MS, pageVoiceEnv, VoiceRecorder, type VoiceRecorderEnv, type VoiceRecording } from "@inline/platform"
+import { MAX_VOICE_MS, pageVoiceEnv, voiceMimeType, VoiceRecorder, type VoiceRecorderEnv, type VoiceRecording } from "@inline/platform"
 import { signal, type ReadSignal, type StoreClient } from "@inline/reactive"
+
+/** Where the optimistic row goes (`appendTo` the chat window), as for other sends. */
+type PlaceRow = (row: MessageRow) => { row: MessageRow; appendTo?: number[] }
 
 export type VoiceMessageOptions = {
   readonly client: Pick<StoreClient, "intent" | "store">
-  readonly chatId: ChatID
+  /** The chat it goes to; or, where the chat is made by its first message, what makes it and has `send` put the message in it. */
+  readonly chatId: ChatID | ((send: (chatId: ChatID, placeRow: PlaceRow) => Promise<boolean>) => Promise<boolean>)
   readonly userId: UserID
   /** Default: the page's (`pageVoiceEnv`). */
   readonly env?: VoiceRecorderEnv
@@ -26,8 +30,7 @@ export type VoiceMessageOptions = {
   readonly takeReply?: () => MessageID | undefined
   /** "Send as Silent" is on. */
   readonly silent?: () => boolean
-  /** Where the optimistic row goes (`appendTo` the chat window), as for other sends. */
-  readonly placeRow?: (row: MessageRow) => { row: MessageRow; appendTo?: number[] }
+  readonly placeRow?: PlaceRow
   /** The microphone is about to listen: what plays should stop. */
   readonly onStart?: () => void
   /** Seconds since the epoch. */
@@ -97,7 +100,7 @@ export class VoiceMessage {
   }
 
   async #send(recording: VoiceRecording): Promise<boolean> {
-    const { client, chatId } = this.#options
+    const { client, chatId: into, placeRow = (row) => ({ row }) } = this.#options
     const attachmentId = newAttachmentId()
     const duration = Math.max(1, Math.round(Math.min(recording.durationMs, MAX_VOICE_MS) / 1000))
     const staged = await Promise.resolve(
@@ -116,6 +119,15 @@ export class VoiceMessage {
       this.#error.set("Couldn't send the voice message.")
       return false
     }
+    const sent = await (typeof into === "function"
+      ? into((chatId, place) => this.#sendTo(chatId, place, attachmentId, recording, duration))
+      : this.#sendTo(into, placeRow, attachmentId, recording, duration))
+    this.#error.set(sent ? null : "Couldn't send the voice message.")
+    return sent
+  }
+
+  async #sendTo(chatId: ChatID, placeRow: PlaceRow, attachmentId: AttachmentId, recording: VoiceRecording, duration: number): Promise<boolean> {
+    const { client } = this.#options
     const date = Math.floor(this.#options.now?.() ?? Date.now() / 1000)
     const replyTo = this.#options.takeReply?.()
     const [intent] = mediaSendIntents({
@@ -136,17 +148,17 @@ export class VoiceMessage {
     }
     const handle = client.intent(intent)
     const row = optimisticMediaRow(intent, info, this.#options.userId, date, handle.tx)
-    client.store.addOverlay(handle.tx, [this.#options.placeRow ? this.#options.placeRow(row) : { row }])
-    const result = await Promise.resolve(handle).catch(() => undefined)
-    if (!accepted(result)) {
-      this.#error.set("Couldn't send the voice message.")
-      return false
-    }
-    this.#error.set(null)
-    return true
+    client.store.addOverlay(handle.tx, [placeRow(row)])
+    return accepted(await Promise.resolve(handle).catch(() => undefined))
   }
 
   dispose(): void {
     this.recorder.cancel()
   }
+}
+
+/** Voice messages where the browser can record a type the server takes. */
+export const newVoiceMessage = (options: Omit<VoiceMessageOptions, "env">): VoiceMessage | undefined => {
+  const env = pageVoiceEnv()
+  return env && voiceMimeType(env.isTypeSupported) ? new VoiceMessage({ ...options, env }) : undefined
 }

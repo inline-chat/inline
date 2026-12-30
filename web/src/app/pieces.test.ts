@@ -31,7 +31,6 @@ describe("pane registry", () => {
   it("shows the account panes for making, joining and people", () => {
     const account: Destination[] = [
       { kind: "user", userId: "3" as UserID },
-      { kind: "newThread" },
       { kind: "createSpace" },
       { kind: "invite", token: "secret-token" },
       { kind: "joinSpace", handle: "acme" },
@@ -40,9 +39,9 @@ describe("pane registry", () => {
     for (const destination of account) expect(paneViewKind(destination)).toBe("account")
   })
 
-  it("shows the empty pane for nothing selected and for an address that is no page", () => {
-    const none: Destination[] = [{ kind: "empty" }, { kind: "search", query: "x" }, { kind: "allChats" }, { kind: "archived" }]
-    for (const destination of none) expect(paneViewKind(destination)).toBe("empty")
+  it("writes a new thread where nothing is selected, as New Thread does, and for an address that is no page", () => {
+    const none: Destination[] = [{ kind: "empty" }, { kind: "newThread" }, { kind: "newThread", spaceId: "4" as SpaceID }, { kind: "search", query: "x" }, { kind: "allChats" }, { kind: "archived" }]
+    for (const destination of none) expect(paneViewKind(destination)).toBe("start")
   })
 })
 

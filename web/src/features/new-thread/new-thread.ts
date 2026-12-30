@@ -2,19 +2,35 @@
  * New Thread: write the first message and send it; that makes the thread, as
  * on the Mac. Its name comes from the message until somebody names it.
  *
+ * It goes Home or to a space, where it is private or open to everyone. In a
+ * private one are the people picked and whoever the message mentions, groups
+ * too: they are in before the message goes out.
+ *
  * One per session. The panes that show it (the start page and `/new`) come
  * and go and share what was typed and picked, so leaving loses nothing; with
- * `keeping`, neither does a reload (the Mac's `NewThreadComposeDraftStore`).
+ * `keeping`, neither does a reload (the Mac's `NewThreadComposeDraftStore`),
+ * except files.
  */
 
-import { createChatText, prepareOutgoingText, type ComposerController, type SendOutcome, type SendRequest } from "@inline/composer"
+import { createChatText, prepareOutgoingText, type ComposerController, type SendOutcome, type SendRequest, type Trigger } from "@inline/composer"
+import { rowKey, type Entity, type MemberRow, type SpaceRow, type UserGroupRow, type UserRow } from "@inline/core-protocol"
+import { userShortName } from "@inline/chat-ui"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
-import { batch, computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
-import { actionHandle, type AccountSession } from "@inline/view/features"
+import { batch, computed, effect, plainEqual, signal, untracked, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
+import { actionHandle, type AccountSession, type ChatModel } from "@inline/view/features"
 import { SpacesList } from "../account-panes/form-model"
 import { createAddPeople, type AddCandidate, type AddPeopleModel } from "../chat-info/add-people"
+import type { SessionAttachments } from "../chat/chat-attachments"
 import { MAX_MESSAGE_LENGTH } from "../chat/chat-composer"
+import { peopleList } from "../chat/mention-models"
+import type { VoiceMessageOptions } from "../chat/voice-message"
+import { withAttachments, type AttachmentSendRequest } from "../composer/attachments"
+import type { ComposerSuggestion } from "../composer/autocomplete"
 import type { ComposerModelOptions } from "../composer/model"
+import { sendErrorText } from "../composer/text"
+import { mentionedIn, type Mentioned } from "../mentions/add-policy"
+import type { MentionPeople } from "../mentions/mention-people"
+import type { MentionSuggestions } from "../mentions/suggest"
 
 /** The thread's name until it gets one: the message on one line, as the Mac cuts it. */
 export const placeholderTitle = (text: string): string => [...text.replace(/\s+/g, " ").trim()].slice(0, 60).join("") || "Message"
@@ -34,6 +50,9 @@ export type NewThreadKeeping = {
   read(): KeptNewThread | undefined
   /** False when it could not be kept. */
   write(state: KeptNewThread | undefined): boolean
+  /** Whether the last thread in a space was open to everyone in it. */
+  readPublic(): boolean
+  writePublic(on: boolean): void
   /** Call this when the page may be going away. */
   onFlush(flush: () => void): Dispose
 }
@@ -41,18 +60,60 @@ export type NewThreadKeeping = {
 /** How long after the last change the page is written. */
 const KEEP_AFTER_MS = 300
 
+export type NewThreadOptions = {
+  readonly keeping?: NewThreadKeeping | undefined
+  /** Its files wait among the session's. Without it the page takes text only. */
+  readonly attachments?: SessionAttachments
+  /** Whom `@` offers. */
+  readonly mentions?: MentionPeople
+}
+
+type Refused = Extract<SendOutcome, { status: "rejected" }>
+/** What the thread is to be, as it was when Send was pressed. */
+type Plan = {
+  readonly title: string
+  readonly where: SpaceID | undefined
+  readonly isPublic: boolean
+  readonly participantIds: UserID[]
+  readonly groupIds: string[]
+}
+type Opened = { readonly chatId: ChatID; readonly model: ChatModel }
+/** Said as it is under the composer (`errorText`). */
+const refused = (reason: string): Refused => ({ status: "rejected", reason })
+
+type NewThreadComposerOptions = Pick<
+  ComposerModelOptions,
+  "send" | "saveDraft" | "draftDebounceMs" | "chatText" | "initial" | "errorText" | "silent" | "onFiles" | "hasAttachments"
+>
+
+const nobody: Mentioned = { userIds: [], groupIds: [] }
+
 export class NewThread {
   readonly spaces: SpacesList
   readonly #where = signal<SpaceID | undefined>(undefined)
   /** Where the thread goes: home (only the people picked) or a space (everyone in it). A space left since is home again. */
   readonly where: ReadSignal<SpaceID | undefined>
+  /** The space chosen, once its row is here. */
+  readonly space: ReadSignal<SpaceRow | undefined>
+  /** Everyone in the space sees it. A thread at Home is always private. Kept as it was for the next one, as on the Mac. */
+  readonly isPublic: ReadSignal<boolean>
+  readonly #public = signal(false)
+  /** Picks who is in a private one. */
   readonly people: AddPeopleModel
-  /** Whether the people picker shows. */
-  readonly adding = signal(false)
+  /** Whom the text mentions. */
+  readonly #mentioned = signal<Mentioned>(nobody, { equals: plainEqual })
+  /** The names of who is in besides the viewer: the people picked, then who is mentioned. */
+  readonly names: ReadSignal<readonly string[]>
+  /** "Send as Silent". */
+  readonly silent = signal(false)
   readonly #chatText = createChatText()
+  /** Made at the first `@`: they ask the core for people. */
+  readonly #suggestions = signal<MentionSuggestions | undefined>(undefined)
+  /** The space's members while somebody is to be in a private thread there. */
+  readonly #members = signal<SubscriptionHandle | undefined>(undefined)
   #draft: Draft | undefined
   /** A thread that was made but whose message was refused: the next try goes there, not into another new one. */
-  #made: { readonly chatId: ChatID; readonly where: SpaceID | undefined; readonly people: string } | undefined
+  #made: { readonly chatId: ChatID; readonly key: string; readonly groups: Set<string> } | undefined
   #openedFor: SpaceID | undefined
   /** The space came from where the page was opened, not from a choice made on it. */
   #given = false
@@ -63,42 +124,89 @@ export class NewThread {
   #known = ""
   #keptHere = false
   #timer: ReturnType<typeof setTimeout> | undefined
+  #disposed = false
+  private readonly keeping: NewThreadKeeping | undefined
 
   constructor(
     private readonly session: AccountSession,
-    private readonly keeping?: NewThreadKeeping,
+    private readonly options: NewThreadOptions = {},
   ) {
+    const { keeping } = options
+    this.keeping = keeping
     this.spaces = new SpacesList(session)
     this.where = computed(() => {
       const chosen = this.#where.get()
       const here = !this.spaces.known.get() || this.spaces.spaces.get().some((space) => space.id === chosen)
       return here ? chosen : undefined
     })
+    const { store } = session.client
+    this.space = computed(() => {
+      const id = this.where.get()
+      return id === undefined ? undefined : (store.rowByKey(rowKey("space", id)).get() as SpaceRow | undefined)
+    })
+    this.isPublic = computed(() => this.where.get() !== undefined && this.#public.get())
     const me: ReadonlySet<UserID> = new Set([session.userId])
     this.people = createAddPeople({
       client: session.client,
-      spaceId: { get: () => undefined, peek: () => undefined },
+      // In a space only its members can be in: the server takes nobody else.
+      spaceId: this.where,
       excluded: { get: () => me, peek: () => me },
       onAdd: () => {},
       embedded: true,
     })
-    this.people.open()
+    this.names = computed(
+      () => {
+        if (this.isPublic.get()) return []
+        const picked = this.people.pickedPeople.get()
+        const { userIds, groupIds } = this.#mentioned.get()
+        return [
+          ...picked.map((person) => person.name),
+          ...userIds.filter((id) => !me.has(id) && !picked.some((person) => person.userId === id)).map((id) => this.#nameOf(id)),
+          ...groupIds.flatMap((id) => (store.rowByKey(rowKey("userGroup", id)).get() as UserGroupRow | undefined)?.name ?? []),
+        ]
+      },
+      { equals: plainEqual },
+    )
     if (keeping) this.#restore(keeping)
-    // Not for a return to the page, by Back or to its pane: that keeps the choice.
+    let members: { readonly space: SpaceID; readonly handle: SubscriptionHandle } | undefined
     this.#disposers.push(
+      effect(() => {
+        const space = this.isPublic.get() || this.people.pickedIds.get().length + this.#mentioned.get().userIds.length === 0 ? undefined : this.where.get()
+        untracked(() => {
+          if (members?.space === space) return
+          members?.handle.unsubscribe()
+          members = space === undefined ? undefined : { space, handle: session.client.subscribe({ kind: "spaceMembers", spaceId: space }) }
+          this.#members.set(members?.handle)
+        })
+      }),
+      () => members?.handle.unsubscribe(),
+      // Where the sidebar goes, the next thread goes.
+      effect(() => {
+        const space = session.sidebar.space.get()
+        untracked(() => this.openFor(space))
+      }),
+      // Not for a return to the page, by Back or to its pane: that keeps the choice.
       session.workspace.onOpened(({ paneId }) => {
         const destination = session.workspace.currentEntry(paneId)?.destination
-        if (destination?.kind !== "newThread") return
-        if (destination.spaceId !== undefined) this.#give(destination.spaceId)
-        else if (this.#given) this.#give(undefined)
+        if (destination?.kind === "newThread") this.openFor(destination.spaceId)
       }),
     )
   }
 
+  /** Tracks the person's name. */
+  #nameOf(userId: UserID): string {
+    const user = this.session.client.store.row("user", userId).get() as UserRow | undefined
+    return user ? userShortName(user) : (this.options.mentions?.ownBots.get().find((bot) => bot.userId === userId)?.name ?? "Someone")
+  }
+
   #restore(keeping: NewThreadKeeping): void {
+    this.#public.set(keeping.readPublic())
     const kept = keeping.read()
     if (kept) {
-      if (kept.text.trim() !== "") this.#draft = { text: kept.text, ...(kept.entities ? { entities: kept.entities } : {}), revision: 1 }
+      if (kept.text.trim() !== "") {
+        this.#draft = { text: kept.text, ...(kept.entities ? { entities: kept.entities } : {}), revision: 1 }
+        this.#readMentions()
+      }
       if (kept.where !== undefined) this.#where.set(kept.where)
       this.people.restore(kept.people)
       this.#known = JSON.stringify(kept)
@@ -165,11 +273,48 @@ export class NewThread {
     this.#where.set(spaceId)
   }
 
-  /** Words and people already here stay with the place they were meant for: a space shows them to everyone in it. */
+  setPublic(on: boolean): void {
+    this.#public.set(on)
+    this.keeping?.writePublic(on)
+  }
+
+  #readMentions(): void {
+    this.#mentioned.set(this.#draft ? mentionedIn(this.#draft.entities as readonly Entity[] | undefined) : nobody)
+  }
+
+  /** Files that wait here. */
+  get #files() {
+    return this.options.attachments?.forNewThread()
+  }
+
+  /** Words, files and people already here stay with the place they were meant for: another shows them to others. */
   #give(spaceId: SpaceID | undefined): void {
-    if (this.#draft || (this.where.peek() === undefined && this.people.pickedIds.peek().length > 0)) return
+    if (this.#draft || this.#files?.hasAttachments.peek() || (!this.isPublic.peek() && this.people.pickedIds.peek().length > 0)) return
     this.#given = spaceId !== undefined
     this.#where.set(spaceId)
+  }
+
+  /** To the space it is opened from; from Home, back out of one it was only given. */
+  openFor(spaceId: SpaceID | undefined): void {
+    if (spaceId !== undefined || this.#given) this.#give(spaceId)
+  }
+
+  /** The composer's `suggest` for `@`. In a space only who is in it: nobody else can be in its threads. */
+  readonly suggest = (trigger: Trigger): readonly ComposerSuggestion[] => {
+    const people = this.options.mentions
+    if (trigger.kind !== "mention" || !people) return []
+    const suggestions = this.#suggestions.get()
+    if (!suggestions) {
+      // Making them writes signals; do it after the computed that asked.
+      queueMicrotask(() => {
+        if (this.#disposed || this.#suggestions.peek()) return
+        const picked = computed(() => ({ userIds: new Set(this.people.pickedIds.get()), groupIds: new Set<string>() }))
+        this.#suggestions.set(people.suggestions({ access: picked, spaceId: this.where }))
+      })
+      return []
+    }
+    const rows = suggestions.suggest(trigger) as ReturnType<MentionSuggestions["rows"]>
+    return this.where.get() === undefined ? rows : rows.filter(({ mention }) => mention.kind !== "user" || mention.source !== "directChat")
   }
 
   /** A page shows, which may have been opened before this was there, by a link: its space is chosen, once. */
@@ -179,36 +324,82 @@ export class NewThread {
     this.#give(spaceId)
   }
 
-  /** What a pane's composer needs to go on with the text. `onMade`: the thread is there, with the message in it. */
-  composerOptions(onMade: (chatId: ChatID) => void): Pick<ComposerModelOptions, "send" | "saveDraft" | "draftDebounceMs" | "chatText" | "initial" | "errorText"> {
-    return {
+  /** What a pane's composer needs to go on with the text and the files. `onMade`: the thread is there, with the message in it. */
+  composerOptions(onMade: (chatId: ChatID) => void): NewThreadComposerOptions {
+    const files = this.#files
+    /** Makes the thread of the send in progress, and opens it. */
+    let open: () => Promise<Opened | Refused>
+    const base: NewThreadComposerOptions = {
       chatText: this.#chatText,
-      // Kept in memory only, and `#give` goes by it.
+      silent: { value: this.silent, set: (on) => this.silent.set(on) },
+      errorText: (reason) => (reason.includes(" ") ? reason : sendErrorText(reason)),
+      // Kept in memory only, and `#give` and the names go by it.
       draftDebounceMs: 0,
       ...(this.#draft ? { initial: this.#draft } : {}),
       saveDraft: (text, entities, revision) => {
         this.#draft = text.trim() === "" ? undefined : { text, entities, revision }
+        this.#readMentions()
         this.#changed()
       },
+      send: async ({ text, entities }) => {
+        const into = await open()
+        if ("status" in into) return into
+        const sent = await into.model.send(text, entities as Entity[], undefined, this.silent.peek() ? { silent: true } : {})
+        return sent.status === "rejected" ? refused(sent.reason) : { status: "accepted" }
+      },
+    }
+    const composer = files ? withAttachments(base, files) : base
+    return {
+      ...composer,
       send: async (request) => {
+        // Said before the thread is made: a refused message would leave an empty one behind.
+        if (request.text.length > MAX_MESSAGE_LENGTH) return refused("tooLong")
         const { where } = this
         const from = where.peek()
         const words = this.#draft
         // What is typed from here on is the next message's, and is kept when this one is done.
         this.#draft = undefined
         this.#sending++
-        const sent = await this.#send(request).finally(() => this.#sending--)
+        const outgoing = { ...request, ...prepareOutgoingText(request.text, request.entities) }
+        const sent = await this.#send(outgoing, (make) => {
+          open = make
+          const to = async () => {
+            const into = await make()
+            return "status" in into ? into : into.chatId
+          }
+          const message: AttachmentSendRequest = { ...outgoing, to, ...(this.silent.peek() ? { silent: true } : {}) }
+          return Promise.resolve(composer.send(message))
+        }).finally(() => this.#sending--)
         if (typeof sent !== "string") {
           this.#draft ??= words
+          this.#readMentions()
           // Opened for another space meanwhile: the words come back with the place they were meant for.
           if (where.peek() !== from) this.choose(from)
           this.#keep()
           return sent
         }
+        this.#readMentions()
         this.#keep()
         onMade(sent)
         return { status: "accepted" }
       },
+    }
+  }
+
+  /** A voice message that makes the thread. False when it could not, or was not taken there. */
+  voiceChat(onMade: (chatId: ChatID) => void): Extract<VoiceMessageOptions["chatId"], Function> {
+    return async (send) => {
+      this.#sending++
+      const sent = await this.#send({ text: "", entities: [] }, async (open) => {
+        const into = await open()
+        if ("status" in into) return into
+        const taken = await send(into.chatId, (row) => ({ row, appendTo: [into.model.windowSub] }))
+        return taken ? { status: "accepted" } : refused("failed")
+      }).finally(() => this.#sending--)
+      if (typeof sent !== "string") return false
+      this.#keep()
+      onMade(sent)
+      return true
     }
   }
 
@@ -217,57 +408,122 @@ export class NewThread {
     return this.#sending > 0 || (!this.#keptHere && (this.#draft !== undefined || this.people.pickedIds.peek().length > 0))
   }
 
-  async #send(request: SendRequest): Promise<ChatID | Extract<SendOutcome, { status: "rejected" }>> {
-    // Said before the thread is made: a refused message would leave an empty one behind.
-    if (request.text.length > MAX_MESSAGE_LENGTH) return { status: "rejected", reason: "tooLong" }
-    const { text, entities } = prepareOutgoingText(request.text, request.entities)
+  /** The people who are not in the space, as far as is known here: the server would refuse the thread with them. */
+  #outsiders(userIds: readonly UserID[]): UserID[] {
+    const members = this.#members.peek()
+    const roster = members?.resource.peek()
+    if (!members || roster?.kind !== "roster" || roster.loading || !roster.complete) return []
+    const { store } = this.session.client
+    const inside = new Set(members.list.peek().flatMap((key) => (store.peekRow(key) as MemberRow | undefined)?.userId ?? []))
+    return userIds.filter((id) => !inside.has(id))
+  }
+
+  /** What Send asks for, or why it cannot be: said before anything is made. */
+  #plan({ text, entities }: Pick<SendRequest, "text" | "entities">): Plan | Refused {
+    const { store } = this.session.client
     const where = this.where.peek()
-    const participantIds = where === undefined ? [...this.people.pickedIds.peek()] : []
-    const people = participantIds.join()
-    const earlier = this.#made
-    let chatId = earlier && earlier.where === where && earlier.people === people ? earlier.chatId : undefined
-    if (chatId === undefined) {
-      const { client, intents } = this.session
+    const isPublic = this.isPublic.peek()
+    const mentioned = mentionedIn(entities as readonly Entity[])
+    const foreign = mentioned.groupIds.some((id) => {
+      const group = store.peekRow(rowKey("userGroup", id)) as UserGroupRow | undefined
+      return group !== undefined && group.spaceId !== where
+    })
+    if (foreign) return refused("A group mentioned here belongs to another space. Choose its space, or remove the mention.")
+    // In a private thread is who was picked and who is mentioned.
+    const participantIds = isPublic ? [] : [...new Set([...this.people.pickedIds.peek(), ...mentioned.userIds])].filter((id) => id !== this.session.userId)
+    const groupIds = isPublic || where === undefined ? [] : [...mentioned.groupIds]
+    if (where !== undefined && !isPublic) {
+      const outsiders = this.#outsiders(participantIds)
+      if (outsiders.length > 0) {
+        const names = untracked(() => outsiders.map((id) => this.#nameOf(id)))
+        const spaceName = this.space.peek()?.name ?? "this space"
+        return refused(`${peopleList(names)} ${names.length === 1 ? "isn't" : "aren't"} in ${spaceName}, so can't be in its threads. Choose Home, or take them out.`)
+      }
+    }
+    if (groupIds.length > 0 && this.session.coreResource.peek()?.connection !== "connected") {
+      return refused("You're offline. A group can be added once you're connected; your message is still here.")
+    }
+    return { title: placeholderTitle(text), where, isPublic, participantIds, groupIds }
+  }
+
+  /** The thread, made now or there already from a try before, with everyone in it. */
+  async #make({ title, where, isPublic, participantIds, groupIds }: Plan): Promise<ChatID | Refused> {
+    const { client, intents } = this.session
+    const actions = { store: client.store, tracker: intents }
+    const key = JSON.stringify([where, isPublic, participantIds])
+    if (this.#made?.key !== key) {
       const handle = actionHandle(
         client.intent({
           kind: "createThread",
-          placeholderTitle: placeholderTitle(text),
-          ...(where !== undefined ? { spaceId: where } : {}),
+          placeholderTitle: title,
+          ...(where !== undefined ? { spaceId: where, isPublic } : {}),
           ...(participantIds.length > 0 ? { participantIds } : {}),
         }),
         "start the thread",
-        { store: client.store, tracker: intents },
+        actions,
       )
-      // At once with an ID kept for this; without one, when the server has made it.
+      // At once with an ID kept for this; without one, or when a group has to go in, when the server has made it.
       const first = await handle
-      const made = first.status === "accepted" && first.created ? first : await handle.outcome
-      chatId = "created" in made ? made.created?.chatId : undefined
-      if (chatId === undefined) {
-        return { status: "rejected", ...("notice" in made ? { reason: made.notice.text } : {}) }
-      }
-      this.#made = { chatId, where, people }
+      const made = first.status === "accepted" && first.created && groupIds.length === 0 ? first : await handle.outcome
+      const chatId = "created" in made ? made.created?.chatId : undefined
+      if (chatId === undefined) return refused(("notice" in made && made.notice.text) || "failed")
+      this.#made = { chatId, key, groups: new Set() }
     }
-    const lease = this.session.openChat(chatId, "latest")
+    const { chatId, groups } = this.#made!
+    // In before the message, which tells them.
+    const added = groupIds.filter((id) => !groups.has(id))
+    if (added.length > 0) {
+      const outcome = await actionHandle(client.intent({ kind: "addChatParticipants", chatId, userIds: [], groupIds: added }), "add the group", actions).outcome
+      if (outcome.status !== "confirmed") return refused(outcome.notice.text ?? "failed")
+      for (const id of added) groups.add(id)
+    }
+    return chatId
+  }
+
+  /** Have `send` put the message in the thread, which it asks for when it has everything ready: a file that fails leaves none behind. */
+  async #send(words: Pick<SendRequest, "text" | "entities">, send: (open: () => Promise<Opened | Refused>) => Promise<SendOutcome>): Promise<ChatID | Refused> {
+    const plan = this.#plan(words)
+    if ("status" in plan) return plan
+    let chatId: ChatID | undefined
+    let close: Dispose | undefined
     try {
-      const sent = await lease.model.send(text, entities)
-      if (sent.status === "rejected") return { status: "rejected", reason: sent.reason }
+      const sent = await send(async () => {
+        const made = await this.#make(plan)
+        if (typeof made !== "string") return made
+        const lease = this.session.openChat(made, "latest")
+        // A photo's row joins the window the pane opens with, as the text's does.
+        const leaveWindow = this.options.attachments?.registerWindow(made, lease.model)
+        close = () => {
+          leaveWindow?.()
+          lease.release()
+        }
+        chatId = made
+        return { chatId: made, model: lease.model }
+      })
+      if (sent.status !== "accepted" || chatId === undefined) return refused(("reason" in sent && sent.reason) || "failed")
     } finally {
-      lease.release()
+      close?.()
+    }
+    // It goes on as it began, as on the Mac.
+    if (this.silent.peek()) {
+      const { drafts } = this.session
+      drafts.silent(chatId).set(true)
+      drafts.keep(chatId)
     }
     batch(() => {
       this.#made = undefined
       this.#openedFor = undefined
-      this.adding.set(false)
       this.people.close()
-      this.people.open()
     })
     return chatId
   }
 
   dispose(): void {
+    this.#disposed = true
     this.#keep()
     clearTimeout(this.#timer)
     for (const dispose of this.#disposers.splice(0)) dispose()
+    this.#suggestions.peek()?.dispose()
     this.people.dispose()
     this.spaces.dispose()
   }
