@@ -2,6 +2,7 @@ import type { ChatAcknowledgement, GetChatHistoryResult, Update } from "@inline-
 import { chatId as makeChatId, messageId as makeMessageId, userId as makeUserId, type ChatID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind, messageKey, type Message, type MessageAckState } from "../../database/models"
+import { upsertUser } from "../transactions/mappers"
 
 /*
  * "I've got this" on a message (InlineKit's `Acknowledgement`). Unlike a
@@ -57,7 +58,8 @@ export const applyResidentAckUpdate = (db: Db, { update }: Update): "applied" | 
 
 /**
  * A page has every ack of its messages, undone ones too, as of its sequence:
- * one it leaves out is none. What this device heard later stays.
+ * one it leaves out is none. What this device heard later stays. Who they are
+ * comes along: they can be people this device has nothing else of.
  */
 export const applyPageAcks = (
   db: Db,
@@ -66,6 +68,7 @@ export const applyPageAcks = (
 ) => {
   // An older server says nothing about them.
   if (!messageAcks || seq === undefined) return
+  for (const user of messageAcks.users) upsertUser(db, user)
   const byMessage = new Map<bigint, MessageAckState[]>()
   for (const { messageId, userId, revision, cleared } of messageAcks.acks) {
     const states = byMessage.get(messageId) ?? []

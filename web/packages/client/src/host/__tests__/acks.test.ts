@@ -76,6 +76,19 @@ describe("acks of others", () => {
     expect(acksOf(mh, "two")).toEqual([])
   })
 
+  it("come with who made them, also somebody this device knows nothing else of", async () => {
+    const mh = await started()
+    await mh.transport.disconnect("away")
+    mh.model.addUser(4n, "Cleo")
+    mh.model.acknowledge(10n, 1n, 4n)
+    mh.model.pruneJournal("chat:10", mh.model.bucketSeq("chat:10"))
+    await mh.until(() => mh.ui.core(1)?.connection === "connected", "back")
+    await mh.synced()
+    const cleo = makeUserId(4)
+    expect(acksOf(mh)).toEqual([cleo])
+    expect(mh.ui.state.rows.get(rowKey("user", cleo))).toMatchObject({ firstName: "Cleo" })
+  })
+
   it("missed while away are there after it, in an open chat and in one opened later", async () => {
     const mh = await started()
     await mh.transport.disconnect("away")
