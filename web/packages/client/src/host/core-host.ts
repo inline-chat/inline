@@ -481,6 +481,11 @@ export class CoreHost {
           }
           this.scheduleFlush()
         },
+        onWaitingFiles: () => {
+          if (generation !== this.generation) return
+          for (const context of this.contexts) context.queries.invalidate((query) => query.kind === "waitingFiles")
+          this.scheduleFlush()
+        },
         onAgentWorkChange: (chatId) => {
           if (generation !== this.generation) return
           for (const context of this.contexts) {

@@ -436,6 +436,21 @@ export type ComposeSuggestionResource = {
   text?: string
 }
 
+/** A file that waits in a composer. */
+export type WaitingFile = {
+  id: AttachmentId
+  chatId: ChatID
+  /** Its place among the files there, lowest first. */
+  position: number
+  info: AttachmentInfo
+}
+
+/** The files waiting in every composer of the account, for a `waitingFiles` subscription, in their order. */
+export type WaitingFilesResource = {
+  kind: "waitingFiles"
+  files: WaitingFile[]
+}
+
 /** The Mac's rules (`ComposeActions.swift`). */
 export const COMPOSE_ACTION_RULE = {
   /** A continuing action is sent again this often. */

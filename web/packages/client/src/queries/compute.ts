@@ -11,6 +11,7 @@ import {
   type AgentSettingsResource,
   type AgentWork,
   type ChatAgentsResource,
+  type WaitingFile,
   type ComposeActivity,
   type CoreResource,
   type QueryDescriptor,
@@ -125,6 +126,8 @@ export type QueryAccount = {
   /** The agents of a chat on screen; reading them asks the server once per connection. */
   chatAgentsIn?(chatId: ChatID): ChatAgentsResource
   suggestionIn?(chatId: ChatID): string | undefined
+  /** The files that wait in composers. Undefined until they are read. */
+  waitingFiles?(): WaitingFile[] | undefined
   /** Live compose activity in one chat or every chat. */
   composeActivities?(chatId?: ChatID): readonly ComposeActivity[]
   /** A media send's attachment, by the message's random ID (for `MessageRow.upload`). */
@@ -368,6 +371,7 @@ export const computeQuery = (
     if (query.kind === "composeSuggestion") {
       return { rows: noRows, deps: emptyDeps(), resource: { kind: "composeSuggestion" } }
     }
+    if (query.kind === "waitingFiles") return { rows: noRows, deps: emptyDeps() }
     if (query.kind === "agentWork") {
       return { ...emptyList(), resource: { kind: "agentWork", work: [] } }
     }
@@ -500,6 +504,10 @@ export const computeQuery = (
     case "composeSuggestion": {
       const text = account.suggestionIn?.(query.chatId)
       return { rows: noRows, deps: emptyDeps(), resource: { kind: "composeSuggestion", ...(text !== undefined ? { text } : {}) } }
+    }
+    case "waitingFiles": {
+      const files = account.waitingFiles?.()
+      return { rows: noRows, deps: emptyDeps(), ...(files ? { resource: { kind: "waitingFiles", files } } : {}) }
     }
     case "agentWork": {
       const work = (account.agentWorkIn?.(query.chatId) ?? []).slice()

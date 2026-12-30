@@ -29,6 +29,7 @@ import type {
   ComposeActionKind,
   ComposeResource,
   ComposeSuggestionResource,
+  WaitingFilesResource,
   NewReactionsResource,
   CountMessagesRequest,
   FindInChatRequestValue,
@@ -459,6 +460,12 @@ export type QueryDescriptor =
   | { kind: "chatAgents"; chatId: ChatID }
   /** A bot's suggested next message (`ComposeSuggestionResource`, no list). Live only, never written to the replica. */
   | { kind: "composeSuggestion"; chatId: ChatID }
+  /**
+   * The files that wait in this account's composers, on this device: attached
+   * for a chat (`attachFile.chatId`) and in no send yet. No rows. Absent until
+   * the core has read them. Their bytes are `media` queries.
+   */
+  | { kind: "waitingFiles" }
   /** Local message search, request and answer (`SearchResource`, no list). */
   | { kind: "searchMessages"; request: SearchMessagesRequest }
   | { kind: "findInChat"; request: FindInChatRequestValue }
@@ -656,6 +663,7 @@ export type ResourceValue =
   | AgentSettingsResource
   | ChatAgentsResource
   | ComposeSuggestionResource
+  | WaitingFilesResource
   | NewReactionsResource
   | SearchResource
   | ChatMediaResource
@@ -931,8 +939,12 @@ export type Intent =
    * staged durably (the `media` query of `{ kind: "attachment" }` then has
    * its info, preview and upload progress); its upload starts at once.
    * Dimensions and duration are hints the UI may know; the core measures
-   * photos itself where it can. An attachment no send names is discarded an
-   * hour after the core restarts.
+   * photos itself where it can. One with a `chatId` waits in that chat's
+   * composer as long as its draft would: until it is sent or discarded. Any
+   * other that no send names goes when the core starts a day later.
+   *
+   * An attachment the core has already only changes its place: the chat it
+   * waits in, and where among the files there.
    */
   | {
       kind: "attachFile"
@@ -940,6 +952,10 @@ export type Intent =
       file: Blob
       fileName: string
       mimeType: string
+      /** The chat in whose composer it waits. The page's own name for a thread that is not made yet is fine too. */
+      chatId?: ChatID
+      /** Its place among the files there, lowest first. */
+      position?: number
       /** Default: photo for JPEG, PNG, WebP and HEIC images, video for video, else document. */
       as?: AttachmentInfo["kind"]
       width?: number

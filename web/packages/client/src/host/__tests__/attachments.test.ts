@@ -1,7 +1,7 @@
 import { Method, UploadKind, type ClientMessage } from "@inline-chat/protocol/core"
-import { newClientKey, rowKey, sentMessageRowId, type AttachmentId, type MessageRow } from "@inline/core-protocol"
+import { newClientKey, rowKey, sentMessageRowId, type AttachmentId, type MessageRow, type WaitingFilesResource } from "@inline/core-protocol"
 import { mediaSendIntents, optimisticMediaRow } from "@inline/core-protocol/media-sends"
-import { chatId as makeChatId } from "@inline/ids"
+import { chatId as makeChatId, type ChatID } from "@inline/ids"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { UNSENT_ATTACHMENT_TTL_MS } from "../attachments"
 import { PART_SIZE, type MediaCore } from "../../media"
@@ -40,7 +40,13 @@ const boot = async (options?: ConstructorParameters<typeof MediaModelHost>[0]) =
   return mh
 }
 
-const attach = async (mh: MediaModelHost, id: AttachmentId, bytes: number, kind: "photo" | "document" = "photo") => {
+const attach = async (
+  mh: MediaModelHost,
+  id: AttachmentId,
+  bytes: number,
+  kind: "photo" | "document" = "photo",
+  waiting: { chatId?: ChatID; position?: number } = {},
+) => {
   mh.intent(`attach-${id}`, {
     kind: "attachFile",
     attachmentId: id,
@@ -48,6 +54,7 @@ const attach = async (mh: MediaModelHost, id: AttachmentId, bytes: number, kind:
     fileName: kind === "photo" ? "photo.jpg" : "notes.pdf",
     mimeType: kind === "photo" ? "image/jpeg" : "application/pdf",
     ...(kind === "photo" ? { width: 800, height: 600 } : {}),
+    ...waiting,
   })
   expect((await mh.final(`attach-${id}`)).status).toBe("confirmed")
 }
@@ -397,6 +404,101 @@ describe("sendMedia", () => {
     await mh.synced()
     expect(await jobsLeft(mh)).toBe(0)
     expect(await uploadsLeft(mh)).toBe(0)
+  })
+
+  describe("files that wait in a chat's composer", () => {
+    const waiting = (mh: MediaModelHost) => {
+      const resource = mh.ui.state.resources.get(6)
+      return resource?.kind === "waitingFiles" ? (resource as WaitingFilesResource).files.map(({ id, chatId }) => [id, chatId]) : undefined
+    }
+    const until = (mh: MediaModelHost, ids: readonly AttachmentId[], where = chat) =>
+      mh.until(() => JSON.stringify(waiting(mh)) === JSON.stringify(ids.map((id) => [id, where])), "waiting files")
+
+    it("are listed in their order, with what they are, also days later after a restart", async () => {
+      const mh = await boot()
+      mh.ui.subscribeTo(6, { kind: "waitingFiles" })
+      await until(mh, [])
+      const [first, second, unplaced] = [attachmentId(), attachmentId(), attachmentId()]
+      await attach(mh, second, PART_SIZE, "document", { chatId: chat, position: 2 })
+      await attach(mh, first, 2_000, "photo", { chatId: chat, position: 1 })
+      await attach(mh, unplaced, 3_000)
+      await until(mh, [first, second])
+      await mh.until(() => mh.transfers.finalized.length === 3, "uploaded")
+      await mh.stop()
+      vi.setSystemTime(Date.now() + 5 * UNSENT_ATTACHMENT_TTL_MS)
+      await mh.start()
+      mh.ui.subscribeTo(6, { kind: "waitingFiles" })
+      await until(mh, [first, second])
+      const { files } = mh.ui.state.resources.get(6) as WaitingFilesResource
+      expect(files.map(({ info }) => info)).toMatchObject([
+        { kind: "photo", fileName: "photo.jpg", size: 2_000 },
+        { kind: "document", fileName: "notes.pdf", size: PART_SIZE },
+      ])
+      mh.ui.subscribeTo(5, { kind: "media", media: { kind: "attachment", attachmentId: first } })
+      await mh.until(() => mediaOf(mh.ui, 5)?.state === "ready", "bytes")
+      expect((await blobBytes(mediaOf(mh.ui, 5)!.blob))!.length).toBe(2_000)
+    })
+
+    it("one that never got through starts over days later, and can be sent", async () => {
+      const mh = await boot()
+      const id = attachmentId()
+      mh.transfers.fault({ method: Method.SAVE_UPLOAD_PART, kind: "hold-before", times: 1 })
+      await attach(mh, id, PART_SIZE, "photo", { chatId: chat, position: 1 })
+      await mh.stop()
+      for (const held of mh.transfers.held()) held.release()
+      vi.setSystemTime(Date.now() + 5 * UNSENT_ATTACHMENT_TTL_MS)
+      await mh.start()
+      await mh.until(() => mh.transfers.finalized.length === 1, "uploaded")
+      mh.intent("s", { kind: "sendMedia", chatId: chat, attachmentId: id, clientKey: newClientKey() })
+      expect((await mh.final("s")).status).toBe("confirmed")
+    })
+
+    it("one that is sent or taken away is not listed again", async () => {
+      const mh = await boot()
+      mh.ui.subscribeTo(6, { kind: "waitingFiles" })
+      const [sent, removed] = [attachmentId(), attachmentId()]
+      await attach(mh, sent, PART_SIZE, "photo", { chatId: chat, position: 1 })
+      await attach(mh, removed, PART_SIZE, "photo", { chatId: chat, position: 2 })
+      await until(mh, [sent, removed])
+      mh.transfers.fault({ method: Method.CREATE_UPLOAD, kind: "hold-before", times: 10 })
+      mh.intent("s", { kind: "sendMedia", chatId: chat, attachmentId: sent, clientKey: newClientKey() })
+      await until(mh, [removed])
+      // A second window that still showed it: it goes out once.
+      mh.intent("again", { kind: "sendMedia", chatId: chat, attachmentId: sent, clientKey: newClientKey() })
+      expect(await mh.final("again")).toMatchObject({ status: "rejected" })
+      mh.intent("d", { kind: "discardAttachment", attachmentId: removed })
+      await until(mh, [])
+      await mh.stop()
+      await mh.start()
+      mh.ui.subscribeTo(6, { kind: "waitingFiles" })
+      await until(mh, [])
+    })
+
+    it("two windows that send the same one at the same moment send it once", async () => {
+      const mh = await boot()
+      const id = attachmentId()
+      await attach(mh, id, PART_SIZE, "photo", { chatId: chat, position: 1 })
+      mh.intent("a", { kind: "sendMedia", chatId: chat, attachmentId: id, clientKey: newClientKey() })
+      mh.intent("b", { kind: "sendMedia", chatId: chat, attachmentId: id, clientKey: newClientKey() })
+      expect([(await mh.final("a")).status, (await mh.final("b")).status]).toEqual(["confirmed", "rejected"])
+      expect(sends(mh)).toHaveLength(1)
+    })
+
+    it("one handed over again waits where it was put last", async () => {
+      const mh = await boot()
+      mh.ui.subscribeTo(6, { kind: "waitingFiles" })
+      const id = attachmentId()
+      const other = makeChatId(11)
+      await attach(mh, id, PART_SIZE, "photo", { chatId: chat, position: 1 })
+      mh.intent("move", { kind: "attachFile", attachmentId: id, file: new Blob([]), fileName: "photo.jpg", mimeType: "image/jpeg", chatId: other, position: 4 })
+      expect((await mh.final("move")).status).toBe("confirmed")
+      await until(mh, [id], other)
+      expect(mh.transfers.uploads.size).toBe(1)
+      await mh.stop()
+      await mh.start()
+      mh.ui.subscribeTo(6, { kind: "waitingFiles" })
+      await until(mh, [id], other)
+    })
   })
 
   it("cancelling the message cancels its upload and nothing is sent", async () => {

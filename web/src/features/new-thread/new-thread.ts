@@ -8,8 +8,8 @@
  *
  * One per session. The panes that show it (the start page and `/new`) come
  * and go and share what was typed and picked, so leaving loses nothing; with
- * `keeping`, neither does a reload (the Mac's `NewThreadComposeDraftStore`),
- * except files.
+ * `keeping`, neither does a reload (the Mac's `NewThreadComposeDraftStore`).
+ * The files are kept with those of the chats (`SessionAttachments`).
  */
 
 import { createChatText, prepareOutgoingText, type ComposerController, type SendOutcome, type SendRequest, type Trigger } from "@inline/composer"

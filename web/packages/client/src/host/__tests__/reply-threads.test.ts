@@ -1,5 +1,5 @@
 import { Method, RpcError_Code } from "@inline-chat/protocol/core"
-import { sentMessageRowId, type ChatRow, type DialogRow, type DraftRow, type MessageRow, type TxId } from "@inline/core-protocol"
+import { sentMessageRowId, type ChatRow, type DialogRow, type DraftRow, type MessageRow, type TxId, type WaitingFilesResource } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { MediaModelHost } from "./media-host"
@@ -75,6 +75,19 @@ const attachPhoto = async (mh: ModelHost) => {
   const file = new Blob(["photo"], { type: "image/jpeg" })
   mh.intent(tx("file"), { kind: "attachFile", attachmentId: PHOTO, file, fileName: "photo.jpg", mimeType: "image/jpeg", width: 8, height: 6 })
   await mh.final(tx("file"))
+}
+const wait = async (mh: ModelHost, attachmentId: string, chatId: ChatID, position: number) => {
+  const file = new Blob(["photo"], { type: "image/jpeg" })
+  mh.intent(tx(attachmentId), { kind: "attachFile", attachmentId, file, fileName: "photo.jpg", mimeType: "image/jpeg", chatId, position })
+  expect((await mh.final(tx(attachmentId))).status).toBe("confirmed")
+}
+const waitsIn = (mh: ModelHost, expected: readonly (readonly [string, ChatID])[]) => {
+  mh.ui.subscribeTo(30, { kind: "waitingFiles" })
+  return mh.until(() => {
+    const resource = mh.ui.state.resources.get(30)
+    const files = resource?.kind === "waitingFiles" ? (resource as WaitingFilesResource).files : []
+    return JSON.stringify(files.map(({ id, chatId }) => [id, chatId])) === JSON.stringify(expected)
+  }, "the waiting files")
 }
 const sendPhoto = (mh: ModelHost, chatId: ChatID, clientKey: string) =>
   mh.intent(tx(clientKey), { kind: "sendMedia", chatId, clientKey, attachmentId: PHOTO, text: "A photo" })
@@ -235,6 +248,23 @@ describe("a message somebody else answered first", () => {
     expect(draft(mh, THEIRS)).toBe("Kept\nNew words")
   })
 
+  it("has the files that waited in ours after its own, also when nobody looks and after a restart", async () => {
+    const mh = await boot(withMedia())
+    await goOffline(mh)
+    theirs(mh)
+    const chatId = await reply(mh)
+    await wait(mh, "b".repeat(24), THEIRS, 2)
+    await wait(mh, PHOTO, chatId, 1)
+    goOnline(mh)
+    await mh.final(tx("reply"))
+    await waitsIn(mh, [["b".repeat(24), THEIRS], [PHOTO, THEIRS]])
+    // One that was on its way to ours in the same moment.
+    await wait(mh, "c".repeat(24), chatId, 9)
+    await mh.stop()
+    await mh.start()
+    await waitsIn(mh, [["b".repeat(24), THEIRS], [PHOTO, THEIRS], ["c".repeat(24), THEIRS]])
+  })
+
   it("takes a message sent to ours in the same moment", async () => {
     const mh = await boot()
     await goOffline(mh)
@@ -339,11 +369,14 @@ describe("a message somebody else answered first", () => {
 
 describe("a reply thread the server will not make", () => {
   it("goes when nothing was written in it, and its message is as before", async () => {
-    const mh = await boot()
+    const mh = await boot(withMedia())
     mh.fail = ({ oneofKind }) => (oneofKind === "createSubthread" ? RpcError_Code.MESSAGE_ID_INVALID : undefined)
     const chatId = await reply(mh)
     expect(await mh.final(tx("reply"))).toMatchObject({ status: "rejected", reason: "server" })
     await mh.synced()
+    // A file picked for it in the same moment waits where the person goes.
+    await wait(mh, PHOTO, chatId, 1)
+    await waitsIn(mh, [[PHOTO, PARENT]])
     expect(anchor(mh).replies).toBeUndefined()
     expect(chat(mh, chatId)).toBeUndefined()
     // Where to go from there: the chat with the message.

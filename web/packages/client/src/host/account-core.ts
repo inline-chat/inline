@@ -60,6 +60,7 @@ import { HistoryPrefetch } from "./prefetch"
 import type {
   AgentSettingsResource,
   AgentWork,
+  WaitingFile,
   CachedMediaUsage,
   ChatAgentsResource,
   ComposeActionKind,
@@ -199,6 +200,8 @@ export type AccountCoreOptions = {
   onAgentWorkChange?: (chatId: ChatID) => void
   /** One agent's settings in a chat changed, or, without an agent, which agents it has. */
   onAgentSettingsChange?: (chatId: ChatID, botUserId?: UserID) => void
+  /** The files that wait in composers changed (`waitingFiles`). */
+  onWaitingFiles?: () => void
   /** A chat's suggested message changed. */
   onSuggestionChange?: (chatId: ChatID) => void
   /** A roster fetch started or ended (`chatParticipants`, `spaceMembers`, `userGroups`). */
@@ -460,6 +463,8 @@ export class AccountCore implements QueryAccount {
             if (change.kind === DbObjectKind.Message) messages.add(String(change.id))
           }
           if (messages.size > 0) this.media.messagesChanged(messages)
+          const went = batch.changes.flatMap(({ kind, id, object }) => (kind === DbObjectKind.Chat && object == null ? [String(id)] : []))
+          if (went.length > 0 && this.sends) void options.track(this.sends.chatsWent(new Set(went)))
         }
       }),
     )
@@ -677,6 +682,7 @@ export class AccountCore implements QueryAccount {
       ...(imagePreparer ? { imagePreparer } : {}),
       now: this.options.now ?? Date.now,
       onChange: (attachmentId) => this.media?.attachmentChanged(attachmentId),
+      onWaiting: () => this.options.onWaitingFiles?.(),
       track: this.options.track,
       log: this.options.logger.withScope("Attachments"),
     })
@@ -744,6 +750,10 @@ export class AccountCore implements QueryAccount {
 
   suggestionIn(chatId: ChatID): string | undefined {
     return this.suggestions.text(chatId)
+  }
+
+  waitingFiles(): WaitingFile[] | undefined {
+    return this.sends?.waiting()
   }
 
   dismissSuggestion(chatId: ChatID) {
