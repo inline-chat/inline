@@ -435,6 +435,22 @@ describe("a form page that was left", () => {
     expect([shown(), written()]).toEqual([{ kind: "empty" }, ""])
   })
 
+  it("becomes a thread in the pane it was written in, and leaves the user in the one they went on to", async () => {
+    show()
+    const { workspace } = session
+    const [first] = workspace.panes.peek()
+    update(() => void workspace.open(chat("6"), { intent: "otherPane" }))
+    const other = workspace.focusedPaneId.peek()
+    update(() => void workspace.focus(first!.id))
+    write("Launch plan")
+    await submit()
+    update(() => void workspace.focus(other))
+    const focused = vi.spyOn(shell, "focusComposerWhenReady")
+    await confirm({ chatId: chatId("9") })
+    expect([workspace.destination(first!.id), workspace.destination(other)]).toEqual([chat("9"), chat("6")])
+    expect([workspace.focusedPaneId.peek(), focused.mock.calls]).toEqual([other, []])
+  })
+
   it("takes the space the sidebar is in, on the start page as well", async () => {
     show()
     h.core.setSpaces([{ kind: "space", id: spaceId("3"), name: "Acme" }])

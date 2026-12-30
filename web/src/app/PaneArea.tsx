@@ -72,8 +72,11 @@ function StartPane(props: PaneViewProps) {
         register={(composer) => props.shell.registerComposer(props.paneId, composer)}
         onMade={(chatId) => {
           // The start page stays behind the thread, for Back; New Thread became it.
-          workspace()[untrack(page) ? "replace" : "open"]({ kind: "chat", chatId }, props.paneId)
-          props.shell.focusComposerWhenReady()
+          const { paneId } = props
+          if (untrack(page)) workspace().replace({ kind: "chat", chatId }, paneId)
+          else workspace().openInPane(paneId, { kind: "chat", chatId }, { focus: false })
+          // Unless they went on in another pane while it was made.
+          if (workspace().focusedPaneId.peek() === paneId) props.shell.focusComposerWhenReady()
         }}
       >
         <Show
