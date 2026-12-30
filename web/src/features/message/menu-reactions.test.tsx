@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 /** The quick reactions at the top of a message's menu, over the real menu and emoji services. */
+import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { createEmojiEngine } from "../emoji/engine"
@@ -140,4 +141,33 @@ it("are not on a reaction's own menu, nor where a message can't be reacted to", 
   none.open()
   expect(none.items()).toEqual(["reply", "react"])
   expect(none.group()).toBeNull()
+})
+
+it("are of the message the menu is open for, also when it can be reacted to only later", () => {
+  const sent = signal(true)
+  const did: string[] = []
+  const controller = new MessageActionsController({
+    actionsFor: () => [action("reply"), action("react", { enabled: sent.get() })],
+    quickReactions: {
+      services: setup().services,
+      describe: (rowId) => ({ messageText: rowId === "7:1" ? "Shipped 🚢" : "Landed 🛬" }),
+      choose: (rowId, emoji) => did.push(`${rowId} ${emoji}`),
+      more: () => {},
+    },
+  })
+  mounted?.unmount()
+  mounted = mount(() => <MessageActionsMenu controller={controller} />)
+  const open = (rowId: string) => update(() => controller.openMenu(rowId, { x: 0, y: 0, width: 1, height: 1 }))
+  const first = () => document.querySelector<HTMLElement>("[role=group] button")
+  open("7:1")
+  expect(first()?.getAttribute("aria-label")).toBe("React with 🚢")
+  update(() => controller.contextMenu.menu.close())
+  // Still on its way out, and sent while the menu is open.
+  sent.set(false)
+  open("7:2")
+  expect(first()).toBeNull()
+  update(() => sent.set(true))
+  expect(first()?.getAttribute("aria-label")).toBe("React with 🛬")
+  update(() => first()!.click())
+  expect(did).toEqual(["7:2 🛬"])
 })

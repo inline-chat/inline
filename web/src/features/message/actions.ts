@@ -308,7 +308,8 @@ export class MessageActionsController {
   #setMenu(rowId: MessageRowId, part: MenuPart | null): void {
     this.#menuPart.set(part)
     this.#menuRow.set(rowId)
-    if (this.menuReactions.peek()) this.#menuReactions?.prepare(rowId)
+    // Also when they do not show yet: a message being sent, or a reaction's own menu whose reaction goes, gets them while open.
+    this.#menuReactions?.prepare(rowId)
   }
 
   /**
