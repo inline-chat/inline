@@ -40,7 +40,7 @@ android {
         // The release build, signed with this computer's debug key, for trying speed on a real phone. It offers a made-up account beside signing in.
         create("demo") {
             initWith(getByName("release"))
-            applicationIdSuffix = ".demo"
+            applicationIdSuffix = ".demo" + providers.gradleProperty("inline.beside").getOrElse("")
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
         }

@@ -21,6 +21,7 @@ Usage: bun run android <command>
   log                    Follow the app's log.
   stop                   Stop the virtual phone and Gradle.
 
+INLINE_BESIDE=x makes speed measure an app of its own, for a phone that has the demo with something in it.
 With a real phone and the virtual one both there, the real one is used. ANDROID_SERIAL picks another.
 EOF
 }
@@ -124,7 +125,7 @@ case $command in
     if [ "${1:-}" = key ]; then alpha_key; else alpha "$@"; fi
     ;;
   speed)
-    setup; pick_phone; install demo
+    setup; pick_phone; install demo ${INLINE_BESIDE:+"-Pinline.beside=$INLINE_BESIDE"}
     bun "$ROOT/scripts/android/speed.ts" "$@"
     ;;
   emulator)
