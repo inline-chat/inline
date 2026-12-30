@@ -2229,7 +2229,7 @@ private extension MessagesCollectionView {
       case .changed:
         customContextMenu?.trackHold(at: gesture.location(in: nil))
       case .ended:
-        customContextMenu?.endHold(at: gesture.location(in: nil))
+        customContextMenu?.endHold()
       default:
         break
       }

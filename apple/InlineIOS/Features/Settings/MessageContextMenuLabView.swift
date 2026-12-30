@@ -207,7 +207,7 @@ final class MessageContextMenuLabController: UIViewController, UIContextMenuInte
     case .changed:
       menu?.trackHold(at: gesture.location(in: nil))
     case .ended:
-      menu?.endHold(at: gesture.location(in: nil))
+      menu?.endHold()
     default:
       break
     }
