@@ -9,8 +9,9 @@
  * size, asked with priority `opened` (`sources.open`) and held while shown
  * (`sources.hold`), so it is not dropped for being off the timeline. The
  * photos on either side are held too, so a step shows them at once. A photo
- * can be zoomed (`viewer-zoom.ts`); a video plays with the browser's controls,
- * while the rest of it is on its way (`media/video-stream.ts`).
+ * can be zoomed (`viewer-zoom.ts`) and a finger goes on or closes
+ * (`viewer-swipe.ts`); a video plays with the browser's controls, while the
+ * rest of it is on its way (`media/video-stream.ts`).
  *
  * Its menu (the More button and a secondary click beside or on the media) is what the
  * Mac offers for a photo or video outside its message: Show in Chat and
@@ -26,6 +27,7 @@ import type { MediaOwner, MediaSource, MediaSources } from "../content/sources"
 import { pauseVoice } from "../content/voice-playback"
 import { VideoStream } from "../media/video-stream"
 import { menuEntries, type MessageAction } from "../message/actions"
+import { ViewerSwipe } from "./viewer-swipe"
 import { ViewerZoom } from "./viewer-zoom"
 
 export type ViewerItem = {
@@ -198,6 +200,15 @@ export class MediaViewerModel {
   readonly position: ReadSignal<string | undefined>
   /** Zoom of the photo shown; each one starts as a whole. */
   readonly zoom = new ViewerZoom(() => this.current.peek()?.width ?? 0)
+  /** A finger's way to the next one, and out. */
+  readonly swipe: ViewerSwipe = new ViewerSwipe({
+    zoomed: () => this.zoom.view.peek().scale > 1,
+    has: (by) => (by === 1 ? this.canNext : this.canPrevious).peek(),
+    step: (by) => (by === 1 ? this.next() : this.previous()),
+    close: () => this.close(),
+  })
+  /** The one a finger brings into view beside the current one: its picture, until it is there. */
+  readonly beside: ReadSignal<{ readonly item: ViewerItem; readonly source?: MediaSource; readonly by: 1 | -1 } | undefined>
   readonly dialog: Pick<DialogController, "open" | "close" | "isOpen"> & Partial<Pick<DialogController, "content" | "surface">>
   /** The actions for the item shown, in menu order; none where it has none. */
   readonly actions: ReadSignal<readonly MessageAction[]>
@@ -236,6 +247,12 @@ export class MediaViewerModel {
       if (item.photo) return sources.photo(item.photo, { width: item.width, height: item.height }, item.owner)
       return undefined
     })
+    this.beside = computed(() => {
+      const { beside: by } = this.swipe.view.get()
+      const item = by && this.items[this.#index.get() + by]
+      if (!item) return undefined
+      return { item, by, ...(item.photo ? { source: sources.photo(item.photo, { width: item.width, height: item.height }, item.owner) } : {}) }
+    }, { equals: (a, b) => a?.item === b?.item })
     this.actions = computed(() => {
       const item = this.current.get()
       return item && options.actions ? this.#actionsOf(item, options.actions) : []

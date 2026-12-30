@@ -6,7 +6,8 @@
  * its large size arrives, and can be zoomed (`viewer-zoom.ts`). Left and Right
  * step (mirrored in right to left; on a focused video they seek, on a photo
  * that is zoomed in they move it), and a video the browser cannot play says
- * so and offers its file.
+ * so and offers its file. For a finger there are no step buttons to see: it
+ * swipes to the next one, and down to close (`viewer-swipe.ts`).
  * Escape and a click beside the media close, focus returns to what opened it (the kit's
  * `DialogController`). Part of the viewer's chunk.
  */
@@ -26,6 +27,7 @@ import { shownPhotoUrl } from "../content/shown-photos"
 import type { MediaSource } from "../content/sources"
 import { MoreIcon } from "./ChatToolbar"
 import { type MediaViewerModel, VideoPlayback, type ViewerItem } from "./media-viewer"
+import { SWIPE_GAP } from "./viewer-swipe"
 import type { ViewerZoom } from "./viewer-zoom"
 
 const directionOf = (element: Element): "ltr" | "rtl" =>
@@ -62,6 +64,7 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
   // The frame fills the window, so the dialog never sees a press outside its surface. A click closes
   // when it both starts and ends beside the media: letting go of a drag that began on it does not.
   let pressedStage = false
+  const swipe = () => props.model.swipe.view.get()
   return (
     <dialog ref={attach(props.model.dialog.content)} onKeyDown={onKeyDown} {...stylex.attrs(styles.dialog)}>
       <div
@@ -78,7 +81,7 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
           if (pressedStage && onStage(event)) props.model.close()
           pressedStage = false
         }}
-        {...stylex.attrs(styles.frame)}
+        {...sx(styles.frame, swipe().glides && styles.settles, swipe().y > 0 && dynamic.fade(1 - swipe().y / FADES_OVER))}
       >
         <div {...stylex.attrs(styles.bar)}>
           <Position model={props.model} />
@@ -95,9 +98,12 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
             <IconButton label="Close" icon={<CloseIcon />} onClick={() => props.model.close()} style={styles.button} />
           </div>
         </div>
-        <div ref={attach(props.model.menu.target)} {...stylex.attrs(styles.stage)}>
+        <div ref={[attach(props.model.menu.target), attach(props.model.swipe.part)]} {...stylex.attrs(styles.stage)}>
           <StepButton model={props.model} step="previous" />
-          <Current model={props.model} />
+          <div {...sx(styles.track, swipe().glides && styles.glides, (swipe().x !== 0 || swipe().y !== 0) && dynamic.moved(swipe().x, swipe().y))}>
+            <Current model={props.model} />
+            <Beside model={props.model} />
+          </div>
           <StepButton model={props.model} step="next" />
         </div>
       </div>
@@ -123,7 +129,7 @@ function StepButton(props: { model: MediaViewerModel; step: "previous" | "next" 
         icon={<ChevronIcon style={props.step === "previous" ? styles.back : undefined} />}
         busy={!enabled()}
         onClick={() => (props.step === "next" ? props.model.next() : props.model.previous())}
-        style={styles.button}
+        style={[styles.button, styles.step]}
       />
     </Show>
   )
@@ -136,6 +142,27 @@ function Current(props: { model: MediaViewerModel }) {
   return (
     <Show when={item() && source() ? item()!.key : undefined} keyed fallback={<div {...stylex.attrs(styles.media)} />}>
       {(_key) => <MediaView source={source()!} item={item()!} zoom={props.model.zoom} save={props.model.save} />}
+    </Show>
+  )
+}
+
+/** The picture of the one a finger is bringing in. It is not the viewer's own until it is there. */
+function Beside(props: { model: MediaViewerModel }) {
+  return (
+    <Show when={props.model.beside.get()} keyed>
+      {({ item, source, by }) => {
+        const url = () => {
+          const state = source?.state.get()
+          return (state?.status === "ready" ? state.url : undefined) ?? shownPhotoUrl((item.photo ?? item.video?.thumbnail)?.id)
+        }
+        return (
+          <div aria-hidden="true" {...sx(styles.media, styles.beside, by === 1 ? dynamic.after(SWIPE_GAP) : dynamic.before(SWIPE_GAP))}>
+            <div {...sx(styles.box, item.width > 0 && item.height > 0 && dynamic.box(item.width, item.height))}>
+              <Show when={url()}>{(src) => <img src={src()} alt="" decoding="sync" {...stylex.attrs(styles.layer)} />}</Show>
+            </div>
+          </div>
+        )
+      }}
     </Show>
   )
 }
@@ -259,6 +286,10 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
   )
 }
 
+const TOUCH = "@media (pointer: coarse)"
+/** Pulled down this far, the chat behind shows as it is. */
+const FADES_OVER = 500
+
 const appear = stylex.keyframes({ from: { opacity: 0 }, to: { opacity: 1 } })
 
 const styles = stylex.create({
@@ -278,7 +309,8 @@ const styles = stylex.create({
     color: color.label,
     // The one raw value: a viewer's backdrop is darker than any dialog's (`color.backdrop`).
     "::backdrop": {
-      backgroundColor: "rgb(0 0 0 / 0.88)",
+      // For a finger the frame is the backdrop, all black: it fades as the photo is pulled away.
+      backgroundColor: { default: "rgb(0 0 0 / 0.88)", [TOUCH]: "transparent" },
     },
   },
   frame: {
@@ -287,6 +319,7 @@ const styles = stylex.create({
     flexDirection: "column",
     boxSizing: "border-box",
     blockSize: "100%",
+    backgroundColor: { default: "transparent", [TOUCH]: "rgb(0 0 0)" },
     // Sides of the screen, not of the text.
     paddingTop: covered.top,
     paddingRight: covered.right,
@@ -294,6 +327,7 @@ const styles = stylex.create({
     paddingLeft: covered.left,
     fontFamily: font.familySystem,
   },
+  settles: { transitionProperty: "background-color", transitionDuration: motion.durationNormal },
   bar: {
     display: "flex",
     alignItems: "center",
@@ -315,16 +349,26 @@ const styles = stylex.create({
     gap: space.sm,
     flexGrow: 1,
     minBlockSize: 0,
-    paddingInline: space.sm,
-    paddingBlockEnd: space.lg,
+    paddingInline: { default: space.sm, [TOUCH]: 0 },
+    paddingBlockEnd: { default: space.lg, [TOUCH]: 0 },
+    // Its own swipes and pinches, not the page's.
+    touchAction: "none",
   },
+  track: { position: "relative", display: "flex", flexGrow: 1, minInlineSize: 0, blockSize: "100%" },
+  beside: { position: "absolute", insetBlock: 0, inlineSize: "100%" },
   stepSpace: {
+    display: { default: "block", [TOUCH]: "none" },
     inlineSize: 28,
     flexShrink: 0,
   },
   button: {
     color: color.label,
     flexShrink: 0,
+  },
+  // A finger swipes. They stay for a screen reader, whose swipes are its own.
+  step: {
+    position: { default: null, [TOUCH]: "absolute" },
+    clipPath: { default: null, [TOUCH]: "inset(50%)" },
   },
   back: {
     transform: "scaleX(-1)",
@@ -384,5 +428,9 @@ const dynamic = stylex.create({
     blockSize: "auto",
     aspectRatio: `${width} / ${height}`,
   }),
+  moved: (x: number, y: number) => ({ transform: `translate(${x}px, ${y}px)` }),
+  after: (gap: number) => ({ insetInlineStart: `calc(100% + ${gap}px)` }),
+  before: (gap: number) => ({ insetInlineEnd: `calc(100% + ${gap}px)` }),
+  fade: (left: number) => ({ backgroundColor: { default: null, [TOUCH]: `rgb(0 0 0 / ${Math.max(0, left)})` } }),
   zoom: (x: number, y: number, scale: number) => ({ transform: `translate(${x}px, ${y}px) scale(${scale})` }),
 })
