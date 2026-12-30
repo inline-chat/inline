@@ -406,6 +406,18 @@ describe("SidebarController", () => {
       expect(picked).toEqual(["Zebra"])
     })
 
+    it("offers to close no chat of a pinned folder, as none that is pinned", () => {
+      const s = setupTree()
+      const closed: string[] = []
+      s.controller.setCallbacks({ actions: (item) => [{ id: "close", label: "Close from Sidebar", run: () => closed.push(item.chatId) }] })
+      expect([2, 5].map((n) => s.controller.close(keyOf(n)))).toEqual([true, true])
+      s.endpoint.patch({ rows: upserts([{ kind: "folder", id: "9", title: "Zebra", order: "a", pinnedOrder: "a" }, dialog(4, { pinned: true, peerUserId: uid(4) })]) })
+      s.time.frame()
+      // A thread under a pinned chat is not pinned itself.
+      expect([2, 4, 5].map((n) => s.controller.close(keyOf(n)))).toEqual([false, false, true])
+      expect(closed).toEqual(["2", "5", "5"])
+    })
+
     it("counts an unread chat hidden below the bottom edge on the row that hides it", () => {
       const s = setupTree()
       s.controller.setViewport(0, 40)

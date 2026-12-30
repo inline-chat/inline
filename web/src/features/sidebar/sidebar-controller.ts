@@ -706,10 +706,12 @@ export class SidebarController {
 
   /**
    * Whether a row offers its close button (and Delete): in the open list,
-   * for a chat that is not pinned, as on the Mac. Reads signals.
+   * for a chat that is not pinned or in a pinned folder, as on the Mac. Reads signals.
    */
   closable(item: SidebarItem): boolean {
-    return this.mode.get() === "inbox" && !item.pinned && this.#callbacks.actions !== undefined
+    if (this.mode.get() !== "inbox" || item.pinned || this.#callbacks.actions === undefined) return false
+    const parent = this.model.node(item.key).get()?.parent
+    return parent === undefined || this.model.folder(parent).get()?.pinned !== true
   }
 
   /** Run a row's "Close from Sidebar". False when the row does not offer it. */
