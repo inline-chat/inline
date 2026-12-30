@@ -1,17 +1,17 @@
 // @vitest-environment happy-dom
 /** Dragging a row: the real view, controller, model and store over a scripted core; only layout and time are made up. */
 
-import type { ChatRow, DialogRow, QueryDescriptor, RowKey, SubId } from "@inline/core-protocol"
+import type { ChatRow, DialogRow, FolderRow, QueryDescriptor, Row, RowKey, SidebarNeighbor, SubId } from "@inline/core-protocol"
 import { rowKeyOf } from "@inline/core-protocol"
 import type { ChatID, DialogID } from "@inline/ids"
 import { createScheduler, createStoreClient, manualTime } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { scriptedEndpoint } from "@inline/reactive/testing"
 import { Workspace } from "@inline/view"
-import { SidebarModel, type SidebarItem, type SidebarPlace } from "@inline/view/features"
+import { SidebarModel, type SidebarFolder, type SidebarItem, type SidebarPlace } from "@inline/view/features"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { LINE_HEIGHT, listGap, rowTop } from "./geometry"
-import { placeAt, slotAt, withKeyAt } from "./reorder"
+import { placeAt, slotAt, type Slot } from "./reorder"
 import { SidebarView } from "./SidebarView"
 
 const cid = (n: number) => String(n) as ChatID
@@ -36,41 +36,44 @@ describe("where a row let go goes", () => {
       const index = keys.indexOf(key)
       return all[index] && ({ key, chatId: cid(index + 1), pinned: false, ...all[index] } as SidebarItem)
     }
-    return { keys, item }
+    return { keys, rows: { item, folder: () => undefined, node: () => ({ depth: 0 }) } }
   }
   const pin = { pinned: true }
   const open = (index: number) => ({ index, pinned: false })
   const pinned = (index: number) => ({ index, pinned: true })
 
   it("is between the chats beside it, and an end leaves one out", () => {
-    const { keys, item } = items({}, {}, {})
-    expect(placeAt(keys, open(1), item)).toEqual({ pinned: false, after: cid(1), before: cid(3) })
-    expect(placeAt(keys, open(0), item)).toEqual({ pinned: false, before: cid(2) })
-    expect(placeAt(keys, open(2), item)).toEqual({ pinned: false, after: cid(2) })
+    const { keys, rows } = items({}, {})
+    expect(placeAt(keys, open(1), rows)).toEqual({ pinned: false, after: cid(1), before: cid(2) })
+    expect(placeAt(keys, open(0), rows)).toEqual({ pinned: false, before: cid(1) })
+    expect(placeAt(keys, open(2), rows)).toEqual({ pinned: false, after: cid(2) })
   })
 
   it("is beside the chats on its side of the line alone", () => {
-    const { keys, item } = items(pin, {}, {})
-    expect(placeAt(keys, pinned(1), item)).toEqual({ pinned: true, after: cid(1) })
-    expect(placeAt(keys, open(1), item)).toEqual({ pinned: false, before: cid(3) })
-    expect(placeAt(items({}, {}).keys, pinned(0), items({}, {}).item)).toEqual({ pinned: true })
+    const { keys, rows } = items(pin, {})
+    expect(placeAt(keys, pinned(1), rows)).toEqual({ pinned: true, after: cid(1) })
+    expect(placeAt(keys, open(1), rows)).toEqual({ pinned: false, before: cid(2) })
+    expect(placeAt(items({}).keys, pinned(0), items({}).rows)).toEqual({ pinned: true })
   })
 
   it("is not beside a chat that is only being looked at", () => {
-    const { keys, item } = items(pin, { temporary: true }, {}, {})
-    expect(placeAt(keys, open(2), item)).toEqual({ pinned: false, before: cid(4) })
+    const { keys, rows } = items(pin, { temporary: true }, {})
+    expect(placeAt(keys, open(2), rows)).toEqual({ pinned: false, before: cid(3) })
   })
 
   it("is nowhere beside a chat that is not known", () => {
-    const { keys, item } = items({}, undefined, {}, {})
-    expect(placeAt(keys, open(0), item)).toBeUndefined()
-    expect(placeAt(keys, open(2), item)).toBeUndefined()
-    expect(placeAt(keys, open(3), item)).toEqual({ pinned: false, after: cid(3) })
+    const { keys, rows } = items(undefined, {}, {})
+    expect(placeAt(keys, open(0), rows)).toBeUndefined()
+    expect(placeAt(keys, open(1), rows)).toBeUndefined()
+    expect(placeAt(keys, open(2), rows)).toEqual({ pinned: false, after: cid(2), before: cid(3) })
   })
 
   it("is the nearest one to the row: above the line until half the room between the two sides is crossed", () => {
     const gap = (pinned: number) => listGap({ mode: "inbox", pinned, rowHeight: 40, newThread: true })
-    const slot = (top: number, pinned: number, held = false) => slotAt(top, { count: 5, pinned, held }, 40, gap(pinned))
+    const slot = (top: number, pinned: number, held = false) => {
+      const { keys, rows } = items(...Array.from({ length: 5 }, (_, index) => ({ pinned: index < pinned, temporary: held && index === pinned })))
+      return slotAt(top, keys, { pinned, chat: true, beside: false }, rows, 40, gap(pinned))
+    }
     expect(slot(rowTop(0, 40), 2)).toEqual({ index: 0, pinned: true })
     expect(slot(rowTop(1, 40) + 19, 2)).toEqual({ index: 1, pinned: true })
     // The last place above the line, and the first below it.
@@ -85,14 +88,79 @@ describe("where a row let go goes", () => {
     // The chat being looked at stays first.
     expect(slot(rowTop(2, 40, gap(2)), 2, true)).toEqual({ index: 3, pinned: false })
     // Without a gap there is no line to cross.
-    expect(slotAt(rowTop(0, 40), { count: 5, pinned: 0, held: false }, 40, { at: 0, line: 0, size: 0 })).toEqual({ index: 0, pinned: false })
+    const { keys, rows } = items({}, {}, {}, {}, {})
+    expect(slotAt(rowTop(0, 40), keys, { pinned: 0, chat: true, beside: false }, rows, 40, { at: 0, line: 0, size: 0 })).toEqual({ index: 0, pinned: false })
+  })
+})
+
+describe("where a row let go goes among folders and threads", () => {
+  /**
+   * Chat 1 with the thread 2 under it, folder A with the chats 3 and 4, the closed folder B, the empty folder C, chat 5.
+   * Nothing is pinned, and there is no room between the two sides.
+   */
+  const A = "folder:A" as RowKey
+  const B = "folder:B" as RowKey
+  const C = "folder:C" as RowKey
+  const keys: readonly RowKey[] = [keyOf(1), keyOf(2), A, keyOf(3), keyOf(4), B, C, keyOf(5)]
+  const parents: Partial<Record<RowKey, RowKey>> = { [keyOf(2)]: keyOf(1), [keyOf(3)]: A, [keyOf(4)]: A }
+  const expanded: Partial<Record<RowKey, boolean>> = { [keyOf(1)]: true, [A]: true, [B]: false }
+  const rows = {
+    item: (key: RowKey) => (key.startsWith("dialog:") ? ({ key, chatId: key.slice(7), pinned: false } as unknown as SidebarItem) : undefined),
+    folder: (key: RowKey) => (key.startsWith("folder:") ? ({ key, id: key.slice(7), title: "", pinned: false, count: 0 } satisfies SidebarFolder) : undefined),
+    node: (key: RowKey) => ({ depth: 0, ...(parents[key] ? { parent: parents[key] } : {}), ...(expanded[key] === undefined ? {} : { expanded: expanded[key] }) }),
+  }
+  /** With the row's top `rows` rows down the list. */
+  const slot = (at: number, more: { chat?: boolean; beside?: boolean; home?: RowKey; last?: Slot } = {}, among = keys) =>
+    slotAt(rowTop(at, 40), among, { pinned: 0, chat: true, beside: false, ...more }, rows, 40, { at: 0, line: 0, size: 0 })
+  const place = (at: Slot, among = keys) => placeAt(among, at, rows)
+
+  it("keeps a chat and its threads together", () => {
+    expect(slot(0.9)).toEqual({ index: 0, pinned: false })
+    expect(slot(1.1)).toEqual({ index: 2, pinned: false })
+    expect(place({ index: 2, pinned: false })).toEqual({ pinned: false, after: cid(1), before: { folderId: "A" } })
   })
 
-  it("is one more order of the same keys", () => {
-    const keys = [1, 2, 3].map(keyOf)
-    expect(withKeyAt(keys, keyOf(3), 0)).toEqual([3, 1, 2].map(keyOf))
-    expect(withKeyAt(keys, keyOf(1), 2)).toEqual([2, 3, 1].map(keyOf))
-    expect(withKeyAt(keys, keyOf(9), 0)).toBe(keys)
+  it("puts a chat into an open folder between its chats", () => {
+    expect(slot(2.8)).toEqual({ index: 3, pinned: false, folder: A })
+    expect(place({ index: 3, pinned: false, folder: A })).toEqual({ pinned: false, folderId: "A", before: cid(3) })
+    expect(slot(4)).toEqual({ index: 4, pinned: false, folder: A })
+    expect(place({ index: 4, pinned: false, folder: A })).toEqual({ pinned: false, folderId: "A", after: cid(3), before: cid(4) })
+  })
+
+  it("is the last in a folder over its last chat, and after the folder past it or beside its rows", () => {
+    expect(slot(4.8)).toEqual({ index: 5, pinned: false, folder: A })
+    expect(place({ index: 5, pinned: false, folder: A })).toEqual({ pinned: false, folderId: "A", after: cid(4) })
+    expect(slot(5.1)).toEqual({ index: 5, pinned: false })
+    expect(slot(4.8, { beside: true })).toEqual({ index: 5, pinned: false })
+    expect(place({ index: 5, pinned: false })).toEqual({ pinned: false, after: { folderId: "A" }, before: { folderId: "B" } })
+  })
+
+  it("puts a chat into a folder that shows none when it is over it, and the others stay where they are", () => {
+    expect(slot(5.5)).toEqual({ index: 5, pinned: false, onto: B })
+    expect(slot(5.5, { last: { index: 6, pinned: false } })).toEqual({ index: 6, pinned: false, onto: B })
+    expect(slot(6.5)).toEqual({ index: 6, pinned: false, onto: C })
+    expect(place({ index: 6, pinned: false, onto: C })).toEqual({ pinned: false, folderId: "C" })
+    // Past it, from either side.
+    expect(slot(5.95)).toEqual({ index: 6, pinned: false })
+    expect(slot(5.2, { last: { index: 6, pinned: false } })).toEqual({ index: 6, pinned: false, onto: B })
+    expect(slot(5.05, { last: { index: 6, pinned: false } })).toEqual({ index: 5, pinned: false })
+    // Barely over it.
+    expect(slot(5.2)).toEqual({ index: 5, pinned: false })
+  })
+
+  it("puts a folder between folders and chats, never into one", () => {
+    const at = { chat: false }
+    expect(slot(3.4, at)).toEqual({ index: 2, pinned: false })
+    expect(slot(3.6, at)).toEqual({ index: 5, pinned: false })
+    expect(slot(5.5, at)).toEqual({ index: 6, pinned: false })
+    expect(place({ index: 6, pinned: false })).toEqual({ pinned: false, after: { folderId: "B" }, before: { folderId: "C" } })
+  })
+
+  it("leaves the last chat of a folder in it until it is dragged out", () => {
+    const among = keys.filter((key) => key !== keyOf(3) && key !== keyOf(4))
+    expect(slot(2.9, { home: A }, among)).toEqual({ index: 3, pinned: false, folder: A })
+    expect(slot(2.9, { home: A, beside: true }, among)).toEqual({ index: 3, pinned: false })
+    expect(slot(1.9, { home: A }, among)).toEqual({ index: 2, pinned: false })
   })
 })
 
@@ -101,7 +169,9 @@ describe("dragging a row", () => {
   let mounted: Mounted
   let model: SidebarModel
   let deliver: (order: DialogRow[]) => void
-  let moves: { chat: ChatID; place: SidebarPlace }[]
+  /** The rows and what each nested one is under. */
+  let tree: (order: (DialogRow | FolderRow)[], parents: Record<RowKey, RowKey>) => void
+  let moves: { chat: SidebarNeighbor; place: SidebarPlace }[]
   let answer: boolean
   let clientHeight: PropertyDescriptor | undefined
 
@@ -154,26 +224,28 @@ describe("dragging a row", () => {
       <SidebarView
         model={model}
         os="mac"
-        onMove={async (item, place) => {
-          moves.push({ chat: item.chatId, place })
+        onMove={async (chat, place) => {
+          moves.push({ chat, place })
           return answer
         }}
       />
     ))
     listbox().parentElement!.getBoundingClientRect = () => new DOMRect(0, LIST_TOP, 240, 400)
-    deliver = (order) => {
+    tree = (order, parents) => {
       const live = new Map<SubId, QueryDescriptor>()
       for (const command of endpoint.posted) if (command.kind === "subscribe") live.set(command.sub, command.query)
       // The list on screen: the last one asked for.
       const sub = [...live].findLast(([, query]) => query.kind === "sidebar")![0]
       update(() => {
         endpoint.patch({
-          rows: order.flatMap((entry) => [entry, chat(Number(entry.chatId))]).map((entry) => ({ op: "upsert" as const, row: entry })),
+          rows: order.flatMap((entry): Row[] => (entry.kind === "folder" ? [entry] : [entry, chat(Number(entry.chatId))])).map((row) => ({ op: "upsert", row })),
           lists: [{ sub, op: "replace", keys: order.map(rowKeyOf) }],
+          resources: [{ sub, value: { kind: "sidebar", parents } }],
         })
         time.frame()
       })
     }
+    deliver = (order) => tree(order, {})
     deliver([one, two, three, four, five])
   })
 
@@ -328,6 +400,109 @@ describe("dragging a row", () => {
     await release()
     expect(moves).toEqual([])
     expect(shown()).toEqual([1, 2, 3, 5])
+  })
+
+  describe("with folders and threads", () => {
+    const folder = (id: string): FolderRow => ({ kind: "folder", id, title: id, order: "V" })
+    const A = "folder:A" as RowKey
+    const B = "folder:B" as RowKey
+    const element = (key: RowKey) => mounted.container.querySelector<HTMLElement>(`[data-sidebar-key="${key}"]`)
+    const at = (key: RowKey) => Number(/translateY\((-?[\d.]+)px\)/.exec(element(key)!.style.transform)![1])
+    const order = () =>
+      [...mounted.container.querySelectorAll<HTMLElement>("[data-sidebar-key]")]
+        .map((row) => row.dataset.sidebarKey as RowKey)
+        .sort((a, b) => at(a) - at(b))
+        .map((key) => key.replace(/^dialog:/, "").replace(/^folder:/, ""))
+    /** Press a row 10 px below its top; the result moves the pointer by whole rows from there. */
+    const grab = (key: RowKey, x = 60) => {
+      const from = LIST_TOP + at(key)
+      element(key)!.getBoundingClientRect = () => new DOMRect(8, from, 224, 39)
+      pointer("pointerdown", element(key)!, from + 10, { clientX: x })
+      return (rows: number, moved = x) => {
+        pointer("pointermove", window, from + 10 + rows * 40, { clientX: moved })
+        frame()
+      }
+    }
+
+    beforeEach(() => tree([one, two, folder("A"), three, four, folder("B"), five], { [keyOf(3)]: A, [keyOf(4)]: A }))
+
+    it("takes a chat into an open folder, and out of it to the left", async () => {
+      expect(order()).toEqual(["1", "2", "A", "3", "4", "B", "5"])
+      const move = grab(keyOf(5))
+      move(-2.1)
+      expect(order()).toEqual(["1", "2", "A", "3", "5", "4", "B"])
+      await release()
+      expect(moves).toEqual([{ chat: cid(5), place: { pinned: false, folderId: "A", after: cid(3), before: cid(4) } }])
+      tree([one, two, folder("A"), three, five, four, folder("B")], { [keyOf(3)]: A, [keyOf(4)]: A, [keyOf(5)]: A })
+      await later(200)
+      const back = grab(keyOf(4))
+      back(0.2, 60)
+      expect(moves).toHaveLength(1)
+      back(0.2, 20)
+      await release()
+      expect(moves[1]).toEqual({ chat: cid(4), place: { pinned: false, after: { folderId: "A" }, before: { folderId: "B" } } })
+    })
+
+    it("drags a folder with its chats out of sight, and shows them where it lands", async () => {
+      const move = grab(A)
+      move(0.2)
+      expect(order()).toEqual(["1", "2", "A", "B", "5"])
+      move(1.2)
+      expect(order()).toEqual(["1", "2", "B", "A", "5"])
+      await release()
+      expect(order()).toEqual(["1", "2", "B", "A", "3", "4", "5"])
+      expect(moves).toEqual([{ chat: { folderId: "A" }, place: { pinned: false, after: { folderId: "B" }, before: cid(5) } }])
+    })
+
+    it("puts a chat into a folder that is closed, and it is gone from the list", async () => {
+      update(() => model.setExpanded(A, false))
+      expect(order()).toEqual(["1", "2", "A", "B", "5"])
+      const move = grab(keyOf(5))
+      move(-1.5)
+      await release()
+      expect(moves).toEqual([{ chat: cid(5), place: { pinned: false, folderId: "A" } }])
+      expect(order()).toEqual(["1", "2", "A", "B"])
+      tree([one, two, folder("A"), three, four, five, folder("B")], { [keyOf(3)]: A, [keyOf(4)]: A, [keyOf(5)]: A })
+      await later(200)
+      expect(order()).toEqual(["1", "2", "A", "B"])
+    })
+
+    it("opens an empty folder for the chat put into it", async () => {
+      const move = grab(keyOf(5))
+      move(-0.7)
+      await release()
+      expect(moves).toEqual([{ chat: cid(5), place: { pinned: false, folderId: "B" } }])
+      expect(order()).toEqual(["1", "2", "A", "3", "4", "B", "5"])
+      tree([one, two, folder("A"), three, four, folder("B"), five], { [keyOf(3)]: A, [keyOf(4)]: A, [keyOf(5)]: B })
+      await later(200)
+      expect(order()).toEqual(["1", "2", "A", "3", "4", "B", "5"])
+    })
+
+    it("a click on a folder shows and hides its chats, and a drag of it does not", async () => {
+      const click = () => {
+        update(() => element(A)!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })))
+        update(() => element(A)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 })))
+      }
+      click()
+      expect(order()).toEqual(["1", "2", "A", "B", "5"])
+      click()
+      expect(order()).toEqual(["1", "2", "A", "3", "4", "B", "5"])
+      const move = grab(A)
+      update(() => element(A)!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })))
+      move(-1)
+      await release()
+      update(() => element(A)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 })))
+      expect(order()).toEqual(["1", "A", "3", "4", "2", "B", "5"])
+    })
+
+    it("does not drag a thread from under its chat", async () => {
+      tree([one, two, three], { [keyOf(3)]: keyOf(2) })
+      const move = grab(keyOf(3))
+      move(-2)
+      expect(lifted()).toEqual([])
+      await release()
+      expect(moves).toEqual([])
+    })
   })
 
   it("scrolls near an end", async () => {

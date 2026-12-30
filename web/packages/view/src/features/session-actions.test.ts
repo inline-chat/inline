@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest"
-import type { Intent, IntentResult, MessageRow } from "@inline/core-protocol"
+import type { FolderRow, Intent, IntentResult, MessageRow, RowKey } from "@inline/core-protocol"
 import { rowKeyOf, sentMessageRowId } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { message } from "@inline/reactive/testing"
 import type { OS } from "../commands/platform"
 import { AccountSession } from "./account-session"
-import { messageRowActions, sidebarRowActions } from "./action-lists"
+import { messageRowActions, sidebarChatActions, sidebarFolderActions, sidebarRowActions } from "./action-lists"
 import type { ActionNotice } from "./intent-outcome"
 import { messageCommandIds, type ActionHooks, type MessageTarget } from "./session-actions"
 import {
@@ -585,6 +585,89 @@ describe("chat dialogs and the window's trim through the session", () => {
     const s = await setup()
     expect(s.lease.model.trimWindow({ from: mid(2), to: mid(2) })).toBe(true)
     expect(s.endpoint.commands("trimWindow")).toEqual([{ kind: "trimWindow", sub: s.windowSub, keep: { from: mid(2) } }])
+  })
+})
+
+describe("folders in the sidebar", () => {
+  /** Folder 9 "Team" 🚀 with chats 2 and 3, an empty folder 8 "Later", then chat 5. */
+  const inbox = async (team: Partial<FolderRow> = {}) => {
+    const s = await setup()
+    const folders: FolderRow[] = [
+      { kind: "folder", id: "9", title: "Team", emoji: "🚀", order: "b", ...team },
+      { kind: "folder", id: "8", title: "Later", order: "c" },
+    ]
+    const dialogs = [dialogRow(2, { folderId: "9", unreadCount: 2, order: "b1" }), dialogRow(3, { folderId: "9" }), dialogRow(5, { order: "d" })]
+    const sub = s.sub((query) => query.kind === "sidebar" && query.mode === "inbox")
+    s.endpoint.patch({
+      rows: upserts(...folders, ...dialogs, chatRow(2, { dialogId: "2" as never }), chatRow(3, { dialogId: "3" as never }), chatRow(5, { title: "Ops", dialogId: "5" as never })),
+      lists: [{ sub, op: "replace", keys: [folders[0]!, dialogs[0]!, dialogs[1]!, folders[1]!, dialogs[2]!].map(rowKeyOf) }],
+      resources: [{ sub, value: { kind: "sidebar", parents: { ["dialog:2" as RowKey]: "folder:9" as RowKey, ["dialog:3" as RowKey]: "folder:9" as RowKey } } }],
+    })
+    await s.flush()
+    const { sidebar, actions } = s.session
+    const chat = (id: number) => sidebarChatActions(actions, sidebar, sidebar.item(`dialog:${id}` as RowKey).peek()!)
+    const folder = (id: number) => sidebarFolderActions(actions, sidebar, sidebar.folder(`folder:${id}` as RowKey).peek()!)
+    const run = (list: ReturnType<typeof chat>, id: string) => {
+      const found = list.flatMap((action) => (action.kind === "submenu" ? [action, ...action.actions] : [action])).find((action) => action.id === id)
+      if (!found || !("run" in found)) throw new Error(`no ${id}`)
+      found.run()
+    }
+    const intents = () => s.endpoint.commands("intent").map((command) => command.intent)
+    return { ...s, chat, folder, run, intents }
+  }
+  const labels = (list: readonly { kind?: string; label?: string }[]) => list.map((action) => (action.kind === "separator" ? "-" : action.label))
+
+  it("offers a chat the folders it can go to, after what is about the chat itself", async () => {
+    const s = await inbox()
+    const list = s.chat(5)
+    const at = ids(list).indexOf("folder")
+    expect(ids(list).slice(at - 1, at + 2)).toEqual(["folderPart", "folder", expect.any(String)])
+    const move = list[at]!
+    expect(move.kind === "submenu" && labels(move.actions)).toEqual(["🚀 Team", "Later", "-", "New Folder"])
+    s.run(list, "folder-9")
+    expect(s.intents().at(-1)).toEqual({ kind: "moveDialog", chatId: cid(5), pinned: false, folderId: "9" })
+    s.run(list, "newFolder")
+    expect(s.intents().at(-1)).toEqual({ kind: "createFolder", chatIds: [cid(5)], place: { order: "d" } })
+  })
+
+  it("takes a chat out of its folder, and pins none in one", async () => {
+    const s = await inbox()
+    const list = s.chat(2)
+    expect(ids(list)).not.toContain("pin")
+    const move = list.find((action) => action.id === "folder")!
+    expect(move.kind === "submenu" && labels(move.actions)).toEqual(["Later", "-", "New Folder"])
+    s.run(list, "leaveFolder")
+    expect(s.intents().at(-1)).toEqual({ kind: "moveDialog", chatId: cid(2), pinned: false, after: { folderId: "9" }, before: { folderId: "8" } })
+  })
+
+  it("has a folder's own menu", async () => {
+    const s = await inbox()
+    expect(labels(s.folder(9))).toEqual(["Pin", "-", "Mark All as Read", "-", "Ungroup (Keep Chats)", "Close Folder and Chats"])
+    const edited: unknown[] = []
+    s.session.attachActions({ ...s.hooks, editFolder: (folder, emoji) => edited.push([folder.title, emoji]) })
+    expect(labels(s.folder(8))).toEqual(["Pin", "Rename Folder…", "Change Emoji…", "-", "Mark All as Read", "-", "Delete Folder"])
+    s.run(s.folder(9), "rename")
+    s.run(s.folder(9), "emoji")
+    expect(edited).toEqual([["Team", undefined], ["Team", true]])
+
+    s.run(s.folder(9), "pin")
+    expect(s.intents().at(-1)).toEqual({ kind: "moveFolder", folderId: "9", pinned: true })
+    s.run(s.folder(9), "read")
+    expect(s.intents().at(-1)).toEqual({ kind: "readAll", chatId: cid(2) })
+    expect(s.folder(8).find((action) => action.id === "read")).toMatchObject({ enabled: false })
+    s.run(s.folder(9), "ungroup")
+    expect(s.intents().at(-1)).toEqual({ kind: "deleteFolder", folderId: "9", closeChats: false })
+    s.run(s.folder(8), "delete")
+    expect(s.intents().at(-1)).toEqual({ kind: "deleteFolder", folderId: "8", closeChats: false })
+    s.run(s.folder(9), "close")
+    expect(s.intents().at(-1)).toEqual({ kind: "deleteFolder", folderId: "9", closeChats: true })
+  })
+
+  it("says Unpin on a pinned folder", async () => {
+    const s = await inbox({ pinnedOrder: "a" })
+    expect(labels(s.folder(9))[0]).toBe("Unpin")
+    s.run(s.folder(9), "pin")
+    expect(s.intents().at(-1)).toEqual({ kind: "moveFolder", folderId: "9", pinned: false })
   })
 })
 

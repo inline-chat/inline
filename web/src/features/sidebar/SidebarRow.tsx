@@ -14,25 +14,33 @@
  *
  * Layout from the Mac row (`SidebarNativeRowView`, `Theme`): painted box
  * inset 8 px, radius 10, content inset 11 px, icon then 8 px, title 13 px,
- * preview 11 px, unread dot 5 px centered in the leading inset.
+ * preview 11 px, unread dot 5 px centered in the leading inset, where a row
+ * with others under it has the arrow that hides them. Each level is 16 px in; a
+ * reply thread under its chat has no picture, and its title lines up with the chat's.
  */
 
 import { attach } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
-import { activityBadge, type AvatarInput, type SidebarItem, type SidebarPreview } from "@inline/view/features"
+import { activityBadge, type AvatarInput, type SidebarFolder, type SidebarItem, type SidebarNode, type SidebarPreview } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { AvatarPhoto, CloseIcon, keepFocus, shownPhoto, sx, ThreadAvatar } from "@inline/ui/solid"
 import { Match, Show, Switch } from "solid-js"
 import type { SidebarActivityStatus } from "./activity"
 import { avatarFace } from "./avatar"
-import { HeartIcon, NewThreadIcon, PinIcon } from "./icons"
-import { badgeText, DRAFT_LABEL, NEW_THREAD_LABEL, rowLabel } from "./labels"
+import { DisclosureIcon, FolderIcon, HeartIcon, NewThreadIcon, PinIcon } from "./icons"
+import { badgeText, DRAFT_LABEL, folderLabel, folderText, NEW_THREAD_LABEL, rowLabel } from "./labels"
 import type { SidebarController } from "./sidebar-controller"
 
 /** Mac `UnreadBadgeStyle`: a trailing count, or a leading dot. */
 export type UnreadStyle = "count" | "dot"
+
+/** The leading inset, and how much further in each level is. */
+const INSET = 11
+const INDENT = 16
+/** Deeper ones stand no further in. */
+const MAX_LEVEL = 3
 
 export type SidebarRowProps = {
   controller: SidebarController
@@ -44,6 +52,8 @@ export function SidebarRow(props: SidebarRowProps) {
   // Per-slot and per-key signals, cached by the controller and the model: reading them is a map lookup.
   const key = () => props.controller.keyAt(props.slot).get()
   const item = () => props.controller.itemOf(key()).get()
+  const folder = () => props.controller.folderOf(key()).get()
+  const node = () => props.controller.nodeOf(key()).get()
   const activity = () => props.controller.activityOf(key()).get()
   const contextTarget = () => props.controller.contextTargetOf(key()).get()
   const compact = () => !props.controller.metrics.showsPreview
@@ -55,10 +65,22 @@ export function SidebarRow(props: SidebarRowProps) {
   }
   const label = () => {
     if (key() === undefined) return undefined
-    const current = item()
-    if (!current) return "Chat"
-    return rowLabel(current, activity()?.text)
+    const [chat, group] = [item(), folder()]
+    if (group) return folderLabel(group, node())
+    return chat ? rowLabel(chat, activity()?.text, node()) : "Chat"
   }
+  const isThread = () => {
+    const parent = node()?.parent
+    return parent !== undefined && !props.controller.folderOf(parent).get()
+  }
+  /** Where its picture starts, or the title of a thread, which has none. */
+  const inset = () => {
+    const current = key()
+    const indent = current === undefined ? 0 : INDENT * Math.min(props.controller.depthOf(current), MAX_LEVEL)
+    return INSET + indent + (isThread() ? (compact() ? 22 : 30) + 8 - INDENT : 0)
+  }
+  /** The dot in the leading inset, unless the arrow stands there. */
+  const leadingDot = () => dot() && item()?.hasUnread === true && node()?.expanded === undefined
   const selected = () => {
     const current = item()
     return current === undefined ? undefined : current.selected ? "true" : "false"
@@ -74,19 +96,35 @@ export function SidebarRow(props: SidebarRowProps) {
         key() === undefined && styles.empty,
         !!item()?.selected && styles.selected,
         closable() && styles.closable,
-        item() !== undefined && contextTarget() && styles.contextTarget,
+        contextTarget() && styles.contextTarget,
+        props.controller.dropTarget.get() !== undefined && props.controller.dropTarget.get() === key() && styles.dropTarget,
+        dynamic.inset(`${inset()}px`),
       )}
     >
+      <Show when={node()?.expanded !== undefined}>
+        {/* Pointer only: Left and Right do the same. */}
+        <span
+          aria-hidden="true"
+          title={node()?.expanded ? "Collapse" : "Expand"}
+          data-row-disclosure=""
+          {...sx(styles.disclosure, node()?.expanded === false && styles.disclosureShown)}
+        >
+          <DisclosureIcon style={[styles.arrow, node()?.expanded === true && styles.arrowOpen]} />
+        </span>
+      </Show>
+      <Show when={folder()}>{(current) => <FolderBody folder={current()} hidden={node()?.hidden} compact={compact()} pin={pinMark()} showCount={!dot()} />}</Show>
       <Show when={item()}>
         {(current) => (
           <>
-            <Show when={dot() && current().hasUnread}>
+            <Show when={leadingDot()}>
               <span
                 aria-hidden="true"
                 {...sx(styles.leadingDot, current().prominent ? styles.prominentFill : styles.mutedDot)}
               />
             </Show>
-            <SidebarAvatar avatar={current().avatar} title={current().title} compact={compact()} />
+            <Show when={!isThread()}>
+              <SidebarAvatar avatar={current().avatar} title={current().title} compact={compact()} />
+            </Show>
             <div aria-hidden="true" {...stylex.attrs(styles.text)}>
               <div {...stylex.attrs(styles.line)}>
                 <span dir="auto" {...stylex.attrs(styles.title)}>
@@ -102,7 +140,7 @@ export function SidebarRow(props: SidebarRowProps) {
                 >
                   <span {...stylex.attrs(styles.trailing)}>
                     <Show when={activity()}>{(status) => <ActivityIndicator kind={status().kind} />}</Show>
-                    <Trailing item={current()} showCount={!dot()} pin={pinMark()} />
+                    <Trailing unread={unreadIn(current(), node())} showCount={!dot()} dot={dot() && !leadingDot()} pin={pinMark()} />
                   </span>
                 </Show>
               </div>
@@ -111,9 +149,9 @@ export function SidebarRow(props: SidebarRowProps) {
                   <Show when={activity()} fallback={<Preview preview={current().preview} />}>
                     {(status) => <ActivityPreview status={status()} />}
                   </Show>
-                  <Show when={current().hasUnread || activityBadge(current())}>
+                  <Show when={unreadIn(current(), node()).hasUnread || activityBadge(unreadIn(current(), node()))}>
                     <span {...stylex.attrs(styles.trailing)}>
-                      <Trailing item={current()} showCount={!dot()} pin={pinMark()} />
+                      <Trailing unread={unreadIn(current(), node())} showCount={!dot()} dot={dot() && !leadingDot()} pin={pinMark()} />
                     </span>
                   </Show>
                 </div>
@@ -154,27 +192,93 @@ export function NewThreadRow(props: { controller: SidebarController; onPress: ()
   )
 }
 
-/** The trailing accessory: "@" or a heart for what waits for you, then the unread count (or a dot for a mark), else a pin. */
-function Trailing(props: { item: SidebarItem; showCount: boolean; pin: boolean }) {
-  const tone = () => (props.item.prominent ? styles.prominentFill : styles.mutedFill)
-  const activity = () => activityBadge(props.item)
+/** What a row says is unread. */
+type RowUnread = Pick<SidebarItem, "unreadCount" | "hasUnread" | "prominent" | "unreadMentionCount" | "unreadReactionCount">
+
+/** Of a chat, or when others are hidden under it with something unread, how many chats that makes. */
+const unreadIn = (item: SidebarItem, node: SidebarNode | undefined): RowUnread => {
+  const hidden = node?.hidden
+  if (!hidden || (hidden.unread === 0 && !activityBadge(hidden))) return item
+  return {
+    unreadCount: hidden.unread === 0 ? item.unreadCount : hidden.unread + Number(item.hasUnread),
+    hasUnread: item.hasUnread || hidden.unread > 0,
+    prominent: hidden.prominent || (item.hasUnread && item.prominent),
+    unreadMentionCount: (item.unreadMentionCount ?? 0) + (hidden.unreadMentionCount ?? 0),
+    unreadReactionCount: (item.unreadReactionCount ?? 0) + (hidden.unreadReactionCount ?? 0),
+  }
+}
+
+/** A folder: its emoji or symbol, its name, and when it is closed how many unread chats are in it. */
+function FolderBody(props: { folder: SidebarFolder; hidden: SidebarNode["hidden"]; compact: boolean; pin: boolean; showCount: boolean }) {
+  const unread = (): RowUnread => {
+    const { hidden } = props
+    return { ...(hidden ?? { prominent: false }), unreadCount: hidden?.unread ?? 0, hasUnread: (hidden?.unread ?? 0) > 0 }
+  }
+  const trailing = () => (
+    <span {...stylex.attrs(styles.trailing)}>
+      <Trailing unread={unread()} showCount={props.showCount} dot={!props.showCount} pin={props.pin && props.folder.pinned} />
+    </span>
+  )
+  return (
+    <>
+      <Show
+        when={props.folder.emoji}
+        fallback={
+          <span aria-hidden="true" {...sx(styles.avatar, props.compact ? styles.avatarCompact : styles.avatarStandard, styles.folderIcon)}>
+            <FolderIcon size={props.compact ? 16 : 18} />
+          </span>
+        }
+      >
+        {(emoji) => (
+          <span aria-hidden="true" {...sx(styles.avatar, props.compact ? styles.avatarCompact : styles.avatarStandard)}>
+            <ThreadAvatar size={22} emoji={emoji()} bare />
+          </span>
+        )}
+      </Show>
+      <div aria-hidden="true" {...stylex.attrs(styles.text)}>
+        <div {...stylex.attrs(styles.line)}>
+          <span dir="auto" {...stylex.attrs(styles.title)}>
+            {props.folder.title}
+          </span>
+          <Show when={props.compact}>
+            <Show when={props.folder.count === 0}>
+              <span {...stylex.attrs(styles.emptyFolder)}>{folderText(props.folder)}</span>
+            </Show>
+            {trailing()}
+          </Show>
+        </div>
+        <Show when={!props.compact}>
+          <div {...stylex.attrs(styles.line, styles.previewLine)}>
+            <span {...stylex.attrs(styles.preview)}>{folderText(props.folder)}</span>
+            {trailing()}
+          </div>
+        </Show>
+      </div>
+    </>
+  )
+}
+
+/** The trailing accessory: "@" or a heart for what waits for you, then the unread count (or a dot, for a mark or as the list's style), else a pin. */
+function Trailing(props: { unread: RowUnread; showCount: boolean; dot: boolean; pin: boolean }) {
+  const tone = () => (props.unread.prominent ? styles.prominentFill : styles.mutedFill)
+  const activity = () => activityBadge(props.unread)
   return (
     <>
       <Show when={activity()}>
-        <span {...sx(styles.badge, styles.activityBadge, activity() === "mention" ? styles.accentFill : props.item.prominent ? styles.heartFill : styles.mutedFill)}>
+        <span {...sx(styles.badge, styles.activityBadge, activity() === "mention" ? styles.accentFill : props.unread.prominent ? styles.heartFill : styles.mutedFill)}>
           <Show when={activity() === "mention"} fallback={<HeartIcon />}>
             @
           </Show>
         </span>
       </Show>
       <Switch>
-        <Match when={props.item.hasUnread && props.showCount && props.item.unreadCount > 0}>
-          <span {...sx(styles.badge, tone())}>{badgeText(props.item.unreadCount)}</span>
+        <Match when={props.unread.hasUnread && props.showCount && props.unread.unreadCount > 0}>
+          <span {...sx(styles.badge, tone())}>{badgeText(props.unread.unreadCount)}</span>
         </Match>
-        <Match when={props.item.hasUnread && props.showCount}>
-          <span {...sx(styles.markDot, props.item.prominent ? styles.prominentFill : styles.mutedDot)} />
+        <Match when={props.unread.hasUnread && (props.showCount || props.dot)}>
+          <span {...sx(styles.markDot, props.unread.prominent ? styles.prominentFill : styles.mutedDot)} />
         </Match>
-        <Match when={!props.item.hasUnread && props.pin}>
+        <Match when={!props.unread.hasUnread && props.pin}>
           <PinIcon style={styles.pin} />
         </Match>
       </Switch>
@@ -357,6 +461,7 @@ const styles = stylex.create({
     animationIterationCount: "infinite",
   },
   row: {
+    "--sidebar-row-arrow": { default: "0", ":hover": "1", "@media (hover: none)": "1" },
     position: "absolute",
     top: "0.5px",
     insetInlineStart: "8px",
@@ -365,7 +470,6 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     gap: "8px",
-    paddingInlineStart: "11px",
     paddingInlineEnd: "6px",
     borderRadius: radius.sidebarItem,
     color: color.label,
@@ -389,6 +493,7 @@ const styles = stylex.create({
   newThread: {
     // Over the list, which covers its place; under a dragged row.
     zIndex: 1,
+    paddingInlineStart: "11px",
     // A button is as wide as its text unless told.
     inlineSize: "calc(100% - 16px)",
     paddingBlock: 0,
@@ -412,6 +517,31 @@ const styles = stylex.create({
   contextTarget: {
     boxShadow: `inset 0 0 0 2px ${color.accent}`,
   },
+  dropTarget: { backgroundColor: color.controlPressed },
+  // Mac `SidebarChatDisclosureIcon`: in the leading inset, seen under the pointer and while something is hidden.
+  disclosure: {
+    position: "absolute",
+    insetBlock: 0,
+    insetInlineStart: 0,
+    inlineSize: { default: "17.5px", "@media (pointer: coarse)": "28px" },
+    paddingInlineStart: "1.5px",
+    boxSizing: "border-box",
+    display: "flex",
+    alignItems: "center",
+    color: color.secondaryLabel,
+    opacity: "var(--sidebar-row-arrow, 0)",
+    transitionProperty: "opacity",
+    transitionDuration: "0.14s",
+  },
+  disclosureShown: { opacity: 1 },
+  arrow: {
+    transform: { default: "none", ":dir(rtl)": "scaleX(-1)" },
+    transitionProperty: "transform",
+    transitionDuration: { default: "0.2s", "@media (prefers-reduced-motion: reduce)": "0s" },
+  },
+  arrowOpen: { transform: "rotate(90deg)" },
+  folderIcon: { color: color.secondaryLabel },
+  emptyFolder: { flexShrink: 0, fontSize: font.sizeSubheadline, color: color.tertiaryLabel },
   // Under the pointer, the close button takes the place of what trails the title.
   closable: {
     "--sidebar-row-close": { default: "none", ":hover": "inline-flex" },
@@ -529,6 +659,7 @@ const styles = stylex.create({
 })
 
 const dynamic = stylex.create({
+  inset: (value: string) => ({ paddingInlineStart: value }),
   colors: (top: string, bottom: string, border: string) => ({
     backgroundImage: `linear-gradient(to bottom, ${top}, ${bottom})`,
     boxShadow: `inset 0 0 0 0.5px ${border}`,

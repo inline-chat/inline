@@ -22,6 +22,7 @@ import type {
   CoreEndpoint,
   CoreResource,
   DialogRow,
+  FolderRow,
   Intent,
   IntentRejection,
   IntentResult,
@@ -85,6 +86,7 @@ export class FakeChatCore {
   readonly #users = new Map<UserID, UserRow>()
   readonly #chats = new Map<ChatID, ChatRow>()
   readonly #dialogs = new Map<ChatID, DialogRow>()
+  readonly #folders = new Map<string, FolderRow>()
   readonly #participants = new Map<ChatID, { userIds: UserID[]; groupIds: string[]; roster: RosterState }>()
   readonly #members = new Map<SpaceID, { members: SpaceMemberInput[]; roster: RosterState }>()
   readonly #groups = new Map<string, UserGroupRow>()
@@ -152,6 +154,12 @@ export class FakeChatCore {
 
   setDialog(row: DialogRow): void {
     this.#dialogs.set(row.chatId, row)
+    this.publish()
+  }
+
+  /** A folder of the sidebar; its chats are the dialogs with its ID, placed after it. */
+  setFolder(row: FolderRow): void {
+    this.#folders.set(row.id, row)
     this.publish()
   }
 
@@ -333,7 +341,14 @@ export class FakeChatCore {
           const peer = dialog.peerUserId && this.#users.get(dialog.peerUserId)
           if (peer) rows.push(peer)
         }
-        return { keys: dialogs.map(rowKeyOf), rows }
+        const folders = query.mode === "inbox" ? [...this.#folders.values()] : []
+        const inside = (folder: FolderRow) => dialogs.filter((dialog) => dialog.folderId === folder.id)
+        const loose = dialogs.filter((dialog) => !folders.some((folder) => folder.id === dialog.folderId))
+        return {
+          keys: [...folders.flatMap((folder) => [folder, ...inside(folder)]), ...loose].map(rowKeyOf),
+          rows: [...folders, ...rows],
+          resource: { kind: "sidebar", parents: Object.fromEntries(folders.flatMap((folder) => inside(folder).map((dialog) => [rowKeyOf(dialog), rowKeyOf(folder)]))) },
+        }
       }
       case "chatMedia": {
         const entry = this.#chatMedia.get(`${query.chatId}:${query.filter}`)

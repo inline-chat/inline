@@ -225,6 +225,9 @@ export const workspaceStorageKey = (userId: UserID): string => `inline:workspace
 /** Storage key for the space an account's sidebar shows. */
 export const sidebarSpaceStorageKey = (userId: UserID): string => `inline:sidebar-space:${userId}`
 
+/** Storage key for the folders and threads that are closed in an account's sidebar. */
+export const sidebarClosedStorageKey = (userId: UserID): string => `inline:sidebar-closed:${userId}`
+
 const noop = () => {}
 
 export class AccountSession {
@@ -343,7 +346,8 @@ export class AccountSession {
     this.workspace = restoreWorkspace(this.#workspaceStore?.load(), options.opener ? { opener: options.opener } : {})
 
     // Read before the sidebar subscribes, so it takes up the list the boot snapshot kept for this space.
-    const keptSpace = this.#keptSpace()
+    const keptSpaceId = this.#kept(sidebarSpaceStorageKey(options.userId))
+    const keptSpace = keptSpaceId === undefined ? undefined : spaceId(keptSpaceId)
     this.sidebar = new SidebarModel({
       client: this.client,
       workspace: this.workspace,
@@ -352,6 +356,8 @@ export class AccountSession {
       subscribe,
       core: this.core,
       warm: (chatId) => this.chats.warm(chatId),
+      closed: this.#kept(sidebarClosedStorageKey(options.userId))?.split(" ") ?? [],
+      onClosed: (closed) => this.#keep(sidebarClosedStorageKey(this.userId), closed.join(" ")),
       ...(options.sidebarHooks ? { hooks: options.sidebarHooks } : {}),
     })
     // The badge counts every non-archived chat, not only what the visible
@@ -381,7 +387,7 @@ export class AccountSession {
         const space = this.sidebar.space.get()
         if (space === kept) return
         kept = space
-        untracked(() => this.#keepSpace(space))
+        untracked(() => this.#keep(sidebarSpaceStorageKey(this.userId), space))
       }),
     )
     const all = this.#badgeSidebar
@@ -402,7 +408,6 @@ export class AccountSession {
         return model && !model.disposed ? model : undefined
       },
       intents: this.intents,
-      lane: this.sidebar.lane,
       ...(options.platform ? { platform: options.platform } : {}),
     })
     this.#disposers.push(this.actions.register(this.registry))
@@ -586,21 +591,20 @@ export class AccountSession {
     this.workspace.open({ kind: "newThread", ...(spaceId !== undefined ? { spaceId } : {}) })
   }
 
-  #keptSpace(): SpaceID | undefined {
+  #kept(key: string): string | undefined {
     try {
-      const kept = this.#options.storage?.getItem(sidebarSpaceStorageKey(this.userId))
-      return kept ? spaceId(kept) : undefined
+      return this.#options.storage?.getItem(key) || undefined
     } catch {
       return undefined
     }
   }
 
-  #keepSpace(space: SpaceID | undefined): void {
+  /** Nothing in `value` keeps nothing. */
+  #keep(key: string, value: string | undefined): void {
     const { storage } = this.#options
-    const key = sidebarSpaceStorageKey(this.userId)
     try {
-      if (space === undefined) storage?.removeItem(key)
-      else storage?.setItem(key, space)
+      if (value) storage?.setItem(key, value)
+      else storage?.removeItem(key)
     } catch {
       // Losing the choice is better than failing a switch.
     }
@@ -632,7 +636,8 @@ export class AccountSession {
     this.core.post({ kind: "session", action: "signOut" })
     if (options.erase) {
       this.#workspaceStore?.clear()
-      this.#keepSpace(undefined)
+      this.#keep(sidebarSpaceStorageKey(this.userId), undefined)
+      this.#keep(sidebarClosedStorageKey(this.userId), undefined)
     }
     const settled = this.#settledBeforeWait(before)
     if (settled) {

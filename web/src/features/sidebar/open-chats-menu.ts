@@ -16,8 +16,8 @@ export const openChatsMenu = (session: AccountSession, ask: (request: ConfirmReq
   if (sidebar.mode.get() !== "inbox") return []
   const chats = () => sidebar.items.get().flatMap((key) => sidebar.item(key).get() ?? [])
   const unread = () => chats().filter((chat) => chat.hasUnread || activityBadge(chat) !== undefined)
-  // Pinned chats are kept on purpose: they stay, as on the Mac.
-  const closable = () => chats().filter((chat) => !chat.pinned)
+  // What is pinned is kept on purpose, with the chats in a pinned folder and the threads under a pinned chat: it stays, as on the Mac.
+  const closable = () => chats().filter((chat) => !sidebar.amongPinned(chat.key))
   const readAll = () => {
     for (const chat of unread()) {
       const action = sidebarRowActions(actions, chat).find((entry) => entry.id === "read")

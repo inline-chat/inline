@@ -1,84 +1,64 @@
-import type { DialogRow, Intent } from "@inline/core-protocol"
+import type { DialogRow, FolderRow, Intent } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 import { expect, it } from "vitest"
 import { ClosedChats } from "./closed-chats"
 import type { ActionHandle } from "./intent-outcome"
 import { cid, dialogRow } from "./test-support"
 
-/** A sidebar that does what it is told, as the core does. `P…` ids below 10 start pinned. */
-const setup = (pinned: readonly number[], open: readonly number[], options: { listed?: boolean; refuse?: Intent["kind"]; wait?: Promise<void> } = {}) => {
-  const lanes = { pinned: pinned.map(cid), open: open.map(cid) }
+/** A core that does what it is told: a chat that is closed has no order any more. */
+const setup = (pinned: readonly number[], open: readonly number[], options: { refuse?: Intent["kind"]; retryable?: boolean; wait?: Promise<void> } = {}) => {
   const rows = new Map<ChatID, DialogRow>()
-  for (const id of pinned) rows.set(cid(id), dialogRow(id, { chatId: cid(id), pinned: true, open: true }))
-  for (const id of open) rows.set(cid(id), dialogRow(id, { chatId: cid(id), open: true }))
+  const at = (index: number) => String.fromCharCode(65 + index)
+  pinned.forEach((id, index) => rows.set(cid(id), dialogRow(id, { chatId: cid(id), pinned: true, open: true, order: `p${id}`, pinnedOrder: at(index) })))
+  open.forEach((id, index) => rows.set(cid(id), dialogRow(id, { chatId: cid(id), open: true, order: at(index) })))
+  const folders: Extract<Intent, { kind: "createFolder" }>[] = []
   const sent: Intent[] = []
-  const change = (chatId: ChatID, patch: Partial<DialogRow>) => {
-    const row = { ...rows.get(chatId)!, ...patch }
-    rows.set(chatId, row)
-    for (const lane of Object.values(lanes)) if (lane.includes(chatId)) lane.splice(lane.indexOf(chatId), 1)
-    return row
-  }
+  const change = (chatId: ChatID, patch: { [Field in keyof DialogRow]?: DialogRow[Field] | undefined }) => rows.set(chatId, { ...rows.get(chatId)!, ...patch } as DialogRow)
   const run = (intent: Intent) => {
     sent.push(intent)
-    if (intent.kind === options.refuse) return "rejected"
-    if (intent.kind === "setDialogOpen") {
-      const row = change(intent.chatId, { open: intent.open })
-      if (intent.open) lanes.open.unshift(row.chatId)
-    } else if (intent.kind === "setDialogPinned") {
-      change(intent.chatId, { pinned: intent.pinned })
-      ;(intent.pinned ? lanes.pinned : lanes.open).unshift(intent.chatId)
-    } else if (intent.kind === "setDialogArchived") {
-      rows.set(intent.chatId, { ...rows.get(intent.chatId)!, archived: intent.archived })
-    } else if (intent.kind === "moveDialog") {
-      const lane = intent.pinned ? lanes.pinned : lanes.open
-      const at = intent.after === undefined ? 0 : lane.indexOf(intent.after) + 1
-      // Only between two that are beside each other.
-      if (lane[at] !== intent.before) return "rejected"
-      change(intent.chatId, { open: true, pinned: intent.pinned, archived: false })
-      lane.splice(at, 0, intent.chatId)
+    if (intent.kind === options.refuse) return { status: "rejected", retryable: options.retryable ?? false }
+    if (intent.kind === "setDialogOpen") change(intent.chatId, { open: intent.open, order: undefined, folderId: undefined })
+    if (intent.kind === "setDialogPinned") change(intent.chatId, { pinned: intent.pinned, pinnedOrder: undefined })
+    if (intent.kind === "setDialogArchived") change(intent.chatId, { archived: intent.archived })
+    if (intent.kind === "restoreDialog") {
+      const { chatId, order, pinnedOrder, folderId } = intent
+      change(chatId, { open: true, order, pinnedOrder, folderId, pinned: pinnedOrder !== undefined })
     }
-    return "accepted"
+    if (intent.kind === "createFolder") {
+      folders.push(intent)
+      for (const chatId of intent.chatIds) change(chatId, { open: true })
+    }
+    if (intent.kind === "deleteFolder") for (const row of rows.values()) if (row.folderId === intent.folderId) change(row.chatId, { open: false, order: undefined, folderId: undefined })
+    return { status: "accepted" }
   }
-  const handle = (intent: Intent) =>
-    (options.wait ? options.wait.then(() => ({ status: run(intent) })) : Promise.resolve({ status: run(intent) })) as unknown as ActionHandle
   const chats = new ClosedChats({
-    send: handle,
-    try: handle,
-    dialog: (chatId) => {
-      const orderIn = (lane: readonly ChatID[]) => (lane.includes(chatId) ? { [lane === lanes.pinned ? "pinnedOrder" : "order"]: String.fromCharCode(65 + lane.indexOf(chatId)) } : {})
-      return rows.has(chatId) ? { ...rows.get(chatId)!, ...orderIn(lanes.pinned), ...orderIn(lanes.open) } : undefined
-    },
-    lane: (wanted) => (options.listed === false ? undefined : wanted ? lanes.pinned : lanes.open),
+    send: (intent) => (options.wait ? options.wait.then(() => run(intent)) : Promise.resolve(run(intent))) as unknown as ActionHandle,
+    dialog: (chatId) => rows.get(chatId),
   })
-  const order = () => [...lanes.pinned.map((id) => `${id}!`), ...lanes.open.map(String)].join(" ")
-  return { chats, order, sent, rows, lanes }
+  const order = () => {
+    const lane = (pinned: boolean, field: "order" | "pinnedOrder") =>
+      Array.from(rows.values())
+        .filter((row) => (pinned ? row.pinned : row.open && !row.pinned))
+        .sort((left, right) => ((left[field] ?? "") < (right[field] ?? "") ? -1 : 1))
+        .map((row) => `${row.chatId}${pinned ? "!" : ""}`)
+    return [...lane(true, "pinnedOrder"), ...lane(false, "order")].join(" ")
+  }
+  return { chats, order, sent, rows, folders, change }
 }
 
 const settled = () => new Promise((resolve) => setTimeout(resolve))
 
-it("puts a closed chat back where it was, also when what was beside it has gone", async () => {
-  const t = setup([1], [11, 12, 13, 14])
-  t.chats.close([cid(13)])
-  expect(t.order()).toBe("1! 11 12 14")
-  await t.chats.undo()
-  expect(t.order()).toBe("1! 11 12 13 14")
+it("puts closed chats back where they were, a pinned one pinned and one of a folder in it", async () => {
+  const t = setup([1, 2, 3], [11, 12, 13, 14])
+  t.change(cid(12), { folderId: "7" })
+  const before = new Map(t.rows)
+  for (const id of [13, 2, 12, 11]) t.chats.close([cid(id)])
+  expect(t.order()).toBe("1! 3! 14")
+  for (let left = 4; left > 0; left -= 1) await t.chats.undo()
+  expect(t.order()).toBe("1! 2! 3! 11 12 13 14")
+  expect(t.rows.get(cid(12))).toMatchObject({ folderId: "7", order: "B" })
+  expect(t.rows.get(cid(2))).toMatchObject(before.get(cid(2))!)
   expect(t.chats.canUndo.peek()).toBe(false)
-
-  t.chats.close([cid(13)])
-  t.chats.close([cid(12)])
-  t.chats.close([cid(11)])
-  await t.chats.undo()
-  await t.chats.undo()
-  await t.chats.undo()
-  expect(t.order()).toBe("1! 11 12 13 14")
-})
-
-it("unpins a pinned chat it closes, and pins it again at its place", async () => {
-  const t = setup([1, 2, 3], [11])
-  t.chats.close([cid(2)])
-  expect(t.order()).toBe("1! 3! 11")
-  await t.chats.undo()
-  expect(t.order()).toBe("1! 2! 3! 11")
 })
 
 it("brings all chats closed together back at once, but the one opened again since", async () => {
@@ -89,53 +69,54 @@ it("brings all chats closed together back at once, but the one opened again sinc
   expect(t.order()).toBe("1! 11 12 13")
 
   t.chats.close([cid(11), cid(13)])
-  t.rows.set(cid(13), { ...t.rows.get(cid(13))!, open: true })
+  await settled()
+  t.change(cid(13), { open: true })
   const before = t.sent.length
   await t.chats.undo()
-  expect(t.sent.slice(before).map((intent) => "chatId" in intent && intent.chatId)).toEqual([cid(11)])
+  expect(t.sent.slice(before)).toEqual([{ kind: "restoreDialog", chatId: cid(11), order: "A" }])
 })
 
-it("puts it back in its place also while another list shows, and before the closing has come through", async () => {
-  const options: { listed: boolean; wait?: Promise<void> } = { listed: true }
-  const t = setup([1, 2], [11, 12, 13], options)
+it("takes it back only once the closing has come through", async () => {
   let arrive = () => {}
-  options.wait = new Promise((resolve) => (arrive = resolve))
-  t.chats.close([cid(11), cid(12)])
+  const t = setup([1], [11, 12], { wait: new Promise((resolve) => (arrive = resolve)) })
+  t.chats.close([cid(11)])
   t.chats.close([cid(1)])
   const undone = [t.chats.undo(), t.chats.undo()]
-  options.listed = false
   await settled()
   expect(t.sent).toEqual([])
   arrive()
   await Promise.all(undone)
-  expect(t.order()).toBe("1! 2! 11 12 13")
+  await settled()
+  expect(t.order()).toBe("1! 11 12")
 })
 
-it.each([true, false])("goes below what it was below, also when others were moved around it (in the list: %s)", async (listed) => {
-  const options = { listed: true }
-  const t = setup([], [11, 12, 13, 14, 15], options)
-  // The one below it goes above the one above it.
-  t.chats.close([cid(13)])
-  t.lanes.open.splice(0, 4, ...[14, 11, 12, 15].map(cid))
-  options.listed = listed
+const folder: FolderRow = { kind: "folder", id: "7", title: "Team", emoji: "🌱", order: "B" }
+
+it("makes a folder closed with its chats again, without the chat opened since", async () => {
+  const t = setup([], [11, 12, 13])
+  t.change(cid(12), { folderId: "7" })
+  t.change(cid(13), { folderId: "7" })
+  t.chats.closeFolder(folder, [cid(12), cid(13)])
+  await settled()
+  expect(t.order()).toBe("11")
+  t.change(cid(13), { open: true, order: "Z" })
   await t.chats.undo()
-  expect(t.order()).toBe("14 11 12 13 15")
-  // Another one is put where it was.
-  options.listed = true
-  t.chats.close([cid(13)])
-  t.lanes.open.splice(0, 4, ...[14, 12, 11, 15].map(cid))
-  options.listed = listed
-  await t.chats.undo()
-  expect(t.order()).toBe("14 12 13 11 15")
+  expect(t.folders).toEqual([{ kind: "createFolder", chatIds: [cid(12)], title: "Team", emoji: "🌱", place: { order: "B" } }])
+  expect(t.chats.canUndo.peek()).toBe(false)
 })
 
-it("opens it at the top when its place is not known or refused", async () => {
-  for (const options of [{ listed: false }, { refuse: "moveDialog" as const }]) {
-    const t = setup([], [11, 12, 13], options)
-    t.chats.close([cid(13)])
+it("keeps a closed folder for another try without a connection, and forgets one that was not closed", async () => {
+  for (const retryable of [true, false]) {
+    const t = setup([], [11], { refuse: "createFolder", retryable })
+    t.chats.closeFolder({ ...folder, pinnedOrder: "M" }, [])
     await t.chats.undo()
-    expect(t.order()).toBe("13 11 12")
+    expect(t.sent.at(-1)).toMatchObject({ place: { order: "B", pinnedOrder: "M" } })
+    expect(t.chats.canUndo.peek()).toBe(retryable)
   }
+  const refused = setup([], [11], { refuse: "deleteFolder", retryable: true })
+  refused.chats.closeFolder(folder, [])
+  await settled()
+  expect(refused.chats.canUndo.peek()).toBe(false)
 })
 
 it("unarchives an archived chat, once, from its toast or the command, and offers nothing when it was refused", async () => {
@@ -155,8 +136,7 @@ it("unarchives an archived chat, once, from its toast or the command, and offers
   const refused = setup([], [11], { refuse: "setDialogArchived" })
   let offered = false
   refused.chats.archive(cid(11), () => (offered = true))
-  await Promise.resolve()
-  await Promise.resolve()
+  await settled()
   expect(offered).toBe(false)
   expect(refused.chats.canUndo.peek()).toBe(false)
 })

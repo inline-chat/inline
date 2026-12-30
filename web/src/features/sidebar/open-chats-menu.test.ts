@@ -48,6 +48,17 @@ it("marks every chat with something unseen read, and closes all but the pinned o
   expect(t.core.intentsOf("setDialogOpen")).toEqual(["2", "3", "4"].map((id) => ({ kind: "setDialogOpen", chatId: id, open: false })))
 })
 
+it("leaves the chats of a pinned folder open, as pinned ones, and closes those of another", async () => {
+  const { asked, item } = await setup([{ folderId: "1" }, { folderId: "2" }, {}])
+  t.core.setFolder({ kind: "folder", id: "1", title: "Pinned", order: "a", pinnedOrder: "a" })
+  t.core.setFolder({ kind: "folder", id: "2", title: "Team", order: "b" })
+  await t.flush()
+  item("Close All…").onSelect?.()
+  asked[0]!.run()
+  await t.flush()
+  expect(ids(t.core.intentsOf("setDialogOpen"))).toEqual(["2", "3"])
+})
+
 it("is only about the open chats, and offers nothing that would do nothing", async () => {
   const { session, item, menu } = await setup([{ pinned: true }])
   expect(item("Mark All as Read").disabled).toBe(true)

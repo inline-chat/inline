@@ -88,6 +88,7 @@ export type MessageActionsOptions = {
   readonly open?: ActionHooks["open"]
   /** Show where a thread's title is edited (Rename Thread). Without it the action is left out. */
   readonly renameThread?: ActionHooks["renameThread"]
+  readonly editFolder?: ActionHooks["editFolder"]
 }
 
 /** What the layers need from the session and from the lists on screen. */
@@ -287,6 +288,7 @@ export class MessageActions {
       },
       ...(options.open ? { open: options.open } : {}),
       ...(options.renameThread ? { renameThread: options.renameThread } : {}),
+      ...(options.editFolder ? { editFolder: options.editFolder } : {}),
       // Every delete of a sent message asks first (`SessionActions.delete` calls this; a sending one is cancelled at once).
       confirmDelete: (target, proceed) => this.layers.confirmDelete(target, proceed),
       ...(options.isTextSelected ? { isTextSelected: options.isTextSelected } : {}),

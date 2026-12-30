@@ -3,34 +3,26 @@
  * last one with Cmd+Z, an archived one also with the Undo of its toast.
  *
  * An archived chat keeps its pin and its place, so taking that back is only
- * unarchiving it. A closed one loses its place: what was around it is
- * remembered, and it goes back below the nearest of those above it that is
- * still there.
+ * unarchiving it. A closed one loses its place: its order is remembered, and
+ * the core puts it back there (`restoreDialog`). A folder closed with its
+ * chats is made again.
  */
 
-import type { DialogRow, Intent } from "@inline/core-protocol"
+import type { DialogRow, FolderRow, Intent } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 import { computed, signal, type ReadSignal } from "@inline/reactive"
 import type { ActionHandle } from "./intent-outcome"
 
-type ClosedChat = {
-  readonly chatId: ChatID
-  readonly pinned: boolean
-  /** The chats above and below it in its part of the sidebar; undefined when that was not on screen. */
-  readonly place: { readonly above: readonly ChatID[]; readonly below: readonly ChatID[] } | undefined
-}
+type ClosedChat = Omit<Extract<Intent, { kind: "restoreDialog" }>, "kind">
+type ClosedFolder = { readonly folder: FolderRow; readonly chatIds: readonly ChatID[] }
 
 /** `sent`: once it shows here. Until then there is nothing to take back. */
-type Entry = { readonly sent: PromiseLike<unknown> } & ({ readonly closed: readonly ClosedChat[] } | { readonly archived: ChatID })
+type Entry = { readonly sent: PromiseLike<unknown> } & ({ readonly closed: readonly ClosedChat[] } | { readonly archived: ChatID } | ClosedFolder)
 
 export type ClosedChatsOptions = {
   /** Send an intent; a refusal is shown as "Couldn't <what>". */
   readonly send: (intent: Intent, what: string) => ActionHandle
-  /** Send an intent whose refusal is not shown. */
-  readonly try: (intent: Intent) => PromiseLike<{ readonly status: string }>
   readonly dialog: (chatId: ChatID) => DialogRow | undefined
-  /** The pinned chats, or the other open ones, in the sidebar's order; undefined while it lists something else. */
-  readonly lane?: (pinned: boolean) => readonly ChatID[] | undefined
 }
 
 /** As many as the Mac keeps. */
@@ -50,20 +42,24 @@ export class ClosedChats {
 
   /** Close chats, taken back together. A pinned one is unpinned: pinned, it would stay in the sidebar. */
   close(chatIds: readonly ChatID[]): void {
-    const { dialog, lane, send } = this.#options
-    const lanes = { pinned: lane?.(true), open: lane?.(false) }
+    const { dialog, send } = this.#options
+    const sent: ActionHandle[] = []
     const closed = chatIds.map((chatId): ClosedChat => {
-      const pinned = dialog(chatId)?.pinned === true
-      const list = pinned ? lanes.pinned : lanes.open
-      const at = list?.indexOf(chatId) ?? -1
-      return { chatId, pinned, place: at < 0 ? undefined : { above: list!.slice(0, at), below: list!.slice(at + 1) } }
+      const { pinned, order, pinnedOrder, folderId } = dialog(chatId) ?? {}
+      if (pinned) sent.push(send({ kind: "setDialogPinned", chatId, pinned: false }, "unpin the chat"))
+      sent.push(send({ kind: "setDialogOpen", chatId, open: false }, "close the chat"))
+      return { chatId, ...(order ? { order } : {}), ...(pinned && pinnedOrder ? { pinnedOrder } : {}), ...(folderId ? { folderId } : {}) }
     })
     if (closed.length === 0) return
-    const sent = closed.flatMap(({ chatId, pinned }) => [
-      ...(pinned ? [send({ kind: "setDialogPinned", chatId, pinned: false }, "unpin the chat")] : []),
-      send({ kind: "setDialogOpen", chatId, open: false }, "close the chat"),
-    ])
     this.#remember({ closed, sent: Promise.all(sent) })
+  }
+
+  /** Take a folder away and close the chats in it. */
+  closeFolder(folder: FolderRow, chatIds: readonly ChatID[]): void {
+    const sent = this.#options.send({ kind: "deleteFolder", folderId: folder.id, closeChats: true }, "close the folder")
+    const entry: Entry = { folder, chatIds, sent }
+    this.#remember(entry)
+    void sent.then((first) => first.status !== "accepted" && this.#forget(entry))
   }
 
   /** Archive a chat. `onArchived` gets what takes it back, once it is archived here. */
@@ -103,25 +99,6 @@ export class ClosedChats {
     return this.#undoing
   }
 
-  /** Below the nearest one that was above it, and above what comes after that one now. */
-  #gap({ above, below }: NonNullable<ClosedChat["place"]>, pinned: boolean): { after?: ChatID | undefined; before?: ChatID | undefined } {
-    const { dialog, lane } = this.#options
-    const listed = lane?.(pinned)
-    if (listed) {
-      const after = above.findLast((id) => listed.includes(id))
-      return { after, before: listed[after === undefined ? 0 : listed.indexOf(after) + 1] }
-    }
-    // Another list shows: by the orders of those that were around it.
-    const orderOf = (id: ChatID) => {
-      const row = dialog(id)
-      return row && (row.pinned === true) === pinned && (pinned || row.open) ? (pinned ? row.pinnedOrder : row.order) : undefined
-    }
-    const after = above.findLast((id) => orderOf(id) !== undefined)
-    const from = after === undefined ? "" : orderOf(after)!
-    const next = [...above, ...below].filter((id) => (orderOf(id) ?? "") > from)
-    return { after, before: next.sort((left, right) => (orderOf(left)! < orderOf(right)! ? -1 : 1))[0] }
-  }
-
   async #takeBack(entry: Entry): Promise<void> {
     const { dialog, send } = this.#options
     await entry.sent
@@ -129,19 +106,20 @@ export class ClosedChats {
       if (dialog(entry.archived)?.archived) void send({ kind: "setDialogArchived", chatId: entry.archived, archived: false }, "unarchive the chat")
       return
     }
-    for (const { chatId, pinned, place } of entry.closed) {
+    // One opened again since is where the person put it.
+    const isClosed = (chatId: ChatID) => {
       const row = dialog(chatId)
-      // Opened again since: it is where the person put it.
-      if (!row || row.open || row.pinned) continue
-      if (place) {
-        const { after, before } = this.#gap(place, pinned)
-        const moved = await this.#options.try({
-          kind: "moveDialog", chatId, pinned, ...(after === undefined ? {} : { after }), ...(before === undefined ? {} : { before }),
-        })
-        if (moved.status === "accepted") continue
-      }
-      // No such place any more, or not known: at the top, as a chat that is opened.
-      void send(pinned ? { kind: "setDialogPinned", chatId, pinned: true } : { kind: "setDialogOpen", chatId, open: true }, "reopen the chat")
+      return row !== undefined && !row.open && !row.pinned
     }
+    if ("folder" in entry) {
+      const { title, emoji, order, pinnedOrder } = entry.folder
+      const place = { order, ...(pinnedOrder ? { pinnedOrder } : {}) }
+      const chatIds = entry.chatIds.filter(isClosed)
+      const made = await send({ kind: "createFolder", chatIds, ...(title ? { title } : {}), ...(emoji ? { emoji } : {}), place }, "reopen the folder")
+      // Not without a connection: it can be tried again.
+      if (made.status === "rejected" && made.retryable) this.#remember(entry)
+      return
+    }
+    for (const closed of entry.closed) if (isClosed(closed.chatId)) void send({ kind: "restoreDialog", ...closed }, "reopen the chat")
   }
 }

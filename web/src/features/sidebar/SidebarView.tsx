@@ -45,6 +45,8 @@ export type SidebarViewProps = {
   onRetry?: () => void
   /** Row actions for the context menu. Without it, secondary click shows the browser's menu. */
   actions?: SidebarActions
+  /** The same for a folder's row. */
+  folderActions?: SidebarCallbacks["folderActions"]
   /**
    * Who is composing in each row's chat: a signal per item, or undefined.
    * `(item) => activityIndex.forChat(item.chatId)` with the typing feature's
@@ -55,7 +57,7 @@ export type SidebarViewProps = {
   onNewThread?: () => void
   /** After a row opened its chat. Focus stays in the list unless this moves it. */
   onOpened?: (event: SidebarOpenEvent) => void
-  /** Put a chat somewhere else: its row was dragged there. False when refused. Without it rows cannot be dragged. */
+  /** Put a chat or a folder somewhere else: its row was dragged there. False when refused. Without it rows cannot be dragged. */
   onMove?: SidebarCallbacks["onMove"]
   /** Replace the modifier-to-intent map (`openIntentFor`). */
   openIntent?: OpenIntentMap
@@ -76,6 +78,9 @@ export function SidebarView(props: SidebarViewProps) {
   const callbacks: SidebarCallbacks = {
     get actions() {
       return untrack(() => props.actions)
+    },
+    get folderActions() {
+      return untrack(() => props.folderActions)
     },
     get typingFor() {
       return untrack(() => props.typingFor)

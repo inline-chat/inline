@@ -21,9 +21,10 @@ import { FOCUS_REGION_ATTRIBUTE } from "./focus"
 import { BackIcon, BellIcon, ChevronIcon, GearIcon, PlusIcon, SearchIcon, SidebarIcon } from "./icons"
 import { SidebarView } from "../features/sidebar"
 import { modeLabels, switchModes } from "../features/sidebar/labels"
+import { FolderDialog } from "../features/sidebar/FolderDialog"
 import { openChatsMenu } from "../features/sidebar/open-chats-menu"
 import type { PaneId } from "@inline/view"
-import { sidebarRowActions } from "@inline/view/features"
+import { sidebarChatActions, sidebarFolderActions } from "@inline/view/features"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
 import { SpacePicker } from "./SpacePicker"
@@ -62,7 +63,8 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           ready={props.shell.sidebarReady}
           failed={props.shell.sidebarFailed}
           onRetry={() => void props.shell.session.retrySync()}
-          actions={(item) => sidebarRowActions(props.shell.session.actions, item)}
+          actions={(item) => sidebarChatActions(props.shell.session.actions, props.shell.session.sidebar, item)}
+          folderActions={(folder) => sidebarFolderActions(props.shell.session.actions, props.shell.session.sidebar, folder)}
           typingFor={props.shell.typingFor}
           handle={props.shell.sidebarHandle}
           density={props.services.appearance.sidebarItemSize.get()}
@@ -73,6 +75,7 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
         />
       </div>
       <SidebarStatus shell={props.shell} />
+      <FolderDialog editor={props.shell.folderEditor} />
       <Footer services={props.services} shell={props.shell} />
     </nav>
   )
@@ -121,6 +124,12 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
           checked: appearance.sidebarItemSize.get() === size,
           onSelect: () => appearance.setSidebarItemSize(size),
         })),
+        ...(sidebar.hasFolders.get()
+          ? [
+              { type: "separator" as const, id: "folder" },
+              { type: "item" as const, id: "newFolder", label: "New Folder…", onSelect: () => props.shell.folderEditor.create() },
+            ]
+          : []),
         ...openChatsMenu(props.shell.session, (request) => props.shell.messageActions.ask(request)),
       ],
     })

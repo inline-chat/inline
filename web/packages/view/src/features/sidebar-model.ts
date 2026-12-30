@@ -4,7 +4,9 @@
  * one row and a change in order re-renders no row.
  *
  * The core orders the list (feature-map rules 6 and 7); this model never
- * reorders it. The `sidebar` query carries, with each dialog, every row its
+ * reorders it. The inbox is a tree: a folder has its chats below it, a chat
+ * its reply threads. Which of them are closed is this device's own, and `rows`
+ * leaves out what is under those. The `sidebar` query carries, with each dialog, every row its
  * item reads (chat, peer, last message and its sender, draft, space, parent
  * chat), so every item has its preview from the first result.
  */
@@ -16,10 +18,12 @@ import {
   type CoreEndpoint,
   type DialogRow,
   type DraftRow,
+  type FolderRow,
   type MessageRow,
   type QueryDescriptor,
   type Revision,
   type RowKey,
+  type SidebarNeighbor,
   type SubId,
   type UserRow,
 } from "@inline/core-protocol"
@@ -34,6 +38,7 @@ import {
   signal,
   untracked,
   type ReadSignal,
+  type Signal,
   type StoreClient,
   type SubscriptionHandle,
 } from "@inline/reactive"
@@ -110,8 +115,51 @@ export type SidebarMenuItem = Pick<
   "chatId" | "peerUserId" | "hasUnread" | "unreadMentionCount" | "unreadReactionCount" | "pinned" | "selected" | "open" | "archived" | "temporary" | "followMode" | "notificationMode"
 >
 
-/** Where a chat dragged in the sidebar goes: among the pinned chats or the others, below `after` and above `before` (none at an end). */
-export type SidebarPlace = { readonly pinned: boolean; readonly after?: ChatID; readonly before?: ChatID }
+/** What waits for you in the chats under a closed row. */
+export type SidebarHidden = Pick<SidebarItem, "prominent" | "unreadMentionCount" | "unreadReactionCount"> & {
+  /** How many of them have unread. */
+  readonly unread: number
+}
+
+/** Where a row stands. */
+export type SidebarNode = {
+  /** How many rows it is under. */
+  readonly depth: number
+  /** The row it is directly under: a folder, or the chat of a reply thread. */
+  readonly parent?: RowKey
+  /** Whether the rows under it show. Absent when there are none. */
+  readonly expanded?: boolean
+  /** Of a closed row. */
+  readonly hidden?: SidebarHidden
+}
+
+/** A folder's row. */
+export type SidebarFolder = {
+  readonly key: RowKey
+  readonly id: string
+  readonly title: string
+  readonly emoji?: string
+  readonly pinned: boolean
+  /** How many chats are in it. */
+  readonly count: number
+}
+
+/** What a folder is called until it has a name (the Mac's). */
+export const NEW_FOLDER_TITLE = "New Folder"
+
+/**
+ * Where a chat or a folder goes in the sidebar: among the pinned rows or the others, or in a folder, below `after` and
+ * above `before` (none at an end; at a folder's end without both).
+ */
+export type SidebarPlace = {
+  readonly pinned: boolean
+  readonly folderId?: string
+  readonly after?: SidebarNeighbor
+  readonly before?: SidebarNeighbor
+}
+
+/** The folders a chat's menu has: the one it is in, and those it can go to. */
+export type SidebarFolderChoice = { readonly current?: SidebarFolder; readonly others: readonly SidebarFolder[] }
 
 /**
  * Whether a chat's unread is prominent (Mac
@@ -155,6 +203,10 @@ export type SidebarModelOptions = {
   readonly hooks?: SidebarHooks
   /** Start loading a chat that is likely to be opened next. */
   readonly warm?: (chatId: ChatID) => void
+  /** The rows that are closed, as `onClosed` last gave them. */
+  readonly closed?: readonly string[]
+  /** A row was opened or closed: keep these for the next start. */
+  readonly onClosed?: (closed: readonly RowKey[]) => void
   /** Item computeds kept for keys no longer listed before the cache is pruned. Default 64. */
   readonly itemCacheSlack?: number
   /**
@@ -177,13 +229,16 @@ export class SidebarModel {
   /** The space whose chats are listed; undefined for Home, which has every chat. */
   readonly space: ReadSignal<SpaceID | undefined>
   /**
-   * Ordered item keys (dialog row keys), in the core's order. After
-   * `setMode` or `setSpace`, the previous list until the core answers the new one.
+   * The chats' item keys (dialog row keys), in the core's order, closed away or
+   * not. After `setMode` or `setSpace`, the previous list until the core
+   * answers the new one.
    */
   readonly items: ReadSignal<readonly RowKey[]>
+  /** The rows that show, chats and folders, in order: without what is under a closed one. `node` has where each stands. */
+  readonly rows: ReadSignal<readonly RowKey[]>
   /** The mode of the list in `items`: after `setMode` the previous one, while its list is held. */
   readonly listMode: ReadSignal<SidebarMode>
-  /** How many chats at the top of `items` are pinned. */
+  /** How many rows at the top of `rows` are pinned, or under one that is. */
   readonly pinnedCount: ReadSignal<number>
   /**
    * True when `items` is the current mode's list as the core answered it (or
@@ -208,14 +263,8 @@ export class SidebarModel {
   /** For the app badge (Mac `Dialog.appBadgeSQL`): prominent unread chats, and any with a mention or reply not seen, muted or not. */
   readonly badgeCount: ReadSignal<number>
   readonly canSelectAdjacent: ReadSignal<boolean>
-  /** The inbox's pinned chats, or its other open ones, in order; undefined while another mode is listed. Read without following. */
-  readonly lane = (pinned: boolean): readonly ChatID[] | undefined => {
-    if (this.listMode.peek() !== "inbox") return undefined
-    return this.items.peek().flatMap((key) => {
-      const dialog = this.#client.store.peekRow(key) as DialogRow | undefined
-      return dialog && dialog.pinned === pinned && (pinned || dialog.open) ? [dialog.chatId] : []
-    })
-  }
+  /** Whether the list on screen has folders: the open chats of every space do. */
+  readonly hasFolders: ReadSignal<boolean> = computed(() => this.listMode.get() === "inbox" && this.space.get() === undefined)
   /** Dialog rows by chat, for models that need a chat's dialog (unread count, read marker). */
   readonly dialogByChat: ReadSignal<ReadonlyMap<ChatID, RowKey>>
 
@@ -231,7 +280,14 @@ export class SidebarModel {
   /** The revision of the first core message that carried each sub's list. */
   readonly #answered = signal<ReadonlyMap<SubId, Revision>>(new Map())
   readonly #hasCore: boolean
+  readonly #tree: ReadSignal<Tree>
+  /** What is under each row, at any depth, in order. */
+  readonly #under: ReadSignal<ReadonlyMap<RowKey, readonly RowKey[]>>
+  readonly #closed: Signal<ReadonlySet<RowKey>>
+  readonly #onClosed: SidebarModelOptions["onClosed"]
   readonly #itemCache = new Map<RowKey, ReadSignal<SidebarItem | undefined>>()
+  readonly #nodeCache = new Map<RowKey, ReadSignal<SidebarNode | undefined>>()
+  readonly #folderCache = new Map<RowKey, ReadSignal<SidebarFolder | undefined>>()
   readonly #unreadCache = new Map<RowKey, ReadSignal<Unread | undefined>>()
   readonly #slack: number
   readonly #subscribeQuery: (query: QueryDescriptor) => SubscriptionHandle
@@ -243,6 +299,8 @@ export class SidebarModel {
     this.#workspace = options.workspace
     this.#hooks = options.hooks ?? {}
     this.#warm = options.warm
+    this.#closed = signal<ReadonlySet<RowKey>>(new Set((options.closed ?? []) as readonly RowKey[]))
+    this.#onClosed = options.onClosed
     this.#slack = options.itemCacheSlack ?? 64
     this.#subscribeQuery = options.subscribe ?? ((query) => options.client.subscribe(query))
     this.#hasCore = options.core !== undefined
@@ -261,14 +319,19 @@ export class SidebarModel {
     this.#handle = signal<SubscriptionHandle>(this.#subscribe())
     this.ready = computed(() => this.#isAnswered(this.#handle.get()))
     this.selectedChatId = computed(() => destinationChatId(this.#workspace.focusedDestination.get()))
-    const listed = computed(
+    /** The list on screen: the current one, or the one held. */
+    const shown = computed(() => {
+      const current = this.#handle.get()
+      const previous = this.#previous.get()
+      return previous && !this.#isAnswered(current) ? previous : current
+    })
+    const listed = computed(() => shown.get().list.get(), { equals: sameKeys })
+    const parents = computed(
       () => {
-        const current = this.#handle.get()
-        const previous = this.#previous.get()
-        if (previous && !this.#isAnswered(current)) return previous.list.get()
-        return current.list.get()
+        const resource = shown.get().resource.get()
+        return resource?.kind === "sidebar" ? resource.parents : noParents
       },
-      { equals: sameKeys },
+      { equals: plainEqual },
     )
     this.listMode = computed(() => {
       const previous = this.#previous.get()
@@ -279,17 +342,18 @@ export class SidebarModel {
       const previous = this.#previous.get()
       return previous && !this.#isAnswered(this.#handle.get()) ? spaceOf(previous) : this.#space.get()
     })
-    this.pinnedCount = computed(() => {
-      const keys = listed.get()
-      const isPinned = (key: RowKey | undefined) =>
-        key !== undefined && (this.#client.store.rowByKey(key).get() as DialogRow | undefined)?.pinned === true
+    /** How many of `keys`, from the top, are pinned or under a row that is. */
+    const pinnedOf = (keys: readonly RowKey[], above: Tree["parents"]) => {
       let count = 0
-      while (isPinned(keys[count])) count += 1
+      for (const key of keys) {
+        if (above[key] === undefined && !this.#isPinned(key)) break
+        count += 1
+      }
       return count
-    })
+    }
     // Rule 7: the inbox also shows the selected chat when it is not open or
-    // pinned, as a temporary row above the open ones (Mac `makeTemporaryItems`):
-    // in a space, only a chat of that space.
+    // pinned, as a temporary row above the open ones (Mac `makeTemporaryItems`),
+    // or below its chat's other threads: in a space, only a chat of that space.
     const temporaryKey = computed(() => {
       if (this.listMode.get() !== "inbox") return undefined
       const chatId = this.selectedChatId.get()
@@ -303,17 +367,47 @@ export class SidebarModel {
       if (space !== undefined && (dialog.spaceId ?? chat.spaceId) !== space) return undefined
       return key
     })
-    this.items = computed(
+    this.#tree = computed(
       () => {
         const keys = listed.get()
+        const above = parents.get()
         const extra = temporaryKey.get()
-        if (extra === undefined || keys.includes(extra)) return keys
-        const pinned = this.pinnedCount.get()
-        return [...keys.slice(0, pinned), extra, ...keys.slice(pinned)]
+        if (extra === undefined || keys.includes(extra)) return { keys, parents: above }
+        const parent = this.#chatAbove(extra)
+        if (parent === undefined || !keys.includes(parent)) {
+          const pinned = pinnedOf(keys, above)
+          return { keys: [...keys.slice(0, pinned), extra, ...keys.slice(pinned)], parents: above }
+        }
+        let end = keys.indexOf(parent) + 1
+        while (end < keys.length && isUnder(keys[end]!, parent, above)) end += 1
+        return { keys: [...keys.slice(0, end), extra, ...keys.slice(end)], parents: { ...above, [extra]: parent } }
+      },
+      { equals: (a, b) => sameKeys(a.keys, b.keys) && plainEqual(a.parents, b.parents) },
+    )
+    this.#under = computed(() => {
+      const { keys, parents } = this.#tree.get()
+      const under = new Map<RowKey, RowKey[]>(keys.map((key) => [key, []]))
+      for (const key of keys) for (let above = parents[key]; above !== undefined; above = parents[above]) under.get(above)?.push(key)
+      return under
+    })
+    this.items = computed(() => this.#tree.get().keys.filter(isChatKey), { equals: sameKeys })
+    this.rows = computed(
+      () => {
+        const { keys, parents } = this.#tree.get()
+        const closed = this.#closed.get()
+        if (closed.size === 0) return keys
+        const hidden = new Set<RowKey>()
+        return keys.filter((key) => {
+          const parent = parents[key]
+          if (parent === undefined || !(closed.has(parent) || hidden.has(parent))) return true
+          hidden.add(key)
+          return false
+        })
       },
       { equals: sameKeys },
     )
-    this.canSelectAdjacent = computed(() => this.items.get().length > 0)
+    this.pinnedCount = computed(() => pinnedOf(this.rows.get(), this.#tree.get().parents))
+    this.canSelectAdjacent = computed(() => this.rows.get().some(isChatKey))
     this.prominentUnread = computed(
       () => {
         const keys: RowKey[] = []
@@ -354,6 +448,158 @@ export class SidebarModel {
         })
       }),
     )
+    // A chat that is opened shows, whatever was closed around it. The one it starts with leaves the rows as they were.
+    let opened = untracked(() => this.selectedChatId.get())
+    this.#disposers.push(
+      effect(() => {
+        const chatId = this.selectedChatId.get()
+        if (chatId === opened) return
+        const key = chatId === undefined ? undefined : this.dialogByChat.get().get(chatId)
+        // Its row is still to come.
+        if (chatId !== undefined && key === undefined) return
+        opened = chatId
+        if (key !== undefined) untracked(() => this.#showRow(key))
+      }),
+    )
+  }
+
+  /** Where the row of `key` stands. One signal per key, which changes only when that does. */
+  node(key: RowKey): ReadSignal<SidebarNode | undefined> {
+    let node = this.#nodeCache.get(key)
+    if (!node) {
+      this.#pruneItems()
+      node = computed(() => this.#nodeOf(key), { equals: plainEqual })
+      this.#nodeCache.set(key, node)
+    }
+    return node
+  }
+
+  /** The folder of `key`, when it is one. */
+  folder(key: RowKey): ReadSignal<SidebarFolder | undefined> {
+    let folder = this.#folderCache.get(key)
+    if (!folder) {
+      this.#pruneItems()
+      folder = computed(
+        () => {
+          const row = isChatKey(key) ? undefined : (this.#client.store.rowByKey(key).get() as FolderRow | undefined)
+          if (!row) return undefined
+          const { parents } = this.#tree.get()
+          const count = Object.values(parents).filter((parent) => parent === key).length
+          return { key, id: row.id, title: row.title ?? NEW_FOLDER_TITLE, ...(row.emoji ? { emoji: row.emoji } : {}), pinned: row.pinnedOrder !== undefined, count }
+        },
+        { equals: plainEqual },
+      )
+      this.#folderCache.set(key, folder)
+    }
+    return folder
+  }
+
+  /** Whether a row is in the pinned part: pinned, or under a row that is. */
+  amongPinned(key: RowKey): boolean {
+    const { parents } = this.#tree.get()
+    let root = key
+    for (let above = parents[key]; above !== undefined; above = parents[above]) root = above
+    return this.#isPinned(root)
+  }
+
+  /** The chats directly in a folder, in order. Read without following. */
+  chatsIn(folderKey: RowKey): readonly ChatID[] {
+    const { keys, parents } = this.#tree.peek()
+    return keys.filter((key) => parents[key] === folderKey).flatMap((key) => this.#chatIdOf(key) ?? [])
+  }
+
+  /** Every chat under a row, at any depth. Read without following. */
+  under(key: RowKey): readonly SidebarItem[] {
+    return (this.#under.peek().get(key) ?? []).flatMap((other) => this.item(other).peek() ?? [])
+  }
+
+  /** For a chat's menu: undefined where the list has no folders, a space's and the lists of all chats. Read without following. */
+  foldersFor(key: RowKey): SidebarFolderChoice | undefined {
+    if (!this.hasFolders.peek()) return undefined
+    const { keys, parents } = this.#tree.peek()
+    const folders = keys.flatMap((other) => this.folder(other).peek() ?? [])
+    const current = folders.find((folder) => folder.key === parents[key])
+    return { ...(current ? { current } : {}), others: folders.filter((folder) => folder !== current) }
+  }
+
+  /** Where a chat goes that is taken out of a folder: right below it, or on top of the open chats when it is pinned. */
+  placeOutOf(folder: SidebarFolder): SidebarPlace {
+    const { keys, parents } = this.#tree.peek()
+    const roots = untracked(() => keys.filter((key) => parents[key] === undefined && !this.#isPinned(key) && this.item(key).peek()?.temporary !== true))
+    const next = roots[roots.indexOf(folder.key) + 1]
+    const below = next === undefined ? undefined : (this.folder(next).peek() ?? this.#chatIdOf(next))
+    return {
+      pinned: false,
+      ...(folder.pinned ? {} : { after: { folderId: folder.id } }),
+      ...(below === undefined ? {} : { before: typeof below === "string" ? below : { folderId: below.id } }),
+    }
+  }
+
+  /** Show or hide what is under a row. */
+  setExpanded(key: RowKey, expanded: boolean): void {
+    this.#setClosed([key], !expanded)
+  }
+
+  #setClosed(keys: readonly RowKey[], closed: boolean): void {
+    const next = new Set(this.#closed.peek())
+    for (const key of keys) {
+      if (closed) next.add(key)
+      else next.delete(key)
+    }
+    if (next.size === this.#closed.peek().size) return
+    this.#closed.set(next)
+    this.#onClosed?.([...next])
+  }
+
+  /** Open every row that `key` is under. */
+  #showRow(key: RowKey): void {
+    const { parents } = this.#tree.peek()
+    const above: RowKey[] = []
+    for (let parent = parents[key]; parent !== undefined; parent = parents[parent]) above.push(parent)
+    this.#setClosed(above, false)
+  }
+
+  #isPinned(key: RowKey): boolean {
+    const row = this.#client.store.rowByKey(key).get() as DialogRow | FolderRow | undefined
+    return row?.kind === "folder" ? row.pinnedOrder !== undefined : row?.pinned === true
+  }
+
+  /** The row of the chat a thread is in. */
+  #chatAbove(key: RowKey): RowKey | undefined {
+    const store = this.#client.store
+    const chatId = (store.rowByKey(key).get() as DialogRow | undefined)?.chatId
+    const parentId = chatId === undefined ? undefined : store.row("chat", chatId).get()?.parentChatId
+    const dialogId = parentId === undefined ? undefined : store.row("chat", parentId).get()?.dialogId
+    return dialogId === undefined ? undefined : rowKey("dialog", dialogId)
+  }
+
+  #nodeOf(key: RowKey): SidebarNode | undefined {
+    const { parents } = this.#tree.get()
+    const under = this.#under.get().get(key)
+    if (!under) return undefined
+    const parent = parents[key]
+    let depth = 0
+    for (let above = parent; above !== undefined; above = parents[above]) depth += 1
+    const expanded = under.length === 0 ? undefined : !this.#closed.get().has(key)
+    return {
+      depth,
+      ...(parent === undefined ? {} : { parent }),
+      ...(expanded === undefined ? {} : { expanded }),
+      ...(expanded === false ? { hidden: this.#hiddenIn(under) } : {}),
+    }
+  }
+
+  #hiddenIn(keys: readonly RowKey[]): SidebarHidden {
+    let [unread, unreadMentionCount, unreadReactionCount, prominent] = [0, 0, 0, false]
+    for (const key of keys) {
+      const dialog = this.#client.store.rowByKey(key).get() as DialogRow | undefined
+      if (!dialog) continue
+      if (dialog.unreadCount > 0 || dialog.unreadMark) unread += 1
+      if (this.#unreadOf(key).get() === "prominent") prominent = true
+      unreadMentionCount += dialog.unreadMentionsCount ?? 0
+      unreadReactionCount += dialog.unreadReactionsCount ?? 0
+    }
+    return { unread, prominent, unreadMentionCount, unreadReactionCount }
   }
 
   /**
@@ -362,6 +608,7 @@ export class SidebarModel {
    * shows changed.
    */
   item(key: RowKey): ReadSignal<SidebarItem | undefined> {
+    if (!isChatKey(key)) return NO_ITEM
     let item = this.#itemCache.get(key)
     if (!item) {
       this.#pruneItems()
@@ -399,25 +646,23 @@ export class SidebarModel {
 
   /**
    * Select the previous (-1) or next (1) chat in the sidebar's order (the
-   * navigation commands). With nothing selected, next opens the first chat
-   * and previous the last. Stops at the ends, as the Mac app does.
+   * navigation commands), of those that show. With nothing selected, next
+   * opens the first chat and previous the last. Stops at the ends, as the Mac
+   * app does.
    */
   selectAdjacent(direction: -1 | 1): boolean {
-    const keys = this.items.peek()
-    if (keys.length === 0) return false
+    const rows = this.rows.peek()
     const selected = this.selectedChatId.peek()
-    const index = selected === undefined ? -1 : keys.findIndex((key) => this.#chatIdOf(key) === selected)
-    let next: number
-    if (index === -1) next = direction === 1 ? 0 : keys.length - 1
-    else next = index + direction
-    if (next < 0 || next >= keys.length) return false
-    const key = keys[next]
-    if (key === undefined) return false
-    const chatId = this.#chatIdOf(key)
+    let from = selected === undefined ? undefined : this.dialogByChat.peek().get(selected)
+    const { parents } = this.#tree.peek()
+    // From a chat that is closed away: from the row it is in.
+    while (from !== undefined && !rows.includes(from)) from = parents[from]
+    const at = from === undefined ? (direction === 1 ? -1 : rows.length) : rows.indexOf(from)
+    const [next, after] = (direction === 1 ? rows.slice(at + 1) : rows.slice(0, at).reverse()).filter(isChatKey)
+    const chatId = next === undefined ? undefined : this.#chatIdOf(next)
     if (chatId === undefined) return false
     this.#workspace.open({ kind: "chat", chatId })
     // Stepping through the list: the one after it is likely next.
-    const after = keys[next + direction]
     if (after !== undefined) this.warm(after)
     return true
   }
@@ -500,6 +745,8 @@ export class SidebarModel {
     this.#handle.peek().unsubscribe()
     this.#itemCache.clear()
     this.#unreadCache.clear()
+    this.#nodeCache.clear()
+    this.#folderCache.clear()
   }
 
   #subscribe(): SubscriptionHandle {
@@ -535,11 +782,11 @@ export class SidebarModel {
   }
 
   #pruneItems() {
-    const keys = this.items.peek()
-    if (this.#itemCache.size <= keys.length + this.#slack && this.#unreadCache.size <= keys.length + this.#slack) return
+    const { keys } = this.#tree.peek()
+    const caches: Map<RowKey, unknown>[] = [this.#itemCache, this.#unreadCache, this.#nodeCache, this.#folderCache]
+    if (caches.every((cache) => cache.size <= keys.length + this.#slack)) return
     const live = new Set(keys)
-    for (const key of this.#itemCache.keys()) if (!live.has(key)) this.#itemCache.delete(key)
-    for (const key of this.#unreadCache.keys()) if (!live.has(key)) this.#unreadCache.delete(key)
+    for (const cache of caches) for (const key of cache.keys()) if (!live.has(key)) cache.delete(key)
   }
 
   /** What of one item asks for attention: its dialog and chat only, never the selection. */
@@ -615,6 +862,20 @@ export class SidebarModel {
       { equals: plainEqual },
     )
   }
+}
+
+/** The list on screen, with what each nested row is directly under. */
+type Tree = { readonly keys: readonly RowKey[]; readonly parents: Readonly<Record<RowKey, RowKey>> }
+
+const noParents: Tree["parents"] = {}
+
+const isChatKey = (key: RowKey) => key.startsWith("dialog:")
+const NO_ITEM: ReadSignal<undefined> = computed(() => undefined)
+
+/** Whether `key` is under `row`, directly or not. */
+const isUnder = (key: RowKey, row: RowKey, parents: Tree["parents"]): boolean => {
+  for (let above = parents[key]; above !== undefined; above = parents[above]) if (above === row) return true
+  return false
 }
 
 const sameEntries = <K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>): boolean => {

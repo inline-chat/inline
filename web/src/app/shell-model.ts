@@ -45,6 +45,7 @@ import { type HeldTyping, holdTyping } from "../features/composer/hold-typing"
 import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import type { ChatCandidate } from "@inline/view/quick-search"
+import { FolderEditor } from "../features/sidebar/folder-editor"
 import { SidebarHandle } from "../features/sidebar/handle"
 import type { SidebarTypingSource } from "../features/sidebar/activity"
 import type { SidebarOpenEvent } from "../features/sidebar/sidebar-controller"
@@ -192,6 +193,8 @@ export class ShellModel {
   readonly emoji: SessionEmoji
   /** Who composers can `@` besides the people of their chat. Nothing is asked for before the first `@`. */
   readonly mentionPeople: MentionPeople
+  /** Names a folder in the sidebar. */
+  readonly folderEditor: FolderEditor
   /** The emoji table once loaded (reaction chips' names, `MessageRowContext.emojiEngine`); undefined before. */
   readonly emojiEngine: ReadSignal<EmojiEngine | undefined>
   /** Who is composing in each chat, for the sidebar's rows: one `composeActions` subscription for the session. */
@@ -256,6 +259,7 @@ export class ShellModel {
     this.sidebarFailed = computed(() => coreResource.get()?.firstLoad === "failed")
     this.emoji = createSessionEmoji(options.session.userId, storage)
     this.emojiEngine = this.emoji.services.loader.engine
+    this.folderEditor = new FolderEditor(options.session, this.emoji.services)
     this.mentionPeople = new MentionPeople(options.session)
     this.composeActivity = createComposeActivityIndex({ client: options.session.client })
     this.typingFor = (item) => this.composeActivity.forChat(item.chatId)
@@ -273,6 +277,7 @@ export class ShellModel {
         this.renaming.set(chatId)
         this.session.workspace.open({ kind: "chatInfo", chatId })
       },
+      editFolder: (folder, emoji) => this.folderEditor.edit(folder, emoji),
       ...(doc
         ? {
             isTextSelected: () => {
@@ -803,6 +808,7 @@ export class ShellModel {
     this.#quickSearch.set(undefined)
     this.messageActions.dispose()
     this.composeActivity.dispose()
+    this.folderEditor.dispose()
     this.mentionPeople.dispose()
     this.mediaViewer?.dispose()
     this.attachments.dispose()

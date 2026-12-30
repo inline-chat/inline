@@ -25,6 +25,27 @@ export function HeartIcon(props: IconProps) {
   )
 }
 
+/** A folder without an emoji (Mac `folder.fill`). */
+export function FolderIcon(props: IconProps) {
+  return (
+    <svg width={props.size ?? 16} height={props.size ?? 16} viewBox="0 0 16 16" aria-hidden="true" {...stylex.attrs(props.style)}>
+      <path
+        fill="currentColor"
+        d="M1.2 4.3c0-1 .8-1.8 1.8-1.8h2.7c.5 0 .9.2 1.3.5l.8.7c.2.2.5.3.8.3H13c1 0 1.8.8 1.8 1.8v.1H1.2zM1.2 6.9h13.6v4.8c0 1-.8 1.8-1.8 1.8H3c-1 0-1.8-.8-1.8-1.8z"
+      />
+    </svg>
+  )
+}
+
+/** Shows or hides what is under a row (Mac `chevron.right`, bold). */
+export function DisclosureIcon(props: IconProps) {
+  return (
+    <svg width={props.size ?? 8} height={props.size ?? 8} viewBox="0 0 8 8" aria-hidden="true" {...stylex.attrs(props.style)}>
+      <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M2.7 1.2 5.6 4 2.7 6.8" />
+    </svg>
+  )
+}
+
 /** A square with a pencil, for "New thread" (Mac `square.and.pencil`). */
 export function NewThreadIcon(props: IconProps) {
   return (

@@ -5,7 +5,7 @@
  * unread below) and the commands (keys, typeahead, open, mode).
  */
 
-import type { ChatRow, DialogRow, QueryDescriptor, Row, RowKey, SubId, UserRow } from "@inline/core-protocol"
+import type { ChatRow, DialogRow, FolderRow, QueryDescriptor, Row, RowKey, SubId, UserRow } from "@inline/core-protocol"
 import { rowKeyOf } from "@inline/core-protocol"
 import type { ChatID, DialogID, UserID } from "@inline/ids"
 import { computed, createScheduler, createStoreClient, effect, manualTime, signal, type ReadSignal } from "@inline/reactive"
@@ -76,7 +76,7 @@ const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean>; newThre
     })
     time.frame()
   }
-  return { time, endpoint, client, workspace, model, controller, ready, clock, handle, deliver }
+  return { time, endpoint, client, workspace, model, controller, ready, clock, handle, sub, deliver }
 }
 
 /** N dialogs with chats; every third one a prominent DM with unread. */
@@ -330,6 +330,93 @@ describe("SidebarController", () => {
     s.clock.advance(600)
     s.controller.handleKeyDown(press("t").event)
     expect(s.controller.currentKey.peek()).toBe(keyOf(2501))
+  })
+
+  describe("with a folder and a thread", () => {
+    const A = "folder:9" as RowKey
+    /** 1; folder "Zebra" with 2 and 3; 4 with its thread 5; 6. */
+    const setupTree = () => {
+      const s = setup()
+      const folder: FolderRow = { kind: "folder", id: "9", title: "Zebra", order: "a" }
+      const sub = s.sub((query) => query.kind === "sidebar" && query.mode === "inbox")
+      const chats = [1, 2, 3, 4, 5, 6].map((n) => dialog(n, { peerUserId: uid(n), unreadCount: n === 3 ? 1 : 0 }))
+      s.endpoint.patch({
+        rows: upserts([folder, ...chats, ...chats.map((_, index) => chat(index + 1))]),
+        lists: [{ sub, op: "replace", keys: [keyOf(1), A, keyOf(2), keyOf(3), keyOf(4), keyOf(5), keyOf(6)] }],
+        resources: [{ sub, value: { kind: "sidebar", parents: { [keyOf(2)]: A, [keyOf(3)]: A, [keyOf(5)]: keyOf(4) } } }],
+      })
+      s.time.frame()
+      const type = (...keys: string[]) => {
+        for (const key of keys) s.controller.handleKeyDown(press(key).event)
+        return s.controller.currentKey.peek()
+      }
+      const chosen = () => s.workspace.focusedDestination.peek()
+      return { ...s, type, chosen, rows: () => s.controller.windowKeys.peek() }
+    }
+
+    it("goes in and out of it with Right and Left, closing and opening it", () => {
+      const s = setupTree()
+      expect(s.type("ArrowDown", "ArrowRight")).toBe(keyOf(2))
+      expect(s.type("ArrowDown", "ArrowLeft")).toBe(A)
+      expect(s.rows()).toHaveLength(7)
+      expect(s.type("ArrowLeft")).toBe(A)
+      expect(s.rows()).toEqual([keyOf(1), A, keyOf(4), keyOf(5), keyOf(6)])
+      expect(s.type("ArrowRight")).toBe(A)
+      expect(s.rows()).toHaveLength(7)
+      expect(s.type("End", "ArrowRight")).toBe(keyOf(6))
+      expect(s.type("ArrowLeft")).toBe(keyOf(6))
+    })
+
+    it("opens and closes with Enter, where a chat is chosen", () => {
+      const s = setupTree()
+      s.type("ArrowDown", "Enter")
+      expect(s.rows()).toHaveLength(5)
+      expect(s.chosen().kind).not.toBe("chat")
+      s.type("ArrowDown", "Enter")
+      expect(s.chosen()).toEqual({ kind: "chat", chatId: cid(4) })
+      expect(s.rows()).toHaveLength(5)
+    })
+
+    it("keeps the current row on the folder when its chats are hidden", () => {
+      const s = setupTree()
+      s.type("ArrowDown", "ArrowDown", "ArrowDown")
+      expect(s.controller.currentKey.peek()).toBe(keyOf(3))
+      s.controller.toggle(A)
+      s.time.frame()
+      expect(s.controller.currentKey.peek()).toBe(A)
+    })
+
+    it("finds a folder by its name", () => {
+      const s = setupTree()
+      expect(s.type("z", "e")).toBe(A)
+    })
+
+    it("has the folder's own menu, and none without one", () => {
+      const s = setupTree()
+      expect(s.controller.targetMenu(A)).toBe(false)
+      const picked: string[] = []
+      s.controller.setCallbacks({
+        actions: (item) => basicActions(item, { togglePin: (it) => picked.push(it.title) }),
+        folderActions: (folder) => [{ id: "rename", label: "Rename Folder…", run: () => picked.push(folder.title) }],
+      })
+      expect(s.controller.targetMenu(A)).toBe(true)
+      const [entry] = s.controller.contextMenu.menu.entries.peek()
+      expect(entry).toMatchObject({ label: "Rename Folder…" })
+      if (entry?.type === "item") entry.onSelect?.()
+      expect(picked).toEqual(["Zebra"])
+    })
+
+    it("counts an unread chat hidden below the bottom edge on the row that hides it", () => {
+      const s = setupTree()
+      s.controller.setViewport(0, 40)
+      s.controller.trackUnreadBelow()
+      s.clock.advance(50)
+      expect(s.controller.unreadBelow.peek()).toEqual({ count: 1, target: 3 })
+      s.controller.toggle(A)
+      s.time.frame()
+      s.clock.advance(50)
+      expect(s.controller.unreadBelow.peek()).toEqual({ count: 1, target: 1 })
+    })
   })
 
   it("counts prominent unread rows below the viewport and scrolls to the nearest", () => {

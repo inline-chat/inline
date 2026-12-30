@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { rowKey } from "@inline/core-protocol"
+import { rowKey, type RowKey } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { navigationCommandIds } from "../commands/navigation"
 import { serializeWorkspace } from "../workspace/persistence"
 import { Workspace } from "../workspace/workspace"
-import { AccountSession, sidebarSpaceStorageKey, workspaceStorageKey, type AccountSessionOptions } from "./account-session"
+import { AccountSession, sidebarClosedStorageKey, sidebarSpaceStorageKey, workspaceStorageKey, type AccountSessionOptions } from "./account-session"
 import { chatRow, cid, coreResource, dialogRow, harness, keys, mid, uid, upserts, userRow } from "./test-support"
 
 const memoryStorage = () => {
@@ -116,6 +116,33 @@ describe("AccountSession", () => {
     s.session.sidebar.setSpace(undefined)
     expect(storage.getItem(key)).toBeNull()
     s.session.sidebar.setSpace("9" as never)
+    s.session.end({ erase: true })
+    expect(storage.getItem(key)).toBeNull()
+  })
+
+  it("keeps what is closed in the sidebar across starts, until the account's data is erased", async () => {
+    const storage = memoryStorage()
+    const key = sidebarClosedStorageKey(uid(1))
+    const folder = "folder:9" as RowKey
+    const show = async (s: ReturnType<typeof setup>) => {
+      const chat = dialogRow(2, { folderId: "9" })
+      s.endpoint.patch({
+        rows: upserts({ kind: "folder", id: "9", title: "Team", order: "a" }, chat, chatRow(2)),
+        lists: [{ sub: s.inboxSub, op: "replace", keys: [folder, ...keys(chat)] }],
+        resources: [{ sub: s.inboxSub, value: { kind: "sidebar", parents: { [keys(chat)[0]!]: folder } } }],
+      })
+      await s.flush()
+      return s.session.sidebar
+    }
+    const first = setup({ storage })
+    expect((await show(first)).node(folder).peek()?.expanded).toBe(true)
+    first.session.sidebar.setExpanded(folder, false)
+    first.session.dispose()
+    const s = setup({ storage })
+    expect((await show(s)).node(folder).peek()?.expanded).toBe(false)
+    s.session.sidebar.setExpanded(folder, true)
+    expect(storage.getItem(key)).toBeNull()
+    s.session.sidebar.setExpanded(folder, false)
     s.session.end({ erase: true })
     expect(storage.getItem(key)).toBeNull()
   })

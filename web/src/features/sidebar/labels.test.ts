@@ -1,10 +1,10 @@
 import type { RowKey } from "@inline/core-protocol"
 import type { ChatID, DialogID } from "@inline/ids"
-import type { SidebarItem } from "@inline/view/features"
+import type { SidebarFolder, SidebarItem } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
 import { basicActions, toMenuEntries, type SidebarAction } from "./actions"
 import { avatarCacheSize, avatarFace } from "./avatar"
-import { badgeText, emptyText, rowLabel, unreadBelowValue } from "./labels"
+import { badgeText, emptyText, folderLabel, rowLabel, unreadBelowValue } from "./labels"
 
 const item = (extra: Partial<SidebarItem> = {}): SidebarItem => ({
   key: "dialog:1" as RowKey,
@@ -46,6 +46,19 @@ describe("labels", () => {
     expect(rowLabel(item({ unreadCount: 2, hasUnread: true, preview: { kind: "draft", text: "half" } }), "Ada is typing")).toBe(
       "Launch, 2 unread, Ada is typing",
     )
+  })
+
+  it("says whether what is under a row shows, and what waits in it when it does not", () => {
+    const hidden = { unread: 2, prominent: true, unreadMentionCount: 0, unreadReactionCount: 0 }
+    expect(rowLabel(item(), undefined, { depth: 0 })).toBe("Launch")
+    expect(rowLabel(item(), undefined, { depth: 0, expanded: true })).toBe("Launch, expanded")
+    expect(rowLabel(item(), undefined, { depth: 0, expanded: false, hidden })).toBe("Launch, collapsed, 2 unread chats inside")
+    const folder: SidebarFolder = { key: "folder:9" as RowKey, id: "9", title: "Team", pinned: false, count: 3 }
+    expect(folderLabel(folder, { depth: 0, expanded: true })).toBe("Team, folder, 3 chats, expanded")
+    expect(folderLabel({ ...folder, count: 1, pinned: true }, { depth: 0, expanded: false, hidden: { ...hidden, unread: 1 } })).toBe(
+      "Team, folder, pinned, 1 chat, collapsed, 1 unread chat inside",
+    )
+    expect(folderLabel({ ...folder, count: 0 }, { depth: 0 })).toBe("Team, folder, empty")
   })
 
   it("has empty text per mode", () => {

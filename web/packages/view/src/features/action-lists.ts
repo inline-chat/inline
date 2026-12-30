@@ -11,7 +11,7 @@
 import type { ChatRow, Intent, MessageRow, MessageRowId } from "@inline/core-protocol"
 import { messageAbilities } from "./message-abilities"
 import { messageCommandIds, targetOf, type MessageRowAction, type SessionActions, type SidebarRowAction } from "./session-actions"
-import { activityBadge, type SidebarMenuItem } from "./sidebar-model"
+import { activityBadge, type SidebarFolder, type SidebarItem, type SidebarMenuItem, type SidebarModel } from "./sidebar-model"
 
 /** `text` as composer quote lines: "> " before each line, ">" for an empty one, a newline after (Mac `MessageMarkdown.quoteLines`). */
 export const quoteLines = (text: string): string =>
@@ -251,4 +251,73 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
     more.push({ id: "rename", label: "Rename Thread…", run: () => session.renameThread(chatId) })
   }
   return more.length > 0 ? [...actions, { kind: "separator", id: "link" }, ...more] : actions
+}
+
+/** A chat's menu in the sidebar's list: `sidebarRowActions`, and the folders it can go to. */
+export const sidebarChatActions = (session: SessionActions, sidebar: SidebarModel, item: SidebarItem): readonly SidebarRowAction[] => {
+  const actions = sidebarRowActions(session, item)
+  const folders = item.temporary ? undefined : sidebar.foldersFor(item.key)
+  if (!folders) return actions
+  const { current, others } = folders
+  // Pinned, it would be out of its folder.
+  const own = current ? actions.filter((action) => action.id !== "pin") : actions
+  const into = others.map((folder): SidebarRowAction => ({
+    id: `folder-${folder.id}`,
+    label: folder.emoji ? `${folder.emoji} ${folder.title}` : folder.title,
+    run: () => void session.moveInSidebar(item.chatId, { pinned: folder.pinned, folderId: folder.id }),
+  }))
+  const folder: SidebarRowAction[] = [
+    {
+      kind: "submenu",
+      id: "folder",
+      label: "Move to Folder",
+      actions: [
+        ...into,
+        ...(into.length > 0 ? [{ kind: "separator" as const, id: "folders" }] : []),
+        { id: "newFolder", label: "New Folder", run: () => session.createFolderWith(item) },
+      ],
+    },
+  ]
+  if (current) {
+    folder.push({
+      id: "leaveFolder",
+      label: "Remove from Folder",
+      run: () => void session.moveInSidebar(item.chatId, sidebar.placeOutOf(current)),
+    })
+  }
+  const settings = own.findIndex((action) => action.kind === "separator")
+  return [...own.slice(0, settings), { kind: "separator", id: "folderPart" }, ...folder, ...own.slice(settings)]
+}
+
+/** A folder's menu (the Mac's). */
+export const sidebarFolderActions = (session: SessionActions, sidebar: SidebarModel, folder: SidebarFolder): readonly SidebarRowAction[] => {
+  const { hooks } = session.lists
+  const edit = hooks.get().editFolder
+  const unread = sidebar.under(folder.key).filter((item) => item.hasUnread || activityBadge(item))
+  const remove = (closeChats: boolean) => () => session.removeFolder(folder, sidebar.chatsIn(folder.key), closeChats)
+  return [
+    { id: "pin", label: folder.pinned ? "Unpin" : "Pin", run: () => void session.moveInSidebar({ folderId: folder.id }, { pinned: !folder.pinned }) },
+    ...(edit
+      ? [
+          { id: "rename", label: "Rename Folder…", run: () => hooks.peek().editFolder?.(folder) },
+          { id: "emoji", label: "Change Emoji…", run: () => hooks.peek().editFolder?.(folder, true) },
+        ]
+      : []),
+    { kind: "separator", id: "readPart" },
+    {
+      id: "read",
+      label: "Mark All as Read",
+      enabled: unread.length > 0,
+      run: () => {
+        for (const { chatId } of unread) void session.lists.intent({ kind: "readAll", chatId }, "mark the chat read")
+      },
+    },
+    { kind: "separator", id: "removePart" },
+    ...(folder.count === 0
+      ? [{ id: "delete", label: "Delete Folder", run: remove(false) }]
+      : [
+          { id: "ungroup", label: "Ungroup (Keep Chats)", run: remove(false) },
+          { id: "close", label: "Close Folder and Chats", run: remove(true) },
+        ]),
+  ]
 }

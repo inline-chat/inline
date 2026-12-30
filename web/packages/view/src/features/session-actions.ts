@@ -20,6 +20,7 @@ import {
   type MessageRow,
   type MessageRowId,
   type RowKey,
+  type SidebarNeighbor,
 } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { computed, signal, type ReadSignal, type StoreClient } from "@inline/reactive"
@@ -29,11 +30,11 @@ import { formatCombo } from "../commands/shortcut"
 import type { Destination } from "../workspace/destination"
 import type { OpenIntent } from "../workspace/workspace"
 import type { ChatModel } from "./chat-model"
-import { ClosedChats, type ClosedChatsOptions } from "./closed-chats"
+import { ClosedChats } from "./closed-chats"
 import { actionHandle, type ActionHandle, type ActionNotice, type IntentTracker } from "./intent-outcome"
 import { compareMessageIds } from "./helpers"
 import { messageAbilities, type MessageAbilities } from "./message-abilities"
-import type { SidebarItem, SidebarPlace } from "./sidebar-model"
+import type { SidebarFolder, SidebarItem, SidebarPlace } from "./sidebar-model"
 
 export const messageCommandIds = {
   reply: "message.reply",
@@ -79,6 +80,8 @@ export type ActionHooks = {
   readonly open?: (destination: Destination, intent?: OpenIntent) => void
   /** Take the user to where a thread's title is edited. Without it Rename Thread is left out. */
   readonly renameThread?: (chatId: ChatID) => void
+  /** Ask for a folder's name and emoji (`editFolder`), starting with the emoji when `emoji`. Without it they are left out. */
+  readonly editFolder?: (folder: SidebarFolder, emoji?: boolean) => void
   /**
    * The text the user has selected inside this message, trimmed, or
    * undefined. The menu then offers Copy Selected Text and, with `quote`,
@@ -163,8 +166,6 @@ export type SessionActionsOptions = {
   /** The resident chat model of a chat (`ChatCache.peek`). Actions on a chat that is not resident are disabled. */
   readonly chat: (chatId: ChatID) => ChatModel | undefined
   readonly intents?: IntentTracker
-  /** The sidebar's order, to put a closed chat back where it was. */
-  readonly lane?: ClosedChatsOptions["lane"]
   /** For the menus' shortcut hints. Without it menus show none. */
   readonly platform?: OS
 }
@@ -207,12 +208,10 @@ export class SessionActions {
     }
     this.#closed = new ClosedChats({
       send: (intent, what) => this.#dialogIntent(intent, what),
-      try: (intent) => this.#send(intent, "move the chat"),
       dialog: (chatId) => {
         const dialogId = store.row("chat", chatId).peek()?.dialogId
         return dialogId === undefined ? undefined : store.row("dialog", dialogId).peek()
       },
-      ...(options.lane ? { lane: options.lane } : {}),
     })
     this.focused = computed(() => {
       const rowId = this.#focusedRowId.get()
@@ -494,9 +493,29 @@ export class SessionActions {
     return row?.kind === "message" ? targetOf(row) : undefined
   }
 
-  /** Put a chat somewhere else in the sidebar (its row was dragged there). False when it cannot go there. */
-  moveInSidebar = async (item: SidebarItem, place: SidebarPlace): Promise<boolean> =>
-    (await this.#dialogIntent({ kind: "moveDialog", chatId: item.chatId, ...place }, "move the chat")).status === "accepted"
+  /** Put a chat or a folder somewhere else in the sidebar (its row was dragged there). False when it cannot go there. */
+  moveInSidebar = async (moved: SidebarNeighbor, place: SidebarPlace): Promise<boolean> => {
+    const sent =
+      typeof moved === "string"
+        ? this.#dialogIntent({ kind: "moveDialog", chatId: moved, ...place }, "move the chat")
+        : this.#dialogIntent({ kind: "moveFolder", ...moved, ...place }, "move the folder")
+    return (await sent).status === "accepted"
+  }
+
+  /** A folder with this chat in it, where the chat is. The server names it. */
+  createFolderWith(item: Pick<SidebarItem, "chatId" | "dialogId">): void {
+    const { order, pinnedOrder } = this.#options.client.store.row("dialog", item.dialogId).peek() ?? {}
+    // An order that is still on its way is no place.
+    const place = order && !order.startsWith("~") ? { order, ...(pinnedOrder ? { pinnedOrder } : {}) } : undefined
+    void this.#dialogIntent({ kind: "createFolder", chatIds: [item.chatId], ...(place ? { place } : {}) }, "create the folder")
+  }
+
+  /** Take a folder away with the chats in it, `undoCloseCommandId` brings them back; or leave the chats. */
+  removeFolder(folder: SidebarFolder, chatIds: readonly ChatID[], closeChats: boolean): void {
+    const row = this.#options.client.store.row("folder", folder.id).peek()
+    if (closeChats && row) this.#closed.closeFolder(row, chatIds)
+    else void this.#dialogIntent({ kind: "deleteFolder", folderId: folder.id, closeChats }, "remove the folder")
+  }
 
   /** Close chats: they leave the sidebar. `undoCloseCommandId` takes them back together. */
   closeChats(chatIds: readonly ChatID[]): void {
