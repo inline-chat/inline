@@ -9,6 +9,8 @@
  * that is above "New thread", and the line shows as the row crosses. Among a
  * folder's chats, or over a folder that shows none, it goes into the folder.
  * What is under the dragged row goes with it, and is out of sight meanwhile.
+ * Where the newest message comes first only the pinned rows can be dragged,
+ * and they stay above the line: the others have no place of their own.
  *
  * The order is the core's. A drag only shows it differently (`Arrangement`,
  * which `SidebarController` applies to the list): the rows keep their
@@ -48,6 +50,8 @@ export type ReorderHost = {
   readonly item: (key: RowKey) => SidebarItem | undefined
   readonly folder: (key: RowKey) => SidebarFolder | undefined
   readonly node: (key: RowKey) => SidebarNode | undefined
+  /** The list has the newest message first. */
+  readonly byActivity: boolean
   readonly rowHeight: number
   /** The room the list leaves for the line and "New thread" with that many pinned rows. */
   readonly gapOf: (pinned: number) => ListGap
@@ -114,12 +118,12 @@ const sameSlot = (a: Slot, b: Slot) => a.index === b.index && a.pinned === b.pin
 export const slotAt = (
   top: number,
   others: readonly RowKey[],
-  at: { readonly pinned: number; readonly chat: boolean; readonly beside: boolean; readonly home?: RowKey | undefined; readonly last?: Slot },
+  at: { readonly pinned: number; readonly chat: boolean; readonly beside: boolean; readonly pinnedOnly?: boolean; readonly home?: RowKey | undefined; readonly last?: Slot },
   rows: Rows,
   rowHeight: number,
   gap: ListGap,
 ): Slot => {
-  const pinned = top - LIST_PADDING < at.pinned * rowHeight + gap.size / 2
+  const pinned = at.pinnedOnly === true || top - LIST_PADDING < at.pinned * rowHeight + gap.size / 2
   // The last place above the line and the first below it are the gap apart.
   const y = (top - LIST_PADDING - (pinned ? 0 : gap.size)) / rowHeight
   // A chat that is only being looked at stays first below the line.
@@ -299,7 +303,8 @@ export const dragRow = (host: ReorderHost, key: RowKey, press: PointerEvent, gra
       const current = host.keys.get()
       const now = home()
       const there = closed ? now.index < 0 : now.pinned === pinned && now.folder === slot.folder
-      if (there && order(current).every((other, i) => other === current[i])) queueMicrotask(() => goBy(undefined))
+      // In a folder the newest comes first, wherever it was put.
+      if (there && ((host.byActivity && slot.folder !== undefined) || order(current).every((other, i) => other === current[i]))) queueMicrotask(() => goBy(undefined))
     })
     const refused = () => {
       if (!arranged) return
@@ -325,10 +330,10 @@ export const dragRow = (host: ReorderHost, key: RowKey, press: PointerEvent, gra
     const rest = others(keys)
     const pinned = pinnedOthers()
     const gap = host.gapOf(pinned)
-    const top = clamp(pointerY - grab - view.top + scroller.scrollTop, LIST_PADDING, rowTop(rest.length, rowHeight, gap))
+    const top = clamp(pointerY - grab - view.top + scroller.scrollTop, LIST_PADDING, host.byActivity ? rowTop(pinned, rowHeight) : rowTop(rest.length, rowHeight, gap))
     row.element.style.transform = `translateY(${top}px)`
     const x = window.getComputedStyle(listbox).direction === "rtl" ? view.right - pointerX : pointerX - view.left
-    const at = { pinned, chat: host.folder(key) === undefined, beside: x < INDENT_PX, home: parentOf(host, key), last: row.slot }
+    const at = { pinned, chat: host.folder(key) === undefined, beside: x < INDENT_PX, pinnedOnly: host.byActivity, home: parentOf(host, key), last: row.slot }
     const slot = slotAt(top, rest, at, host, rowHeight, gap)
     if (sameSlot(slot, row.slot)) return
     row.slot = slot

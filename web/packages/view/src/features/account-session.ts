@@ -228,6 +228,9 @@ export const sidebarSpaceStorageKey = (userId: UserID): string => `inline:sideba
 /** Storage key for the folders and threads that are closed in an account's sidebar. */
 export const sidebarClosedStorageKey = (userId: UserID): string => `inline:sidebar-closed:${userId}`
 
+/** Storage key for what an account's open chats are ordered by, when that is not their own order. */
+export const sidebarSortStorageKey = (userId: UserID): string => `inline:sidebar-sort:${userId}`
+
 const noop = () => {}
 
 export class AccountSession {
@@ -357,6 +360,8 @@ export class AccountSession {
       workspace: this.workspace,
       mode: options.sidebarMode ?? "inbox",
       ...(keptSpace !== undefined ? { spaceId: keptSpace } : {}),
+      sort: this.#kept(sidebarSortStorageKey(options.userId)) === "activity" ? "activity" : "opened",
+      clock: options.clock,
       subscribe,
       core: this.core,
       warm: (chatId) => this.chats.warm(chatId),
@@ -396,6 +401,12 @@ export class AccountSession {
         if (space === kept) return
         kept = space
         untracked(() => this.#keep(sidebarSpaceStorageKey(this.userId), space))
+      }),
+    )
+    this.#disposers.push(
+      effect(() => {
+        const sort = this.sidebar.sort.get()
+        untracked(() => this.#keep(sidebarSortStorageKey(this.userId), sort === "activity" ? sort : undefined))
       }),
     )
     const all = this.#badgeSidebar
@@ -652,6 +663,7 @@ export class AccountSession {
       this.#workspaceStore?.clear()
       this.#keep(sidebarSpaceStorageKey(this.userId), undefined)
       this.#keep(sidebarClosedStorageKey(this.userId), undefined)
+      this.#keep(sidebarSortStorageKey(this.userId), undefined)
     }
     const settled = this.#settledBeforeWait(before)
     if (settled) {

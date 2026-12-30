@@ -449,7 +449,7 @@ export const computeQuery = (
       return collect.result(draft ? [collect.add(keyed(draftRow(query.chatId, draft)))] : [])
     }
     case "sidebar":
-      return sidebar(collect, account, query.mode, query.spaceId)
+      return sidebar(collect, account, query.mode, query.spaceId, query.sort === "activity")
     case "newMessages":
       return newMessages(collect, account, facts)
     case "newReactions":
@@ -671,6 +671,7 @@ const sidebar = (
   account: QueryAccount,
   mode: Extract<QueryDescriptor, { kind: "sidebar" }>["mode"],
   spaceId: Extract<QueryDescriptor, { kind: "sidebar" }>["spaceId"],
+  byActivity: boolean,
 ): QueryResult => {
   const view = account.view
   collect.deps.kinds.add(DbObjectKind.Dialog)
@@ -681,13 +682,13 @@ const sidebar = (
   })
   const keys: RowKey[] = []
   const missing: string[] = []
-  const listed = sortSidebar(entries, mode, spaceId)
+  const listed = sortSidebar(entries, mode, spaceId, byActivity)
   const parents: Record<RowKey, RowKey> = {}
   let nodes: readonly SidebarNode[] = listed.map((entry) => ({ key: rowKey("dialog", entry.dialog.id), entry }))
   if (mode === "inbox") {
     // A space lists its chats without the folders, which are the account's, as on the Mac.
     if (spaceId == null) collect.deps.kinds.add(DbObjectKind.DialogFolder)
-    nodes = sidebarTree(listed, spaceId == null ? view.all(DbObjectKind.DialogFolder).sort(compareFolders) : [])
+    nodes = sidebarTree(listed, spaceId == null ? view.all(DbObjectKind.DialogFolder).sort(compareFolders) : [], byActivity)
   }
   for (const node of nodes) {
     if (node.parent) parents[node.key] = node.parent

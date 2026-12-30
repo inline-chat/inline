@@ -624,4 +624,29 @@ describe("dragging a row", () => {
     ;(press(4))(-2)
     expect(lifted()).toEqual([])
   })
+
+  it("moves only the pinned chats, and only among themselves, where the newest message comes first", async () => {
+    const also = { ...two, pinned: true }
+    update(() => model.setSort("activity"))
+    deliver([one, also, three, four, five])
+    press(4)(-2)
+    expect(lifted()).toEqual([])
+    pointer("pointerup", window, 0, { buttons: 0 })
+
+    press(1)(3)
+    expect(lifted()).toEqual([1])
+    expect(shown()).toEqual([2, 1, 3, 4, 5])
+    await release()
+    expect(moves).toEqual([{ chat: cid(1), place: { pinned: true, after: cid(2) } }])
+  })
+
+  it("moves no chat away from under the pointer where the newest message comes first", async () => {
+    update(() => model.setSort("activity"))
+    deliver([one, two, three, four, five])
+    pointer("pointermove", row(3), LIST_TOP + 90)
+    deliver([one, five, two, three, four])
+    expect(shown()).toEqual([1, 2, 3, 4, 5])
+    update(() => listbox().dispatchEvent(new PointerEvent("pointerleave")))
+    expect(shown()).toEqual([1, 5, 2, 3, 4])
+  })
 })

@@ -4,7 +4,7 @@ import type { UserID } from "@inline/ids"
 import { navigationCommandIds } from "../commands/navigation"
 import { serializeWorkspace } from "../workspace/persistence"
 import { Workspace } from "../workspace/workspace"
-import { AccountSession, sidebarClosedStorageKey, sidebarSpaceStorageKey, workspaceStorageKey, type AccountSessionOptions } from "./account-session"
+import { AccountSession, sidebarClosedStorageKey, sidebarSortStorageKey, sidebarSpaceStorageKey, workspaceStorageKey, type AccountSessionOptions } from "./account-session"
 import { chatRow, cid, coreResource, dialogRow, harness, keys, mid, uid, upserts, userRow } from "./test-support"
 
 const memoryStorage = () => {
@@ -117,6 +117,20 @@ describe("AccountSession", () => {
     expect(storage.getItem(key)).toBeNull()
     s.session.sidebar.setSpace("9" as never)
     s.session.end({ erase: true })
+    expect(storage.getItem(key)).toBeNull()
+  })
+
+  it("keeps what the open chats are ordered by across starts, from the first list on", () => {
+    const storage = memoryStorage()
+    const key = sidebarSortStorageKey(uid(1))
+    const first = setup({ storage })
+    expect(storage.getItem(key)).toBeNull()
+    first.session.sidebar.setSort("activity")
+    first.session.dispose()
+    const s = setup({ storage })
+    expect(s.openSubs()).toContainEqual({ kind: "sidebar", mode: "inbox", sort: "activity" })
+    expect(s.openSubs()).not.toContainEqual({ kind: "sidebar", mode: "inbox" })
+    s.session.sidebar.setSort("opened")
     expect(storage.getItem(key)).toBeNull()
   })
 

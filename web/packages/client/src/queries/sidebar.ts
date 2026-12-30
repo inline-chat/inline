@@ -10,7 +10,8 @@
  *   every dialog shows (the Mac's "include space chats in home").
  * - Pinned first, ordered by `pinnedOrder` (present before absent, then
  *   lexical). Then `inbox` orders by `order` the same way (the Mac's default
- *   "opened order"), and `all` and `archived` by last activity, newest first.
+ *   "opened order"), and `all` and `archived` by last activity, newest first,
+ *   as `inbox` does when `byActivity` ("Recent Activity").
  * - A chat being opened has no order from the server yet (`~local:…`): it
  *   stands on top of the open ones, where the server puts it.
  * - Every tie falls back to dialog ID, descending.
@@ -70,7 +71,7 @@ const byOrderKey = (
 const isOpening = (order: string | undefined) => order?.startsWith("~local:") === true
 
 export const compareSidebarEntries =
-  (mode: SidebarMode) =>
+  (mode: SidebarMode, byActivity = false) =>
   (left: SidebarEntry, right: SidebarEntry): number => {
     const leftPinned = left.dialog.pinned === true
     const rightPinned = right.dialog.pinned === true
@@ -79,7 +80,7 @@ export const compareSidebarEntries =
     if (leftPinned) {
       return byOrderKey(left.dialog.pinnedOrder, right.dialog.pinnedOrder, tie)
     }
-    if (mode === "inbox") {
+    if (mode === "inbox" && !byActivity) {
       const leftOpening = isOpening(left.dialog.order)
       if (leftOpening !== isOpening(right.dialog.order)) return leftOpening ? -1 : 1
       if (leftOpening) return tie()
@@ -93,10 +94,11 @@ export const sortSidebar = (
   entries: SidebarEntry[],
   mode: SidebarMode,
   spaceId: SpaceID | undefined,
+  byActivity = false,
 ): SidebarEntry[] =>
   entries
     .filter((entry) => sidebarIncludes(entry, mode, spaceId))
-    .sort(compareSidebarEntries(mode))
+    .sort(compareSidebarEntries(mode, byActivity))
 
 /** A row of the inbox, below the one it is under. */
 export type SidebarNode = { readonly key: RowKey; readonly parent?: RowKey } & (
@@ -112,8 +114,12 @@ export type SidebarNode = { readonly key: RowKey; readonly parent?: RowKey } & (
  * is its `order`, as it is for the server. The folders stand among the other rows, by the same
  * orders. `entries`: `sortSidebar`'s inbox. Without `folders` (a space lists
  * none) their chats stand by themselves.
+ *
+ * `byActivity` (`entries` sorted that way too): a chat counts as active as the
+ * newest of the threads under it, and the folders, which have no activity of
+ * their own, stand in their order above the chats.
  */
-export const sidebarTree = (entries: readonly SidebarEntry[], folders: readonly DialogFolder[]): SidebarNode[] => {
+export const sidebarTree = (entries: readonly SidebarEntry[], folders: readonly DialogFolder[], byActivity = false): SidebarNode[] => {
   const folderKeys = new Map(folders.map((folder) => [folder.id as string, rowKey("folder", folder.id)]))
   const byChat = new Map<ChatID, SidebarEntry>(entries.map((entry) => [entry.dialog.chatId, entry]))
   const keyOf = (entry: SidebarEntry) => rowKey("dialog", entry.dialog.id)
@@ -153,9 +159,27 @@ export const sidebarTree = (entries: readonly SidebarEntry[], folders: readonly 
     else under.set(parent, [node])
   }
 
-  for (const key of folderKeys.values()) {
+  // Stable sorts: chats keep the order they came in.
+  roots.sort((left, right) => comparePlaces(left.place, right.place))
+  if (byActivity) {
+    const newest = new Map<RowKey, number>()
+    const newestOf = (node: SidebarNode): number => {
+      let time = newest.get(node.key)
+      if (time === undefined) {
+        time = Math.max("entry" in node ? node.entry.activity : 0, ...(under.get(node.key) ?? []).map(newestOf))
+        newest.set(node.key, time)
+      }
+      return time
+    }
+    const newestFirst = (left: SidebarNode, right: SidebarNode) => newestOf(right) - newestOf(left)
+    for (const nodes of under.values()) nodes.sort(newestFirst)
+    const stays = (node: (typeof roots)[number]) => node.place.pinned || "folder" in node
+    roots.splice(0, roots.length, ...roots.filter(stays), ...roots.filter((node) => !stays(node)).sort(newestFirst))
+  } else {
     // A stable sort: only a pinned one moves.
-    under.get(key)?.sort((left, right) => ("entry" in left && "entry" in right ? comparePlaces(inFolder(left.entry), inFolder(right.entry)) : 0))
+    const byPlace = (left: SidebarNode, right: SidebarNode) =>
+      "entry" in left && "entry" in right ? comparePlaces(inFolder(left.entry), inFolder(right.entry)) : 0
+    for (const key of folderKeys.values()) under.get(key)?.sort(byPlace)
   }
 
   const tree: SidebarNode[] = []
@@ -163,8 +187,7 @@ export const sidebarTree = (entries: readonly SidebarEntry[], folders: readonly 
     tree.push(node)
     under.get(node.key)?.forEach(add)
   }
-  // A stable sort: chats keep the order they came in.
-  roots.sort((left, right) => comparePlaces(left.place, right.place)).forEach(({ place: _, ...node }) => add(node))
+  roots.forEach(({ place: _, ...node }) => add(node))
   return tree
 }
 

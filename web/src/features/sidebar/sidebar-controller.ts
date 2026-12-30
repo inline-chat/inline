@@ -8,7 +8,8 @@
  * What it reads from the model, and nothing else: `rows` (the core's
  * order; never reordered here) with `listMode` and `pinnedCount`,
  * `item(key)`, `folder(key)`, `node(key)`, `selectedChatId`, `dialogByChat`,
- * `mode`, `prominentUnread`, and it calls `open`, `setExpanded` and `setMode`.
+ * `mode`, `byActivity`, `prominentUnread`, and it calls `open`, `setExpanded`
+ * and `setMode`, and `holdOrder` while the list is in use.
  *
  * Rows are positioned here, imperatively (`transform`, `aria-posinset`,
  * `tabindex`), so a reorder moves elements without rendering a row body.
@@ -94,6 +95,10 @@ export type SidebarSource = Pick<
   | "open"
   | "mode"
   | "setMode"
+  | "byActivity"
+  | "amongPinned"
+  | "holdOrder"
+  | "settleOrder"
 > &
   Partial<Pick<SidebarModel, "warm">>
 
@@ -380,7 +385,9 @@ export class SidebarController {
       items: () => this.#menuEntries(),
       shouldOpen: (event) => this.#shouldOpenMenu(event),
       onOpenChange: (open) => {
-        if (!open) this.#contextKey.set(undefined)
+        if (open) return this.model.holdOrder(Infinity)
+        this.#contextKey.set(undefined)
+        this.model.holdOrder()
       },
     })
 
@@ -653,6 +660,7 @@ export class SidebarController {
       ...(this.#callbacks.openIntent ? { openIntent: this.#callbacks.openIntent } : {}),
     })
     if (!action) return false
+    this.model.holdOrder()
     const keys = this.displayKeys.peek()
     const current = this.currentKey.peek()
     const currentIndex = current === undefined ? -1 : (this.#index.peek().get(current) ?? -1)
@@ -1069,6 +1077,8 @@ export class SidebarController {
       // A reply thread stands under its chat.
       const parent = this.model.node(key!).peek()?.parent
       if (parent !== undefined && !this.model.folder(parent).peek()) return
+      const byActivity = this.model.byActivity.peek()
+      if (byActivity && !untracked(() => this.model.amongPinned(key!))) return
       // Now: the press opens the chat, which can move its row.
       const grab = event.clientY - row.getBoundingClientRect().top
       const host = {
@@ -1076,6 +1086,7 @@ export class SidebarController {
         item: (key: RowKey) => this.model.item(key).get(),
         folder: (key: RowKey) => this.model.folder(key).get(),
         node: (key: RowKey) => this.model.node(key).get(),
+        byActivity,
         rowHeight: this.metrics.rowHeight,
         pinned: this.model.pinnedCount,
         gapOf: this.#gapOf,
@@ -1121,7 +1132,14 @@ export class SidebarController {
     const onPointerOver = (event: PointerEvent) => {
       if (event.pointerType !== "touch") restOn(this.#keyFromTarget(event.target))
     }
-    const onPointerLeave = () => restOn(undefined)
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== "touch" && this.#contextKey.peek() === undefined) this.model.holdOrder()
+    }
+    const onPointerLeave = () => {
+      restOn(undefined)
+      // It may only have gone to the row's menu.
+      if (this.#contextKey.peek() === undefined) this.model.settleOrder()
+    }
     const onFocusIn = (event: FocusEvent) => {
       const key = this.#keyFromTarget(event.target)
       if (key !== undefined) {
@@ -1148,6 +1166,7 @@ export class SidebarController {
     element.addEventListener("mousedown", onMouseDown)
     element.addEventListener("pointerdown", onPointerDown)
     element.addEventListener("pointerover", onPointerOver)
+    element.addEventListener("pointermove", onPointerMove)
     element.addEventListener("pointerleave", onPointerLeave)
     element.addEventListener("focusin", onFocusIn)
     element.addEventListener("focusout", onFocusOut)
@@ -1162,6 +1181,7 @@ export class SidebarController {
       detachFiles()
       restOn(undefined)
       element.removeEventListener("pointerover", onPointerOver)
+      element.removeEventListener("pointermove", onPointerMove)
       element.removeEventListener("pointerleave", onPointerLeave)
       element.removeEventListener("focusin", onFocusIn)
       element.removeEventListener("focusout", onFocusOut)

@@ -145,6 +145,13 @@ it("goes Home once the space shown is gone, and not before the account's spaces 
   expect(session.sidebar.space.peek()).toBeUndefined()
 })
 
+it("the title's menu orders the open chats", async () => {
+  await pick("Open Chats", "Recent Activity")
+  expect(session.sidebar.sort.peek()).toBe("activity")
+  await pick("Open Chats", "Opened Time")
+  expect(session.sidebar.sort.peek()).toBe("opened")
+})
+
 it("the title's menu changes the list and the rows' size", async () => {
   const title = () => document.querySelector<HTMLElement>('nav button[aria-haspopup="menu"]')!.textContent!.trim()
   const before = title()

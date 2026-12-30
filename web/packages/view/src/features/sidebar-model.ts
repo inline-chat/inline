@@ -3,8 +3,9 @@
  * of item keys and a computed per item, so a change to one chat re-renders
  * one row and a change in order re-renders no row.
  *
- * The core orders the list (feature-map rules 6 and 7); this model never
- * reorders it. The inbox is a tree: a folder has its chats below it, a chat
+ * The core orders the list (feature-map rules 6 and 7); this model only holds
+ * an order that follows the newest message while the list is in use
+ * (`holdOrder`). The inbox is a tree: a folder has its chats below it, a chat
  * its reply threads. Which of them are closed is this device's own, and `rows`
  * leaves out what is under those. The `sidebar` query carries, with each dialog, every row its
  * item reads (chat, peer, last message and its sender, draft, space, parent
@@ -31,12 +32,14 @@ import type { ChatID, DialogID, SpaceID, UserID } from "@inline/ids"
 import { messagePreview, previewText, userShortName } from "@inline/chat-ui"
 import {
   batch,
+  browserClock,
   computed,
   effect,
   plainEqual,
   sameKeys,
   signal,
   untracked,
+  type Clock,
   type ReadSignal,
   type Signal,
   type StoreClient,
@@ -46,6 +49,12 @@ import type { OpenIntent, Workspace } from "../workspace/workspace"
 import { chatAvatar, chatTitle, destinationChatId, peerUserIdOf, type AvatarInput } from "./helpers"
 
 export type SidebarMode = Extract<QueryDescriptor, { kind: "sidebar" }>["mode"]
+
+/** What the open chats are ordered by (Mac `SidebarSortMode`): their own order, where they are dragged, or the newest message first. */
+export type SidebarSort = "opened" | "activity"
+
+/** How long a list ordered by activity stays as it is after the pointer moved over it, or a key stepped through it. */
+export const HOLD_ORDER_MS = 5_000
 
 export type SidebarPreview =
   /** Rule: a draft takes precedence over the last message ("Draft: …"). */
@@ -202,6 +211,10 @@ export type SidebarModelOptions = {
   readonly mode?: SidebarMode
   /** The space whose chats are listed at first; without one, every chat (Home). */
   readonly spaceId?: SpaceID
+  /** Default "opened". */
+  readonly sort?: SidebarSort
+  /** For `holdOrder`. */
+  readonly clock?: Clock
   readonly hooks?: SidebarHooks
   /** Start loading a chat that is likely to be opened next. */
   readonly warm?: (chatId: ChatID) => void
@@ -230,6 +243,10 @@ export class SidebarModel {
   readonly mode: ReadSignal<SidebarMode>
   /** The space whose chats are listed; undefined for Home, which has every chat. */
   readonly space: ReadSignal<SpaceID | undefined>
+  /** What the open chats are ordered by. The other lists always have the newest message first. */
+  readonly sort: ReadSignal<SidebarSort>
+  /** Whether the list on screen has the newest message first, so its rows have no place to be dragged to but among the pinned. */
+  readonly byActivity: ReadSignal<boolean> = computed(() => this.listMode.get() !== "inbox" || this.#listSort.get() === "activity")
   /**
    * The chats' item keys (dialog row keys), in the core's order, closed away or
    * not. After `setMode` or `setSpace`, the previous list until the core
@@ -276,6 +293,13 @@ export class SidebarModel {
   readonly #warm: ((chatId: ChatID) => void) | undefined
   readonly #mode = signal<SidebarMode>("inbox")
   readonly #space = signal<SpaceID | undefined>(undefined)
+  readonly #sort = signal<SidebarSort>("opened")
+  /** Of the list on screen. */
+  readonly #listSort: ReadSignal<SidebarSort>
+  /** The list stays in the order it has (`holdOrder`). */
+  readonly #still = signal(false)
+  readonly #clock: Clock
+  #stillTimer: unknown
   readonly #handle
   /** The list on screen while the current mode's subscription is unanswered. */
   readonly #previous = signal<SubscriptionHandle | undefined>(undefined)
@@ -306,6 +330,7 @@ export class SidebarModel {
     this.#slack = options.itemCacheSlack ?? 64
     this.#subscribeQuery = options.subscribe ?? ((query) => options.client.subscribe(query))
     this.#hasCore = options.core !== undefined
+    this.#clock = options.clock ?? browserClock()
     if (options.core) {
       this.#disposers.push(
         options.core.subscribe((message) => {
@@ -316,8 +341,10 @@ export class SidebarModel {
     }
     this.#mode.set(options.mode ?? "inbox")
     this.#space.set(options.spaceId)
+    this.#sort.set(options.sort ?? "opened")
     this.mode = { get: () => this.#mode.get(), peek: () => this.#mode.peek() }
     this.space = { get: () => this.#space.get(), peek: () => this.#space.peek() }
+    this.sort = { get: () => this.#sort.get(), peek: () => this.#sort.peek() }
     this.#handle = signal<SubscriptionHandle>(this.#subscribe())
     this.ready = computed(() => this.#isAnswered(this.#handle.get()))
     this.selectedChatId = computed(() => destinationChatId(this.#workspace.focusedDestination.get()))
@@ -327,6 +354,7 @@ export class SidebarModel {
       const previous = this.#previous.get()
       return previous && !this.#isAnswered(current) ? previous : current
     })
+    this.#listSort = computed(() => sortOf(shown.get()))
     const listed = computed(() => shown.get().list.get(), { equals: sameKeys })
     const parents = computed(
       () => {
@@ -369,7 +397,7 @@ export class SidebarModel {
       if (space !== undefined && (dialog.spaceId ?? chat.spaceId) !== space) return undefined
       return key
     })
-    this.#tree = computed(
+    const current = computed<Tree>(
       () => {
         const keys = listed.get()
         const above = parents.get()
@@ -383,6 +411,17 @@ export class SidebarModel {
         let end = keys.indexOf(parent) + 1
         while (end < keys.length && isUnder(keys[end]!, parent, above)) end += 1
         return { keys: [...keys.slice(0, end), extra, ...keys.slice(end)], parents: { ...above, [extra]: parent } }
+      },
+      { equals: (a, b) => sameKeys(a.keys, b.keys) && plainEqual(a.parents, b.parents) },
+    )
+    let last: { readonly list: SubscriptionHandle; readonly tree: Tree } | undefined
+    this.#tree = computed(
+      () => {
+        const list = shown.get()
+        const tree = current.get()
+        const held = this.#still.get() && this.byActivity.get() && last?.list === list
+        last = { list, tree: held ? inOrderOf(last!.tree, tree, (key) => this.#hasPlace(key)) : tree }
+        return last.tree
       },
       { equals: (a, b) => sameKeys(a.keys, b.keys) && plainEqual(a.parents, b.parents) },
     )
@@ -566,6 +605,12 @@ export class SidebarModel {
     return row?.kind === "folder" ? row.pinnedOrder !== undefined : row?.pinned === true
   }
 
+  /** Whether a row that is under no other stands where it does for another reason than its messages: a folder, or a pinned chat, or one that is only being looked at. */
+  #hasPlace(key: RowKey): boolean {
+    if (!isChatKey(key) || this.#isPinned(key)) return true
+    return this.listMode.get() === "inbox" && (this.#client.store.rowByKey(key).get() as DialogRow | undefined)?.open !== true
+  }
+
   /** The row of the chat a thread is in. */
   #chatAbove(key: RowKey): RowKey | undefined {
     const store = this.#client.store
@@ -653,6 +698,7 @@ export class SidebarModel {
    * app does.
    */
   selectAdjacent(direction: -1 | 1): boolean {
+    this.holdOrder()
     const rows = this.rows.peek()
     const selected = this.selectedChatId.peek()
     let from = selected === undefined ? undefined : this.dialogByChat.peek().get(selected)
@@ -675,6 +721,7 @@ export class SidebarModel {
    * prominent dot, and any that mention you. Stays when no other is unread.
    */
   selectAdjacentUnread(direction: -1 | 1): boolean {
+    this.holdOrder()
     const keys = this.items.peek()
     const count = keys.length
     const selected = this.selectedChatId.peek()
@@ -698,28 +745,57 @@ export class SidebarModel {
    * false meanwhile), so the view never flashes empty.
    */
   setMode(mode: SidebarMode): void {
-    this.#show(mode, this.#space.peek())
+    this.#show(mode, this.#space.peek(), this.#sort.peek())
   }
 
   /** List one space's chats, or every chat (Home). `items` keeps the list on screen meanwhile, as in `setMode`. */
   setSpace(space: SpaceID | undefined): void {
-    this.#show(this.#mode.peek(), space)
+    this.#show(this.#mode.peek(), space, this.#sort.peek())
   }
 
-  #show(mode: SidebarMode, space: SpaceID | undefined): void {
-    if (this.#disposed || (mode === this.#mode.peek() && space === this.#space.peek())) return
+  /** Order the open chats by something else. `items` keeps the list on screen meanwhile, as in `setMode`. */
+  setSort(sort: SidebarSort): void {
+    this.#show(this.#mode.peek(), this.#space.peek(), sort)
+  }
+
+  /**
+   * The list is in use: one that has the newest message first keeps the order
+   * it has for a moment, so no chat goes away from under the pointer, and
+   * stepping through the chats passes each once. `Infinity`: until
+   * `settleOrder`, or the next hold.
+   */
+  holdOrder(ms: number = HOLD_ORDER_MS): void {
+    if (this.#disposed || !untracked(() => this.byActivity.get())) return
+    this.#clock.clearTimeout(this.#stillTimer)
+    // What is on screen, which may not have been read since it changed.
+    this.#tree.peek()
+    this.#still.set(true)
+    if (ms !== Infinity) this.#stillTimer = this.#clock.setTimeout(() => this.settleOrder(), ms)
+  }
+
+  /** The list is let go: the newest first again. */
+  settleOrder(): void {
+    this.#clock.clearTimeout(this.#stillTimer)
+    this.#still.set(false)
+  }
+
+  #show(mode: SidebarMode, space: SpaceID | undefined, sort: SidebarSort): void {
+    if (this.#disposed || (mode === this.#mode.peek() && space === this.#space.peek() && sort === this.#sort.peek())) return
+    // The other lists do not depend on it.
+    if (mode !== "inbox" && mode === this.#mode.peek() && space === this.#space.peek()) return this.#sort.set(sort)
     const current = this.#handle.peek()
     const previous = this.#previous.peek()
     batch(() => {
       this.#mode.set(mode)
       this.#space.set(space)
+      this.#sort.set(sort)
       if (!this.#hasCore) {
         // Without the core the model cannot tell an empty answer from none, so it does not hold.
         this.#handle.set(this.#subscribe())
         current.unsubscribe()
         return
       }
-      if (previous && modeOf(previous) === mode && spaceOf(previous) === space) {
+      if (previous && modeOf(previous) === mode && spaceOf(previous) === space && (mode !== "inbox" || sortOf(previous) === sort)) {
         // Back to the list still on screen: take it up again.
         this.#previous.set(undefined)
         this.#handle.set(previous)
@@ -742,6 +818,7 @@ export class SidebarModel {
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
+    this.#clock.clearTimeout(this.#stillTimer)
     for (const dispose of this.#disposers.splice(0).reverse()) dispose()
     this.#previous.peek()?.unsubscribe()
     this.#handle.peek().unsubscribe()
@@ -753,7 +830,13 @@ export class SidebarModel {
 
   #subscribe(): SubscriptionHandle {
     const spaceId = this.#space.peek()
-    return this.#subscribeQuery({ kind: "sidebar", mode: this.#mode.peek(), ...(spaceId !== undefined ? { spaceId } : {}) })
+    const mode = this.#mode.peek()
+    return this.#subscribeQuery({
+      kind: "sidebar",
+      mode,
+      ...(spaceId !== undefined ? { spaceId } : {}),
+      ...(mode === "inbox" && this.#sort.peek() === "activity" ? { sort: "activity" } : {}),
+    })
   }
 
   /** Tracked: whether the core answered this subscription's list and the store applied it. */
@@ -880,6 +963,40 @@ const isUnder = (key: RowKey, row: RowKey, parents: Tree["parents"]): boolean =>
   return false
 }
 
+/**
+ * `next` with the chats that were there before in the order they had in
+ * `last`, each group under one row by itself. One that is new is where it is in
+ * `next`: right below the one above it there. The `placed` ones stand above, as
+ * in `next`.
+ */
+const inOrderOf = (last: Tree, next: Tree, placed: (key: RowKey) => boolean): Tree => {
+  const under = new Map<RowKey | undefined, RowKey[]>()
+  for (const key of next.keys) {
+    const parent = next.parents[key]
+    const group = under.get(parent)
+    if (group) group.push(key)
+    else under.set(parent, [key])
+  }
+  const keys: RowKey[] = []
+  const add = (parent: RowKey | undefined) => {
+    const group = under.get(parent) ?? []
+    const fixed = parent === undefined ? group.filter(placed) : []
+    const chats = parent === undefined ? group.filter((key) => !placed(key)) : group
+    const there = new Set(chats)
+    const held = last.keys.filter((key) => there.has(key) && last.parents[key] === parent)
+    const known = new Set(held)
+    chats.forEach((key, index) => {
+      if (!known.has(key)) held.splice(index === 0 ? 0 : held.indexOf(chats[index - 1]!) + 1, 0, key)
+    })
+    for (const key of [...fixed, ...held]) {
+      keys.push(key)
+      if (under.has(key)) add(key)
+    }
+  }
+  add(undefined)
+  return { keys, parents: next.parents }
+}
+
 const sameEntries = <K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>): boolean => {
   if (a === b) return true
   if (a.size !== b.size) return false
@@ -892,6 +1009,9 @@ const spaceOf = (handle: SubscriptionHandle): SpaceID | undefined =>
 
 const modeOf = (handle: SubscriptionHandle): SidebarMode | undefined =>
   handle.query.kind === "sidebar" ? handle.query.mode : undefined
+
+const sortOf = (handle: SubscriptionHandle): SidebarSort =>
+  handle.query.kind === "sidebar" && handle.query.sort === "activity" ? "activity" : "opened"
 
 /**
  * The row's second line. A non-empty draft wins ("Draft: …" in the view);

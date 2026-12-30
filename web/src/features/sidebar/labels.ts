@@ -3,7 +3,7 @@
  * the views, so a translation layer can replace this file.
  */
 
-import { activityBadge, type SidebarFolder, type SidebarItem, type SidebarMode, type SidebarNode } from "@inline/view/features"
+import { activityBadge, type SidebarFolder, type SidebarItem, type SidebarMode, type SidebarNode, type SidebarSort } from "@inline/view/features"
 
 /** Counts above 99 show as "99+" (Mac `SidebarUnreadBelowButton`, badges). */
 export const badgeText = (count: number): string => (count > 99 ? "99+" : String(count))
@@ -17,6 +17,9 @@ export const modeLabels: Record<SidebarMode, string> = {
   all: "All Chats",
   archived: "Archive",
 }
+
+/** What the open chats are ordered by, as the Mac names it. */
+export const sortLabels: Record<SidebarSort, string> = { opened: "Opened Time", activity: "Recent Activity" }
 
 /** The lists the view menu offers, in order. */
 export const switchModes: readonly SidebarMode[] = ["inbox", "all", "archived"]

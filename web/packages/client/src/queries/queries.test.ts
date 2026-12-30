@@ -76,6 +76,40 @@ describe("sidebar order (Mac rules)", () => {
   })
 })
 
+describe("the inbox by recent activity (the Mac's Recent Activity)", () => {
+  const folder = (id: number, extra: Partial<DialogFolder> = {}): DialogFolder => ({ kind: DbObjectKind.DialogFolder, id: inlineId(id), order: "m", ...extra })
+  const thread = (id: number, parent: number, activity: number): SidebarEntry => ({
+    ...entry(id, { open: true }, activity),
+    chat: { kind: DbObjectKind.Chat, id: chatId(id), parentChatId: chatId(parent) } as Chat,
+  })
+  const listed = (entries: SidebarEntry[], folders: DialogFolder[] = []) =>
+    sidebarTree(sortSidebar(entries, "inbox", undefined, true), folders, true).map(({ key }) => key.replace("folder:", "F").replace("dialog:", ""))
+
+  it("has the newest message first, below the pinned chats in their own order", () => {
+    const entries = [
+      entry(1, { open: true, order: "a" }, 10),
+      entry(2, { open: true, order: "b" }, 30),
+      entry(3, { open: true, order: "~local:9" }, 20),
+      entry(4, { pinned: true, pinnedOrder: "a" }, 1),
+      entry(5, { pinned: true, pinnedOrder: "b" }, 99),
+      entry(6, {}, 50),
+    ]
+    expect(listed(entries)).toEqual(["4", "5", "2", "3", "1"])
+  })
+
+  it("moves a chat up for a message in a thread under it, and keeps the folders in order above the chats", () => {
+    const entries = [
+      entry(1, { open: true, order: "a" }, 40),
+      entry(2, { open: true, order: "b" }, 10),
+      thread(3, 2, 20),
+      thread(4, 2, 50),
+      entry(5, { open: true, folderId: inlineId(8), order: "a" }, 5),
+      entry(6, { open: true, folderId: inlineId(8), order: "b" }, 60),
+    ]
+    expect(listed(entries, [folder(9, { order: "z" }), folder(8, { order: "c" })])).toEqual(["F8", "6", "5", "F9", "2", "4", "3", "1"])
+  })
+})
+
 describe("the inbox as a tree (Mac rules)", () => {
   const folder = (id: number, extra: Partial<DialogFolder> = {}): DialogFolder => ({ kind: DbObjectKind.DialogFolder, id: inlineId(id), order: "m", ...extra })
   const inFolder = (id: number) => ({ open: true, folderId: inlineId(id) }) satisfies Partial<Dialog>

@@ -385,8 +385,10 @@ export type QueryDescriptor =
    * The inbox is a tree, each row followed by what is under it: without a
    * space it has the account's `folder` rows too, and a reply thread stands
    * under the chat it is in. `SidebarResource` names the row above each.
+   * The other lists have the newest message first; the inbox has its own
+   * order, unless `sort` asks for that too (its pinned rows keep theirs).
    */
-  | { kind: "sidebar"; mode: "inbox" | "all" | "archived"; spaceId?: SpaceID }
+  | { kind: "sidebar"; mode: "inbox" | "all" | "archived"; spaceId?: SpaceID; sort?: "activity" }
   /** A contiguous window of message rows, oldest first, with a window resource. */
   | { kind: "chatWindow"; chatId: ChatID; anchor: WindowAnchor }
   /** The chat row; with it, the rows of its dialog, its space and its parent chat that are on the device (not in the list). */

@@ -22,11 +22,11 @@ import { FOCUS_REGION_ATTRIBUTE } from "./focus"
 import { BackIcon, BellIcon, ChevronIcon, GearIcon, PlusIcon, SearchIcon, SidebarIcon } from "./icons"
 import { NowPlayingPlayer } from "../features/now-playing/NowPlayingPlayer"
 import { SidebarView } from "../features/sidebar"
-import { modeLabels, switchModes } from "../features/sidebar/labels"
+import { modeLabels, sortLabels, switchModes } from "../features/sidebar/labels"
 import { FolderDialog } from "../features/sidebar/FolderDialog"
 import { openChatsMenu } from "../features/sidebar/open-chats-menu"
 import type { PaneId } from "@inline/view"
-import { sidebarChatActions, sidebarFolderActions } from "@inline/view/features"
+import { sidebarChatActions, sidebarFolderActions, type SidebarSort } from "@inline/view/features"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
 import { SpacePicker } from "./SpacePicker"
@@ -112,7 +112,7 @@ export function PageBack(props: { shell: ShellModel; paneId: PaneId }) {
   return <IconButton label="Back" icon={<BackIcon />} size="small" onClick={() => props.shell.leavePage(props.paneId)} />
 }
 
-/** The strip's title names the list on screen; its menu has the other lists and the rows' size (the Mac's View Options). */
+/** The strip's title names the list on screen; its menu has the other lists, their order and the rows' size (the Mac's View Options). */
 function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
   // Fixed for the column's life.
   const menu = createModel(() => {
@@ -127,6 +127,16 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
           label: modeLabels[mode],
           checked: sidebar.mode.get() === mode,
           onSelect: () => sidebar.setMode(mode),
+        })),
+        { type: "separator", id: "sort" },
+        // The other lists always have the newest message first.
+        ...(["opened", "activity"] satisfies SidebarSort[]).map((sort) => ({
+          type: "radio" as const,
+          id: sort,
+          label: sortLabels[sort],
+          checked: (sidebar.mode.get() === "inbox" ? sidebar.sort.get() : "activity") === sort,
+          disabled: sidebar.mode.get() !== "inbox" && sort === "opened",
+          onSelect: () => sidebar.setSort(sort),
         })),
         { type: "separator", id: "size" },
         ...SIDEBAR_ITEM_SIZES.map((size) => ({
