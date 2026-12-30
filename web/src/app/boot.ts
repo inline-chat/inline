@@ -333,6 +333,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   bindWindowKeyboard(window, runtime.app.keyboard)
   bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
   bindDropGuard(window)
+  window.addEventListener("appinstalled", () => runtime.askToKeepStorage())
   bindLaunches({
     queue: (window as { launchQueue?: LaunchQueueLike }).launchQueue,
     openedAt,

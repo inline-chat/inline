@@ -17,6 +17,7 @@ const limitOptions = (limit: number) =>
 
 export function DataPage(props: { model: SettingsModel; platform: Platform; media: CachedMedia }) {
   const { storage } = props.platform
+  const kept = () => (storage.available ? storage.persisted.get() : false)
   const measure = () => {
     if (storage.available) void storage.refreshEstimate().catch(() => undefined)
   }
@@ -31,6 +32,7 @@ export function DataPage(props: { model: SettingsModel; platform: Platform; medi
   // As of now, each time the page shows.
   const shown = () => {
     measure()
+    if (storage.available) void storage.requestPersistence().catch(() => undefined)
     void props.media.refresh()
     return undefined
   }
@@ -91,6 +93,26 @@ export function DataPage(props: { model: SettingsModel; platform: Platform; medi
             <Note tone="strong" live>
               {total()}
             </Note>
+          )}
+        />
+        <Row
+          model={props.model}
+          item="keptOnDevice"
+          description="Chats, drafts and unsent messages. Browsers make room when a device's storage runs low."
+          control={(ids) => (
+            <>
+              <Note tone="strong" live>
+                {kept() === null ? "" : kept() ? "Kept until you sign out" : "This browser may remove them"}
+              </Note>
+              <Show when={storage.available && storage.canPrompt.get() && storage}>
+                {(storage) => (
+                  // A real click or key press: Firefox asks only then.
+                  <Button aria-describedby={ids.titleId} onClick={() => void storage().requestPersistence({ prompt: true }).catch(() => undefined)}>
+                    Keep Them
+                  </Button>
+                )}
+              </Show>
+            </>
           )}
         />
       </Section>

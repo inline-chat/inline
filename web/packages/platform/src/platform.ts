@@ -149,11 +149,14 @@ export interface PersistentStorage {
    * Firefox, which prompts.
    */
   readonly canRequestSilently: boolean
+  /** Asking would show a prompt: not persisted, and not refused since the page loaded. For a button. */
+  readonly canPrompt: ReadSignal<boolean>
   /**
    * Ask for persistence where the browser decides without a prompt; elsewhere
-   * report the current state without asking. Resolves to the persisted state.
+   * report the current state without asking, unless `prompt` says a person
+   * wants to be asked. Resolves to the persisted state.
    */
-  requestPersistence(): Promise<boolean>
+  requestPersistence(options?: { readonly prompt?: boolean }): Promise<boolean>
   refreshEstimate(): Promise<void>
 }
 

@@ -72,6 +72,8 @@ export type RuntimePlatform = {
     /** The page's visibility; the boot snapshot is saved when it turns hidden. */
     readonly visible?: ReadSignal<boolean>
   }
+  /** Allowing notifications is when a browser is likely to say yes to storage that stays. */
+  readonly notifications?: { readonly available: true; readonly permission: ReadSignal<string> } | { readonly available: false }
   readonly storage:
     | { readonly available: true; requestPersistence(): Promise<boolean> }
     | { readonly available: false }
@@ -369,6 +371,15 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     }
   }
 
+  /**
+   * Eviction would drop unsent intents: ask where the browser does not prompt. It goes by how much the app is
+   * used, so it is asked again when that changes: notifications allowed, the app installed.
+   */
+  askToKeepStorage(): void {
+    const { storage } = this.#options.platform
+    if (storage.available) void storage.requestPersistence().catch(() => false)
+  }
+
   /** Go to an address opened from outside the app: now, or once the account is there (after signing in, too). */
   openAddress(destination: Destination): void {
     this.#waitingAddress = destination
@@ -658,10 +669,17 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       }
     }
 
-    if (!this.#persistenceAsked && platform.storage.available) {
+    if (!this.#persistenceAsked) {
       this.#persistenceAsked = true
-      // Eviction would drop unsent intents; ask where the browser does not prompt.
-      void platform.storage.requestPersistence().catch(() => false)
+      this.askToKeepStorage()
+    }
+    const { notifications } = platform
+    if (notifications?.available && notifications.permission.peek() !== "granted") {
+      disposers.push(
+        effect(() => {
+          if (notifications.permission.get() === "granted") untracked(() => this.askToKeepStorage())
+        }),
+      )
     }
 
     return () => {

@@ -3,13 +3,13 @@ import { createSignInApi, createSignInModel, type SignInModel } from "@inline/au
 import type { DialogRow } from "@inline/core-protocol"
 import type { ChatID, DialogID, MessageID, UserID } from "@inline/ids"
 import { createFakePlatform } from "@inline/platform/testing"
-import { effect, manualTime } from "@inline/reactive"
+import { effect, manualTime, signal } from "@inline/reactive"
 import { createMemoryHistory, type MemoryHistory } from "@inline/view"
 import { actionHandle } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
 import { createSessionHistory } from "./history-session"
 import { createBootMetrics, perfNames } from "./perf"
-import { AppRuntime, layoutStorageKey, type CoreRole } from "./runtime"
+import { AppRuntime, layoutStorageKey, type CoreRole, type RuntimePlatform } from "./runtime"
 import {
   coreHarness,
   fakePerformance,
@@ -28,7 +28,7 @@ type Tab = ReturnType<typeof openTab>
 /** One browser tab: a runtime over its own auth store on the shared storage. */
 const openTab = (
   storage: ReturnType<typeof sharedAuthStorage>,
-  options: { path?: string; time?: ReturnType<typeof manualTime>; attach?: boolean; core?: Record<string, unknown>; sessionHistory?: boolean } = {},
+  options: { path?: string; time?: ReturnType<typeof manualTime>; attach?: boolean; core?: Record<string, unknown>; sessionHistory?: boolean; platform?: RuntimePlatform } = {},
 ) => {
   const time = options.time ?? manualTime()
   const authStore = new AuthStore({ storage: storage.tab() })
@@ -65,7 +65,7 @@ const openTab = (
       cores.push(harness)
       return harness.connection
     },
-    platform: fake.platform,
+    platform: options.platform ?? fake.platform,
     keyboardPlatform: "mac",
     clock: time,
     metrics,
@@ -449,6 +449,26 @@ describe("per-session wiring", () => {
     tab.runtime.restoreFocus()
     expect(tab.runtime.unsavedWork.has()).toBe(false)
     expect(calls).toEqual(["type", "restore"])
+  })
+
+  it("asks for storage that stays again once notifications are allowed or the app is installed", async () => {
+    let asked = 0
+    const permission = signal<"default" | "granted" | "denied">("default")
+    const fake = createFakePlatform().platform
+    const platform = {
+      ...fake,
+      notifications: { available: true, permission } as const,
+      storage: { available: true, requestPersistence: async () => ((asked += 1), false) } as const,
+    }
+    const tab = openTab(signedIn(), { platform })
+    await tab.settle()
+    expect(asked).toBe(1)
+    permission.set("denied")
+    expect(asked).toBe(1)
+    permission.set("granted")
+    expect(asked).toBe(2)
+    tab.runtime.askToKeepStorage()
+    expect(asked).toBe(3)
   })
 
   it("keeps an address opened from outside until there is a shell, but not for the next account", async () => {

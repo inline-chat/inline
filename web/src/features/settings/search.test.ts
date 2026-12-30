@@ -68,8 +68,8 @@ describe("search", () => {
   })
 
   it("keeps index order for ties", () => {
-    // The last two are matched only through the page's title.
-    expect(ids("storage")).toEqual(["storageUsage", "downloadedMedia", "maximumSize"])
+    // The last three are matched only through the page's title and the section's.
+    expect(ids("storage")).toEqual(["storageUsage", "downloadedMedia", "maximumSize", "keptOnDevice"])
   })
 
   it("finds the account's own controls by their titles and by the Mac's words", () => {

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 /** What the controls on the settings pages change: Sign Out and its question, downloads, diagnostics, and the choices on General. */
 import { signal } from "@inline/reactive"
+import { createFakePlatform } from "@inline/platform/testing"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import type { SettingsPage } from "@inline/view"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -100,6 +101,24 @@ describe("General", () => {
 })
 
 describe("Data & Storage", () => {
+  it("says whether this browser keeps the chats, and asks where a person has to allow it", async () => {
+    show("data", { platform: createFakePlatform({ persisted: true }).platform })
+    expect(item("keptOnDevice").textContent).toContain("Kept until you sign out")
+    expect(item("keptOnDevice").querySelector("button")).toBeNull()
+    mounted?.unmount()
+    show("data", { platform: createFakePlatform({ persisted: false }).platform })
+    expect(item("keptOnDevice").textContent).toContain("This browser may remove them")
+    expect(item("keptOnDevice").querySelector("button")).toBeNull()
+    mounted?.unmount()
+    show("data", { platform: createFakePlatform({ persisted: false, persistencePrompt: "granted" }).platform })
+    press("Keep Them")
+    await vi.waitFor(() => {
+      update(() => {})
+      expect(item("keptOnDevice").textContent).toContain("Kept until you sign out")
+    })
+    expect(item("keptOnDevice").querySelector("button")).toBeNull()
+  })
+
   it("clears what was downloaded, and has nothing to clear then", async () => {
     show("data", { cachedMedia: fakeCachedMedia(2_500_000) })
     expect(item("downloadedMedia").textContent).toContain("2.5 MB")

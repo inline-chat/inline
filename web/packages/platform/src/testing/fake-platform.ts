@@ -5,7 +5,7 @@
  * rule is the real one, on a manual clock.
  */
 
-import { batch, signal, type Dispose } from "@inline/reactive"
+import { batch, computed, signal, type Dispose } from "@inline/reactive"
 import { available, unavailable } from "../capability"
 import { createBadgeController } from "../badge-policy"
 import type {
@@ -15,6 +15,7 @@ import type {
   Notifications,
   OperatingSystem,
   PageHideEvent,
+  PersistentStorage,
   Platform,
   StorageEstimate,
 } from "../platform"
@@ -37,6 +38,8 @@ export interface FakePlatformOptions {
   readonly focused?: boolean
   readonly online?: boolean
   readonly persisted?: boolean
+  /** The browser keeps storage only after asking the person, who answers this. */
+  readonly persistencePrompt?: "granted" | "denied"
   readonly title?: string
 }
 
@@ -151,6 +154,7 @@ export const createFakePlatform = (options: FakePlatformOptions = {}): FakePlatf
 
   // storage
   const persisted = signal<boolean | null>(options.persisted ?? false)
+  const persistenceRefused = signal(false)
   const estimate = signal<StorageEstimate | null>(null)
 
   // lifecycle
@@ -186,11 +190,14 @@ export const createFakePlatform = (options: FakePlatformOptions = {}): FakePlatf
         return true
       },
     },
-    storage: available({
+    storage: available<PersistentStorage>({
       persisted,
       estimate,
-      canRequestSilently: true,
-      async requestPersistence() {
+      canRequestSilently: options.persistencePrompt === undefined,
+      canPrompt: computed(() => options.persistencePrompt !== undefined && persisted.get() === false && !persistenceRefused.get()),
+      async requestPersistence({ prompt = false } = {}) {
+        if (prompt && options.persistencePrompt === "granted") persisted.set(true)
+        if (prompt && options.persistencePrompt === "denied") persistenceRefused.set(true)
         return persisted.peek() === true
       },
       async refreshEstimate() {},
