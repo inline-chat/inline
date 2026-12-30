@@ -37,6 +37,7 @@ const open = async () => {
   h = testHarness({ me })
   const t = h
   t.core.setUsers([bot("2", "Codex"), bot("3")])
+  t.core.setChat({ kind: "chat", id: chatId, title: "Fix the build" })
   const session = new AccountSession({
     userId: me,
     token: "t",
@@ -46,7 +47,7 @@ const open = async () => {
   const toasts: ContentToast[] = []
   const composer = createComposerController({ send: async () => ({ ok: true }) as never, platform: "mac" } as never)
   mounted = mount(() => (
-    <AgentRunButton session={session} chatId={chatId} composer={composer} focusComposer={() => {}} toast={(toast) => void toasts.push(toast)} openExternal={() => {}} />
+    <AgentRunButton session={session} chat={session.openChat(chatId).model} composer={composer} focusComposer={() => {}} toast={(toast) => void toasts.push(toast)} openExternal={() => {}} />
   ))
   await settle(t)
   const button = () => mounted!.container.querySelector("button")

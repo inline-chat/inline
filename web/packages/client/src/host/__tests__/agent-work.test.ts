@@ -101,6 +101,17 @@ describe("what agents do in a chat", () => {
     expect(server.asked).toBe(2)
   })
 
+  it("asks again after a refusal, once something happens in the chat", async () => {
+    const { mh, server, push, states, open } = await boot()
+    mh.fail = (input) => (input.oneofKind === "getAgentSessionStates" ? RpcError_Code.INTERNAL_ERROR : undefined)
+    await open()
+    mh.fail = undefined
+    server.sessions = [session({ id: 7n, run: WAITING, revision: 3n })]
+    await push({ id: 7n, run: WORKING, revision: 2n })
+    expect(server.asked).toBe(1)
+    expect(states()).toEqual(["waiting"])
+  })
+
   it("follows updates by revision, whatever order they come in", async () => {
     const { push, states, open } = await boot()
     await open()

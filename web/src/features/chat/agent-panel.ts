@@ -1,10 +1,10 @@
 /** Agent Settings of one chat: which of its agents can be set up, the one that shows, and what is chosen (Mac `BotChatSettingsCoordinator`). */
 
 import type { AgentOutputMode, AgentSettingsResource, ChatAgent, UserRow } from "@inline/core-protocol"
-import type { ChatID, UserID } from "@inline/ids"
+import type { UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
 import { ContextMenuController, PopoverController, type MenuEntry } from "@inline/ui"
-import { agentOutputs, agentSettingGroups, type AccountSession, type AgentChange, type AgentSettingRow } from "@inline/view/features"
+import { agentOutputs, agentSettingGroups, type AccountSession, type AgentChange, type AgentSettingRow, type ChatModel } from "@inline/view/features"
 import { followAgents, modelEntries, optionEntries, radio, type AgentChanges } from "./agent-controls"
 
 const outputLabel = (mode: AgentOutputMode | undefined) => agentOutputs.find((output) => output.mode === (mode ?? "detailed"))!.label
@@ -25,10 +25,11 @@ export class AgentPanel {
   readonly #entries = signal<() => MenuEntry[]>(() => [])
   readonly #stops: (() => void)[] = []
 
-  constructor(private readonly options: { readonly session: AccountSession; readonly chatId: ChatID; readonly changes: AgentChanges }) {
-    const { chatId, session } = options
+  constructor(private readonly options: { readonly session: AccountSession; readonly chat: ChatModel; readonly changes: AgentChanges }) {
+    const { chat, session } = options
+    const { chatId } = chat
     const { client } = session
-    const { agents, stop } = followAgents(session, chatId)
+    const { agents, stop } = followAgents(session, chat)
     this.agents = computed(() => agents.get()?.agents.filter(({ output, settings }) => output || settings) ?? [])
     this.selected = computed(() => {
       const ids = this.agents.get().map(({ botUserId }) => botUserId)
@@ -60,19 +61,19 @@ export class AgentPanel {
   /** Ask the agent for its settings; without `force`, unless they are fresh. */
   refresh(force: boolean): void {
     const botUserId = this.selected.peek()
-    if (botUserId !== undefined) void this.options.session.client.intent({ kind: "refreshAgentSettings", chatId: this.options.chatId, botUserId, force })
+    if (botUserId !== undefined) void this.options.session.client.intent({ kind: "refreshAgentSettings", chatId: this.options.chat.chatId, botUserId, force })
   }
 
   choose(change: AgentChange | undefined): void {
     const botUserId = this.selected.peek()
-    if (botUserId !== undefined) this.options.changes.choose(this.options.chatId, botUserId, change)
+    if (botUserId !== undefined) this.options.changes.choose(this.options.chat.chatId, botUserId, change)
   }
 
   /** Flip a switch, or press a button (without a value). */
   set(itemId: string, value?: boolean): void {
     const botUserId = this.selected.peek()
     if (botUserId === undefined) return
-    void this.options.changes.run({ kind: "setAgentSetting", chatId: this.options.chatId, botUserId, itemId, ...(value === undefined ? {} : { value }) })
+    void this.options.changes.run({ kind: "setAgentSetting", chatId: this.options.chat.chatId, botUserId, itemId, ...(value === undefined ? {} : { value }) })
   }
 
   /** Open or close the choices of a setting from its button. They follow the settings while open. */
@@ -129,6 +130,6 @@ export class AgentPanel {
     const botUserId = this.selected.peek()
     const output = this.settings.peek()?.output
     if (botUserId === undefined || !output || mode === (here ? output.chosen : (output.usual ?? "detailed"))) return
-    void this.options.changes.run({ kind: "setAgentOutput", botUserId, ...(here ? { chatId: this.options.chatId } : {}), ...(mode ? { mode } : {}) })
+    void this.options.changes.run({ kind: "setAgentOutput", botUserId, ...(here ? { chatId: this.options.chat.chatId } : {}), ...(mode ? { mode } : {}) })
   }
 }

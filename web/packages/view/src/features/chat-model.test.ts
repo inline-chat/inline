@@ -86,6 +86,22 @@ describe("ChatModel", () => {
     expect(s.model.window.peek()).toMatchObject({ ready: false, loading: "initial" })
   })
 
+  it("keeps what its agents work on, and asks nothing about agents in a chat with a person", async () => {
+    const s = setup()
+    const work = s.model.agentWork
+    const asked = () => s.openSubs().filter((query) => query.kind === "agentWork").length
+    s.endpoint.patch({ rows: upserts(chatRow(5, { peerUserId: uid(9) }), userRow(9, "Grace")) })
+    await s.flush()
+    expect(asked()).toBe(0)
+    s.endpoint.patch({ rows: upserts(userRow(9, "Codex", { bot: true })) })
+    await s.flush()
+    expect(asked()).toBe(1)
+    // Shown again: the same one, with what it says.
+    expect(s.model.agentWork).toBe(work)
+    s.model.dispose()
+    expect(asked()).toBe(0)
+  })
+
   it("exposes rows by key, the window state and the header", async () => {
     const s = setup()
     await s.openWindow(windowResource({ hasOlder: true, unreadBoundary: mid(1) }))

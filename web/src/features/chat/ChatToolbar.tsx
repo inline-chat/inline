@@ -57,7 +57,7 @@ class ToolbarModel {
     this.#stopChat = () => chatSub.unsubscribe()
     this.dialog = session.dialogFor(chatId)
     const store = session.client.store
-    this.agents = new AgentPanel({ session, chatId, changes: toolbar.agentChanges })
+    this.agents = new AgentPanel({ session, chat, changes: toolbar.agentChanges })
     this.menus = new ChatMenus({
       session,
       chat,

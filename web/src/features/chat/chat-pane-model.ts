@@ -26,7 +26,7 @@
  *   `onStage` marks each hand-off (`ChatPaneStage`).
  */
 
-import { rowKeyOf, type AgentWorkResource, type MessageRow, type RowKey, type UnseenDraft, type UserRow, type WindowAnchor } from "@inline/core-protocol"
+import { rowKeyOf, type MessageRow, type RowKey, type UnseenDraft, type UserRow, type WindowAnchor } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
 import { computed, effect, scope, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import {
@@ -205,7 +205,6 @@ export class OpenChat {
   readonly #source = signal<OpenChatSource | undefined>(undefined)
   readonly #stop: Dispose
   #disposed = false
-  readonly #stopAgents: () => void
 
   constructor(target: ChatPaneTarget, options: ChatPaneOptions) {
     this.#target = target
@@ -226,12 +225,11 @@ export class OpenChat {
     this.#typing = createChatTyping({ client: options.session.client, chatId: target.chatId, isDirect })
     this.activity = this.#typing.status
     const { client, userId } = options.session
-    const agents = client.subscribe({ kind: "agentWork", chatId: target.chatId })
-    this.#stopAgents = () => agents.unsubscribe()
+    const { agentWork } = model
     this.subtitle = computed(
       () => {
         const header = model.header.get()
-        const work = (agents.resource.get() as AgentWorkResource | undefined)?.work ?? []
+        const work = agentWork.get()?.work ?? []
         const typing = this.#typing.status.get()?.text
         return chatSubtitle({
           connection: connection.get(),
@@ -383,7 +381,6 @@ export class OpenChat {
     this.timeline.leave()
     this.#stop()
     this.#typing.dispose()
-    this.#stopAgents()
     this.timeline.dispose()
     this.#lease.release()
   }

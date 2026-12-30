@@ -314,7 +314,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
     () =>
       new AgentControls({
         session,
-        chatId: chat.chatId,
+        chat: chat.model,
         composer: composer.model.composer,
         changes: agentChanges,
         hidden: computed(() => !services.preferences.agentControls.get()),
@@ -585,7 +585,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
                 beside={
                   <AgentRunButton
                     session={session}
-                    chatId={chat.chatId}
+                    chat={chat.model}
                     composer={composer.model.composer}
                     focusComposer={() => composer.model.focus()}
                     toast={(toast) => void shell.toasts.show({ duration: 4000, ...toast })}

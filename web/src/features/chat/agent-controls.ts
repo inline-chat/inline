@@ -8,7 +8,7 @@ import type { AgentSettingsResource, ChatAgentsResource, ChatRow, Intent, Messag
 import type { ComposerController } from "@inline/composer"
 import { receivedMessageRowId } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
-import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
+import { computed, effect, signal, untracked, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
 import { ContextMenuController, PopoverController, type MenuEntry } from "@inline/ui"
 import {
   actionHandle,
@@ -24,6 +24,7 @@ import {
   type AgentPick,
   type AgentReasoning,
   type AgentSetup,
+  type ChatModel,
 } from "@inline/view/features"
 import { answerToast } from "./bot-answer"
 import type { ContentToast } from "./chat-content"
@@ -81,37 +82,38 @@ export const optionEntries = ({ options, selected, automatic }: AgentPick & Pick
   ...options.map(({ id, label }) => radio(`option:${id}`, label, id === selected, () => choose(id))),
 ]
 
+/** What each chat's agents were last known to be, and to be set to: a chat shown again has its button and its row with its first frame. */
+type Known = { readonly agents: Map<ChatID, ChatAgentsResource>; readonly settings: Map<string, AgentSettingsResource> }
+const known = new WeakMap<AccountSession, Known>()
+const knownIn = (session: AccountSession): Known => {
+  let found = known.get(session)
+  if (!found) known.set(session, (found = { agents: new Map(), settings: new Map() }))
+  return found
+}
+
 /** The agents of a chat; not asked for in a direct chat with a person, who is none. */
-export const followAgents = (session: AccountSession, chatId: ChatID): { readonly agents: ReadSignal<ChatAgentsResource | undefined>; stop(): void } => {
-  const { client } = session
-  type Subscription = ReturnType<typeof subscribe>
-  const subscribe = () => client.subscribe({ kind: "chatAgents", chatId })
-  const subscription = signal<Subscription | undefined>(undefined)
-  const mayHave = computed(() => {
-    const chat = client.store.row("chat", chatId).get() as ChatRow | undefined
-    return chat !== undefined && (chat.peerUserId === undefined || (client.store.row("user", chat.peerUserId).get() as UserRow | undefined)?.bot === true)
-  })
+export const followAgents = (session: AccountSession, chat: ChatModel): { readonly agents: ReadSignal<ChatAgentsResource | undefined>; stop(): void } => {
+  const remembered = knownIn(session).agents
+  const subscription = signal<SubscriptionHandle | undefined>(undefined)
   const stop = effect(() => {
-    if (mayHave.get()) untracked(() => subscription.peek() ?? subscription.set(subscribe()))
+    if (chat.mayHaveAgents.get()) untracked(() => subscription.peek() ?? subscription.set(chat.showBeside({ kind: "chatAgents", chatId: chat.chatId })))
+  })
+  const answered = computed(() => subscription.get()?.resource.get() as ChatAgentsResource | undefined)
+  const stopRemembering = effect(() => {
+    const agents = answered.get()
+    if (agents) remembered.set(chat.chatId, agents)
   })
   return {
-    agents: computed(() => subscription.get()?.resource.get() as ChatAgentsResource | undefined),
+    agents: computed(() => answered.get() ?? remembered.get(chat.chatId)),
     stop: () => {
       stop()
+      stopRemembering()
       subscription.peek()?.unsubscribe()
     },
   }
 }
 
 export type AgentControlsState = { readonly botUserId: UserID; readonly settings: AgentSettingsResource; readonly setup: AgentSetup }
-
-/** What each agent was last set to in each chat, so a chat shows its row with its first frame. */
-const known = new WeakMap<AccountSession, Map<string, AgentSettingsResource>>()
-const knownIn = (session: AccountSession) => {
-  let settings = known.get(session)
-  if (!settings) known.set(session, (settings = new Map()))
-  return settings
-}
 
 export class AgentControls {
   /** Undefined while the draft goes to nobody whose settings show here. */
@@ -128,18 +130,19 @@ export class AgentControls {
   constructor(
     private readonly options: {
       readonly session: AccountSession
-      readonly chatId: ChatID
+      readonly chat: ChatModel
       readonly composer: Pick<ComposerController, "doc" | "reply" | "editing">
       readonly changes: AgentChanges
       readonly hidden: ReadSignal<boolean>
       readonly hide: () => void
     },
   ) {
-    const { chatId, composer, hidden, session } = options
+    const { chat: model, composer, hidden, session } = options
+    const { chatId } = model
     const { client } = session
     const { store } = client
-    const settings = knownIn(session)
-    const { agents, stop } = followAgents(session, chatId)
+    const { settings } = knownIn(session)
+    const { agents, stop } = followAgents(session, model)
     this.#stops.push(stop)
     const isBot = (userId: UserID) => {
       const listed = agents.get()
@@ -157,7 +160,7 @@ export class AgentControls {
     })
     // Kept for the chat's life: a mention that comes and goes asks for nothing twice.
     type Followed = ReturnType<typeof follow>
-    const follow = (botUserId: UserID) => client.subscribe({ kind: "agentSettings", chatId, botUserId })
+    const follow = (botUserId: UserID) => model.showBeside({ kind: "agentSettings", chatId, botUserId })
     const followed = signal<ReadonlyMap<UserID, Followed>>(new Map())
     const stopFollowing = effect(() => {
       const botUserId = target.get()

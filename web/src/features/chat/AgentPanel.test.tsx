@@ -62,8 +62,9 @@ const open = async (chat: Partial<ChatRow> = {}, agents: Partial<Record<string, 
   const composer = createComposerController({ safeUrl: () => null, send: () => ({ status: "accepted" }) })
   const changes = new AgentChanges({ session, toast: (toast) => void toasts.push(toast), openExternal: () => {} })
   const hidden = signal(false)
-  const controls = new AgentControls({ session, chatId, composer, changes, hidden, hide: () => hidden.set(true) })
-  const panel = new AgentPanel({ session, chatId, changes })
+  const chatModel = session.openChat(chatId).model
+  const controls = new AgentControls({ session, chat: chatModel, composer, changes, hidden, hide: () => hidden.set(true) })
+  const panel = new AgentPanel({ session, chat: chatModel, changes })
   const focusComposer = vi.fn()
   mounted = mount(() => (
     <>
@@ -73,7 +74,7 @@ const open = async (chat: Partial<ChatRow> = {}, agents: Partial<Record<string, 
   ))
   await settle()
   const sent = () => core.intents.map(({ intent }) => intent).filter(({ kind }) => kind !== "refreshAgentSettings") as Intent[]
-  return { core, composer, controls, focusComposer, hidden, panel, sent, session, toasts }
+  return { chat: chatModel, changes, core, composer, controls, focusComposer, hidden, panel, sent, session, toasts }
 }
 
 const row = () => document.querySelector<HTMLElement>('[role="group"][aria-label$="agent controls"]')
@@ -138,6 +139,20 @@ describe("the agent's row under the composer", () => {
     await pressed(model)
     expect(choices()).toEqual([])
     expect(sent()).toEqual([])
+  })
+
+  it("is there with the first frame of a chat shown again, with the button in the title strip", async () => {
+    const { changes, chat, composer, controls, hidden, panel, session } = await open({ peerUserId: codex })
+    mounted!.unmount()
+    mounted = undefined
+    controls.dispose()
+    panel.dispose()
+    await settle()
+    const again = { controls: new AgentControls({ session, chat, composer, changes, hidden, hide: () => {} }), panel: new AgentPanel({ session, chat, changes }) }
+    expect(again.controls.shown.peek()?.setup.model?.title).toBe("Opus 5.6")
+    expect(again.panel.agents.peek().map(({ botUserId }) => botUserId)).toEqual([codex])
+    again.controls.dispose()
+    again.panel.dispose()
   })
 
   it("says why a choice was refused", async () => {

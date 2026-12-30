@@ -15,6 +15,7 @@ import {
   receivedMessageRowId,
   rowKey,
   rowKeyOf,
+  type AgentWorkResource,
   type ChatRow,
   type Command,
   type DialogRow,
@@ -252,6 +253,8 @@ export class ChatModel {
   readonly chat: ReadSignal<ChatRow | undefined>
   readonly peer: ReadSignal<UserRow | undefined>
   readonly header: ReadSignal<ChatHeader>
+  /** Not a direct chat with a person: agents may be in it. */
+  readonly mayHaveAgents: ReadSignal<boolean>
   /** The saved draft, for the composer's `initial` and `setDraft`. */
   readonly draft: ReadSignal<DraftRow | undefined>
   /** Whether the core has answered for `draft`. Before, it is the boot snapshot's, or nothing yet. */
@@ -266,6 +269,8 @@ export class ChatModel {
   readonly #drafts: DraftSaves
   #peerSub: SubscriptionHandle | undefined
   #roster: { readonly sub: Signal<SubscriptionHandle | undefined>; readonly dispose: Dispose } | undefined
+  #agentWork: { readonly value: ReadSignal<AgentWorkResource | undefined>; readonly dispose: Dispose } | undefined
+  readonly #beside = new Set<SubscriptionHandle>()
   readonly #reads: ReadMarker
   /** A read-all for a hand-set unread mark is on its way (one at a time). */
   #clearingMark = false
@@ -341,6 +346,10 @@ export class ChatModel {
     this.peer = computed(() => {
       const id = peerUserId.get()
       return id === undefined ? undefined : store.row("user", id).get()
+    })
+    this.mayHaveAgents = computed(() => {
+      const chat = chatRow.get()
+      return chat !== undefined && (chat.peerUserId === undefined || store.row("user", chat.peerUserId).get()?.bot === true)
     })
     this.header = computed(
       () => {
@@ -429,6 +438,53 @@ export class ChatModel {
   /** `roster` if somebody shows it (what the boot snapshot exports): not asked for by reading this. */
   get shownRoster(): SubscriptionHandle | undefined {
     return this.#roster?.sub.peek()
+  }
+
+  /**
+   * What the chat's agents work on. Asked for on first read and kept with the
+   * model, like `roster`: a chat shown again says at once that an agent waits,
+   * and has its Stop button.
+   */
+  get agentWork(): ReadSignal<AgentWorkResource | undefined> {
+    if (this.#disposed) return { get: () => undefined, peek: () => undefined }
+    return (this.#agentWork ??= untracked(() => this.#openAgentWork())).value
+  }
+
+  /**
+   * Subscribe to what the chat shows beside its messages while it is on
+   * screen: its agents, and what each is set to here. The boot snapshot takes
+   * it along, so after a reload the row under the composer and the title
+   * strip are there with the messages.
+   */
+  showBeside(query: QueryDescriptor): SubscriptionHandle {
+    const handle = (this.#options.subscribe ?? this.#client.subscribe)(query)
+    const shown: SubscriptionHandle = {
+      ...handle,
+      unsubscribe: () => {
+        this.#beside.delete(shown)
+        handle.unsubscribe()
+      },
+    }
+    this.#beside.add(shown)
+    return shown
+  }
+
+  /** What `showBeside` shows now and the core has answered. */
+  get shownBeside(): readonly SubscriptionHandle[] {
+    return [...this.#beside].filter(({ resource }) => resource.peek() !== undefined)
+  }
+
+  #openAgentWork() {
+    const sub = signal<SubscriptionHandle | undefined>(undefined)
+    const dispose = scoped(() => {
+      effect(() => {
+        if (!this.mayHaveAgents.get()) return
+        const handle = untracked(() => this.#client.subscribe({ kind: "agentWork", chatId: this.chatId }))
+        sub.set(handle)
+        return () => handle.unsubscribe()
+      })
+    })[1]
+    return { value: computed(() => sub.get()?.resource.get() as AgentWorkResource | undefined), dispose }
   }
 
   #openRoster() {
@@ -986,6 +1042,8 @@ export class ChatModel {
     this.#draftSub.unsubscribe()
     this.#roster?.dispose()
     this.#roster = undefined
+    this.#agentWork?.dispose()
+    this.#agentWork = undefined
   }
 }
 

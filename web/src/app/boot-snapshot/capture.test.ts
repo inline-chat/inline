@@ -165,9 +165,22 @@ describe("capturing the boot snapshot", () => {
     expect(parseBootSnapshot(capture.text)).toHaveProperty("snapshot")
 
     const tight = captureBootSnapshot(session, { ...options, budget: capture.text.length - 1 })!
-    expect(tight.dropped).toEqual(["people"])
+    expect(tight.dropped).toEqual(["beside"])
     expect(tight.snapshot.chat).toBeDefined()
     expect(tight.snapshot.client.store.rows.some((row) => row.kind === "member")).toBe(false)
+  })
+
+  it("keeps what the chat shows of its agents, and lets it go before the messages", async () => {
+    const { session, lease, core, time } = await running(account())
+    const shown = lease.model.showBeside({ kind: "chatAgents", chatId: cid(1) })
+    core.endpoint.patch({ rows: [], lists: [], resources: [{ sub: shown.sub, value: { kind: "chatAgents", agents: [{ botUserId: uid(2), settings: true, output: true }] } }] })
+    time.frame()
+    const capture = captureBootSnapshot(session, options)!
+    expect(capture.snapshot.client.queries.map((entry) => entry.query.kind)).toEqual(["me", "sidebar", "chatWindow", "chatAgents"])
+    const tight = captureBootSnapshot(session, { ...options, budget: capture.text.length - 1 })!
+    expect(tight.dropped).toEqual(["beside"])
+    expect(tight.snapshot.chat).toBeDefined()
+    expect(tight.snapshot.client.queries.map((entry) => entry.query.kind)).toEqual(["me", "sidebar", "chatWindow"])
   })
 
   it("brings back a voice message's waveform and a photo's preview as the bytes they were", async () => {

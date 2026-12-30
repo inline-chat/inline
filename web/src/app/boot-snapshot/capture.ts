@@ -37,7 +37,7 @@ export type CaptureOptions = {
   readonly rowsAbovePlace?: number
 }
 
-type Dropped = "people" | "chat" | "sidebarRows"
+type Dropped = "beside" | "chat" | "sidebarRows"
 
 export type Capture = {
   readonly snapshot: BootSnapshot
@@ -68,6 +68,11 @@ const savedPlace = (session: CaptureSession, chatId: ChatID): MessageID | undefi
 }
 
 const isPeople = (query: QueryDescriptor): boolean => query.kind === "chatParticipants" || query.kind === "spaceMembers"
+
+const isAgents = (query: QueryDescriptor): boolean => query.kind === "chatAgents" || query.kind === "agentSettings"
+
+/** What the chat shows beside its messages. */
+const isBeside = (query: QueryDescriptor): boolean => isPeople(query) || isAgents(query)
 
 const isWindow = (query: QueryDescriptor): boolean => query.kind === "chatWindow"
 
@@ -184,7 +189,7 @@ export const captureBootSnapshot = (session: CaptureSession, options: CaptureOpt
     chat = { chatId, ...(trimmed.around ? { around: trimmed.around } : {}) }
   } else if (windowSub !== undefined) {
     // Nothing to paint the chat from (not loaded yet).
-    data = withoutQuery(data, (query) => isWindow(query) || isPeople(query))
+    data = withoutQuery(data, (query) => isWindow(query) || isBeside(query))
   }
   if (data.queries.some((entry) => isPeople(entry.query))) data = prune(data)
 
@@ -201,10 +206,10 @@ export const captureBootSnapshot = (session: CaptureSession, options: CaptureOpt
   let withChat = chat !== undefined
   let snapshot = make(data, withChat)
   let text = serialize(snapshot)
-  if (text.length > budget && data.queries.some((entry) => isPeople(entry.query))) {
-    // The faces go before the messages.
-    data = withoutQuery(data, isPeople)
-    dropped.push("people")
+  if (text.length > budget && data.queries.some((entry) => isBeside(entry.query))) {
+    // The faces, and what the agents are set to, go before the messages.
+    data = withoutQuery(data, isBeside)
+    dropped.push("beside")
     snapshot = make(data, withChat)
     text = serialize(snapshot)
   }

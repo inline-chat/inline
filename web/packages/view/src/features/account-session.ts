@@ -204,7 +204,7 @@ const withLastDrafts = (data: ClientSnapshotData, items: readonly KeptText[]): C
 }
 
 /** What the boot snapshot restores for the open chat, taken when its pane mounts. */
-const OF_OPEN_CHAT: ReadonlySet<QueryDescriptor["kind"]> = new Set(["chatWindow", "chatParticipants", "spaceMembers"])
+const OF_OPEN_CHAT: ReadonlySet<QueryDescriptor["kind"]> = new Set(["chatWindow", "chatParticipants", "spaceMembers", "chatAgents", "agentSettings"])
 
 /** Whether a subscription restored from the boot snapshot can stand in for one a model asks for. */
 const adopts = (restored: QueryDescriptor, wanted: QueryDescriptor): boolean => {
@@ -444,7 +444,7 @@ export class AccountSession {
       }),
     )
 
-    // A restored chat window, with the chat's people, waits for its chat's pane (the shell mounts after
+    // A restored chat window, with the chat's people and agents, waits for its chat's pane (the shell mounts after
     // this); everything else restored is taken above or not needed. What is
     // still unclaimed when the core is ready is released.
     this.#releaseRestored((handle) => !OF_OPEN_CHAT.has(handle.query.kind))
@@ -563,7 +563,7 @@ export class AccountSession {
   /**
    * The state to paint the next start from (the boot snapshot): the
    * signed-in user, the visible sidebar list and, with `chatId`, that chat's
-   * window and people, each with the rows it needs (`relatedRowKeys`). Rows only the
+   * window, people and agents, each with the rows it needs (`relatedRowKeys`). Rows only the
    * overlay predicts are not exported; a draft on its way to the core is, as
    * it was typed. Undefined once disposed.
    */
@@ -576,6 +576,7 @@ export class AccountSession {
       // Only once it is asked for and answered: a direct chat shows no faces.
       const roster = chat.shownRoster
       if (roster?.resource.peek()) handles.push(roster)
+      handles.push(...chat.shownBeside)
     }
     const queries = new Map(handles.map((handle) => [handle.sub, handle.query]))
     const select = options.select

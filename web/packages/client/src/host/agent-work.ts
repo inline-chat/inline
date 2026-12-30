@@ -135,8 +135,10 @@ export class AgentWorkStore {
         if (this.stopped || connection !== this.connection) return
         this.answered(chatId, sessions, since)
       },
-      // Refused or lost: updates still come, and the next connection or opening asks again.
-      () => undefined,
+      // Refused or lost: updates still come, and the next connection, opening or change asks again.
+      () => {
+        if (connection === this.connection) this.asked.delete(chatId)
+      },
     )
   }
 
