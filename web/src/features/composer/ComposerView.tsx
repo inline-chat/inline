@@ -30,7 +30,7 @@ import type { ComposerAttachments } from "./attachments"
 import { AutocompletePopup } from "./AutocompletePopup"
 import { composerSize } from "./composer.stylex"
 import { MicIcon, PendingIcon, SendIcon, SilentIcon } from "./icons"
-import type { ComposerModel } from "./model"
+import type { ComposerModel, SilentToggle } from "./model"
 import { RecordingControls } from "./RecordingControls"
 import { sendShortcut } from "./text"
 
@@ -198,14 +198,33 @@ function MicButton(props: { model: ComposerModel; voice: Voice }) {
   )
 }
 
+/** The crossed bell where Send is not: that sends do not notify, and the way to turn it off. */
+function SilentMark(props: { model: ComposerModel; silent: SilentToggle }) {
+  return (
+    <IconButton
+      label="Sending silently"
+      description="Click to turn off"
+      icon={<SilentIcon />}
+      onClick={(event: ButtonMouseEvent) => {
+        props.silent.set(false)
+        // Pressed with the keyboard: the button leaves, the focus stays in the composer.
+        if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) props.model.focus()
+      }}
+      style={[styles.send, styles.silentMark]}
+    />
+  )
+}
+
 /** The end of the field: `trailing` while there is nothing to send, else Send in its place; or the recording. */
 function FieldEnd(props: { model: ComposerModel; trailing?: JSX.Element }) {
   // Resolved once: the slot is tested and then placed.
   const trailing = children(() => props.trailing)
   const recording = () => isRecording(props.model)
   const ready = () => props.model.composer.canSend.get() || props.model.composer.sending.get()
+  const silent = () => (!ready() && !recording() && trailing() && props.model.silent?.value.get() ? props.model.silent : undefined)
   return (
     <>
+      <Show when={silent()}>{(toggle) => <SilentMark model={props.model} silent={toggle()} />}</Show>
       <Show when={trailing()}>
         <div {...sx(styles.trailing, (ready() || recording()) && styles.trailingAway)}>{trailing()}</div>
       </Show>
@@ -224,7 +243,7 @@ function SendButton(props: { model: ComposerModel }) {
   const sending = () => props.model.composer.sending.get()
   const editing = () => props.model.composer.editing.get() !== null
   const silent = () => (props.model.silent?.value ?? noSilent).get()
-  // A secondary click offers "Send as Silent" (the Mac compose menu's option), kept on until turned off.
+  // A secondary click or a long press offers "Send as Silent" (the Mac compose menu's option), kept on until turned off.
   // The model is fixed for this component (`ComposerView` is keyed by it).
   const menu = createModel(() => {
     const toggle = props.model.silent
@@ -249,11 +268,7 @@ function SendButton(props: { model: ComposerModel }) {
         label={editing() ? "Save" : silent() ? "Send silently" : "Send"}
         icon={sending() ? <PendingIcon /> : silent() && !editing() ? <SilentIcon /> : <SendIcon />}
         aria-haspopup={menu ? "menu" : undefined}
-        onContextMenu={(event: ButtonMouseEvent) => {
-          if (!menu) return
-          event.preventDefault()
-          menu.openAt({ x: event.clientX, y: event.clientY, width: 0, height: 0 }, { keyboard: false })
-        }}
+        {...(menu ? { part: menu.target, description: "Right-click for options" } : {})}
         // aria-disabled, not disabled: a disabled button drops keyboard focus mid-send.
         aria-disabled={canSend() ? "false" : "true"}
         aria-busy={sending() ? "true" : undefined}
@@ -497,6 +512,7 @@ const styles = stylex.create({
     backgroundColor: { default: color.accent, ":hover": color.accentHover, ":active": color.accentPressed },
     color: color.onAccent,
   },
+  silentMark: { marginInlineEnd: 0, color: color.secondaryLabel },
   sendIdle: {
     backgroundColor: { default: "transparent", ":hover": "transparent", ":active": "transparent" },
     color: color.tertiaryLabel,

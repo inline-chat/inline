@@ -392,6 +392,27 @@ describe("wireQuickSearch", () => {
     expect(s.session.registry.get("chat.rename")).toBeUndefined()
   })
 
+  it("turns Send as Silent on and off for the chat on screen, not for its info page", async () => {
+    const s = setup()
+    await s.seed(standardData())
+    const offered = () => {
+      s.quickSearch.open()
+      s.quickSearch.model.setQuery("silent")
+      return titles(s).filter((title) => title.includes("Silent"))
+    }
+    const pick = () => s.quickSearch.activate(s.quickSearch.model.items.peek().find((item) => item.title.includes("Silent")))
+    s.session.workspace.open({ kind: "chatInfo", chatId: cid(10) })
+    expect(offered()).toEqual([])
+    s.quickSearch.close()
+    s.session.workspace.open({ kind: "chat", chatId: cid(10) })
+    expect(offered()).toEqual(["commands:Send as Silent"])
+    pick()
+    expect([s.session.drafts.silent(cid(10)).peek(), s.session.drafts.silent(cid(11)).peek()]).toEqual([true, false])
+    expect(offered()).toEqual(["commands:Stop Sending as Silent"])
+    pick()
+    expect(s.session.drafts.silent(cid(10)).peek()).toBe(false)
+  })
+
   it("does for the chat on screen what its sidebar menu does, and finds Sign Out from anywhere", async () => {
     const s = setup()
     s.session.attachActions({ open: (destination) => void s.session.workspace.open(destination) })

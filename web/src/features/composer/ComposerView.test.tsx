@@ -45,7 +45,7 @@ afterEach(() => {
 
 type Voice = NonNullable<ComposerModel["voice"]>
 
-const createModel = (options: Pick<ComposerModelOptions, "voice" | "commandHint"> & { accept?: boolean } = {}) =>
+const createModel = (options: Pick<ComposerModelOptions, "voice" | "commandHint" | "silent"> & { accept?: boolean } = {}) =>
   (model = createComposerModel({
     clock: manualTime(),
     safeUrl: (url) => url,
@@ -53,6 +53,7 @@ const createModel = (options: Pick<ComposerModelOptions, "voice" | "commandHint"
     send: () => (options.accept ? Promise.resolve<SendOutcome>({ status: "accepted" }) : new Promise<SendOutcome>(() => {})),
     suggest: (trigger) => (trigger.kind === "mention" ? rows(trigger.query) : []),
     ...(options.voice ? { voice: options.voice } : {}),
+    ...(options.silent ? { silent: options.silent } : {}),
     ...(options.commandHint ? { commandHint: options.commandHint } : {}),
   }))
 
@@ -115,6 +116,28 @@ describe("ComposerView", () => {
     update(() => view.composer.insertText("l"))
     expect(options().map((option) => option.textContent)).toEqual(["Alan Turing"])
     expect(options()[0]).toBe(alan)
+  })
+
+  it("says how to find Send as Silent, and shows that it is on also with nothing typed", () => {
+    const on = signal(false)
+    const view = createModel({ silent: { value: on, set: (value) => on.set(value) } })
+    mounted = mount(() => <ComposerView model={view} trailing={<button type="button" aria-label="Emoji" />} />)
+    expect(button("Sending silently")).toBeNull()
+    update(() => view.composer.insertText("hello"))
+    expect(mounted.container.textContent).toContain("Right-click for options")
+    // As the context menu key and a long press on an iPhone do.
+    update(() => sendButton().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })))
+    const item = [...mounted.container.ownerDocument.querySelectorAll<HTMLElement>("[role=menuitemcheckbox]")].find((each) => each.textContent?.includes("Send as Silent"))!
+    update(() => item.click())
+    expect(on.peek()).toBe(true)
+    // Send has the crossed bell; without it, the bell stands alone and turns it off.
+    expect(button("Send silently")).not.toBeNull()
+    expect(button("Sending silently")).toBeNull()
+    update(() => view.composer.undo())
+    expect(button("Send silently")).toBeNull()
+    update(() => button("Sending silently")!.click())
+    expect(on.peek()).toBe(false)
+    expect(button("Sending silently")).toBeNull()
   })
 
   it("shows what a command takes after it, and says so when it is missing", () => {
