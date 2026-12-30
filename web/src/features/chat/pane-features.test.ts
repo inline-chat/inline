@@ -391,6 +391,8 @@ describe("mentions in the composer", () => {
     expect(titles.get()).toEqual([])
     await flushAll(s.h)
     expect(titles.get()).toEqual(["Ada Lovelace"])
+    // The scripted core puts archived chats in both lists, the real one only in their own.
+    expect(core.scripted.posted.flatMap((command) => (command.kind === "subscribe" && command.query.kind === "sidebar" ? [command.query.mode] : []))).toEqual(expect.arrayContaining(["all", "archived"]))
     core.publish([{ tx: core.intents.at(-1)!.tx, status: "confirmed", bots: [{ userId: uid(8), name: "Scout" }] }])
     await flushAll(s.h)
     expect(titles.get()).toEqual(["Ada Lovelace", "Scout"])
