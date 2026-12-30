@@ -205,17 +205,17 @@ export const agentRequests = (realtime: RealtimeClient, db: Db): AgentRequests =
   ): Promise<Value> => {
     let value: { read: Value } | undefined
     const Transaction = options.change ? RpcActionTransaction : RpcQueryTransaction
-    await realtime.execute(
-      new Transaction(
-        method,
-        input,
-        (result, writer) => {
-          if (result?.oneofKind !== kind) throw new Error("invalid")
-          value = { read: read(result as ResultOf<Kind>, writer) }
-        },
-        options.chatId ? { chatId: options.chatId } : {},
-      ),
+    const transaction = new Transaction(
+      method,
+      input,
+      (result, writer) => {
+        if (result?.oneofKind !== kind) throw new Error("invalid")
+        value = { read: read(result as ResultOf<Kind>, writer) }
+      },
+      options.chatId ? { chatId: options.chatId } : {},
     )
+    // A question that gets no answer is given up, and can be asked again.
+    await (options.change ? realtime.execute(transaction) : realtime.query(transaction))
     if (!value) throw new Error("invalid")
     return value.read
   }

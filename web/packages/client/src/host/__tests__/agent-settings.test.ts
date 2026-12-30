@@ -169,6 +169,23 @@ describe("an agent's settings", () => {
   })
 })
 
+describe("settings that did not come", () => {
+  it("are said not to have come, not to be none", async () => {
+    const { mh, open, settings, set } = await boot()
+    const answer = mh.late("requestBotChatSettings")
+    await open()
+    expect(answer.held()).toBe(true)
+    await mh.time.advance(31_000)
+    expect(settings()).toMatchObject({ loading: false, problem: "The agent’s settings couldn’t be loaded." })
+    expect(settings().sections).toBeUndefined()
+    mh.endpoint.interceptor = () => "deliver"
+    set({ kind: "refreshAgentSettings", chatId: chat, botUserId: bot, force: true })
+    await mh.synced()
+    expect(settings().problem).toBeUndefined()
+    expect(settings().sections).toBeDefined()
+  })
+})
+
 describe("a change", () => {
   it("shows at once, and of several only the last goes out after the first", async () => {
     const { mh, agent, calls, open, settings, value, set } = await boot()

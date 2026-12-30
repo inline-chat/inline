@@ -251,6 +251,17 @@ describe("Agent Settings", () => {
     expect(core.intents.map(({ intent }) => intent)).toEqual([{ kind: "refreshAgentSettings", chatId, botUserId: codex, force: true }])
   })
 
+  it("says that it is offline, not that an agent it could not ask has no settings", async () => {
+    const nothing = agentSettings({ output: { offered: false }, sections: [], catalog: undefined as never, reportsUsage: false })
+    const { core } = await open({}, { [codex]: nothing })
+    await pressed(button("Agent Settings"))
+    expect(dialog().textContent).toContain("has no settings for this chat")
+    core.setConnection("waitingForNetwork")
+    await settle()
+    expect(dialog().textContent).toContain("Offline.")
+    expect(dialog().textContent).not.toContain("has no settings")
+  })
+
   it("goes from one agent of the chat to another", async () => {
     await open({}, { [codex]: agentSettings(), [claude]: agentSettings({}, [{ id: "host", label: "Machine", control: { kind: "info", text: "laptop" } }]) })
     await pressed(button("Agent Settings"))

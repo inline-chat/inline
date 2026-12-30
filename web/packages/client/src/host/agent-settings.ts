@@ -522,11 +522,11 @@ export class AgentSettingsStore {
         else delete entry.problem
         this.options.onChange(chatId, botUserId)
       },
-      (error: unknown) => {
+      () => {
         if (this.stopped || entry.asking !== asking) return
         delete entry.asking
         delete entry.askedAt
-        if (isRefusal(error)) entry.problem = "The agent’s settings couldn’t be loaded."
+        entry.problem = "The agent’s settings couldn’t be loaded."
         this.options.onChange(chatId, botUserId)
       },
     )

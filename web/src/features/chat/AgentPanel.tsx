@@ -107,7 +107,7 @@ function Settings(props: { panel: AgentPanel; settings: AgentSettingsResource; a
         )}
       </For>
       <Show when={listed().note}>{(note) => <p {...stylex.attrs(styles.note)}>{note()}</p>}</Show>
-      <Show when={empty() && !props.settings.problem}>
+      <Show when={empty() && props.online && !props.settings.problem}>
         <p {...stylex.attrs(styles.note)}>{props.settings.loading ? `Asking ${props.name}…` : "This agent has no settings for this chat."}</p>
       </Show>
     </div>
