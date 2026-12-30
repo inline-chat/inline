@@ -535,7 +535,8 @@ const styles = stylex.create({
     backgroundColor: color.textBackground,
     color: color.label,
     fontFamily: "inherit",
-    fontSize: chatText.messageFontSize,
+    // Safari on an iPhone zooms into a field with smaller text than 16.
+    fontSize: { default: chatText.messageFontSize, "@media (pointer: coarse)": `max(16px, ${chatText.messageFontSize})` },
     lineHeight: "inherit",
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
     opacity: { default: 1, ":disabled": 0.5 },
@@ -588,7 +589,7 @@ const styles = stylex.create({
     borderColor: `color-mix(in srgb, ${color.accent} 45%, transparent)`,
     fontSize: font.sizeFootnote,
     fontWeight: font.weightSemibold,
-    lineHeight: "13px",
+    lineHeight: "calc(13em / 10)",
     color: color.accent,
   },
   other: { display: "flex", alignItems: "center", gap: "10px", minInlineSize: 0 },

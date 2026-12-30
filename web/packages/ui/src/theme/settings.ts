@@ -8,7 +8,8 @@
 
 import { isThemeId, type ThemeId } from "./catalog"
 
-export const APPEARANCE_SETTINGS_VERSION = 1
+/** Version 1 wrote the text size also when nobody had picked one: 13, the only normal size there was. */
+export const APPEARANCE_SETTINGS_VERSION = 2
 
 /** `AppAppearance`: Auto (follow the system), Light, Dark. */
 export type Appearance = "system" | "light" | "dark"
@@ -34,6 +35,8 @@ export const MESSAGE_FONTS: readonly MessageFont[] = ["system", "monospace"]
 /** `ChatTypography.sizeSteps`: 1pt steps around body sizes, 2pt above 18. Default is the system size, 13. */
 export const TEXT_SIZE_STEPS: readonly number[] = [10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 26, 28, 32]
 export const DEFAULT_TEXT_SIZE = 13
+/** The normal size where the main pointer is a finger: the iPhone app's message text. Also in `chat-text.stylex.ts`. */
+export const TOUCH_TEXT_SIZE = 17
 export const MIN_TEXT_SIZE = 10
 export const MAX_TEXT_SIZE = 32
 
@@ -61,8 +64,8 @@ export type AppearanceSettings = {
   readonly version: typeof APPEARANCE_SETTINGS_VERSION
   readonly appearance: Appearance
   readonly theme: ThemeId
-  /** Message text size in CSS pixels (the Mac app's points). */
-  readonly textSize: number
+  /** Message text size in CSS pixels (the Mac app's points). Undefined until one is picked: the device's normal size. */
+  readonly textSize: number | undefined
   /** From one line of message text to the next, as a multiple of the text size. */
   readonly lineHeight: number
   readonly messageFont: MessageFont
@@ -76,7 +79,7 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = Object.freeze({
   version: APPEARANCE_SETTINGS_VERSION,
   appearance: "system",
   theme: "system",
-  textSize: DEFAULT_TEXT_SIZE,
+  textSize: undefined,
   lineHeight: DEFAULT_LINE_HEIGHT,
   messageFont: "system",
   sidebarItemSize: "compact",
@@ -148,11 +151,13 @@ export function parseAppearanceSettings(input: unknown): AppearanceSettings {
   const record = asRecord(input)
   if (!record) return DEFAULT_APPEARANCE_SETTINGS
   const d = DEFAULT_APPEARANCE_SETTINGS
+  const textSize = textSizeFrom(record.textSize)
+  const picked = textSize !== DEFAULT_TEXT_SIZE || (numberFrom(record.version) ?? 1) > 1
   return {
     version: APPEARANCE_SETTINGS_VERSION,
     appearance: oneOf(APPEARANCES)(record.appearance) ?? d.appearance,
     theme: isThemeId(record.theme) ? record.theme : d.theme,
-    textSize: textSizeFrom(record.textSize) ?? d.textSize,
+    textSize: picked ? textSize : undefined,
     lineHeight: lineHeightFrom(record.lineHeight) ?? lineHeightFromSpacing(record.lineSpacing) ?? d.lineHeight,
     messageFont: oneOf(MESSAGE_FONTS)(record.messageFont) ?? d.messageFont,
     sidebarItemSize: oneOf(SIDEBAR_ITEM_SIZES)(record.sidebarItemSize) ?? d.sidebarItemSize,

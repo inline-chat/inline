@@ -362,6 +362,8 @@ const editorClassNames: ComposerClassNames = {
   atom: stylex.attrs(marks.atom).class,
 }
 
+const TOUCH = "@media (pointer: coarse)"
+
 const styles = stylex.create({
   region: {
     display: "flex",
@@ -429,10 +431,10 @@ const styles = stylex.create({
     scrollPaddingBlock: composerSize.textPaddingAbove,
     paddingInlineStart: composerSize.textPaddingInline,
     paddingInlineEnd: space.sm,
-    // A draft reads like the message it becomes.
+    // A draft reads like the message it becomes. Safari on an iPhone zooms into a field with smaller text than 16.
     fontFamily: chatText.messageFontFamily,
-    fontSize: chatText.messageFontSize,
-    lineHeight: chatText.messageLineHeight,
+    fontSize: { default: chatText.messageFontSize, [TOUCH]: `max(16px, ${chatText.messageFontSize})` },
+    lineHeight: { default: chatText.messageLineHeight, [TOUCH]: `max(20px, ${chatText.messageLineHeight})` },
     whiteSpace: "pre-wrap",
     overflowWrap: "anywhere",
     textAlign: "start",
@@ -453,15 +455,15 @@ const styles = stylex.create({
     paddingInlineStart: composerSize.textPaddingInline,
     paddingInlineEnd: space.sm,
     fontFamily: chatText.messageFontFamily,
-    fontSize: chatText.messageFontSize,
-    lineHeight: chatText.messageLineHeight,
+    fontSize: { default: chatText.messageFontSize, [TOUCH]: `max(16px, ${chatText.messageFontSize})` },
+    lineHeight: { default: chatText.messageLineHeight, [TOUCH]: `max(20px, ${chatText.messageLineHeight})` },
     color: color.placeholderText,
     pointerEvents: "none",
     userSelect: "none",
     whiteSpace: "nowrap",
     overflow: "hidden",
   },
-  placeholderText: { flexShrink: 0 },
+  placeholderText: { minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis" },
   // The command's own line, when empty lines stand above it.
   hint: { alignItems: "last baseline", gap: 0 },
   hintBefore: { flexShrink: 0, whiteSpace: "pre", visibility: "hidden" },

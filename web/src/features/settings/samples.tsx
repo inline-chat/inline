@@ -97,10 +97,10 @@ const styles = stylex.create({
   },
   rowTall: { blockSize: "40px" },
   rowText: { display: "flex", flexDirection: "column", gap: "1px", flexGrow: 1, minInlineSize: 0 },
-  rowTitle: { fontSize: font.sizeBody, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  rowTitle: { fontSize: font.sizeBody, lineHeight: "calc(16em / 13)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   rowPreview: {
     fontSize: font.sizeSubheadline,
-    lineHeight: "14px",
+    lineHeight: "calc(14em / 11)",
     color: color.secondaryLabel,
     overflow: "hidden",
     textOverflow: "ellipsis",

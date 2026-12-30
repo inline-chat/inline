@@ -457,7 +457,7 @@ const styles = stylex.create({
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
   },
-  fieldLabel: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, lineHeight: "13px" },
+  fieldLabel: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, lineHeight: "calc(13em / 11)" },
   fieldValue: { overflowWrap: "anywhere", whiteSpace: "pre-wrap" },
   // The Mac's row: 42 with a name and a second line in it.
   memberRow: { paddingInline: space.lg, borderRadius: 0 },

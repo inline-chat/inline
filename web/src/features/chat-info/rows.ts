@@ -20,7 +20,7 @@ export const rows = stylex.create({
     minBlockSize: "42px",
     paddingInline: space.md,
     paddingBlock: space.sm,
-    lineHeight: "16px",
+    lineHeight: "calc(16em / 13)",
     borderRadius: radius.menuItem,
     cursor: "default",
     userSelect: "none",
@@ -38,7 +38,7 @@ export const rows = stylex.create({
   rowSubtitle: {
     color: color.secondaryLabel,
     fontSize: font.sizeSubheadline,
-    lineHeight: "13px",
+    lineHeight: "calc(13em / 11)",
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",

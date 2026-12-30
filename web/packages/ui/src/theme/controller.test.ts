@@ -190,7 +190,7 @@ describe("AppearanceController: settings and persistence", () => {
     expect(stored(storage)).toMatchObject({
       centeredChats: false,
       unreadBadgeStyle: "numbered",
-      version: 1,
+      version: 2,
     })
   })
 
@@ -261,6 +261,23 @@ describe("AppearanceController: settings and persistence", () => {
     expect(controller.canDecreaseTextSize.get()).toBe(false)
   })
 
+  it("has the finger's normal size on a phone, where a saved size stays and 13 can be picked", () => {
+    const matchMedia = fakeMatchMedia(false, true)
+    const storage = memoryAppearanceStorage({ [APPEARANCE_STORAGE_KEY]: JSON.stringify({ version: 1, theme: "pink", textSize: 13 }) })
+    const open = () => new AppearanceController({ storage, binding: fakeBinding, matchMedia })
+    const controller = open()
+    const root = fakeRoot()
+    controller.attach(root)
+    expect([controller.textSize.get(), controller.isDefaultTextSize.get(), root.properties.size]).toEqual([17, true, 0])
+    controller.setTextSize(13)
+    expect(root.properties.get("--message-font-size")).toBe("13px")
+    expect(open().textSize.get()).toBe(13)
+    // The same size as normal is normal, wherever the pointer changes to.
+    controller.setTextSize(17)
+    matchMedia.setTouch(false)
+    expect([controller.textSize.get(), root.properties.size]).toEqual([13, 0])
+  })
+
   it("steps from an off-step size to the neighbouring steps", () => {
     const { controller } = setup({ version: 1, textSize: 19 })
     expect(controller.textSize.get()).toBe(19)
@@ -274,7 +291,7 @@ describe("AppearanceController: settings and persistence", () => {
   it("restores message text defaults and all defaults", () => {
     const { controller, storage } = setup({ version: 1, theme: "pastel", textSize: 20, lineHeight: 1.4, messageFont: "monospace" })
     controller.resetMessageText()
-    expect(controller.settings.get()).toMatchObject({ theme: "pastel", textSize: 13, lineHeight: 1.28, messageFont: "system" })
+    expect(controller.settings.get()).toMatchObject({ theme: "pastel", textSize: undefined, lineHeight: 1.28, messageFont: "system" })
     controller.reset()
     expect(controller.settings.get()).toEqual(DEFAULT_APPEARANCE_SETTINGS)
     expect(stored(storage)).toEqual(DEFAULT_APPEARANCE_SETTINGS)

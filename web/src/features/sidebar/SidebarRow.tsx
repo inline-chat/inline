@@ -600,7 +600,7 @@ const styles = stylex.create({
     // Titles line up in either script: their own direction decides the order and the ellipsis, not the side.
     textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
     fontSize: font.sizeBody,
-    lineHeight: "16px",
+    lineHeight: "calc(16em / 13)",
   },
   preview: {
     flexGrow: 1,
@@ -611,7 +611,7 @@ const styles = stylex.create({
     whiteSpace: "nowrap",
     textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
     fontSize: font.sizeSubheadline,
-    lineHeight: "14px",
+    lineHeight: "calc(14em / 11)",
     color: color.secondaryLabel,
   },
   draftLabel: { color: color.destructive },
