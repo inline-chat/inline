@@ -2,7 +2,7 @@
 
 ## Scope
 
-- `android/` is the native Android app. It is early: signing in, chats, threads, search, info, settings and everything one does with a message in text work. Nothing is released.
+- `android/` is the native Android app. It has what a chat app needs, except notifications and recording voice. Testers get it as an app of its own (`alpha`); it isn't in a store.
 - Kotlin and Jetpack Compose, Android 11 and later (`minSdk` 30). The database, networking and lists are the platform's own or ours, never a cross-platform toolkit.
 - **It looks like our iPhone app**, number by number where that has a number, with what Android people expect where the two differ: the back gesture, the phone's own keyboard, text sizes and languages. Every part of the look is our own, in `:ui`. No blur and no light effects.
 - The stack is decided (December 27, 2026): Compose for screens, a message list we draw ourselves in a RecyclerView, Room with our own change signals, Wire, and connection and sync in Kotlin. Why, with measurements: `../../secret-sauce/.context/2026-12-26-android-stack-decision.md` (private, path from `android/`).
@@ -25,11 +25,12 @@ From the repository root, `bun run android <command>`:
 | `check` | What CI runs: all tests, lint, debug and release builds. Waits its turn in the build line. |
 | `run` | Installs and opens the debug app, which talks to a server on this computer (port 8000). |
 | `run demo` | The same with a release build and a made-up account. Judge speed only with this one. |
+| `alpha` | Builds and signs the app for testers from what is committed, and says where the file is. It talks to the real server. `alpha key` makes the key, once: an app is updated only by one that is signed with the same key, so keep a copy of `~/.config/inline/android-alpha`. |
 | `speed` | Scrolls a made-up chat, sends a message and lets an agent answer, and prints how even the pictures were that reached the screen. Only a real phone's numbers count. |
 | `emulator`, `stop` | Starts the virtual phone without a window; stops it and Gradle. |
 | `shot <file.png>`, `log` | A picture of the screen; the app's log. |
 
-`bun run android run -Pinline.server=https://…` builds the debug app for another server.
+`bun run android run -Pinline.server=https://…` builds the debug app for another server. `-Pinline.beside=x` makes an app of its own beside the one that is there, and `INLINE_BESIDE=x` does the same for `speed`.
 
 The debug app has two made-up languages, which show what isn't ready for real ones: `en-XA` is long, `ar-XB` goes from right to left. `adb shell cmd locale set-app-locales chat.inline.android.debug --locales ar-XB` turns one on, and the same without a language turns it off.
 
@@ -77,6 +78,9 @@ Inside `:core`:
 - **One transaction.** A change and the position that says it is stored are committed together. Never move a position without its changes.
 - **Kotlin owns the database**, and the connection and sync. What replaces a part of the engine hands bytes over and stores nothing. The keys for V3 go through `Keys`, which the app keeps.
 - **Sending is durable.** Once Send is tapped the message reaches `outgoing`, also when the screen goes away, and leaves it in the transaction that stores the server's version. It keeps one key all the way, so its row never blinks.
+- **What waits goes out also when the app is left.** `Later` asks Android for a job as soon as somebody leaves the app with something waiting. The job connects, sends and ends; it reads nothing that isn't needed for that.
+- **Files** (`Files`, `Photos` in `:app`): what is sent is copied first and keeps its copy until the server has it, and then becomes the kept file of the server's version, so nothing is loaded that is here. What is loaded is written whole or not at all, and the ones used least go first.
+- **Agents' answers** are blocks (`Blocks.kt`, `Forms.kt`). What a press or a form asked for outlives the page (`Deeds`), because the server may take a minute; it goes out once.
 - **No slow rows.** Text is measured off the main thread, and a row is one view or one drawing. No nested layouts per message.
 - **`{ save() }`, never `::save`,** for a function inside a composable. Two such references count as equal also when what they hold has changed, so Compose keeps the first one, and a button does what was right a moment ago.
 - **Links** open only `https`, `http` and `mailto`: whoever writes a message picks the address.
@@ -102,7 +106,7 @@ Inside `:core`:
 
 `content` is the protobuf the server sent, unread fields included, so a field we show later is already there. A column exists only for something we look up or sort by.
 
-- Until the first release, change version 1 in place and clear the app's data. After it, every change is a new version with a migration, and earlier ones are never edited.
+- Version 1 is on testers' phones. Every change is a new version with a migration, and earlier ones are never edited.
 - The database is a copy of what the server has, except `outgoing`. A migration may drop and read again anything but that.
 - Raise `UNDERSTANDS` when an update that was passed over so far is applied from now on. Phones then read the account again once.
 - Every layout change is shown to the maintainer before it is committed.
@@ -114,10 +118,11 @@ Inside `:core`:
 - `PretendServer` behaves like the real one, including what that leaves out. When the two differ, fix the pretend one first and let a test fail.
 - `bun run verify run android-core` plays a new person on a phone against the real server with a scratch database, once over Realtime V2 and once over V3. `VERIFY_DB=<name>` uses another database, for when a sibling worktree has newer migrations. CI doesn't run it.
 - `secure/VectorsTest` compares every byte with `packages/protocol/vectors`, which the other clients are tested with too. `secure/TalkTest` has the packets that must be refused, and `secure/ChoosingTransportTest` whole connections that are cut at every step, over real sockets and against `SecureServer`.
+- `FilesTest`, `FormsTest` and `ScreensTest` (in `:app`) need no phone either.
 - Look at UI changes on a phone: light and dark, turned, large text, a right-to-left message, and offline.
 
 ## Not here yet
 
-Sending photos, files and voice, playing voice and video in the app, link previews, mentions that open, pinned messages, forwarding, folders, translation, notifications, links that open the app, signing in with a phone number or Google, bare addresses like `inline.chat` as links, other languages than English.
+Notifications and recording voice, which need permissions that the maintainer decides about. Links that open the app, which need a file on inline.chat. Folders, translation, making a space and seeing its members, moving a thread, forwarding to several chats at once, making a video smaller before it is sent, signing in with a phone number or Google, other languages than English.
 
 **Realtime V3 for everyone.** The app can do it and asks for keys, but the server gives them to iPhone and Mac sessions only (`server/src/modules/inlineProtocol/upgradeSession.ts`). Until it takes `android` too, the app stays on V2.
