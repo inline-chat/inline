@@ -2,7 +2,7 @@
  * The small player (Mac `AudioNowPlayingPill`): what plays while its own
  * message is not on screen. A pill above the sidebar's buttons, or, where
  * the sidebar is hidden, a slim bar under the title strip (`bar`). Play and
- * pause, whose message it is (which opens it), close, and along its lower
+ * pause, whose message it is (which opens it), the speed, close, and along its lower
  * edge how far it is. A secondary click offers Show Message and Save Audio.
  */
 
@@ -19,7 +19,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { RetryIcon } from "../content/icons"
-import { keyedFraction, PlayPause, pointedFraction } from "../content/player-controls"
+import { keyedFraction, PlayPause, pointedFraction, SpeedButton } from "../content/player-controls"
 import type { NowPlaying, NowPlayingItem } from "./now-playing"
 
 export function NowPlayingPlayer(props: { model: NowPlaying; bar?: boolean }) {
@@ -57,6 +57,7 @@ function Player(props: { model: NowPlaying; item: NowPlayingItem; bar?: boolean 
         <bdi {...stylex.attrs(styles.name)}>{props.item.title}</bdi>
         <bdi {...stylex.attrs(styles.detail)}>{failed() ? "Couldn’t play" : props.item.detail}</bdi>
       </button>
+      <SpeedButton playback={props.model.playback} />
       <button type="button" aria-label="Stop and close" title="Close" onMouseDown={keepFocus} onClick={() => props.model.close()} {...stylex.attrs(props.bar ? styles.button : styles.close)}>
         <CloseIcon size={props.bar ? 12 : 9} />
       </button>

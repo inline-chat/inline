@@ -28,7 +28,14 @@ export type VoiceNote = {
 export type VoicePlaybackOptions = {
   /** Default: a new `<audio>`, which plays without being in the document. */
   readonly createAudio?: () => HTMLAudioElement
+  /** Where the speed is kept. Without it, it lasts as long as the page. */
+  readonly storage?: Pick<Storage, "getItem" | "setItem"> | undefined
 }
+
+/** Mac `AudioNowPlayingPill.playbackRates`. */
+export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2] as const
+/** Device-wide, as on the Mac. */
+const RATE_STORAGE_KEY = "inline.playback-rate"
 
 type Track = {
   readonly note: VoiceNote
@@ -58,6 +65,10 @@ export class VoicePlayback {
   readonly #onScreen = signal<ReadonlyMap<Element, string>>(new Map())
   readonly #rows = new Map<Element, string>()
   #observer: IntersectionObserver | undefined
+  readonly #storage: VoicePlaybackOptions["storage"]
+  readonly #rate = signal(1)
+  /** How fast everything plays. */
+  readonly rate: ReadSignal<number> = this.#rate
   #disposed = false
 
   /** The note that plays, or is paused or failed; undefined once it ended or was stopped. */
@@ -65,6 +76,35 @@ export class VoicePlayback {
 
   constructor(options: VoicePlaybackOptions = {}) {
     this.#createAudio = options.createAudio ?? (() => document.createElement("audio"))
+    this.#storage = options.storage
+    this.#readRate()
+  }
+
+  setRate(rate: number): void {
+    this.#rate.set(rate)
+    const audio = this.#track.peek()?.audio
+    if (audio) this.#applyRate(audio)
+    try {
+      this.#storage?.setItem(RATE_STORAGE_KEY, String(rate))
+    } catch {
+      // A full or blocked store: the choice lasts as long as the page.
+    }
+  }
+
+  #readRate(): void {
+    try {
+      const stored = Number(this.#storage?.getItem(RATE_STORAGE_KEY))
+      if (PLAYBACK_RATES.some((rate) => rate === stored)) this.#rate.set(stored)
+    } catch {
+      // Blocked: what this page has.
+    }
+  }
+
+  #applyRate(audio: HTMLAudioElement): void {
+    // Giving an element a new file sets its rate back to the default one.
+    audio.defaultPlaybackRate = this.#rate.peek()
+    audio.playbackRate = this.#rate.peek()
+    audio.preservesPitch = true
   }
 
   /** For a row's own box: whether the note can be seen, and paused, where it is. */
@@ -181,6 +221,9 @@ export class VoicePlayback {
   #open(note: VoiceNote): Track {
     this.stop()
     const audio = this.#createAudio()
+    // Another tab may have changed it.
+    this.#readRate()
+    this.#applyRate(audio)
     const track: Track = { note, audio, url: undefined, wanted: false, close: () => {} }
     batch(() => {
       this.#track.set(track)

@@ -195,7 +195,7 @@ export class ShellModel {
   /** What is typed in bots' forms: it outlives the chat's view, not the page. */
   readonly forms: FormAnswers
   /** The session's voice player: a voice message plays on when its chat is left. */
-  readonly playback = new VoicePlayback()
+  readonly playback: VoicePlayback
   /** What the small player shows while the message that plays is not on screen. */
   readonly nowPlaying: NowPlaying
   /** The media viewer (its chunk loads on the first photo opened). */
@@ -338,6 +338,7 @@ export class ShellModel {
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
     })
     this.forms = new FormAnswers(formGone(options.session))
+    this.playback = new VoicePlayback({ storage })
     this.nowPlaying = new NowPlaying({
       playback: this.playback,
       session: this.session,

@@ -2,7 +2,18 @@
 
 /** An `<audio>` that does what the test says. */
 export class FakeAudio extends EventTarget {
-  src = ""
+  #src = ""
+  playbackRate = 1
+  defaultPlaybackRate = 1
+  preservesPitch = false
+  get src(): string {
+    return this.#src
+  }
+  /** As in the browser, new media starts at the default rate. */
+  set src(url: string) {
+    this.#src = url
+    this.playbackRate = this.defaultPlaybackRate
+  }
   currentTime = 0
   duration = Number.NaN
   paused = true

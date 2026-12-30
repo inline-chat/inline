@@ -1,7 +1,14 @@
-/** What a sound's row and the small player share: the play button's glyph, and where a press or a key on a timeline goes. */
+/** What a sound's row and the small player share: the play button's glyph, the speed, and where a press or a key on a timeline goes. */
 
+import { createModel } from "@inline/reactive/solid"
+import { ContextMenuController } from "@inline/ui"
+import { keepFocus, MenuContent } from "@inline/ui/solid"
+import { color } from "@inline/ui/tokens/color.stylex"
+import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
+import { radius } from "@inline/ui/tokens/radius.stylex"
 import * as stylex from "@stylexjs/stylex"
+import { PLAYBACK_RATES, type VoicePlayback } from "./voice-playback"
 
 const isRtl = (element: Element): boolean => getComputedStyle(element).direction === "rtl"
 
@@ -43,7 +50,65 @@ export function PlayPause(props: { playing: boolean; size?: number }) {
   )
 }
 
+/** The speed, in one line of a fixed width: "1x", "1.25x". A click offers the others (Mac `speedMenu`). */
+export function SpeedButton(props: { playback: VoicePlayback; style?: stylex.StyleXStyles }) {
+  const menu = createModel(
+    () =>
+      new ContextMenuController({
+        label: "Playback speed",
+        items: () =>
+          PLAYBACK_RATES.map((rate) => ({
+            type: "radio" as const,
+            id: String(rate),
+            label: `${rate}x`,
+            checked: props.playback.rate.get() === rate,
+            onSelect: () => props.playback.setRate(rate),
+          })),
+      }),
+  )
+  return (
+    <>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-label={`Playback speed, ${props.playback.rate.get()}x`}
+        title="Playback speed"
+        onMouseDown={keepFocus}
+        onClick={(event) => menu.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
+        {...stylex.attrs(styles.speed, props.style)}
+      >
+        {props.playback.rate.get()}x
+      </button>
+      <MenuContent menu={menu.menu} />
+    </>
+  )
+}
+
+const TOUCH = "@media (pointer: coarse)"
+
 const styles = stylex.create({
+  speed: {
+    position: "relative",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    boxSizing: "border-box",
+    inlineSize: "38px",
+    blockSize: "20px",
+    padding: 0,
+    borderStyle: "none",
+    borderRadius: radius.control,
+    backgroundColor: { default: "transparent", ":hover": color.controlHover, ":active": color.controlPressed },
+    color: color.secondaryLabel,
+    fontFamily: "inherit",
+    fontSize: font.sizeSubheadline,
+    fontWeight: font.weightMedium,
+    fontVariantNumeric: "tabular-nums",
+    cursor: "pointer",
+    outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
+    "::before": { content: "''", position: "absolute", inset: { default: "-3px 0", [TOUCH]: "-10px -3px" } },
+  },
   glyph: {
     transitionProperty: "d",
     transitionDuration: motion.durationNormal,

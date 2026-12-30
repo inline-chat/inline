@@ -8,12 +8,13 @@ import { createContentEnv } from "./env"
 import { FakeAudio } from "./fake-audio"
 import { MessageContent } from "./MessageContent"
 import type { MediaSource, MediaSourceState } from "./sources"
-import { pauseVoice, type VoiceNote, VoicePlayback } from "./voice-playback"
+import { pauseVoice, type VoiceNote, VoicePlayback, type VoicePlaybackOptions } from "./voice-playback"
 
 const playbacks: VoicePlayback[] = []
-const setup = () => {
+const setup = (options: Pick<VoicePlaybackOptions, "storage"> = {}) => {
   const audios: FakeAudio[] = []
   const playback = new VoicePlayback({
+    ...options,
     createAudio: () => {
       const audio = new FakeAudio()
       audios.push(audio)
@@ -223,6 +224,54 @@ describe("VoicePlayback", () => {
   })
 })
 
+describe("speed", () => {
+  const stored = (initial?: string) => {
+    let value: string | null = initial ?? null
+    return { getItem: () => value, setItem: (_key: string, next: string) => void (value = next), value: () => value }
+  }
+
+  it("is one value for the device, for what plays now and what plays next, with the voice's pitch kept", () => {
+    const storage = stored()
+    const { playback, audios } = setup({ storage })
+    playback.play(note("7:1", file(ready("blob:a")).source))
+    expect([playback.rate.peek(), audios[0]!.playbackRate, audios[0]!.preservesPitch]).toEqual([1, 1, true])
+    playback.setRate(1.5)
+    expect([playback.rate.peek(), audios[0]!.playbackRate]).toEqual([1.5, 1.5])
+    playback.play(note("7:2", file(ready("blob:b")).source))
+    expect(audios[1]!.playbackRate).toBe(1.5)
+
+    // Another tab, opened before: it goes by the device's value when it starts something.
+    const again = setup({ storage })
+    expect(again.playback.rate.peek()).toBe(1.5)
+    playback.setRate(2)
+    again.playback.play(note("7:1", file(ready("blob:a")).source))
+    expect([again.playback.rate.peek(), again.audios[0]!.playbackRate]).toEqual([2, 2])
+  })
+
+  it("stays when a new copy of the file is loaded", () => {
+    const { playback, audios } = setup()
+    const { state, source, log } = file(ready("blob:a"))
+    const a = note("7:1", source)
+    playback.setRate(1.25)
+    playback.play(a)
+    audios[0]!.fire("error")
+    playback.toggle(a)
+    expect(log.retries).toBe(1)
+    state.set(ready("blob:a2"))
+    expect([audios[0]!.src, audios[0]!.playbackRate]).toEqual(["blob:a2", 1.25])
+  })
+
+  it("is 1 for a stored value that is not one of them, and without storage lasts as long as the page", () => {
+    expect(setup({ storage: stored("fast") }).playback.rate.peek()).toBe(1)
+    expect(setup({ storage: stored("16") }).playback.rate.peek()).toBe(1)
+    const blocked = { getItem: () => { throw new Error("blocked") }, setItem: () => { throw new Error("blocked") } }
+    const { playback } = setup({ storage: blocked })
+    playback.setRate(2)
+    playback.play(note("7:1", file(ready("blob:a")).source))
+    expect(playback.rate.peek()).toBe(2)
+  })
+})
+
 describe("rows on screen", () => {
   it("says whether a note's row can be seen, in any pane, and not once it is gone", () => {
     let report: (entries: { target: Element; isIntersecting: boolean }[]) => void = () => {}
@@ -291,6 +340,26 @@ describe("a voice note's row", () => {
     expect(mounted!.container.querySelector("[role=slider]")!.getAttribute("aria-valuenow")).toBe("6")
     update(() => button().click())
     expect(audios[0]!.paused).toBe(true)
+  })
+
+  it("has the speed while it plays or is paused partway, and the choice is what plays", () => {
+    const { playback, audios } = setup()
+    const { source } = file(ready("blob:a"))
+    const env = createContentEnv({ sources: { photo: () => source, video: () => source, voice: () => source }, playback })
+    mounted = mount(() => <MessageContent message={message} env={env} />)
+    const speed = () => mounted!.container.querySelector<HTMLButtonElement>("button[aria-label^='Playback speed']")
+    expect(speed()).toBeNull()
+    update(() => button().click())
+    update(() => audios[0]!.fire("playing"))
+    expect(speed()!.textContent).toBe("1x")
+    update(() => speed()!.click())
+    const faster = [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find((item) => item.textContent === "1.5x")!
+    update(() => faster.click())
+    expect([speed()!.textContent, audios[0]!.playbackRate]).toEqual(["1.5x", 1.5])
+    update(() => button().click())
+    expect(speed()!.textContent).toBe("1.5x")
+    update(() => playback.stop())
+    expect(speed()).toBeNull()
   })
 
   it("says how much of a note is here while it comes, once it was asked for, and that it could not be had", () => {

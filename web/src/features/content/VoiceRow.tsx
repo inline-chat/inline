@@ -15,7 +15,7 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo, Show } from "solid-js"
 import { RetryIcon } from "./icons"
-import { keyedFraction, PlayPause, pointedFraction } from "./player-controls"
+import { keyedFraction, PlayPause, pointedFraction, SpeedButton } from "./player-controls"
 import type { RowContent } from "./row-content"
 import { constantSource, type MediaOwner, type MediaSource } from "./sources"
 import { Ring } from "./TransferViews"
@@ -91,6 +91,10 @@ export function VoiceRow(props: {
         <Bars bars={props.model.bars} style={[styles.played, status() === "playing" && styles.moving, dynamic.played(progress())]} />
       </span>
       <span {...sx(styles.time, outgoing() && styles.timeOutgoing)}>{time()}</span>
+      {/* Under the time, in room the row has anyway: nothing moves when it comes. */}
+      <Show when={status() === "playing" || status() === "paused"}>
+        <SpeedButton playback={player()} style={[styles.speed, outgoing() && styles.timeOutgoing]} />
+      </Show>
     </div>
   )
 }
@@ -125,6 +129,7 @@ function Bars(props: { bars: readonly number[]; style: stylex.StyleXStyles }) {
 
 const styles = stylex.create({
   row: {
+    position: "relative",
     display: "flex",
     alignItems: "center",
     maxInlineSize: "100%",
@@ -187,6 +192,16 @@ const styles = stylex.create({
     lineHeight: 1,
     fontVariantNumeric: "tabular-nums",
     color: color.secondaryLabel,
+  },
+  speed: {
+    position: "absolute",
+    insetInlineEnd: "-4px",
+    insetBlockStart: "19px",
+    inlineSize: "auto",
+    blockSize: "14px",
+    paddingInline: "4px",
+    fontSize: font.sizeCaption,
+    lineHeight: 1,
   },
   timeOutgoing: { color: `color-mix(in srgb, ${color.onAccent} 90%, transparent)` },
 })
