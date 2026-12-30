@@ -30,9 +30,9 @@ class Later : JobService() {
     companion object {
         fun ask(context: Context) {
             val jobs = context.getSystemService(JobScheduler::class.java)
-            fun job(soon: Boolean) = JobInfo.Builder(1, ComponentName(context, Later::class.java)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).apply { if (soon) setExpedited(true) }.build()
+            fun job(soon: Boolean) = JobInfo.Builder(1, ComponentName(context, Later::class.java)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).apply { if (soon && Build.VERSION.SDK_INT >= 31) setExpedited(true) }.build()
             // Android lets an app hurry only so often in a day.
-            if (Build.VERSION.SDK_INT < 31 || jobs.schedule(job(true)) != JobScheduler.RESULT_SUCCESS) jobs.schedule(job(false))
+            if (jobs.schedule(job(soon = true)) != JobScheduler.RESULT_SUCCESS) jobs.schedule(job(soon = false))
         }
     }
 }
