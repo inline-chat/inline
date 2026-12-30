@@ -30,6 +30,29 @@ const PIECE = 8_000
 /** How long to leave code alone that the user is selecting. */
 const SELECTION_PAUSE_MS = 500
 
+/**
+ * Long code that was colored and is no longer shown: when its chat or row
+ * comes back it has all its colors in the first frame, as on the Mac
+ * (`CodeTokenCache`), and is not seen filling in again. Oldest first.
+ */
+const recent = new Map<string, readonly ReadPart[]>()
+/** Characters kept, over all of them. */
+const RECENT_LENGTH = 400_000
+let recentLength = 0
+
+const forget = (key: string): void => {
+  if (recent.delete(key)) recentLength -= key.length
+}
+const remember = (key: string, parts: readonly ReadPart[]): void => {
+  forget(key)
+  recent.set(key, parts)
+  recentLength += key.length
+  for (const oldest of recent.keys()) {
+    if (recentLength <= RECENT_LENGTH) break
+    forget(oldest)
+  }
+}
+
 const plain = (code: string): CodePart => ({ key: "0", start: 0, text: code, spans: [] })
 
 export class CodeColors {
@@ -37,6 +60,8 @@ export class CodeColors {
   #parts: readonly ReadPart[] = []
   #language: CodeLanguage | undefined
   #element: HTMLElement | undefined
+  /** Set once long code has all its colors: what it is kept by. */
+  #done: string | undefined
   #scheduled = false
   #disposed = false
 
@@ -50,6 +75,7 @@ export class CodeColors {
     const language = codeLanguage(languageName)
     if (language === undefined || !isColorable(code)) {
       this.#parts = []
+      this.#done = undefined
       return [plain(code)]
     }
     if (language !== this.#language) this.#parts = []
@@ -58,8 +84,11 @@ export class CodeColors {
       void loadLexer().then(() => lexer && this.#more())
       return [plain(code)]
     }
+    const key = code.length > PIECE ? `${language} ${code}` : undefined
+    if (key !== undefined && this.#parts.length === 0) this.#parts = recent.get(key) ?? []
     const { parts, complete } = lexer.readCode(code, language, this.#parts, PIECE)
     this.#parts = parts
+    this.#done = complete ? key : undefined
     if (!complete) this.#schedule()
     return parts
   }
@@ -88,5 +117,7 @@ export class CodeColors {
 
   dispose(): void {
     this.#disposed = true
+    // Now, not at each update: an answer that streams would leave one behind for each.
+    if (this.#done !== undefined) remember(this.#done, this.#parts)
   }
 }

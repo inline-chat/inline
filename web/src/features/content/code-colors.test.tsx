@@ -93,6 +93,19 @@ describe("the colors of code", () => {
     expect(one(root, "pre").textContent).toBe(code)
   })
 
+  it("that is long has all its colors in the first frame when it comes back", async () => {
+    await loadLexer()
+    const code = "const back = 1\n".repeat(1_000)
+    const root = show(code)
+    const count = (within: HTMLElement) => all(within, "pre .accent").length
+    expect(count(root)).toBeLessThan(2_000)
+    await vi.waitFor(() => expect(count(root)).toBe(2_000), 5_000)
+    mounted!.unmount()
+    const again = show(code)
+    expect(count(again)).toBe(2_000)
+    expect(one(again, "pre").textContent).toBe(code)
+  })
+
   it("while an answer streams, draws only the last lines again", async () => {
     await loadLexer()
     const line = "const a = 1\n"
