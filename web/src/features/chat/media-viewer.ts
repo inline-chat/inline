@@ -272,6 +272,8 @@ export class MediaViewerModel {
         .map((action) => ({
           ...action,
           group,
+          // The chat's shortcuts don't work under the viewer, so its menu shows none.
+          shortcut: undefined,
           // What goes on in the chat closes the viewer first, so focus is back there.
           run: (invocation) => {
             if (leaves) this.close()
@@ -283,6 +285,7 @@ export class MediaViewerModel {
       ...(show
         ? [{ id: "showInChat", label: "Show in Chat", group: "message", enabled: true, run: () => (this.close(), show()) } satisfies MessageAction]
         : []),
+      ...pick("reply", "message", true),
       ...pick("forward", "message", true),
       // Of the message's own media: a picture inside its text or a link preview is not what they would copy.
       ...(item.owner && !item.owner.embedded ? [...pick("copyImage", "media"), ...pick("saveMedia", "media")] : []),

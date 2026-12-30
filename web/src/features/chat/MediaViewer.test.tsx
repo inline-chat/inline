@@ -121,7 +121,7 @@ describe("MediaViewer", () => {
 
     it("acts on the photo shown, and closes the viewer for what goes on in the chat", () => {
       const { model, calls, run, ids } = setup(owner)
-      expect(ids()).toEqual(["showInChat", "forward", "copyImage", "saveMedia"])
+      expect(ids()).toEqual(["showInChat", "reply", "forward", "copyImage", "saveMedia"])
       model.next()
       run("saveMedia")
       run("copyImage")
@@ -129,9 +129,12 @@ describe("MediaViewer", () => {
       run("forward")
       expect(model.dialog.isOpen.peek()).toBe(false)
       model.open()
+      run("reply")
+      expect(model.dialog.isOpen.peek()).toBe(false)
+      model.open()
       run("showInChat")
       expect(model.dialog.isOpen.peek()).toBe(false)
-      expect(calls).toEqual(["saveMedia 5:b", "copyImage 5:b", "forward 5:b", "show 5:b"])
+      expect(calls).toEqual(["saveMedia 5:b", "copyImage 5:b", "forward 5:b", "reply 5:b", "show 5:b"])
     })
 
     it("forwards the photo shown, not the album its bubble stands for", () => {
@@ -144,7 +147,7 @@ describe("MediaViewer", () => {
     })
 
     it("does not offer the message's own file for a picture inside its text", () => {
-      expect(setup({ ...owner, embedded: true }).ids()).toEqual(["showInChat", "forward"])
+      expect(setup({ ...owner, embedded: true }).ids()).toEqual(["showInChat", "reply", "forward"])
     })
 
     it("has no button where there is nothing to do", () => {
