@@ -3864,7 +3864,7 @@ impl Runtime {
                             author_name: self.agent.names.of(message.sender_id.get()).await,
                             role: ContextAuthorRole::Agent,
                             reply_to: message.reply_to_message_id.map(InlineId::get),
-                            text: super::intake::message_text(&message.content).to_owned(),
+                            text: super::intake::typed_text(message),
                         },
                     })
                     .await;
@@ -3944,7 +3944,7 @@ impl Runtime {
                     join: false,
                     required,
                 },
-                &group,
+                &super::intake::as_typed(message, &group),
                 self.config.owner_user_id,
                 InputId::new(id)?,
                 None,
@@ -4113,6 +4113,7 @@ impl Runtime {
                     } else {
                         ContextAuthorRole::Teammate
                     };
+                    let text = super::intake::as_typed(message, &group).text;
                     let _ = work
                         .tx
                         .send(Command::Passive {
@@ -4121,7 +4122,7 @@ impl Runtime {
                                 author_name: group.author.display_name.clone(),
                                 role,
                                 reply_to: message.reply_to_message_id.map(InlineId::get),
-                                text: group.text.clone(),
+                                text: text.clone(),
                             },
                         })
                         .await;
@@ -4130,7 +4131,7 @@ impl Runtime {
                             .tx
                             .send(Command::Consider {
                                 message_id: group.message_id,
-                                line: format!("{}: {}", group.author.display_name, group.text),
+                                line: format!("{}: {text}", group.author.display_name),
                             })
                             .await;
                     }
@@ -4265,6 +4266,7 @@ impl Runtime {
                 return Ok(());
             }
         }
+        let typed = super::intake::as_typed(message, group);
         if waits
             && matches!(
                 group.command(),
@@ -4277,8 +4279,8 @@ impl Runtime {
             self.withdraw(chat_id, group.message_id).await?;
         }
         let control = match group.command().map(|(name, _)| name) {
-            Some("new") => return self.new_thread(group, grants, participation, false).await,
-            Some("fork") => return self.new_thread(group, grants, participation, true).await,
+            Some("new") => return self.new_thread(&typed, grants, participation, false).await,
+            Some("fork") => return self.new_thread(&typed, grants, participation, true).await,
             Some("sessions") => return self.sessions_picker(group).await,
             Some("stop") => Some(Control::Stop),
             // `/close` is the v1 name, kept so habits and old menus still work.
@@ -4405,9 +4407,9 @@ impl Runtime {
                 (Some(skill), Some((name, _))) => skills::activation_text(
                     self.config.vocabulary,
                     &skill.key,
-                    command_arguments(&group.text, name),
+                    command_arguments(&typed.text, name),
                 ),
-                _ => harness_command_text(&group.text, &self.config.bot_username),
+                _ => harness_command_text(&typed.text, &self.config.bot_username),
             };
             Some(Input {
                 id: InputId::new(id.clone())?,
@@ -4424,7 +4426,7 @@ impl Runtime {
         } else {
             direct_input(
                 decision,
-                group,
+                &typed,
                 self.config.owner_user_id,
                 InputId::new(id.clone())?,
                 None,
@@ -7407,7 +7409,7 @@ fn context_message(
             .unwrap_or_else(|| format!("user {sender}")),
         role: context_role(agent, sender, super::intake::is_agent_authored(message)),
         reply_to: message.reply_to_message_id.map(InlineId::get),
-        text: super::intake::message_text(&message.content).to_owned(),
+        text: super::intake::typed_text(message),
     }
 }
 
