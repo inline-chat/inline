@@ -17,8 +17,8 @@ use inline_agent_bridge::group::{
     GateAdmission, GateAvailability, Grants, GuideFacts, HandoffInstruction, HandoffProvider,
     HandoffTarget, HoldEffect, HoldEvent, HoldMachine, HoldState, IdleRelease, JoinContext,
     JoinContextInput, Operation, ParticipationMode, PassiveBatch, PendingInput, Publication,
-    PublicationEffect, PublicationEvent, ReleaseCause, SpeakGateError, SpeakVerdict, WorkPhase,
-    gate_admission, handoff_instruction, release_event, run_state_event, trusted_guide,
+    PublicationEffect, PublicationEvent, ReleaseCause, SpeakGateError, SpeakVerdict, WATCHING,
+    WorkPhase, gate_admission, handoff_instruction, release_event, run_state_event, trusted_guide,
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
@@ -282,6 +282,15 @@ impl Agent {
         }
     }
 
+    fn guide(&self, facts: GuideFacts) -> String {
+        let mut guide = trusted_guide(facts);
+        // Only Claude Code wakes itself: tried for no other agent.
+        if self.vocabulary == Vocabulary::Claude {
+            guide.push_str(WATCHING);
+        }
+        guide
+    }
+
     /// How a session opens for a chat: a new one is the same for every thread
     /// with the same folder, settings and output mode.
     pub(crate) fn open_spec(
@@ -294,11 +303,7 @@ impl Agent {
     ) -> OpenSpec {
         OpenSpec {
             mode,
-            instructions: Some(trusted_guide(self.guide_facts(
-                chat_id,
-                &folder,
-                output_mode,
-            ))),
+            instructions: Some(self.guide(self.guide_facts(chat_id, &folder, output_mode))),
             folder,
             settings,
             title: None,

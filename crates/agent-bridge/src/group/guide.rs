@@ -28,6 +28,13 @@ pub struct GuideFacts {
     pub narrate: bool,
 }
 
+/// For a harness that can wake itself: Claude Code has timers and a monitor.
+pub const WATCHING: &str = "\n\
+Watching:\n\
+- If someone asks you to watch checks, a pull request or anything else that takes a while, use your own monitor or timer, \
+say that you are watching and for what, and end your turn. Write again when it is decided, not at every look. \
+Do not wait inside a turn, and do not start watching unasked.\n";
+
 pub fn trusted_guide(facts: GuideFacts) -> String {
     let mut guide = format!(
         "You are an agent in Inline, a chat app for work, acting as yourself (Inline user {bot}). \
