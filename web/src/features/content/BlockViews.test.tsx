@@ -17,7 +17,7 @@ afterEach(() => {
 
 type Build = (text: (value: string) => TextRange) => ContentBlock[]
 
-const show = (build: Build, options: { out?: boolean; env?: ContentEnv; actions?: MessageRow["actions"] } = {}): HTMLElement => {
+const show = (build: Build, options: { out?: boolean; env?: ContentEnv; actions?: MessageRow["actions"]; format?: (text: string) => MessageRow["entities"] } = {}): HTMLElement => {
   let text = ""
   const blocks = build((value) => {
     const range = { offset: text.length, length: value.length }
@@ -33,6 +33,7 @@ const show = (build: Build, options: { out?: boolean; env?: ContentEnv; actions?
     out: options.out ?? false,
     date: 1,
     text,
+    ...(options.format ? { entities: options.format(text) } : {}),
     blocks,
     state: "sent",
     ...(options.actions ? { actions: options.actions } : {}),
@@ -209,6 +210,47 @@ describe("code", () => {
     expect(root.querySelector(".lineNumbers")).toBeNull()
     one(root, "button[aria-label='Copy code']").click()
     expect(onCopyText).toHaveBeenCalledWith("make")
+  })
+})
+
+describe("a table", () => {
+  it("is copied as Markdown, and as a real table with its links and bold and no markup of its own", () => {
+    const onCopyText = vi.fn()
+    const root = show(
+      (t) => [
+        {
+          kind: "table",
+          rows: [
+            [t("Route"), t("p95")],
+            [t("GET /a | b"), t("12 ms")],
+            [t('<img src=x onerror="a()">'), t("two\nlines")],
+          ],
+          alignments: [undefined, "right"],
+        },
+      ],
+      {
+        env: createContentEnv({ handlers: { onCopyText } }),
+        format: (text) => [
+          { type: "textUrl", offset: text.indexOf("GET"), length: 3, url: "https://example.com/get" },
+          { type: "bold", offset: text.indexOf("12"), length: 2 },
+        ],
+      },
+    )
+    update(() => one(root, "button[aria-label='Copy table']").click())
+    expect(onCopyText).toHaveBeenCalledTimes(1)
+    const [text, html] = onCopyText.mock.calls[0] as [string, string]
+    expect(text).toBe('| Route | p95 |\n| --- | ---: |\n| GET /a \\| b | 12 ms |\n| <img src=x onerror="a()"> | two lines |')
+    const pasted = new DOMParser().parseFromString(html, "text/html")
+    expect([...pasted.querySelectorAll("tr")].map((row) => [...row.children].map((cell) => cell.textContent))).toEqual([
+      ["Route", "p95"],
+      ["GET /a | b", "12 ms"],
+      ['<img src=x onerror="a()">', "twolines"],
+    ])
+    expect(pasted.querySelector("img")).toBeNull()
+    expect(pasted.querySelectorAll("th")).toHaveLength(2)
+    expect(html).toContain('<td><a href="https://example.com/get">GET</a> /a | b</td><td style="text-align: right"><b>12</b> ms</td>')
+    expect(html).toContain("two<br>lines")
+    expect(one(root, "button").getAttribute("aria-label")).toBe("Copied")
   })
 })
 

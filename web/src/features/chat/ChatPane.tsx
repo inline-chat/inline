@@ -146,7 +146,7 @@ export function ChatPane(props: ChatPaneProps) {
       threadsInSidePane: () => services.preferences.replyThreadsInSidePane.peek(),
       parseAppLink: services.parseAppLink,
       openExternal: services.openExternal,
-      copyText: (text) => void services.copyText(text),
+      copyText: (text, html) => void services.copyText(text, html),
       compose: (text) => void shell.composeInPane(paneId, text),
       mediaSources: shell.mediaSources,
       invokeAction: (rowId, actionId) => {

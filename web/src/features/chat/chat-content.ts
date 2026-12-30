@@ -48,7 +48,7 @@ export type ChatContentOptions = {
   readonly threadsInSidePane: () => boolean
   readonly parseAppLink: (href: string) => Destination | undefined
   readonly openExternal: (url: string) => void
-  readonly copyText: (text: string) => void
+  readonly copyText: (text: string, html?: string) => void
   /** Put text in the pane's composer without sending (prompt suggestions, compose buttons). */
   readonly compose?: (text: string) => void
   /** The session's media layer. Default: the CDN stand-in. */

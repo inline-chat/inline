@@ -64,6 +64,7 @@ import { activityIcon, calloutIcons, CheckIcon, ChevronIcon, CopyIcon, statusIco
 import { Album, BlockImage } from "./MediaViews"
 import { contentText, faintTone, quietTone, RichTextView } from "./RichText"
 import type { RowContent } from "./row-content"
+import { tableClip } from "./table-clip"
 import { ElapsedTimer, TransientFlag } from "./timers"
 
 /** A list of blocks, by key. `place` says what they are in: the message, a list's item or another block. */
@@ -408,6 +409,7 @@ export function StatusBadge(props: { status: BlockStatus; ctx: RowContent }) {
 // Table
 
 function TableView(props: { block: TableBlock; ctx: RowContent }) {
+  const copied = createModel(() => new TransientFlag())
   const align = (index: number) => alignStyles[props.block.alignments[index] ?? "start"]
   const hasHeader = () => props.block.header.length > 0
   const direction = () => {
@@ -415,44 +417,61 @@ function TableView(props: { block: TableBlock; ctx: RowContent }) {
     return props.block.dir ?? textDirection(...cells.map((cell) => cell.text))
   }
   return (
-    <div role="region" aria-label="Table" tabindex={0} dir={direction()} {...stylex.attrs(styles.tableScroller)}>
-      <table {...stylex.attrs(styles.table)}>
-        <Show when={hasHeader()}>
-          <thead>
-            <tr>
-              <For each={props.block.header} keyed={(cell) => cell.key}>
-                {(cell, index) => (
-                  <th scope="col" {...sx(styles.cell, styles.headerCell, index() > 0 && styles.cellBeside, align(index()))}>
-                    <RichTextView text={cell().text} ctx={props.ctx} />
-                  </th>
-                )}
-              </For>
-            </tr>
-          </thead>
-        </Show>
-        <tbody>
-          <For each={props.block.rows} keyed={(row) => row.map((cell) => cell.key).join("|")}>
-            {(row, rowIndex) => (
+    <div {...stylex.attrs(styles.tableBox)}>
+      <div role="region" aria-label="Table" tabindex={0} dir={direction()} {...stylex.attrs(styles.tableScroller)}>
+        <table {...stylex.attrs(styles.table)}>
+          <Show when={hasHeader()}>
+            <thead>
               <tr>
-                <For each={row()} keyed={(cell) => cell.key}>
+                <For each={props.block.header} keyed={(cell) => cell.key}>
                   {(cell, index) => (
-                    <td
-                      {...sx(
-                        styles.cell,
-                        (hasHeader() || rowIndex() > 0) && styles.cellBelow,
-                        index() > 0 && styles.cellBeside,
-                        align(index()),
-                      )}
-                    >
+                    <th scope="col" {...sx(styles.cell, styles.headerCell, index() > 0 && styles.cellBeside, align(index()))}>
                       <RichTextView text={cell().text} ctx={props.ctx} />
-                    </td>
+                    </th>
                   )}
                 </For>
               </tr>
-            )}
-          </For>
-        </tbody>
-      </table>
+            </thead>
+          </Show>
+          <tbody>
+            <For each={props.block.rows} keyed={(row) => row.map((cell) => cell.key).join("|")}>
+              {(row, rowIndex) => (
+                <tr>
+                  <For each={row()} keyed={(cell) => cell.key}>
+                    {(cell, index) => (
+                      <td
+                        {...sx(
+                          styles.cell,
+                          (hasHeader() || rowIndex() > 0) && styles.cellBelow,
+                          index() > 0 && styles.cellBeside,
+                          align(index()),
+                        )}
+                      >
+                        <RichTextView text={cell().text} ctx={props.ctx} />
+                      </td>
+                    )}
+                  </For>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
+      {props.ctx.env.handlers.onCopyText && (
+        <span {...stylex.attrs(styles.tableCopy)}>
+          <IconButton
+            label={copied.on.get() ? "Copied" : "Copy table"}
+            icon={copied.on.get() ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+            size="small"
+            style={styles.copy}
+            onClick={() => {
+              const { text, html } = tableClip(props.block)
+              props.ctx.env.handlers.onCopyText?.(text, html)
+              copied.trigger()
+            }}
+          />
+        </span>
+      )}
     </div>
   )
 }
@@ -874,6 +893,27 @@ const styles = stylex.create({
   status: { display: "inline-flex", alignItems: "center", flexShrink: 0 },
   // As big as the glyphs beside it.
   spinner: { display: "inline-flex", transform: "scale(0.8)" },
+  tableBox: {
+    position: "relative",
+    "--table-copy": { default: "0", ":hover": "1", ":focus-within": "1" },
+    // Unseen, the button is not in the way of what it lies on.
+    "--table-copy-events": { default: "none", ":hover": "auto", ":focus-within": "auto" },
+  },
+  // On the table's top edge, clear of the words in its header. There it can lie on the end of the line
+  // above, so on touch too it comes only with a tap on the table, which has the focus then.
+  tableCopy: {
+    position: "absolute",
+    zIndex: layer.raised,
+    insetBlockEnd: "calc(100% - 7px)",
+    insetInlineEnd: "4px",
+    display: "flex",
+    borderRadius: radius.small,
+    backgroundColor: color.popoverBackground,
+    boxShadow: `0 0 0 0.5px ${color.layerBorder}, 0 2px 8px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.4))`,
+    color: color.label,
+    opacity: "var(--table-copy)",
+    pointerEvents: "var(--table-copy-events)",
+  },
   tableScroller: {
     overflowX: "auto",
     scrollbarWidth: "thin",

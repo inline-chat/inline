@@ -161,7 +161,7 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
       if (link.kind === "user") options.openPerson(link.userId)
       else options.open({ kind: "chat", chatId: link.chatId })
     },
-    onCopyText: (text) => options.copyText(text),
+    onCopyText: (text, html) => options.copyText(text, html),
     onAction: ({ rowId, button }) => {
       const confirm = button.confirm
       if (!confirm || !options.confirm) return perform(rowId, button)
