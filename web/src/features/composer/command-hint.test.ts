@@ -123,11 +123,13 @@ describe("sending a command that needs something", () => {
     expect(sent).toEqual([])
     expect(model.composer.doc.peek().text).toBe("/queue ")
     expect(model.hint.peek()).toEqual({ after: "/queue ", name: "instruction", missing: true })
+    model.composer.insertText(" ")
+    expect(model.hint.peek()).toEqual({ after: "/queue  ", name: "instruction", missing: false })
     model.composer.insertText("s")
     expect(model.hint.peek()).toBeNull()
     model.composer.insertText("hip")
     model.send()
-    expect(texts(sent)).toEqual(["/queue ship"])
+    expect(texts(sent)).toEqual(["/queue  ship"])
   })
 
   it("also without the space, and sends what is optional or comes with a file", () => {
