@@ -96,6 +96,13 @@ export class AccountSettings {
     return this.#privacy({ shareTimeZone: on })
   }
 
+  /** The way a finger moves a message to reply to it: 1 to the right, -1 to the left (Mac `MessageSwipeToReplyDirection`). Default left. */
+  get swipeToReply(): ReadSignal<1 | -1> {
+    return (this.#swipe ??= computed(() => (this.row.get()?.messageGestures?.swipeToReplyDirection === "leftToRight" ? 1 : -1)))
+  }
+
+  #swipe: ReadSignal<1 | -1> | undefined
+
   setAppearInGlobalSearch(on: boolean): ActionHandle {
     return this.#privacy({ appearInGlobalSearch: on })
   }

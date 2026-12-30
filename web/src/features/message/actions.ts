@@ -17,6 +17,7 @@ import { ContextMenuController, detectPlatform, type MenuEntry, type Part, type 
 import { ACK_PILL_ATTRIBUTE } from "./acks"
 import { MenuReactions, type MenuReactionsOptions } from "../emoji/menu-reactions"
 import { emojiClicks } from "./emoji-click"
+import { SwipeReply } from "./swipe-reply"
 import { isOnWords } from "./word-at"
 
 /** Icons the row views know how to draw. */
@@ -112,6 +113,8 @@ export type MessageActionsOptions = {
   readonly onPreviewNear?: (rowId: MessageRowId) => void
   /** An emoji in a message's text was clicked. */
   readonly onEmojiClick?: (rowId: MessageRowId, emoji: string) => void
+  /** The way a finger moves a message to reply to it: 1 to the right, -1 to the left. Without it a swipe does nothing. */
+  readonly swipeToReply?: () => 1 | -1
   /** Accessible name of the context menu. Default "Message actions". */
   readonly label?: string
   readonly document?: Document
@@ -202,6 +205,8 @@ export class MessageActionsController {
   readonly pickerAnchor: ReadSignal<ReactionPickerAnchor | null> = this.#picker
   /** The shared row menu. */
   readonly contextMenu: ContextMenuController
+  /** A finger moving a message to reply to it. */
+  readonly swipe: SwipeReply | undefined
   readonly #menuReactions: MenuReactions<MessageRowId> | undefined
   /** What the open menu shows on a part of the row that has its own. */
   readonly #ownEntries: ReadSignal<readonly MenuEntry[]>
@@ -225,6 +230,18 @@ export class MessageActionsController {
       if (rowId === null || !this.#menuReactions || this.#ownEntries.get().length > 0) return undefined
       return options.actionsFor(rowId).some((action) => action.id === "react" && action.enabled) ? this.#menuReactions : undefined
     })
+    const { swipeToReply } = options
+    this.swipe =
+      swipeToReply &&
+      new SwipeReply({
+        direction: swipeToReply,
+        reply: (rowId) => {
+          // A long press took the finger, or its presses select.
+          if (this.contextMenu.menu.isOpen.peek() || this.#selecting.peek()) return undefined
+          const action = options.actionsFor(rowId).find(({ id }) => id === "reply")
+          return action?.enabled ? () => action.run({ rowId, via: "quick" }) : undefined
+        },
+      })
     this.contextMenu = new ContextMenuController({
       label: options.label ?? "Message actions",
       header: { focus: () => this.menuReactions.peek()?.focus() ?? false },
@@ -421,12 +438,14 @@ export class MessageActionsController {
       const detachMenu = this.contextMenu.target.attach(element)
       const { onEmojiClick } = this.#options
       const detachEmoji = onEmojiClick ? emojiClicks(rowIdOf, onEmojiClick).attach(element) : undefined
+      const detachSwipe = this.swipe?.attach(element)
       this.#listElement = element
       return () => {
         if (this.#listElement === element) this.#listElement = null
         detachMenu()
         element.removeEventListener("pointerdown", onPointerDown)
         detachEmoji?.()
+        detachSwipe?.()
         element.removeEventListener("pointerover", onPointerOver)
         element.removeEventListener("pointerleave", onPointerLeave)
         element.removeEventListener("mousedown", onMouseDown)

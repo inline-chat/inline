@@ -723,6 +723,8 @@ const styles = stylex.create({
   row: {
     position: "relative",
     display: "flex",
+    // Sideways is a swipe to reply (`swipe-reply.ts`).
+    touchAction: "pan-y pinch-zoom",
     alignItems: "stretch",
     paddingInline: SIDE_PADDING,
     paddingBlockStart: ROW_ABOVE,

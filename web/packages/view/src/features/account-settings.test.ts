@@ -56,6 +56,13 @@ describe("AccountSettings", () => {
     })
   })
 
+  it("reads the way a finger replies, left until the account says right", async () => {
+    const s = await setup()
+    expect(s.settings.swipeToReply.peek()).toBe(-1)
+    await s.show({ kind: "settings", id: "account", messageGestures: { swipeToReplyDirection: "leftToRight" } })
+    expect(s.settings.swipeToReply.peek()).toBe(1)
+  })
+
   it("reads and sets whether reactions notify, on until the server says otherwise", async () => {
     const s = await setup()
     expect(s.settings.reactionNotifications.peek()).toBe(true)

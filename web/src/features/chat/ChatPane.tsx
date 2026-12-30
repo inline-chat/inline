@@ -26,6 +26,7 @@ import { MenuContent, sx } from "@inline/ui/solid"
 import { ContextMenuController } from "@inline/ui"
 import { navigationCommandIds, type PaneId } from "@inline/view"
 import {
+  AccountSettings,
   actionHandle,
   advancePinnedBar,
   emptyPinnedBar,
@@ -412,6 +413,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       openMedia: (input) => content.env.handlers.onOpenMedia?.(input),
     })
     const notes = messageNotes(services.timeZone)
+    const settings = new AccountSettings(session)
     const controller = new MessageActionsController({
       actionsFor: (rowId) => messageRowActions(actions, rowId),
       quickReactions: {
@@ -420,6 +422,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         choose: (rowId, emoji) => shell.messageActions.toggleReaction(rowId, emoji),
         more: (rowId) => shell.messageActions.openFullPicker(rowId),
       },
+      swipeToReply: () => settings.swipeToReply.peek(),
       notes: (rowId) => notes(messageRow(rowId)),
       reactionEntries: (rowId, emoji) => reactorEntries(messageRow(rowId)?.reactions?.find((reaction) => reaction.emoji === emoji), { ...people, when }),
       ackEntries: (rowId) => ackEntries(messageRow(rowId)?.acks, people),
@@ -441,6 +444,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         detachAnchors()
         stopFocus()
         controller.dispose()
+        settings.dispose()
         previewMenu.dispose()
         if (controller.focusedRowId.peek() !== null) actions.setFocused(undefined)
       },
