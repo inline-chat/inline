@@ -168,7 +168,7 @@ class RowsTest {
         assertNull(acks()); acks(3)!!.let { assertEquals("acked_by Kenji", it.text); assertEquals("ack", it.act); assertFalse(it.mine); assertEquals(1, it.faces.size) }
         acks(3, 1)!!.let { assertEquals("acked_by Kenji, you", it.text); assertEquals("unack", it.act); assertTrue(it.mine); assertEquals(2, it.count) }
         // More than three are a number, and so are those of whom nobody knows more than that.
-        acks(3, 1, 2, 4)!!.let { assertEquals("acked_by_more Kenji, you 2", it.text); assertEquals(4, it.count); assertEquals(0, it.faces.size) }; acks(3, 99)!!.let { assertEquals(2, it.count); assertEquals(0, it.faces.size) }
+        acks(3, 1, 2, 4)!!.let { assertEquals("acked_by Kenji, you, 2 others", it.text); assertEquals(4, it.count); assertEquals(0, it.faces.size) }; acks(3, 99)!!.let { assertEquals(2, it.count); assertEquals(0, it.faces.size) }
     }
 
     @Test fun `questions have a button, wherever they are, until they are answered`() {

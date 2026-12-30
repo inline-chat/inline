@@ -120,8 +120,8 @@ class Rows(private val words: Words) {
     private fun acks(message: Message, around: Around): Acks? {
         val all = message.acks.ifEmpty { return null }; val mine = all.any { it.user_id == around.me }
         fun name(id: Long) = if (id == around.me) words[R.string.you] else around.people[id].let { it?.first_name?.trim()?.ifEmpty { null } ?: words.name(it) }
-        val some = all.take(if (all.size > 3) 2 else 3).joinToString(", ") { name(it.user_id) }
-        return Acks(all.size, mine, if (all.size > 3) words.with(R.string.acked_by_more, some, all.size - 2) else words.with(R.string.acked_by, some), words[if (mine) R.string.unack else R.string.ack], if (all.size <= 3) all.mapNotNull { around.people[it.user_id]?.face() }.takeIf { it.size == all.size }.orEmpty() else emptyList())
+        val some = if (all.size <= 3) all.map { name(it.user_id) } else all.take(2).map { name(it.user_id) } + words.count(R.plurals.others, all.size - 2)
+        return Acks(all.size, mine, words.with(R.string.acked_by, some.joinToString(", ")), words[if (mine) R.string.unack else R.string.ack], if (all.size <= 3) all.mapNotNull { around.people[it.user_id]?.face() }.takeIf { it.size == all.size }.orEmpty() else emptyList())
     }
 
     private fun picture(message: Message, key: Long): Picture? {
