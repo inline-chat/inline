@@ -6506,6 +6506,7 @@ impl Runtime {
             },
         };
         let (told, outcome) = match values {
+            Some(_) if saved.is_empty() => (secrets::told(&names, &saved), "Left empty"),
             Some(_) => (secrets::told(&names, &saved), "Saved on the computer"),
             None => (secrets::DECLINED.to_owned(), "Declined"),
         };

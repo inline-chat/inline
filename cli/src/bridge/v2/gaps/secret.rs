@@ -198,6 +198,10 @@ fn a_value_is_kept_as_typed_and_an_optional_one_can_be_left_out() {
     assert_eq!(std::fs::read_to_string(&saved[0].1).unwrap(), " a b ");
     let told = secrets::told(&names, &saved);
     assert!(told.contains("- PASSPHRASE: left empty"), "{told}");
+    // With only optional ones nothing has to be typed.
+    let left_empty = secrets::save(&folder, &[("PASSPHRASE".to_owned(), false)], &[]);
+    let told = secrets::told(&[], &left_empty.unwrap().unwrap());
+    assert_eq!(told, "I left it empty. Go on without it.");
     // Without the one that has to be there nothing stays behind.
     let half = secrets::save(&folder, &names, &[typed("PASSPHRASE", "x")]);
     assert!(half.unwrap().is_none());

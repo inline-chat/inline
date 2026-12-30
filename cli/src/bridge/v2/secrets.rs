@@ -164,7 +164,7 @@ pub(crate) fn asked_again(mut doc: Doc, why: &str) -> Doc {
 
 /// Writes each value into a file of its own that only this user can read.
 /// `None` when a value that has to be there didn't arrive; nothing stays
-/// behind then.
+/// behind then. Empty when none has to be there and none was typed.
 pub(crate) fn save(
     folder: &Path,
     names: &[(String, bool)],
@@ -191,7 +191,7 @@ pub(crate) fn save(
             }
         }
     }
-    Ok((!saved.is_empty()).then_some(saved))
+    Ok(Some(saved))
 }
 
 fn write_private(folder: &Path, value: &str) -> std::io::Result<PathBuf> {
@@ -256,6 +256,9 @@ pub(crate) fn sweep(folder: &Path, now: SystemTime) {
 
 /// What the agent hears: where each value is, never the value.
 pub(crate) fn told(names: &[(String, bool)], saved: &[(String, PathBuf)]) -> String {
+    if saved.is_empty() {
+        return "I left it empty. Go on without it.".to_owned();
+    }
     let mut text = "Saved. Each value is in a file on this computer for 24 hours:\n".to_owned();
     for (name, path) in saved {
         text.push_str(&format!("- {name}: {}\n", path.display()));
