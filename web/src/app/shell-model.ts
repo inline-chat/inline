@@ -61,6 +61,7 @@ import { createCoreMediaSources, type CoreMediaSources } from "../features/media
 import { createComposeActivityIndex, type ComposeActivityIndex } from "../features/typing/typing-model"
 import { createSessionEmoji, type SessionEmoji } from "./emoji-session"
 import { focusWithoutScroll, KEPT_FORM_ATTRIBUTE, regionOf } from "./focus"
+import { watchKeyboard } from "./keyboard-cover"
 import { paneViewKind } from "./pane-registry"
 import { layoutStorageKey, type AppRuntime } from "./runtime"
 import { statusSurface, type StatusSurface } from "./status"
@@ -441,6 +442,7 @@ export class ShellModel {
       ),
       ...(doc ? [this.#watchComposerFocus(doc)] : []),
       ...(doc?.defaultView?.matchMedia ? [this.#watchWidth(doc.defaultView)] : []),
+      ...(doc?.defaultView ? [watchKeyboard(doc.defaultView)] : []),
       options.runtime.attachShell({
         focusRegion: (region) => this.focusRegion(region),
         typeToFocus: () => {

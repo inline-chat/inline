@@ -116,6 +116,7 @@ const styles = stylex.create({
     // which the shared layer reset (written for positioned popovers) removes.
     margin: "auto",
     // Centered in what the keyboard leaves.
+    insetBlockStart: covered.top,
     insetBlockEnd: covered.keyboard,
     // 16 px from each edge at any size: 32 px off both axes.
     inlineSize: "min(480px, calc(100vw - 32px))",
