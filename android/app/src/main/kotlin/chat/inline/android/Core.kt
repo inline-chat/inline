@@ -292,9 +292,14 @@ class Core(private val context: Application) {
     }
 
     private suspend fun copied(from: Message, to: Message) = withContext(Dispatchers.IO) {
-        fun Message.photo() = media?.photo?.photo ?: media?.video?.video?.photo
-        val old = from.photo(); val new = to.photo(); if (old != null && new != null) photos.copied(old, new)
+        val old = from.photos(); val new = to.photos(); if (old.size == new.size) old.zip(new).forEach { (one, other) -> photos.copied(one, other) }
+        // A very large one is rather loaded again than kept twice.
+        val file = from.kept() ?: return@withContext; val named = to.kept() ?: return@withContext
+        files.here(file.first, file.second)?.takeIf { it.length() < 50_000_000 }?.let { files.keep(named.first, named.second, it) }; withContext(Dispatchers.Main) { sound.became(file.first, named.first) }
     }
+
+    /** The names of the message's file among [files]. */
+    private fun Message.kept(): Pair<String, String>? = media?.video?.video?.let { (it.file_unique_id ?: "video-${it.id}") to videoName(it) } ?: media?.document?.document?.let { (it.file_unique_id ?: "document-${it.id}") to it.file_name } ?: media?.voice?.voice?.let { (it.file_unique_id ?: "voice-${it.id}") to VOICE }
 
     /** Ends the session and removes everything of the account from the phone. */
     suspend fun signOut() = change { leave(toEnd = true) }

@@ -739,14 +739,18 @@ class Account(
     private suspend fun carry(chat: Long, batch: Long) {
         var rows = store.batch(chat, batch); if (rows.isEmpty()) return
         val after = rows.firstNotNullOfOrNull { it.letter().onward!!.after }
-        if (after == null) store.asked(chat, rows) else {
-            if (name(rows, look(chat, after), sure = false)) settle()
-            rows = store.batch(chat, batch); if (rows.isEmpty()) return
+        // The chat's newest is asked for: after a time without a connection, more is there than this phone knows.
+        if (after == null) store.asked(rows, page(chat, null, 1).maxOfOrNull { it.id } ?: 0) else {
+            if (name(rows, look(chat, after, rows), sure = false)) settle()
+            // One that is tried again meanwhile wasn't looked for. Its turn comes after these.
+            val seen = rows.mapTo(HashSet()) { it.random }; rows = store.batch(chat, batch).filter { it.random in seen }; if (rows.isEmpty()) return
         }
-        val updates = engine.call(RpcCall(Method.FORWARD_MESSAGES, forwardMessages = ForwardMessagesInput(rows.first().letter().onward!!.from, rows.map { it.letter().onward!!.copy.id }, store.peer(chat))), again = false).forwardMessages!!.updates
+        val updates = try {
+            engine.call(RpcCall(Method.FORWARD_MESSAGES, forwardMessages = ForwardMessagesInput(rows.first().letter().onward!!.from, rows.map { it.letter().onward!!.copy.id }, store.peer(chat))), again = false).forwardMessages!!.updates
+        } catch (refusal: Refusal) { if (!refusal.passing) store.asked(rows, null); throw refusal }
         name(rows, updates.mapNotNull { it.new_message?.message }, sure = true); engine.answered(updates)
-        // Deleted before the server came to it.
-        for (left in store.batch(chat, batch)) store.failed(left.random, true)
+        // Deleted before the server came to it. The others have an ID now, or are gone from here.
+        for (row in rows) store.failed(row.random, true)
     }
 
     /** Says which message each of them became. [sure]: [made] is the answer, and nothing else can be among it. */
@@ -756,20 +760,22 @@ class Account(
         store.store(listOf(Step(null, 0, 0, pairs.map { (i, one) -> Update(update_message_id = UpdateMessageId(one.id, rows[i].random)) }))); return true
     }
 
-    /** One's own messages in the chat after that one, the oldest first. The server can still be at it, so until no more come. */
-    private suspend fun look(chat: Long, after: Long): List<Message> {
-        val peer = store.peer(chat); var before = -1
+    /** One's own messages in the chat after that one, the oldest first. The server can still be at it, so until all of [rows] are there or no more come. */
+    private suspend fun look(chat: Long, after: Long, rows: List<OutgoingRow>): List<Message> {
+        val copies = rows.map { it.letter().onward!!.copy }; var before = -1
         while (true) {
             val all = ArrayList<Message>(); var from: Long? = null
             while (true) {
-                val input = GetChatHistoryInput(peer, limit = MOST_MESSAGES, mode = if (from == null) GetChatHistoryMode.HISTORY_MODE_LATEST else GetChatHistoryMode.HISTORY_MODE_OLDER, before_id = from)
-                val page = engine.call(RpcCall(Method.GET_CHAT_HISTORY, getChatHistory = input)).getChatHistory!!.messages
+                val page = page(chat, from, MOST_MESSAGES)
                 all += page; from = page.minOfOrNull { it.id } ?: break; if (from <= after + 1 || all.size >= MOST_BACK) break
             }
-            val own = all.filter { it.id > after && it.out_ }; if (own.size == before) return own.sortedBy { it.id }
-            before = own.size; delay(3_000)
+            val own = all.filter { it.id > after && it.out_ }.sortedBy { it.id }
+            if (own.size == before || pairs(copies, own, sure = false).size == copies.size) return own
+            before = own.size; delay(STILL_COPYING)
         }
     }
+    private suspend fun page(chat: Long, before: Long?, most: Int): List<Message> =
+        engine.call(RpcCall(Method.GET_CHAT_HISTORY, getChatHistory = GetChatHistoryInput(store.peer(chat), limit = most, mode = if (before == null) GetChatHistoryMode.HISTORY_MODE_LATEST else GetChatHistoryMode.HISTORY_MODE_OLDER, before_id = before))).getChatHistory!!.messages
 
     /**
      * A sent message comes back among the changes of its chat. If it was sent earlier and only the answer got lost, that
@@ -802,6 +808,8 @@ class Account(
         const val PAGE = 50
         const val TRIES = 15
         const val SOON = 8_000L
+        /** Longer than the server takes from one copy to the next. */
+        const val STILL_COPYING = 8_000L
         /** The server takes no more in one call. */
         const val MOST_PEOPLE = 50
         const val MOST_MESSAGES = 100

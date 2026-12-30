@@ -52,6 +52,8 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
     @Volatile var pushing = true
     /** The server takes the call, and the connection ends before the answer. */
     @Volatile var loseAnswerTo: Method? = null
+    /** The connection ends before the server hears of the call. */
+    @Volatile var dropCall: Method? = null
     /** More changes than this can't be had one by one. */
     @Volatile var longest = 1_000
     /** Answers take a while, each its own: what they say was true when the call came. Pushes don't wait for them. */
@@ -167,6 +169,13 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
 
     private fun pinMessage(room: Room, id: Long, on: Boolean): Update { room.pins = (if (on) listOf(id) else emptyList()) + room.pins.filterNot { it == id }; return room.change(Update(pinned_messages = UpdatePinnedMessages(room.chat.peer_id, room.pins))) }
     fun pinMessage(chat: Long, id: Long, on: Boolean = true) = synchronized(this) { push(pinMessage(rooms.getValue(chat), id, on)) }
+
+    private fun forward(from: Room, old: Message, to: Room): Update {
+        val message = Message(id = ++to.lastId, from_id = me.id, peer_id = to.chat.peer_id, chat_id = to.chat.id, message = old.message, entities = old.entities, media = old.media, block_content = old.block_content, fwd_from = MessageFwdHeader(from.chat.peer_id, old.from_id, old.id), out_ = true, date = rounded(), rev = 1)
+        to.add(message); return to.change(Update(new_message = UpdateNewMessage(message)))
+    }
+    /** The person did it on another device. */
+    fun forward(chat: Long, id: Long, to: Long) = synchronized(this) { val from = rooms.getValue(chat); push(forward(from, from.messages.getValue(id), rooms.getValue(to))) }
 
     /** The preview of a link comes some time after its message, and [preview] null takes it away. */
     fun attach(chat: Long, id: Long, preview: UrlPreview?) = synchronized(this) {
@@ -321,6 +330,7 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
             message.connection_init?.let { give(ServerProtocolMessage(connection_open = ConnectionOpen())); onOpen() }
             message.ping?.let { give(ServerProtocolMessage(pong = Pong(it.nonce))) }
             message.rpc_call?.let { call ->
+                if (dropCall == call.method) { dropCall = null; close(); return@let }
                 calls += call.method
                 val no = refuse(call) ?: RpcError.Code.BAD_REQUEST.takeIf { call.getUsers?.user_ids?.let { ids -> ids.size !in 1..50 || ids.any { it <= 0 } } == true }
                 // Through bytes and back, so that nothing works here that doesn't on a real connection.
@@ -433,10 +443,7 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         }
         Method.PIN_MESSAGE -> { val input = call.pinMessage!!; room(input.peer_id)?.takeIf { input.message_id in it.messages }?.let { RpcResult(pinMessage = PinMessageResult(listOf(pinMessage(it, input.message_id, !input.unpin)))) } }
         Method.FORWARD_MESSAGES -> { val input = call.forwardMessages!!; val from = room(input.from_peer_id); val to = room(input.to_peer_id)
-            if (from == null || to == null) null else RpcResult(forwardMessages = ForwardMessagesResult(input.message_ids.mapNotNull(from.messages::get).map { old ->
-                val message = Message(id = ++to.lastId, from_id = me.id, peer_id = to.chat.peer_id, chat_id = to.chat.id, message = old.message, entities = old.entities, media = old.media, block_content = old.block_content, fwd_from = MessageFwdHeader(from.chat.peer_id, old.from_id, old.id), out_ = true, date = rounded(), rev = 1)
-                to.add(message); to.change(Update(new_message = UpdateNewMessage(message)))
-            }))
+            if (from == null || to == null) null else RpcResult(forwardMessages = ForwardMessagesResult(input.message_ids.mapNotNull(from.messages::get).map { forward(from, it, to) }))
         }
         Method.GET_AGENT_SESSION_STATES -> room(call.getAgentSessionStates!!.peer_id)?.let { room -> RpcResult(getAgentSessionStates = GetAgentSessionStatesResult(agents.values.filter { it.peer_id == room.chat.peer_id })) }
         Method.CONTROL_AGENT_SESSION -> agents[call.controlAgentSession!!.agent_session_id]?.let { onStop(it); RpcResult(controlAgentSession = ControlAgentSessionResult(1)) }

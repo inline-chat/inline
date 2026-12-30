@@ -42,6 +42,8 @@ class Sound(context: Context, private val work: CoroutineScope, private val leng
     }
     /** Goes on with it, or stops in the middle. False: it isn't the one that is loaded. */
     fun turn(id: String): Boolean { if (player == null || this.id != id) return false; if (_now.value?.on == true) pause() else go(); return true }
+    /** The same one has another name from now on. */
+    fun became(old: String, new: String) { if (player != null && id == old) { id = new; say(_now.value?.on == true) } }
     fun seek(id: String, to: Float) { val player = player?.takeIf { this.id == id } ?: return; player.seekTo((player.duration * to).toLong(), MediaPlayer.SEEK_CLOSEST); say(_now.value?.on == true, to) }
     fun speed(new: Float) { speed = new; if (_now.value?.on == true) player?.playbackParams = PlaybackParams().setSpeed(new) }
 
