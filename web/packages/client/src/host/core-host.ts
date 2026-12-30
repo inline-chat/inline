@@ -178,6 +178,8 @@ export class HostContext implements CoreEndpoint {
 export class CoreHost {
   private readonly log: Log
   private readonly contexts = new Set<HostContext>()
+  /** Those of tabs. */
+  private readonly pages = new Set<HostContext>()
   private readonly now: () => number
   private readonly pageSize: number
 
@@ -186,6 +188,7 @@ export class CoreHost {
   private storage: StorageState = "persistent"
   private stalledSync: SyncStall[] | undefined
   private firstLoad: CoreResource["firstLoad"]
+  private closingStopsUploads = false
   private searchIndex: SearchIndexState | undefined
   /** A sign-out is erasing the account's data: intents are refused. */
   private signingOut = false
@@ -238,15 +241,17 @@ export class CoreHost {
 
   /**
    * A new UI context with its own subscriptions, revisions and rows. Its first
-   * message is a snapshot.
+   * message is a snapshot. `page: false` for one that is no tab (the demo's own).
    */
-  openContext(): HostContext {
+  openContext(options: { page?: boolean } = {}): HostContext {
     const context = new HostContext(
       (from, command) => this.handle(from, command),
       (closing) => this.closeContext(closing),
       this.log.withScope("Context"),
     )
     this.contexts.add(context)
+    if (options.page !== false) this.pages.add(context)
+    this.refreshAccountState()
     for (const { resumed, contexts, latest } of this.intents.values()) {
       if (!resumed || !latest) continue
       contexts.add(context)
@@ -270,6 +275,7 @@ export class CoreHost {
       ...(this.stalledSync ? { stalledSync: this.stalledSync } : {}),
       ...(this.firstLoad ? { firstLoad: this.firstLoad } : {}),
       ...(this.searchIndex ? { searchIndex: this.searchIndex } : {}),
+      ...(this.closingStopsUploads ? { closingStopsUploads: true as const } : {}),
       ...(this.signingOut ? { signingOut: true as const } : {}),
       ...(this.phase === "signedOut" && this.erased ? { erased: this.erased } : {}),
     }
@@ -379,6 +385,8 @@ export class CoreHost {
     for (const entry of this.intents.values()) entry.contexts.delete(context)
     this.account?.media?.dropContext(context.id)
     this.contexts.delete(context)
+    this.pages.delete(context)
+    this.refreshAccountState()
     if (this.visibility.delete(context.id)) {
       const task = this.updateVisible()
       if (task) void this.track(task.catch((error: unknown) => this.log.warn("signal.failed", { error })))
@@ -731,6 +739,7 @@ export class CoreHost {
     this.stalledSync = undefined
     this.firstLoad = undefined
     this.searchIndex = undefined
+    this.closingStopsUploads = false
     this.userId = undefined
     this.setSubscriptionsReady(true)
     this.recomputeAll = true
@@ -745,7 +754,10 @@ export class CoreHost {
     const stalledSync = account.syncStalls()
     const firstLoad = account.firstLoad()
     const searchIndex = account.search?.indexState()
+    // Another tab carries on with them.
+    const closingStopsUploads = this.pages.size === 1 && account.uploading()
     if (
+      closingStopsUploads === this.closingStopsUploads &&
       connection === this.connection &&
       storage === this.storage &&
       plainEqual(stalledSync, this.stalledSync) &&
@@ -759,6 +771,7 @@ export class CoreHost {
     this.storage = storage
     this.stalledSync = stalledSync
     this.firstLoad = firstLoad
+    this.closingStopsUploads = closingStopsUploads
     this.coreChanged()
   }
 

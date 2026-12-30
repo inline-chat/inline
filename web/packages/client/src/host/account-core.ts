@@ -693,6 +693,7 @@ export class AccountCore implements QueryAccount {
       now: this.options.now ?? Date.now,
       onChange: (attachmentId) => this.media?.attachmentChanged(attachmentId),
       onWaiting: () => this.options.onWaitingFiles?.(),
+      onSending: () => this.options.onState(),
       track: this.options.track,
       log: this.options.logger.withScope("Attachments"),
     })
@@ -1396,6 +1397,11 @@ export class AccountCore implements QueryAccount {
   firstLoad(): CoreResource["firstLoad"] {
     if (!this.startedEmpty || this.catalogState === "done") return undefined
     return this.catalogState === "idle" && this.catalogAttempts >= MAX_CATALOG_ATTEMPTS ? "failed" : "loading"
+  }
+
+  /** A sent file is uploading, over a connection. */
+  uploading(): boolean {
+    return this.sends?.sending === true && this.realtime.connectionState === "connected"
   }
 
   clientKeyFor(message: Message) {

@@ -22,13 +22,14 @@
  */
 
 import { bindDropGuard } from "./drop-guard"
+import { bindLeaveGuard } from "./leave-guard"
 import { AuthStore, BrowserAuthSessionPersistence } from "@inline/auth/core"
 import { safeLink } from "@inline/chat-ui"
 import { getApiBaseUrl, getServerUrl } from "@inline/config"
 import type { UserID } from "@inline/ids"
 import { Log, LogRingBuffer } from "@inline/log"
 import { createWebPlatform, systemClock, writeClipboardText, type ClipboardDocument, type ClipboardEnv } from "@inline/platform"
-import { browserClock, browserScheduler, effect, signal } from "@inline/reactive"
+import { browserClock, browserScheduler, computed, effect, signal } from "@inline/reactive"
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
 import { dismissTopLayer } from "@inline/ui"
 import type { AppearanceController } from "@inline/ui/theme"
@@ -335,6 +336,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   bindWindowKeyboard(window, runtime.app.keyboard)
   bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
   bindDropGuard(window)
+  const leave = bindLeaveGuard(window, computed(() => runtime.app.session.get()?.coreResource.get()?.closingStopsUploads === true))
   window.addEventListener("appinstalled", () => runtime.askToKeepStorage())
   bindLaunches({
     queue: (window as { launchQueue?: LaunchQueueLike }).launchQueue,
@@ -342,7 +344,10 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     reloaded: (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type === "reload",
     storage: tabStorage,
     open: (destination) => runtime.openAddress(destination),
-    load: (address) => location.assign(address),
+    load: (address) => {
+      leave.leaving()
+      location.assign(address)
+    },
   })
   for (const spec of appearanceCommands(appearance)) runtime.app.registry.register(spec)
 
@@ -377,8 +382,14 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     buildId: BUILD_ID,
     update: platform.updater.state,
     notificationPrompt,
-    applyUpdate: () => platform.updater.apply(),
-    reload: () => location.reload(),
+    applyUpdate: () => {
+      leave.leaving()
+      platform.updater.apply()
+    },
+    reload: () => {
+      leave.leaving()
+      location.reload()
+    },
     copyDiagnostics: () => {
       const text = runtime.coreLogs().then((coreLogs) => {
         const session = runtime.app.session.peek()

@@ -104,7 +104,7 @@ serveCore(self, () => {
   channel.addEventListener("message", onCommand)
   world.emitStatus()
 
-  core = host.openContext()
+  core = host.openContext({ page: false })
   return {
     open: () => host.openContext(),
     close: async () => {

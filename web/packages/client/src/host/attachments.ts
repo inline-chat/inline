@@ -103,6 +103,8 @@ export type AttachmentCoordinatorOptions = {
   onChange: (attachmentId: string, messageKeys: readonly string[]) => void
   /** The files that wait in composers changed (`waiting`). */
   onWaiting: () => void
+  /** The first sent file started to upload, or the last one ended (`sending`). */
+  onSending: () => void
   track: <T>(task: Promise<T>) => Promise<T>
   log: Log
 }
@@ -244,6 +246,11 @@ export class AttachmentCoordinator implements MediaSendIntents {
 
   stop() {
     this.stopped = true
+  }
+
+  /** A sent file is on its way: its upload or its message. */
+  get sending(): boolean {
+    return this.running.size > 0
   }
 
   // -------------------------------------------------------------------------
@@ -689,7 +696,13 @@ export class AttachmentCoordinator implements MediaSendIntents {
       })
       .finally(() => realtime.settleSend(record.context))
     this.running.set(recordId, settled)
-    void this.options.track(settled.finally(() => this.running.delete(recordId)))
+    if (this.running.size === 1) this.options.onSending()
+    void this.options.track(
+      settled.finally(() => {
+        this.running.delete(recordId)
+        if (this.running.size === 0) this.options.onSending()
+      }),
+    )
   }
 
   private async deliver(record: SendRecord): Promise<"sent" | "failed" | "stopped"> {

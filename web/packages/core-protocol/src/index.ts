@@ -576,6 +576,11 @@ export type CoreResource = {
    * `retrySync` intent tries again.
    */
   firstLoad?: "loading" | "failed"
+  /**
+   * A sent file is uploading and this is the only tab: once it is closed, the
+   * file goes on only when the app is opened again.
+   */
+  closingStopsUploads?: true
   /** Local message search index; absent when this core has none. */
   searchIndex?: SearchIndexState
   /**

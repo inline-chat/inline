@@ -75,6 +75,34 @@ const sendInputs = (mh: MediaModelHost) =>
 const uploadsLeft = async (mh: MediaModelHost) => (await mh.bytes.list(`accounts/u${self}/media/uploads/`)).length
 const jobsLeft = async (mh: MediaModelHost) => (await mh.bytes.list(`accounts/u${self}/media/jobs/`)).length
 
+it("says that closing the only tab stops an upload, while a sent file is on its way", async () => {
+  const mh = await boot()
+  mh.transfers.fault({ method: Method.SAVE_UPLOAD_PART, kind: "hold-before", times: 10 })
+  const stops = () => mh.ui.core(1)?.closingStopsUploads
+  const id = attachmentId()
+  await attach(mh, id, PART_SIZE * 2)
+  await mh.until(() => mh.transfers.held().length > 0, "the upload on its way")
+  // It only waits in the composer, where it is still after a reload.
+  expect(stops()).toBeUndefined()
+  const key = newClientKey()
+  mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey: key }] })[0]!)
+  await mh.until(() => stops() === true, "said")
+  // Another tab would carry on with it.
+  const other = mh.host.openContext()
+  await mh.until(() => stops() === undefined, "not with another tab")
+  other.close()
+  await mh.until(() => stops() === true, "alone again")
+  // Without a network it does not go out either way.
+  mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+  await mh.until(() => stops() === undefined, "offline")
+  mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+  await mh.until(() => {
+    for (const held of mh.transfers.held()) held.release()
+    return row(mh, key)?.state === "sent"
+  }, "sent")
+  await mh.until(() => stops() === undefined, "done")
+})
+
 describe("attachFile", () => {
   it("stages the file and shows its bytes, info and upload progress", async () => {
     const mh = await boot()
