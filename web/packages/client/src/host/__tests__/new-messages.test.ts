@@ -1,10 +1,12 @@
 import {
   NEW_MESSAGES_RULE,
   rowKey,
+  type DialogRow,
   type MessageRow,
 } from "@inline/core-protocol"
 import { chatId as makeChatId, dialogId, userId as makeUserId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
+import { DbObjectKind } from "../../database/models"
 import { ModelHost } from "./model-host"
 
 /**
@@ -21,7 +23,7 @@ afterEach(async () => {
 const design = makeChatId(10)
 const FEED = 5
 
-const boot = async () => {
+const boot = async (edit?: Parameters<ModelHost["seedDisk"]>[1]) => {
   const mh = new ModelHost()
   running.push(mh)
   mh.model.addUser(2n, "Ada")
@@ -31,7 +33,7 @@ const boot = async () => {
   mh.model.postMessage({ chatId: 20n, fromId: 2n, text: "before too" })
   mh.model.setReadMaxId(10n, 1n)
   mh.model.setReadMaxId(20n, 1n)
-  await mh.seedDisk()
+  await mh.seedDisk([], edit)
   await mh.start()
   mh.ui.subscribeTo(FEED, { kind: "newMessages" })
   await mh.until(() => mh.ui.state.lists.has(FEED), "feed subscribed")
@@ -57,6 +59,22 @@ describe("newMessages", () => {
     mh.model.postMessage({ chatId: 20n, fromId: 2n, text: "pong" })
     await mh.until(() => feed(mh).length === 2, "second arrival")
     expect(feed(mh)).toEqual(["ping", "pong"])
+  })
+
+  it("brings the dialogs of every parent chat, for the notification setting a thread takes from them", async () => {
+    // Chat 10 is a thread of 20, and 20 of 30. A loop in the stored data ends the walk.
+    const mh = await boot((db) => {
+      for (const [id, parent] of [[10, 20], [20, 30], [30, 10]] as const) {
+        const chat = db.get(db.ref(DbObjectKind.Chat, makeChatId(id))) ?? { kind: DbObjectKind.Chat as const, id: makeChatId(id) }
+        db.replace({ ...chat, parentChatId: makeChatId(parent) })
+      }
+      db.replace({ kind: DbObjectKind.Dialog, id: dialogId(30), chatId: makeChatId(30), notificationMode: "none" })
+    })
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "in the thread" })
+    await mh.until(() => feed(mh).length === 1, "live arrival")
+    expect(mh.ui.state.rows.get(rowKey("dialog", dialogId(20)))).toMatchObject({ chatId: makeChatId(20) })
+    expect(mh.ui.state.rows.get(rowKey("chat", makeChatId(30)))).toBeDefined()
+    expect((mh.ui.state.rows.get(rowKey("dialog", dialogId(30))) as DialogRow | undefined)?.notificationMode).toBe("none")
   })
 
   it("leaves out the account's own messages and edits", async () => {

@@ -705,7 +705,8 @@ const addSpace = (collect: Collector, view: ReplicaView, id: string) => {
 /**
  * The `newMessages` feed after the subscription's start (see
  * `host/new-messages.ts`), each message with its chat, dialog, sender,
- * space, parent chat, and the replied-to message and thread anchor when
+ * space, parent chats with their dialogs (a thread without a notification
+ * setting takes theirs), and the replied-to message and thread anchor when
  * they are on the device (so a UI can tell a reply to the user).
  */
 const newMessages = (
@@ -735,16 +736,28 @@ const newMessages = (
     if (!chat) continue
     collect.chatWithLast(account, chat)
     if (chat.spaceId) addSpace(collect, view, chat.spaceId)
-    if (chat.parentChatId) {
-      const parent = collect.chat(chat.parentChatId)
-      if (parent) collect.chatWithLast(account, parent)
-      if (chat.parentMessageId) {
-        const anchor = collect.message(messageKey(chat.parentChatId, chat.parentMessageId))
-        if (anchor) collect.addMessage(account, anchor)
-      }
+    if (chat.parentChatId && chat.parentMessageId) {
+      const anchor = collect.message(messageKey(chat.parentChatId, chat.parentMessageId))
+      if (anchor) collect.addMessage(account, anchor)
     }
+    addParentDialogs(collect, account, chat, dialogs)
   }
   return collect.result(keys)
+}
+
+/** Every parent chat up to the root, with its dialog. */
+const addParentDialogs = (collect: Collector, account: QueryAccount, chat: Chat, dialogs: ReadonlyMap<ChatID, Dialog>) => {
+  const seen = new Set([chat.id])
+  let id = chat.parentChatId
+  while (id && !seen.has(id)) {
+    seen.add(id)
+    const parent = collect.chat(id)
+    if (!parent) return
+    collect.chatWithLast(account, parent)
+    const dialog = dialogs.get(id)
+    if (dialog) collect.add(dialogRowOf(dialog))
+    id = parent.parentChatId
+  }
 }
 
 const emptyWindow = (): WindowResource => ({

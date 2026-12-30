@@ -3,7 +3,7 @@
  * scripted core and the fake platform, on manual clocks.
  */
 
-import { rowKeyOf } from "@inline/core-protocol"
+import { rowKeyOf, type DialogRow, type MessageRow } from "@inline/core-protocol"
 import { signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import { PROMPT_DISMISSED_KEY } from "./permission"
@@ -427,6 +427,36 @@ describe("message notifications", () => {
     // Reading through that dialog closes it.
     await c.deliver({ rows: [dialogRow(90, { chatId: cid(9), readMaxId: mid(1) })] })
     expect(c.fake.notifications.closedTags).toContain(tag(9, 1))
+  })
+
+  it("takes the setting of the nearest parent chat that has one when the thread has none", async () => {
+    // Thread 8 of thread 7 of chat 6. The row of the message's own chat is 8.
+    const shownFor = async (modes: { thread?: DialogRow["notificationMode"]; parent?: DialogRow["notificationMode"]; root?: DialogRow["notificationMode"] }, extra: Partial<MessageRow> = {}) => {
+      const c = setup()
+      c.attach()
+      const rows = [
+        ann,
+        chatRow(8, { title: "Idea", parentChatId: cid(7) }),
+        dialogRow(8, modes.thread ? { notificationMode: modes.thread } : {}),
+        chatRow(7, { parentChatId: cid(6) }),
+        dialogRow(7, modes.parent ? { notificationMode: modes.parent } : {}),
+        // Its parent names the thread again: the walk still ends.
+        chatRow(6, { parentChatId: cid(8) }),
+        dialogRow(6, modes.root ? { notificationMode: modes.root } : {}),
+      ]
+      await c.arrive(8, message(8, 1, "hi", extra), rows)
+      return c.fake.notifications.shown.length === 1
+    }
+    expect(await shownFor({})).toBe(true)
+    expect(await shownFor({ parent: "none" })).toBe(false)
+    expect(await shownFor({ parent: "none" }, { mentioned: true })).toBe(false)
+    expect(await shownFor({ parent: "mentions" })).toBe(false)
+    expect(await shownFor({ parent: "mentions" }, { mentioned: true })).toBe(true)
+    expect(await shownFor({ root: "none" })).toBe(false)
+    // The nearest one wins, the thread's own first.
+    expect(await shownFor({ parent: "all", root: "none" })).toBe(true)
+    expect(await shownFor({ thread: "all", parent: "none" })).toBe(true)
+    expect(await shownFor({ thread: "none", parent: "all" })).toBe(false)
   })
 
   it("finds no dialog for a chat row without dialogId: no guess from a dialog row seen elsewhere (the account's settings apply)", async () => {

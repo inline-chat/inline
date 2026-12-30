@@ -46,6 +46,25 @@ export const isUnread = (message: MessageRow, dialog: DialogRow | undefined): bo
 }
 
 /**
+ * The notification setting that counts for a chat: its own, else that of the
+ * nearest parent chat that has one, else the account's (as on the Mac,
+ * and as the server decides its pushes).
+ */
+export const inheritedNotificationMode = (
+  chatId: ChatID,
+  chatOf: (id: ChatID) => ChatRow | undefined,
+  dialogOf: (id: ChatID) => DialogRow | undefined,
+): ChatNotificationMode => {
+  const seen = new Set<ChatID>()
+  for (let id: ChatID | undefined = chatId; id !== undefined && !seen.has(id); id = chatOf(id)?.parentChatId) {
+    seen.add(id)
+    const mode = dialogOf(id)?.notificationMode
+    if (mode) return mode
+  }
+  return "global"
+}
+
+/**
  * The facts `decideMessageNotification` needs, from the rows: a mention is
  * the server's `mentioned` flag (direct or through a group) or a mention
  * entity of the user; `silent` is the sender's silent send; the chat's mode

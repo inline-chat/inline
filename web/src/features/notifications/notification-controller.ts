@@ -10,10 +10,11 @@
  *   bounded; entries are handled once, by key and by tag, so a list replayed
  *   after a resync does not notify twice.
  * - Decision: `messageNotificationFacts` (view) into `decideMessageNotification`
- *   (platform), with the dialog's `notificationMode`, the row's `mentioned` and
- *   `silent`, and the policy's own freshness limit as a second guard. Only the
- *   leader context shows, so two tabs never show the same message; every
- *   context still marks entries as handled so a new leader starts current.
+ *   (platform), with the chat's `notificationMode` (its own dialog's, else the
+ *   nearest parent chat's), the row's `mentioned` and `silent`, and the
+ *   policy's own freshness limit as a second guard. Only the leader context
+ *   shows, so two tabs never show the same message; every context still marks
+ *   entries as handled so a new leader starts current.
  * - Presentation: tag `messageNotificationTag(chatId, messageId)`, group
  *   `chatNotificationGroup(chatId)` (the Mac identifiers), title and body from
  *   `notificationContent`.
@@ -54,7 +55,7 @@ import {
 } from "@inline/platform"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { Destination, PaneState, Workspace } from "@inline/view"
-import { chatTitle, compareMessageIds, messageNotificationFacts, type AccountSession } from "@inline/view/features"
+import { chatTitle, compareMessageIds, inheritedNotificationMode, messageNotificationFacts, type AccountSession } from "@inline/view/features"
 import { isCallTranscript, isNudge, isUrgentNudge, notificationContent } from "./content"
 import { createViewingTracker, type ViewingChannel, type ViewingTracker } from "./viewing"
 
@@ -75,7 +76,7 @@ export type NotificationSession = Pick<AccountSession, "userId" | "client" | "ch
 
 /**
  * Overrides for the notification settings. The chat's mode comes from its
- * dialog row (`notificationMode`, absent: follow the account). Without the
+ * dialog row (`notificationMode`, absent: follow the parent chat, then the account). Without the
  * others the Mac defaults apply (mode `all`, sound on).
  */
 export type NotificationSettings = {
@@ -226,7 +227,7 @@ export const createNotificationController = (options: NotificationControllerOpti
     const replyAuthor = authorOf(chatId, message.replyToMessageId)
     const anchorAuthor = authorOf(chat?.parentChatId, chat?.parentMessageId)
     const repliedToAuthor = replyAuthor === me || anchorAuthor === me ? me : (replyAuthor ?? anchorAuthor)
-    const chatMode = settings?.chatMode?.(chatId) ?? dialog?.notificationMode ?? "global"
+    const chatMode = settings?.chatMode?.(chatId) ?? inheritedNotificationMode(chatId, (id) => peek<ChatRow>("chat", id), dialogOf)
     // `messageNotificationFacts` does not read `mentioned`, `silent` or the
     // dialog's mode yet; they are applied around it here.
     const facts = messageNotificationFacts({
