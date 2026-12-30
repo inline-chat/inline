@@ -34,6 +34,7 @@ import {
 } from "@inline/reactive"
 import {
   bindWorkspaceToHistory,
+  type Destination,
   type ExternalOpener,
   type FocusRegion,
   type HistoryAdapter,
@@ -123,6 +124,8 @@ export type ShellHooks = {
   readonly restoreFocus: (byPointer?: boolean) => void
   /** Whether a form the shell holds has something only this window has. */
   readonly unsaved?: () => boolean
+  /** Go to an address opened from outside the app (`launches.ts`). */
+  readonly openAddress?: (destination: Destination) => void
 }
 
 export type AppRuntimeOptions<S extends SignInModelLike> = {
@@ -232,6 +235,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   #provisional: Provisional | undefined
   #saver: BootSnapshotSaver | undefined
   #shell: ShellHooks | undefined
+  /** An address opened from outside before there was a shell to go to it. */
+  #waitingAddress: Destination | undefined
   #signingOutHere = false
   #persistenceAsked = false
   #disposed = false
@@ -319,6 +324,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
             )
             this.#signingOutHere = false
             this.#eraseIncomplete.set(false)
+            // It was for the account that ended, as the address bar was.
+            this.#waitingAddress = undefined
             this.#resetLocation()
             this.#followErase(ended)
           }
@@ -354,10 +361,25 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   attachShell(hooks: ShellHooks): () => void {
     this.#shell = hooks
     const settled = hooks.unsaved && this.unsavedWork.register(hooks.unsaved)
+    // Once the shell is made: it attaches in the middle of that.
+    if (this.#waitingAddress) queueMicrotask(() => this.#openWaiting())
     return () => {
       settled?.()
       if (this.#shell === hooks) this.#shell = undefined
     }
+  }
+
+  /** Go to an address opened from outside the app: now, or once the account is there (after signing in, too). */
+  openAddress(destination: Destination): void {
+    this.#waitingAddress = destination
+    this.#openWaiting()
+  }
+
+  #openWaiting(): void {
+    const destination = this.#waitingAddress
+    if (!destination || !this.#shell?.openAddress) return
+    this.#waitingAddress = undefined
+    this.#shell.openAddress(destination)
   }
 
   /** Focus left an element that went; the shell decides where it goes. */

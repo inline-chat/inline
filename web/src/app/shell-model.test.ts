@@ -1,7 +1,7 @@
 import { chatId as toChatId, messageId as toMessageId, type UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
-import { navigationCommandIds, opensInWindow } from "@inline/view"
+import { navigationCommandIds, opensInWindow, type Destination } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
 import { layoutStorageKey, type ShellHooks } from "./runtime"
@@ -195,15 +195,16 @@ describe("ShellModel", () => {
     const harness = coreHarness(time)
     const session = new AccountSession({ userId: "7" as UserID, token: "t", connect: () => harness.connection, clock: time })
     const frames: (() => void)[] = []
+    let shellHooks: ShellHooks | undefined
     const shell = new ShellModel({
-      runtime: { storage: memoryStorage(), attachShell: () => () => {} },
+      runtime: { storage: memoryStorage(), attachShell: (hooks) => ((shellHooks = hooks), () => {}) },
       session,
       toasts: new ToastQueue({ clock: createManualClock() }),
       nextFrame: (fn) => void frames.push(fn),
       quickSearch: load,
       ...(document ? { document } : {}),
     })
-    return { session, shell, frames }
+    return { session, shell, frames, hooks: () => shellHooks }
   }
 
   it("loads Quick Search on the first Mod+K, opens it on the next frame, and disposes it with the shell", async () => {
@@ -369,6 +370,33 @@ describe("ShellModel", () => {
     expect(shown()).toEqual({ kind: "settings" })
     workspace.open({ kind: "signIn" })
     expect(shown()).toEqual({ kind: "empty" })
+  })
+
+  it("goes to an address opened from outside, and a list or a search leaves the chat that is open", async () => {
+    const searches: string[] = []
+    const s = quickSearchShell(async () => () =>
+      ({ open: () => {}, close: () => void searches.push("closed"), dispose: () => {}, model: { setQuery: (text: string) => searches.push(text) } }) as unknown as QuickSearchWiring)
+    const { workspace, sidebar } = s.session
+    const chat = { kind: "chat", chatId: toChatId("5") } as const
+    const open = (destination: Destination) => s.hooks()!.openAddress!(destination)
+    open(chat)
+    expect(workspace.focusedDestination.peek()).toEqual(chat)
+    s.shell.narrow.set(true)
+    open({ kind: "search", query: "launch" })
+    await microtasks()
+    for (const frame of s.frames.splice(0)) frame()
+    expect(searches).toEqual(["launch"])
+    expect(s.shell.narrowShowsList.peek()).toBe(false)
+    open({ kind: "archived" })
+    expect(sidebar.mode.peek()).toBe("archived")
+    expect(searches).toEqual(["launch", "closed"])
+    expect(s.shell.narrowShowsList.peek()).toBe(true)
+    expect(workspace.focusedDestination.peek()).toEqual(chat)
+    open({ kind: "newThread" })
+    expect(workspace.focusedDestination.peek()).toEqual({ kind: "newThread" })
+    // Back goes to the chat.
+    workspace.back()
+    expect(workspace.focusedDestination.peek()).toEqual(chat)
   })
 
   it("detaches its hooks on dispose", () => {

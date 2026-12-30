@@ -55,6 +55,7 @@ import { queueAccountStorageSweep } from "./storage-sweep"
 import { loadable } from "./views"
 import { logUncaught } from "./uncaught"
 import { Warmup } from "./warmup"
+import { bindLaunches, type LaunchQueueLike } from "./launches"
 import { readDemoParams, rememberedDemoSearch } from "./demo-params"
 import { previewGate } from "./preview-gate"
 import { takeProviderReturn } from "./provider-return"
@@ -91,6 +92,7 @@ export type BootOptions = {
 
 export const boot = async (options: BootOptions): Promise<AppServices> => {
   const { metrics, appearance } = options
+  const openedAt = location.href
   // Back from Google or Apple: the ticket leaves the address bar before anything loads.
   let providerReturn = takeProviderReturn(window)
   const logs = new LogRingBuffer(500)
@@ -331,6 +333,13 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   bindWindowKeyboard(window, runtime.app.keyboard)
   bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
   bindDropGuard(window)
+  bindLaunches({
+    queue: (window as { launchQueue?: LaunchQueueLike }).launchQueue,
+    openedAt,
+    reloaded: (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type === "reload",
+    storage: tabStorage,
+    open: (destination) => runtime.openAddress(destination),
+  })
   for (const spec of appearanceCommands(appearance)) runtime.app.registry.register(spec)
 
   const views: AppViews = {

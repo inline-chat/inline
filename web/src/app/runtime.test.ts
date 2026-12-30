@@ -450,6 +450,31 @@ describe("per-session wiring", () => {
     expect(tab.runtime.unsavedWork.has()).toBe(false)
     expect(calls).toEqual(["type", "restore"])
   })
+
+  it("keeps an address opened from outside until there is a shell, but not for the next account", async () => {
+    const opened: unknown[] = []
+    const hooks = { focusRegion: () => {}, typeToFocus: () => {}, restoreFocus: () => {}, openAddress: (destination: unknown) => void opened.push(destination) }
+    const tab = openTab(signedIn())
+    const chat = (id: string) => ({ kind: "chat", chatId: id as ChatID }) as const
+    // Two before the shell's code came: the last one counts.
+    tab.runtime.openAddress(chat("5"))
+    tab.runtime.openAddress(chat("6"))
+    await tab.settle()
+    const detach = tab.runtime.attachShell(hooks)
+    expect(opened).toEqual([])
+    await tab.settle()
+    expect(opened).toEqual([chat("6")])
+    tab.runtime.openAddress(chat("7"))
+    expect(opened).toEqual([chat("6"), chat("7")])
+    // The shell went; the account ends before another comes.
+    detach()
+    tab.runtime.openAddress(chat("8"))
+    await tab.runtime.signOut()
+    await tab.settle()
+    tab.runtime.attachShell(hooks)
+    await tab.settle()
+    expect(opened).toHaveLength(2)
+  })
 })
 
 export type { Tab }

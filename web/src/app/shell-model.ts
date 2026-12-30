@@ -411,6 +411,7 @@ export class ShellModel {
           this.focusComposer()
         },
         restoreFocus: (byPointer) => this.restoreFocus(byPointer),
+        openAddress: (destination) => this.#openAddress(destination),
         unsaved: () =>
           (this.#newThread?.unsaved ?? false) ||
           (this.#pageForms?.unsaved ?? false) ||
@@ -429,13 +430,27 @@ export class ShellModel {
    * signing in, which is done: go to what it names, with nothing opened in the pane.
    */
   #leaveListAddress(destination: Destination): void {
-    let next: Destination = { kind: "empty" }
+    const next = this.#pageOf(destination)
+    if (next !== destination) this.session.workspace.replace(next)
+  }
+
+  /** The page an address is for. A list or a search opens instead, and nothing is its page. */
+  #pageOf(destination: Destination): Destination {
     if (destination.kind === "allChats") this.session.sidebar.setMode("all")
     else if (destination.kind === "archived") this.session.sidebar.setMode("archived")
     else if (destination.kind === "search") this.openQuickSearch(destination.query)
-    else if (destination.kind === "signIn") next = destination.next ?? next
-    else return
-    this.session.workspace.replace(next)
+    else if (destination.kind === "signIn") return destination.next ?? { kind: "empty" }
+    else return destination
+    return { kind: "empty" }
+  }
+
+  /** An address opened in this window from outside. One that is no page leaves the pane as it is. */
+  #openAddress(destination: Destination): void {
+    // It would cover what was opened.
+    if (destination.kind !== "search") this.#quickSearch.peek()?.close()
+    const page = this.#pageOf(destination)
+    if (page.kind !== "empty") this.session.workspace.open(page)
+    else if (destination.kind === "allChats" || destination.kind === "archived") this.narrowShowsList.set(true)
   }
 
   #watchComposerFocus(doc: Document): () => void {
