@@ -258,8 +258,11 @@ impl LaunchOptions {
         if let Some(sources) = &self.setting_sources {
             args.push(format!("--setting-sources={}", sources.join(",")));
         }
+        // Two words: up to 2.0.71 Claude Code ignores `disableAllHooks` in the
+        // equals form. The value is JSON or a path, so never another flag.
         if let Some(settings) = &self.settings {
-            args.push(format!("--settings={settings}"));
+            args.push("--settings".into());
+            args.push(settings.clone());
         }
         for dir in &self.add_dirs {
             args.push(format!("--add-dir={}", dir.to_string_lossy()));

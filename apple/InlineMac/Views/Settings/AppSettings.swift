@@ -6,6 +6,7 @@ import GRDB
 import InlineKit
 import InlineMacUI
 import InlineUI
+import InlineTheme
 import MacTheme
 import SwiftUI
 import TextProcessing
@@ -235,6 +236,21 @@ final class AppSettings: ObservableObject {
       )
       publishThemeChange()
     }
+  }
+
+  /// Behind the messages in bubble chats. Every open chat takes a change right away.
+  @Published var chatBackground: ChatBackgroundOptions {
+    didSet {
+      guard chatBackground != oldValue else { return }
+      chatBackground.store()
+      publishThemeChange()
+    }
+  }
+
+  /// A photo is personal, so it doesn't stay on the Mac after signing out.
+  func removeChatBackgroundPhoto() {
+    chatBackground = chatBackground.withoutPhoto
+    ChatBackgroundPhotos.removeAll()
   }
 
   @Published private(set) var themeRevision = 0
@@ -591,6 +607,7 @@ final class AppSettings: ObservableObject {
     }
 
     appTheme = ThemePreference.selectedPreset()
+    chatBackground = .stored()
     sidebarGlassAndTintEnabled = ThemePreference.sidebarGlassAndTintEnabled()
 
     if let storedToolbarStyle = UserDefaults.standard.string(forKey: "macToolbarStyle"),

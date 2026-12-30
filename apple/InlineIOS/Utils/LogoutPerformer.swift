@@ -101,6 +101,7 @@ enum LogoutPerformer {
       MessageFormDraftStore.shared.reset()
       MediaPlaybackPositionStore.shared.reset()
       PeerBotCommandsStore.shared.clear()
+      ThemeManager.shared.removeBackgroundPhoto()
     }
 
     BotAgentDirectory.shared.clear()

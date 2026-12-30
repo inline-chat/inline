@@ -1,5 +1,6 @@
 import AppKit
 import InlineKit
+import MacTheme
 import RealtimeV2
 
 enum ServiceMessageRowLayout {
@@ -236,7 +237,12 @@ final class ServiceMessageViewAppKit: NSView, MessageTableRenderableView, NSMenu
   }
 
   private func updateAppearance() {
-    containerView.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.75).cgColor
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      // In here, since `withAlphaComponent` takes the color of the appearance it is called in.
+      let color = ChatBackgroundPreference.isOn
+        ? Theme.chatCapsuleColor : NSColor.controlBackgroundColor.withAlphaComponent(0.75)
+      containerView.layer?.backgroundColor = color.cgColor
+    }
   }
 
   private func open(_ link: MessageServiceDisplaySegment.Link) {
@@ -448,4 +454,8 @@ private final class ServiceMessageTextView: NSView {
       .paragraphStyle: paragraphStyle,
     ]
   }
+}
+
+extension ServiceMessageViewAppKit: AppThemeRefreshable {
+  func refreshAppTheme() { updateAppearance() }
 }

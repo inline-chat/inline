@@ -1,3 +1,4 @@
+import InlineTheme
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -9,7 +10,16 @@ struct ChatViewHeader: View {
     _navBarHeight = navBarHeight
   }
 
-  let theme = ThemeManager.shared.selected
+  @Environment(\.colorScheme) private var colorScheme
+  /// On an iPad the chat stays open behind Settings.
+  @ObservedObject private var themeManager = ThemeManager.shared
+
+  /// The plain system background, or the chat background's own color.
+  private var edge: Color {
+    let theme = themeManager.snapshot(variant: ThemeAppearanceVariant(colorScheme: colorScheme))
+    return theme.background == nil ? Color(.systemBackground) : Color(theme.chatTop.uiColor)
+  }
+
   var body: some View {
     VariableBlurView(maxBlurRadius: 6)
       /// +28 to enhance the variant blur effect; it needs more space to cover the full navigation bar background
@@ -18,8 +28,8 @@ struct ChatViewHeader: View {
       .background(
         LinearGradient(
           gradient: Gradient(colors: [
-            Color(.systemBackground).opacity(1),
-            Color(.systemBackground).opacity(0.0),
+            edge.opacity(1),
+            edge.opacity(0),
           ]),
           startPoint: .top,
           endPoint: .bottom
@@ -51,6 +61,9 @@ struct ChatToolbarHardBackgroundView: View {
 
 @available(iOS 27.0, *)
 private struct ChatToolbarHardBackgroundMaterial: UIViewRepresentable {
+  /// Calls `updateUIView` when the theme or background changes.
+  @ObservedObject private var themeManager = ThemeManager.shared
+
   func makeUIView(context _: Context) -> ChatToolbarHardBackgroundMaterialView {
     ChatToolbarHardBackgroundMaterialView()
   }
@@ -67,6 +80,9 @@ private final class ChatToolbarHardBackgroundMaterialView: UIView {
     // Tune Hard against iOS 27 Home's rendered clarity, not its raw radius value.
     static let blurRadius: CGFloat = 3.5
     static let tintAlpha: CGFloat = 0.78
+    /// Over a chat background: mostly blur, so its colors go on under the bar and don't stop at a flat strip.
+    static let backgroundBlurRadius: CGFloat = 16
+    static let backgroundTintAlpha: CGFloat = 0.4
     static let separatorAlpha: CGFloat = 0.05
   }
 
@@ -107,22 +123,23 @@ private final class ChatToolbarHardBackgroundMaterialView: UIView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    configureBackdropFilter()
     updateBackdropScale()
     updateAppearance()
   }
 
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
-    configureBackdropFilter()
     updateBackdropScale()
     updateAppearance()
   }
 
   func updateAppearance() {
-    let tintColor = ThemeManager.shared.selected.backgroundColor
-      .resolvedColor(with: traitCollection)
-      .withAlphaComponent(Material.tintAlpha)
+    let variant: ThemeAppearanceVariant = traitCollection.userInterfaceStyle == .dark ? .dark : .light
+    let snapshot = ThemeManager.shared.snapshot(variant: variant)
+    let isOverBackground = snapshot.background != nil
+    let tintColor = snapshot.chatTop.uiColor
+      .withAlphaComponent(isOverBackground ? Material.backgroundTintAlpha : Material.tintAlpha)
+    configureBackdropFilter(radius: isOverBackground ? Material.backgroundBlurRadius : Material.blurRadius)
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -141,15 +158,14 @@ private final class ChatToolbarHardBackgroundMaterialView: UIView {
 
     backdropView.isUserInteractionEnabled = false
     addSubview(backdropView)
-    configureBackdropFilter()
 
     layer.addSublayer(tintLayer)
     layer.addSublayer(separatorLayer)
     updateAppearance()
   }
 
-  private func configureBackdropFilter() {
-    guard let filter = ChatToolbarHardBackgroundPrivateFilter.gaussianBlur(radius: Material.blurRadius) else {
+  private func configureBackdropFilter(radius: CGFloat) {
+    guard let filter = ChatToolbarHardBackgroundPrivateFilter.gaussianBlur(radius: radius) else {
       return
     }
 

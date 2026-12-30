@@ -37,6 +37,9 @@ pub struct DotsConfig {
     pub download_host_suffix: String,
     /// Require `https` for download URLs.
     pub require_https_downloads: bool,
+    /// Longest wait for a page of messages, normally there in under a second.
+    /// One that hangs holds up every answer, so it is asked for again.
+    pub messages_timeout: Duration,
 }
 
 impl Default for DotsConfig {
@@ -47,6 +50,7 @@ impl Default for DotsConfig {
             user_agent: format!("InlineDotsBridge/{}", env!("CARGO_PKG_VERSION")),
             download_host_suffix: ".oaiusercontent.com".into(),
             require_https_downloads: true,
+            messages_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -206,6 +210,9 @@ impl DotsClient {
                 && url.host_str() != self.config.api_base.host_str()
             {
                 request = request.header("X-OpenAI-Product-Sku", "unknown");
+            }
+            if method == Method::GET && url.path().ends_with("/messages") {
+                request = request.timeout(self.config.messages_timeout);
             }
             request = match &body {
                 None => request,

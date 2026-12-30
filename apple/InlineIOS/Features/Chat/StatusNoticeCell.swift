@@ -31,11 +31,11 @@ final class StatusNoticeCell: UICollectionViewCell {
       systemName: "moon.fill",
       withConfiguration: UIImage.SymbolConfiguration(font: .systemFont(ofSize: 10))
     )
-    iconView.tintColor = .secondaryLabel
+    iconView.tintColor = ThemeManager.chatLabel
     iconView.setContentHuggingPriority(.required, for: .horizontal)
 
     label.font = .systemFont(ofSize: 12)
-    label.textColor = .secondaryLabel
+    label.textColor = ThemeManager.chatLabel
     label.adjustsFontForContentSizeCategory = false
 
     let stack = UIStackView(arrangedSubviews: [iconView, label])

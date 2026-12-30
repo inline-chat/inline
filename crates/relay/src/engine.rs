@@ -22,15 +22,34 @@ use crate::store::{
 const CHECKPOINT_KEY: &str = "connector.checkpoint";
 
 /// A message from an Inline chat for the agent (see [`InlineEvent::Guest`]).
-struct GuestIn<'a> {
+/// Stored from before it is sent until the agent's side has it, so a crash or
+/// a lost answer in between is checked with `find_sent`, not sent twice.
+#[derive(Serialize, Deserialize)]
+struct GuestSend {
     chat_id: i64,
     message_id: i64,
-    sender_name: Option<&'a str>,
-    chat_title: Option<&'a str>,
-    from: Option<&'a Person>,
+    sender_name: Option<String>,
+    chat_title: Option<String>,
+    from: Option<Person>,
     threaded: bool,
-    text: &'a str,
+    text: String,
+    attempts: u32,
+    next_at: i64,
+    /// Given up on, with the reason. Whoever asked is still to be told.
+    #[serde(default)]
+    failed: Option<String>,
 }
+
+impl GuestSend {
+    /// Whether `later`, from the same chat, waits for this one.
+    fn goes_before(&self, later: &GuestSend) -> bool {
+        self.failed.is_none() && self.chat_id == later.chat_id && self.message_id < later.message_id
+    }
+}
+
+/// How long a message that may have arrived waits for its copy after a
+/// reconnect, where only the copy tells (`Capabilities::request_ids`).
+const COPY_WAIT_SECONDS: i64 = 5;
 const MIRROR_OWNER_KEY: &str = "settings.mirror_owner";
 const PENDING_RETRY_TICK: Duration = Duration::from_secs(15);
 /// A signed-out or unavailable connector waits this long before its first
@@ -42,6 +61,8 @@ const PROFILE_NAME_KEY: &str = "profile.name";
 const PROFILE_AVATAR_KEY: &str = "profile.avatar";
 const FILE_RETRY_PREFIX: &str = "file_retry\u{1f}";
 const MAX_FILE_ATTEMPTS: u32 = 6;
+/// Tries to post something late while Inline has trouble: hours.
+const MAX_LATE_POST_ATTEMPTS: u32 = 20;
 const OWNER_TYPING_INTERVAL: Duration = Duration::from_secs(4);
 const MAX_SEND_ATTEMPTS: u32 = 8;
 /// Tags the stored id of a "not delivered yet" notice. Older releases stored
@@ -73,6 +94,10 @@ pub(crate) const MIRROR_INTENT_PREFIX: &str = "mirror.intent\u{1f}";
 /// Reposts of a stuck intent before it is dropped, so one Inline can't take
 /// never blocks the owner's messages.
 const MAX_MIRROR_INTENT_ATTEMPTS: u32 = 3;
+/// Guest requests on their way to the agent (see `GuestSend`).
+const GUEST_SEND_PREFIX: &str = "guest.sending:";
+/// Tries before whoever asked is told it couldn't be sent.
+const MAX_GUEST_SEND_ATTEMPTS: u32 = 5;
 /// Guest requests sent and not answered yet, by remote id.
 const GUEST_PENDING_PREFIX: &str = "guest.pending:";
 /// How long an agent message that replies to nothing may still answer the
@@ -142,8 +167,16 @@ struct GuestTarget {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct GuestReply {
     chat_id: i64,
+    /// The message with its text; 0 while it only has files.
     inline_id: i64,
     rendered: String,
+    /// Its files are posted there too. Older versions left a note instead.
+    #[serde(default)]
+    files: bool,
+    /// The agent answered there with its own tools, so this text stays in its
+    /// app.
+    #[serde(default)]
+    told: bool,
 }
 
 /// Relay failure (store or Inline side). Connector failures are handled and
@@ -246,6 +279,39 @@ struct FileRetry {
     next_at: i64,
     #[serde(default)]
     owner: bool,
+    /// The chat it goes to, when that isn't the owner's DM.
+    #[serde(default)]
+    guest: Option<GuestTarget>,
+    /// Times Inline didn't take it.
+    #[serde(default)]
+    posts: u32,
+    /// Those of them where Inline answered, rather than being out of reach.
+    #[serde(default)]
+    refusals: u32,
+    /// Inline never will. A note says so instead.
+    #[serde(default)]
+    not_taken: bool,
+}
+
+impl FileRetry {
+    /// The download failed; the next try comes later each time.
+    fn not_fetched(&mut self) {
+        self.attempts += 1;
+        self.next_at = now() + (30i64 << self.attempts.min(5)).min(900);
+    }
+
+    /// Inline didn't take the file.
+    fn not_posted(&mut self, error: &InlineError) {
+        self.posts += 1;
+        self.next_at = now() + (30i64 << self.posts.min(5)).min(900);
+        if !error.is_transient() {
+            self.refusals += 1;
+        }
+        if !self.not_taken && (refused(error) || self.refusals >= 3) {
+            self.not_taken = true;
+            self.next_at = now();
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -406,8 +472,12 @@ impl Relay {
             let (sender, mut receiver) = mpsc::channel(256);
             let started = tokio::time::Instant::now();
             let outcome = {
-                let run = self.connector.run(checkpoint, sender);
-                tokio::pin!(run);
+                // In a task of its own: polled here, it would stand still while
+                // a branch below works, and a lock it holds (a sign-in being
+                // renewed) would never be let go if that branch needs it.
+                let connector = self.connector.clone();
+                let mut run = tokio::task::JoinSet::new();
+                run.spawn(async move { connector.run(checkpoint, sender).await });
                 let mut tick = tokio::time::interval(PENDING_RETRY_TICK);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 let mut typing_tick = tokio::time::interval(TYPING_REFRESH);
@@ -439,12 +509,12 @@ impl Relay {
                             None => {
                                 if let Some(result) = run_result.take() { break result; }
                                 // Sender dropped but run still finishing.
-                                break (&mut run).await;
+                                break ended(run.join_next().await);
                             }
                         },
-                        result = &mut run, if run_result.is_none() => {
+                        result = run.join_next(), if run_result.is_none() => {
                             // Drain anything the connector queued before returning.
-                            run_result = Some(result);
+                            run_result = Some(ended(result));
                         }
                         _ = typing_tick.tick() => {
                             if let Err(error) = self.refresh_typing().await {
@@ -454,7 +524,7 @@ impl Relay {
                         _ = tick.tick(), if ready => {
                             if let Err(error) = self.retry_pending().await {
                                 log::warn!(target: "inline::bridge::relay", "pending retry failed: {error}");
-                                self.set_connector_health(ConnectorHealth::Degraded("couldn't update Inline; retrying".into()));
+                                self.set_connector_health(ConnectorHealth::Degraded(ConnectorHealth::INLINE_BEHIND.into()));
                             }
                         },
                     }
@@ -557,7 +627,7 @@ impl Relay {
             }
             Err(error) => {
                 self.set_connector_health(ConnectorHealth::Degraded(
-                    "couldn't update Inline; retrying".into(),
+                    ConnectorHealth::INLINE_BEHIND.into(),
                 ));
                 let (attempts, since) = failures
                     .entry(key.clone())
@@ -689,7 +759,12 @@ impl Relay {
                     self.store.kv_delete(SIGNED_OUT_NOTICE_KEY)?;
                     // Messages that waited out a sign-in or an outage go now,
                     // not when their backoff runs out.
-                    self.store.pending_due_by(now())?;
+                    self.pending_due_now()?;
+                    for mut send in self.guest_sends()? {
+                        send.next_at = send.next_at.min(now());
+                        self.save_guest_send(&send)?;
+                    }
+                    self.follow_lanes()?;
                 }
                 self.set_connector_health(health);
                 Ok(())
@@ -697,6 +772,38 @@ impl Relay {
             ConnectorEvent::ReadUpTo(remote_id) => self.apply_read(&remote_id).await,
             ConnectorEvent::Profile(profile) => self.apply_profile(profile).await,
         }
+    }
+
+    /// Makes the owner's waiting messages due. Without request ids only its
+    /// copy tells that one arrived, so one that may have gives the copy a
+    /// moment to come before it is sent again.
+    fn pending_due_now(&self) -> RelayResult<()> {
+        self.store.pending_due_by(now())?;
+        if self.connector.capabilities().request_ids {
+            return Ok(());
+        }
+        for send in self.store.pending_sends()? {
+            let [attempted_key, ..] = crate::store::send_scratch_keys(send.inline_id);
+            if self.store.kv_get(&attempted_key)?.is_some() {
+                self.store.defer_send(
+                    &send.request_id,
+                    send.attempts,
+                    now() + COPY_WAIT_SECONDS,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A crash right after a lane's first message can leave the connector not
+    /// knowing the lane, and the answer unseen. All of them, not only those an
+    /// answer is due in: writing in the DM forgets which those are
+    /// (`clear_pending_guests`). The connector skips the ones it follows.
+    fn follow_lanes(&self) -> RelayResult<()> {
+        for (_, root) in self.store.kv_prefix("guest.thread:")? {
+            self.connector.follow_lane(&root);
+        }
+        Ok(())
     }
 
     /// Re-sends typing that is still on, so it lasts through a long turn.
@@ -832,13 +939,39 @@ impl Relay {
         }
         // Echo of a message this relay sent.
         if message.speaker == Speaker::Owner
-            && let Some(request_id) = message.client_request_id.as_deref()
-            && let Some(pending) = self.store.pending_by_request(request_id)?
+            && let Some(pending) = self.echoed_send(&message)?
         {
             self.settle_delivered(&pending, &message.id).await?;
             self.publish_pending_count()?;
         }
         self.reconcile_message(&message).await
+    }
+
+    /// The waiting send that `message` is the echo of. Muse keeps no request
+    /// id, so there the text decides, as in its own app: the oldest send that
+    /// may have arrived, for a message not seen before.
+    fn echoed_send(&self, message: &RemoteMessage) -> RelayResult<Option<PendingSend>> {
+        if let Some(request_id) = message.client_request_id.as_deref() {
+            return Ok(self.store.pending_by_request(request_id)?);
+        }
+        let text = message.text.trim();
+        if self.connector.capabilities().request_ids
+            || text.is_empty()
+            || self.store.link(&message.id, part::TEXT)?.is_some()
+        {
+            return Ok(None);
+        }
+        for pending in self.store.pending_sends()? {
+            let [attempted_key, ..] = crate::store::send_scratch_keys(pending.inline_id);
+            let Some(attempted) = self.store.kv_get(&attempted_key)? else {
+                continue;
+            };
+            // An edit may have changed the waiting text since.
+            if pending.text.trim() == text || attempted == text_hash(&message.text) {
+                return Ok(Some(pending));
+            }
+        }
+        Ok(None)
     }
 
     async fn reconcile_message(&self, message: &RemoteMessage) -> RelayResult<()> {
@@ -1093,6 +1226,21 @@ impl Relay {
         let owner = message.speaker == Speaker::Owner;
         let name = file.name.clone().unwrap_or_else(|| "file".into());
         let key = format!("remote:{}:{part}", message.id);
+        let retry_key = file_retry_key(&message.id, &file.key);
+        let mut retry = FileRetry {
+            remote_id: message.id.clone(),
+            key: file.key.clone(),
+            locator: file.locator.clone(),
+            name: file.name.clone(),
+            reply_to,
+            attempts: 1,
+            next_at: now() + 30,
+            owner,
+            guest: None,
+            posts: 0,
+            refusals: 0,
+            not_taken: false,
+        };
         let post = match self.connector.fetch_file(&message.id, file).await {
             Ok(Some(data)) => InlinePost {
                 text: String::new(),
@@ -1117,28 +1265,23 @@ impl Relay {
             },
             Err(error) => {
                 log::warn!(target: "inline::bridge::relay", "file download failed: {}", error.message);
-                let retry = FileRetry {
-                    remote_id: message.id.clone(),
-                    key: file.key.clone(),
-                    locator: file.locator.clone(),
-                    name: file.name.clone(),
-                    reply_to,
-                    attempts: 1,
-                    next_at: now() + 30,
-                    owner,
-                };
-                self.store.kv_set(
-                    &file_retry_key(&message.id, &file.key),
-                    &serde_json::to_string(&retry).expect("retry serializes"),
-                )?;
-                return Ok(());
+                return self.save_file_retry(&retry_key, &retry);
             }
         };
-        let inline_id = if owner {
+        let posted = if owner {
             let source = (file.key.clone(), file.locator.clone(), file.name.clone());
-            self.post_as_owner(&message.id, &post, Some(source)).await?
+            self.post_as_owner(&message.id, &post, Some(source)).await
         } else {
-            self.inline.post(&post).await?
+            self.inline.post(&post).await.map_err(RelayError::from)
+        };
+        let inline_id = match posted {
+            // One file Inline won't take holds up no other answer.
+            Err(RelayError::Inline(error)) if !error.is_transient() => {
+                log::warn!(target: "inline::bridge::relay", "file not posted, trying again later: {error}");
+                retry.not_posted(&error);
+                return self.save_file_retry(&retry_key, &retry);
+            }
+            posted => posted?,
         };
         self.store.put_link(&Link {
             remote_id: message.id.clone(),
@@ -1320,14 +1463,17 @@ impl Relay {
                 threaded,
                 text,
             } => {
-                self.guest_message(GuestIn {
+                self.guest_message(GuestSend {
                     chat_id,
                     message_id,
-                    sender_name: sender_name.as_deref(),
-                    chat_title: chat_title.as_deref(),
-                    from: from.as_ref(),
+                    sender_name,
+                    chat_title,
+                    from,
                     threaded,
-                    text: &text,
+                    text,
+                    attempts: 0,
+                    next_at: now(),
+                    failed: None,
                 })
                 .await
             }
@@ -1660,6 +1806,7 @@ impl Relay {
             context: None,
         };
         let [attempted_key, ..] = crate::store::send_scratch_keys(pending.inline_id);
+        let may_have_arrived = self.store.kv_get(&attempted_key)?.is_some();
         self.store
             .kv_set(&attempted_key, &text_hash(&pending.text))?;
         match self.connector.send(&outbound).await {
@@ -1684,7 +1831,13 @@ impl Relay {
                 );
                 self.settle_failed(&pending, text).await
             }
-            Err(error) => self.defer(&pending, attempts, &error).await,
+            Err(error) => {
+                // Surely not there: a message with this text isn't its echo.
+                if error.kind != FailureKind::Uncertain && !may_have_arrived {
+                    self.store.kv_delete(&attempted_key)?;
+                }
+                self.defer(&pending, attempts, &error).await
+            }
         }
     }
 
@@ -1804,6 +1957,7 @@ impl Relay {
     pub async fn retry_pending(&self) -> RelayResult<()> {
         let _guard = self.apply.lock().await;
         self.retry_files().await?;
+        self.retry_guest_sends().await?;
         let now = now();
         // Oldest first, and never past one that isn't due: later messages
         // must not overtake it.
@@ -1843,7 +1997,24 @@ impl Relay {
             };
             let name = retry.name.clone().unwrap_or_else(|| "file".into());
             let unavailable = render::file_unavailable(&name, &self.config.network_name);
-            let post = match self.connector.fetch_file(&retry.remote_id, &file).await {
+            let fetched = if retry.not_taken {
+                Ok(None)
+            } else {
+                self.connector.fetch_file(&retry.remote_id, &file).await
+            };
+            if let Some(target) = self.answered_there(retry.guest.clone())? {
+                if fetched.is_ok() || retry.attempts + 1 >= MAX_FILE_ATTEMPTS {
+                    let posted = self
+                        .post_guest_file(&retry, &target, fetched.unwrap_or(None))
+                        .await;
+                    self.file_tried(&key, retry, posted)?;
+                    continue;
+                }
+            } else if retry.guest.take().is_some() {
+                // Answers there are the owner's since an update.
+                retry.reply_to = None;
+            }
+            let post = match fetched {
                 Ok(Some(data)) => Some((Some(data), String::new(), false)),
                 Ok(None) => Some((None, unavailable, true)),
                 Err(_) if retry.attempts + 1 >= MAX_FILE_ATTEMPTS => {
@@ -1862,34 +2033,67 @@ impl Relay {
                         silent: silent || retry.owner,
                         as_owner: retry.owner,
                     };
-                    let inline_id = if retry.owner {
+                    let posted = if retry.owner {
                         let source = (retry.key.clone(), retry.locator.clone(), retry.name.clone());
                         self.post_as_owner(&retry.remote_id, &post, Some(source))
-                            .await?
+                            .await
                     } else {
-                        self.inline.post(&post).await?
+                        self.inline.post(&post).await.map_err(RelayError::from)
                     };
-                    self.store.put_link(&Link {
-                        remote_id: retry.remote_id.clone(),
-                        part,
-                        inline_id: Some(inline_id),
-                        origin: Origin::Remote,
-                        revision: None,
-                        agent_reaction: None,
-                        rendered: None,
-                    })?;
-                    self.store.kv_delete(&key)?;
+                    let linked = match posted {
+                        Ok(inline_id) => self
+                            .store
+                            .put_link(&Link {
+                                remote_id: retry.remote_id.clone(),
+                                part,
+                                inline_id: Some(inline_id),
+                                origin: Origin::Remote,
+                                revision: None,
+                                agent_reaction: None,
+                                rendered: None,
+                            })
+                            .map_err(RelayError::from),
+                        Err(error) => Err(error),
+                    };
+                    self.file_tried(&key, retry, linked)?;
                 }
                 None => {
-                    retry.attempts += 1;
-                    retry.next_at = now() + (30i64 << retry.attempts.min(5)).min(900);
-                    self.store.kv_set(
-                        &key,
-                        &serde_json::to_string(&retry).expect("retry serializes"),
-                    )?;
+                    retry.not_fetched();
+                    self.save_file_retry(&key, &retry)?;
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Forgets a posted file. One Inline didn't take comes later, without
+    /// holding up everything behind it.
+    fn file_tried(
+        &self,
+        key: &str,
+        mut retry: FileRetry,
+        posted: RelayResult<()>,
+    ) -> RelayResult<()> {
+        match posted {
+            Err(RelayError::Inline(error)) => {
+                retry.not_posted(&error);
+                if retry.posts < MAX_LATE_POST_ATTEMPTS {
+                    log::warn!(target: "inline::bridge::relay", "file not posted, trying again later: {error}");
+                    return self.save_file_retry(key, &retry);
+                }
+                log::error!(target: "inline::bridge::relay", "file not posted, giving up: {error}");
+            }
+            posted => posted?,
+        }
+        self.store.kv_delete(key)?;
+        Ok(())
+    }
+
+    fn save_file_retry(&self, key: &str, retry: &FileRetry) -> RelayResult<()> {
+        self.store.kv_set(
+            key,
+            &serde_json::to_string(retry).expect("retry serializes"),
+        )?;
         Ok(())
     }
 
@@ -2261,27 +2465,136 @@ impl Relay {
     // ---------------------------------------------------------------- guests
 
     /// Sends a guest's message to the agent, labelled with who it is from.
-    /// Not queued: if it can't be sent, the guest is told to try again.
-    async fn guest_message(&self, guest: GuestIn<'_>) -> RelayResult<()> {
-        let GuestIn {
-            chat_id,
-            message_id,
-            sender_name,
-            chat_title,
-            from,
-            threaded,
-            text,
-        } = guest;
+    async fn guest_message(&self, guest: GuestSend) -> RelayResult<()> {
+        let (chat_id, message_id) = (guest.chat_id, guest.message_id);
         let seen = format!("guest.in:{chat_id}:{message_id}");
-        if text.trim().is_empty() || self.store.kv_get(&seen)?.is_some() {
+        if guest.text.trim().is_empty() || self.store.kv_get(&seen)?.is_some() {
             return Ok(());
         }
-        if !threaded && !self.other_chats {
-            self.only_answers_owner(chat_id, message_id, sender_name.is_none())
+        if !guest.threaded && !self.other_chats {
+            self.only_answers_owner(chat_id, message_id, guest.sender_name.is_none())
                 .await?;
             self.store.kv_set(&seen, "1")?;
             return Ok(());
         }
+        self.save_guest_send(&guest)?;
+        self.store.kv_set(&seen, "1")?;
+        // Keep the order, as in the owner's DM: behind an earlier one from
+        // this chat that is still on its way, it goes with `retry_guest_sends`.
+        if self.waits_for_earlier(&guest)? {
+            return Ok(());
+        }
+        self.attempt_guest_send(guest).await
+    }
+
+    fn save_guest_send(&self, guest: &GuestSend) -> RelayResult<()> {
+        self.store.kv_set(
+            &guest_send_key(guest.chat_id, guest.message_id),
+            &serde_json::to_string(guest).expect("guest send serializes"),
+        )?;
+        Ok(())
+    }
+
+    /// Guest messages the agent's side may not have yet, oldest first.
+    fn guest_sends(&self) -> RelayResult<Vec<GuestSend>> {
+        let mut sends: Vec<GuestSend> = Vec::new();
+        for (key, raw) in self.store.kv_prefix(GUEST_SEND_PREFIX)? {
+            match serde_json::from_str(&raw) {
+                Ok(send) => sends.push(send),
+                Err(_) => self.store.kv_delete(&key)?,
+            }
+        }
+        sends.sort_by_key(|send| (send.chat_id, send.message_id));
+        Ok(sends)
+    }
+
+    fn waits_for_earlier(&self, guest: &GuestSend) -> RelayResult<bool> {
+        let sends = self.guest_sends()?;
+        Ok(sends.iter().any(|earlier| earlier.goes_before(guest)))
+    }
+
+    async fn retry_guest_sends(&self) -> RelayResult<()> {
+        for guest in self.guest_sends()? {
+            if guest.next_at > now() || self.waits_for_earlier(&guest)? {
+                continue;
+            }
+            // A crash may have come before this was written.
+            self.store.kv_set(
+                &format!("guest.in:{}:{}", guest.chat_id, guest.message_id),
+                "1",
+            )?;
+            // Tried before, also when a crash came before that was counted.
+            let attempts = guest.attempts.max(1);
+            self.attempt_guest_send(GuestSend { attempts, ..guest })
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// One try. Only a send that may have arrived is tried again on its own;
+    /// one that surely didn't is told to whoever asked right away.
+    async fn attempt_guest_send(&self, mut guest: GuestSend) -> RelayResult<()> {
+        let key = guest_send_key(guest.chat_id, guest.message_id);
+        let reason = match guest.failed.clone() {
+            Some(reason) => reason,
+            None => {
+                let Err(error) = self.send_guest(&guest).await? else {
+                    self.store.kv_delete(&key)?;
+                    return Ok(());
+                };
+                let again = error.kind == FailureKind::Uncertain
+                    || (guest.attempts > 0 && error.kind != FailureKind::Rejected);
+                guest.attempts += 1;
+                if again && guest.attempts < MAX_GUEST_SEND_ATTEMPTS {
+                    log::warn!(
+                        target: "inline::bridge::relay",
+                        "guest message may not have arrived, checking again: {}",
+                        error.message
+                    );
+                    guest.next_at = now() + (5i64 << guest.attempts);
+                    return self.save_guest_send(&guest);
+                }
+                // From here on it is only told, not sent again.
+                guest.attempts = 0;
+                guest.failed = Some(error.message.clone());
+                self.save_guest_send(&guest)?;
+                error.message
+            }
+        };
+        let told = self
+            .guest_send_failed(guest.chat_id, guest.message_id, &reason)
+            .await;
+        match unless_refused(told) {
+            // Later, without holding up everything behind it.
+            Err(RelayError::Inline(error)) if guest.attempts < MAX_LATE_POST_ATTEMPTS => {
+                log::warn!(target: "inline::bridge::relay", "couldn't say so yet: {error}");
+                guest.attempts += 1;
+                guest.next_at = now() + (5i64 << guest.attempts.min(8)).min(900);
+                self.save_guest_send(&guest)
+            }
+            Err(RelayError::Inline(error)) => {
+                log::error!(target: "inline::bridge::relay", "couldn't say so, giving up: {error}");
+                self.store.kv_delete(&key)?;
+                Ok(())
+            }
+            told => {
+                told?;
+                self.store.kv_delete(&key)?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn send_guest(&self, guest: &GuestSend) -> RelayResult<Result<(), ConnectorError>> {
+        let GuestSend {
+            chat_id,
+            message_id,
+            threaded,
+            ..
+        } = *guest;
+        let sender_name = guest.sender_name.as_deref();
+        let chat_title = guest.chat_title.as_deref();
+        let text = guest.text.as_str();
         let target = serde_json::to_string(&GuestTarget {
             chat_id,
             message_id,
@@ -2294,21 +2607,15 @@ impl Relay {
         // in it; without, only an owner DM subthread does, rooted at its first
         // message.
         let lanes = self.connector.capabilities().reply_threads;
-        let thread_key = format!("guest.thread:{chat_id}");
         let mut thread_root = if lanes || threaded {
-            self.store.kv_get(&thread_key)?
+            self.store.kv_get(&format!("guest.thread:{chat_id}"))?
         } else {
             None
         };
         if lanes && thread_root.is_none() {
             match self.open_lane(chat_id, chat_title, &target).await {
                 Ok(root) => thread_root = Some(root),
-                Err(error) => {
-                    self.guest_send_failed(chat_id, message_id, &error.message)
-                        .await?;
-                    self.store.kv_set(&seen, "1")?;
-                    return Ok(());
-                }
+                Err(error) => return Ok(Err(error)),
             }
         }
         // Someone else may have opened this thread's remote one before an
@@ -2320,20 +2627,37 @@ impl Relay {
             self.store
                 .kv_set(&format!("guest.remote:{root}"), &target)?;
         }
-        let request_id = correlation_id(
-            &format!("{}\0guest\0{chat_id}", self.config.request_salt),
-            message_id,
-        );
+        let request_id = self.guest_request_id(chat_id, message_id);
+        if guest.attempts > 0 {
+            match self
+                .connector
+                .find_sent(&request_id, thread_root.as_deref())
+                .await
+            {
+                Ok(Some(remote_id)) => {
+                    self.guest_delivered(&remote_id, &target)?;
+                    return Ok(Ok(()));
+                }
+                Ok(None) => {}
+                // Says nothing about the message itself.
+                Err(error) => {
+                    return Ok(Err(ConnectorError::new(
+                        FailureKind::Uncertain,
+                        error.message,
+                    )));
+                }
+            }
+        }
         self.store
             .kv_set(&format!("guest.request:{request_id}"), &target)?;
         let short = render::short_request_id(&request_id);
-        let who = from.cloned().unwrap_or_else(|| Person {
+        let who = guest.from.clone().unwrap_or_else(|| Person {
             name: sender_name.unwrap_or("Someone").to_owned(),
             username: None,
         });
         // A request card wherever who asked is known: every lane message, and
         // flat sends outside the owner's DM subthreads.
-        let card = lanes || (from.is_some() && thread_root.is_none());
+        let card = lanes || (guest.from.is_some() && thread_root.is_none());
         let outbound = OutboundMessage {
             text: match (card, &thread_root) {
                 (true, _) => {
@@ -2353,24 +2677,40 @@ impl Relay {
             }),
             request_id,
             file: None,
-            reply_to: thread_root.clone(),
+            reply_to: thread_root,
         };
         match self.connector.send(&outbound).await {
             Ok(remote_id) => {
-                self.store
-                    .kv_set(&format!("guest.remote:{remote_id}"), &target)?;
-                self.store
-                    .kv_set(&format!("{GUEST_PENDING_PREFIX}{remote_id}"), &target)?;
-                if threaded && thread_root.is_none() {
-                    self.store.kv_set(&thread_key, &remote_id)?;
-                }
+                self.guest_delivered(&remote_id, &target)?;
+                Ok(Ok(()))
             }
-            Err(error) => {
-                self.guest_send_failed(chat_id, message_id, &error.message)
-                    .await?;
-            }
+            Err(error) => Ok(Err(error)),
         }
-        self.store.kv_set(&seen, "1")?;
+    }
+
+    fn guest_request_id(&self, chat_id: i64, message_id: i64) -> String {
+        correlation_id(
+            &format!("{}\0guest\0{chat_id}", self.config.request_salt),
+            message_id,
+        )
+    }
+
+    /// The agent's side has a guest's message as `remote_id`: remembers where
+    /// answers to it go and that one is due.
+    fn guest_delivered(&self, remote_id: &str, target: &str) -> RelayResult<()> {
+        self.store
+            .kv_set(&format!("guest.remote:{remote_id}"), target)?;
+        self.store
+            .kv_set(&format!("{GUEST_PENDING_PREFIX}{remote_id}"), target)?;
+        let Ok(to) = serde_json::from_str::<GuestTarget>(target) else {
+            return Ok(());
+        };
+        let thread_key = format!("guest.thread:{}", to.chat_id);
+        if to.threaded && self.store.kv_get(&thread_key)?.is_none() {
+            self.store.kv_set(&thread_key, remote_id)?;
+        }
+        self.store
+            .kv_delete(&guest_send_key(to.chat_id, to.message_id))?;
         Ok(())
     }
 
@@ -2452,8 +2792,13 @@ impl Relay {
         chat_title: Option<&str>,
         target: &str,
     ) -> Result<String, ConnectorError> {
-        let request_id =
-            correlation_id(&format!("{}\0lane\0{chat_id}", self.config.request_salt), 0);
+        // ChatGPT refuses a known id with other text for good, and a new thread
+        // gets its title moments after its first message.
+        let header = render::lane_header(chat_title);
+        let request_id = correlation_id(
+            &format!("{}\0lane\0{chat_id}\0{header}", self.config.request_salt),
+            0,
+        );
         let store_error =
             |error: StoreError| ConnectorError::new(FailureKind::Transient, error.to_string());
         let root = match self.connector.open_lane(chat_title).await? {
@@ -2465,7 +2810,7 @@ impl Relay {
                 self.connector
                     .send(&OutboundMessage {
                         request_id,
-                        text: render::lane_header(chat_title),
+                        text: header,
                         ..Default::default()
                     })
                     .await?
@@ -2633,7 +2978,18 @@ impl Relay {
                         self.store.kv_get(&format!("guest.request:{request_id}"))?
                 {
                     self.store.kv_set(&remote_key, &target)?;
-                    self.open_turn(message, serde_json::from_str(&target).ok())?;
+                    let guest: Option<GuestTarget> = serde_json::from_str(&target).ok();
+                    // Seen here before its send was known to have worked.
+                    if let Some(guest) = &guest
+                        && request_id == self.guest_request_id(guest.chat_id, guest.message_id)
+                        && self
+                            .store
+                            .kv_get(&guest_send_key(guest.chat_id, guest.message_id))?
+                            .is_some()
+                    {
+                        self.guest_delivered(&message.id, &target)?;
+                    }
+                    self.open_turn(message, guest)?;
                     return Ok(true);
                 }
                 self.open_turn(message, None)?;
@@ -2667,7 +3023,7 @@ impl Relay {
         turn: Option<Option<GuestTarget>>,
     ) -> RelayResult<bool> {
         let reply_key = format!("guest.reply:{}", message.id);
-        let text = if message.deleted {
+        let mut text = if message.deleted {
             render::deleted(&self.config.network_name)
         } else {
             let mut text = render::agent_text(&message.text);
@@ -2677,20 +3033,22 @@ impl Relay {
                     text.push_str(&format!("\n• {option}"));
                 }
             }
-            if !message.files.is_empty() {
-                text.push_str(&format!(
-                    "\n\n_Files from {} aren't shared here._",
-                    self.config.agent_name
-                ));
-            }
             text
         };
         if let Some(existing) = self.store.kv_get(&reply_key)? {
             let Ok(mut reply) = serde_json::from_str::<GuestReply>(&existing) else {
                 return Ok(true);
             };
+            // Posted by an older version, which said this instead of posting
+            // the files. They don't turn up there days later.
+            if !reply.files && !message.files.is_empty() && !message.deleted {
+                text.push_str(&format!(
+                    "\n\n_Files from {} aren't shared here._",
+                    self.config.agent_name
+                ));
+            }
             let rendered = text_hash(&text);
-            if self.answered_there(self.sent_from(&message.id)?)?.is_none() {
+            let Some(target) = self.answered_there(self.sent_from(&message.id)?)? else {
                 // It stays there as it was. What the agent wrote since goes to
                 // the owner, like every other answer.
                 let more = reply.rendered != rendered
@@ -2698,13 +3056,16 @@ impl Relay {
                     && !message.text.trim().is_empty();
                 let with_owner = self.store.link(&message.id, part::TEXT)?.is_some();
                 return Ok(!more && !with_owner);
-            }
-            if reply.rendered != rendered && !message.text.trim().is_empty() {
-                if let Err(error) = self
+            };
+            if reply.rendered != rendered && !reply.told && !message.text.trim().is_empty() {
+                if reply.inline_id == 0 {
+                    // It only had files so far.
+                    reply.inline_id = self.post_guest_text(message, &target, &text).await?;
+                } else if let Err(error) = self
                     .inline
                     .edit_in(reply.chat_id, reply.inline_id, &text)
                     .await
-                    && !message_gone(&error)
+                    && !refused(&error)
                 {
                     return Err(error.into());
                 }
@@ -2714,12 +3075,15 @@ impl Relay {
                     &serde_json::to_string(&reply).expect("guest reply serializes"),
                 )?;
             }
+            if reply.files {
+                self.post_guest_files(message, &target).await?;
+            }
             return Ok(true);
         }
         // Already shown to the owner, or something only the owner may see or
         // answer.
         if message.deleted
-            || message.text.trim().is_empty()
+            || (message.text.trim().is_empty() && message.files.is_empty())
             || message.confirmation.is_some()
             || message.task_id.is_some()
             || self.store.link(&message.id, part::TEXT)?.is_some()
@@ -2771,47 +3135,159 @@ impl Relay {
         let Some(target) = self.answered_there(target)? else {
             return Ok(false);
         };
-        if self.answered_with_tools(&target).await {
-            // Its note here ("Replied in # Pricing") stays in the agent's app.
-            self.store.kv_set(&reply_key, "kept")?;
-            self.store.kv_set(
-                &format!("guest.remote:{}", message.id),
-                &serde_json::to_string(&target).expect("guest target serializes"),
-            )?;
-            return Ok(true);
-        }
-        let inline_id = self
-            .inline
-            .post_in(
-                target.chat_id,
-                &InlinePost {
-                    text: text.clone(),
-                    reply_to: (!target.threaded).then_some(target.message_id),
-                    key: format!("guest:{}", message.id),
-                    file: None,
-                    buttons: Vec::new(),
-                    silent: false,
-                    as_owner: false,
-                },
-            )
-            .await?;
-        self.store
-            .kv_set(&format!("guest.posted:{}:{inline_id}", target.chat_id), "1")?;
+        // Its note here ("Replied in # Pricing") stays in the agent's app then.
+        let told = self.answered_with_tools(&target).await;
+        // Later replies to this answer, as in a remote thread, go the same way.
+        self.store.kv_set(
+            &format!("guest.remote:{}", message.id),
+            &serde_json::to_string(&target).expect("guest target serializes"),
+        )?;
+        let inline_id = if told || message.text.trim().is_empty() {
+            0
+        } else {
+            self.post_guest_text(message, &target, &text).await?
+        };
         self.store.kv_set(
             &reply_key,
             &serde_json::to_string(&GuestReply {
                 chat_id: target.chat_id,
                 inline_id,
                 rendered: text_hash(&text),
+                files: true,
+                told,
             })
             .expect("guest reply serializes"),
         )?;
-        // Later replies to this answer, as in a remote thread, go the same way.
-        self.store.kv_set(
-            &format!("guest.remote:{}", message.id),
-            &serde_json::to_string(&target).expect("guest target serializes"),
-        )?;
+        self.post_guest_files(message, &target).await?;
         Ok(true)
+    }
+
+    async fn post_guest_text(
+        &self,
+        message: &RemoteMessage,
+        target: &GuestTarget,
+        text: &str,
+    ) -> RelayResult<i64> {
+        let post = InlinePost {
+            text: text.to_owned(),
+            reply_to: (!target.threaded).then_some(target.message_id),
+            key: format!("guest:{}", message.id),
+            file: None,
+            buttons: Vec::new(),
+            silent: false,
+            as_owner: false,
+        };
+        self.post_guest(target, &post).await
+    }
+
+    /// Posts in another chat. 0 when that chat refuses it: the answers for
+    /// everyone else don't wait for it.
+    async fn post_guest(&self, target: &GuestTarget, post: &InlinePost) -> RelayResult<i64> {
+        let inline_id = match self.inline.post_in(target.chat_id, post).await {
+            Err(error) if refused(&error) => {
+                log::warn!(target: "inline::bridge::relay", "chat didn't take the agent's message: {error}");
+                return Ok(0);
+            }
+            posted => posted?,
+        };
+        self.store
+            .kv_set(&format!("guest.posted:{}:{inline_id}", target.chat_id), "1")?;
+        Ok(inline_id)
+    }
+
+    /// Posts an answer's files in the chat the answer is in, each once.
+    async fn post_guest_files(
+        &self,
+        message: &RemoteMessage,
+        target: &GuestTarget,
+    ) -> RelayResult<()> {
+        if message.deleted {
+            return Ok(());
+        }
+        for file in &message.files {
+            let part = format!("{}{}", part::FILE_PREFIX, file.key);
+            let retry_key = file_retry_key(&message.id, &file.key);
+            if self.store.link(&message.id, &part)?.is_some()
+                || self.store.kv_get(&retry_key)?.is_some()
+            {
+                continue;
+            }
+            let mut retry = FileRetry {
+                remote_id: message.id.clone(),
+                key: file.key.clone(),
+                locator: file.locator.clone(),
+                name: file.name.clone(),
+                reply_to: (!target.threaded).then_some(target.message_id),
+                attempts: 1,
+                next_at: now() + 30,
+                owner: false,
+                guest: Some(target.clone()),
+                posts: 0,
+                refusals: 0,
+                not_taken: false,
+            };
+            match self.connector.fetch_file(&message.id, file).await {
+                Ok(data) => match self.post_guest_file(&retry, target, data).await {
+                    // Everyone's next answers don't wait for this file.
+                    Err(RelayError::Inline(error)) => {
+                        log::warn!(target: "inline::bridge::relay", "file not posted, trying again later: {error}");
+                        retry.not_posted(&error);
+                        self.save_file_retry(&retry_key, &retry)?;
+                    }
+                    posted => posted?,
+                },
+                Err(error) => {
+                    log::warn!(target: "inline::bridge::relay", "file download failed: {}", error.message);
+                    self.save_file_retry(&retry_key, &retry)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Posts one file of an answer; without `data`, a note that it's gone.
+    async fn post_guest_file(
+        &self,
+        file: &FileRetry,
+        target: &GuestTarget,
+        data: Option<FileData>,
+    ) -> RelayResult<()> {
+        let part = format!("{}{}", part::FILE_PREFIX, file.key);
+        let name = file.name.as_deref().unwrap_or("file");
+        let unavailable = render::file_unavailable(name, &self.config.network_name);
+        let post = InlinePost {
+            text: match &data {
+                Some(_) => String::new(),
+                None => unavailable.clone(),
+            },
+            reply_to: file.reply_to,
+            key: format!("guest:{}:{part}", file.remote_id),
+            silent: data.is_none(),
+            file: data,
+            buttons: Vec::new(),
+            as_owner: false,
+        };
+        if self.post_guest(target, &post).await? == 0 && post.file.is_some() {
+            // Not this file. A chat that is gone refuses the note as well.
+            let note = InlinePost {
+                text: unavailable,
+                silent: true,
+                file: None,
+                ..post
+            };
+            self.post_guest(target, &note).await?;
+        }
+        // Not in the owner's DM, so there is no message of theirs to link.
+        self.store.put_link(&Link {
+            remote_id: file.remote_id.clone(),
+            part,
+            inline_id: None,
+            origin: Origin::Remote,
+            revision: None,
+            agent_reaction: None,
+            rendered: None,
+        })?;
+        Ok(())
     }
 
     fn turns(&self) -> RelayResult<Turns> {
@@ -3071,6 +3547,10 @@ fn text_hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
+fn guest_send_key(chat_id: i64, message_id: i64) -> String {
+    format!("{GUEST_SEND_PREFIX}{chat_id}:{message_id}")
+}
+
 fn file_retry_key(remote_id: &str, key: &str) -> String {
     format!("{FILE_RETRY_PREFIX}{remote_id}\u{1f}{key}")
 }
@@ -3080,6 +3560,35 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or_default()
+}
+
+/// Inline understood the call and refused it: the chat is gone, the bot is no
+/// longer in it, or it doesn't take this. It will next time too. An outage or
+/// a server error is something else.
+fn refused(error: &InlineError) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    message_gone(error)
+        || [
+            "status 400",
+            "bad_request",
+            "bad request",
+            "peer_id_invalid",
+            "invalid peer",
+            "chat_id_invalid",
+            "invalid chat id",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
+}
+
+fn unless_refused(result: RelayResult<()>) -> RelayResult<()> {
+    match result {
+        Err(RelayError::Inline(error)) if refused(&error) => {
+            log::warn!(target: "inline::bridge::relay", "chat didn't take the agent's message: {error}");
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 /// Inline refused an edit because the message is gone (deleted).
@@ -3093,4 +3602,28 @@ fn message_gone(error: &InlineError) -> bool {
     ]
     .iter()
     .any(|marker| text.contains(marker))
+}
+
+/// How a connector's task ended. One that panicked is started again, like any
+/// other failure.
+fn ended(
+    result: Option<Result<ConnectorResult<()>, tokio::task::JoinError>>,
+) -> ConnectorResult<()> {
+    match result {
+        Some(Ok(result)) => result,
+        Some(Err(error)) => {
+            // Not the error itself: a panic can quote the text it failed on.
+            let how = if error.is_panic() {
+                "panicked"
+            } else {
+                "was cancelled"
+            };
+            log::error!(target: "inline::bridge::relay", "connector task {how}");
+            Err(ConnectorError::new(
+                FailureKind::Transient,
+                "the connection stopped unexpectedly",
+            ))
+        }
+        None => Ok(()),
+    }
 }

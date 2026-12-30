@@ -340,7 +340,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let dot_member = room.dot_member.clone();
         let signals = signals.clone();
         tokio::spawn(async move {
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<Signal>(64);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Signal>();
             let sink = signals.clone();
             tokio::spawn(async move {
                 while let Some(signal) = rx.recv().await {

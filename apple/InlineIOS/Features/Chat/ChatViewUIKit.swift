@@ -153,7 +153,9 @@ public class ChatContainerView: UIView {
 
   /// The list's bottom scroll edge: text fades into the canvas before it reaches the
   /// composer glass, as `ChatViewHeader` does at the top.
-  private lazy var composeEdgeView = ComposeBottomEdgeView(canvas: theme.chatCanvas.uiColor)
+  private lazy var composeEdgeView = ComposeBottomEdgeView(canvas: theme.chatBottom.uiColor)
+  /// Made when a chat background is first on.
+  private var backgroundView: ChatBackgroundView?
   /// The edge ends a safe-area inset below the composer: the screen's bottom at rest, under the
   /// keyboard while it is up.
   private lazy var composeEdgeBottomConstraint = composeEdgeView.bottomAnchor.constraint(
@@ -188,7 +190,7 @@ public class ChatContainerView: UIView {
 
   /// The composer and the list's bottom inset move here, together, and nowhere else.
   private func applyKeyboard(_ change: KeyboardChange) {
-    composeSkirt.backgroundColor = theme.chatCanvas.uiColor
+    composeSkirt.backgroundColor = theme.chatBottom.uiColor
     if keyboardCoordinator?.isFloating == true {
       // A floating keyboard leaves the rows around it in sight.
       composeSkirt.isHidden = true
@@ -723,11 +725,25 @@ public class ChatContainerView: UIView {
     backgroundColor = theme.chatCanvas.uiColor
     tintColor = theme.primary.uiColor
     composeView.tintColor = theme.primary.uiColor
-    composeEdgeView.canvas = theme.chatCanvas.uiColor
+    composeEdgeView.canvas = theme.chatBottom.uiColor
+    updateBackground()
     search?.results.backgroundColor = theme.chatCanvas.uiColor
     pinnedHeaderView.tintColor = theme.primary.uiColor
     scrollButton.tintColor = theme.primary.uiColor
     messageList.applyTheme(theme)
+  }
+
+  private func updateBackground() {
+    guard theme.background != nil || backgroundView != nil else { return }
+    let view = backgroundView ?? {
+      let view = ChatBackgroundView()
+      view.frame = bounds
+      view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      insertSubview(view, at: 0)
+      backgroundView = view
+      return view
+    }()
+    view.show(theme.background)
   }
 
   private var mentionCompletionHeightConstraint: NSLayoutConstraint!
@@ -735,6 +751,7 @@ public class ChatContainerView: UIView {
   private func setupViews() {
     backgroundColor = theme.chatCanvas.uiColor
     tintColor = theme.primary.uiColor
+    updateBackground()
 
     addSubview(messageList)
     sendAnimationCoordinator?.setSourceLayoutView(messageList)

@@ -20,7 +20,7 @@ final class MessageBubbleView: UIView {
   private let fillLayer = CAShapeLayer()
   private let lightingLayer = CAGradientLayer()
   private var highlightFillView: MessageBubbleFillView?
-  private var lightingAlphas: (top: CGFloat, bottom: CGFloat)?
+  private var lighting: MessageBubbleGradient?
   private var lightingVector: (startY: CGFloat, endY: CGFloat)?
   private var colorTraitRegistration: UITraitChangeRegistration?
   private var contentLeadingConstraint: NSLayoutConstraint?
@@ -183,22 +183,17 @@ final class MessageBubbleView: UIView {
     }
   }
 
-  func configureContinuousGradient(topAlpha: CGFloat, bottomAlpha: CGFloat) {
-    if let lightingAlphas,
-       abs(lightingAlphas.top - topAlpha) <= 0.0001,
-       abs(lightingAlphas.bottom - bottomAlpha) <= 0.0001 {
-      return
-    }
-
-    lightingAlphas = (topAlpha, bottomAlpha)
+  func configureContinuousGradient(_ lighting: MessageBubbleGradient) {
+    guard self.lighting != lighting else { return }
+    self.lighting = lighting
     updateGradientColors()
   }
 
   /// The layer drawing the continuous gradient, when the bubble has one.
-  var continuousGradientLayer: CALayer? { lightingAlphas != nil ? lightingLayer : nil }
+  var continuousGradientLayer: CALayer? { lighting != nil ? lightingLayer : nil }
 
   func updateContinuousGradient(startY: CGFloat, endY: CGFloat) {
-    guard lightingAlphas != nil else { return }
+    guard lighting != nil else { return }
     if let lightingVector,
        abs(lightingVector.startY - startY) <= 0.0001,
        abs(lightingVector.endY - endY) <= 0.0001 {
@@ -215,8 +210,8 @@ final class MessageBubbleView: UIView {
   }
 
   func clearContinuousGradient() {
-    guard lightingAlphas != nil || lightingVector != nil else { return }
-    lightingAlphas = nil
+    guard lighting != nil || lightingVector != nil else { return }
+    lighting = nil
     lightingVector = nil
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -260,12 +255,10 @@ final class MessageBubbleView: UIView {
 
   private func updateGradientColors() {
     let color = resolvedFillColor
-    let top = color.mixedWithWhite(alpha: lightingAlphas?.top ?? 0)
-    let bottom = color.mixedWithWhite(alpha: lightingAlphas?.bottom ?? 0)
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    lightingLayer.colors = [top.cgColor, bottom.cgColor]
+    lightingLayer.colors = lighting?.colors(on: color) ?? [color.cgColor, color.cgColor]
     lightingLayer.isHidden = color.cgColor.alpha <= 0.01
     CATransaction.commit()
   }
@@ -275,7 +268,7 @@ final class MessageBubbleView: UIView {
     guard color.cgColor.alpha > 0.01 else { return }
 
     let fadeLayer: CALayer
-    if lightingAlphas != nil {
+    if lighting != nil {
       let gradient = CAGradientLayer()
       gradient.type = .axial
       gradient.colors = lightingLayer.colors
@@ -582,14 +575,16 @@ extension UIMessageView {
   func createServiceContainerView() -> UIView {
     let view = UIView()
     view.translatesAutoresizingMaskIntoConstraints = false
-    if case .pinnedMessage = message.serviceMessage?.event {
-      view.backgroundColor = .clear
-      return view
-    }
-    view.backgroundColor = .tertiarySystemFill
+    view.backgroundColor = serviceContainerColor
     view.layer.cornerRadius = 11
     view.layer.masksToBounds = true
     return view
+  }
+
+  var serviceContainerColor: UIColor {
+    if let capsule = theme.labelCapsule { return capsule }
+    if case .pinnedMessage = message.serviceMessage?.event { return .clear }
+    return .tertiarySystemFill
   }
 
   func createServiceLabel() -> UILabel {

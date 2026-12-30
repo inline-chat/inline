@@ -6,6 +6,7 @@ import InlineMacUI
 import InlineSearch
 import InlineUI
 import Logger
+import MacTheme
 import Nuke
 import RealtimeV2
 import SwiftUI
@@ -27,6 +28,11 @@ struct ChatViewAppearance {
       case .replyThread:
         Theme.replyThreadPaneBackgroundColor
       }
+    }
+
+    /// What fades and bars over that end of the chat blend into: the surface, or the chat background's own color on it.
+    func edgeColor(_ edge: ChatBackgroundPreference.VerticalEdge) -> NSColor {
+      ChatBackgroundPreference.edgeColor(edge, canvas: backgroundColor)
     }
   }
 
@@ -181,6 +187,7 @@ class ChatViewAppKit: NSViewController {
 
     let rootView = ChatDropView()
     rootView.surfaceStyle = appearance.surfaceStyle
+    rootView.addChatBackground()
     view = rootView
     view.translatesAutoresizingMaskIntoConstraints = false
     view.wantsLayer = true

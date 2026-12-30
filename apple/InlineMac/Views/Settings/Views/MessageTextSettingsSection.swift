@@ -1,5 +1,6 @@
 import AppKit
 import InlineMacUI
+import InlineTheme
 import InlineUI
 import MacTheme
 import SwiftUI
@@ -10,6 +11,7 @@ import SwiftUI
 struct MessageTextSettingsSection: View {
   @ObservedObject var settings: AppSettings
   @State private var showsCustomization = false
+  @State private var showsChatBackgrounds = false
 
   var body: some View {
     // Read through `settings` so SwiftUI re-renders on every change; the value
@@ -41,6 +43,17 @@ struct MessageTextSettingsSection: View {
         )
       }
       .settingsSearchAnchor(.messageStyle)
+
+      // Minimal puts text right on the chat, where a background would run through it.
+      if settings.messageRenderStyle == .bubble {
+        LabeledContent {
+          Button("Choose…") { showsChatBackgrounds = true }
+            .sheet(isPresented: $showsChatBackgrounds) { ChatBackgroundSheet(settings: settings) }
+        } label: {
+          SettingsRowLabel(.chatBackground, dynamicDescription: settings.chatBackground.title)
+        }
+        .settingsSearchAnchor(.chatBackground)
+      }
 
       LabeledContent {
         MessageTextSizeSlider(settings: settings, pointSize: typography.pointSize)
@@ -480,6 +493,7 @@ private struct MessageTextPreview: View {
   let typography: ChatTypography
   let renderStyle: MessageRenderStyle
   let showsOtherScripts: Bool
+  @Environment(\.colorScheme) private var colorScheme
 
   private static let teammate = "Dena Park"
   private static let you = "Sam Lee"
@@ -524,16 +538,25 @@ private struct MessageTextPreview: View {
     }
     .padding(12)
     .frame(maxWidth: .infinity)
-    .background(
-      Color(nsColor: Theme.windowContentBackgroundColor),
-      in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-    )
+    .background {
+      ZStack {
+        Color(nsColor: Theme.windowContentBackgroundColor)
+        if renderStyle == .bubble { ChatBackgroundPreview(look: background) }
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 10, style: .continuous)
         .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
     )
     .animation(.snappy(duration: 0.18), value: typography.revision)
     .animation(.snappy(duration: 0.18), value: renderStyle)
+  }
+
+  private var background: ChatBackgroundLook? {
+    ChatBackgroundPreference.look(
+      canvas: Theme.windowContentBackgroundColor, appearance: colorScheme.themeVariant.nsAppearance
+    )
   }
 
   private func messageText(_ text: Text, color: Color) -> some View {
@@ -563,7 +586,7 @@ private struct MessageTextPreview: View {
       .padding(.horizontal, typography.bubbleHorizontalInset)
       .padding(.vertical, typography.bubbleVerticalInset)
       .background(
-        Color(nsColor: isOutgoing ? Theme.messageBubblePrimaryBgColor : Theme.messageBubbleSecondaryBgColor),
+        PreviewBubbleFill.style(isOutgoing: isOutgoing, position: 0.4 ... 0.6, colorScheme: colorScheme),
         in: RoundedRectangle(cornerRadius: Theme.messageBubbleCornerRadius(for: typography), style: .continuous)
       )
       .frame(maxWidth: 300, alignment: isOutgoing ? .trailing : .leading)

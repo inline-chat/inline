@@ -10,9 +10,11 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
+use inline_relay::SignInTrouble;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -160,6 +162,7 @@ impl TokenSource for StaticTokenSource {
 pub struct CodexAppServerTokenSource {
     executable: PathBuf,
     timeout: Duration,
+    trouble: Arc<SignInTrouble>,
 }
 
 impl fmt::Debug for CodexAppServerTokenSource {
@@ -174,6 +177,8 @@ impl fmt::Debug for CodexAppServerTokenSource {
 /// The Codex executable is missing or can't run (moved by an upgrade,
 /// uninstalled): retrying won't help until setup points at a working one.
 pub(crate) const CODEX_START_FAILED: &str = "could not start `codex app-server`";
+const CODEX_REFUSED: &str = "`codex app-server` refused the request";
+const CODEX_EXITED: &str = "`codex app-server` exited early";
 
 impl CodexAppServerTokenSource {
     /// Uses the given `codex` executable.
@@ -181,6 +186,7 @@ impl CodexAppServerTokenSource {
         Self {
             executable: executable.into(),
             timeout: Duration::from_secs(30),
+            trouble: Arc::new(SignInTrouble::new("inline::bridge::dots::sign_in")),
         }
     }
 
@@ -241,7 +247,29 @@ impl CodexAppServerTokenSource {
 
 impl TokenSource for CodexAppServerTokenSource {
     fn token(&self, force_refresh: bool) -> TokenFuture<'_> {
-        Box::pin(self.fetch(force_refresh))
+        Box::pin(async move {
+            let result = self.fetch(force_refresh).await;
+            match result.as_ref().map_err(codex_changed) {
+                Ok(_) => self.trouble.clear(),
+                Err(Some(what)) => self.trouble.note(what, u8::from(force_refresh)),
+                Err(None) => {}
+            }
+            result
+        })
+    }
+}
+
+/// What to report when Codex answers in a way the bridge doesn't know: an
+/// update may have changed its app-server, and no retry gets past that. `None`
+/// for what the owner's machine explains (Codex missing, slow or signed out).
+fn codex_changed(error: &DotsError) -> Option<&'static str> {
+    match error {
+        DotsError::Codex(text) if text.starts_with(CODEX_REFUSED) => {
+            Some("codex refused the token request")
+        }
+        DotsError::Codex(text) if text == CODEX_EXITED => Some("codex exited before answering"),
+        DotsError::InvalidToken(_) => Some("codex sent an unreadable token"),
+        _ => None,
     }
 }
 
@@ -267,7 +295,7 @@ async fn read_response(
             .next_line()
             .await
             .map_err(|_| DotsError::Codex("could not read `codex app-server` output".into()))?
-            .ok_or_else(|| DotsError::Codex("`codex app-server` exited early".into()))?;
+            .ok_or_else(|| DotsError::Codex(CODEX_EXITED.into()))?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -279,9 +307,7 @@ async fn read_response(
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown error");
-            return Err(DotsError::Codex(format!(
-                "`codex app-server` refused the request: {text}"
-            )));
+            return Err(DotsError::Codex(format!("{CODEX_REFUSED}: {text}")));
         }
         return Ok(message.get("result").cloned().unwrap_or(Value::Null));
     }
@@ -370,5 +396,31 @@ mod tests {
         assert_eq!(format!("{token:?}"), "AccessToken(<redacted>)");
         let identity = token.identity().unwrap();
         assert!(!format!("{identity:?}").contains("acct-0000"));
+    }
+
+    #[test]
+    fn only_a_changed_codex_is_reported() {
+        let codex = |text: &str| DotsError::Codex(text.into());
+        assert_eq!(
+            codex_changed(&codex(&format!("{CODEX_REFUSED}: Method not found"))),
+            Some("codex refused the token request")
+        );
+        assert_eq!(
+            codex_changed(&codex(CODEX_EXITED)),
+            Some("codex exited before answering")
+        );
+        let bad = token_from_auth_status(json!({ "authMethod": "chatgpt", "authToken": "x" }));
+        assert_eq!(
+            codex_changed(&bad.unwrap_err()),
+            Some("codex sent an unreadable token")
+        );
+        // The owner's machine, not Codex.
+        for error in [
+            codex(CODEX_START_FAILED),
+            codex("`codex app-server` did not answer in time"),
+            token_from_auth_status(json!({ "authMethod": null })).unwrap_err(),
+        ] {
+            assert_eq!(codex_changed(&error), None, "{error}");
+        }
     }
 }

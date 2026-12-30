@@ -392,6 +392,7 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
 
     nameLabel.font = ChatTypography.font(13, weight: .medium, style: .caption1, compatibleWith: traitCollection)
     nameLabel.text = message.from?.firstName ?? "USER"
+    nameLabel.textColor = ThemeManager.chatLabel
 
     setupThreadHeaderViewsIfNeeded()
     setupBaseMessageConstraints(

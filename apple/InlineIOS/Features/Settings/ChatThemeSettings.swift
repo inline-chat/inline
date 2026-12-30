@@ -133,6 +133,8 @@ private struct ThemeMiniChat: View {
 
 private struct ThemePreviewBubble: View {
   let base: ThemeColorValue
+  /// On a chat background: what the bubble runs between, instead of light on its base.
+  var colors: ThemeBubbleColors?
   let lighting: ThemeBubbleLightingAlphas
   let side: MessageBubbleTailSide
   let viewportRange: ClosedRange<Double>
@@ -143,10 +145,7 @@ private struct ThemePreviewBubble: View {
       .overlay {
         MessageBubbleShape(side: side)
           .fill(LinearGradient(
-            colors: [
-              Color.white.opacity(alpha(at: viewportRange.lowerBound)),
-              Color.white.opacity(alpha(at: viewportRange.upperBound)),
-            ],
+            colors: [color(at: viewportRange.lowerBound), color(at: viewportRange.upperBound)],
             startPoint: .top,
             endPoint: .bottom
           ))
@@ -154,9 +153,10 @@ private struct ThemePreviewBubble: View {
       .accessibilityHidden(true)
   }
 
-  private func alpha(at viewportFraction: Double) -> Double {
+  private func color(at viewportFraction: Double) -> Color {
     let fraction = min(max(viewportFraction, 0), 1)
-    return lighting.top + (lighting.bottom - lighting.top) * fraction
+    if let colors { return Color(colors.top.blended(with: colors.bottom, amount: fraction).uiColor) }
+    return .white.opacity(lighting.top + (lighting.bottom - lighting.top) * fraction)
   }
 }
 
@@ -176,6 +176,7 @@ private struct ThemePreviewCard: View {
       ThemePreviewMessage(
         text: "And the bubbles share one light.",
         base: snapshot.outgoingBubble,
+        colors: snapshot.background?.bubble,
         textColor: .init(rgb: 0xFFFFFF),
         lighting: snapshot.outgoingLighting,
         side: .trailing,
@@ -184,7 +185,11 @@ private struct ThemePreviewCard: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 16)
-    .background(Color(snapshot.chatCanvas.uiColor), in: RoundedRectangle(cornerRadius: 18))
+    .background {
+      Color(snapshot.chatCanvas.uiColor)
+      if snapshot.background != nil { ChatBackgroundPreview(look: snapshot.background) }
+    }
+    .clipShape(RoundedRectangle(cornerRadius: 18))
     .overlay {
       RoundedRectangle(cornerRadius: 18)
         .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
@@ -193,9 +198,11 @@ private struct ThemePreviewCard: View {
   }
 }
 
-private struct ThemePreviewMessage: View {
+struct ThemePreviewMessage: View {
   let text: LocalizedStringKey
+  var font = Font.subheadline
   let base: ThemeColorValue
+  var colors: ThemeBubbleColors?
   let textColor: ThemeColorValue
   let lighting: ThemeBubbleLightingAlphas
   let side: MessageBubbleTailSide
@@ -203,7 +210,7 @@ private struct ThemePreviewMessage: View {
 
   var body: some View {
     Text(text)
-      .font(.subheadline)
+      .font(font)
       .padding(.leading, side == .leading ? 17 : 11)
       .padding(.trailing, side == .trailing ? 17 : 11)
       .padding(.vertical, 7)
@@ -211,6 +218,7 @@ private struct ThemePreviewMessage: View {
       .background {
         ThemePreviewBubble(
           base: base,
+          colors: colors,
           lighting: lighting,
           side: side,
           viewportRange: viewportRange

@@ -81,6 +81,8 @@ struct FakeState {
     read_marks: Vec<Value>,
     avatar_fetches: usize,
     list_calls: usize,
+    /// This many message lists get no answer.
+    hung_lists: usize,
     task_calls: usize,
     /// Answer every Dots route with the bare 404 ChatGPT gives in regions
     /// without Dots.
@@ -258,6 +260,15 @@ async fn list_messages(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     guard!(state, headers);
+    let hangs = {
+        let mut state = state.lock().unwrap();
+        let hangs = state.hung_lists > 0;
+        state.hung_lists -= usize::from(hangs);
+        hangs
+    };
+    if hangs {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
     let mut state = state.lock().unwrap();
     state.list_calls += 1;
     let limit: usize = query
@@ -629,12 +640,17 @@ async fn start() -> (Shared, String) {
 }
 
 fn client(base: &str, tokens: Arc<CountingTokens>) -> DotsClient {
+    client_with(base, tokens, DotsConfig::default().messages_timeout)
+}
+
+fn client_with(base: &str, tokens: Arc<CountingTokens>, messages_timeout: Duration) -> DotsClient {
     DotsClient::new(
         DotsConfig {
             api_base: Url::parse(&format!("{base}/backend-api/")).unwrap(),
             codex_base: Url::parse(&format!("{base}/codex/")).unwrap(),
             download_host_suffix: "127.0.0.1".into(),
             require_https_downloads: false,
+            messages_timeout,
             ..DotsConfig::default()
         },
         tokens,
@@ -653,6 +669,7 @@ fn connector(base: &str) -> Arc<DotsConnector> {
             },
             poll_with_socket: Duration::from_millis(400),
             poll_without_socket: Duration::from_millis(100),
+            poll_while_answering: Duration::from_millis(400),
         },
     ))
 }
@@ -1471,6 +1488,185 @@ async fn polling_without_realtime_keeps_its_interval() {
         after, before,
         "a closed signal stream must not bypass the 60-second poll interval"
     );
+}
+
+/// A connector whose timed polls are a minute apart while its socket is up.
+fn quiet_connector(base: &str, poll_while_answering: Duration) -> Arc<DotsConnector> {
+    Arc::new(DotsConnector::new(
+        client(base, Arc::new(CountingTokens::default())),
+        ConnectorSettings {
+            realtime: true,
+            realtime_policy: RealtimePolicy {
+                host: "127.0.0.1".into(),
+                allow_plain: true,
+            },
+            poll_with_socket: Duration::from_secs(60),
+            poll_without_socket: Duration::from_millis(50),
+            poll_while_answering,
+        },
+    ))
+}
+
+/// Runs `connector` until its socket is subscribed and no poll is under way.
+async fn subscribed(
+    fake: &Shared,
+    connector: &Arc<DotsConnector>,
+) -> (tokio::task::JoinHandle<()>, mpsc::Receiver<ConnectorEvent>) {
+    let (events, receiver) = mpsc::channel(4096);
+    let running = connector.clone();
+    let worker = tokio::spawn(async move {
+        let _ = running.run(None, events).await;
+    });
+    eventually("socket", || fake.lock().unwrap().ws.is_some()).await;
+    let mut calls = (0, 0);
+    eventually("quiet polls", || {
+        let now = fake.lock().unwrap().list_calls;
+        calls = if now == calls.0 {
+            (now, calls.1 + 1)
+        } else {
+            (now, 0)
+        };
+        calls.1 >= 6
+    })
+    .await;
+    (worker, receiver)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_is_passed_on_without_a_poll_each() {
+    let (fake, base) = start().await;
+    let connector = quiet_connector(&base, Duration::from_secs(60));
+    let (worker, mut receiver) = subscribed(&fake, &connector).await;
+    while receiver.try_recv().is_ok() {}
+    let before = fake.lock().unwrap().list_calls;
+    // More than the relay reads at once, and far more than used to fit.
+    for n in 0..500 {
+        fake.lock().unwrap().push(
+            "calpico-is-responding-heartbeat",
+            json!({"room_id": "room-1", "typing": n < 499,
+                   "source": {"role": "user", "account_user_id": DOT_MEMBER}}),
+        );
+    }
+    let mut typing = Vec::new();
+    while typing.last() != Some(&false) {
+        let event = tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await;
+        if let Some(ConnectorEvent::Typing(active)) = event.unwrap() {
+            typing.push(active);
+        }
+    }
+    assert_eq!(typing, [true, false], "each change once");
+    assert_eq!(
+        fake.lock().unwrap().list_calls,
+        before,
+        "no poll for typing"
+    );
+    // Changes that come together are read together.
+    for _ in 0..40 {
+        fake.lock()
+            .unwrap()
+            .push("calpico-message-add", json!({"room_id": "room-1"}));
+    }
+    eventually("a poll", || fake.lock().unwrap().list_calls > before).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let state = fake.lock().unwrap();
+    assert!(
+        state.list_calls - before < 20,
+        "{}",
+        state.list_calls - before
+    );
+    assert_eq!(state.ws_connections, 1, "the connection stays");
+    drop(state);
+    worker.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_the_socket_never_announces_is_found_soon() {
+    let (fake, base) = start().await;
+    let connector = quiet_connector(&base, Duration::from_millis(1500));
+    let (worker, mut receiver) = subscribed(&fake, &connector).await;
+    let before = fake.lock().unwrap().list_calls;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(
+        fake.lock().unwrap().list_calls,
+        before,
+        "idle: no answer due"
+    );
+    connector
+        .send(&OutboundMessage {
+            request_id: "0b0f7a5e-3b0a-4c55-9d5a-3f0f5a1c2d3e".into(),
+            text: "numbers?".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    // The socket announces the question; once that poll is over, silence.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    fake.lock().unwrap().add(
+        DOT_MEMBER,
+        json!({"text": "About 420.", "attachments": []}),
+        json!({}),
+    );
+    let found = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(ConnectorEvent::Message(message)) = receiver.recv().await
+                && message.text == "About 420."
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        found.is_ok(),
+        "found by a poll, a minute before the next one"
+    );
+    worker.abort();
+}
+
+/// Seen for 15 s on the real service, with an answer waiting behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_check_that_hangs_is_given_up_on_soon() {
+    let (fake, base) = start().await;
+    let connector = Arc::new(DotsConnector::new(
+        client_with(
+            &base,
+            Arc::new(CountingTokens::default()),
+            Duration::from_millis(800),
+        ),
+        ConnectorSettings {
+            realtime: false,
+            poll_without_socket: Duration::from_millis(100),
+            ..ConnectorSettings::default()
+        },
+    ));
+    let (events, mut receiver) = mpsc::channel(4096);
+    let running = connector.clone();
+    let worker = tokio::spawn(async move {
+        let _ = running.run(None, events).await;
+    });
+    eventually("polls", || fake.lock().unwrap().list_calls > 2).await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.hung_lists = 1;
+        fake.add(
+            DOT_MEMBER,
+            json!({"text": "About 420.", "attachments": []}),
+            json!({}),
+        );
+    }
+    let found = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(ConnectorEvent::Message(message)) = receiver.recv().await
+                && message.text == "About 420."
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "not after the minute the server takes");
+    assert_eq!(fake.lock().unwrap().hung_lists, 0);
+    worker.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

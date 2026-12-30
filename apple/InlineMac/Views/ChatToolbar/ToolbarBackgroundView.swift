@@ -1,4 +1,5 @@
 import AppKit
+import MacTheme
 
 // macOS 27's native toolbar trace did not expose a full-width NSVisualEffectView.
 // The scroll-edge band was a CABackdropLayer with CAFilter(gaussianBlur), while
@@ -10,6 +11,9 @@ import AppKit
 private enum ToolbarBackgroundMaterial {
   static let blurRadius: CGFloat = 5
   static let tintAlpha: CGFloat = 0.85
+  /// Over a chat background: mostly blur, so its colors go on under the bar and don't stop at a flat strip.
+  static let backgroundBlurRadius: CGFloat = 24
+  static let backgroundTintAlpha: CGFloat = 0.4
   static let lightSeparatorAlpha: CGFloat = 0.05
   static let darkSeparatorAlpha: CGFloat = 0.05
 }
@@ -183,6 +187,7 @@ extension ToolbarBackgroundView: AppThemeRefreshable {
 private final class ToolbarBackgroundMaterialView: NSView {
   private let backdropLayer = ToolbarBackgroundPrivateBackdrop.makeLayer()
   private let tintLayer = CALayer()
+  private var blurRadius: CGFloat?
   private let surfaceStyle: ChatViewAppearance.SurfaceStyle
 
   init(surfaceStyle: ChatViewAppearance.SurfaceStyle) {
@@ -225,11 +230,23 @@ private final class ToolbarBackgroundMaterialView: NSView {
   }
 
   func updateAppearance() {
-    let tint = surfaceStyle.backgroundColor
+    let isOverBackground = ChatBackgroundPreference.isOn
+    let tint = surfaceStyle.edgeColor(.top)
       .resolvedColor(with: effectiveAppearance)
-      .withAlphaComponent(ToolbarBackgroundMaterial.tintAlpha)
+      .withAlphaComponent(
+        isOverBackground ? ToolbarBackgroundMaterial.backgroundTintAlpha : ToolbarBackgroundMaterial.tintAlpha
+      )
 
     tintLayer.backgroundColor = tint.cgColor
+    updateBlur(
+      radius: isOverBackground ? ToolbarBackgroundMaterial.backgroundBlurRadius : ToolbarBackgroundMaterial.blurRadius
+    )
+  }
+
+  private func updateBlur(radius: CGFloat) {
+    guard radius != blurRadius else { return }
+    blurRadius = radius
+    backdropLayer.filters = ToolbarBackgroundPrivateBackdrop.blurFilters(radius: radius)
   }
 
   private func setupLayers() {
@@ -246,7 +263,6 @@ private final class ToolbarBackgroundMaterialView: NSView {
     backdropLayer.masksToBounds = true
     backdropLayer.backgroundColor = nil
     backdropLayer.needsDisplayOnBoundsChange = true
-    backdropLayer.filters = ToolbarBackgroundPrivateBackdrop.blurFilters(radius: ToolbarBackgroundMaterial.blurRadius)
 
     layer.addSublayer(backdropLayer)
 

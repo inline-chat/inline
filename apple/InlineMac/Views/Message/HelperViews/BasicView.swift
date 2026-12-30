@@ -1,5 +1,6 @@
 import AppKit
 import InlineUI
+import MacTheme
 
 class BasicView: NSView {
   // MARK: - Properties
@@ -95,13 +96,10 @@ private final class MessageBubbleLightingLayer: CAGradientLayer {
     super.init(coder: coder)
   }
 
-  func configure(topAlpha: CGFloat, bottomAlpha: CGFloat) {
+  func configure(_ gradient: Theme.MessageBubbleGradient) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    colors = [
-      NSColor.white.withAlphaComponent(topAlpha).cgColor,
-      NSColor.white.withAlphaComponent(bottomAlpha).cgColor,
-    ]
+    colors = gradient.layerColors
     CATransaction.commit()
   }
 
@@ -166,8 +164,8 @@ final class MessageBubbleBackgroundView: BasicView {
     CATransaction.commit()
   }
 
-  func configureContinuousGradient(topAlpha: CGFloat, bottomAlpha: CGFloat) {
-    lightingLayer.configure(topAlpha: topAlpha, bottomAlpha: bottomAlpha)
+  func configureContinuousGradient(_ gradient: Theme.MessageBubbleGradient) {
+    lightingLayer.configure(gradient)
   }
 
   func updateContinuousGradient(startY: CGFloat, endY: CGFloat) {
@@ -279,8 +277,8 @@ final class MessageBubbleTailView: NSView {
     updateLayerGeometry()
   }
 
-  func configureContinuousGradient(topAlpha: CGFloat, bottomAlpha: CGFloat) {
-    lightingLayer.configure(topAlpha: topAlpha, bottomAlpha: bottomAlpha)
+  func configureContinuousGradient(_ gradient: Theme.MessageBubbleGradient) {
+    lightingLayer.configure(gradient)
   }
 
   func updateContinuousGradient(startY: CGFloat, endY: CGFloat) {

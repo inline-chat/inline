@@ -354,7 +354,7 @@ final class GlassComposeBackgroundUnderlayView: NSView {
   /// Fades in over the top 30 pt, then stays even down to the bottom.
   fileprivate func applyGradient() {
     guard let gradient = layer as? CAGradientLayer, bounds.height > 0 else { return }
-    let color = surfaceStyle.backgroundColor.resolvedColor(with: effectiveAppearance)
+    let color = surfaceStyle.edgeColor(.bottom).resolvedColor(with: effectiveAppearance)
     let fade = min(Self.fadeHeight, bounds.height) / bounds.height
     CATransaction.begin()
     CATransaction.setDisableActions(true)

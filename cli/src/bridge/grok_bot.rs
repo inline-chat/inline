@@ -169,10 +169,11 @@ pub(crate) async fn prepare(
                 .chrome
                 .clone()
                 .or_else(browser::find_chrome)
-                .ok_or("Google Chrome or Chromium is needed to sign in; install it, pass --chrome, or use --import-cookies")?;
+                .ok_or("Google Chrome or another Chromium browser is needed to sign in (not the snap Chromium); install it, pass --chrome, or use --import-cookies")?;
             eprintln!(
                 "Sign in to Grok in the Chrome window that opened (waiting up to 10 minutes)…"
             );
+            crate::telemetry::report_sign_in_trouble_here();
             browser::login(
                 &chrome,
                 &home.join("chrome-profile"),
@@ -250,6 +251,10 @@ struct Satellite {
     dm_chat_id: i64,
     #[serde(default)]
     cursor_seeded: bool,
+    /// The bridge was signed in to another Grok account after this bot was
+    /// added. Its Inline bot is kept, unserved, until Grok lists it again.
+    #[serde(default)]
+    other_account: bool,
 }
 
 impl std::fmt::Debug for Satellite {
@@ -287,6 +292,34 @@ impl ManagedBots {
 
     fn save(&self, state_dir: &Path) -> Result<(), String> {
         super::write_private_json(&state_dir.join(BOTS_FILE), self).map_err(|e| e.to_string())
+    }
+
+    /// Takes in Grok's main bot and list; returns whether anything changed.
+    /// A new main bot in a list without the old one is another account: the
+    /// bots it doesn't list were not deleted, so they are set aside.
+    fn follow(&mut self, main: Option<&String>, list: &[Agent]) -> bool {
+        let listed = |id: &str| list.iter().any(|agent| agent.id == id);
+        let mut changed = false;
+        if let Some(main) = main
+            && self.main_agent_id.as_ref() != Some(main)
+        {
+            let another = self
+                .main_agent_id
+                .as_deref()
+                .is_some_and(|old| !listed(old));
+            for satellite in &mut self.satellites {
+                satellite.other_account |= another && !listed(&satellite.agent_id);
+            }
+            self.main_agent_id = Some(main.clone());
+            changed = true;
+        }
+        for satellite in &mut self.satellites {
+            if satellite.other_account && listed(&satellite.agent_id) {
+                satellite.other_account = false;
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn is_excluded(&self, agent_id: &str) -> bool {
@@ -370,8 +403,7 @@ pub(crate) async fn run_grokbot_relay(
     loop {
         match roster(&shared).await {
             Ok((main, list)) => {
-                if main.is_some() && main != managed.main_agent_id {
-                    managed.main_agent_id = main.clone();
+                if managed.follow(main.as_ref(), &list) {
                     managed.save(&state_dir)?;
                 }
                 initial = Some((main, list));
@@ -820,16 +852,42 @@ impl<'a> Roster<'a> {
         .await;
     }
 
+    /// Stops serving bots of a Grok account this bridge is no longer signed
+    /// in to, and says so once.
+    async fn pause_other_account(&mut self) {
+        let paused: Vec<Satellite> = self
+            .managed
+            .satellites
+            .iter()
+            .filter(|satellite| satellite.other_account)
+            .cloned()
+            .collect();
+        for satellite in &paused {
+            if let Some(stop) = self.running.get(&satellite.agent_id) {
+                stop.send_replace(true);
+            }
+            self.notice(
+                format!("other-account:{}", satellite.agent_id),
+                format!(
+                    "This bridge is now signed in to a different Grok account, so @{} can't answer. The bot and its chat are kept: sign in to the first account with `inline setup grok-bot` to use it again, or delete it in Inline.",
+                    satellite.bot_username
+                ),
+            )
+            .await;
+        }
+    }
+
     /// Applies a fresh roster: follows a new main bot, adds bots that are
     /// new, and removes bots that are gone.
     async fn reconcile(&mut self, main: Option<String>, list: &[Agent]) {
-        if let Some(main) = main.as_ref()
-            && self.managed.main_agent_id.as_ref() != Some(main)
-        {
-            self.managed.main_agent_id = Some(main.clone());
+        let moved = main.is_some() && main != self.managed.main_agent_id;
+        if self.managed.follow(main.as_ref(), list) {
             self.save();
-            self.main.send_replace(main.clone());
         }
+        if let Some(main) = main.filter(|_| moved) {
+            self.main.send_replace(main);
+        }
+        self.pause_other_account().await;
         let main = self.main.borrow().clone();
         let wanted: Vec<&Agent> = list
             .iter()
@@ -945,6 +1003,7 @@ impl<'a> Roster<'a> {
             .managed
             .satellites
             .iter()
+            .filter(|s| !s.other_account)
             .map(|s| s.agent_id.clone())
             .filter(|id| !wanted.iter().any(|a| &a.id == id))
             .collect();
@@ -1363,6 +1422,7 @@ async fn provision_satellite(
         bot_token: token,
         dm_chat_id,
         cursor_seeded: created_now,
+        other_account: false,
     })
 }
 
@@ -1638,6 +1698,50 @@ mod tests {
         assert!(!listing_looks_partial(2, 4));
         assert!(listing_looks_partial(2, 3));
         assert!(listing_looks_partial(5, 5));
+    }
+
+    #[test]
+    fn another_grok_account_sets_the_first_ones_bots_aside() {
+        let agents = |ids: &[&str]| -> Vec<Agent> {
+            ids.iter()
+                .map(|id| Agent {
+                    id: (*id).to_owned(),
+                    viewer_is_owner: true,
+                    ..Agent::default()
+                })
+                .collect()
+        };
+        let satellite = |id: &str| -> Satellite {
+            serde_json::from_value(serde_json::json!({
+                "agent_id": id, "bot_user_id": 1, "bot_username": "b",
+                "bot_token": "", "dm_chat_id": 1,
+            }))
+            .unwrap()
+        };
+        let aside = |managed: &ManagedBots| -> Vec<String> {
+            let aside = managed.satellites.iter().filter(|s| s.other_account);
+            aside.map(|s| s.agent_id.clone()).collect()
+        };
+        let main = |id: &str| Some(id.to_owned());
+        let mut managed = ManagedBots {
+            main_agent_id: main("a"),
+            satellites: vec![satellite("a1")],
+            ..ManagedBots::default()
+        };
+        // Deleted in Grok, or another main bot in the same account: not set
+        // aside, so the usual checks decide.
+        assert!(!managed.follow(main("a").as_ref(), &agents(&["a"])));
+        assert!(managed.follow(main("a1").as_ref(), &agents(&["a", "a1"])));
+        assert!(managed.follow(main("a").as_ref(), &agents(&["a", "a1"])));
+        assert!(aside(&managed).is_empty());
+        // Another account, whose listing keeps coming.
+        assert!(managed.follow(main("b").as_ref(), &agents(&["b", "b1"])));
+        managed.satellites.push(satellite("b1"));
+        assert!(!managed.follow(main("b").as_ref(), &agents(&["b", "b1"])));
+        assert_eq!(aside(&managed), ["a1"]);
+        // And back.
+        assert!(managed.follow(main("a").as_ref(), &agents(&["a", "a1"])));
+        assert_eq!(aside(&managed), ["b1"]);
     }
 
     #[test]

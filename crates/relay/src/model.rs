@@ -144,6 +144,12 @@ pub enum ConnectorHealth {
     NeedsLogin(String),
 }
 
+impl ConnectorHealth {
+    /// Why a connector is degraded when Inline couldn't be updated. The
+    /// connector itself works.
+    pub const INLINE_BEHIND: &str = "couldn't update Inline; retrying";
+}
+
 /// Events a connector emits while running.
 // Messages dominate the stream; boxing them would allocate per event for no gain.
 #[allow(clippy::large_enum_variant)]
@@ -178,7 +184,7 @@ pub enum ConnectorEvent {
 pub type AgentMessages = Vec<(i64, Option<i64>)>;
 
 /// A person as the agent sees them on a request card.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Person {
     /// Display name.
     pub name: String,
@@ -254,6 +260,9 @@ pub struct Capabilities {
     /// The agent's current answer can be stopped from Inline (`/stop`,
     /// [`Connector::interrupt`]).
     pub interrupt: bool,
+    /// The echo of a message carries the id it was sent with
+    /// ([`RemoteMessage::client_request_id`]). Without, its text decides.
+    pub request_ids: bool,
 }
 
 /// How certain a failure is about delivery.
@@ -364,6 +373,10 @@ pub trait Connector: Send + Sync + 'static {
     ) -> BoxFuture<'a, ConnectorResult<Option<String>>> {
         Box::pin(async { Ok(None) })
     }
+
+    /// An answer is due in this lane ([`Connector::open_lane`]) after a
+    /// restart: follow it, if that was lost with the last run.
+    fn follow_lane(&self, _root: &str) {}
 
     /// Tells the remote the owner is typing. Default: unsupported, no-op.
     fn owner_typing(&self) -> BoxFuture<'_, ConnectorResult<()>> {

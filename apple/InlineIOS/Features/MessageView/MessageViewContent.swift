@@ -66,7 +66,7 @@ struct MessageViewContent {
   let context: MessageRowContext
   let input: MessageLayoutInput
   let bubbleColor: UIColor
-  let lighting: (top: CGFloat, bottom: CGFloat)?
+  let lighting: MessageBubbleGradient?
   let status: MessageSendingStatus?
   let statusColor: UIColor
   let statusSize: CGSize
@@ -206,7 +206,7 @@ struct MessageViewContent {
         string: message.from?.firstName ?? "USER",
         attributes: [
           .font: ChatTypography.font(13, weight: .medium, style: .caption1, compatibleWith: traits),
-          .foregroundColor: UIColor.secondaryLabel,
+          .foregroundColor: theme.chatLabel,
         ]
       ).coreTextReady(for: traits))
       : nil
@@ -251,7 +251,6 @@ struct MessageViewContent {
     // Rich blocks slice the body, which is the text the pacer counts.
     input.richSources = rich?.sources
 
-    let lighting = outgoing ? theme.outgoingLighting : theme.incomingLighting
     let supportsLighting = !isEmoji && !isBareMedia && model.status != .failed
     let lead = ([name?.string] + MessageBlock.accessibilityDescription(of: blocks, message: message))
       .compactMap(\.self)
@@ -261,7 +260,7 @@ struct MessageViewContent {
       context: context,
       input: input,
       bubbleColor: bubbleColor,
-      lighting: supportsLighting ? (CGFloat(lighting.top), CGFloat(lighting.bottom)) : nil,
+      lighting: supportsLighting ? theme.bubbleGradient(outgoing: outgoing) : nil,
       status: outgoing ? model.status : nil,
       statusColor: statusColor,
       statusSize: statusSize ?? .zero,

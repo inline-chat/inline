@@ -39,6 +39,8 @@ struct FakeInline {
     /// Typing shown in other chats: (chat, active).
     typing_in: Mutex<Vec<(i64, bool)>>,
     fail_next_post_in: Mutex<Option<InlineError>>,
+    /// Deleted, or the bot was removed: refuses everything.
+    gone_chat: Mutex<Option<i64>>,
 }
 
 impl FakeInline {
@@ -233,6 +235,9 @@ impl InlineSide for FakeInline {
         post: &'a InlinePost,
     ) -> BoxFuture<'a, InlineResult<i64>> {
         Box::pin(async move {
+            if *self.gone_chat.lock().unwrap() == Some(chat_id) {
+                return Err(chat_gone());
+            }
             if let Some(error) = self.fail_next_post_in.lock().unwrap().take() {
                 return Err(error);
             }
@@ -300,6 +305,8 @@ struct FakeConnector {
     run_messages: Mutex<Vec<RemoteMessage>>,
     sends: Mutex<Vec<OutboundMessage>>,
     send_results: Mutex<VecDeque<ConnectorResult<String>>>,
+    /// The next send arrives but never returns, as when the bridge is killed.
+    hang_send: Mutex<bool>,
     find_results: Mutex<VecDeque<ConnectorResult<Option<String>>>>,
     finds: Mutex<usize>,
     reactions: Mutex<Vec<(String, Option<String>)>>,
@@ -323,9 +330,19 @@ struct FakeConnector {
     hang_interrupt: Mutex<bool>,
     /// Opens lanes itself (like Muse side chats): titles asked for.
     side_lanes: Mutex<Option<Vec<Option<String>>>>,
+    followed: Mutex<Vec<String>>,
+    /// The next run renews its sign-in for this long once it is ready.
+    renews: Mutex<Option<std::time::Duration>>,
+    /// Held while the sign-in is renewed. `find_sent` needs it.
+    sign_in: tokio::sync::Mutex<()>,
+    /// The next run panics.
+    run_panics: Mutex<bool>,
 }
 
 impl Connector for FakeConnector {
+    fn follow_lane(&self, root: &str) {
+        self.followed.lock().unwrap().push(root.to_owned());
+    }
     fn open_lane<'a>(
         &'a self,
         chat_title: Option<&'a str>,
@@ -347,6 +364,7 @@ impl Connector for FakeConnector {
             turns: *self.turns.lock().unwrap(),
             reply_threads: *self.reply_threads.lock().unwrap(),
             interrupt: self.interrupt_result.lock().unwrap().is_some(),
+            request_ids: self.side_lanes.lock().unwrap().is_none(),
         }
     }
     fn run<'a>(
@@ -356,6 +374,9 @@ impl Connector for FakeConnector {
     ) -> BoxFuture<'a, ConnectorResult<()>> {
         Box::pin(async move {
             *self.runs.lock().unwrap() += 1;
+            if std::mem::take(&mut *self.run_panics.lock().unwrap()) {
+                panic!("a fault in the connector");
+            }
             let failure = self.run_errors.lock().unwrap().pop_front();
             if let Some(error) = failure {
                 let after = self.run_error_after.lock().unwrap().pop_front();
@@ -372,6 +393,11 @@ impl Connector for FakeConnector {
                 .clone()
                 .unwrap_or(ConnectorHealth::Ready);
             _events.send(ConnectorEvent::Health(health)).await.unwrap();
+            let renews = self.renews.lock().unwrap().take();
+            if let Some(takes) = renews {
+                let _sign_in = self.sign_in.lock().await;
+                tokio::time::sleep(takes).await;
+            }
             for message in messages {
                 _events
                     .send(ConnectorEvent::Message(message))
@@ -389,6 +415,9 @@ impl Connector for FakeConnector {
                 sends.push(message.clone());
                 sends.len()
             };
+            if std::mem::take(&mut *self.hang_send.lock().unwrap()) {
+                std::future::pending::<()>().await;
+            }
             self.send_results
                 .lock()
                 .unwrap()
@@ -402,6 +431,7 @@ impl Connector for FakeConnector {
         _reply_to: Option<&'a str>,
     ) -> BoxFuture<'a, ConnectorResult<Option<String>>> {
         Box::pin(async move {
+            let _sign_in = self.sign_in.lock().await;
             *self.finds.lock().unwrap() += 1;
             self.find_results
                 .lock()
@@ -1815,25 +1845,30 @@ async fn review_replay_finishes_file_after_failed_inline_upload() {
         name: Some("report.png".into()),
     });
     *h.inline.fail_next_file_post.lock().unwrap() = true;
-    assert!(
+    let files = || {
+        let posts = h.inline.posts();
+        posts.iter().filter(|(_, post)| post.file.is_some()).count()
+    };
+    // The snapshot often comes again. The file waits for its own next try.
+    for _ in 0..2 {
         h.relay
             .handle_remote(ConnectorEvent::Message(message.clone()))
             .await
-            .is_err()
-    );
+            .unwrap();
+        assert_eq!(files(), 0);
+    }
+    let key = file_key("m1", "a");
+    let raw = h.store.kv_get(&key).unwrap().unwrap();
+    let mut row: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    row["next_at"] = 0.into();
+    h.store.kv_set(&key, &row.to_string()).unwrap();
+    h.relay.retry_pending().await.unwrap();
     h.relay
-        .handle_remote(ConnectorEvent::Message(message))
+        .handle_remote(ConnectorEvent::Message(message.clone()))
         .await
         .unwrap();
-    assert_eq!(
-        h.inline
-            .posts()
-            .iter()
-            .filter(|(_, post)| post.file.is_some())
-            .count(),
-        1,
-        "replaying the snapshot should finish its missing file"
-    );
+    h.relay.retry_pending().await.unwrap();
+    assert_eq!(files(), 1, "posted late, and once");
 }
 
 #[tokio::test]
@@ -2112,6 +2147,57 @@ async fn a_waiting_send_is_not_retried_until_the_connector_is_ready() {
     step(30).await;
     assert_eq!(h.connector.sends.lock().unwrap().len(), 2);
     assert!(h.store.pending_sends().unwrap().is_empty());
+    stop.send(true).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+/// The relay's own work can need what the connector holds at that moment: a
+/// sign-in being renewed. The connector has to go on meanwhile, or both wait
+/// for each other for good.
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_renewed_during_a_retry_does_not_stop_the_bridge() {
+    let h = harness();
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Transient, "offline")));
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    h.store
+        .defer_send(&correlation_id("bot-1", 9), 1, 0)
+        .unwrap();
+    *h.connector.renews.lock().unwrap() = Some(std::time::Duration::from_secs(6));
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay);
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(*h.connector.finds.lock().unwrap(), 0, "still renewing");
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 2);
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    stop.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+        .await
+        .expect("stops when asked")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connector_that_panics_is_started_again() {
+    let h = harness();
+    *h.connector.run_panics.lock().unwrap() = true;
+    h.connector
+        .run_messages
+        .lock()
+        .unwrap()
+        .push(agent("m1", "reply", "r1"));
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay);
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert_eq!(*h.connector.runs.lock().unwrap(), 2);
+    assert_eq!(h.inline.texts(), vec!["reply"]);
     stop.send(true).unwrap();
     worker.await.unwrap().unwrap();
 }
@@ -2911,6 +2997,19 @@ async fn unavailable_network_keeps_the_message_queued_past_the_retry_limit() {
     h.relay.retry_pending().await.unwrap();
     assert!(h.store.pending_sends().unwrap().is_empty());
     assert_eq!(h.connector.sends.lock().unwrap().len(), 3);
+}
+
+/// The connector was down and works again.
+async fn back(h: &Harness) {
+    for health in [
+        ConnectorHealth::Degraded("down".into()),
+        ConnectorHealth::Ready,
+    ] {
+        h.relay
+            .handle_remote(ConnectorEvent::Health(health))
+            .await
+            .unwrap();
+    }
 }
 
 fn guest(chat_id: i64, message_id: i64, text: &str) -> InlineEvent {
@@ -4419,4 +4518,691 @@ async fn threads_of_the_owners_dm_go_on_across_the_update() {
         assert_eq!(h.inline.guest_edits.lock().unwrap().len(), 1, "{kind}");
         assert!(h.inline.posts().is_empty(), "{kind}");
     }
+}
+
+/// The bridge was killed while a question from a thread or a group was being
+/// sent. Inline delivers it again; the agent is asked once.
+#[tokio::test]
+async fn a_question_cut_off_by_a_crash_is_asked_once() {
+    for kind in ["dot", "muse", "grok", "plain"] {
+        for (arrived, event) in [
+            (true, guest(77, 5, "numbers?")),
+            (true, owner_subthread(77, 5, "numbers?")),
+            (false, guest(77, 5, "numbers?")),
+            (false, owner_subthread(77, 5, "numbers?")),
+        ] {
+            let h = harness();
+            network(&h, kind);
+            // The Dot's thread is opened by a message of its own first.
+            let opener = usize::from(kind == "dot");
+            if kind == "dot" {
+                let root = "opened".to_owned();
+                h.connector.send_results.lock().unwrap().push_back(Ok(root));
+                h.relay.handle_inline(guest(77, 4, "first")).await.unwrap();
+                h.connector.sends.lock().unwrap().truncate(1);
+            }
+            *h.connector.hang_send.lock().unwrap() = true;
+            let cut = tokio::time::timeout(
+                std::time::Duration::from_millis(20),
+                h.relay.handle_inline(event.clone()),
+            )
+            .await;
+            assert!(cut.is_err(), "{kind}");
+            let asked = h.connector.sends.lock().unwrap().last().cloned().unwrap();
+
+            let h = Harness {
+                relay: relay_over(&h.inline, &h.connector, &h.store).with_other_chats(),
+                ..h
+            };
+            h.relay.handle_inline(event).await.unwrap();
+            assert_eq!(h.connector.sends.lock().unwrap().len(), opener + 1);
+            h.connector
+                .find_results
+                .lock()
+                .unwrap()
+                .push_back(Ok(arrived.then(|| "asked".to_owned())));
+            h.relay.retry_pending().await.unwrap();
+            h.relay.retry_pending().await.unwrap();
+            let sends = h.connector.sends.lock().unwrap().clone();
+            let again = usize::from(!arrived);
+            assert_eq!(sends.len(), opener + 1 + again, "{kind} {arrived}");
+            assert_eq!(sends.last().unwrap().request_id, asked.request_id);
+            assert_eq!(*h.connector.finds.lock().unwrap(), 1, "{kind}");
+
+            let question = if arrived {
+                "asked".to_owned()
+            } else {
+                format!("remote-sent-{}", sends.len())
+            };
+            let turn = (kind == "grok").then(|| "t1".to_owned());
+            let echo = RemoteMessage {
+                speaker: Speaker::Owner,
+                client_request_id: Some(asked.request_id.clone()),
+                reply_to: asked.reply_to.clone(),
+                turn: turn.clone(),
+                ..agent(&question, &asked.text, "e1")
+            };
+            remote(&h, echo).await;
+            let answer = RemoteMessage {
+                reply_to: (kind != "grok").then_some(question),
+                turn,
+                ..agent("a1", "About 420.", "r1")
+            };
+            remote(&h, answer).await;
+            let posts = guest_posts(&h);
+            assert_eq!(posts.len(), 1, "{kind} {arrived}: {posts:?}");
+            assert_eq!((posts[0].0, posts[0].2.as_str()), (77, "About 420."));
+            assert!(h.inline.posts().is_empty(), "{kind}");
+        }
+    }
+}
+
+/// The remote shows the question again, and its answer, before the bridge
+/// asks whether it arrived.
+#[tokio::test]
+async fn the_echo_of_a_cut_off_question_settles_it() {
+    for kind in ["muse", "grok"] {
+        let h = harness();
+        network(&h, kind);
+        h.connector
+            .send_results
+            .lock()
+            .unwrap()
+            .push_back(Err(ConnectorError::new(FailureKind::Uncertain, "timeout")));
+        h.relay
+            .handle_inline(owner_subthread(91, 5, "numbers?"))
+            .await
+            .unwrap();
+        assert!(guest_posts(&h).is_empty(), "nobody is told to try again");
+        let asked = h.connector.sends.lock().unwrap()[0].clone();
+        let turn = (kind == "grok").then(|| "t1".to_owned());
+        let echo = RemoteMessage {
+            speaker: Speaker::Owner,
+            client_request_id: Some(asked.request_id.clone()),
+            reply_to: asked.reply_to.clone(),
+            turn: turn.clone(),
+            ..agent("asked", &asked.text, "e1")
+        };
+        remote(&h, echo).await;
+        let answer = RemoteMessage {
+            reply_to: asked.reply_to.clone(),
+            turn,
+            ..agent("a1", "About 420.", "r1")
+        };
+        remote(&h, answer).await;
+        h.relay
+            .handle_remote(ConnectorEvent::Health(ConnectorHealth::Ready))
+            .await
+            .unwrap();
+        h.relay.retry_pending().await.unwrap();
+        assert_eq!(h.connector.sends.lock().unwrap().len(), 1, "{kind}");
+        assert_eq!(*h.connector.finds.lock().unwrap(), 0, "{kind}");
+        assert_eq!(guest_posts(&h), [(91, None, "About 420.".to_owned())]);
+        // Without lanes the next question goes in the thread it opened.
+        h.relay
+            .handle_inline(owner_subthread(91, 6, "and May?"))
+            .await
+            .unwrap();
+        let next = h.connector.sends.lock().unwrap()[1].clone();
+        let thread = if kind == "grok" { "asked" } else { "side:1" };
+        assert_eq!(next.reply_to.as_deref(), Some(thread));
+    }
+}
+
+#[tokio::test]
+async fn a_question_that_keeps_failing_is_given_up_on_and_said_once() {
+    let h = harness();
+    network(&h, "muse");
+    let down = || ConnectorError::new(FailureKind::Uncertain, "timeout");
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(down()));
+    // A check that fails says nothing about the question, whatever its kind.
+    for kind in [
+        FailureKind::Rejected,
+        FailureKind::Transient,
+        FailureKind::Uncertain,
+        FailureKind::Transient,
+    ] {
+        let failed = Err(ConnectorError::new(kind, "down"));
+        h.connector.find_results.lock().unwrap().push_back(failed);
+    }
+    h.relay.handle_inline(guest(77, 5, "hi")).await.unwrap();
+    for _ in 0..8 {
+        assert_eq!(h.connector.sends.lock().unwrap().len(), 1);
+        // Ready again: due now, not when its wait runs out.
+        back(&h).await;
+        h.relay.retry_pending().await.unwrap();
+    }
+    assert_eq!(*h.connector.finds.lock().unwrap(), 4);
+    let posts = guest_posts(&h);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].2.starts_with("Couldn't send this to Dot"));
+}
+
+fn with_file(message: RemoteMessage, key: &str) -> RemoteMessage {
+    let mut message = message;
+    message.files.push(RemoteFile {
+        key: key.into(),
+        locator: key.into(),
+        name: Some(format!("{key}.png")),
+    });
+    message
+}
+
+/// Chat, whether it has a file, and text of everything posted outside the
+/// owner's DM.
+fn guest_files(h: &Harness) -> Vec<(i64, bool, String)> {
+    h.inline
+        .guest_posts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(chat, _, post)| (*chat, post.file.is_some(), post.text.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn files_go_where_the_answer_goes() {
+    for kind in ["dot", "muse", "grok", "plain"] {
+        for event in [guest(77, 5, "a chart?"), owner_subthread(77, 5, "a chart?")] {
+            let h = harness();
+            network(&h, kind);
+            h.relay.handle_inline(event).await.unwrap();
+            let sends = h.connector.sends.lock().unwrap().clone();
+            let asked = sends.last().unwrap().clone();
+            let question = format!("remote-sent-{}", sends.len());
+            let turn = (kind == "grok").then(|| "t1".to_owned());
+            let echo = RemoteMessage {
+                speaker: Speaker::Owner,
+                client_request_id: Some(asked.request_id),
+                reply_to: asked.reply_to.clone(),
+                turn: turn.clone(),
+                ..agent(&question, &asked.text, "e1")
+            };
+            remote(&h, echo).await;
+            // Muse answers its side chat, the others the question.
+            let parent = match kind {
+                "grok" => None,
+                "muse" => asked.reply_to,
+                _ => Some(question),
+            };
+            let answer = |id: &str, text: &str, revision: &str| RemoteMessage {
+                reply_to: parent.clone(),
+                turn: turn.clone(),
+                ..agent(id, text, revision)
+            };
+            // Only a file; then text with a file whose download fails once.
+            let alone = with_file(answer("a1", "", "r1"), "chart");
+            remote(&h, alone.clone()).await;
+            remote(&h, alone.clone()).await;
+            *h.connector.file_failures.lock().unwrap() = 1;
+            let both = with_file(answer("a2", "And the table.", "r1"), "table");
+            remote(&h, both.clone()).await;
+            let mut late: serde_json::Value =
+                serde_json::from_str(&h.store.kv_get(&file_key("a2", "table")).unwrap().unwrap())
+                    .unwrap();
+            late["next_at"] = 0.into();
+            h.store
+                .kv_set(&file_key("a2", "table"), &late.to_string())
+                .unwrap();
+            h.relay.retry_pending().await.unwrap();
+            // Read again after a reconnect.
+            remote(&h, both.clone()).await;
+            // The first one gets a text, the second one more file and one
+            // that is gone.
+            remote(&h, with_file(answer("a1", "The chart.", "r2"), "chart")).await;
+            let more = RemoteMessage {
+                revision: "r2".into(),
+                ..with_file(with_file(both, "notes"), "gone")
+            };
+            remote(&h, more.clone()).await;
+            remote(&h, more).await;
+            assert_eq!(
+                guest_files(&h),
+                [
+                    (77, true, String::new()),
+                    (77, false, "And the table.".into()),
+                    (77, true, String::new()),
+                    (77, false, "The chart.".into()),
+                    (77, true, String::new()),
+                    (77, false, render::file_unavailable("gone.png", "ChatGPT")),
+                ],
+                "{kind}"
+            );
+            assert!(h.inline.posts().is_empty(), "{kind}");
+        }
+    }
+}
+
+fn file_key(remote_id: &str, key: &str) -> String {
+    format!("file_retry\u{1f}{remote_id}\u{1f}{key}")
+}
+
+/// An answer an older version posted with a note instead of its file.
+#[tokio::test]
+async fn old_answers_keep_their_note_about_files() {
+    let h = harness();
+    network(&h, "muse");
+    let asked = send_and_echo(&h, owner_subthread(91, 5, "a chart?")).await;
+    let answer = RemoteMessage {
+        reply_to: Some(asked),
+        ..agent("a1", "The chart.", "r1")
+    };
+    remote(&h, answer.clone()).await;
+    let mut reply: serde_json::Value =
+        serde_json::from_str(&h.store.kv_get("guest.reply:a1").unwrap().unwrap()).unwrap();
+    reply.as_object_mut().unwrap().remove("files");
+    h.store
+        .kv_set("guest.reply:a1", &reply.to_string())
+        .unwrap();
+    for text in ["The chart.", "The chart, by month."] {
+        let revision = RemoteMessage {
+            text: text.into(),
+            ..with_file(answer.clone(), "chart")
+        };
+        remote(&h, revision).await;
+    }
+    assert_eq!(guest_files(&h), [(91, false, "The chart.".to_owned())]);
+    let edits = h.inline.guest_edits.lock().unwrap().clone();
+    assert!(
+        edits
+            .iter()
+            .all(|(_, _, text)| text.ends_with("_Files from Dot aren't shared here._")),
+        "{edits:?}"
+    );
+    assert!(h.inline.posts().is_empty());
+}
+
+/// A deleted thread refuses every post. The owner's own messages go on.
+#[tokio::test]
+async fn a_chat_that_refuses_the_agent_does_not_hold_up_the_owner() {
+    let h = harness();
+    network(&h, "muse");
+    let asked = send_and_echo(&h, owner_subthread(91, 5, "a chart?")).await;
+    *h.connector.file_failures.lock().unwrap() = 1;
+    let answer = RemoteMessage {
+        reply_to: Some(asked),
+        ..with_file(agent("a1", "", "r1"), "chart")
+    };
+    remote(&h, answer).await;
+    let raw = h.store.kv_get(&file_key("a1", "chart")).unwrap().unwrap();
+    let mut late: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    late["next_at"] = 0.into();
+    h.store
+        .kv_set(&file_key("a1", "chart"), &late.to_string())
+        .unwrap();
+
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Transient, "503")));
+    h.relay
+        .handle_inline(owner_text(10, "in my own chat"))
+        .await
+        .unwrap();
+    h.store.pending_due_by(0).unwrap();
+    *h.inline.gone_chat.lock().unwrap() = Some(91);
+    h.relay.retry_pending().await.unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    let raw = h.store.kv_get(&file_key("a1", "chart")).unwrap();
+    assert_eq!(raw, None, "not tried forever");
+
+    // A server error is no refusal: the file comes later, and nothing waits
+    // for it.
+    let late = |remote: &str| {
+        let key = file_key(remote, "chart");
+        let raw = h.store.kv_get(&key).unwrap().unwrap();
+        let mut late: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        late["next_at"] = 0.into();
+        h.store.kv_set(&key, &late.to_string()).unwrap();
+    };
+    let answer = RemoteMessage {
+        reply_to: Some(send_and_echo(&h, owner_subthread(92, 6, "again?")).await),
+        ..with_file(agent("a2", "", "r1"), "chart")
+    };
+    *h.inline.fail_next_post_in.lock().unwrap() = Some(InlineError::new("internal error"));
+    remote(&h, answer).await;
+    assert!(guest_files(&h).is_empty());
+    // Being out of reach doesn't count as an answer.
+    for error in [
+        InlineError::transient("offline"),
+        InlineError::transient("offline"),
+        InlineError::new("internal error"),
+    ] {
+        late("a2");
+        *h.inline.fail_next_post_in.lock().unwrap() = Some(error);
+        h.relay.retry_pending().await.unwrap();
+        assert!(guest_files(&h).is_empty());
+    }
+    late("a2");
+    h.relay.retry_pending().await.unwrap();
+    assert_eq!(guest_files(&h), [(92, true, String::new())]);
+}
+
+/// The agent answered in the thread itself and notes that in its own app,
+/// with a file only that message has.
+#[tokio::test]
+async fn files_come_through_when_the_agent_answered_with_its_tools() {
+    let h = harness();
+    network(&h, "muse");
+    let asked = send_and_echo(&h, owner_subthread(91, 5, "a chart?")).await;
+    h.inline.tool_messages.lock().unwrap().push((91, 50, None));
+    let note = |text: &str, revision: &str| RemoteMessage {
+        reply_to: Some(asked.clone()),
+        ..agent("a1", text, revision)
+    };
+    remote(&h, note("Replied in Launch", "r1")).await;
+    remote(&h, with_file(note("Replied in Launch", "r2"), "chart")).await;
+    remote(&h, with_file(note("Replied in Launch.", "r3"), "chart")).await;
+    assert_eq!(guest_files(&h), [(91, true, String::new())]);
+    assert!(h.inline.guest_edits.lock().unwrap().is_empty());
+    assert!(h.inline.posts().is_empty());
+}
+
+/// Muse keeps no request id. A send whose reply was lost, or that a crash cut
+/// off, is known by the text of its echo.
+#[tokio::test]
+async fn an_echo_without_an_id_settles_the_owners_send() {
+    let h = harness();
+    network(&h, "muse");
+    let typed = |id: &str, text: &str| RemoteMessage {
+        speaker: Speaker::Owner,
+        ..agent(id, text, "r1")
+    };
+    // Said in Muse itself earlier, and again there now: not the echo.
+    remote(&h, typed("m1", "ok")).await;
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Uncertain, "502")));
+    h.relay.handle_inline(owner_text(9, "ok")).await.unwrap();
+    remote(&h, typed("m1", "ok")).await;
+    remote(&h, typed("m2", "something else")).await;
+    assert_eq!(h.store.pending_sends().unwrap().len(), 1);
+    let posts = h.inline.posts().len();
+
+    remote(&h, typed("m3", "ok")).await;
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    assert_eq!(h.store.inline_for_remote("m3").unwrap(), Some(9));
+    assert_eq!(h.inline.posts().len(), posts, "not shown a second time");
+    h.relay.retry_pending().await.unwrap();
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 1, "sent once");
+
+    // This one surely didn't arrive, so the same words said in Muse are the
+    // owner's own.
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Transient, "down")));
+    h.relay.handle_inline(owner_text(10, "ok")).await.unwrap();
+    remote(&h, typed("m4", "ok")).await;
+    assert_eq!(
+        h.store.pending_sends().unwrap().len(),
+        1,
+        "still to be sent"
+    );
+
+    // Networks that keep the id go by it alone.
+    let h = harness();
+    network(&h, "dot");
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Uncertain, "502")));
+    h.relay.handle_inline(owner_text(9, "ok")).await.unwrap();
+    remote(&h, typed("m1", "ok")).await;
+    assert_eq!(h.store.pending_sends().unwrap().len(), 1);
+}
+
+/// What Inline answers for a deleted chat or one the bot isn't in.
+fn chat_gone() -> InlineError {
+    InlineError::new("Inline RPC error 5 (status 400): Peer ID is invalid")
+}
+
+/// Someone asks in a thread and deletes it before the answer comes.
+#[tokio::test]
+async fn an_answer_for_a_deleted_thread_holds_up_nobody() {
+    let h = harness();
+    network(&h, "muse");
+    let asked = send_and_echo(&h, owner_subthread(91, 5, "a chart?")).await;
+    let other = send_and_echo(&h, owner_subthread(92, 6, "and here?")).await;
+    *h.inline.gone_chat.lock().unwrap() = Some(91);
+    let gone = RemoteMessage {
+        reply_to: Some(asked),
+        ..agent("a1", "Here.", "r1")
+    };
+    remote(&h, gone).await;
+    let there = RemoteMessage {
+        reply_to: Some(other),
+        ..agent("a2", "There.", "r1")
+    };
+    remote(&h, there).await;
+    assert_eq!(guest_posts(&h), [(92, None, "There.".to_owned())]);
+    assert!(h.inline.posts().is_empty(), "not the owner's either");
+}
+
+/// "Couldn't send" comes when Inline is back, and nothing is asked again.
+#[tokio::test]
+async fn a_failed_question_is_told_once_inline_works_again() {
+    let h = harness();
+    network(&h, "muse");
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Rejected, "too long")));
+    for error in [
+        InlineError::new("internal error"),
+        InlineError::transient("offline"),
+    ] {
+        *h.inline.fail_next_post_in.lock().unwrap() = Some(error);
+        h.relay
+            .handle_inline(owner_subthread(91, 5, "hi"))
+            .await
+            .unwrap();
+        back(&h).await;
+        h.relay.retry_pending().await.unwrap();
+    }
+    back(&h).await;
+    h.relay.retry_pending().await.unwrap();
+    let told = guest_posts(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].2.starts_with("Couldn't send this"));
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 1, "sent once");
+}
+
+/// A crash can come before the connector noted the lane it just opened.
+#[tokio::test]
+async fn lanes_with_an_answer_due_are_followed_again() {
+    let h = harness();
+    network(&h, "muse");
+    send_and_echo(&h, owner_subthread(91, 5, "hi")).await;
+    h.connector.followed.lock().unwrap().clear();
+    h.relay
+        .handle_remote(ConnectorEvent::Health(ConnectorHealth::Ready))
+        .await
+        .unwrap();
+    let root = h.store.kv_get("guest.thread:91").unwrap().unwrap();
+    assert_eq!(*h.connector.followed.lock().unwrap(), [root]);
+}
+
+/// ChatGPT refuses a request id it knows when the text differs, for good.
+#[tokio::test]
+async fn a_thread_renamed_before_its_header_arrived_can_still_be_opened() {
+    let h = harness();
+    network(&h, "dot");
+    let ask = |id: i64, title: &str| {
+        let mut event = owner_subthread(91, id, "hi");
+        if let InlineEvent::Guest { chat_title, .. } = &mut event {
+            *chat_title = Some(title.to_owned());
+        }
+        event
+    };
+    // Refused the second time, so the next message doesn't wait for it.
+    for kind in [
+        FailureKind::Uncertain,
+        FailureKind::Rejected,
+        FailureKind::Uncertain,
+    ] {
+        h.connector
+            .send_results
+            .lock()
+            .unwrap()
+            .push_back(Err(ConnectorError::new(kind, "no")));
+    }
+    h.relay.handle_inline(ask(5, "New thread")).await.unwrap();
+    h.relay
+        .handle_remote(ConnectorEvent::Health(ConnectorHealth::Ready))
+        .await
+        .unwrap();
+    h.relay.retry_pending().await.unwrap();
+    h.relay.handle_inline(ask(6, "Pricing")).await.unwrap();
+    let sends = h.connector.sends.lock().unwrap();
+    let ids: Vec<&str> = sends.iter().map(|s| s.request_id.as_str()).collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[0], ids[1], "the same header can't arrive twice");
+    assert_ne!(ids[1], ids[2], "another title is another header");
+}
+
+/// A question written while an earlier one from the same thread may still be on
+/// its way goes after it. Other threads don't wait.
+#[tokio::test]
+async fn a_later_question_waits_for_the_earlier_one() {
+    let h = harness();
+    network(&h, "grok");
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Uncertain, "timeout")));
+    for event in [
+        owner_subthread(91, 5, "first"),
+        owner_subthread(91, 6, "second"),
+        owner_subthread(92, 5, "elsewhere"),
+    ] {
+        h.relay.handle_inline(event).await.unwrap();
+    }
+    let sent = || -> Vec<&str> {
+        let sends = h.connector.sends.lock().unwrap();
+        let words = ["first", "second", "elsewhere"];
+        let word = |text: &str| words.into_iter().find(|word| text.contains(word));
+        sends.iter().filter_map(|send| word(&send.text)).collect()
+    };
+    assert_eq!(sent(), ["first", "elsewhere"]);
+    back(&h).await;
+    h.relay.retry_pending().await.unwrap();
+    assert_eq!(sent(), ["first", "elsewhere", "first", "second"]);
+}
+
+/// After a reconnect every thread is listened to again, also one whose answer
+/// is still due when the owner has written in the DM since.
+#[tokio::test]
+async fn a_message_in_the_dm_does_not_make_a_thread_forgotten() {
+    let h = harness();
+    network(&h, "muse");
+    send_and_echo(&h, owner_subthread(91, 5, "a question")).await;
+    h.relay
+        .handle_inline(owner_text(10, "something else"))
+        .await
+        .unwrap();
+    back(&h).await;
+    let root = h.store.kv_get("guest.thread:91").unwrap().unwrap();
+    assert_eq!(*h.connector.followed.lock().unwrap(), [root]);
+}
+
+/// Muse doesn't tell our request ids, so after a reconnect a message that may
+/// have arrived waits a moment for its copy. One that surely didn't goes now.
+#[tokio::test]
+async fn a_message_that_may_have_arrived_waits_for_its_copy() {
+    for (kind, waits) in [
+        (FailureKind::Uncertain, true),
+        (FailureKind::Transient, false),
+    ] {
+        let h = harness();
+        network(&h, "muse");
+        h.connector
+            .send_results
+            .lock()
+            .unwrap()
+            .push_back(Err(ConnectorError::new(kind, "closed")));
+        h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+        back(&h).await;
+        h.relay.retry_pending().await.unwrap();
+        let sends = h.connector.sends.lock().unwrap().len();
+        assert_eq!(sends, if waits { 1 } else { 2 }, "{kind:?}");
+        if waits {
+            // Its copy never came: it goes again.
+            h.store
+                .defer_send(&correlation_id("bot-1", 9), 1, 0)
+                .unwrap();
+            h.relay.retry_pending().await.unwrap();
+            assert_eq!(h.connector.sends.lock().unwrap().len(), 2);
+        }
+    }
+}
+
+/// Inline won't take a file (a picture too wide, say). That is said once, and
+/// neither the owner's own messages nor other answers wait for it.
+#[tokio::test]
+async fn a_file_inline_never_takes_holds_up_nobody() {
+    let h = harness();
+    network(&h, "muse");
+    let wide = || InlineError::new("api error: PHOTO_INVALID_DIMENSIONS");
+    let note = "couldn't be loaded here";
+    let due = |remote: &str| {
+        let key = file_key(remote, "chart");
+        let raw = h.store.kv_get(&key).unwrap().unwrap();
+        let mut row: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        row["next_at"] = 0.into();
+        h.store.kv_set(&key, &row.to_string()).unwrap();
+    };
+    // In a thread.
+    let asked = send_and_echo(&h, owner_subthread(91, 5, "a chart?")).await;
+    *h.inline.fail_next_post_in.lock().unwrap() = Some(wide());
+    let answer = RemoteMessage {
+        reply_to: Some(asked),
+        ..with_file(agent("a1", "", "r1"), "chart")
+    };
+    remote(&h, answer).await;
+    for _ in 0..2 {
+        due("a1");
+        *h.inline.fail_next_post_in.lock().unwrap() = Some(wide());
+        h.relay.retry_pending().await.unwrap();
+    }
+    assert!(guest_posts(&h).is_empty());
+    h.relay.retry_pending().await.unwrap();
+    let posts = guest_posts(&h);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].2.contains(note));
+
+    // In the owner's DM, with a message of theirs waiting behind it.
+    *h.inline.fail_next_file_post.lock().unwrap() = true;
+    remote(&h, with_file(agent("a2", "", "r1"), "chart")).await;
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Transient, "503")));
+    h.relay
+        .handle_inline(owner_text(10, "hello"))
+        .await
+        .unwrap();
+    h.store.pending_due_by(0).unwrap();
+    due("a2");
+    *h.inline.fail_next_file_post.lock().unwrap() = true;
+    h.relay.retry_pending().await.unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty(), "went out");
+    due("a2");
+    *h.inline.fail_next_file_post.lock().unwrap() = true;
+    h.relay.retry_pending().await.unwrap();
+    h.relay.retry_pending().await.unwrap();
+    let said = h.inline.texts();
+    assert_eq!(said.iter().filter(|text| text.contains(note)).count(), 1);
 }
