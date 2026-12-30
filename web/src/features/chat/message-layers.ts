@@ -13,7 +13,7 @@
 
 import type { ChatID } from "@inline/ids"
 import { signal, type ReadSignal } from "@inline/reactive"
-import { DialogController, PopoverController, type Rect } from "@inline/ui"
+import { DialogController, PopoverController, type Rect, visibleRect, withoutCovered } from "@inline/ui"
 import type { MessageTarget } from "@inline/view/features"
 import { touchFirst } from "../../app/touch"
 import { pickerFocus } from "../emoji/focus"
@@ -29,6 +29,12 @@ export const deleteConfirmText = {
 /** The Forward dialog's search field, once it is in the page. */
 const forwardSearchField = (): HTMLElement | null =>
   typeof document === "undefined" ? null : document.querySelector<HTMLElement>("input[data-forward-search]")
+
+/** Where a layer at the bottom of the window stands: above the home bar, and the keyboard once it is up. */
+const bottomEdge = (doc: Document): Rect => {
+  const seen = withoutCovered(visibleRect(doc), doc)
+  return { x: seen.x, y: seen.y + seen.height, width: seen.width, height: 0 }
+}
 
 export class MessageLayers {
   readonly picker: PopoverController
@@ -59,7 +65,7 @@ export class MessageLayers {
       role: "dialog",
       label: "Add reaction",
       // All emoji are as wide as a phone: there they stand at its bottom, not over the message.
-      anchor: () => (this.#pickerFull && touchFirst.peek() ? { x: 0, y: innerHeight, width: innerWidth, height: 0 } : this.#pickerAnchor),
+      anchor: () => (this.#pickerFull && touchFirst.peek() ? bottomEdge(document) : this.#pickerAnchor),
       initialFocus: pickerFocus(() => this.picker),
       onOpenChange: (open) => {
         if (open) return

@@ -6,7 +6,7 @@
 
 // Foundations
 export { type Clock, createManualClock, systemClock, Timer, type TimerHandle } from "./foundations/clock"
-export { directionOf, type Rect } from "./foundations/dom"
+export { directionOf, type Rect, visibleRect, withoutCovered } from "./foundations/dom"
 export { dismissTopLayer, hasOpenLayer } from "./foundations/dismiss"
 export { childId, createId } from "./foundations/id"
 export { placeLayer, trackLayer } from "./foundations/layer"
