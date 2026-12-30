@@ -3,13 +3,14 @@ import {
   type InProcessCore,
   type LinkRole,
   SIGN_OUT_SHUTDOWN_TIMEOUT_MS,
+  LOGS_TIMEOUT_MS,
   START_FAILURE,
   connectCore,
   inProcessCore,
   linkNames,
 } from "@inline/link"
 import { FakeCore, FakeDurable, type FakeTab, FakeWorld, RecordingUi } from "@inline/link/testing"
-import { Log } from "@inline/log"
+import { Log, LogRingBuffer } from "@inline/log"
 import { describe, expect, it } from "vitest"
 
 type ChatId = Extract<Intent, { kind: "sendText" }>["chatId"]
@@ -39,7 +40,7 @@ const open = (
   durable: FakeDurable,
   id: string,
   build = "2026-11-17.1",
-  options: { failStarts?: number } = {},
+  options: { failStarts?: number; logs?: LogRingBuffer } = {},
 ): Tab => {
   let failStarts = options.failStarts ?? 0
   const tab = world.tab(id)
@@ -65,7 +66,7 @@ const open = (
           cores.push(core)
           return core
         },
-        { log: quiet },
+        { log: quiet, ...(options.logs ? { logs: options.logs } : {}) },
       )
       handles.push(handle)
       return handle
@@ -108,6 +109,28 @@ describe("connectCore", () => {
     expect(b.ui.settledFor("t1")).toEqual(["accepted"])
     expect(a.ui.errors).toEqual([])
     expect(b.ui.errors).toEqual([])
+  })
+
+  it("gives a report the core's log from whichever tab asks, and goes on without it when the core hangs", async () => {
+    const world = new FakeWorld()
+    const durable = new FakeDurable()
+    const logs = new LogRingBuffer(10)
+    new Log("Core.Host", { sink: false, recordSinks: [logs] }).warn("intent.failed", { tx: "t1" })
+    const a = open(world, durable, "a", undefined, { logs })
+    const b = open(world, durable, "b")
+    expect(await a.linked.logs()).toBeUndefined()
+    await world.settle()
+    const line = { level: "warn", event: "intent.failed", fields: { tx: "t1" } }
+    expect(await a.linked.logs()).toMatchObject([line])
+    const asked = b.linked.logs()
+    await world.settle()
+    expect(await asked).toMatchObject([line])
+
+    a.handles[0]!.logs = () => new Promise(() => {})
+    const unanswered = [a.linked.logs(), b.linked.logs()]
+    await world.settle()
+    world.clock.advance(LOGS_TIMEOUT_MS)
+    expect(await Promise.all(unanswered)).toEqual([undefined, undefined])
   })
 
   it("two contexts starting at once end with exactly one leader", async () => {
@@ -379,6 +402,7 @@ describe("connectCore", () => {
           const inner = inProcessCore(() => new FakeCore(durable), { log: quiet })
           return {
             open: (contextId) => inner.open(contextId),
+            logs: () => inner.logs(),
             onExit: (listener) => inner.onExit(listener),
             shutdown: () => {
               state.shutdownStarted = true

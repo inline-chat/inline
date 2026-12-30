@@ -19,7 +19,7 @@
  */
 
 import type { UserID } from "@inline/ids"
-import type { Log } from "@inline/log"
+import type { Log, LogRecord } from "@inline/log"
 import {
   computed,
   createStoreClient,
@@ -82,7 +82,11 @@ export type RuntimePlatform = {
 /** Link roles (`LinkRole` from `@inline/link`), kept structural so the runtime does not import link. */
 export type CoreRole = "connecting" | "leader" | "follower" | "handoff" | "superseded" | "closed"
 
-type RoleSource = { readonly role?: CoreRole; onRole?(listener: (role: CoreRole) => void): () => void }
+type RoleSource = {
+  readonly role?: CoreRole
+  onRole?(listener: (role: CoreRole) => void): () => void
+  logs?(): Promise<readonly LogRecord[] | undefined>
+}
 
 /**
  * The boot snapshot at this start: none read; `provisional` while the first
@@ -223,6 +227,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   readonly openChats = new Map<string, OpenChatInfo>()
 
   readonly #options: AppRuntimeOptions<S>
+  /** The link to the account's core, while there is one. */
+  #linked: RoleSource | undefined
   readonly #role = signal<CoreRole | undefined>(undefined)
   readonly #signedOutReason = signal<SignedOutReason | undefined>(undefined)
   readonly #eraseIncomplete = signal(false)
@@ -463,9 +469,17 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     return this.#connectNow(userId)
   }
 
+  /** What the core logged, for a report. Undefined when nobody is signed in. */
+  async coreLogs(): Promise<readonly LogRecord[] | "noAnswer" | undefined> {
+    const linked = this.#linked
+    if (!linked?.logs) return undefined
+    return (await linked.logs()) ?? "noAnswer"
+  }
+
   #connectNow(userId: UserID): AccountConnection {
     const connection = this.#options.connect(userId)
     const source = connection.core as unknown as RoleSource
+    this.#linked = source
     let stopRole: (() => void) | undefined
     if (typeof source.onRole === "function") {
       this.#role.set(source.role)
@@ -478,6 +492,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       client: connection.client,
       close: () => {
         stopRole?.()
+        if (this.#linked === source) this.#linked = undefined
         stopRole = undefined
         this.#role.set(undefined)
         connection.close()

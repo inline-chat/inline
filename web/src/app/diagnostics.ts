@@ -19,9 +19,20 @@ export type DiagnosticsInput = {
   readonly panes?: readonly string[]
   readonly measures?: readonly RecordedMeasure[]
   readonly logs?: readonly LogRecord[]
+  /** What the core logged, in its worker. "noAnswer": it was asked and did not say. */
+  readonly coreLogs?: readonly LogRecord[] | "noAnswer" | undefined
   readonly userAgent?: string
   readonly now?: number
 }
+
+const lines = (records: readonly LogRecord[]) =>
+  records.map((record) => ({
+    t: record.timestamp,
+    level: record.level,
+    scope: record.scope,
+    event: record.event,
+    ...(record.fields ? { fields: record.fields } : {}),
+  }))
 
 /** Plain JSON text, newest log records last. */
 export const buildDiagnostics = (input: DiagnosticsInput): string => {
@@ -44,13 +55,8 @@ export const buildDiagnostics = (input: DiagnosticsInput): string => {
       : null,
     panes: input.panes ?? [],
     measures: input.measures ?? [],
-    logs: (input.logs ?? []).map((record) => ({
-      t: record.timestamp,
-      level: record.level,
-      scope: record.scope,
-      event: record.event,
-      ...(record.fields ? { fields: record.fields } : {}),
-    })),
+    logs: lines(input.logs ?? []),
+    ...(input.coreLogs ? { coreLogs: input.coreLogs === "noAnswer" ? "The core did not answer." : lines(input.coreLogs) } : {}),
   }
   return JSON.stringify(report, null, 2)
 }

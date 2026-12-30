@@ -8,7 +8,7 @@
  */
 
 import type { Command, CoreEndpoint, CoreMessage, CoreMessageListener } from "@inline/core-protocol"
-import { Log } from "@inline/log"
+import { Log, type LogRecord } from "@inline/log"
 import type { PortLike, PortMessageEvent } from "./platform"
 
 const WIRE = 1
@@ -17,10 +17,12 @@ type ToCore =
   | { lk: typeof WIRE; t: "open"; ctx: string }
   | { lk: typeof WIRE; t: "cmd"; ctx: string; command: Command }
   | { lk: typeof WIRE; t: "close"; ctx: string }
+  | { lk: typeof WIRE; t: "logs"; id: number }
   | { lk: typeof WIRE; t: "shutdown" }
 
 type FromCore =
   | { lk: typeof WIRE; t: "msg"; ctx: string; message: CoreMessage }
+  | { lk: typeof WIRE; t: "logs"; id: number; records: readonly LogRecord[] }
   | { lk: typeof WIRE; t: "down" }
   | { lk: typeof WIRE; t: "failed"; reason: string }
 
@@ -35,6 +37,8 @@ const isToCore = (value: unknown): value is ToCore => {
       return typeof value.ctx === "string"
     case "cmd":
       return typeof value.ctx === "string" && isRecord(value.command) && typeof value.command.kind === "string"
+    case "logs":
+      return typeof value.id === "number"
     case "shutdown":
       return true
     default:
@@ -47,6 +51,8 @@ const isFromCore = (value: unknown): value is FromCore => {
   switch (value.t) {
     case "msg":
       return typeof value.ctx === "string" && isRecord(value.message) && typeof value.message.kind === "string"
+    case "logs":
+      return typeof value.id === "number" && Array.isArray(value.records)
     case "down":
       return true
     case "failed":
@@ -60,6 +66,8 @@ const isFromCore = (value: unknown): value is FromCore => {
 export interface CoreHandle {
   /** One UI context's endpoint on this core. */
   open(contextId: string): CoreEndpoint
+  /** What the core has logged, for a report. Undefined when it is gone; a core that hangs never answers. */
+  logs(): Promise<readonly LogRecord[] | undefined>
   /** Called once if the core dies on its own (worker error, start failure). */
   onExit(listener: (reason: string) => void): () => void
   /** Closes every context and the core; resolves once the core reports it is down. */
@@ -83,8 +91,12 @@ export type CreateCore = () => CoreContexts
 // ---------------------------------------------------------------------------
 // Core side
 
+/** What a core keeps of its log: `LogRingBuffer`. */
+export type CoreLogs = { snapshot(): readonly LogRecord[] }
+
 export type ServeCoreOptions = {
   log?: Log
+  logs?: CoreLogs
 }
 
 export type ServedCore = {
@@ -167,6 +179,9 @@ export const serveCore = (port: PortLike, createCore: CreateCore, options: Serve
       case "close":
         closeContext(data.ctx)
         return
+      case "logs":
+        send({ lk: WIRE, t: "logs", id: data.id, records: options.logs?.snapshot() ?? [] })
+        return
       case "shutdown":
         void stop().then(() => {
           send({ lk: WIRE, t: "down" })
@@ -202,6 +217,8 @@ export const connectCarrier = (port: PortLike, options: ConnectCarrierOptions = 
   const contexts = new Map<string, Set<CoreMessageListener>>()
   const exitListeners = new Set<(reason: string) => void>()
   const downWaiters: (() => void)[] = []
+  const logWaiters = new Map<number, (records: readonly LogRecord[] | undefined) => void>()
+  let logRequests = 0
   let state: "running" | "shuttingDown" | "closed" = "running"
 
   const send = (message: ToCore) => {
@@ -219,6 +236,8 @@ export const connectCarrier = (port: PortLike, options: ConnectCarrierOptions = 
     port.removeEventListener("message", onMessage)
     contexts.clear()
     for (const resolve of downWaiters.splice(0)) resolve()
+    for (const resolve of logWaiters.values()) resolve(undefined)
+    logWaiters.clear()
     try {
       port.close?.()
     } finally {
@@ -255,6 +274,10 @@ export const connectCarrier = (port: PortLike, options: ConnectCarrierOptions = 
         }
         return
       }
+      case "logs":
+        logWaiters.get(data.id)?.(data.records)
+        logWaiters.delete(data.id)
+        return
       case "down":
         finish()
         return
@@ -297,6 +320,15 @@ export const connectCarrier = (port: PortLike, options: ConnectCarrierOptions = 
       return () => {
         exitListeners.delete(listener)
       }
+    },
+    logs() {
+      if (state === "closed") return Promise.resolve(undefined)
+      logRequests += 1
+      const id = logRequests
+      return new Promise((resolve) => {
+        logWaiters.set(id, resolve)
+        send({ lk: WIRE, t: "logs", id })
+      })
     },
     shutdown() {
       if (state === "closed") return Promise.resolve()
@@ -348,7 +380,7 @@ export type InProcessCore = CoreHandle & {
  * `StartCore` for a core in this same context: tests, and hosts where the
  * core already lives in the leader (an Electron utility process, for one).
  */
-export const inProcessCore = (createCore: CreateCore, options: { log?: Log } = {}): InProcessCore => {
+export const inProcessCore = (createCore: CreateCore, options: ServeCoreOptions = {}): InProcessCore => {
   const log = options.log ?? new Log("Link")
   const contexts = createCore()
   const exitListeners = new Set<(reason: string) => void>()
@@ -374,6 +406,7 @@ export const inProcessCore = (createCore: CreateCore, options: { log?: Log } = {
         exitListeners.delete(listener)
       }
     },
+    logs: () => Promise.resolve(state === "running" ? (options.logs?.snapshot() ?? []) : undefined),
     shutdown: close,
     terminate() {
       void close()

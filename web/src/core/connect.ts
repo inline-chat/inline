@@ -11,6 +11,7 @@ import {
   workerCore,
   type LinkedCore,
 } from "@inline/link"
+import type { Log } from "@inline/log"
 import { browserScheduler, createStoreClient, type StoreClient } from "@inline/reactive"
 import { trustedScriptUrl } from "../sw/trusted-script-url"
 import { BUILD_ID } from "./build"
@@ -32,11 +33,12 @@ const serverOrigin = () => {
   }
 }
 
-export const connectAccount = (userId: UserID): AccountConnection => {
+export const connectAccount = (userId: UserID, log?: Log): AccountConnection => {
   const core = connectCore({
     ...browserPlatform(),
     account: { origin: serverOrigin(), userId },
     buildId: BUILD_ID,
+    ...(log ? { log } : {}),
     startCore: workerCore(
       () => new Worker(trustedScriptUrl(coreWorkerUrl) as string | URL, { type: "module" }),
     ),

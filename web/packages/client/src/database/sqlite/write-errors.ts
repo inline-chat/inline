@@ -8,9 +8,12 @@
  * throwing leaves no such error; the storage estimate decides then.
  */
 
-import { Log } from "@inline/log"
+import { Log, type LogRecordSink } from "@inline/log"
 
 const log = new Log("Sqlite")
+
+/** SQLite's log is one for the worker, whatever account it opens: also write it to `sink`. */
+export const addSqliteLogSink = (sink: LogRecordSink): (() => void) => log.addRecordSink(sink)
 
 const SQLITE_IOERR = 10
 const SQLITE_FULL = 13

@@ -161,7 +161,9 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   })
 
   // Development only: a seeded demo account against a simulated server, no sign-in.
-  let connect: AccountConnector = connectAccount
+  // What the link says of itself (who leads, a core that stopped) goes into the diagnostics too.
+  const linkLog = new Log("Link", { recordSinks: [logs] })
+  let connect: AccountConnector = (userId) => connectAccount(userId, linkLog)
   let demoUserId: UserID | undefined
   // The labs build (tooling/vite.labs.config.ts) also enables it, so the whole
   // app can be checked in a production build; `bun run build` never does.
@@ -169,11 +171,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     const demo = readDemoParams(rememberedDemoSearch())
     if (demo) {
       const { connectDemoAccount } = await import("../core/demo/connect-demo")
-      let first: ReturnType<typeof connectDemoAccount> | undefined = connectDemoAccount(demo)
+      let first: ReturnType<typeof connectDemoAccount> | undefined = connectDemoAccount(demo, linkLog)
       demoUserId = first.userId
       Object.defineProperty(globalThis, "__inlineDemo", { configurable: true, get: () => first?.demo })
       connect = (userId) => {
-        const connection = first && first.userId === userId ? first : connectDemoAccount(demo)
+        const connection = first && first.userId === userId ? first : connectDemoAccount(demo, linkLog)
         first = undefined
         Object.defineProperty(globalThis, "__inlineDemo", { configurable: true, value: connection.demo })
         return connection
@@ -377,24 +379,22 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     notificationPrompt,
     applyUpdate: () => platform.updater.apply(),
     reload: () => location.reload(),
-    copyDiagnostics: async () => {
-      const session = runtime.app.session.peek()
-      const text = buildDiagnostics({
-        buildId: BUILD_ID,
-        phase: runtime.app.phase.peek().kind,
-        ...(session ? { status: session.status.peek(), core: session.coreResource.peek() } : {}),
-        role: runtime.role.peek(),
-        panes: session ? session.workspace.panes.peek().map((pane) => encodeDestination(pane.entries[pane.index]?.destination ?? { kind: "empty" })) : [],
-        measures: metrics.measures(),
-        logs: logs.snapshot(),
-        userAgent: navigator.userAgent,
+    copyDiagnostics: () => {
+      const text = runtime.coreLogs().then((coreLogs) => {
+        const session = runtime.app.session.peek()
+        return buildDiagnostics({
+          buildId: BUILD_ID,
+          phase: runtime.app.phase.peek().kind,
+          ...(session ? { status: session.status.peek(), core: session.coreResource.peek() } : {}),
+          role: runtime.role.peek(),
+          panes: session ? session.workspace.panes.peek().map((pane) => encodeDestination(pane.entries[pane.index]?.destination ?? { kind: "empty" })) : [],
+          measures: metrics.measures(),
+          logs: logs.snapshot(),
+          coreLogs,
+          userAgent: navigator.userAgent,
+        })
       })
-      try {
-        await navigator.clipboard.writeText(text)
-        return true
-      } catch {
-        return false
-      }
+      return services.copyText(text)
     },
     openExternal: (url) => void platform.links.openExternal(url),
     // The Clipboard API, or a selected textarea where it is refused (platform `writeClipboardText`, after tweb).

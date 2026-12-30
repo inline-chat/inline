@@ -162,6 +162,7 @@ describe("diagnostics", () => {
       panes: ["/c/5"],
       measures: [{ name: perfNames.coreReady, ms: 120 }],
       logs: [{ timestamp: 1, sequence: 0, level: "warn", scope: "App", event: "service worker" }],
+      coreLogs: [{ timestamp: 2, sequence: 0, level: "error", scope: "Core.Host.Account", event: "watch.failed", fields: { attempt: 2 } }],
       now: 0,
     })
     const report = JSON.parse(text) as Record<string, unknown>
@@ -170,7 +171,10 @@ describe("diagnostics", () => {
       app: { phase: "signedIn", status: "failed", role: "leader" },
       core: { phase: "failed", failure: "opfs-busy" },
       panes: ["/c/5"],
+      logs: [{ scope: "App" }],
+      coreLogs: [{ t: 2, level: "error", scope: "Core.Host.Account", event: "watch.failed", fields: { attempt: 2 } }],
     })
+    expect(JSON.parse(buildDiagnostics({ buildId: "b", phase: "signedIn", coreLogs: "noAnswer" }))).toMatchObject({ coreLogs: "The core did not answer." })
     expect(text).not.toContain("token")
   })
 })

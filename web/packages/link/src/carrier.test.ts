@@ -2,6 +2,7 @@ import type { Command, Intent } from "@inline/core-protocol"
 import type { PortLike } from "@inline/link"
 import { connectCarrier, serveCore } from "@inline/link"
 import { FakeCore, FakeDurable, RecordingUi } from "@inline/link/testing"
+import { Log, LogRingBuffer } from "@inline/log"
 import { describe, expect, it } from "vitest"
 
 type ChatId = Extract<Intent, { kind: "sendText" }>["chatId"]
@@ -29,6 +30,20 @@ const pair = () => {
 }
 
 describe("worker carrier", () => {
+  it("answers with what the core has logged, and with nothing once it is gone", async () => {
+    const ports = pair()
+    const logs = new LogRingBuffer(10)
+    const log = new Log("Core.Host", { sink: false, recordSinks: [logs] })
+    serveCore(ports.core, () => new FakeCore(new FakeDurable()), { logs })
+    const handle = connectCarrier(ports.ui)
+    log.withScope("Account").error("sync.failed", { error: new Error("timed out") })
+    expect(await handle.logs()).toMatchObject([{ level: "error", scope: "Core.Host.Account", event: "sync.failed", fields: { error: { message: "timed out" } } }])
+    const asked = handle.logs()
+    handle.terminate()
+    expect(await asked).toBeUndefined()
+    expect(await handle.logs()).toBeUndefined()
+  })
+
   it("round-trips commands and patches in order across a real port", async () => {
     const ports = pair()
     const durable = new FakeDurable()
