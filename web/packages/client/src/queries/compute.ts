@@ -14,6 +14,7 @@ import {
   type QueryDescriptor,
   type MessageRow,
   type MessageRowId,
+  type NewReaction,
   type ResourceValue,
   type Row,
   type RowKey,
@@ -98,6 +99,8 @@ export type QueryAccount = {
    * first. Absent: the account has no feed (the list stays empty).
    */
   newMessages?(since: number): readonly string[]
+  /** The `newReactions` feed after a subscription's start, oldest first. */
+  newReactions?(since: number): readonly NewReaction[]
   /**
    * A query needed these messages and they are not resident: the account
    * may read them from disk (once); their arrival recomputes the query.
@@ -140,7 +143,7 @@ export type SubscriptionFacts = {
   unreadBoundary?: MessageID
   /** The messages this `chatWindow` still wants, when its rows are also another window's and stay in memory. */
   keep?: { from?: MessageID; to?: MessageID }
-  /** For `newMessages`: the feed sequence the subscription started at. */
+  /** For `newMessages` and `newReactions`: the feed sequence the subscription started at. */
   since?: number
   /** For queries the host answers itself (media, search): the handle of their state. */
   handle?: number
@@ -353,6 +356,9 @@ export const computeQuery = (
     if (query.kind === "composeActions") {
       return { ...emptyList(), resource: { kind: "compose", activities: [] } }
     }
+    if (query.kind === "newReactions") {
+      return { ...emptyList(), resource: { kind: "newReactions", reactions: [] } }
+    }
     if (query.kind === "composeSuggestion") {
       return { rows: noRows, deps: emptyDeps(), resource: { kind: "composeSuggestion" } }
     }
@@ -432,6 +438,8 @@ export const computeQuery = (
       return sidebar(collect, account, query.mode, query.spaceId)
     case "newMessages":
       return newMessages(collect, account, facts)
+    case "newReactions":
+      return newReactions(collect, account, facts)
     case "chatWindow":
       return chatWindow(collect, account, query.chatId, facts)
     case "chatParticipants":
@@ -715,7 +723,6 @@ const newMessages = (
   account: QueryAccount,
   facts: SubscriptionFacts,
 ): QueryResult => {
-  const view = account.view
   const keys: RowKey[] = []
   const missing: string[] = []
   const answered = (key: string) => {
@@ -724,42 +731,54 @@ const newMessages = (
     else missing.push(key)
   }
   const feed = account.newMessages?.(facts.since ?? 0) ?? []
-  if (feed.length > 0) collect.deps.kinds.add(DbObjectKind.Dialog)
-  const dialogs =
-    feed.length > 0
-      ? new Map(view.all(DbObjectKind.Dialog).map((dialog) => [dialog.chatId, dialog]))
-      : new Map<ChatID, Dialog>()
+  const dialogs = dialogsByChat(collect, account, feed.length > 0)
   for (const messageKeyValue of feed) {
     const message = collect.message(messageKeyValue)
     if (!message) continue
     keys.push(collect.addMessage(account, message))
-    const chat = collect.chat(message.chatId)
-    const dialog = dialogs.get(message.chatId)
-    if (dialog) collect.add(dialogRowOf(dialog))
     if (message.replyToMsgId) answered(messageKey(message.chatId, message.replyToMsgId))
-    if (!chat) continue
-    collect.chatWithLast(account, chat)
-    if (chat.spaceId) addSpace(collect, view, chat.spaceId)
-    if (chat.parentChatId && chat.parentMessageId) answered(messageKey(chat.parentChatId, chat.parentMessageId))
-    addParentDialogs(collect, account, chat, dialogs)
+    const chat = addNotifiedChat(collect, account, message.chatId, dialogs)
+    if (chat?.parentChatId && chat.parentMessageId) answered(messageKey(chat.parentChatId, chat.parentMessageId))
   }
   if (missing.length > 0) account.wantMessages?.(missing)
   return collect.result(keys)
 }
 
-/** Every parent chat up to the root, with its dialog. */
-const addParentDialogs = (collect: Collector, account: QueryAccount, chat: Chat, dialogs: ReadonlyMap<ChatID, Dialog>) => {
-  const seen = new Set([chat.id])
-  let id = chat.parentChatId
-  while (id && !seen.has(id)) {
+/** The `newReactions` feed after the subscription's start (see `host/new-reactions.ts`). */
+const newReactions = (collect: Collector, account: QueryAccount, facts: SubscriptionFacts): QueryResult => {
+  const feed = account.newReactions?.(facts.since ?? 0) ?? []
+  const dialogs = dialogsByChat(collect, account, feed.length > 0)
+  const keys = new Set<RowKey>()
+  const reactions = feed.filter((reaction) => {
+    const message = collect.message(messageKey(reaction.chatId, reaction.messageId))
+    if (!message) return false
+    keys.add(collect.addMessage(account, message))
+    collect.addUser(reaction.userId)
+    addNotifiedChat(collect, account, reaction.chatId, dialogs)
+    return true
+  })
+  return collect.result([...keys], { kind: "newReactions", reactions })
+}
+
+const dialogsByChat = (collect: Collector, account: QueryAccount, needed: boolean): ReadonlyMap<ChatID, Dialog> => {
+  if (!needed) return new Map()
+  collect.deps.kinds.add(DbObjectKind.Dialog)
+  return new Map(account.view.all(DbObjectKind.Dialog).map((dialog) => [dialog.chatId, dialog]))
+}
+
+/** The chat a notification is for: its row, dialog and space, and every parent chat up to the root with its dialog. */
+const addNotifiedChat = (collect: Collector, account: QueryAccount, chatId: ChatID, dialogs: ReadonlyMap<ChatID, Dialog>): Chat | undefined => {
+  const seen = new Set<ChatID>()
+  for (let id: ChatID | undefined = chatId; id && !seen.has(id); id = collect.chat(id)?.parentChatId) {
     seen.add(id)
-    const parent = collect.chat(id)
-    if (!parent) return
-    collect.chatWithLast(account, parent)
     const dialog = dialogs.get(id)
     if (dialog) collect.add(dialogRowOf(dialog))
-    id = parent.parentChatId
+    const chat = collect.chat(id)
+    if (chat) collect.chatWithLast(account, chat)
   }
+  const chat = collect.chat(chatId)
+  if (chat?.spaceId) addSpace(collect, account.view, chat.spaceId)
+  return chat
 }
 
 const emptyWindow = (): WindowResource => ({

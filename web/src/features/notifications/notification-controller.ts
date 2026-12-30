@@ -19,12 +19,17 @@
  *   mentions: whether it is for the user is not known yet. The core asks for
  *   that message (`newMessages`), and the decision waits for it, at most
  *   `AUTHOR_WAIT_MS`. Only this one waits.
+ * - Reactions to the user's messages: the core's `newReactions` query, handled
+ *   the same way (Mac `scheduleReactionNotification`). One that is taken back
+ *   and given again does not notify again.
  * - Presentation: tag `messageNotificationTag(chatId, messageId)`, group
  *   `chatNotificationGroup(chatId)` (the Mac identifiers), title and body from
  *   `notificationContent`.
  * - Click: the platform focuses the window; this opens the chat at the message.
  * - Read: when the chat's read frontier reaches a shown message, its
  *   notification closes (Mac `NotificationSyncOps`: `messageId <= readUpTo`).
+ *   A reaction is to a message read long ago: its notification closes when the
+ *   chat is read further, or when the server counts no unseen reactions.
  *   An entry leaving the feed does not close anything.
  * - Deleted: its notification closes, told by the chat's last message going
  *   back behind it. The message's own row says nothing: it also leaves the
@@ -42,6 +47,7 @@ import {
   type ChatRow,
   type DialogRow,
   type MessageRow,
+  type NewReaction,
   type RowKey,
   type SpaceRow,
   type UserRow,
@@ -51,6 +57,7 @@ import {
   chatNotificationGroup,
   decideMessageNotification,
   messageNotificationTag,
+  resolveNotificationMode,
   type Capability,
   type ChatNotificationMode,
   type Clock,
@@ -62,7 +69,7 @@ import {
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { Destination, PaneState, Workspace } from "@inline/view"
 import { chatTitle, compareMessageIds, inheritedNotificationMode, messageNotificationFacts, type AccountSession } from "@inline/view/features"
-import { isCallTranscript, isNudge, isUrgentNudge, notificationContent } from "./content"
+import { isCallTranscript, isNudge, isUrgentNudge, notificationContent, reactionContent } from "./content"
 import { createViewingTracker, type ViewingChannel, type ViewingTracker } from "./viewing"
 
 /** Link roles (`LinkRole` from `@inline/link`; `AppRuntime.role` in `web/src/app`). */
@@ -83,10 +90,12 @@ export type NotificationSession = Pick<AccountSession, "userId" | "client" | "ch
 /**
  * Overrides for the notification settings. The chat's mode comes from its
  * dialog row (`notificationMode`, absent: follow the parent chat, then the account). Without the
- * others the Mac defaults apply (mode `all`, sound on).
+ * others the Mac defaults apply (mode `all`, reactions and sound on).
  */
 export type NotificationSettings = {
   readonly globalMode?: () => GlobalNotificationMode
+  /** Whether a reaction to one of the user's messages notifies. */
+  readonly reactions?: () => boolean
   /** Overrides the dialog's `notificationMode`. */
   readonly chatMode?: (chatId: ChatID) => ChatNotificationMode
   readonly soundEnabled?: () => boolean
@@ -159,7 +168,17 @@ const higher = (a: MessageID | undefined, b: MessageID | undefined): MessageID |
 
 const randomContextId = () => Math.random().toString(36).slice(2, 12)
 
-type OpenNotification = { readonly chatId: ChatID; readonly messageId: MessageID; /** The chat's last message has come this far. */ reached?: boolean }
+type OpenNotification = {
+  readonly chatId: ChatID
+  readonly messageId: MessageID
+  /** The chat's last message has come this far. */
+  reached?: boolean
+  /** For a reaction: how far the chat was read when it came, and whether the server has counted it as unseen. */
+  readonly reaction?: { readonly readMax: MessageID | undefined; counted?: boolean }
+}
+
+/** The Mac's identifier for a reaction's notification. */
+const reactionNotificationTag = ({ chatId, messageId, userId, emoji }: NewReaction) => `chat_${chatId}_reaction_${messageId}_${userId}_${emoji}`
 
 /** A message whose decision waits for the rows of the messages it answers. */
 type WaitingReply = { readonly key: RowKey; readonly missing: readonly string[] }
@@ -208,6 +227,9 @@ export const createNotificationController = (options: NotificationControllerOpti
 
   const dialogOf = (chatId: ChatID): DialogRow | undefined => untracked(() => dialogRowOf(chatId))
 
+  const chatModeOf = (chatId: ChatID): ChatNotificationMode =>
+    settings?.chatMode?.(chatId) ?? inheritedNotificationMode(chatId, (id) => peek<ChatRow>("chat", id), dialogOf)
+
   /** The highest read frontier known for a chat. Tracked when called tracked. */
   const readMaxOf = (chatId: ChatID): MessageID | undefined => {
     const fromDialog = dialogRowOf(chatId)?.readMaxId
@@ -247,7 +269,6 @@ export const createNotificationController = (options: NotificationControllerOpti
     // A reply to me, or a message in a reply thread anchored on my message.
     const authors = answeredBy(message).map(authorOf)
     const repliedToAuthor = answersMe || authors.includes(me) ? me : authors.find((author) => author !== undefined)
-    const chatMode = settings?.chatMode?.(chatId) ?? inheritedNotificationMode(chatId, (id) => peek<ChatRow>("chat", id), dialogOf)
     // `messageNotificationFacts` does not read `mentioned`, `silent` or the
     // dialog's mode yet; they are applied around it here.
     const facts = messageNotificationFacts({
@@ -258,7 +279,7 @@ export const createNotificationController = (options: NotificationControllerOpti
       dialog,
       viewingConversation: viewing.isViewing(chatId),
       nowMs: clock.now(),
-      chatMode,
+      chatMode: chatModeOf(chatId),
       ...(settings?.globalMode ? { globalMode: settings.globalMode() } : {}),
       ...(settings?.soundEnabled ? { soundEnabled: settings.soundEnabled() } : {}),
       ...(repliedToAuthor !== undefined ? { repliedToAuthor } : {}),
@@ -319,22 +340,24 @@ export const createNotificationController = (options: NotificationControllerOpti
     () => waiting.set([]),
   )
 
-  const show = (message: MessageRow, messageId: MessageID, decision: NotificationDecision & { notify: true }) => {
+  /** Show a notification about `message`: that it came, or (`reaction`) that somebody reacted to it. */
+  const show = (message: MessageRow, messageId: MessageID, decision: { readonly silent: boolean; readonly urgent: boolean }, reaction?: NewReaction) => {
     const notifications = options.notifications
     if (!notifications.available) return
     const chatId = message.chatId
-    const tag = messageNotificationTag(chatId, messageId)
+    const tag = reaction ? reactionNotificationTag(reaction) : messageNotificationTag(chatId, messageId)
     const chat = peek<ChatRow>("chat", chatId)
     const dialog = dialogOf(chatId)
-    const sender = peek<UserRow>("user", message.fromId)
-    const content = notificationContent({
+    const sender = peek<UserRow>("user", reaction?.userId ?? message.fromId)
+    const about = {
       message,
       sender,
       chat,
       space: chat?.spaceId ? peek<SpaceRow>("space", chat.spaceId) : undefined,
       isDirect: (dialog?.peerUserId ?? chat?.peerUserId) !== undefined,
       chatTitle: chatTitle(chat, undefined),
-    })
+    }
+    const content = reaction ? reactionContent({ ...about, emoji: reaction.emoji }) : notificationContent(about)
     const data: MessageNotificationData = { kind: "message", chatId, messageId, userId: me }
     const shown = notifications.show({
       tag,
@@ -347,10 +370,33 @@ export const createNotificationController = (options: NotificationControllerOpti
       data,
     })
     if (!shown) return
-    open.set(tag, { chatId, messageId })
+    open.set(tag, { chatId, messageId, ...(reaction ? { reaction: { readMax: untracked(() => readMaxOf(chatId)) } } : {}) })
     publishOpenChats()
     if (!decision.silent) options.onSound?.({ chatId, messageId, urgent: decision.urgent })
   }
+
+  const considerReaction = (reaction: NewReaction) => {
+    const { chatId, messageId } = reaction
+    const tag = reactionNotificationTag(reaction)
+    if (considered.has(tag)) return
+    const message = peek<MessageRow>("message", receivedMessageRowId(chatId, messageId))
+    if (!message) return
+    remember(tag)
+    if (!options.notifications.available || !isLeader() || settings?.reactions?.() === false) return
+    // Every mode but None, "only mentions" too, as on the Mac.
+    if (resolveNotificationMode(chatModeOf(chatId), settings?.globalMode?.() ?? "all") === "none") return
+    if (viewing.isViewing(chatId)) return
+    show(message, messageId, { silent: settings?.soundEnabled?.() === false, urgent: false }, reaction)
+  }
+
+  const reactions = session.client.subscribe({ kind: "newReactions" })
+  disposers.push(
+    () => reactions.unsubscribe(),
+    effect(() => {
+      const resource = reactions.resource.get()
+      if (resource?.kind === "newReactions") untracked(() => resource.reactions.forEach(considerReaction))
+    }),
+  )
 
   // The feed: each key once. A key whose row has not arrived yet is retried on the next change.
   let handled = new Set<RowKey>()
@@ -381,10 +427,15 @@ export const createNotificationController = (options: NotificationControllerOpti
         const readMax = readMaxOf(chatId)
         const chat = store.row("chat", chatId).get()
         const last = chat?.lastMessageId
+        const unseenReactions = dialogRowOf(chatId)?.unreadReactionsCount
         untracked(() => {
           for (const [tag, entry] of Array.from(open)) {
             if (entry.chatId !== chatId) continue
-            const read = readMax !== undefined && compareMessageIds(entry.messageId, readMax) <= 0
+            let read = readMax !== undefined && compareMessageIds(entry.messageId, readMax) <= 0
+            if (entry.reaction) {
+              if (unseenReactions) entry.reaction.counted = true
+              read = (entry.reaction.counted === true && unseenReactions === 0) || (read && readMax !== entry.reaction.readMax)
+            }
             const reached = last !== undefined && compareMessageIds(last, entry.messageId) >= 0
             if (reached) entry.reached = true
             // The chat ended with it or a later one, and no longer does.

@@ -10,7 +10,9 @@ import {
   type ChatRow,
   type DialogRow,
   type MessageRow,
+  type NewReaction,
   type QueryDescriptor,
+  type ResourceValue,
   type Row,
   type RowKey,
   type SubId,
@@ -93,7 +95,7 @@ export type Context = {
   deliver(parts: {
     rows?: readonly Row[]
     lists?: readonly { sub: SubId; keys: readonly RowKey[] }[]
-    windows?: readonly { sub: SubId; value: WindowResource }[]
+    windows?: readonly { sub: SubId; value: ResourceValue }[]
   }): Promise<void>
   keys(sub: SubId): RowKey[]
   /** Put dialogs and chats in the sidebar lists (inbox and all). */
@@ -108,6 +110,8 @@ export type Context = {
    * is subscribed.
    */
   arrive(chat: number, row: MessageRow, extraRows?: readonly Row[]): Promise<void>
+  /** The `newReactions` feed: these reactions, all of them, with the rows they come with. */
+  react(reactions: readonly NewReaction[], rows?: readonly Row[]): Promise<void>
 }
 
 export const setup = (options: { role?: CoreRole | undefined; residentChats?: number } = {}): Context => {
@@ -206,6 +210,10 @@ export const setup = (options: { role?: CoreRole | undefined; residentChats?: nu
       const window = [...live()].find(([, q]) => q.kind === "chatWindow" && q.chatId === cid(chat))
       if (window) lists.push({ sub: window[0], keys: [...context.keys(window[0]), rowKeyOf(row)] })
       await context.deliver({ rows: [...extraRows, row], lists })
+    },
+    async react(reactions, rows = []) {
+      const feed = sub((q) => q.kind === "newReactions")
+      await context.deliver({ rows, windows: [{ sub: feed, value: { kind: "newReactions", reactions: [...reactions] } }] })
     },
   }
   return context

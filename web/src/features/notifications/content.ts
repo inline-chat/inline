@@ -103,11 +103,23 @@ export const notificationContent = (input: NotificationContentInput): Notificati
   const sender = input.sender ? line(userDisplayName(input.sender), "Unknown") : "Unknown"
   const body = notificationBody(input.message)
   if (input.isDirect) return { title: sender, body }
-  const chatName = line(input.chatTitle ?? input.chat?.title ?? "", "New Message")
-  const spaceName = input.space ? line(input.space.name, "") : ""
-  const title = spaceName.length > 0 ? line(`${chatName} (${spaceName})`, chatName) : chatName
   return {
-    title,
+    title: threadTitle(input, "New Message"),
     body: previewText(`${sender}: ${body}`, { maxGraphemes: NOTIFICATION_BODY_GRAPHEMES, fallback: body }),
   }
+}
+
+/** The thread's title, with its space ("Design (Acme)"). */
+const threadTitle = (input: NotificationContentInput, fallback: string): string => {
+  const chatName = line(input.chatTitle ?? input.chat?.title ?? "", fallback)
+  const spaceName = input.space ? line(input.space.name, "") : ""
+  return spaceName.length > 0 ? line(`${chatName} (${spaceName})`, chatName) : chatName
+}
+
+/** A reaction to the user's `message`; `sender` gave it (Mac `reactionNotificationText`). */
+export const reactionContent = (input: NotificationContentInput & { readonly emoji: string }): NotificationContent => {
+  const name = input.sender ? line(userDisplayName(input.sender), "Someone") : "Someone"
+  const preview = previewText(input.message.text, { maxGraphemes: NOTIFICATION_BODY_GRAPHEMES })
+  const what = `${line(input.emoji, "")} ${preview.length > 0 ? `to "${preview}"` : "to your message"}`
+  return input.isDirect ? { title: name, body: `Reacted ${what}` } : { title: threadTitle(input, "Thread"), body: `${name} reacted ${what}` }
 }

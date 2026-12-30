@@ -26,6 +26,7 @@ import type {
   ComposeActionKind,
   ComposeResource,
   ComposeSuggestionResource,
+  NewReactionsResource,
   CountMessagesRequest,
   FindInChatRequestValue,
   FolderRow,
@@ -395,6 +396,14 @@ export type QueryDescriptor =
    */
   | { kind: "newMessages" }
   /**
+   * Reactions to the user's own messages that arrived live after the
+   * subscription started, for notifications (`NewReactionsResource`; the list
+   * carries the messages). Each comes with its message, who gave it, and the
+   * chat's rows as for `newMessages`, whose limits apply. One that is taken
+   * back leaves the resource.
+   */
+  | { kind: "newReactions" }
+  /**
    * A chat's direct participants: its group grants first (`userGroup` rows by
    * name), then its members (`member` rows by display name, then user ID),
    * each with its user row. Fetched from the server on first subscribe unless
@@ -626,6 +635,7 @@ export type ResourceValue =
   | ComposeResource
   | AgentWorkResource
   | ComposeSuggestionResource
+  | NewReactionsResource
   | SearchResource
   | ChatMediaResource
   | RemoteSearchResource

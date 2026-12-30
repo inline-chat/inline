@@ -6,7 +6,7 @@
 import { rowKeyOf, type DialogRow, type MessageRow } from "@inline/core-protocol"
 import { signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
-import { AUTHOR_WAIT_MS } from "./notification-controller"
+import { AUTHOR_WAIT_MS, type NotificationSettings } from "./notification-controller"
 import { PROMPT_DISMISSED_KEY } from "./permission"
 import { createViewingTracker, type ViewingChannel } from "./viewing"
 import {
@@ -554,6 +554,86 @@ describe("message notifications", () => {
     })
     await c.flush()
     expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 51), tag(5, 52)])
+  })
+})
+
+describe("reaction notifications", () => {
+  const mine = message(6, 40, "Ship it", { fromId: ME, out: true })
+  const team = (extra: Partial<DialogRow> = {}) => [ann, mine, chatRow(6, { title: "Team", lastMessageId: mid(40) }), dialogRow(6, { readMaxId: mid(40), ...extra })]
+  const liked = { chatId: cid(6), messageId: mid(40), userId: uid(1), emoji: "\u{1F44D}" }
+  const likedTag = "chat_6_reaction_40_1_\u{1F44D}"
+
+  it("shows one for a reaction to the user's message, and a click opens that message", async () => {
+    const c = setup()
+    c.attach()
+    await c.react([liked], team())
+    expect(c.fake.notifications.shown).toEqual([
+      {
+        tag: likedTag,
+        title: "Team",
+        body: 'Ann reacted \u{1F44D} to "Ship it"',
+        group: "chat_6",
+        silent: false,
+        urgent: false,
+        data: { kind: "message", chatId: "6", messageId: "40", userId: ME },
+      },
+    ])
+    c.fake.notifications.click(likedTag)
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId: cid(6), messageId: mid(40) })
+  })
+
+  it("follows the setting, the chat's mode, and what is on screen", async () => {
+    const shown = async (settings: NotificationSettings, dialog: Partial<DialogRow> = {}, viewing = false) => {
+      const c = setup()
+      c.attach({ settings })
+      if (viewing) c.session.workspace.open({ kind: "chat", chatId: cid(6) })
+      await c.react([liked], team(dialog))
+      return c.fake.notifications.shown.length === 1
+    }
+    expect(await shown({})).toBe(true)
+    expect(await shown({ reactions: () => false })).toBe(false)
+    expect(await shown({ globalMode: () => "none" })).toBe(false)
+    expect(await shown({ globalMode: () => "mentions" })).toBe(true)
+    expect(await shown({}, { notificationMode: "none" })).toBe(false)
+    expect(await shown({}, {}, true)).toBe(false)
+  })
+
+  it("shows in the leading tab only", async () => {
+    const c = setup({ role: "follower" })
+    c.attach()
+    await c.react([liked], team())
+    c.role.set("leader")
+    await c.react([liked])
+    expect(c.fake.notifications.shown).toEqual([])
+  })
+
+  it("does not show the same reaction twice when it is taken back and given again", async () => {
+    const c = setup()
+    c.attach()
+    await c.react([liked], team())
+    await c.react([])
+    await c.react([liked])
+    expect(c.fake.notifications.shown).toHaveLength(1)
+    await c.react([liked, { ...liked, emoji: "\u{1F389}" }])
+    expect(c.fake.notifications.shown).toHaveLength(2)
+  })
+
+  it("closes once the reactions are seen, here or elsewhere, though the message was read long ago", async () => {
+    const c = setup()
+    c.attach()
+    await c.react([liked], team({ unreadReactionsCount: 0 }))
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(40), unreadReactionsCount: 1 })] })
+    expect(c.fake.notifications.openTags()).toEqual([likedTag])
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(40), unreadReactionsCount: 0 })] })
+    expect(c.fake.notifications.openTags()).toEqual([])
+  })
+
+  it("closes when the chat is read further", async () => {
+    const c = setup()
+    c.attach()
+    await c.react([liked], team())
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(41) })] })
+    expect(c.fake.notifications.openTags()).toEqual([])
   })
 })
 

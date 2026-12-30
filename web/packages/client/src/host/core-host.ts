@@ -515,7 +515,7 @@ export class CoreHost {
           }
           if (change.feed) {
             for (const context of this.contexts) {
-              context.queries.invalidate((query) => query.kind === "newMessages")
+              context.queries.invalidate((query) => query.kind === "newMessages" || query.kind === "newReactions")
             }
           }
           this.scheduleFlush({ background: !change.messageKeys })
@@ -802,9 +802,9 @@ export class CoreHost {
 
   private open(context: HostContext, sub: SubId, query: QueryDescriptor) {
     const account = this.account
-    if (query.kind === "newMessages" && account) {
-      // The feed lists only what arrives after this point.
-      context.queries.setReady(sub, true, { since: account.feed.cursor })
+    if ((query.kind === "newMessages" || query.kind === "newReactions") && account) {
+      // The feeds list only what arrives after this point.
+      context.queries.setReady(sub, true, { since: (query.kind === "newMessages" ? account.feed : account.reactions).cursor })
       return
     }
     // Opening it tries again what could not be had before.

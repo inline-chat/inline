@@ -62,6 +62,7 @@ import type {
   CachedMediaUsage,
   ComposeActionKind,
   ComposeActivity,
+  NewReaction,
   CoreResource,
   MessageRow,
   QueryDescriptor,
@@ -97,6 +98,7 @@ import { draftFor } from "./drafts"
 import { MessageIdentity } from "./message-identity"
 import { MovedThreads } from "./moved-threads"
 import { NewMessageFeed } from "./new-messages"
+import { NewReactionFeed } from "./new-reactions"
 import { OverlayView, PendingOverlay } from "./overlay"
 import { HostSyncEngine, stalledSync } from "./sync-health"
 import { TrackedStore } from "./tracked-store"
@@ -176,7 +178,7 @@ export type AccountCoreOptions = {
   onResume: (tx: TxId) => IntentReport
   /**
    * Something queries read changed outside the replica's commits: an
-   * intent overlay on these messages, or the new-message feed.
+   * intent overlay on these messages, or a notification feed.
    */
   onDisplayChange?: (change: { messageKeys?: readonly string[]; feed?: boolean }) => void
   /** How long after the first ready publish the search backfill starts. Default 1000 ms. */
@@ -211,6 +213,7 @@ export class AccountCore implements QueryAccount {
   readonly view: ReplicaView
   /** Incoming messages that arrived live (the `newMessages` query). */
   readonly feed: NewMessageFeed
+  readonly reactions: NewReactionFeed
   /** The sync engine when the host built it (absent with `sync: false` or an injected engine). */
   readonly hostSync: HostSyncEngine | undefined
   readonly store: TrackedStore
@@ -269,6 +272,13 @@ export class AccountCore implements QueryAccount {
       autoHydrate: false,
       logger: options.logger.withScope("Database"),
     })
+    this.reactions = new NewReactionFeed({
+      userId: this.userId,
+      now,
+      message: (key) => this.db.get(this.db.ref(DbObjectKind.Message, key)),
+      hydrate: (keys) => options.track(this.db.hydrateObjects(DbObjectKind.Message, keys)),
+      onChange: () => options.onDisplayChange?.({ feed: true }),
+    })
     this.auth = new AuthStore({ persistence: "memory" })
     this.threads = new MovedThreads(this.db, now)
     const injectedSync = options.realtime?.sync
@@ -280,6 +290,7 @@ export class AccountCore implements QueryAccount {
             logger: options.logger.withScope("Sync"),
             onDelivered: (updates) => {
               this.feed.noteDelivered(updates)
+              this.reactions.noteDelivered(updates)
               this.compose.observe(updates)
               this.agentWork.observe(updates)
               this.suggestions.observe(updates)
@@ -1188,6 +1199,10 @@ export class AccountCore implements QueryAccount {
     return this.feed.since(since)
   }
 
+  newReactions(since: number): readonly NewReaction[] {
+    return this.reactions.since(since)
+  }
+
   /** Sync scopes that stopped retrying. */
   syncStalls(): SyncStall[] | undefined {
     const sync: SyncEngine | undefined = this.realtime.sync
@@ -1306,6 +1321,7 @@ export class AccountCore implements QueryAccount {
     this.stopping = true
     this.prefetch.stop()
     this.feed.stop()
+    this.reactions.stop()
     this.compose.stop()
     this.agentWork.stop()
     this.suggestions.stop()

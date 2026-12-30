@@ -46,8 +46,8 @@ export const attachMessageNotifications = (options: MessageNotificationsOptions)
     ...(options.role ? { role: options.role } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.contextId !== undefined ? { contextId: options.contextId } : {}),
-    // The account-wide mode (Settings > Notifications, or another device), unless the caller overrides it.
-    settings: { globalMode: () => account.notificationMode.peek(), ...options.settings },
+    // The account's settings (Settings > Notifications, or another device), unless the caller overrides them.
+    settings: { globalMode: () => account.notificationMode.peek(), reactions: () => account.reactionNotifications.peek(), ...options.settings },
     ...(options.onSound ? { onSound: options.onSound } : {}),
   })
   return () => {

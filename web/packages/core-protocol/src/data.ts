@@ -287,6 +287,20 @@ export type AgentWorkResource = {
   work: AgentWork[]
 }
 
+/** One person's emoji on one message. */
+export type NewReaction = {
+  chatId: ChatID
+  messageId: MessageID
+  userId: UserID
+  emoji: string
+}
+
+/** Reactions to the user's messages, oldest first, for a `newReactions` subscription. */
+export type NewReactionsResource = {
+  kind: "newReactions"
+  reactions: NewReaction[]
+}
+
 /** A bot's suggestion for this user's next message in one chat, for a `composeSuggestion` subscription. */
 export type ComposeSuggestionResource = {
   kind: "composeSuggestion"
