@@ -52,8 +52,12 @@ describe("VideoStream", () => {
     expect(s.asked()).toEqual(["stream"])
     s.element.loaded = 60
     s.element.dispatchEvent(new Event("progress"))
+    expect(s.asked()).toEqual(["stream", "opened"])
     s.element.dispatchEvent(new Event("ended"))
     expect(s.asked()).toEqual(["stream", "opened"])
+    // A newer link does not start it over.
+    s.answer("stream", { state: "absent", url: "https://media.test/newer" })
+    expect(s.state()).toEqual({ status: "ready", url: "https://media.test/v" })
     // The file came: what plays keeps its address, and the next time starts from the file.
     s.answer("opened", { state: "ready", blob })
     expect(s.state()).toEqual({ status: "ready", url: "https://media.test/v" })

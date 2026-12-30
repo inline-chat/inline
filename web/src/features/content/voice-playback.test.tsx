@@ -159,6 +159,19 @@ describe("VoicePlayback", () => {
     expect(playback.statusOf(a.key)).toBe("playing")
   })
 
+  it("does not take a link the server refused for a format it cannot play", () => {
+    const { playback, audios } = setup()
+    const play = (key: string, url: string) => {
+      const played = note(key, file(ready(url)).source)
+      playback.play(played)
+      Object.defineProperty(audios.at(-1)!, "error", { value: { code: 4 } })
+      audios.at(-1)!.fire("error")
+      return [playback.statusOf(played.key), playback.cannotPlay(played.key, undefined)]
+    }
+    expect(play("7:1", "https://media.test/a")).toEqual(["failed", false])
+    expect(play("7:2", "blob:b")).toEqual(["idle", true])
+  })
+
   it("plays one note at a time, in any pane, and goes on from where each was left", () => {
     const { playback, audios } = setup()
     const other = setup()
