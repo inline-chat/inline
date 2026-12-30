@@ -46,6 +46,13 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
   private var messageLabelBottomConstraint: NSLayoutConstraint?
   private var photoConstraints: [NSLayoutConstraint] = []
 
+  /// How many messages a forward in the composer holds; the preview shows the first.
+  var forwardCount = 1
+
+  private var forwardTitle: String {
+    forwardCount == 1 ? String(localized: "Forward Message") : String(localized: "Forward \(forwardCount) Messages")
+  }
+
   /// Header for `.pinnedInHeader`, such as "Pinned Message #2" when a chat has several pins.
   var pinnedHeaderTitle = "Pinned Message" {
     didSet {
@@ -533,7 +540,7 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
         "Edit Message"
 
       case .forwardingInCompose:
-        "Forward Message"
+        forwardTitle
 
       case .pinnedInHeader:
         pinnedHeaderTitle
@@ -584,7 +591,7 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
       case .editingInCompose:
         "Edit Message"
       case .forwardingInCompose:
-        "Forward Message"
+        forwardTitle
       case .pinnedInHeader:
         pinnedHeaderTitle
     }

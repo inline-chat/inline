@@ -87,9 +87,21 @@ final class VideoViewerController: NSWindowController, NSWindowDelegate {
 
   private let root = NSView()
   private let failureView = NSView()
+  private let replyButton = NSButton()
+  private let forwardButton = NSButton()
   private let shareButton = NSButton()
 
-  private var item: Item?
+  private var item: Item? {
+    didSet {
+      // Only a message that was sent can be answered or forwarded.
+      let isMessage = item?.message?.canReply == true
+      replyButton.isHidden = !isMessage
+      forwardButton.isHidden = !isMessage
+    }
+  }
+
+  /// The window the video was opened from, where its message is answered or forwarded.
+  private weak var sourceWindow: NSWindow?
   private var player: MediaVideoPlayer?
   private var playerView: AVPlayerView?
   private var overlay: VideoViewerOverlayView?
@@ -134,7 +146,7 @@ final class VideoViewerController: NSWindowController, NSWindowDelegate {
     root.layer?.backgroundColor = NSColor.black.cgColor
     window.contentView = root
     setupFailureView()
-    setupShareButton(in: window)
+    setupTitleBarButtons(in: window)
   }
 
   @available(*, unavailable)
@@ -165,20 +177,28 @@ final class VideoViewerController: NSWindowController, NSWindowDelegate {
     root.addSubview(failureView)
   }
 
-  private func setupShareButton(in window: NSWindow) {
-    shareButton.image = NSImage(
-      systemSymbolName: "square.and.arrow.up", accessibilityDescription: String(localized: "Share")
-    )
-    shareButton.imagePosition = .imageOnly
-    shareButton.isBordered = false
-    shareButton.toolTip = String(localized: "Share")
-    shareButton.target = self
-    shareButton.action = #selector(share)
+  /// Reply and Forward for a message's video, then Share.
+  private func setupTitleBarButtons(in window: NSWindow) {
+    let buttons = [
+      (replyButton, "arrowshape.turn.up.left", String(localized: "Reply"), #selector(reply)),
+      (forwardButton, "arrowshape.turn.up.right", String(localized: "Forward"), #selector(forward)),
+      (shareButton, "square.and.arrow.up", String(localized: "Share"), #selector(share)),
+    ]
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 12 + 28 * buttons.count, height: 28))
+    for (index, (button, symbol, title, action)) in buttons.enumerated() {
+      button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+      button.imagePosition = .imageOnly
+      button.isBordered = false
+      button.toolTip = title
+      button.target = self
+      button.action = action
+      button.frame = NSRect(x: 4 + 28 * index, y: 2, width: 28, height: 24)
+      button.autoresizingMask = [.minYMargin, .maxYMargin]
+      container.addSubview(button)
+    }
+    replyButton.isHidden = true
+    forwardButton.isHidden = true
     shareButton.isEnabled = false
-    let container = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 28))
-    shareButton.frame = NSRect(x: 4, y: 2, width: 28, height: 24)
-    shareButton.autoresizingMask = [.minYMargin, .maxYMargin]
-    container.addSubview(shareButton)
     let accessory = NSTitlebarAccessoryViewController()
     accessory.layoutAttribute = .trailing
     accessory.view = container
@@ -192,6 +212,7 @@ final class VideoViewerController: NSWindowController, NSWindowDelegate {
     if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible {
       panel.orderOut(nil)
     }
+    sourceWindow = source
     let isSame = item.map(newItem.isSameVideo(as:)) ?? false
     if isSame, !isInPictureInPicture, let player, !player.isFailed {
       present()
@@ -477,7 +498,20 @@ final class VideoViewerController: NSWindowController, NSWindowDelegate {
     InlineVideoPlayback.shared.resume(.viewer)
   }
 
-  // MARK: - Share
+  // MARK: - Reply, forward and share
+
+  /// The viewer closes for what goes on in the chat, as the gallery on the iPhone does.
+  @objc private func reply() {
+    guard let message = item?.message else { return }
+    finish()
+    MainWindowOpenCoordinator.shared.reply(to: message, from: sourceWindow)
+  }
+
+  @objc private func forward() {
+    guard let message = item?.message else { return }
+    finish()
+    MainWindowOpenCoordinator.shared.forward(message, from: sourceWindow)
+  }
 
   @objc private func share() {
     guard let localFile else { return }

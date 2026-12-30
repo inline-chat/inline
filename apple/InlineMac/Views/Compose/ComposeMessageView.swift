@@ -108,7 +108,7 @@ class ComposeMessageView: NSView {
 
   // MARK: - Public Methods
 
-  func update(with fullMessage: FullMessage, kind: Kind) {
+  func update(with fullMessage: FullMessage, kind: Kind, forwardCount: Int = 1) {
     self.kind = kind
 
     let embeddedKind: EmbeddedMessageView.Kind
@@ -121,6 +121,7 @@ class ComposeMessageView: NSView {
       embeddedKind = .forwardingInCompose
     }
 
+    messageView.forwardCount = forwardCount
     messageView.update(with: fullMessage, kind: embeddedKind)
   }
 

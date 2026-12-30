@@ -450,10 +450,12 @@ final class ChatInfoMediaGridController {
     for row in mediaMessages where row.video == nil {
       let url = row.id == media.id ? resolvedURL : directories.recordedURL(for: row)
       guard let url else { continue }
-      items.append(ChatInfoResourcePreview.Item(id: row.id, url: url, title: Self.title(for: row)))
+      items.append(ChatInfoResourcePreview.Item(id: row.id, url: url, title: Self.title(for: row), message: row.message))
     }
     if !items.contains(where: { $0.id == media.id }) {
-      items = [ChatInfoResourcePreview.Item(id: media.id, url: resolvedURL, title: Self.title(for: media))]
+      items = [ChatInfoResourcePreview.Item(
+        id: media.id, url: resolvedURL, title: Self.title(for: media), message: media.message
+      )]
     }
     ChatInfoResourcePreview.shared.present(items, selecting: media.id) { [weak self] id in
       self?.cell(for: id)

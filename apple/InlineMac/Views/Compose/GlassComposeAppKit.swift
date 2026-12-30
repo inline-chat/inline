@@ -2511,7 +2511,7 @@ class GlassComposeAppKit: NSView {
       // Update and show the reply view
       let resolvedChatId = sourceChatId ?? chatId ?? 0
       if let message = composedMessage(msgId, chatId: resolvedChatId) {
-        messageView.update(with: message, kind: kind)
+        messageView.update(with: message, kind: kind, forwardCount: state.forwardContext?.messageIds.count ?? 1)
         messageView.open(animated: animate)
         isMessageBarOpen = true
 

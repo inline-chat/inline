@@ -16,7 +16,9 @@ extension View {
     canGoBack: @escaping @MainActor () -> Bool,
     canGoForward: @escaping @MainActor () -> Bool,
     selectedPeer: @escaping @MainActor () -> Peer?,
-    isViewingChat: @escaping @MainActor (Peer) -> Bool
+    isViewingChat: @escaping @MainActor (Peer) -> Bool,
+    showChat: @escaping @MainActor (Peer) -> Void,
+    forwardMessages: @escaping @MainActor ([FullMessage]) -> Void
   ) -> some View {
     modifier(MainWindowRegistrationModifier(
       id: id,
@@ -31,7 +33,9 @@ extension View {
       canGoBack: canGoBack,
       canGoForward: canGoForward,
       selectedPeer: selectedPeer,
-      isViewingChat: isViewingChat
+      isViewingChat: isViewingChat,
+      showChat: showChat,
+      forwardMessages: forwardMessages
     ))
   }
 }
@@ -50,6 +54,8 @@ private struct MainWindowRegistrationModifier: ViewModifier {
   let canGoForward: @MainActor () -> Bool
   let selectedPeer: @MainActor () -> Peer?
   let isViewingChat: @MainActor (Peer) -> Bool
+  let showChat: @MainActor (Peer) -> Void
+  let forwardMessages: @MainActor ([FullMessage]) -> Void
 
   @Environment(\.appBridge) private var appBridge
 
@@ -75,6 +81,8 @@ private struct MainWindowRegistrationModifier: ViewModifier {
       toastPresenter: toastPresenter,
       selectedPeer: selectedPeer(),
       isViewingChat: isViewingChat,
+      showChat: showChat,
+      forwardMessages: forwardMessages,
       route: route,
       openCommandBar: openCommandBar,
       toggleCommandBar: toggleCommandBar,

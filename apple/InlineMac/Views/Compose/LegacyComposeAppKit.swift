@@ -1554,7 +1554,7 @@ class LegacyComposeAppKit: NSView {
       // Update and show the reply view
       let resolvedChatId = sourceChatId ?? chatId ?? 0
       if let message = try? FullMessage.get(messageId: msgId, chatId: resolvedChatId) {
-        messageView.update(with: message, kind: kind)
+        messageView.update(with: message, kind: kind, forwardCount: state.forwardContext?.messageIds.count ?? 1)
         messageView.open(animated: animate)
         isMessageBarOpen = true
 

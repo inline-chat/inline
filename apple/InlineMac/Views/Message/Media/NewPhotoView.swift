@@ -728,6 +728,12 @@ extension NewPhotoView: QuickLookSource {
   var quickLookItemID: AnyHashable {
     fullMessage.photoInfo?.id
   }
+
+  func makeQuickLookOverlay() -> NSView? {
+    let message = fullMessage.message
+    guard message.canReply, message.isSticker != true else { return nil }
+    return QuickLookMessageActionsView(message: { message }, window: window)
+  }
 }
 
 // MARK: - QLPreviewPanelDataSource

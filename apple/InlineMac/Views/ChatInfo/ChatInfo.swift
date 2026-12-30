@@ -1246,6 +1246,7 @@ private final class ChatInfoAvatarQuickLookPresenter: NSObject, ObservableObject
     panel.dataSource = self
     panel.delegate = self
     panel.reloadData()
+    panel.setOverlay(nil)
     setLargeFrame(for: panel)
     panel.makeKeyAndOrderFront(nil)
   }

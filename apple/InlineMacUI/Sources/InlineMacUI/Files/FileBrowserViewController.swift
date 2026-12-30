@@ -483,6 +483,7 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
             if let panel = QLPreviewPanel.shared() {
               panel.updateController()
               panel.dataSource = self
+              panel.setOverlay(nil)
               panel.reloadData()
               panel.makeKeyAndOrderFront(nil)
             }
