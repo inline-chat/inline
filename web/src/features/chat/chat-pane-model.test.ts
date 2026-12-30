@@ -443,6 +443,9 @@ describe("ChatPaneModel", () => {
     const lost = vi.spyOn(chat.timeline, "connectionLost")
     s.core.core({ connection: "waitingForNetwork" })
     await s.flush()
+    // With the chats on the device it is said once it has lasted a second.
+    s.time.advance(1_000)
+    await s.flush()
     expect(lost).toHaveBeenCalledOnce()
     expect(chat.subtitle.peek()).toEqual({ kind: "none" })
   })
@@ -464,6 +467,9 @@ describe("ChatPaneModel", () => {
     const chat = s.pane.current.peek()!
     expect(chat.subtitle.peek()).toEqual({ kind: "none" })
     s.core.core({ connection: "connecting" })
+    await s.flush()
+    // With the chats on the device it is said once it has lasted a second.
+    s.time.advance(1_000)
     await s.flush()
     expect(chat.subtitle.peek()).toEqual({ kind: "connection", state: "connecting" })
   })
