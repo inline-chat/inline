@@ -712,6 +712,8 @@ export class ShellModel {
             write: (state) => kept.writeNewThread(state),
             readPublic: () => kept.readNewThreadPublic(),
             writePublic: (on) => kept.writeNewThreadPublic(on),
+            readSilent: () => kept.readNewThreadSilent(),
+            writeSilent: (on) => kept.writeNewThreadSilent(on),
             onFlush: (flush) => unsavedWork.onFlush(flush),
           },
       })

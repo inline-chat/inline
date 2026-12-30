@@ -56,6 +56,18 @@ describe("what a composer held when the page closed", () => {
     expect(next.drafts.silent(cid(2)).peek()).toBe(false)
   })
 
+  it("is there at the next start for New Thread too: whether it is public and silent, each on its own", () => {
+    const storage = memoryStorage()
+    const { kept } = tab(storage)
+    kept.writeNewThreadSilent(true)
+    expect([tab(storage).kept.readNewThreadSilent(), tab(storage).kept.readNewThreadPublic()]).toEqual([true, false])
+    kept.writeNewThreadPublic(true)
+    kept.writeNewThreadSilent(false)
+    expect([tab(storage).kept.readNewThreadSilent(), tab(storage).kept.readNewThreadPublic()]).toEqual([false, true])
+    kept.writeNewThreadPublic(false)
+    expect(storage.getItem(KEPT_COMPOSERS_KEY)).toBeNull()
+  })
+
   it("is kept when the chat is left, so it holds back no reload; without storage it does", () => {
     const kept = tab(memoryStorage())
     const chat = kept.show(cid(1))

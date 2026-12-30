@@ -421,6 +421,7 @@ describe("New Thread after a reload", () => {
   const device = () => {
     let kept: string | undefined
     let isPublic = false
+    let isSilent = false
     const flushes = new Set<() => void>()
     const keeping = {
       read: () => (kept ? (JSON.parse(kept) as KeptNewThread) : undefined),
@@ -430,6 +431,8 @@ describe("New Thread after a reload", () => {
       },
       readPublic: () => isPublic,
       writePublic: (on: boolean) => void (isPublic = on),
+      readSilent: () => isSilent,
+      writeSilent: (on: boolean) => void (isSilent = on),
       onFlush: (flush: () => void) => {
         flushes.add(flush)
         return () => flushes.delete(flush)
@@ -513,6 +516,20 @@ describe("New Thread after a reload", () => {
     // One at Home never is.
     thread.choose(undefined)
     expect(thread.isPublic.peek()).toBe(false)
+  })
+
+  it("still sends silently, once that was chosen, until it is turned off", async () => {
+    const page = device()
+    page.open()
+    thread.composerOptions(() => {}).silent!.set(true)
+    const composer = page.open()
+    expect(thread.silent.peek()).toBe(true)
+    composer.insertText("Launch")
+    await finish(composer.send())
+    expect(h.core.intentsOf("sendText")).toMatchObject([{ text: "Launch", silent: true }])
+    thread.composerOptions(() => {}).silent!.set(false)
+    page.open()
+    expect(thread.silent.peek()).toBe(false)
   })
 
   it("keeps the words of a message on its way until it is made", async () => {

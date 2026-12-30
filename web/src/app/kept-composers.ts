@@ -21,6 +21,8 @@ type Kept = {
   readonly newThread?: unknown
   /** The last thread made in a space was open to everyone in it. */
   readonly newThreadPublic?: boolean
+  /** New threads are sent silently. */
+  readonly newThreadSilent?: boolean
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -92,6 +94,14 @@ export class KeptComposers implements ComposerStates {
     this.#write({ ...this.#read(), newThreadPublic: on })
   }
 
+  readNewThreadSilent(): boolean {
+    return this.#read().newThreadSilent === true
+  }
+
+  writeNewThreadSilent(on: boolean): void {
+    this.#write({ ...this.#read(), newThreadSilent: on })
+  }
+
   /** The account ended here: what is kept goes, and a composer closing after this writes nothing back. */
   erase(): void {
     this.#ended = true
@@ -106,7 +116,12 @@ export class KeptComposers implements ComposerStates {
       if (!text) return { chats: {} }
       const value: unknown = JSON.parse(text)
       if (isRecord(value) && value.version === VERSION && value.user === this.userId && isRecord(value.chats)) {
-        return { chats: value.chats, newThread: value.newThread, newThreadPublic: value.newThreadPublic === true }
+        return {
+          chats: value.chats,
+          newThread: value.newThread,
+          newThreadPublic: value.newThreadPublic === true,
+          newThreadSilent: value.newThreadSilent === true,
+        }
       }
     } catch {
       // Damaged: removed below.
@@ -115,12 +130,19 @@ export class KeptComposers implements ComposerStates {
     return { chats: {} }
   }
 
-  #write({ chats, newThread, newThreadPublic }: Kept): boolean {
+  #write({ chats, newThread, newThreadPublic, newThreadSilent }: Kept): boolean {
     if (this.#ended || !this.storage) return false
     try {
-      if (Object.keys(chats).length === 0 && newThread === undefined && !newThreadPublic) this.storage.removeItem(KEPT_COMPOSERS_KEY)
+      if (Object.keys(chats).length === 0 && newThread === undefined && !newThreadPublic && !newThreadSilent) this.storage.removeItem(KEPT_COMPOSERS_KEY)
       else {
-        const kept = { version: VERSION, user: this.userId, chats, newThread, ...(newThreadPublic ? { newThreadPublic } : {}) }
+        const kept = {
+          version: VERSION,
+          user: this.userId,
+          chats,
+          newThread,
+          ...(newThreadPublic ? { newThreadPublic } : {}),
+          ...(newThreadSilent ? { newThreadSilent } : {}),
+        }
         this.storage.setItem(KEPT_COMPOSERS_KEY, JSON.stringify(kept))
       }
       return true

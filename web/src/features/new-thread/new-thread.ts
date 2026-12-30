@@ -55,6 +55,9 @@ export type NewThreadKeeping = {
   /** Whether the last thread in a space was open to everyone in it. */
   readPublic(): boolean
   writePublic(on: boolean): void
+  /** "Send as Silent", as it was left. */
+  readSilent(): boolean
+  writeSilent(on: boolean): void
   /** Call this when the page may be going away. */
   onFlush(flush: () => void): Dispose
 }
@@ -106,7 +109,7 @@ export class NewThread {
   readonly #mentioned = signal<Mentioned>(nobody, { equals: plainEqual })
   /** The names of who is in besides the viewer: the people picked, then who is mentioned. */
   readonly names: ReadSignal<readonly string[]>
-  /** "Send as Silent". */
+  /** "Send as Silent". Kept as it was for the next one, as on the Mac. */
   readonly silent = signal(false)
   readonly #chatText = createChatText()
   /** Made at the first `@`: they ask the core for people. */
@@ -209,6 +212,7 @@ export class NewThread {
 
   #restore(keeping: NewThreadKeeping): void {
     this.#public.set(keeping.readPublic())
+    this.silent.set(keeping.readSilent())
     const kept = (this.#kept = keeping.read())
     if (kept) {
       if (kept.text.trim() !== "") {
@@ -288,6 +292,11 @@ export class NewThread {
     this.keeping?.writePublic(on)
   }
 
+  setSilent(on: boolean): void {
+    this.silent.set(on)
+    this.keeping?.writeSilent(on)
+  }
+
   #readMentions(): void {
     this.#mentioned.set(this.#draft ? mentionedIn(this.#draft.entities as readonly Entity[] | undefined) : nobody)
   }
@@ -341,7 +350,7 @@ export class NewThread {
     let open: () => Promise<Opened | Refused>
     const base: NewThreadComposerOptions = {
       chatText: this.#chatText,
-      silent: { value: this.silent, set: (on) => this.silent.set(on) },
+      silent: { value: this.silent, set: (on) => this.setSilent(on) },
       errorText: (reason) => (reason.includes(" ") ? reason : sendErrorText(reason)),
       // Kept in memory only, and `#give` and the names go by it.
       draftDebounceMs: 0,
