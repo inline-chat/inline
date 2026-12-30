@@ -63,11 +63,18 @@ public struct CloudMessageSearchScope: Sendable, Hashable {
   /// Only chats outside spaces.
   public var homeOnly: Bool
   public var includeArchived: Bool
+  public var filters: MessageSearchFilters
 
-  public init(spaceId: Int64? = nil, homeOnly: Bool = false, includeArchived: Bool = true) {
+  public init(
+    spaceId: Int64? = nil,
+    homeOnly: Bool = false,
+    includeArchived: Bool = true,
+    filters: MessageSearchFilters = MessageSearchFilters()
+  ) {
     self.spaceId = spaceId
     self.homeOnly = homeOnly
     self.includeArchived = includeArchived
+    self.filters = filters
   }
 }
 
@@ -91,6 +98,7 @@ public enum CloudMessageSearch {
       spaceID: scope.spaceId,
       homeOnly: scope.spaceId == nil && scope.homeOnly,
       includeArchived: scope.includeArchived,
+      filters: scope.filters,
       cursor: cursor,
       limit: pageLimit
     )

@@ -117,6 +117,7 @@ public actor InlineRPCClient {
     spaceID: Int64?,
     homeOnly: Bool,
     includeArchived: Bool,
+    filters: MessageSearchFilters = MessageSearchFilters(),
     cursor: String?,
     limit: Int32
   ) async throws -> InlineProtocol.SearchMessagesGlobalResult {
@@ -127,6 +128,7 @@ public actor InlineRPCClient {
         if let spaceID { $0.spaceID = spaceID }
         if homeOnly { $0.homeOnly = true }
         $0.includeArchived = includeArchived
+        filters.apply(to: &$0)
         if let cursor { $0.cursor = cursor }
         $0.limit = limit
       })

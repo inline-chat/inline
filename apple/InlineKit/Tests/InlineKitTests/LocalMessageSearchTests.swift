@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import struct InlineProtocol.SearchMessagesGlobalInput
 import Testing
 
 @testable import InlineKit
@@ -115,6 +116,60 @@ struct LocalMessageSearchTests {
       options: LocalMessageSearchOptions(spaceId: spaceId, limit: 10)
     )
     #expect(spaceResults.map(\.chatId) == [chatId])
+  }
+
+  @Test("search applies sender, chat, type and date filters")
+  func searchAppliesFilters() async throws {
+    let (queue, appDatabase) = try makeInMemoryDB()
+    let day = Date(timeIntervalSince1970: 1_780_000_000)
+
+    try await queue.write { db in
+      try seedBase(db)
+      try User(id: 2, email: nil, firstName: "Sam").save(db)
+      try seedChat(db, id: otherChatId, title: "Other Thread", spaceId: nil)
+      for id in 1 ... 5 as ClosedRange<Int64> {
+        try seedMessage(db, chatId: id == 5 ? otherChatId : chatId, messageId: id, text: "filtered keyword")
+      }
+      try db.execute(sql: "UPDATE message SET date = ?, fromId = 1", arguments: [day])
+      try db.execute(sql: "UPDATE message SET fromId = 2 WHERE messageId = 2")
+      try db.execute(sql: "UPDATE message SET hasLink = 1 WHERE messageId = 3")
+      try db.execute(
+        sql: "UPDATE message SET date = ? WHERE messageId = 4", arguments: [day.addingTimeInterval(86_400)]
+      )
+    }
+
+    func found(_ filters: MessageSearchFilters) async throws -> Set<Int64> {
+      let results = try await LocalMessageSearch.search(
+        db: appDatabase, query: "keyword", options: LocalMessageSearchOptions(limit: 10, filters: filters)
+      )
+      return Set(results.map(\.messageId))
+    }
+
+    #expect(try await found(MessageSearchFilters()) == [1, 2, 3, 4, 5])
+    #expect(try await found(MessageSearchFilters(fromUserId: 2)) == [2])
+    #expect(try await found(MessageSearchFilters(peer: .thread(id: otherChatId))) == [5])
+    #expect(try await found(MessageSearchFilters(kind: .links)) == [3])
+    #expect(try await found(MessageSearchFilters(kind: .files)).isEmpty)
+    #expect(try await found(MessageSearchFilters(since: day.addingTimeInterval(3_600))) == [4])
+    #expect(try await found(MessageSearchFilters(before: day.addingTimeInterval(3_600))) == [1, 2, 3, 5])
+    #expect(try await found(MessageSearchFilters(fromUserId: 1, before: day)).isEmpty)
+  }
+
+  @Test("the account-wide search is asked for the same filters")
+  func requestCarriesFilters() {
+    var input = SearchMessagesGlobalInput()
+    MessageSearchFilters().apply(to: &input)
+    #expect(input == SearchMessagesGlobalInput())
+
+    let day = Date(timeIntervalSince1970: 1_780_000_000)
+    MessageSearchFilters(
+      peer: .thread(id: chatId), fromUserId: 2, kind: .files, since: day, before: day.addingTimeInterval(86_400)
+    ).apply(to: &input)
+    #expect(input.peerID == Peer.thread(id: chatId).toInputPeer())
+    #expect(input.fromUserID == 2)
+    #expect(input.filter == .filterDocuments)
+    #expect(input.minDate == 1_780_000_000)
+    #expect(input.maxDate == 1_780_086_399)
   }
 
   @Test("search excludes retained cache outside the active account catalog")
