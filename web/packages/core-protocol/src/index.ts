@@ -117,6 +117,12 @@ export type UserRow = {
   photoTransparent?: boolean
   /** IANA time zone, when the user shares it. */
   timeZone?: string
+  /**
+   * A bot the viewer may not message: it was deleted, or its owner has not
+   * shared it. Absent also while nobody knows. Asked for while the bot's
+   * direct chat is shown (`chat`), whose rows then have the owner's too.
+   */
+  noAccess?: { ownerUserId?: UserID; deleted?: true }
 }
 
 export type SpaceRow = {

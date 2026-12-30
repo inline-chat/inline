@@ -62,6 +62,7 @@ import { AgentChanges, AgentControls } from "./agent-controls"
 import { AgentControlsRow } from "./AgentControls"
 import { AgentRunButton } from "./AgentRunButton"
 import { createChatComposer } from "./chat-composer"
+import { BotNoAccess, botNoAccessNotice } from "./BotNoAccess"
 import { ChatContent } from "./chat-content"
 import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
@@ -352,10 +353,16 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       }),
   )
   createModel(() => ({ dispose: shell.registerFind(paneId, find, () => surface.element()) }))
+  // A bot the viewer may not message has a notice instead of the composer, whose draft and files stay.
+  const userRow = (userId: UserID) => session.client.store.row("user", userId).get() as UserRow | undefined
+  const noAccess = () => {
+    const { peerUserId } = chat.header.get()
+    return peerUserId === undefined ? undefined : botNoAccessNotice(userRow(peerUserId), userRow)
+  }
   // Selecting messages (Select in a message's menu), over the message area below.
   const selecting = signal<MessageSelection | undefined>(undefined)
   // Files dragged over the pane go to this chat's attachments, also while editing (the Mac's rule).
-  const drop = createModel(() => new DropTarget({ onFiles: (files) => attachments.add(files) }))
+  const drop = createModel(() => new DropTarget({ onFiles: (files) => attachments.add(files), takes: () => untracked(noAccess) === undefined }))
   // The message area: the media layer's visibility hints watch the timeline's scroll container, and the
   // toasts sit in its inline-end, block-end corner, above the composer. Parts attach parent first, so
   // the scroll container may not be attached yet: it is in the subtree (and in the document) by now.
@@ -573,26 +580,33 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           keyed
           fallback={
             <div {...sx(styles.composerInset, services.appearance.centeredChats.get() && styles.composerCentered)}>
-              <ComposerView
-                model={composer.model}
-                spellcheck={services.preferences.spellCheck.get()}
-                placeholder={placeholder()}
-                attachments={attachments}
-                thumbnail={(message) => <MessageThumbnail message={message()} env={content.env} />}
-                trailing={<ComposerEmojiButton controller={emojiPicker} style={styles.emojiButton} />}
-                suggestion={<SuggestedMessage session={session} chatId={chat.chatId} model={composer.model} />}
-                below={<AgentControlsRow controls={agentControls} session={session} focusComposer={() => composer.model.focus()} />}
-                beside={
-                  <AgentRunButton
-                    session={session}
-                    chat={chat.model}
-                    composer={composer.model.composer}
-                    focusComposer={() => composer.model.focus()}
-                    toast={(toast) => void shell.toasts.show({ duration: 4000, ...toast })}
-                    openExternal={services.openExternal}
+              <Show
+                when={noAccess()}
+                fallback={
+                  <ComposerView
+                    model={composer.model}
+                    spellcheck={services.preferences.spellCheck.get()}
+                    placeholder={placeholder()}
+                    attachments={attachments}
+                    thumbnail={(message) => <MessageThumbnail message={message()} env={content.env} />}
+                    trailing={<ComposerEmojiButton controller={emojiPicker} style={styles.emojiButton} />}
+                    suggestion={<SuggestedMessage session={session} chatId={chat.chatId} model={composer.model} />}
+                    below={<AgentControlsRow controls={agentControls} session={session} focusComposer={() => composer.model.focus()} />}
+                    beside={
+                      <AgentRunButton
+                        session={session}
+                        chat={chat.model}
+                        composer={composer.model.composer}
+                        focusComposer={() => composer.model.focus()}
+                        toast={(toast) => void shell.toasts.show({ duration: 4000, ...toast })}
+                        openExternal={services.openExternal}
+                      />
+                    }
                   />
                 }
-              />
+              >
+                {(notice) => <BotNoAccess notice={notice()} onMessage={(userId) => void openPerson(session, userId)} />}
+              </Show>
             </div>
           }
         >

@@ -36,6 +36,7 @@ import {
   type Dialog,
   type Message,
   type MessageDraft,
+  type User,
 } from "../database/models"
 import type { ReplicaView } from "./view"
 import {
@@ -111,6 +112,8 @@ export type QueryAccount = {
   wantMessages?(keys: readonly string[]): void
   /** A chat is on screen, stored or not: read it from the server once per session (pinned messages, title). */
   wantChat?(chatId: ChatID): void
+  /** A bot's direct chat is on screen: ask whether the viewer may message it (`User.noAccess`), and who owns it. */
+  wantBotAccess?(bot: User): void
   /** A chat's participants, or a space's members or groups, are listed: fetch what the device does not hold, or may hold an old copy of. */
   wantRoster?(scope: RosterScope, id: string): void
   /** Fetch state of such a list. */
@@ -420,6 +423,14 @@ export const computeQuery = (
       collect.needs(DbObjectKind.Dialog, dialogId)
       const dialog = view.get(DbObjectKind.Dialog, dialogId)
       if (dialog) collect.add(dialogRowOf(dialog))
+      if (chat.peerUserId) {
+        collect.addUser(chat.peerUserId)
+        const peer = view.get(DbObjectKind.User, chat.peerUserId)
+        if (peer?.bot) {
+          account.wantBotAccess?.(peer)
+          collect.addUser(peer.noAccess?.ownerUserId)
+        }
+      }
       // Where it lives, for the header's second line: a chat opened from a search or a link is in no sidebar.
       if (chat.spaceId) addSpace(collect, view, chat.spaceId)
       if (chat.parentChatId) addParent(collect, account, chat.parentChatId)

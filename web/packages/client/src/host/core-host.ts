@@ -824,7 +824,10 @@ export class CoreHost {
       return
     }
     // Opening it tries again what could not be had before.
-    if (account && query.kind === "chat") account.retryChat(query.chatId)
+    if (account && query.kind === "chat") {
+      account.retryChat(query.chatId)
+      account.reopenBotChat(query.chatId)
+    }
     if (account && query.kind === "chatParticipants") account.retryRoster("chat", query.chatId)
     if (account && query.kind === "spaceMembers") account.retryRoster("space", query.spaceId)
     if (account && query.kind === "userGroups") account.retryRoster("groups", query.spaceId)

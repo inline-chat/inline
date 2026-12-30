@@ -6,6 +6,7 @@
  * suggests what to write next.
  */
 import {
+  AgentAccess,
   AgentAttentionKind,
   AgentRunState,
   AgentSession,
@@ -35,15 +36,39 @@ export type DemoAgentTurnHost = {
 export class DemoAgentTurn {
   private runState = AgentRunState.WORKING
   private revision = 1n
+  /** Whose the agent is, when it is not the account's. */
+  private owner: bigint | undefined
   private readonly startedAt: bigint
 
   constructor(private readonly host: DemoAgentTurnHost) {
     this.startedAt = BigInt(host.now())
   }
 
+  /** Give the agent to somebody who has not shared it, or back to the account. */
+  setOwner(owner: bigint | undefined) {
+    this.owner = owner
+    const { agentUserId, selfUserId } = this.host.account
+    this.revision += 1n
+    this.host.push([
+      Update.create({ update: { oneofKind: "agentGrant", agentGrant: { botUserId: agentUserId, userId: selfUserId, revision: this.revision } } }),
+    ])
+  }
+
   /** The agent calls; undefined for every other one. */
   handle(input: RpcCall["input"]): RpcOutcome | undefined {
     switch (input.oneofKind) {
+      case "getAgentAccess": {
+        const access = input.getAgentAccess.botUserIds.map((botUserId) => {
+          const ownerUserId = botUserId === this.host.account.agentUserId ? this.owner : undefined
+          return AgentAccess.create({
+            botUserId,
+            isOwner: ownerUserId === undefined,
+            ownerUserId: ownerUserId ?? this.host.account.selfUserId,
+            canMessage: ownerUserId === undefined,
+          })
+        })
+        return { result: { oneofKind: "getAgentAccess", getAgentAccess: { isOwner: false, operations: [], access } } }
+      }
       case "getAgentSessionStates": {
         const chatId = inputPeerChatId(input.getAgentSessionStates.peerId)
         const sessions = chatId !== undefined && chatId === this.host.account.agentAtWork ? [this.session(chatId)] : []

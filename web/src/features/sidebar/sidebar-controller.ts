@@ -1108,7 +1108,10 @@ export class SidebarController {
     }
     const detachFiles = attachFileDrop(element, {
       keyAt: (target) => this.#keyFromTarget(target),
-      takes: (key) => this.#callbacks.onFiles !== undefined && this.model.item(key).peek() !== undefined,
+      takes: (key) => {
+        const item = this.model.item(key).peek()
+        return this.#callbacks.onFiles !== undefined && item !== undefined && !item.noAccess
+      },
       openFolder: (key) => {
         if (this.model.folder(key).peek()) this.model.setExpanded(key, true)
       },

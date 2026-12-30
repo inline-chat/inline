@@ -19,6 +19,7 @@ import {
   type MessageKey,
   type PendingTransaction,
   type Space,
+  type User,
 } from "../database/models"
 import { DbQueryPlanType } from "../database/types"
 import type { InlinePersistenceStore } from "../database/persistence"
@@ -92,9 +93,10 @@ import { HostMedia, nameForType } from "./media"
 import { HostSearch } from "./search"
 import { sendComposeAction } from "../realtime/transactions/send-compose-action"
 import { getMessages } from "../realtime/transactions"
-import { agentOffline, agentSessions } from "./account-actions"
+import { agentAccess, agentOffline, agentSessions, readUsers } from "./account-actions"
 import { agentRequests } from "./agent-requests"
 import { AgentSettingsStore } from "./agent-settings"
+import { BotAccessStore } from "./bot-access"
 import { AgentWorkStore } from "./agent-work"
 import { SuggestionStore } from "./suggestions"
 import { inputPeerForChat, type PeerContext } from "./peers"
@@ -240,6 +242,7 @@ export class AccountCore implements QueryAccount {
   readonly compose: ComposeActivityStore
   readonly agentWork: AgentWorkStore
   readonly agentSettings: AgentSettingsStore
+  readonly botAccess: BotAccessStore
   readonly suggestions: SuggestionStore
   /** Local message search, once the replica is open (absent on a memory store). */
   search: HostSearch | undefined
@@ -304,6 +307,7 @@ export class AccountCore implements QueryAccount {
               this.compose.observe(updates)
               this.agentWork.observe(updates)
               this.agentSettings.observe(updates)
+              this.botAccess.observe(updates)
               this.suggestions.observe(updates)
             },
             onStallsChanged: () => {
@@ -381,6 +385,11 @@ export class AccountCore implements QueryAccount {
           if (user && JSON.stringify(user.agentState) !== JSON.stringify(agentState)) db.replace({ ...user, agentState })
         }),
       onChange: (chatId, botUserId) => options.onAgentSettingsChange?.(chatId, botUserId),
+    })
+    this.botAccess = new BotAccessStore({
+      online,
+      ask: (botUserIds) => options.track(agentAccess(this.realtime, botUserIds)),
+      onAnswer: (botUserId, noAccess) => this.storeBotAccess(botUserId, noAccess),
     })
     this.suggestions = new SuggestionStore({
       ...peers,
@@ -499,6 +508,7 @@ export class AccountCore implements QueryAccount {
           this.windows.reconnected()
           this.agentWork.reconnected()
           this.agentSettings.reconnected()
+          this.botAccess.reconnected()
           this.drainWaitingFetches()
           // A new account's name may still be on its way (see followPendingSetup).
           if (this.catalogState === "done") this.followPendingSetup()
@@ -746,6 +756,31 @@ export class AccountCore implements QueryAccount {
   chatAgentsIn(chatId: ChatID): ChatAgentsResource {
     this.agentSettings.wantAgents(chatId)
     return this.agentSettings.chatAgents(chatId)
+  }
+
+  private readonly ownersRead = new Set<UserID>()
+
+  wantBotAccess(bot: User) {
+    this.botAccess.want(bot.id)
+    const ownerUserId = bot.noAccess?.ownerUserId
+    if (!ownerUserId || this.ownersRead.has(ownerUserId) || this.db.get(this.db.ref(DbObjectKind.User, ownerUserId))) return
+    if (this.stopping || this.realtime.connectionState !== "connected") return
+    this.ownersRead.add(ownerUserId)
+    // Without the name the chat still says that the bot is not shared.
+    void this.options.track(readUsers(this.realtime, [ownerUserId])).catch(() => undefined)
+  }
+
+  /** A chat with this bot opens: ask again. */
+  reopenBotChat(chatId: ChatID) {
+    const peerUserId = this.db.get(this.db.ref(DbObjectKind.Chat, chatId))?.peerUserId
+    if (peerUserId) this.botAccess.reopen(peerUserId)
+  }
+
+  private storeBotAccess(botUserId: UserID, noAccess: User["noAccess"]) {
+    const bot = this.db.get(this.db.ref(DbObjectKind.User, botUserId))
+    if (!bot || (bot.noAccess?.ownerUserId === noAccess?.ownerUserId && bot.noAccess?.deleted === noAccess?.deleted && !bot.noAccess === !noAccess)) return
+    const { noAccess: _before, ...rest } = bot
+    this.db.replace({ ...rest, ...(noAccess ? { noAccess } : {}) })
   }
 
   suggestionIn(chatId: ChatID): string | undefined {
@@ -1401,6 +1436,7 @@ export class AccountCore implements QueryAccount {
     this.compose.stop()
     this.agentWork.stop()
     this.agentSettings.stop()
+    this.botAccess.stop()
     this.suggestions.stop()
     this.chatMedia.stop()
     this.remoteSearch.stop()

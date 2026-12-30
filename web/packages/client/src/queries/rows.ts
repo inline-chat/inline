@@ -85,6 +85,7 @@ export const userRow = (user: User): UserRow => ({
   ...(user.profilePhoto?.transparent !== undefined ? { photoTransparent: user.profilePhoto.transparent } : {}),
   ...(user.bio ? { bio: user.bio } : {}),
   ...(user.timeZone ? { timeZone: user.timeZone } : {}),
+  ...(user.noAccess ? { noAccess: user.noAccess } : {}),
 })
 
 /** A space's row, the same in every query: rows are shared by key. */

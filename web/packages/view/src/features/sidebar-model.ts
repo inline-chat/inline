@@ -112,6 +112,8 @@ export type SidebarItem = {
   readonly followMode?: DialogRow["followMode"]
   /** The chat's own notification setting; absent follows the account's. */
   readonly notificationMode?: DialogRow["notificationMode"]
+  /** Its bot may not be messaged (`UserRow.noAccess`). */
+  readonly noAccess?: boolean
 }
 
 /** The one badge beside a row's unread count: being named or answered, before a reaction (Mac `ChatListActivityBadge`). */
@@ -923,6 +925,7 @@ export class SidebarModel {
           dialogId: dialog.id,
           chatId,
           ...(peerUserId !== undefined ? { peerUserId } : {}),
+          ...(peer?.noAccess ? { noAccess: true } : {}),
           ...(spaceId !== undefined ? { spaceId } : {}),
           title: chatTitle(chat, peer, peerUserId),
           ...(chat?.emoji ? { emoji: chat.emoji } : {}),

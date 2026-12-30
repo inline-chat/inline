@@ -83,7 +83,6 @@ export const isDemoPersistedAgentSettings = (value: DemoPersistedAgentSettings) 
 
 export type DemoAgentSettingsHost = {
   readonly botUserId: bigint
-  readonly ownerUserId: bigint
   now(): number
   /** Whether the agent is in the chat. */
   isIn(chatId: bigint): boolean
@@ -115,7 +114,7 @@ export class DemoAgentSettings {
 
   /** Answers the calls about the agent's settings; undefined for every other one. */
   handle(input: RpcCall["input"]): RpcOutcome | undefined {
-    const { botUserId, ownerUserId } = this.host
+    const { botUserId } = this.host
     switch (input.oneofKind) {
       case "getPeerBots": {
         const chatId = inputPeerChatId(input.getPeerBots.peerId)
@@ -137,12 +136,6 @@ export class DemoAgentSettings {
         if (chatId === undefined) return { error: { code: RpcError_Code.PEER_ID_INVALID, message: "peer" } }
         this.setOutput(chatId, outputMode ?? AgentOutputMode.UNSPECIFIED)
         return { result: { oneofKind: "setAgentParticipation", setAgentParticipation: { participation: this.participation(chatId) } } }
-      }
-      case "getAgentAccess": {
-        const access = input.getAgentAccess.botUserIds
-          .filter((id) => id === botUserId)
-          .map(() => ({ botUserId, isOwner: true, operations: [], ownerUserId, canMessage: true, canReply: false }))
-        return { result: { oneofKind: "getAgentAccess", getAgentAccess: { isOwner: true, operations: [], access } } }
       }
       case "getAgentSettings":
         return { result: { oneofKind: "getAgentSettings", getAgentSettings: { settings: this.settings() } } }

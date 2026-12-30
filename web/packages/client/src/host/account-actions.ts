@@ -19,6 +19,7 @@ import {
   AgentSessionControl,
   Method,
   RpcError_Code,
+  type AgentAccess,
   type AgentSession,
   type InputPeer,
 } from "@inline-chat/protocol/core"
@@ -219,6 +220,31 @@ export const agentSessions = async (realtime: RealtimeClient, db: Db, chatId: Ch
   )
   return sessions
 }
+
+/** What the viewer may do with these bots, at most `MAX_BOTS_ASKED`; one that was deleted is left out. */
+export const agentAccess = async (realtime: RealtimeClient, botUserIds: readonly UserID[]): Promise<AgentAccess[]> => {
+  let access: AgentAccess[] = []
+  await realtime.execute(
+    new RpcQueryTransaction(
+      Method.GET_AGENT_ACCESS,
+      { oneofKind: "getAgentAccess", getAgentAccess: { botUserId: 0n, userId: 0n, botUserIds: botUserIds.map(BigInt) } },
+      (result) => {
+        if (result?.oneofKind !== "getAgentAccess") throw new Error("invalid")
+        access = result.getAgentAccess.access
+      },
+    ),
+  )
+  return access
+}
+
+/** Read people the device has not met, by ID. */
+export const readUsers = (realtime: RealtimeClient, userIds: readonly UserID[]) =>
+  realtime.execute(
+    new RpcQueryTransaction(Method.GET_USERS, { oneofKind: "getUsers", getUsers: { userIds: userIds.map(BigInt) } }, (result, db) => {
+      if (result?.oneofKind !== "getUsers") throw new Error("invalid")
+      for (const user of result.getUsers.users) upsertUser(db, user)
+    }),
+  )
 
 /** Whether an agent's bridge is offline; undefined for one that never reported (an older bridge, another bot). */
 export const agentOffline = async (realtime: RealtimeClient, botUserId: UserID): Promise<boolean | undefined> => {

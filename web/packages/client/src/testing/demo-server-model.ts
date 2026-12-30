@@ -222,7 +222,6 @@ export class DemoServerModel extends ServerModel {
     })
     this.agentSettings = new DemoAgentSettings({
       botUserId: account.agentUserId,
-      ownerUserId: account.selfUserId,
       now: options.now,
       isIn: (chatId) => this.userForChat.get(chatId) === account.agentUserId || this.isParticipant(chatId, account.agentUserId),
       bot: () => this.accountCalls.encode(account.agentUserId),
@@ -1468,6 +1467,10 @@ export class DemoServerModel extends ServerModel {
       default:
         return this.agentTurn.handle(input) ?? this.agentSettings.handle(input)
     }
+  }
+
+  setBotAccess(allowed: boolean, ownerId = this.account.users[0]!.id) {
+    this.agentTurn.setOwner(allowed ? undefined : ownerId)
   }
 
   chatFor(chatId: bigint | undefined): ModelChat | undefined {

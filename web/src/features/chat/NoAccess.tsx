@@ -60,7 +60,7 @@ export function NoAccess(props: { chat: ChatModel; leading?: JSX.Element; traili
   )
 }
 
-function LockIcon(props: { size: number; filled?: boolean }) {
+export function LockIcon(props: { size: number; filled?: boolean }) {
   return (
     <svg width={props.size} height={props.size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <rect x="3.25" y="7" width="9.5" height="7" rx="1.7" stroke="currentColor" stroke-width="1.1" fill={props.filled ? "currentColor" : "none"} />

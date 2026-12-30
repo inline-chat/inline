@@ -163,6 +163,37 @@ describe("ChatPane", () => {
     expect(field()).toBe("Reply")
   })
 
+  it("says whose bot it is where the composer was, while the account may not message it", async () => {
+    const s = await setup()
+    const row = (over: Partial<UserRow>) => ({ kind: "user", id: direct.peerUserId!, firstName: "Codex", bot: true, ...over }) as UserRow
+    const user = async (...rows: UserRow[]) => {
+      s.h.core.scripted.patch({ rows: rows.map((row) => ({ op: "upsert", row })) })
+      await flushAll(s.h)
+    }
+    const field = () => s.container.querySelector("[contenteditable]")
+    const says = () => s.container.querySelector(".composerInset [role=status]")?.textContent
+    const ask = () => [...s.container.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Message "))
+    await s.open(direct.id)
+    await user(row({}))
+    expect(field()).not.toBeNull()
+    await user(row({ noAccess: { ownerUserId: uid(9) } }))
+    expect(field()).toBeNull()
+    expect(says()).toBe("Codex hasn’t been shared with you")
+    expect(ask()).toBeUndefined()
+    await user(row({ noAccess: { ownerUserId: uid(9) } }), { kind: "user", id: uid(9), firstName: "Bea", lastName: "Holm" })
+    expect(says()).toBe("Bea hasn’t shared Codex with you")
+    await user(row({ noAccess: { deleted: true } }))
+    expect(says()).toBe("Codex was deleted")
+    expect(ask()).toBeUndefined()
+    // Access is back, and so is the composer.
+    await user(row({}))
+    expect(says()).toBeUndefined()
+    expect(field()).not.toBeNull()
+    await user(row({ noAccess: { ownerUserId: uid(9) } }))
+    ask()!.click()
+    expect(s.h.core.scripted.posted).toContainEqual(expect.objectContaining({ kind: "intent", intent: { kind: "openDirectChat", userId: "9" } }))
+  })
+
   it("goes to a linked message again when the same link is opened again", async () => {
     const s = await setup()
     await s.open(thread.id)

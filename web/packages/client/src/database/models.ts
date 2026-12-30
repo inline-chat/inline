@@ -100,6 +100,8 @@ export interface User extends DbModelBase<DbObjectKind.User> {
   bio?: string
   /** IANA name, when the user shares it (`User.time_zone`). */
   timeZone?: string
+  /** A bot the viewer may not message, as the server last said (`BotAccessStore`): it was deleted, or its owner has not shared it. */
+  noAccess?: { ownerUserId?: UserID; deleted?: true }
 
   profilePhoto?: {
     fileUniqueId?: string

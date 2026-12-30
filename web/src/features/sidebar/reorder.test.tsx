@@ -3,7 +3,7 @@
 
 import type { ChatRow, DialogRow, FolderRow, QueryDescriptor, Row, RowKey, SidebarNeighbor, SubId } from "@inline/core-protocol"
 import { rowKeyOf } from "@inline/core-protocol"
-import type { ChatID, DialogID, SpaceID } from "@inline/ids"
+import type { ChatID, DialogID, SpaceID, UserID } from "@inline/ids"
 import { createScheduler, createStoreClient, manualTime } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { scriptedEndpoint } from "@inline/reactive/testing"
@@ -173,6 +173,8 @@ describe("dragging a row", () => {
   let tree: (order: (DialogRow | FolderRow)[], parents: Record<RowKey, RowKey>) => void
   let moves: { chat: SidebarNeighbor; place: SidebarPlace }[]
   let answer: boolean | Promise<boolean>
+  /** The second chat is with a bot, which may be messaged or not. */
+  let bot: (noAccess: boolean) => void
   let dropped: { chat: ChatID; files: string[] }[]
   let clientHeight: PropertyDescriptor | undefined
 
@@ -257,6 +259,12 @@ describe("dragging a row", () => {
       })
     }
     deliver = (order) => tree(order, {})
+    bot = (noAccess) =>
+      update(() => {
+        const peer: Row = { kind: "user", id: "77" as UserID, firstName: "Codex", bot: true, ...(noAccess ? { noAccess: {} } : {}) }
+        endpoint.patch({ rows: [peer, { ...chat(2), peerUserId: peer.id }].map((row) => ({ op: "upsert", row })) })
+        time.frame()
+      })
     deliver([one, two, three, four, five])
   })
 
@@ -610,6 +618,13 @@ describe("dragging a row", () => {
     expect(files("dragover", listbox())).toBe(false)
     expect(files("drop", listbox())).toBe(false)
     expect(model.selectedChatId.peek()).toBeUndefined()
+
+    // Nor is a bot that may not be messaged.
+    bot(true)
+    expect(files("dragover", row(2))).toBe(false)
+    expect(files("drop", row(2))).toBe(false)
+    expect(dropped).toEqual([])
+    bot(false)
 
     files("dragover", row(2))
     expect(files("drop", row(2))).toBe(true)

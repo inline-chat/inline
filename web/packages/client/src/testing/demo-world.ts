@@ -491,6 +491,9 @@ export class DemoWorld {
           this.latencyMs = clamp(Math.round(command.latencyMs), 0, 30_000)
           this.lossRate = clamp(command.lossRate, 0, 1)
           return this.done(id, `Acknowledgements: ${this.latencyMs} ms, ${Math.round(this.lossRate * 100)}% lost`)
+        case "botAccess":
+          this.requireModel().model.setBotAccess(command.allowed, command.ownerId !== undefined ? BigInt(command.ownerId) : undefined)
+          return this.done(id, command.allowed ? "The agent may be messaged" : "The agent may not be messaged")
         case "otherUser": {
           const detail = this.otherUser(command)
           return this.done(id, `Other member: ${command.action} in chat ${command.chatId}`, detail)
