@@ -29,7 +29,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,7 +71,8 @@ class MainActivity : ComponentActivity() {
         val core = (application as InlineApp).core
         // For scripts: opens the made-up account if there is no other and a chat in it. Does nothing in release builds.
         if (savedInstanceState == null && demo != null && intent.getBooleanExtra("demo", false)) lifecycleScope.launch { demo?.invoke(core) }
-        if (savedInstanceState == null) shared(intent)
+        // From the list of recent apps it comes with what was shared when it was opened the first time.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) shared(intent)
         val first = if (demo != null) intent.getLongExtra("chat", 0).takeIf { it != 0L } else null
         setContent {
             val chosen by core.dark.collectAsStateWithLifecycle(); val dark = chosen ?: isSystemInDarkTheme(); val words by core.words.collectAsStateWithLifecycle()
@@ -197,12 +197,12 @@ private fun Pages(core: Core, inline: Core.State.SignedIn, first: Long?) {
         }
     }
     // Something was shared: once, also when the phone was turned since.
-    val asked by core.asked.collectAsStateWithLifecycle(); var answered by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(asked) { if (asked != answered && core.handed != null) { answered = asked; way.go(Place.Pick) } }
+    val asked by core.asked.collectAsStateWithLifecycle()
+    LaunchedEffect(asked) { if (asked != core.answered && core.handed != null) { core.answered = asked; way.go(Place.Pick) } }
     // The page below moves a little, too.
     val back = ContentTransform(slideInHorizontally(glide) { -side * it / 4 }, slideOutHorizontally(glide) { side * it }, targetContentZIndex = -1f)
     NavDisplay(
-        backStack = way.places, onBack = way::back,
+        backStack = way.places, onBack = { if (way.places.last() == Place.Pick) core.handed = null; way.back() },
         transitionSpec = { slideInHorizontally(glide) { side * it } togetherWith slideOutHorizontally(glide) { -side * it / 4 } }, popTransitionSpec = { back }, predictivePopTransitionSpec = { back },
         entryProvider = entryProvider {
             entry<Place.Home> { HomeScreen(core, inline, way) }

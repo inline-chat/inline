@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import android.os.storage.StorageManager
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -28,7 +29,7 @@ class Report(private val context: Context) {
 
     suspend fun text(): String = withContext(Dispatchers.IO) { buildString {
         val memory = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
-        appendLine(NAME); appendLine("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}), ${Build.SUPPORTED_ABIS.first()}, ${memory.totalMem shr 20} MB, ${context.filesDir.usableSpace shr 20} MB free")
+        appendLine(NAME); appendLine("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}), ${Build.SUPPORTED_ABIS.first()}, ${memory.totalMem shr 20} MB, ${context.getSystemService(StorageManager::class.java).let { try { it.getAllocatableBytes(it.getUuidForPath(context.filesDir)) } catch (_: IOException) { 0 } } shr 20} MB free")
         for (one in context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 10)) ENDS[one.reason]?.let { appendLine("${Instant.ofEpochMilli(one.timestamp)} ended: $it") }
         for (one in folder.listFiles().orEmpty().sortedBy { it.name }) { appendLine(); appendLine("${one.name.toLongOrNull()?.let(Instant::ofEpochMilli)} crashed"); append(try { one.readText().take(8_000) } catch (_: IOException) { "" }) }
         // An app sees only its own lines there.

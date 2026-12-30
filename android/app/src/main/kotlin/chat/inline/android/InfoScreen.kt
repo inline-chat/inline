@@ -4,10 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -70,7 +68,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** What a chat is, who is in it, and what can be done with all of it. */
 @Composable
@@ -175,18 +172,18 @@ private fun lastSign(text: String): String { val signs = java.text.BreakIterator
 /** Looks for people to bring into a chat. */
 @Composable
 fun AddScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
-    val words = LocalWords.current; val account = inline.account; var query by rememberSaveable { mutableStateOf("") }; var failed by remember { mutableStateOf(false) }; val link by account.link.collectAsStateWithLifecycle(); val scope = rememberCoroutineScope(); var inviting by remember { mutableStateOf(false) }; var found by remember { mutableStateOf<List<User>?>(null) }; var busy by remember { mutableStateOf(false) }
+    val words = LocalWords.current; val account = inline.account; var query by rememberSaveable { mutableStateOf("") }; var failed by remember { mutableStateOf(false) }; val link by account.link.collectAsStateWithLifecycle(); val scope = rememberCoroutineScope(); var inviting by remember { mutableStateOf(false) }; var found by remember { mutableStateOf<List<User>?>(null) }; var searched by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }
     var here by remember { mutableStateOf(account.members(chat).orEmpty().mapTo(HashSet<Long>()) { it.person.id }.toSet()) }; val shown by inline.lists.shown.collectAsStateWithLifecycle(); val asked = query.trim()
     // The ones the person talks to, until they look for someone.
     var known by remember { mutableStateOf(emptyList<User>()) }; LaunchedEffect(shown.ready) { known = account.chats.first().mapNotNull { it.person }.distinctBy { it.id } }
     LaunchedEffect(asked, link) {
         if (asked.isEmpty()) { found = null; busy = false; failed = false; return@LaunchedEffect }
         // What was found before a connection was lost is still right.
-        if (link != Link.Online && found != null) return@LaunchedEffect
+        if (link != Link.Online && found != null && searched == asked) { busy = false; return@LaunchedEffect }
         busy = true; delay(220); var all = emptyList<User>(); val name = asked.removePrefix("@")
-        failed = link != Link.Online && withTimeoutOrNull(4_000) { account.link.first { it == Link.Online } } == null || !quietly { if (name.length > 1) all = account.people(name) }
+        failed = !account.online() || !quietly { if (name.length > 1) all = account.people(name) }
         if (failed || all.isEmpty()) all = (account.members(chat).orEmpty().map { it.person } + known).distinctBy { it.id }.filter { it.fullName().contains(name, ignoreCase = true) || it.username.orEmpty().startsWith(name, ignoreCase = true) }
-        found = all; busy = false
+        found = all; searched = asked; busy = false
     }
     Screen(bar = { RoundButton(Icons.Back, words[R.string.back], onTap = way::back); SearchField(query, { query = it }, words[R.string.find_people], words[R.string.clear], Modifier.weight(1f), busy, asked = 1) }) { room ->
         val people = found ?: known

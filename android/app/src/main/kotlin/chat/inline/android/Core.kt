@@ -83,6 +83,10 @@ class Core(private val context: Application) {
         class SignedIn(val account: Account, val lists: Lists, val drafts: Drafts, private val work: CoroutineScope, internal val core: Core) : State {
             /** What was looked for in all chats. */
             internal val looking = Looking(account)
+            /** What is being written, by chat: a draft can't keep the photos in it. */
+            internal val writing = HashMap<Long, Writing>()
+            /** On the main thread, for as long as the account is open: what was begun on a page goes on when the page is gone. */
+            internal val lasting by lazy { CoroutineScope(work.coroutineContext + Dispatchers.Main.immediate) }
             /** Does something, and says so if it comes to nothing: without a connection, when the server doesn't want it, or on a full phone. */
             suspend fun attempt(work: suspend Account.() -> Unit) {
                 try { account.work() } catch (cancelled: CancellationException) { throw cancelled } catch (trouble: Exception) {
@@ -127,6 +131,8 @@ class Core(private val context: Application) {
     @Volatile var handed: Handed? = null
     /** Goes up when another app shares something. */
     val asked = MutableStateFlow(0)
+    /** Up to which of them a chat was asked for. Here, since [asked] begins anew too when Android ended the app. */
+    var answered = 0
     /** How many pages are on their way that someone tapped for. */
     val waiting = MutableStateFlow(0)
     private val given = MutableStateFlow<Pair<Long, Handed>?>(null)
@@ -276,7 +282,7 @@ class Core(private val context: Application) {
         val old = open; val real = session != null
         // First, so that it stays out even if the phone goes off right after.
         if (real) secrets.forget(toEnd)
-        open = null; session = null; photos.account = null; scope.launch(Dispatchers.Main) { sound.stop() }
+        open = null; session = null; photos.account = null; handed = null; given.value = null; scope.launch(Dispatchers.Main) { sound.stop() }
         _state.value = State.SignedOut
         old?.let { it.work.coroutineContext.job.cancelAndJoin(); it.store.close() }
         if (real) { removeData(); scope.launch { endSessions() } }
@@ -285,7 +291,7 @@ class Core(private val context: Application) {
     /** What is here of accounts. [but]: except of this person, who had one here before. */
     private fun removeData(but: Long? = null) {
         val all = context.databaseList()
-        if (but == null || all.none { it == "account-$but.db" }) { photos.clear(); files.clear(); File(context.filesDir, OUTBOX).deleteRecursively() }
+        if (but == null || all.none { it == "account-$but.db" }) { photos.clear(); files.clear(); attach.clear(); File(context.filesDir, OUTBOX).deleteRecursively() }
         // With the files SQLite and Room keep beside them.
         for (name in all) if (name.startsWith("account-") && !name.startsWith("account-$but.db")) context.getDatabasePath(name).delete()
         for (file in File(context.dataDir, "shared_prefs").list().orEmpty()) file.removeSuffix(".xml").let { if (it.startsWith(DRAFTS) && it != "$DRAFTS-$but" && it != DEMO_DRAFTS) context.deleteSharedPreferences(it) }

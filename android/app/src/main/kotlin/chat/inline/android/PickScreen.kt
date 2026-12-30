@@ -31,7 +31,9 @@ class Handed(val text: String = "", val files: List<Uri> = emptyList(), val forw
 /** Picks a chat. What goes there is added to what is being written in it, and nothing is sent by itself. */
 @Composable
 fun PickScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
-    val words = LocalWords.current; val shown by inline.lists.shown.collectAsStateWithLifecycle(); var query by rememberSaveable { mutableStateOf("") }; val what = remember { core.handed }
+    val words = LocalWords.current; val shown by inline.lists.shown.collectAsStateWithLifecycle(); var query by rememberSaveable { mutableStateOf("") }
+    // Something else can be shared while this is open.
+    val turn by core.asked.collectAsStateWithLifecycle(); val what = remember(turn) { core.handed }
     // The app was closed in between, and what it was about is gone.
     LaunchedEffect(what) { if (what == null) way.back() }
     val asked = query.trim(); val lines = remember(asked, shown.lines) { if (asked.isEmpty()) shown.lines.filterNot { it.archived } else find(asked, shown.lines) }
@@ -39,7 +41,7 @@ fun PickScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
         if (shown.ready && lines.isEmpty()) return@Screen Empty(Icons.Search, words[R.string.nothing_found], Modifier.fillMaxSize().imePadding())
         val list = rememberLazyListState(); HideKeyboard(list)
         LazyColumn(Modifier.fillMaxSize().imePadding(), list, contentPadding = room) {
-            itemsIndexed(lines, key = { _, it -> it.id }) { i, line -> FaceRow(line.face, line.title, under = line.text, line = i < lines.size - 1, onTap = { if (what != null) { core.handTo(line.id, what); way.back(); way.go(Place.Chat(line.id)) } }) }
+            itemsIndexed(lines, key = { _, it -> it.id }) { i, line -> FaceRow(line.face, line.title, under = line.text, line = i < lines.size - 1, onTap = { /* Once, also for two quick taps. */ if (what != null && core.handed === what) { core.handTo(line.id, what); way.back(); way.go(Place.Chat(line.id)) } }) }
         }
     }
 }

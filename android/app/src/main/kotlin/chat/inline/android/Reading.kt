@@ -49,7 +49,8 @@ internal class Reading(private val account: Account, private val chat: Long) {
             }
             quotes.values.forEach { if (it != null) who += it.from_id }; who -= 0L
             if (names.keys.containsAll(who).not()) names += account.users(who - names.keys)
-            Page(lines, rows.of(lines, Around(me, direct, HashMap(names), quotes, read, about, today, open)), about)
+            val all = rows.of(lines, Around(me, direct, HashMap(names), quotes, read, about, today, open))
+            Page(lines, if (lines.from == null) all.map { it.copy(early = true) } else all, about)
         }
     }
 }

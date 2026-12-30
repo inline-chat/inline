@@ -66,7 +66,18 @@ internal suspend fun Core.tell(ui: MessageActionResponseUi, context: Context, /*
     ui.toast?.text?.ifBlank { null }?.let { notices.show(it) }
     ui.alert?.let(alert)
     // Whoever pressed long ago does something else by now, and a page that opens by itself would be in the way. Its address can be a secret, so it is neither kept nor logged.
-    ui.open_url?.let { if (seconds <= 30 && !open(context, it.url)) notices.show(it.unreachable_text?.ifBlank { null } ?: words.value[R.string.no_app]) }
+    ui.open_url?.let { to ->
+        if (seconds > 30) return@let
+        // This address is the computer the agent runs on. Here it would be the phone, where anything can listen.
+        if (own(to.url)) { val say = to.unreachable_text?.ifBlank { null } ?: words.value[R.string.not_from_here]; if (ui.alert == null) alert(MessageActionAlert(title = to.host_label?.ifBlank { null }?.let { words.value.with(R.string.only_opens_on, it) }, text = say)) else notices.show(say) }
+        else if (!open(context, to.url)) notices.show(words.value[R.string.no_app])
+    }
+}
+
+/** The address of whatever opens it. */
+internal fun own(url: String): Boolean {
+    val host = try { java.net.URI(url).host } catch (_: java.net.URISyntaxException) { null }?.trim('[', ']')?.trimEnd('.')?.lowercase() ?: return false
+    return host == "localhost" || host.endsWith(".localhost") || host == "::1" || host == "0:0:0:0:0:0:0:1" || host == "0.0.0.0" || host == "::" || host.startsWith("127.")
 }
 
 /** How one bot is set in a chat. The bot says itself what there is, and it can change while someone looks at it. */
@@ -110,7 +121,7 @@ private fun BotChatSettingsItem.now(): String? = select?.value_ ?: folder?.value
 internal fun AgentScreen(core: Core, inline: Core.State.SignedIn, chat: Long, way: Way) {
     val account = inline.account; val words = LocalWords.current; val link by account.link.collectAsStateWithLifecycle(); val scope = rememberCoroutineScope(); val context = LocalContext.current
     var bots by remember(chat) { mutableStateOf<List<User>?>(null) }; var failed by remember { mutableStateOf(false) }; var choosing by remember { mutableStateOf<Pair<Tuning, BotChatSettingsItem>?>(null) }
-    LaunchedEffect(link) { if (bots == null && (link == Link.Online || !failed)) { failed = false; failed = !quietly { bots = account.bots(chat).filter { one -> one.capabilities.any { it.kind == BotCapability.Kind.CHAT_SETTINGS } }.mapNotNull { it.bot } } } }
+    LaunchedEffect(link) { if (bots == null && (link == Link.Online || !failed)) { failed = false; failed = !account.online() || !quietly { bots = account.bots(chat).filter { one -> one.capabilities.any { it.kind == BotCapability.Kind.CHAT_SETTINGS } }.mapNotNull { it.bot } } } }
     // Someone can have been elsewhere to change it, such as on a page where one signs in.
     var back by remember { mutableIntStateOf(0) }; LifecycleResumeEffect(chat) { back++; onPauseOrDispose {} }
     Box {

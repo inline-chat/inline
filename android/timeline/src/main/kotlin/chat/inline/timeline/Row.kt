@@ -36,6 +36,8 @@ import chat.inline.ui.Face
     val replies: Replies? = null,
     /** Written on this phone: the list goes to it. */
     val here: Boolean = false,
+    /** What was written before it isn't here yet. So it isn't clear where someone stands, and nobody has read up to it. */
+    val early: Boolean = false,
     /** The messages that are shown as this one, the oldest first. */
     val ids: List<Long> = if (id > 0) listOf(id) else emptyList(),
 ) {

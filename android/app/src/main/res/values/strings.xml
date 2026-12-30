@@ -130,6 +130,8 @@
     <string name="position">Position</string>
     <string name="cant_get">Can’t get this file right now.</string>
     <string name="cant_open">This file can’t be opened.</string>
+    <string name="only_opens_on">This only opens on %1$s</string>
+    <string name="not_from_here">It points to the computer the agent runs on, and this phone can’t reach it.</string>
     <string name="no_app">There’s no app that opens this.</string>
     <string name="too_far">That message is too far back to go to.</string>
     <string name="thread_not_found">You don’t have a thread with that name.</string>
