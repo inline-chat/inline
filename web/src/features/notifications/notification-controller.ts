@@ -15,6 +15,10 @@
  *   policy's own freshness limit as a second guard. Only the leader context
  *   shows, so two tabs never show the same message; every context still marks
  *   entries as handled so a new leader starts current.
+ * - Reply to a message that is not on the device, in a chat that notifies for
+ *   mentions: whether it is for the user is not known yet. The core asks for
+ *   that message (`newMessages`), and the decision waits for it, at most
+ *   `AUTHOR_WAIT_MS`. Only this one waits.
  * - Presentation: tag `messageNotificationTag(chatId, messageId)`, group
  *   `chatNotificationGroup(chatId)` (the Mac identifiers), title and body from
  *   `notificationContent`.
@@ -33,6 +37,7 @@
 
 import {
   rowKey,
+  rowKeyOf,
   receivedMessageRowId,
   type ChatRow,
   type DialogRow,
@@ -48,6 +53,7 @@ import {
   messageNotificationTag,
   type Capability,
   type ChatNotificationMode,
+  type Clock,
   type GlobalNotificationMode,
   type NotificationData,
   type NotificationDecision,
@@ -106,7 +112,7 @@ export type NotificationControllerOptions = {
    */
   readonly role?: ReadSignal<CoreRole | undefined>
   /** Wall clock, milliseconds since the epoch (`systemClock()` from `@inline/platform`). */
-  readonly clock: { now(): number }
+  readonly clock: Clock
   /** Shares which chats each context is viewing (a `BroadcastChannel` per account). */
   readonly channel?: ViewingChannel
   readonly contextId?: string
@@ -139,6 +145,9 @@ const isMessageData = (data: NotificationData): data is MessageNotificationData 
   typeof data.messageId === "string" &&
   typeof data.userId === "string"
 
+/** How long a reply may wait for the message it answers. A later notification would come out of nowhere. */
+export const AUTHOR_WAIT_MS = 5_000
+
 /** Tags remembered as handled; far above the feed's 50 entries. */
 const CONSIDERED_LIMIT = 1000
 
@@ -151,6 +160,9 @@ const higher = (a: MessageID | undefined, b: MessageID | undefined): MessageID |
 const randomContextId = () => Math.random().toString(36).slice(2, 12)
 
 type OpenNotification = { readonly chatId: ChatID; readonly messageId: MessageID; /** The chat's last message has come this far. */ reached?: boolean }
+
+/** A message whose decision waits for the rows of the messages it answers. */
+type WaitingReply = { readonly key: RowKey; readonly missing: readonly string[] }
 
 export const createNotificationController = (options: NotificationControllerOptions): NotificationController => {
   const { session, clock, settings } = options
@@ -215,18 +227,26 @@ export const createNotificationController = (options: NotificationControllerOpti
     if (open.delete(tag)) publishOpenChats()
   }
 
-  const authorOf = (chatId: ChatID | undefined, messageId: MessageID | undefined): UserID | undefined =>
-    chatId && messageId ? peek<MessageRow>("message", receivedMessageRowId(chatId, messageId))?.fromId : undefined
+  /** What a message answers: the one it replies to, and the one its reply thread is anchored on. */
+  const answeredBy = (message: MessageRow): string[] => {
+    const chat = peek<ChatRow>("chat", message.chatId)
+    return [
+      ...(message.replyToMessageId ? [receivedMessageRowId(message.chatId, message.replyToMessageId)] : []),
+      ...(chat?.parentChatId && chat.parentMessageId ? [receivedMessageRowId(chat.parentChatId, chat.parentMessageId)] : []),
+    ]
+  }
 
-  const decide = (message: MessageRow): NotificationDecision => {
+  const authorOf = (id: string): UserID | undefined => peek<MessageRow>("message", id)?.fromId
+
+  /** `answersMe`: decide as if the message answers one of the user's. */
+  const decide = (message: MessageRow, answersMe = false): NotificationDecision => {
     const chatId = message.chatId
     const chat = peek<ChatRow>("chat", chatId)
     const dialog = dialogOf(chatId)
     const readMax = untracked(() => readMaxOf(chatId))
     // A reply to me, or a message in a reply thread anchored on my message.
-    const replyAuthor = authorOf(chatId, message.replyToMessageId)
-    const anchorAuthor = authorOf(chat?.parentChatId, chat?.parentMessageId)
-    const repliedToAuthor = replyAuthor === me || anchorAuthor === me ? me : (replyAuthor ?? anchorAuthor)
+    const authors = answeredBy(message).map(authorOf)
+    const repliedToAuthor = answersMe || authors.includes(me) ? me : authors.find((author) => author !== undefined)
     const chatMode = settings?.chatMode?.(chatId) ?? inheritedNotificationMode(chatId, (id) => peek<ChatRow>("chat", id), dialogOf)
     // `messageNotificationFacts` does not read `mentioned`, `silent` or the
     // dialog's mode yet; they are applied around it here.
@@ -267,15 +287,43 @@ export const createNotificationController = (options: NotificationControllerOpti
   const consider = (message: MessageRow) => {
     const messageId = message.messageId
     if (messageId === undefined) return
-    const chatId = message.chatId
-    const tag = messageNotificationTag(chatId, messageId)
+    const tag = messageNotificationTag(message.chatId, messageId)
     if (considered.has(tag)) return
     remember(tag)
-    const notifications = options.notifications
-    if (!notifications.available || !isLeader()) return
+    if (!options.notifications.available || !isLeader()) return
     const decision = decide(message)
-    if (!decision.notify) return
+    if (decision.notify) return show(message, messageId, decision)
+    const missing = answeredBy(message).filter((id) => authorOf(id) === undefined)
+    if (missing.length === 0 || !decide(message, true).notify) return
+    const entry: WaitingReply = { key: rowKeyOf(message), missing }
+    waiting.set([...waiting.peek(), entry])
+    clock.setTimeout(() => stopWaiting(entry), AUTHOR_WAIT_MS)
+  }
 
+  const waiting = signal<readonly WaitingReply[]>([])
+  const stopWaiting = (entry: WaitingReply) => waiting.set(waiting.peek().filter((other) => other !== entry))
+  disposers.push(
+    effect(() => {
+      for (const entry of waiting.get()) {
+        const arrived = entry.missing.filter((id) => store.row("message", id).get() !== undefined)
+        if (arrived.length === 0) continue
+        untracked(() => {
+          const message = store.peekRow(entry.key)
+          const decision = message?.kind === "message" && isLeader() ? decide(message) : undefined
+          if (decision?.notify !== true && message && arrived.length < entry.missing.length) return
+          stopWaiting(entry)
+          if (message?.kind === "message" && message.messageId !== undefined && decision?.notify) show(message, message.messageId, decision)
+        })
+      }
+    }),
+    () => waiting.set([]),
+  )
+
+  const show = (message: MessageRow, messageId: MessageID, decision: NotificationDecision & { notify: true }) => {
+    const notifications = options.notifications
+    if (!notifications.available) return
+    const chatId = message.chatId
+    const tag = messageNotificationTag(chatId, messageId)
     const chat = peek<ChatRow>("chat", chatId)
     const dialog = dialogOf(chatId)
     const sender = peek<UserRow>("user", message.fromId)
@@ -373,7 +421,7 @@ export const createNotificationController = (options: NotificationControllerOpti
   let disposed = false
   return {
     openTags: () => [...open.keys()],
-    decide,
+    decide: (message) => decide(message),
     viewing,
     dispose() {
       if (disposed) return

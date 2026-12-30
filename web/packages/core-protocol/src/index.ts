@@ -388,9 +388,10 @@ export type QueryDescriptor =
   /**
    * Incoming messages that arrived live after the subscription started, for
    * notifications: oldest first, append-only, bounded. Each message row
-   * comes with its chat, dialog and sender rows (and its space, parent chat
-   * and replied-to message when they are on the device). See
-   * `NEW_MESSAGES_RULE` for exactly which messages qualify.
+   * comes with its chat, dialog and sender rows (and its space and parent
+   * chats with their dialogs when they are on the device). The replied-to
+   * message and a thread's anchor come too, later when the server has to be
+   * asked for them. See `NEW_MESSAGES_RULE` for exactly which messages qualify.
    */
   | { kind: "newMessages" }
   /**

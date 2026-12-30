@@ -6,6 +6,7 @@
 import { rowKeyOf, type DialogRow, type MessageRow } from "@inline/core-protocol"
 import { signal } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
+import { AUTHOR_WAIT_MS } from "./notification-controller"
 import { PROMPT_DISMISSED_KEY } from "./permission"
 import { createViewingTracker, type ViewingChannel } from "./viewing"
 import {
@@ -457,6 +458,54 @@ describe("message notifications", () => {
     expect(await shownFor({ parent: "all", root: "none" })).toBe(true)
     expect(await shownFor({ thread: "all", parent: "none" })).toBe(true)
     expect(await shownFor({ thread: "none", parent: "all" })).toBe(false)
+  })
+
+  describe("a reply to a message that is not on the device, in a chat that notifies for mentions", () => {
+    const mentionsOnly = [ann, chatRow(6, { title: "Team" }), dialogRow(6, { notificationMode: "mentions" })]
+    const mine = message(6, 2, "mine", { fromId: ME, out: true })
+    const reply = message(6, 60, "yes", { replyToMessageId: mid(2) })
+
+    it("notifies when the message arrives and is the user's", async () => {
+      const c = setup()
+      c.attach()
+      await c.arrive(6, reply, mentionsOnly)
+      expect(c.fake.notifications.shown).toEqual([])
+      // Others in the meantime are not held up.
+      await c.arrive(5, message(5, 51), [chatRow(5, { peerUserId: uid(1) }), dialogRow(5, { peerUserId: uid(1) })])
+      expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 51)])
+      await c.deliver({ rows: [mine] })
+      expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 51), tag(6, 60)])
+    })
+
+    it("notifies in a thread on the user's message, once that message arrives", async () => {
+      const c = setup()
+      c.attach()
+      const rows = [...mentionsOnly, chatRow(8, { parentChatId: cid(6), parentMessageId: mid(2) }), dialogRow(8)]
+      await c.arrive(8, message(8, 1, "hi"), rows)
+      expect(c.fake.notifications.shown).toEqual([])
+      await c.deliver({ rows: [mine] })
+      expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(8, 1)])
+    })
+
+    it("stays quiet when the message is somebody else's, and when it comes too late", async () => {
+      const c = setup()
+      c.attach()
+      await c.arrive(6, reply, mentionsOnly)
+      await c.deliver({ rows: [message(6, 2, "ann's own")] })
+      await c.arrive(6, message(6, 61, "again", { replyToMessageId: mid(3) }))
+      c.fake.clock.advance(AUTHOR_WAIT_MS)
+      await c.deliver({ rows: [message(6, 3, "mine too", { fromId: ME, out: true })] })
+      expect(c.fake.notifications.shown).toEqual([])
+    })
+
+    it("stays quiet when the reply was read while its message was on the way", async () => {
+      const c = setup()
+      c.attach()
+      await c.arrive(6, reply, mentionsOnly)
+      await c.deliver({ rows: [dialogRow(6, { notificationMode: "mentions", readMaxId: mid(60) })] })
+      await c.deliver({ rows: [mine] })
+      expect(c.fake.notifications.shown).toEqual([])
+    })
   })
 
   it("finds no dialog for a chat row without dialogId: no guess from a dialog row seen elsewhere (the account's settings apply)", async () => {

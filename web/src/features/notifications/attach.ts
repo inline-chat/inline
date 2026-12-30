@@ -17,7 +17,7 @@
  * ```
  */
 
-import type { Platform } from "@inline/platform"
+import type { Clock, Platform } from "@inline/platform"
 import type { Dispose, ReadSignal } from "@inline/reactive"
 import { attachBadge } from "./badge"
 import {
@@ -38,7 +38,7 @@ export type AttachNotificationsOptions = {
   /** `AppRuntime.role`. Omitted or `undefined`: this context is the only one and shows notifications. */
   readonly role?: ReadSignal<CoreRole | undefined>
   /** Wall clock in milliseconds since the epoch. */
-  readonly clock: { now(): number }
+  readonly clock: Clock
   /** Remembers that the user dismissed the "Turn on notifications" affordance (`localStorage`). */
   readonly storage?: PromptStorage
   /**

@@ -4,7 +4,7 @@ import {
   type DialogRow,
   type MessageRow,
 } from "@inline/core-protocol"
-import { chatId as makeChatId, dialogId, userId as makeUserId } from "@inline/ids"
+import { chatId as makeChatId, dialogId, messageId as makeMessageId, userId as makeUserId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { DbObjectKind } from "../../database/models"
 import { ModelHost } from "./model-host"
@@ -75,6 +75,29 @@ describe("newMessages", () => {
     expect(mh.ui.state.rows.get(rowKey("dialog", dialogId(20)))).toMatchObject({ chatId: makeChatId(20) })
     expect(mh.ui.state.rows.get(rowKey("chat", makeChatId(30)))).toBeDefined()
     expect((mh.ui.state.rows.get(rowKey("dialog", dialogId(30))) as DialogRow | undefined)?.notificationMode).toBe("none")
+  })
+
+  it("asks for the message a new one replies to when the device does not hold it, without showing it in an open chat", async () => {
+    // Chat 20 has a long history that the device never read.
+    const mh = await boot()
+    for (let id = 2; id <= 80; id++) {
+      const fromId = id === 3 ? mh.model.selfUserId : 2n
+      mh.model.importMessage({ id: BigInt(id), chatId: 20n, fromId, text: `old ${id}`, date: BigInt(mh.time.nowSeconds()), reactions: [] })
+    }
+    mh.ui.subscribeTo(2, { kind: "chatWindow", chatId: makeChatId(20), anchor: "latest" })
+    const window = () => (mh.ui.rows(2) as MessageRow[]).map((row) => row.messageId)
+    await mh.until(() => window().includes(makeMessageId(80)), "the chat's newest page")
+    await mh.synced()
+    expect(window()).not.toContain("3")
+
+    mh.model.postMessage({ chatId: 20n, fromId: 2n, text: "about that", replyToMsgId: 3n })
+    await mh.until(() => feed(mh).length === 1, "live arrival")
+    const replied = rowKey("message", `${makeChatId(20)}:3`)
+    await mh.until(() => mh.ui.state.rows.has(replied), "the replied-to message")
+    expect(mh.ui.state.rows.get(replied)).toMatchObject({ fromId: makeUserId(mh.model.selfUserId), out: true })
+    await mh.synced()
+    expect(window()).not.toContain("3")
+    expect(window().at(-1)).toBe("81")
   })
 
   it("leaves out the account's own messages and edits", async () => {

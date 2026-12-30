@@ -27,7 +27,7 @@ import { safeLink } from "@inline/chat-ui"
 import { getApiBaseUrl, getServerUrl } from "@inline/config"
 import type { UserID } from "@inline/ids"
 import { Log, LogRingBuffer } from "@inline/log"
-import { createWebPlatform, writeClipboardText, type ClipboardDocument, type ClipboardEnv } from "@inline/platform"
+import { createWebPlatform, systemClock, writeClipboardText, type ClipboardDocument, type ClipboardEnv } from "@inline/platform"
 import { browserClock, browserScheduler, effect, signal } from "@inline/reactive"
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
 import { dismissTopLayer } from "@inline/ui"
@@ -309,7 +309,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
             session,
             platform,
             role: current.role,
-            clock: { now: () => Date.now() },
+            clock: systemClock(),
             channel: new BroadcastChannel(`inline-notify/${demoUserId ? "demo" : notifyOrigin()}/${session.userId}`),
             settings: { soundEnabled: () => preferences.notificationSounds.peek() },
             badgeEnabled: preferences.appBadge,

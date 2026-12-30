@@ -706,8 +706,9 @@ const addSpace = (collect: Collector, view: ReplicaView, id: string) => {
  * The `newMessages` feed after the subscription's start (see
  * `host/new-messages.ts`), each message with its chat, dialog, sender,
  * space, parent chats with their dialogs (a thread without a notification
- * setting takes theirs), and the replied-to message and thread anchor when
- * they are on the device (so a UI can tell a reply to the user).
+ * setting takes theirs), and the replied-to message and thread anchor (so a
+ * UI can tell a reply to the user). Those two are asked for when the device
+ * does not hold them, and join the result when they arrive.
  */
 const newMessages = (
   collect: Collector,
@@ -716,6 +717,12 @@ const newMessages = (
 ): QueryResult => {
   const view = account.view
   const keys: RowKey[] = []
+  const missing: string[] = []
+  const answered = (key: string) => {
+    const message = collect.message(key)
+    if (message) collect.addMessage(account, message)
+    else missing.push(key)
+  }
   const feed = account.newMessages?.(facts.since ?? 0) ?? []
   if (feed.length > 0) collect.deps.kinds.add(DbObjectKind.Dialog)
   const dialogs =
@@ -729,19 +736,14 @@ const newMessages = (
     const chat = collect.chat(message.chatId)
     const dialog = dialogs.get(message.chatId)
     if (dialog) collect.add(dialogRowOf(dialog))
-    if (message.replyToMsgId) {
-      const replied = collect.message(messageKey(message.chatId, message.replyToMsgId))
-      if (replied) collect.addMessage(account, replied)
-    }
+    if (message.replyToMsgId) answered(messageKey(message.chatId, message.replyToMsgId))
     if (!chat) continue
     collect.chatWithLast(account, chat)
     if (chat.spaceId) addSpace(collect, view, chat.spaceId)
-    if (chat.parentChatId && chat.parentMessageId) {
-      const anchor = collect.message(messageKey(chat.parentChatId, chat.parentMessageId))
-      if (anchor) collect.addMessage(account, anchor)
-    }
+    if (chat.parentChatId && chat.parentMessageId) answered(messageKey(chat.parentChatId, chat.parentMessageId))
     addParentDialogs(collect, account, chat, dialogs)
   }
+  if (missing.length > 0) account.wantMessages?.(missing)
   return collect.result(keys)
 }
 
