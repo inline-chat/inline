@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOf
 
 /** For the screen around the list: where it stands, and what it can be told. */
 @Stable class TimelineState {
@@ -45,7 +46,7 @@ import kotlinx.coroutines.flow.filter
 
 /** A chat's messages, newest at the bottom. It fills the screen, and [padding] is what lies over its ends. That is asked for whenever the list is laid out, so that a keyboard can move with it frame by frame and nothing is put together anew. */
 @Composable
-fun Timeline(rows: Flow<List<Row>>, padding: PaddingValues, state: TimelineState, actions: TimelineActions, modifier: Modifier = Modifier) {
+fun Timeline(rows: Flow<List<Row>>, padding: PaddingValues, state: TimelineState, actions: TimelineActions, modifier: Modifier = Modifier, live: Flow<Live> = NOTHING) {
     val density = LocalDensity.current; val colors = Inline.colors; val pictures by rememberUpdatedState(LocalPictures.current); val work = rememberCoroutineScope()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val drawing = remember(colors, density, rtl) { Drawing(colors, density, rtl) }
@@ -54,6 +55,7 @@ fun Timeline(rows: Flow<List<Row>>, padding: PaddingValues, state: TimelineState
         val list = state.list ?: return@LaunchedEffect
         rows.combine(snapshotFlow { width }.filter { it > 0 }, ::Pair).conflate().collect { (rows, width) -> list.show(rows, width, drawing) }
     }
+    LaunchedEffect(state.list, live) { val list = state.list ?: return@LaunchedEffect; live.collect { list.live = it } }
     AndroidView(
         factory = { context -> MessageList(context, actions, { pictures }, work) { state.far = it }.also { state.list = it } },
         onRelease = { state.list = null },
@@ -64,3 +66,5 @@ fun Timeline(rows: Flow<List<Row>>, padding: PaddingValues, state: TimelineState
         },
     )
 }
+
+private val NOTHING = flowOf(Live())

@@ -25,6 +25,7 @@ import chat.inline.ui.Pictures
 import chat.inline.ui.faded
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -44,6 +45,8 @@ interface TimelineActions {
     fun hold(held: Held) {}
     fun reply(row: Row) {}
     fun touch(row: Row, spot: Spot) {}
+    /** A finger goes over the voice message that is played: to there, from 0 to 1. */
+    fun seek(file: Attached, to: Float) {}
 }
 
 /** The field for writing, and the room for text in it. In pixels of the window. */
@@ -213,7 +216,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
     /** Tells what is in sight, and whether it is away from the newest message. */
     private fun look() {
         val low = height - paddingBottom; var newest = 0L
-        for (i in 0 until manager.childCount) (manager.getChildAt(i) as RowView).let { view -> view.measured?.row?.let { if (it.id > newest && view.top + min(view.height, sliver) / 2 < low && view.bottom > paddingTop) newest = it.id } }
+        for (i in 0 until manager.childCount) (manager.getChildAt(i) as RowView).let { view -> view.measured?.row?.let { val last = it.ids.lastOrNull() ?: it.id; if (last > newest && view.top + min(view.height, sliver) / 2 < low && view.bottom > paddingTop) newest = last } }
         if (newest > 0) actions.seen(newest)
         val below = if (rows.all.isEmpty()) 0 else manager.findViewByPosition(0)?.let { it.bottom - low } ?: Int.MAX_VALUE
         val now = if (below > dp(44f)) true else if (below <= dp(12f)) false else far
@@ -229,7 +232,7 @@ internal class MessageList(context: Context, private val actions: TimelineAction
 
     /** Brings the message to the middle and lights it up. False if it isn't among the rows. */
     fun go(id: Long): Boolean {
-        val at = rows.all.indexOfFirst { it.row.id == id && it.row.kind == Row.Kind.Message }; if (at < 0) return false
+        val at = rows.all.indexOfFirst { id in it.row.ids && it.row.kind == Row.Kind.Message }; if (at < 0) return false
         stopScroll(); fresh = false
         val view = manager.findViewByPosition(at); val room = height - paddingTop - paddingBottom; val high = rows.all[at].height; val above = max(room - high - dp(60f).toInt(), (room - high) / 2)
         if (view != null) smoothScrollBy(0, view.bottom - (height - paddingBottom - (room - high) / 2)) else manager.scrollToPositionWithOffset(at, if (high > room) above else (room - high) / 2)
@@ -325,10 +328,20 @@ internal class MessageList(context: Context, private val actions: TimelineAction
         override val context: Context get() = this@MessageList.context
         override fun of(source: Any, pixels: Int): Bitmap? {
             val all = pictures() ?: return null; all.here(source, pixels)?.let { return it }
-            if (asked.add(source to pixels)) work.launch { if (all.get(source, pixels) != null) { invalidate(); for (i in 0 until childCount) getChildAt(i).invalidate() }; asked -= source to pixels }
+            if (asked.add(source to pixels)) work.launch {
+                if (all.get(source, pixels) != null) { invalidate(); for (i in 0 until childCount) getChildAt(i).invalidate() }
+                // Not again with every picture of the screen, when it can't be had or has fewer pixels than it says.
+                if (all.here(source, pixels) == null) delay(15_000)
+                asked -= source to pixels
+            }
             return all.tiny(source)
         }
+        override val live: Live get() = this@MessageList.live
     }
+
+    /** What goes on right now. Only a drawing again of the rows in sight that it can be about. */
+    var live = Live()
+        set(value) { if (field == value) return; field = value; for (i in 0 until childCount) (getChildAt(i) as RowView).let { view -> view.measured?.row?.let { if (it.files.isNotEmpty() || it.pictures.isNotEmpty() || it.buttons.isNotEmpty()) view.invalidate() } } }
 
     // ---- touching ----
 
@@ -350,13 +363,17 @@ internal class MessageList(context: Context, private val actions: TimelineAction
     /** A message pulled to the left is answered, or to the right where that is the way back. */
     private inner class Pull : SimpleOnItemTouchListener() {
         private val slop = ViewConfiguration.get(context).scaledTouchSlop; private var view: RowView? = null; private var from = Offset.Zero; private var active = false; private var far = false
+        /** The voice message that is played, when that is what the finger is on. */
+        private var sound: Attached? = null
         private val way get() = if (by?.rtl == true) -1 else 1
         override fun onInterceptTouchEvent(list: RecyclerView, event: MotionEvent): Boolean {
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { active = false; from = Offset(event.x, event.y); view = (findChildViewUnder(event.x, event.y) as? RowView)?.takeIf { it.measured?.row?.let { row -> row.id > 0 && row.kind == Row.Kind.Message } == true } }
+                MotionEvent.ACTION_DOWN -> { active = false; sound = null; from = Offset(event.x, event.y); view = (findChildViewUnder(event.x, event.y) as? RowView)?.takeIf { it.measured?.row?.let { row -> row.id > 0 && row.kind == Row.Kind.Message } == true }
+                    view?.let { on -> sound = on.measured?.let { by?.into(it, event.x - on.x, event.y - on.y) }?.first?.takeIf { it.key == live.playing?.key } } }
                 MotionEvent.ACTION_POINTER_DOWN -> view = null
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.x - from.x) * way; val dy = abs(event.y - from.y)
+                    if (sound != null && abs(dx) > slop && dy < abs(dx)) { active = true; parent.requestDisallowInterceptTouchEvent(true); return true }
                     if (dy > slop || dx > slop) view = null
                     if (view != null && -dx > slop && -dx > 1.7f * dy && scrollState == SCROLL_STATE_IDLE) { active = true; far = false; from = Offset(event.x, event.y); parent.requestDisallowInterceptTouchEvent(true); return true }
                 }
@@ -365,6 +382,12 @@ internal class MessageList(context: Context, private val actions: TimelineAction
         }
         override fun onTouchEvent(list: RecyclerView, event: MotionEvent) {
             val view = view ?: return; if (!active) return
+            sound?.let { file ->
+                val measured = view.measured
+                if (event.actionMasked == MotionEvent.ACTION_MOVE && measured != null) by?.along(measured, file, event.x - view.x)?.let { actions.seek(file, it) }
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) { active = false; sound = null }
+                return
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
                     val by = max(0f, (from.x - event.x) * way); val edge = dp(PULL); view.translationX = -(if (by < edge) by else edge + (by - edge) * 0.2f) * way; invalidate()
@@ -403,7 +426,7 @@ internal fun wentOut(old: List<Row>, new: List<Row>): Boolean {
     return first.here && old.none { it.key == first.key && (!it.failed || first.failed) } && new.indexOfFirst { it.key == last.key } > 0
 }
 
-internal class RowView(context: Context, private val photos: Drawing.Photos, private val onTouch: (RowView, Spot?) -> Unit, private val onHold: (RowView) -> Boolean, /** Whether a face is drawn at that height of the list. */ private val onFace: (Float) -> Boolean, private val onLink: (Pair<Row, Spot>) -> Unit) : View(context) {
+internal class RowView(context: Context, private val photos: Drawing.Photos, private val onTouch: (RowView, Spot?) -> Unit, private val onHold: (RowView) -> Boolean, /** Whether a face is drawn at that height of the list. */ private val onFace: (Float) -> Boolean, private val onSpot: (Pair<Row, Spot>) -> Unit) : View(context) {
     var drawing: Drawing? = null
         set(value) { if (field !== value) { field = value; invalidate() } }
     /** While it is on its way to its own size. */
@@ -425,9 +448,9 @@ internal class RowView(context: Context, private val photos: Drawing.Photos, pri
             val resize = field?.height != value?.height
             field = value; val row = value?.row; contentDescription = row?.spoken
             isClickable = row?.kind == Row.Kind.Message; isLongClickable = isClickable
-            // A screen reader can't point at a link in a drawing. It offers them as actions of the row.
+            // A screen reader can't point at a part of a drawing. It offers them as actions of the row.
             ids.forEach { ViewCompat.removeAccessibilityAction(this, it) }
-            ids = row?.links.orEmpty().map { (words, link) -> ViewCompat.addAccessibilityAction(this, words) { _, _ -> onLink(row!! to Spot.Link(link)); true } }
+            ids = row?.touches.orEmpty().map { (words, spot) -> ViewCompat.addAccessibilityAction(this, words) { _, _ -> onSpot(row!! to spot); true } }
             if (resize) requestLayout()
             invalidate()
         }
