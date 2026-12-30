@@ -42,6 +42,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import { Dynamic } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { codeBlockTextClass } from "../message/code-font"
+import { codeClasses, outgoingCodeClasses } from "../message/code-colors"
 import { findMarkClass } from "../message/find-mark"
 import { textCards } from "../message/text-classes"
 import { AgentCard } from "./AgentCards"
@@ -56,6 +57,7 @@ import {
   lineCount,
   textDirection,
 } from "./block-layout"
+import { CodeColors } from "./code-colors"
 import { FormView } from "./FormView"
 import { activityIcon, calloutIcons, CheckIcon, ChevronIcon, CopyIcon, statusIcons, TaskBox } from "./icons"
 import { Album, BlockImage } from "./MediaViews"
@@ -175,6 +177,8 @@ function BlockBody(props: { block: RichBlock; place: BlockPlace; ctx: RowContent
 function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
   const copied = createModel(() => new TransientFlag())
   const lines = createMemo(() => lineCount(props.block.code))
+  const colors = createModel(() => new CodeColors())
+  const parts = createMemo(() => colors.read(props.block.code, props.block.language))
   const copy = () =>
     props.ctx.env.handlers.onCopyText && (
       <IconButton
@@ -209,8 +213,13 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
           tabindex={0}
           {...sx(textCards.codeText, styles.codeBody, props.block.language !== undefined && styles.codeUnderHeader)}
         >
-          <code class={codeBlockTextClass}>
-            <CodeText text={props.block.code} find={props.block.find} findClass={findMarkClass} />
+          <code ref={colors.attach} class={codeBlockTextClass}>
+            <CodeText
+              parts={parts()}
+              classNames={props.ctx.tone === "outgoing" ? outgoingCodeClasses : codeClasses}
+              find={props.block.find}
+              findClass={findMarkClass}
+            />
           </code>
         </pre>
         <Show when={props.block.language === undefined}>

@@ -1,4 +1,5 @@
 export {
+  type CodeClassNames,
   CodeText,
   MessageText,
   type MessageTextClassKey,

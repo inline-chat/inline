@@ -9,6 +9,10 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./code": {
+      "types": "./src/code/index.ts",
+      "default": "./src/code/index.ts"
+    },
     "./solid": {
       "types": "./src/solid/index.tsx",
       "default": "./src/solid/index.tsx"
