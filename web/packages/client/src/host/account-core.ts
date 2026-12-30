@@ -43,7 +43,7 @@ import {
 } from "../realtime/transactions"
 import { readFresh } from "../realtime/transactions/asked"
 import { getDialogId } from "../realtime/transactions/mappers"
-import { readReactionNotifications } from "../realtime/updates/settings"
+import { forgetUserSettings, readReactionNotifications, userSettingsNeeded } from "../realtime/updates/settings"
 import {
   deleteHostRecord,
   hostRecordPayload,
@@ -260,7 +260,6 @@ export class AccountCore implements QueryAccount {
   private readonly watchers = new Set<() => boolean>()
   /** Lists of people and groups asked for in this session, by `${scope}:${id}` (`wantRoster`). */
   private readonly rosters = new Map<string, { state: "loading" | "whole" | "partial" | "failed" }>()
-  private settingsRequested = false
 
   private constructor(private readonly options: AccountCoreOptions) {
     this.userId = options.session.userId
@@ -510,6 +509,8 @@ export class AccountCore implements QueryAccount {
           this.agentSettings.reconnected()
           this.botAccess.reconnected()
           this.drainWaitingFetches()
+          this.settingsFailures = 0
+          this.readSettings()
           // A new account's name may still be on its way (see followPendingSetup).
           if (this.catalogState === "done") this.followPendingSetup()
         }
@@ -517,6 +518,7 @@ export class AccountCore implements QueryAccount {
         this.media?.setOnline(state === "connected")
         this.chatMedia.setOnline(state === "connected")
         if (state !== "connected") this.compose.clearIncoming()
+        if (state !== "connected") forgetUserSettings(db)
         options.onState()
       }),
     )
@@ -529,6 +531,7 @@ export class AccountCore implements QueryAccount {
     if (!options.facts.online) await realtime.connection.setNetworkAvailable(false)
     if (!options.facts.visible) await realtime.connection.setAppActive(false)
     await realtime.startSession(options.session)
+    this.readSettings()
     await this.sends?.resume()
     // The outbox is restored: keep the transaction IDs of sends still in it.
     for (const record of hostRecords(db)) {
@@ -974,25 +977,40 @@ export class AccountCore implements QueryAccount {
 
   private catalogRefreshQueued = false
 
+  private settingsWanted = false
+  private settingsReading = false
+  private settingsFailures = 0
+
   /**
-   * Fetch the account's settings once per session: the replica has none, or
-   * lacks what it does not store (`readReactionNotifications`). A change on
-   * its way answers with all of them, so nothing is asked then.
+   * The account's settings are shown: read them once per session, when the
+   * replica has none or lacks what it does not store
+   * (`readReactionNotifications`). Until that works it is tried again, a few
+   * times and on each connection.
    */
   ensureSettings() {
-    if (this.settingsRequested || this.stopping) return
-    this.settingsRequested = true
-    if (
-      this.committed.get(DbObjectKind.UserSettings, "0") &&
-      (this.reactionNotifications() !== undefined || hostRecords(this.db).some((record) => hostRecordPayload(record)?.kind === "userSettings"))
-    ) {
-      return
-    }
+    this.settingsWanted = true
+    this.readSettings()
+  }
+
+  /** Also for a change that waits for the settings beside it (`userSettingsNeeded`). */
+  readSettings() {
+    if (this.settingsReading || this.stopping) return
+    const here = this.committed.get(DbObjectKind.UserSettings, "0") !== undefined && this.reactionNotifications() !== undefined
+    if (!userSettingsNeeded(this.db) && (!this.settingsWanted || here)) return
+    this.settingsReading = true
     void this.options.track(
-      this.realtime.execute(getUserSettings()).catch((error: unknown) => {
-        this.settingsRequested = false
-        this.options.logger.warn("settings.fetch.failed", { error })
-      }),
+      this.realtime.execute(getUserSettings()).then(
+        () => {
+          this.settingsReading = false
+          this.settingsFailures = 0
+        },
+        (error: unknown) => {
+          this.settingsReading = false
+          this.settingsFailures += 1
+          this.options.logger.warn("settings.fetch.failed", { error })
+          if (this.settingsFailures < MAX_CATALOG_ATTEMPTS) setTimeout(() => this.readSettings(), 1_000 * 2 ** this.settingsFailures)
+        },
+      ),
     )
   }
 

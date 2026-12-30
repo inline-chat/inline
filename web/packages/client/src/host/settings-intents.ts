@@ -47,7 +47,7 @@ import {
   UpdateUserSettingsTransaction,
   type UpdateUserSettingsContext,
 } from "../realtime/transactions/update-user-settings"
-import { readUserSettings } from "../realtime/updates/settings"
+import { endUserSettingsChange } from "../realtime/updates/settings"
 import { dialogPlace, formerPlace } from "./dialog-place"
 import { commitHostWork, sendHostWork, type HostRecordPayload } from "./durable"
 import { rejectionReason } from "./errors"
@@ -74,6 +74,8 @@ export type SettingsAccount = {
   readonly db: Db
   readonly auth: AuthStore
   readonly realtime: RealtimeClient
+  /** Read the account's settings when a change waits for them. */
+  readSettings?(): void
 }
 
 type Report = (result: IntentResult) => void
@@ -130,10 +132,12 @@ const runHostDurable = async (
   try {
     recordId = (await commitHostWork(account, tx, [{ kind, transaction }], now))[0]!
   } catch (error) {
+    if (transaction instanceof UpdateUserSettingsTransaction) endUserSettingsChange(account.db, transaction.context.patch)
     report(rejected(tx, error))
     return
   }
   report({ tx, status: "accepted" })
+  if (kind === "userSettings") account.readSettings?.()
   try {
     await sendHostWork(account.realtime, transaction, recordId)
     report({ tx, status: "confirmed" })
@@ -166,10 +170,7 @@ export const runSettingsIntent = async (
   now: number,
 ): Promise<void> => {
   if (intent.kind === "updateUserSettings") {
-    const patch = { ...intent.patch }
-    // The server takes what this group leaves out as its default, so a change to one of them goes with the others.
-    if (patch.notifications) patch.notifications = { ...readUserSettings(account.db)?.notifications, ...patch.notifications }
-    return runHostDurable(account, tx, "userSettings", updateUserSettings(patch), report, now)
+    return runHostDurable(account, tx, "userSettings", updateUserSettings({ ...intent.patch }), report, now)
   }
   const peerId = inputPeerForChat(account.db, intent.chatId)
   switch (intent.kind) {

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import { createEmojiServices } from "../emoji"
 import { BotList, DeviceList, ProfileDraft, ThreadDraft } from "./form-model"
+import { NotificationModePicker } from "./AccountControls"
 import { BotsSection, OtherDevices, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
 
 const me = userId("1")
@@ -721,4 +722,23 @@ it("Settings' lists stay for the next look at their page, which asks again and h
   expect(document.querySelector("dialog[open]")).toBeNull()
   await answer({ status: "confirmed", sessions: [] })
   expect(document.body.textContent).toContain("You're signed in only here.")
+})
+
+it("says no notification mode before the server has, and takes no choice until then", async () => {
+  await show(() => <NotificationModePicker session={session} />)
+  const group = document.querySelector("fieldset")!
+  const chosen = () => [...group.querySelectorAll("input")].filter((input) => input.checked).map((input) => input.value)
+  expect(chosen()).toEqual([])
+  expect(group.disabled).toBe(true)
+  expect(group.getAttribute("aria-busy")).toBe("true")
+  const sub = h.core.scripted.posted.findLast((command) => command.kind === "subscribe" && command.query.kind === "userSettings")
+  if (sub?.kind !== "subscribe") throw new Error("not asked for")
+  h.core.scripted.patch({
+    rows: [{ op: "upsert", row: { kind: "settings", id: "account", notifications: { mode: "none" } } }],
+    lists: [{ sub: sub.sub, op: "replace", keys: ["settings:account"] }],
+  })
+  await settle()
+  expect(chosen()).toEqual(["none"])
+  expect(group.disabled).toBe(false)
+  expect(group.hasAttribute("aria-busy")).toBe(false)
 })

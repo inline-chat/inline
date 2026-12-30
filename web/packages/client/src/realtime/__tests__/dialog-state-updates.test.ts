@@ -209,9 +209,9 @@ describe("user settings", () => {
     const before = readUserSettings(db)
 
     const failing = updateUserSettings({ notifications: { silent: true } })
-    expect(failing.input(failing.context)).toEqual({
+    expect(failing.input(failing.context, db)).toEqual({
       oneofKind: "updateUserSettings",
-      updateUserSettings: { userSettings: { notificationSettings: { silent: true } } },
+      updateUserSettings: { userSettings: { notificationSettings: { mode: NotificationSettings_Mode.ALL, silent: true } } },
     })
     failing.optimistic(db)
     expect(readUserSettings(db)?.notifications).toEqual({ mode: "all", silent: true })

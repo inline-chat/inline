@@ -104,6 +104,8 @@ export type IntentAccount = {
   /** Evaluate `check` now and after every committed batch until it returns true. */
   watch(check: () => boolean): () => void
   retrySync(): void
+  /** Read the account's settings, which a change waits for. */
+  readSettings?(): void
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
   /**

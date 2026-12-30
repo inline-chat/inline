@@ -1228,6 +1228,7 @@ export class RealtimeClient {
    * the thread waits until it is there, and fails when it was refused.
    */
   private readiness(transaction: Transaction): Readiness {
+    if (transaction.readiness?.(this.db) === "waiting") return "waiting"
     // Asks whether it is there.
     if (transaction.method === Method.GET_CHAT) return "ready"
     const chatId = chatOfContext(transaction.context)

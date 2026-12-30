@@ -111,6 +111,7 @@ export const hostSend = (
   ...(inner.outgoing ? { outgoing: inner.outgoing } : {}),
   ...(inner.lane === undefined ? {} : { lane: inner.lane }),
   ...(inner.recordedIn === undefined ? {} : { recordedIn: inner.recordedIn }),
+  ...(inner.readiness ? { readiness: (db: Db) => inner.readiness!(db) } : {}),
   input: (context, db) => inner.input(context, db),
   get stale() {
     return inner.stale ?? false

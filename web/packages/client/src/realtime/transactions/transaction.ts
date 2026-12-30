@@ -86,6 +86,8 @@ export interface Transaction<Context = unknown> {
     chatId: ChatID
   }
 
+  /** Whether what it needs from here before it can go out is here. Asked again after every answer and update. */
+  readiness?(db: Db): Readiness
   /** Asked for each time it goes out, so it can say what is here by then. */
   input(context: Context, db: Db): RpcCall["input"]
   /** Of a message: the same one to this thread, which the one it was written in turned out to be. */
