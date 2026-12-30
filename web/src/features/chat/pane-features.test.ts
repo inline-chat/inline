@@ -1,5 +1,5 @@
 import type { Trigger } from "@inline/composer"
-import type { ChatRow, ComposeActivity, Entity, FindInChatHit, QueryDescriptor, SubId, UserRow } from "@inline/core-protocol"
+import type { ChatRow, ComposeActivity, Entity, FindInChatHit, QueryDescriptor, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { chatId as toChatId, messageId as toMessageId, userId as toUserId, type ChatID, type MessageID, type SpaceID } from "@inline/ids"
 import { computed } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
@@ -409,13 +409,13 @@ describe("mentions in the composer", () => {
       chat: open.model,
       notify: (notice) => void notices.push(notice),
       nameOf: (userId) => users.find((user) => user.id === userId)?.firstName,
-      addParticipants: (userIds) =>
-        actionHandle(s.session.client.intent({ kind: "addChatParticipants", chatId: open.chatId, userIds: [...userIds] }), "add them to this thread", {
+      addParticipants: ({ userIds, groupIds }) =>
+        actionHandle(s.session.client.intent({ kind: "addChatParticipants", chatId: open.chatId, userIds: [...userIds], ...(groupIds.length > 0 ? { groupIds: [...groupIds] } : {}) }), "add them to this thread", {
           store: s.session.client.store,
           tracker: s.session.intents,
         }),
-      removeParticipant: (userId) =>
-        actionHandle(s.session.client.intent({ kind: "removeChatParticipant", chatId: open.chatId, userId }), "remove them from this thread", {
+      removeParticipant: (who) =>
+        actionHandle(s.session.client.intent({ kind: "removeChatParticipant", chatId: open.chatId, ...who }), "remove them from this thread", {
           store: s.session.client.store,
           tracker: s.session.intents,
         }),
@@ -429,25 +429,25 @@ describe("mentions in the composer", () => {
 
   it("asks before adding someone a send mentioned outside the private thread, and adds them on confirm", async () => {
     const r = await ruleFourteen(thread)
-    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)] })
-    expect(r.asked).toEqual([expect.objectContaining({ title: "Add Alan to this thread?", confirmLabel: "Add", destructive: false })])
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)], groupIds: [] })
+    expect(r.asked).toEqual([expect.objectContaining({ title: "Add Alan?", confirmLabel: "Add", destructive: false })])
     // Nothing is posted until the user answers.
     expect(r.intents("addChatParticipants")).toEqual([])
     r.asked[0]!.run()
     await flushAll(r.s.h)
     expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [uid(3)] }])
-    expect(r.notices).toEqual([expect.objectContaining({ title: "Added Alan to this thread" })])
+    expect(r.notices).toEqual([expect.objectContaining({ title: "Added Alan" })])
     expect(r.notices[0]!.action).toBeUndefined()
     r.mentions.dispose()
   })
 
   it("adds at once with Undo when the sender may remove people, and asks nothing twice while the add is on its way", async () => {
     const r = await ruleFourteen({ ...thread, createdBy: me })
-    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)], groupIds: [] })
     await flushAll(r.s.h)
     expect(r.asked).toEqual([])
     expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [uid(3)] }])
-    const added = r.notices.find((notice) => notice.title === "Added Alan to this thread")
+    const added = r.notices.find((notice) => notice.title === "Added Alan")
     expect(added?.action?.label).toBe("Undo")
     added!.action!.onAction()
     await flushAll(r.s.h)
@@ -462,7 +462,7 @@ describe("mentions in the composer", () => {
     expect(subOf(r.s.h, "spaceMembers")).toBeDefined()
     r.s.h.core.setSpaceMembers(space, [{ userId: me, role: "admin" }, { userId: uid(2) }, { userId: uid(3) }])
     await flushAll(r.s.h)
-    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)], groupIds: [] })
     await flushAll(r.s.h)
     expect(r.asked).toEqual([])
     expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [uid(3)] }])
@@ -475,7 +475,7 @@ describe("mentions in the composer", () => {
     const r = await ruleFourteen({ ...thread, spaceId: space, createdBy: uid(2) })
     r.s.h.core.setSpaceMembers(space, [{ userId: me, role: "member" }, { userId: uid(2) }, { userId: uid(3) }])
     await flushAll(r.s.h)
-    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)], groupIds: [] })
     r.mentions.dispose()
   })
 
@@ -488,7 +488,89 @@ describe("mentions in the composer", () => {
     r.s.h.core.settleHeld("rejected", "server")
     await flushAll(r.s.h)
     expect(r.notices.at(-1)).toMatchObject({ title: "Couldn't add them to this thread", tone: "error" })
+    // Not added, so the next mention tries again.
+    r.s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    await flushAll(r.s.h)
+    expect(r.mentions.afterSend([mentionOf("3")]).kind).toBe("autoAdd")
     r.mentions.dispose()
+  })
+
+  const work = "40" as SpaceID
+  const designers: UserGroupRow = { kind: "userGroup", id: "500", spaceId: work, name: "Design", userIds: [uid(3)], memberCount: 1, currentUserIsMember: false }
+  const theGroup = { type: "groupMention", offset: 0, length: 7, groupId: "500" } as Entity
+
+  it("asks for a group as for a person, in one question for both", async () => {
+    const r = await ruleFourteen({ ...thread, spaceId: work })
+    r.s.h.core.setGroups([designers])
+    await flushAll(r.s.h)
+    expect(r.mentions.afterSend([theGroup])).toEqual({ kind: "prompt", userIds: [], groupIds: ["500"] })
+    expect(r.asked.at(-1)).toMatchObject({ title: "Add Design?", description: "Design isn't in this thread and won't see your message unless added." })
+    r.asked.at(-1)!.run()
+    await flushAll(r.s.h)
+    expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [], groupIds: ["500"] }])
+    expect(r.notices).toEqual([expect.objectContaining({ title: "Added Design" })])
+    r.mentions.dispose()
+
+    const again = await ruleFourteen({ ...thread, spaceId: work })
+    again.s.h.core.setGroups([designers])
+    await flushAll(again.s.h)
+    again.mentions.afterSend([theGroup, mentionOf("3")])
+    expect(again.asked).toEqual([
+      expect.objectContaining({ title: "Add 2 mentions?", description: "Alan and Design aren't in this thread and won't see your message unless added." }),
+    ])
+    again.mentions.dispose()
+  })
+
+  it("adds a group at once with the people, and Undo takes both out and holds", async () => {
+    const r = await ruleFourteen({ ...thread, spaceId: work, createdBy: me })
+    r.s.h.core.setGroups([designers])
+    await flushAll(r.s.h)
+    r.mentions.afterSend([mentionOf("3"), theGroup])
+    await flushAll(r.s.h)
+    const added = r.notices.find((notice) => notice.title === "Added Alan and Design")
+    added!.action!.onAction()
+    await flushAll(r.s.h)
+    expect(r.intents("removeChatParticipant")).toEqual([
+      { kind: "removeChatParticipant", chatId: thread.id, userId: uid(3) },
+      { kind: "removeChatParticipant", chatId: thread.id, groupId: "500" },
+    ])
+    expect(r.mentions.models.peek()!.participants.counts.peek()).toEqual({ people: 2, groups: 0 })
+    expect(r.mentions.afterSend([mentionOf("3"), theGroup])).toEqual({ kind: "none" })
+    r.mentions.dispose()
+  })
+
+  it("asks once: a Cancel holds while the chat stays open", async () => {
+    const r = await ruleFourteen(thread)
+    r.mentions.afterSend([mentionOf("3")])
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "none" })
+    expect(r.asked).toHaveLength(1)
+    r.mentions.dispose()
+  })
+
+  it("waits for who is in the thread when a mention was sent before that was known", async () => {
+    const r = await ruleFourteen(thread)
+    r.mentions.dispose()
+    const asked: ConfirmRequest[] = []
+    // Nothing typed here: the text was a draft from before.
+    r.s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: false, loading: true })
+    const chat = await r.s.open(thread.id)
+    const mentions = new ChatMentions({
+      chatId: chat.chatId,
+      viewerId: me,
+      client: r.s.session.client,
+      chat: chat.model,
+      notify: () => {},
+      nameOf: () => "Alan",
+      addParticipants: () => { throw new Error("not asked yet") },
+      ask: (request) => void asked.push(request),
+    })
+    mentions.afterSend([mentionOf("2"), mentionOf("3")])
+    await flushAll(r.s.h)
+    expect(asked).toEqual([])
+    r.s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    await flushAll(r.s.h)
+    expect(asked).toEqual([expect.objectContaining({ title: "Add Alan?" })])
+    mentions.dispose()
   })
 })
 

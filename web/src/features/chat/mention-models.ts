@@ -2,18 +2,22 @@
  * One open chat's mention models, made at the first `@`
  * (`chat-mentions.ts`): the
  * participants model, the `@` suggestions over it, and the check
- * after a send.
+ * after a send or an edit.
  *
  * Rule 14, as the Mac acts on `MentionedParticipantAddPolicy`:
  *
  * - `autoAdd`: `addChatParticipants` is posted at once, and a toast says who
  *   was added, with Undo (`removeChatParticipant` for each).
- * - `prompt`: the confirmation alert asks ("Add Alan to this thread?");
- *   Add posts the intent, Cancel leaves the thread as it is.
+ * - `prompt`: the confirmation alert asks ("Add Alan?"); Add posts the
+ *   intent, Cancel leaves the thread as it is.
+ * - People and user groups go together: one toast, one question.
  * - A refusal or an uncertain outcome is a toast in the session's words
  *   (`actionNotice`), never "failed" for something that may have happened.
- * - People an add is on its way for are left out of the next decision
- *   (`pendingUserIds`), so two quick sends do not add or ask twice.
+ * - Whoever was asked about or added is left out from then on, while the
+ *   chat stays open (`settled`): two quick sends do not add or ask twice, and
+ *   an Undo or a Cancel holds. After an add that failed, the next mention
+ *   tries again.
+ * - Until the list of who is in is here, a check waits for it.
  * - Without `addParticipants` (an older core or no wiring) both decisions say
  *   only that the person is not in this thread.
  * - The viewer's space membership decides with the thread's creator who may
@@ -23,21 +27,21 @@
  *   the policy (`mentionAddContext.membership`).
  */
 
-import { memberRowId, rowKey, type ChatRow, type Entity, type MemberRow } from "@inline/core-protocol"
+import { memberRowId, rowKey, type ChatRow, type MemberRow, type UserGroupRow } from "@inline/core-protocol"
 import type { SpaceID, UserID } from "@inline/ids"
 import { computed, effect, untracked } from "@inline/reactive"
-import type { ActionHandle, ActionNotice } from "@inline/view/features"
+import type { ActionNotice } from "@inline/view/features"
 import { createParticipantsModel, type ParticipantsModel } from "../chat-info/participants-model"
-import { mentionAddContext, mentionAddDecision, mentionedUserIds, policyMessageCount, type MentionAddDecision } from "../mentions/add-policy"
+import { mentionAddContext, mentionAddDecision, policyMessageCount, type MentionAddDecision, type Mentioned } from "../mentions/add-policy"
 import { createMentionSuggestions, recentSenders, type MentionSuggestions } from "../mentions/suggest"
 import type { ChatMentionsOptions, MentionNotice } from "./chat-mentions"
 
-/** "Ada", "Ada and Alan", "Ada, Alan and Grace", "Ada, Alan and 2 others". */
+/** "Ada", "Ada and Alan", "Ada, Alan, and Grace", "Ada, Alan, and 2 others" (the Mac's). */
 export const peopleList = (names: readonly string[]): string => {
   if (names.length <= 1) return names[0] ?? "Someone"
   if (names.length === 2) return `${names[0]} and ${names[1]}`
-  if (names.length === 3) return `${names[0]}, ${names[1]} and ${names[2]}`
-  return `${names[0]}, ${names[1]} and ${names.length - 2} others`
+  if (names.length === 3) return `${names[0]}, ${names[1]}, and ${names[2]}`
+  return `${names[0]}, ${names[1]}, and ${names.length - 2} others`
 }
 
 const isOrAre = (names: readonly string[]) => (names.length === 1 ? "isn't" : "aren't")
@@ -48,23 +52,23 @@ export const notInThreadNotice = (names: readonly string[]): { title: string; de
   description: "They won't see this message.",
 })
 
-/** The question for the `prompt` decision. */
+/** The question for the `prompt` decision (the Mac's), with why it is asked. */
 export const addPromptText = (names: readonly string[]): { title: string; description: string; confirmLabel: string } => ({
-  title: `Add ${peopleList(names)} to this thread?`,
+  title: names.length === 1 ? `Add ${names[0]}?` : `Add ${names.length} mentions?`,
   description: `${peopleList(names)} ${isOrAre(names)} in this thread and won't see your message unless added.`,
   confirmLabel: "Add",
 })
 
 /** Said once an add was accepted. */
 export const addedNotice = (names: readonly string[]): { title: string } => ({
-  title: `Added ${peopleList(names)} to this thread`,
+  title: `Added ${peopleList(names)}`,
 })
 
 export type ChatMentionModels = {
   readonly participants: ParticipantsModel
   readonly suggestions: MentionSuggestions
-  /** A message with these entities was accepted: the decision, acted on as above. */
-  afterSend(entities: readonly Entity[]): MentionAddDecision
+  /** A message that mentions these was accepted: the decision, acted on as above. `none` also while it waits for who is in. */
+  afterSend(mentioned: Mentioned): MentionAddDecision
   dispose(): void
 }
 
@@ -74,13 +78,13 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
   const { client, chatId, viewerId, chat } = options
   const participants = createParticipantsModel({ client, chatId, viewerId })
   const suggestions = createMentionSuggestions({ client, viewerId, participants, recentSenders: recentSenders(chat) })
-  /** People an add is on its way for. */
-  const pending = new Set<UserID>()
+  /** Whoever was asked about or added. */
+  const settled = { userIds: new Set<UserID>(), groupIds: new Set<string>() }
   let disposed = false
 
   // The viewer's member row in the thread's space (owner or admin may auto-add, as the creator may).
   const chatRow = computed(() => client.store.row("chat", chatId).get() as ChatRow | undefined)
-  const isPrivateThread = (row: ChatRow | undefined) => row !== undefined && row.peerUserId === undefined && row.isPublic !== true
+  const isPrivateThread = (row: ChatRow | undefined) => row !== undefined && row.peerUserId === undefined && (row.isPublic !== true || row.parentChatId !== undefined)
   const spaceId = computed<SpaceID | undefined>(() => {
     const row = chatRow.get()
     return isPrivateThread(row) && row!.createdBy !== viewerId ? row!.spaceId : undefined
@@ -101,17 +105,25 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
     })
   })
 
-  const namesOf = (userIds: readonly UserID[]) => userIds.map((id) => options.nameOf?.(id) ?? "Someone")
+  const groupName = (groupId: string) => (client.store.peekRow(rowKey("userGroup", groupId)) as UserGroupRow | undefined)?.name
+  const namesOf = ({ userIds, groupIds }: Mentioned) => [
+    ...userIds.map((id) => options.nameOf?.(id) ?? "Someone"),
+    ...groupIds.map((id) => groupName(id) ?? "the group"),
+  ]
+  const settle = ({ userIds, groupIds }: Mentioned) => {
+    for (const id of userIds) settled.userIds.add(id)
+    for (const id of groupIds) settled.groupIds.add(id)
+  }
+  const release = ({ userIds, groupIds }: Mentioned) => {
+    for (const id of userIds) settled.userIds.delete(id)
+    for (const id of groupIds) settled.groupIds.delete(id)
+  }
 
   /** Post the add and follow it: accepted says so (with Undo when asked), a refusal or uncertain outcome says why. */
-  const add = (userIds: readonly UserID[], withUndo: boolean): void => {
+  const add = (who: Mentioned, withUndo: boolean): void => {
     const post = options.addParticipants
     if (!post) return
-    for (const id of userIds) pending.add(id)
-    const handle = post(userIds)
-    const release = () => {
-      for (const id of userIds) pending.delete(id)
-    }
+    const handle = post(who)
     void handle.then((first) => {
       if (disposed) return
       if (first.status !== "accepted") {
@@ -120,65 +132,83 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
       }
       const undo = withUndo ? options.removeParticipant : undefined
       options.notify({
-        ...addedNotice(namesOf(userIds)),
+        ...addedNotice(namesOf(who)),
         tone: "neutral",
-        ...(undo ? { action: { label: "Undo", onAction: () => removeAll(userIds, undo) } } : {}),
+        ...(undo ? { action: { label: "Undo", onAction: () => removeAll(who, undo) } } : {}),
       })
     })
     void handle.outcome.then((outcome) => {
-      release()
+      if (outcome.status === "confirmed") return
+      release(who)
       // The accepted toast stands for a confirmed add; a later refusal or an unknown outcome is said.
-      if (!disposed && outcome.status !== "confirmed") options.notify(noticeToast(outcome.notice))
+      if (!disposed) options.notify(noticeToast(outcome.notice))
     })
   }
 
-  const removeAll = (userIds: readonly UserID[], remove: (userId: UserID) => ActionHandle): void => {
-    for (const id of userIds) {
-      void remove(id).outcome.then((outcome) => {
+  const removeAll = ({ userIds, groupIds }: Mentioned, remove: NonNullable<ChatMentionsOptions["removeParticipant"]>): void => {
+    for (const who of [...userIds.map((userId) => ({ userId })), ...groupIds.map((groupId) => ({ groupId }))]) {
+      void remove(who).outcome.then((outcome) => {
         if (!disposed && outcome.status !== "confirmed") options.notify(noticeToast(outcome.notice))
       })
     }
   }
 
+  /** The check, once who is in is known. */
+  const check = (mentioned: Mentioned): MentionAddDecision => {
+    const row = client.store.peekRow(rowKey("chat", chatId)) as ChatRow | undefined
+    if (!row) return { kind: "none" }
+    const access = participants.access.peek()
+    const decision = mentionAddDecision(
+      mentioned,
+      mentionAddContext({
+        chat: row,
+        viewerId,
+        messageCount: policyMessageCount({ loaded: chat.rowKeys.peek().length, hasOlder: chat.window.peek().hasOlder }),
+        participantIds: access.userIds,
+        participantGroupIds: access.groupIds,
+        settledIds: settled,
+        ...(membership.peek() ? { membership: membership.peek()! } : {}),
+      }),
+    )
+    if (decision.kind === "none") return decision
+    options.onAddDecision?.(decision)
+    const names = namesOf(decision)
+    const ask = options.ask
+    if (!options.addParticipants || (decision.kind === "prompt" && !ask)) {
+      options.notify(notInThreadNotice(names))
+      return decision
+    }
+    settle(decision)
+    if (decision.kind === "autoAdd") add(decision, true)
+    else ask!({ ...addPromptText(names), destructive: false, run: () => add(decision, false) })
+    return decision
+  }
+
+  /** Checks that came before the list of who is in did. */
+  let waiting: Mentioned[] = []
+  const stopWaiting = effect(() => {
+    const status = participants.status.get()
+    if (status !== "ready" && status !== "failed") return
+    untracked(() => {
+      const ready = waiting
+      waiting = []
+      // Could not be had: everyone would look like an outsider. Say nothing rather than something wrong.
+      if (status === "ready") for (const mentioned of ready) check(mentioned)
+    })
+  })
+
   return {
     participants,
     suggestions,
-    afterSend: (entities) => {
-      const row = client.store.peekRow(rowKey("chat", chatId)) as ChatRow | undefined
-      // Without the answered list, everyone would look like an outsider: say nothing rather than something wrong.
-      if (!row || participants.status.peek() !== "ready") return { kind: "none" }
-      const decision = mentionAddDecision(
-        mentionedUserIds(entities),
-        mentionAddContext({
-          chat: row,
-          viewerId,
-          messageCount: policyMessageCount({ loaded: chat.rowKeys.peek().length, hasOlder: chat.window.peek().hasOlder }),
-          participantIds: participants.access.peek().userIds,
-          pendingUserIds: pending,
-          ...(membership.peek() ? { membership: membership.peek()! } : {}),
-        }),
-      )
-      if (decision.kind === "none") return decision
-      options.onAddDecision?.(decision)
-      const names = namesOf(decision.userIds)
-      if (!options.addParticipants) {
-        options.notify(notInThreadNotice(names))
-        return decision
-      }
-      if (decision.kind === "autoAdd") {
-        add(decision.userIds, true)
-        return decision
-      }
-      const ask = options.ask
-      if (!ask) {
-        options.notify(notInThreadNotice(names))
-        return decision
-      }
-      ask({ ...addPromptText(names), destructive: false, run: () => add(decision.userIds, false) })
-      return decision
+    afterSend: (mentioned) => {
+      const status = participants.status.peek()
+      if (status === "ready") return check(mentioned)
+      if (status !== "failed") waiting.push(mentioned)
+      return { kind: "none" }
     },
     dispose: () => {
       disposed = true
+      stopWaiting()
       stopSpace()
       spaceSub?.unsubscribe()
       spaceSub = undefined

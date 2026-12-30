@@ -17,8 +17,10 @@ export {
   canRemoveParticipants,
   mentionAddContext,
   mentionAddDecision,
-  mentionedUserIds,
+  mentionedByEdit,
+  mentionedIn,
   policyMessageCount,
   type MentionAddContext,
   type MentionAddDecision,
+  type Mentioned,
 } from "./add-policy"

@@ -227,14 +227,14 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           const user = session.client.store.peekRow(rowKey("user", userId)) as UserRow | undefined
           return user ? userShortName(user) : undefined
         },
-        // Rule 14: add the people a send mentioned (at once with Undo, or after asking).
-        addParticipants: (userIds) =>
-          actionHandle(session.client.intent({ kind: "addChatParticipants", chatId: chat.chatId, userIds: [...userIds] }), "add them to this thread", {
+        // Rule 14: add whom a send or an edit mentioned (at once with Undo, or after asking).
+        addParticipants: ({ userIds, groupIds }) =>
+          actionHandle(session.client.intent({ kind: "addChatParticipants", chatId: chat.chatId, userIds: [...userIds], ...(groupIds.length > 0 ? { groupIds: [...groupIds] } : {}) }), "add them to this thread", {
             store: session.client.store,
             tracker: session.intents,
           }),
-        removeParticipant: (userId) =>
-          actionHandle(session.client.intent({ kind: "removeChatParticipant", chatId: chat.chatId, userId }), "remove them from this thread", {
+        removeParticipant: (who) =>
+          actionHandle(session.client.intent({ kind: "removeChatParticipant", chatId: chat.chatId, ...who }), "remove them from this thread", {
             store: session.client.store,
             tracker: session.intents,
           }),
@@ -282,7 +282,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
             return threadLinks.suggest(trigger)
         }
       },
-      onAccepted: (request) => void mentions.afterSend(request.entities),
+      onAccepted: (request) => void mentions.afterSend(request.entities, request.before),
       reporter: createComposeReporter({ chatId: chat.chatId, clock: browserClock(), client: session.client }),
       // Voice messages; the row joins the window's end while it shows the latest messages.
       voice: {

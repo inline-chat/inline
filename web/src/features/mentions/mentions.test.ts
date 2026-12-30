@@ -9,7 +9,8 @@ import {
   createMentionSuggestions,
   mentionAddContext,
   mentionAddDecision,
-  mentionedUserIds,
+  mentionedByEdit,
+  mentionedIn,
   policyMessageCount,
   recentSenders,
   type DirectPeer,
@@ -216,26 +217,31 @@ describe("mention add policy", () => {
     isReplyThread: false,
     viewerId: me,
     messageCount: 3,
+    takesGroups: true,
     participantIds: new Set([me, uid(2)]),
+    participantGroupIds: new Set(["500"]),
   }
+  const both = { userIds: [uid(3), uid(12)], groupIds: ["501", "1000"] }
 
   it.each([
-    ["a private thread with few messages adds", base, { kind: "autoAdd", userIds: [uid(3), uid(12)] }],
-    ["a private thread with 10 messages asks", { ...base, messageCount: 10 }, { kind: "prompt", userIds: [uid(3), uid(12)] }],
-    ["a reply thread adds whatever its length", { ...base, isReplyThread: true, messageCount: 500 }, { kind: "autoAdd", userIds: [uid(3), uid(12)] }],
-    ["a sender who cannot remove is asked", { ...base, canRemoveParticipants: false }, { kind: "prompt", userIds: [uid(3), uid(12)] }],
+    ["a private thread with few messages adds", base, { kind: "autoAdd", ...both }],
+    ["a private thread with 10 messages asks", { ...base, messageCount: 10 }, { kind: "prompt", ...both }],
+    ["a reply thread adds whatever its length", { ...base, isReplyThread: true, messageCount: 500 }, { kind: "autoAdd", ...both }],
+    ["a sender who cannot remove is asked", { ...base, canRemoveParticipants: false }, { kind: "prompt", ...both }],
     ["a public thread does nothing", { ...base, isPublic: true }, { kind: "none" }],
     ["a direct message does nothing", { ...base, isThread: false }, { kind: "none" }],
     ["no viewer does nothing", { ...base, viewerId: undefined }, { kind: "none" }],
-    ["people already in or being added are left out", { ...base, pendingUserIds: new Set([uid(3), uid(12)]) }, { kind: "none" }],
+    ["people already in or being added are left out", { ...base, settledIds: { userIds: new Set([uid(3), uid(12)]), groupIds: new Set(["501", "1000"]) } }, { kind: "none" }],
+    ["a thread that takes no group adds the people", { ...base, takesGroups: false }, { kind: "autoAdd", userIds: both.userIds, groupIds: [] }],
   ] as const)("%s", (_, context, expected) => {
-    expect(mentionAddDecision([uid(12), uid(3), uid(2), me, uid(3), "0" as UserID], context)).toEqual(expected)
+    const mentioned = { userIds: [uid(12), uid(3), uid(2), me, uid(3), "0" as UserID], groupIds: ["1000", "500", "501", "501"] }
+    expect(mentionAddDecision(mentioned, context)).toEqual(expected)
   })
 
   it("counts messages from the window, judging a window with older messages as long", () => {
     expect(policyMessageCount({ loaded: 4, hasOlder: false })).toBe(4)
     expect(policyMessageCount({ loaded: 4, hasOlder: true })).toBe(10)
-    expect(mentionAddDecision([uid(3)], { ...base, messageCount: policyMessageCount({ loaded: 4, hasOlder: true }) }).kind).toBe("prompt")
+    expect(mentionAddDecision({ userIds: [uid(3)], groupIds: [] }, { ...base, messageCount: policyMessageCount({ loaded: 4, hasOlder: true }) }).kind).toBe("prompt")
   })
 
   it("lets the creator and the space's owners and admins remove", () => {
@@ -250,13 +256,34 @@ describe("mention add policy", () => {
 
   it("builds the context from a chat row and reads mentions from entities", () => {
     const reply: ChatRow = { kind: "chat", id: cid(11), parentChatId: cid(10), parentMessageId: "5" as never, spaceId: space, createdBy: me }
-    const context = mentionAddContext({ chat: reply, viewerId: me, messageCount: 40, participantIds: new Set([me]) })
+    const context = mentionAddContext({ chat: reply, viewerId: me, messageCount: 40, participantIds: new Set([me]), participantGroupIds: new Set() })
     expect(context).toMatchObject({ isThread: true, isPublic: false, isReplyThread: true, canRemoveParticipants: true })
-    const ids = mentionedUserIds([
+    const mentioned = mentionedIn([
       { type: "mention", offset: 0, length: 4, userId: uid(3) },
+      { type: "mention", offset: 0, length: 4, userId: uid(4), agentId: "9" },
       { type: "groupMention", offset: 5, length: 7, groupId: "500" },
       { type: "bold", offset: 0, length: 2 },
     ])
-    expect(mentionAddDecision(ids, context)).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
+    expect(mentionAddDecision(mentioned, context)).toEqual({ kind: "autoAdd", userIds: [uid(3)], groupIds: ["500"] })
+  })
+
+  it("lets somebody outside into a thread under a public one, and asks for no group where the server takes none", () => {
+    const context = (chat: Partial<ChatRow>) => {
+      const row: ChatRow = { kind: "chat", id: cid(11), spaceId: space, createdBy: me, ...chat }
+      const { isPublic, takesGroups } = mentionAddContext({ chat: row, viewerId: me, messageCount: 1, participantIds: new Set([me]), participantGroupIds: new Set() })
+      return { isPublic, takesGroups }
+    }
+    expect(context({})).toEqual({ isPublic: false, takesGroups: true })
+    expect(context({ isPublic: true })).toEqual({ isPublic: true, takesGroups: false })
+    expect(context({ isPublic: true, parentChatId: cid(10) })).toEqual({ isPublic: false, takesGroups: false })
+  })
+
+  it("takes from an edit only whom the message did not mention before", () => {
+    const ada = { type: "mention", offset: 0, length: 4, userId: uid(2) } as const
+    const zoe = { type: "mention", offset: 5, length: 4, userId: uid(3) } as const
+    const group = { type: "groupMention", offset: 10, length: 7, groupId: "500" } as const
+    expect(mentionedByEdit([ada, zoe, group], [ada])).toEqual({ userIds: [uid(3)], groupIds: ["500"] })
+    expect(mentionedByEdit([ada, group], [group, ada])).toEqual({ userIds: [], groupIds: [] })
+    expect(mentionedByEdit([ada], undefined)).toEqual({ userIds: [uid(2)], groupIds: [] })
   })
 })

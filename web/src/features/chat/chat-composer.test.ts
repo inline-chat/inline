@@ -432,6 +432,31 @@ describe("a chat's composer", () => {
     expect(s.log.filter((line) => line.startsWith("send"))).toEqual(["send one (silent)", "send two", "send three"])
   })
 
+  it("tells what a send and an edit mention, and what the edited message had before", async () => {
+    const s = setup()
+    const before = [{ type: "mention", offset: 0, length: 4, userId: "2" }]
+    const told: unknown[] = []
+    const { model } = s.open({
+      onAccepted: ({ entities, before }) => void told.push([entities?.map((entity) => entity.type), before]),
+      peekRow: (key) => (key === receivedMessageKey("5" as ChatID, "9" as MessageID) ? { messageId: "9", entities: before } : undefined),
+    })
+    model.composer.insertAtom({ type: "groupMention", groupId: "4" }, "@Design")
+    void model.composer.send()
+    await s.answer({ status: "accepted" })
+    model.composer.startEdit({ messageId: "9" as MessageID }, { text: "" })
+    model.composer.insertAtom({ type: "groupMention", groupId: "4" }, "@Design")
+    void model.composer.send()
+    await s.answer({ status: "accepted" })
+    model.composer.startEdit({ messageId: "9" as MessageID }, { text: "" })
+    model.composer.insertText("refused")
+    void model.composer.send()
+    await s.answer({ status: "rejected", reason: "offline" } as never)
+    expect(told).toEqual([
+      [["groupMention"], undefined],
+      [["groupMention"], before],
+    ])
+  })
+
   it("counts text in the field as unsaved work, until it is gone or the chat was left", () => {
     const s = setup()
     const { model, dispose } = s.open()

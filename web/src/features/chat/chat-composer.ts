@@ -9,7 +9,7 @@
  * composer that shows the chat next, also after a reload (`DraftSaves`).
  *
  * Also, when given: `@` suggestions (`suggest`, from `ChatMentions`), the
- * check after a send with mentions (`onAccepted`), this user's
+ * check after a send or an edit with mentions (`onAccepted`), this user's
  * typing (`reporter`: typing on edits, a stop on send and when the composer
  * empties; owned and disposed here; with attachments also "sending photo"
  * while a sent file uploads), and attachments (`attachments`: paste,
@@ -17,7 +17,7 @@
  */
 
 import { createChatText, prepareOutgoingText, type ChatText } from "@inline/composer"
-import { rowKey, type MessageRow, type UserRow } from "@inline/core-protocol"
+import { rowKey, type Entity, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { messagePreview, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID } from "@inline/ids"
 import { pageVoiceEnv, voiceMimeType } from "@inline/platform"
@@ -64,8 +64,8 @@ export type ChatComposerDeps = {
   readonly peekRow?: (key: ReturnType<typeof rowKey>) => unknown
   /** Rows for the active `@` trigger (`ChatMentions.suggest`). */
   readonly suggest?: SuggestFn
-  /** A send (not an edit) was accepted: the mention check (`ChatMentions.afterSend`). */
-  readonly onAccepted?: (request: { readonly entities?: ComposerSendRequest["entities"] }) => void
+  /** A send or an edit was accepted: the mention check (`ChatMentions.afterSend`). `before`: what the edited message had. */
+  readonly onAccepted?: (request: { readonly entities?: ComposerSendRequest["entities"]; readonly before?: readonly Entity[] }) => void
   /**
    * This user's typing in the chat, and the uploads of media sent from it
    * ("sending photo", `followUploadActivity` over the attachments'
@@ -97,9 +97,11 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const chatText = chatTextOf(chat)
   const initial = chat.initialDraft()
   const peekRow = deps.peekRow
+  const findMessage = (messageId: MessageID) =>
+    chat.model.messageRow(messageId) ?? (peekRow?.(receivedMessageKey(chat.chatId, messageId)) as MessageRow | undefined)
   const describeMessage = peekRow
     ? (messageId: MessageID): MessagePreview | null => {
-        const row = chat.model.messageRow(messageId) ?? (peekRow(receivedMessageKey(chat.chatId, messageId)) as MessageRow | undefined)
+        const row = findMessage(messageId)
         if (!row) return null
         const sender = row.out ? undefined : (peekRow(rowKey("user", row.fromId)) as UserRow | undefined)
         return { ...(sender ? { senderName: userShortName(sender) } : {}), text: messagePreview(row), message: row }
@@ -180,6 +182,8 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
         ...(request.kind === "send" && silent.peek() ? { silent: true } : {}),
         onShown: bringToLatest,
       }
+      // Read now: the edit shows in the row before the core has taken it.
+      const before = request.edit ? (findMessage(request.edit.messageId)?.entities ?? []) : undefined
       // Counted from the key press: the composer is empty from here on, and a reload now would lose the message.
       const outcome = await deps.unsaved.track(Promise.resolve(withFiles.send(outgoing)))
       // Refused after the chat was left: nothing on screen holds the text.
@@ -191,9 +195,9 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
           chat.model.keepLeftReply(request.replyTo.messageId)
         }
       }
-      if (outcome.status === "accepted" && request.kind === "send") {
-        chat.model.draftSent(request.revision)
-        onAccepted?.(request)
+      if (outcome.status === "accepted") {
+        if (request.kind === "send") chat.model.draftSent(request.revision)
+        onAccepted?.({ ...(request.entities ? { entities: request.entities } : {}), ...(before ? { before } : {}) })
       }
       return outcome
     },
