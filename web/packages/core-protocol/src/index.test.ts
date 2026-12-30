@@ -294,10 +294,12 @@ describe("contract-2 additions (17 November)", () => {
       { kind: "subscribe", sub: 1, query: { kind: "chatMedia", chatId: chat, filter: "photosVideos" } },
       { kind: "subscribe", sub: 2, query: { kind: "searchServerMessages", request: { chatId: chat, query: "deploy" } } },
       { kind: "subscribe", sub: 3, query: { kind: "searchUsers", request: { query: "ada" } } },
+      { kind: "subscribe", sub: 4, query: { kind: "relatedThreads", chatId: chat } },
       { kind: "ensure", sub: 1, range: "older" },
     ]
     const resources: ResourceValue[] = [
       { kind: "chatMedia", loading: false, hasMore: true, fetched: true },
+      { kind: "relatedThreads", loading: false, hasMore: true, fetched: true },
       { kind: "remoteSearch", status: "done", result: { kind: "users", users: [{ kind: "user", id: user }] } },
       { kind: "remoteSearch", status: "failed", reason: "offline" },
     ]

@@ -586,6 +586,18 @@ export type ChatMediaResource = {
   failed?: boolean
 }
 
+/**
+ * State of a `relatedThreads` list. The fields mean what they do for
+ * `chatMedia`; until `fetched` an empty list says nothing.
+ */
+export type RelatedThreadsResource = {
+  kind: "relatedThreads"
+  loading: boolean
+  hasMore: boolean
+  fetched: boolean
+  failed?: boolean
+}
+
 /** A server search in one chat (`SEARCH_MESSAGES`). */
 export type ServerMessageSearchRequest = {
   chatId: ChatID

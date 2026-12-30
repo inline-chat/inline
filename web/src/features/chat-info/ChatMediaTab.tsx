@@ -19,6 +19,7 @@ import { createMemo, For, Match, Show, Switch } from "solid-js"
 // The file itself, not the content index: chat info does not load the content views.
 import { downloadSizeText } from "../content/transfer"
 import type { ChatInfoModel } from "./chat-info-model"
+import { ListFooter } from "./ListFooter"
 import { rows } from "./rows"
 import type { ChatMediaItem, ChatMediaModel, ChatMediaTabId } from "./chat-media-model"
 
@@ -51,7 +52,13 @@ export function ChatMediaTab(props: { model: ChatInfoModel; tab: ChatMediaTabId 
         <MediaGrid model={props.model} media={media} ids={ids()} />
       </Show>
       <span ref={attach(media.sentinel)} aria-hidden="true" {...stylex.attrs(styles.sentinel)} />
-      <Footer media={media} />
+      <ListFooter
+        footer={media.footer.get()}
+        loadingText="Loading history…"
+        failedText="Couldn't load history."
+        onMore={() => media.loadMore()}
+        onRetry={() => media.retry()}
+      />
     </div>
   )
 }
@@ -229,36 +236,6 @@ function MediaRow(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowK
   )
 }
 
-/** The tab's footer. The status line is one element across its states, so the live region exists before it speaks. */
-function Footer(props: { media: ChatMediaModel }) {
-  const footer = () => props.media.footer.get()
-  const statusText = () => {
-    const current = footer()
-    if (current.kind === "loading") return current.empty ? "Loading history…" : "Loading…"
-    if (current.kind === "empty") return current.text
-    return ""
-  }
-  return (
-    <Switch fallback={<p role="status" {...stylex.attrs(styles.footer)}>{statusText()}</p>}>
-      <Match when={footer().kind === "more"}>
-        <div {...stylex.attrs(styles.footer)}>
-          <Button size="small" onClick={() => props.media.loadMore()}>
-            Load More
-          </Button>
-        </div>
-      </Match>
-      <Match when={footer().kind === "failed"}>
-        <div role="alert" {...stylex.attrs(styles.footer)}>
-          <span>Couldn't load history.</span>
-          <Button size="small" onClick={() => props.media.retry()}>
-            Retry
-          </Button>
-        </div>
-      </Match>
-    </Switch>
-  )
-}
-
 const styles = stylex.create({
   panel: { display: "flex", flexDirection: "column", gap: space.md, minInlineSize: 0 },
   grid: {
@@ -339,14 +316,4 @@ const styles = stylex.create({
   rowMeta: { color: color.secondaryLabel, fontSize: font.sizeCallout, fontVariantNumeric: "tabular-nums", flexShrink: 0 },
   link: { color: color.label, textDecoration: { default: "none", ":hover": "underline" } },
   sentinel: { display: "block", blockSize: "1px" },
-  footer: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: space.md,
-    margin: 0,
-    minBlockSize: "2.5em",
-    color: color.secondaryLabel,
-    fontSize: font.sizeCallout,
-  },
 })

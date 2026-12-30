@@ -868,7 +868,7 @@ export class CoreHost {
       }
       context.queries.setReady(sub, true, { handle })
       if (query.kind === "media") account.media?.open(handle, query.media, query.priority, query.refused)
-      else if (query.kind === "searchServerMessages" || query.kind === "searchUsers") {
+      else if (query.kind === "searchServerMessages" || query.kind === "searchUsers" || query.kind === "relatedThreads") {
         void account.openHandled(handle, query)
       } else account.search?.open(handle, query)
       return
@@ -947,6 +947,11 @@ export class CoreHost {
       // `older`: the next server page of the list. Other ranges mean nothing here.
       const handle = this.handles.get(this.leaseKey(context, sub))
       if (range === "older" && handle != null) account.chatMedia.older(handle)
+      return
+    }
+    if (query?.kind === "relatedThreads" && account && this.phase === "ready") {
+      const handle = this.handles.get(this.leaseKey(context, sub))
+      if (range === "older" && handle != null) account.relatedThreads.older(handle)
       return
     }
     if (query?.kind !== "chatWindow") return

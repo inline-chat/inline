@@ -159,6 +159,8 @@ const CALLS: Record<string, (world: World) => Input> = {
   GET_SPACES: () => ({ oneofKind: "getSpaces", getSpaces: {} }),
   GET_SPACE_INVITE_LINK: () => ({ oneofKind: "getSpaceInviteLink", getSpaceInviteLink: { spaceId: NORTHWIND } }),
   GET_SPACE_MEMBERS: () => ({ oneofKind: "getSpaceMembers", getSpaceMembers: { spaceId: NORTHWIND } }),
+  GET_COMMON_CHATS: () => ({ oneofKind: "getCommonChats", getCommonChats: { userId: MIA } }),
+  GET_THREAD_SUBTHREADS: ({ chat }) => ({ oneofKind: "getThreadSubthreads", getThreadSubthreads: { chatId: chat("Launch week") } }),
   GET_UNREAD_ACTIVITY: ({ chat }) => ({ oneofKind: "getUnreadActivity", getUnreadActivity: { peerId: chatInputPeer(chat("Lunch")), reactions: false } }),
   GET_UPDATES: () => ({ oneofKind: "getUpdates", getUpdates: { bucket: UpdateBucket.create({ type: { oneofKind: "user", user: {} } }), startSeq: 0n, seqEnd: 0n, totalLimit: 10, limit: 10 } }),
   GET_UPDATES_STATE: () => ({ oneofKind: "getUpdatesState", getUpdatesState: { date: BigInt(ANCHOR) } }),

@@ -8,7 +8,10 @@ import {
   RpcError_Code,
   Space,
   SyncSkippedSequence_Reason,
+  ThreadReferenceKind,
   Update,
+  type Chat,
+  type Dialog,
   type GetUpdatesInput,
   type GetUpdatesResult,
   type Peer,
@@ -1234,6 +1237,46 @@ export class ServerModel {
         return this.removeChatParticipant(sessionId, input.removeChatParticipant)
       case "searchMessages":
         return this.searchMessages(input.searchMessages)
+      case "getThreadSubthreads": {
+        const { chatId, offsetId, limit } = input.getThreadSubthreads
+        if (!this.reachable(chatId)) return rpcError(RpcError_Code.CHAT_ID_INVALID, "chat")
+        // By the link between the two, the newest first. A thread's own ID stands for its link's.
+        const threads = this.accountThreads()
+          .filter((thread) => thread.chat.parentChatId === chatId && (offsetId == null || thread.chat.id < offsetId))
+          .sort((a, b) => (a.chat.id > b.chat.id ? -1 : 1))
+          .slice(0, limit ?? 50)
+        return {
+          result: {
+            oneofKind: "getThreadSubthreads",
+            getThreadSubthreads: {
+              items: threads.map(({ chat }) => ({ id: chat.id, kind: ThreadReferenceKind.REPLY_THREAD, fromChatId: chatId, toChatId: chat.id })),
+              chats: threads.map(({ chat }) => chat),
+              dialogs: threads.map(({ dialog }) => dialog),
+            },
+          },
+        }
+      }
+      case "getCommonChats": {
+        const { userId, offset, limit = 30 } = input.getCommonChats
+        // The latest activity first.
+        const threads = this.accountThreads()
+          .filter((thread) => thread.participants.includes(userId))
+          .sort((a, b) => Number(b.activity - a.activity) || (a.chat.id > b.chat.id ? -1 : 1))
+        const start = offset ? threads.findIndex(({ chat }) => chat.id === offset.chatId) + 1 : 0
+        const page = threads.slice(start, start + limit)
+        const last = page.at(-1)
+        return {
+          result: {
+            oneofKind: "getCommonChats",
+            getCommonChats: {
+              chats: page.map(({ chat }) => chat),
+              dialogs: page.map(({ dialog }) => dialog),
+              spaces: [],
+              ...(last && start + limit < threads.length ? { nextOffset: { chatId: last.chat.id, date: last.activity } } : {}),
+            },
+          },
+        }
+      }
       case "searchUsers": {
         const query = input.searchUsers.query.trim().replace(/^@/, "").toLowerCase()
         if (query.length < 2) return { result: { oneofKind: "searchUsers", searchUsers: { users: [] } } }
@@ -1249,6 +1292,18 @@ export class ServerModel {
           `The server model does not answer ${Method[method] ?? method}`,
         )
     }
+  }
+
+  /** The threads the account sees, as the server sends them. */
+  protected accountThreads(): Array<{ chat: Chat; dialog: Dialog; participants: bigint[]; activity: bigint }> {
+    return Array.from(this.chats.values())
+      .filter((chat) => this.hasAccess(chat.id))
+      .map((chat) => ({
+        chat: this.encodeChat(chat),
+        dialog: encodeDialog(chat, this.madeDialog(chat.id), this.unreadCount(chat.id)),
+        participants: chat.participants,
+        activity: latestMessage(chat)?.date ?? chat.createdAt,
+      }))
   }
 
   /**

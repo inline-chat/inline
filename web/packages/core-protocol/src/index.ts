@@ -38,6 +38,7 @@ import type {
   MediaResource,
   MemberRow,
   MessageUpload,
+  RelatedThreadsResource,
   RemoteSearchResource,
   RosterResource,
   SearchIndexState,
@@ -488,6 +489,14 @@ export type QueryDescriptor =
    */
   | { kind: "chatMedia"; chatId: ChatID; filter: ChatMediaFilter }
   /**
+   * A chat's threads: those started in it, latest activity first, or for a
+   * direct chat those shared with the person, in the server's order. Chat
+   * rows, each with its dialog, space, last message and that message's
+   * sender, and a `relatedThreads` resource. The device's first; while
+   * connected the server's pages join, the next one on `ensure older`.
+   */
+  | { kind: "relatedThreads"; chatId: ChatID }
+  /**
    * Server search in one chat (`SEARCH_MESSAGES`), as request and answer
    * (`remoteSearch` resource, no list): hits or, with `countOnly`, the exact
    * count. Merge with `findInChat` by message ID. Needs a connection.
@@ -680,6 +689,7 @@ export type ResourceValue =
   | NewReactionsResource
   | SearchResource
   | ChatMediaResource
+  | RelatedThreadsResource
   | RemoteSearchResource
 
 // ---------------------------------------------------------------------------

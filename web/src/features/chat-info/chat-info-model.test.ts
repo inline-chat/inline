@@ -98,7 +98,7 @@ describe("chat info: header and tabs", () => {
       countText: "3 members",
       avatar: { kind: "chat", chatId: thread.id, emoji: "🚀" },
     })
-    expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["participants", "media", "files", "voice", "links", "edit"])
+    expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["participants", "threads", "media", "files", "voice", "links", "edit"])
     expect(m.tabsController.selectedId.peek()).toBe("participants")
     stop()
   })
@@ -134,8 +134,8 @@ describe("chat info: header and tabs", () => {
     expect(m.header.peek()).toMatchObject({ title: "Ada Lovelace", kindLabel: "Direct message", person: { username: "@ada" }, avatar: { kind: "user", userId: uid(2) } })
     expect(m.header.peek().countText).toBeUndefined()
     // The Mac's tabs for a direct message: no Participants, and nothing of its own to edit.
-    expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["media", "files", "voice", "links"])
-    expect(m.tabsController.selectedId.peek()).toBe("media")
+    expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["threads", "media", "files", "voice", "links"])
+    expect(m.tabsController.selectedId.peek()).toBe("threads")
     stop()
     model!.dispose()
     model = createChatInfoModel({ client: h!.client, chatId: botChat.id, viewerId: me, dialog: signal(undefined), onOpenProfile: () => {}, clock: h!.time })

@@ -1,7 +1,7 @@
 /**
  * The chat info pane: header, its row of buttons, what a person shares or
- * where a thread lives, then the kit's Tabs: Participants (threads), Media,
- * Files, Voice, Links (`ChatMediaTab.tsx`) and a thread's Edit. Renders a
+ * where a thread lives, then the kit's Tabs: Participants (threads), Threads,
+ * Media, Files, Voice, Links (`ChatMediaTab.tsx`) and a thread's Edit. Renders a
  * `ChatInfoModel`; every list row reads only its own computed, so one member
  * changing renders one row.
  */
@@ -26,6 +26,7 @@ import { ChatMediaTab } from "./ChatMediaTab"
 import { InfoActions } from "./InfoActions"
 import { rows } from "./rows"
 import { tabIcons } from "./tab-icons"
+import { ThreadsTab } from "./ThreadsTab"
 import { SpacePicture, spaceTitle } from "../../app/SpacePicture"
 
 export function ChatInfoPane(props: {
@@ -50,6 +51,8 @@ export function ChatInfoPane(props: {
         renderPanel={(id) =>
           id === "participants" ? (
             <ParticipantsPanel model={props.model} />
+          ) : id === "threads" ? (
+            <ThreadsTab model={props.model} />
           ) : id === "edit" ? (
             <div {...stylex.attrs(styles.panel)}>{props.edit}</div>
           ) : (

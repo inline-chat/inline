@@ -41,20 +41,22 @@ import {
   type MenuEntry,
   type Part,
 } from "@inline/ui"
-import type { ChatInfoTab } from "@inline/view"
+import { detectOS, type ChatInfoTab, type OpenIntent, type OS } from "@inline/view"
 import { AccountSettings, actionHandle, chatAvatar, chatTitle, type ActionNotice, type AvatarInput, type IntentTracker } from "@inline/view/features"
 import type { MediaSources, OpenMediaInput, RowDownloads } from "../content"
 import type { InfoAction, InfoActionId } from "./InfoActions"
 import { defaultFollowsParent, NOTIFICATION_MODES, notificationMode, notificationModeLabel, type NotificationMode } from "../chat/notification-modes"
+import { openIntentFor, pointerOpenIntent } from "../sidebar/keyboard"
 import { PeerLocalTime } from "../chat/peer-local-time"
 import type { MediaVisibility } from "../media/visibility"
 import { createAddPeople, type AddPeopleModel } from "./add-people"
 import { createChatMediaModel, type ChatMediaModel, type ChatMediaTabId } from "./chat-media-model"
 import { createMediaGrid, type MediaGrid } from "./media-grid"
 import { createMemberActions, type MemberActions, type MemberActionsOptions } from "./member-actions"
+import { createThreadsModel, type ThreadsModel } from "./threads-model"
 import { createParticipantsModel, type ParticipantsModel, type ParticipantsModelOptions } from "./participants-model"
 
-export type ChatInfoPaneTab = "participants" | ChatMediaTabId | "edit"
+export type ChatInfoPaneTab = "participants" | "threads" | ChatMediaTabId | "edit"
 
 /** What the media tabs need from the app (the session's media layer and the content views' handlers). */
 export type ChatInfoMediaOptions = {
@@ -140,6 +142,10 @@ export type ChatInfoModelOptions = {
   /** Go to the chat with its find bar open. */
   readonly onSearch?: () => void
   readonly onOpenSpace?: (spaceId: SpaceID) => void
+  /** Open one of the Threads tab's chats, where the click's modifiers say. */
+  readonly onOpenThread?: (chatId: ChatID, intent: OpenIntent) => void
+  /** Whose command key opens a tab. Default: the device's. */
+  readonly os?: OS
   /** To the chat a thread was started from, at the message it answers. */
   readonly onOpenParent?: (chatId: ChatID, messageId: MessageID | undefined) => void
   /** Copy a person's username, with a toast. */
@@ -176,6 +182,10 @@ export type ChatInfoModel = {
   readonly participantMenu: ContextMenuController
   /** A row's actions (the context menu's items). */
   participantActions(key: RowKey): readonly MenuEntry[]
+  /** The Threads tab's model, made on first use and kept while the pane is open. */
+  threadsTab(): ThreadsModel
+  /** A press on a thread: Command-click and the middle button open a tab, as in the sidebar. */
+  openThread(chatId: ChatID, event: Pick<MouseEvent, "metaKey" | "ctrlKey" | "altKey" | "button">): void
   /** A media tab's model, made on first use and kept while the pane is open. */
   mediaTab(tab: ChatMediaTabId): ChatMediaModel
   /** The photos and videos grid's keyboard navigation (the Media tab). */
@@ -271,6 +281,10 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   const tabs = computed<readonly { readonly id: ChatInfoPaneTab; readonly label: string }[]>(
     () => [
       ...(isThread.get() ? [{ id: "participants" as const, label: "Members" }] : []),
+      // As on the Mac: not of a thread that is itself one of a chat's, nor of the chat with oneself.
+      ...(chat.get()?.parentChatId === undefined && chat.get()?.peerUserId !== viewerId
+        ? [{ id: "threads" as const, label: "Threads" }]
+        : []),
       ...mediaTabs,
       ...(isThread.get() ? [{ id: "edit" as const, label: "Edit" }] : []),
     ],
@@ -336,6 +350,22 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
         onSelect: () => members.requestRemove(row),
       },
     ]
+  }
+
+  let threads: ThreadsModel | undefined
+  const threadsTab = () =>
+    (threads ??= untracked(() =>
+      createThreadsModel({
+        client,
+        chatId,
+        shared: computed(() => !isThread.get()),
+        ...(options.timeZone ? { timeZone: options.timeZone } : {}),
+      }),
+    ))
+  const os = options.os ?? detectOS(typeof navigator === "undefined" ? undefined : navigator)
+  const openThread: ChatInfoModel["openThread"] = (id, event) => {
+    const intent = pointerOpenIntent(event, os, openIntentFor)
+    if (intent) options.onOpenThread?.(id, intent)
   }
 
   const mediaModels = new Map<ChatMediaTabId, ChatMediaModel>()
@@ -632,6 +662,8 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     addPeopleRow,
     participantMenu,
     participantActions,
+    threadsTab,
+    openThread,
     mediaTab,
     mediaGrid,
     mediaVisibility,
@@ -655,6 +687,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
       members.dispose()
       addPeople.dispose()
       visibility?.dispose()
+      threads?.dispose()
       for (const model of mediaModels.values()) model.dispose()
       mediaModels.clear()
       if (ownsParticipants) participants.dispose()

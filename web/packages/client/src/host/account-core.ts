@@ -56,6 +56,7 @@ import { decodeSettingsRecord } from "./settings-intents"
 import { keptWork, messagesOf } from "./waiting"
 import { decodeParticipantRecord } from "./participants"
 import { HostChatMedia } from "./chat-media"
+import { HostRelatedThreads } from "./related-threads"
 import { HostRemoteSearch } from "./remote-search"
 import { HistoryPrefetch } from "./prefetch"
 import type {
@@ -248,6 +249,8 @@ export class AccountCore implements QueryAccount {
   search: HostSearch | undefined
   /** `chatMedia` subscriptions' server pages. */
   readonly chatMedia: HostChatMedia
+  /** `relatedThreads` subscriptions' server pages. */
+  readonly relatedThreads: HostRelatedThreads
   /** Server search subscriptions (`searchServerMessages`, `searchUsers`). */
   readonly remoteSearch: HostRemoteSearch
   /** The UI's transaction IDs of `sendText`s in the outbox, by client key (`MessageRow.tx`). */
@@ -403,6 +406,15 @@ export class AccountCore implements QueryAccount {
       track: options.track,
       log: options.logger.withScope("ChatMedia"),
     })
+    this.relatedThreads = new HostRelatedThreads({
+      db: this.db,
+      realtime: this.realtime,
+      online,
+      lastMessages: (chatIds) => this.fetchLastMessages(chatIds),
+      onChange: (handle) => options.onHandleChange?.(handle),
+      track: options.track,
+      log: options.logger.withScope("RelatedThreads"),
+    })
     this.remoteSearch = new HostRemoteSearch({
       db: this.db,
       realtime: this.realtime,
@@ -517,6 +529,7 @@ export class AccountCore implements QueryAccount {
         if (state !== "connected") this.prefetch.reset()
         this.media?.setOnline(state === "connected")
         this.chatMedia.setOnline(state === "connected")
+        this.relatedThreads.setOnline(state === "connected")
         if (state !== "connected") this.compose.clearIncoming()
         if (state !== "connected") forgetUserSettings(db)
         options.onState()
@@ -626,6 +639,11 @@ export class AccountCore implements QueryAccount {
     return this.chatMedia.state(handle)
   }
 
+  /** A `relatedThreads` subscription's server pages and paging state. */
+  relatedThreadsState(handle: number) {
+    return this.relatedThreads.state(handle)
+  }
+
   /**
    * Open a subscription the host answers itself (other than media and local
    * search). Resolves when its first result can be published (`chatMedia`:
@@ -633,12 +651,14 @@ export class AccountCore implements QueryAccount {
    */
   openHandled(handle: number, query: QueryDescriptor): Promise<void> {
     if (query.kind === "chatMedia") return this.chatMedia.open(handle, query)
+    if (query.kind === "relatedThreads") this.relatedThreads.open(handle, query)
     if (query.kind === "searchServerMessages" || query.kind === "searchUsers") this.remoteSearch.open(handle, query)
     return Promise.resolve()
   }
 
   closeHandled(handle: number) {
     this.chatMedia.close(handle)
+    this.relatedThreads.close(handle)
     this.remoteSearch.close(handle)
   }
 
@@ -1112,6 +1132,19 @@ export class AccountCore implements QueryAccount {
     )
   }
 
+  /** Bring the last messages of these chats to the device, from disk or the server. Never rejects. */
+  private async fetchLastMessages(chatIds: readonly ChatID[]) {
+    const keys = chatIds.flatMap((id) => {
+      const last = this.committed.get(DbObjectKind.Chat, id)?.lastMsgId
+      const key = last != null ? messageKey(id, last) : undefined
+      return key && !this.committed.get(DbObjectKind.Message, key) ? [key] : []
+    })
+    if (keys.length === 0 || this.stopping) return
+    await this.db.hydrateObjects(DbObjectKind.Message, keys).catch(() => undefined)
+    // The server answers for one chat at a time.
+    await Promise.all(keys.map((key) => this.fetchMissingMessages([key])))
+  }
+
   private mediaCore: MediaCore | undefined
 
   /**
@@ -1463,6 +1496,7 @@ export class AccountCore implements QueryAccount {
     this.botAccess.stop()
     this.suggestions.stop()
     this.chatMedia.stop()
+    this.relatedThreads.stop()
     this.remoteSearch.stop()
     this.sends?.stop()
     this.overlay.clear()

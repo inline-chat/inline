@@ -949,6 +949,17 @@ export class DemoServerModel extends ServerModel {
     }
   }
 
+  protected override accountThreads() {
+    return Array.from(this.chats.values())
+      .filter((chat) => this.hasAccess(chat.id) && !this.userForChat.has(chat.id))
+      .map((chat) => ({
+        chat: this.encodeDemoChat(chat),
+        dialog: this.encodeDemoDialog(chat),
+        participants: this.participantsOf(chat.id).map(({ userId }) => userId),
+        activity: this.latest(chat)?.date ?? chat.createdAt,
+      }))
+  }
+
   // ---- Membership --------------------------------------------------------------------
 
   private isParticipant(chatId: bigint, userId: bigint) {

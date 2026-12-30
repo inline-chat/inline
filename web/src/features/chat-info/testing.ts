@@ -32,6 +32,7 @@ import type {
   MemberRow,
   MessageRow,
   QueryDescriptor,
+  RelatedThreadsResource,
   ResourceValue,
   RosterResource,
   Row,
@@ -103,6 +104,7 @@ export class FakeChatCore {
   #suggestion: string | undefined
   readonly #agentSettings = new Map<UserID, AgentSettingsResource>()
   readonly #chatMedia = new Map<string, { rows: MessageRow[]; resource: Omit<ChatMediaResource, "kind"> }>()
+  readonly #relatedThreads = new Map<ChatID, { keys: RowKey[]; rows: Row[]; resource: RelatedThreadsResource }>()
   /** `ensure` commands, in order. */
   readonly ensures: { query: QueryDescriptor | undefined; range: Extract<Command, { kind: "ensure" }>["range"] }[] = []
 
@@ -220,6 +222,16 @@ export class FakeChatCore {
     this.#chatMedia.set(`${chatId}:${filter}`, {
       rows: [...rows],
       resource: { loading: resource.loading ?? false, hasMore: resource.hasMore ?? false, fetched: resource.fetched ?? true, ...(resource.failed ? { failed: true } : {}) },
+    })
+    this.publish()
+  }
+
+  /** What a `relatedThreads(chatId)` subscription lists and its resource. */
+  setRelatedThreads(chatId: ChatID, rows: readonly ChatRow[], resource: Partial<Omit<RelatedThreadsResource, "kind">> = {}, beside: readonly Row[] = []): void {
+    this.#relatedThreads.set(chatId, {
+      keys: rows.map(rowKeyOf),
+      rows: [...rows, ...beside],
+      resource: { kind: "relatedThreads", loading: false, hasMore: false, fetched: true, ...resource },
     })
     this.publish()
   }
@@ -380,6 +392,8 @@ export class FakeChatCore {
         }
         return { keys: entry.rows.map(rowKeyOf), rows, resource: { kind: "chatMedia", ...entry.resource } }
       }
+      case "relatedThreads":
+        return this.#relatedThreads.get(query.chatId) ?? { keys: [], rows: [] }
       case "composeSuggestion":
         return { keys: [], rows: [], resource: { kind: "composeSuggestion", ...(this.#suggestion ? { text: this.#suggestion } : {}) } }
       case "agentWork": {

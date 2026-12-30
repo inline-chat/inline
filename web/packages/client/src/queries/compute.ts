@@ -137,6 +137,10 @@ export type QueryAccount = {
   localUpload?(message: Message): MessageRow["upload"]
   /** The UI's transaction ID of a send from this device still in the outbox (`MessageRow.tx`). */
   sendTx?(message: Message): TxId | undefined
+  /** The threads the server named for a `relatedThreads` subscription, and its paging state, by its handle. */
+  relatedThreadsState?(handle: number):
+    | { listed: ReadonlySet<ChatID>; arriving?: ReadonlySet<ChatID> | undefined; resource: Extract<ResourceValue, { kind: "relatedThreads" }> }
+    | undefined
   /** A `chatMedia` subscription's server pages and paging state, by its handle. */
   chatMediaState?(handle: number):
     | { listedKeys: ReadonlySet<string>; resource: Extract<ResourceValue, { kind: "chatMedia" }> }
@@ -388,6 +392,9 @@ export const computeQuery = (
     if (query.kind === "chatMedia") {
       return { ...emptyList(), resource: { kind: "chatMedia", loading: false, hasMore: false, fetched: false } }
     }
+    if (query.kind === "relatedThreads") {
+      return { ...emptyList(), resource: { kind: "relatedThreads", loading: false, hasMore: false, fetched: false } }
+    }
     if (query.kind === "searchServerMessages" || query.kind === "searchUsers") {
       return {
         rows: noRows,
@@ -546,6 +553,8 @@ export const computeQuery = (
     }
     case "chatMedia":
       return chatMedia(collect, account, query.chatId, query.filter, facts)
+    case "relatedThreads":
+      return relatedThreads(collect, account, query.chatId, facts)
   }
 }
 
@@ -557,7 +566,8 @@ export const handledQuery = (query: QueryDescriptor): boolean =>
   query.kind === "countMessages" ||
   query.kind === "searchServerMessages" ||
   query.kind === "searchUsers" ||
-  query.kind === "chatMedia"
+  query.kind === "chatMedia" ||
+  query.kind === "relatedThreads"
 
 /** Newest first by server message ID. */
 const byMessageIdDesc = (left: Message, right: Message) => {
@@ -606,6 +616,46 @@ const chatMedia = (
     state?.resource ?? { kind: "chatMedia", loading: false, hasMore: false, fetched: false },
   )
 }
+
+/**
+ * A chat's threads (see `host/related-threads.ts`). Those started in it are
+ * the device's and the server's, latest activity first, as on the Mac. Which
+ * ones a person is in only the server knows: a direct chat has the server's,
+ * as it orders them.
+ */
+const relatedThreads = (
+  collect: Collector,
+  account: QueryAccount,
+  chatId: ChatID,
+  facts: SubscriptionFacts,
+): QueryResult => {
+  const view = account.view
+  const state = facts.handle != null ? account.relatedThreadsState?.(facts.handle) : undefined
+  const listed = Array.from(state?.listed ?? []).flatMap((id) => collect.chat(id) ?? [])
+  let threads = listed
+  if (collect.chat(chatId)?.peerUserId === undefined) {
+    collect.deps.kinds.add(DbObjectKind.Chat)
+    const here = view.all(DbObjectKind.Chat).filter((chat) => chat.parentChatId === chatId && !state?.arriving?.has(chat.id))
+    threads = Array.from(new Set([...listed, ...here])).sort(byActivityDesc)
+  }
+  const missing: string[] = []
+  const keys = threads.map((thread) => {
+    const { key, last, lastKey } = collect.chatWithLast(account, thread)
+    if (last) collect.addMessage(account, last)
+    else if (lastKey) missing.push(lastKey)
+    const dialogId = dialogIdForChat(thread)
+    collect.needs(DbObjectKind.Dialog, dialogId)
+    const dialog = view.get(DbObjectKind.Dialog, dialogId)
+    if (dialog) collect.add(dialogRowOf(dialog))
+    if (thread.spaceId) addSpace(collect, view, thread.spaceId)
+    return key
+  })
+  if (missing.length > 0) account.wantMessages?.(missing)
+  return collect.result(keys, state?.resource ?? { kind: "relatedThreads", loading: false, hasMore: false, fetched: false })
+}
+
+const byActivityDesc = (left: Chat, right: Chat) =>
+  (right.date ?? 0) - (left.date ?? 0) || (BigInt(left.id) > BigInt(right.id) ? -1 : 1)
 
 /**
  * A chat's direct participants: group grants first by name, then members

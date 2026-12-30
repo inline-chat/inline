@@ -93,6 +93,11 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
     onOpenChat: () => void session.workspace.openInPane(paneId, { kind: "chat", chatId }),
     ...(input.search ? { onSearch: input.search } : {}),
     onOpenSpace: (spaceId) => void session.workspace.openInPane(paneId, { kind: "space", spaceId, page: "members" }),
+    onOpenThread: (threadId, intent) => {
+      const thread = { kind: "chat" as const, chatId: threadId }
+      if (intent === "here") session.workspace.openInPane(paneId, thread)
+      else session.workspace.open(thread, { intent })
+    },
     onOpenParent: (parentId, messageId) =>
       void session.workspace.openInPane(paneId, messageId ? { kind: "message", chatId: parentId, messageId } : { kind: "chat", chatId: parentId }),
     ...(input.copyText

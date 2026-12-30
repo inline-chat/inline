@@ -52,6 +52,17 @@ describe("chat info pane", () => {
     expect(entries(s)).toHaveLength(before + 1)
   })
 
+  it("opens a thread of the Threads tab in the pane, or where the click's modifiers say", () => {
+    const s = setup()
+    const { workspace } = s.session
+    const options = chatInfoOptions({ session: s.session, paneId: s.paneId, chatId: chat })
+    options.onOpenThread?.("31" as ChatID, "here")
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "chat", chatId: "31" })
+    options.onOpenThread?.("32" as ChatID, "otherPane")
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "chat", chatId: "31" })
+    expect(workspace.panes.get().map(({ id }) => workspace.destination(id))).toContainEqual({ kind: "chat", chatId: "32" })
+  })
+
   it("knows that it is over its own chat, and opens the chat, its space and its parent in the pane", () => {
     const s = setup()
     const { workspace } = s.session
