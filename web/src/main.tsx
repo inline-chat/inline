@@ -25,8 +25,13 @@ if (import.meta.env.DEV) {
 const root = document.getElementById("root")
 if (!root) throw new Error("Missing #root")
 
+/** There is something to see: the line shown while the app's files were missing goes (boot-guard.js). */
+const shown = () => window.dispatchEvent(new Event("inline-shown"))
+
 const services = await boot({ appearance, metrics }).catch((error: unknown) => {
   showBootFailure(root)
+  shown()
   throw error
 })
 render(() => <App services={services} />, root)
+shown()
