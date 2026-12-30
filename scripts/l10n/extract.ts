@@ -16,7 +16,7 @@ import { hasLetters, loadCatalogs, saveCatalogs, type Catalog, type Entry } from
 import { APPLE_ROOT, CACHE_DIR, CATALOGS, CONDITIONAL_SOURCES, EXPORT_SCHEMES, MANUAL_SOURCES, REPO_ROOT, UNSHIPPED_PACKAGES } from "./config.ts"
 import { conditionalSourceKeys } from "./conditional.ts"
 
-type PackageString = { key: string; comment?: string }
+type PackageString = { key: string; comment?: string; english?: string }
 
 export function derivedDataPath(): string {
   const hash = createHash("sha1").update(REPO_ROOT).digest("hex").slice(0, 12)
@@ -126,7 +126,8 @@ export function parsePackageStrings(xliff: string): Map<string, Map<string, Pack
       const key = unescapeXml(unit[1]!)
       const note = /<note>([\s\S]*?)<\/note>/.exec(unit[2]!)?.[1]
       const comment = note && note !== "No comment provided by engineer." ? unescapeXml(note) : undefined
-      strings.set(key, { key, comment })
+      const english = unescapeXml(/<source>([\s\S]*?)<\/source>/.exec(unit[2]!)?.[1] ?? key)
+      strings.set(key, { key, comment, english })
     }
     result.set(target, strings)
   }
@@ -176,6 +177,10 @@ function mergePackageKeys(
     if (strings[key]) continue
     const entry: Entry = { extractionState: "manual" }
     if (value.comment) entry.comment = value.comment
+    // A key of its own (`defaultValue:`) would show as itself in English.
+    if (value.english && value.english !== key) {
+      entry.localizations = { en: { stringUnit: { state: "translated", value: value.english } } }
+    }
     strings[key] = entry
     added++
     catalog.dirty = true
