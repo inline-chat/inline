@@ -134,6 +134,8 @@ export type ComposerOptions = {
   history?: HistoryOptions
   /** Up in an empty composer. Return true if an edit started. */
   onEditLast?: () => boolean
+  /** Asked before a new message goes. False keeps it in the composer: the host says what it needs. */
+  maySend?: () => boolean
   /** Arrow, Enter, Tab and Escape while a trigger is active. Return true if the list handled it. */
   onAutocompleteKey?: (key: AutocompleteKey, trigger: Trigger) => boolean
   /** Mod+K. */
@@ -437,6 +439,7 @@ export const createComposerController = (options: ComposerOptions) => {
 
   const send = async (): Promise<boolean> => {
     if (!canSend.peek()) return false
+    if (!editing.peek() && options.maySend?.() === false) return false
     const current = doc.peek()
     const content = trimmedContent(current)
     const replyTo = reply.peek()

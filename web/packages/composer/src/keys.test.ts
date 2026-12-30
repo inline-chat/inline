@@ -41,7 +41,7 @@ describe("keyCommand", () => {
     ["Cmd+K", input("k", { metaKey: true }), mac, { kind: "link" }],
     ["autocomplete Down", input("ArrowDown"), { ...mac, autocomplete: true }, { kind: "autocomplete", key: "next" }],
     ["autocomplete Up", input("ArrowUp"), { ...mac, autocomplete: true, empty: true }, { kind: "autocomplete", key: "previous" }],
-    ["autocomplete Tab", input("Tab"), { ...mac, autocomplete: true }, { kind: "autocomplete", key: "accept" }],
+    ["autocomplete Tab", input("Tab"), { ...mac, autocomplete: true }, { kind: "autocomplete", key: "insert" }],
     ["autocomplete Enter", input("Enter"), { ...mac, autocomplete: true }, { kind: "autocomplete", key: "accept" }],
     ["autocomplete Shift+Enter is a new line", input("Enter", { shiftKey: true }), { ...mac, autocomplete: true }, { kind: "newline" }],
     ["autocomplete Escape", input("Escape"), { ...mac, autocomplete: true }, { kind: "autocomplete", key: "dismiss" }],

@@ -12,7 +12,7 @@ import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ComposerSuggestion } from "./autocomplete"
 import { ComposerView } from "./ComposerView"
-import { createComposerModel, type ComposerModel } from "./model"
+import { createComposerModel, type ComposerModel, type ComposerModelOptions } from "./model"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
 
@@ -45,7 +45,7 @@ afterEach(() => {
 
 type Voice = NonNullable<ComposerModel["voice"]>
 
-const createModel = (options: { voice?: Voice; accept?: boolean } = {}) =>
+const createModel = (options: Pick<ComposerModelOptions, "voice" | "commandHint"> & { accept?: boolean } = {}) =>
   (model = createComposerModel({
     clock: manualTime(),
     safeUrl: (url) => url,
@@ -53,6 +53,7 @@ const createModel = (options: { voice?: Voice; accept?: boolean } = {}) =>
     send: () => (options.accept ? Promise.resolve<SendOutcome>({ status: "accepted" }) : new Promise<SendOutcome>(() => {})),
     suggest: (trigger) => (trigger.kind === "mention" ? rows(trigger.query) : []),
     ...(options.voice ? { voice: options.voice } : {}),
+    ...(options.commandHint ? { commandHint: options.commandHint } : {}),
   }))
 
 const setup = () => {
@@ -114,6 +115,23 @@ describe("ComposerView", () => {
     update(() => view.composer.insertText("l"))
     expect(options().map((option) => option.textContent)).toEqual(["Alan Turing"])
     expect(options()[0]).toBe(alan)
+  })
+
+  it("shows what a command takes after it, and says so when it is missing", () => {
+    const view = createModel({ commandHint: () => ({ text: "<work>", name: "work", required: true }) })
+    mounted = mount(() => <ComposerView model={view} placeholder="Message Ada" />)
+    const described = () =>
+      (surface().getAttribute("aria-describedby") ?? "").split(" ").map((id) => mounted!.container.ownerDocument.getElementById(id)?.textContent).join("")
+    const alerts = () => Array.from(mounted!.container.querySelectorAll("[role=alert]")).map((element) => element.textContent).join("")
+    const drawn = () => Array.from(mounted!.container.querySelectorAll('[aria-hidden="true"] > [class*="hint"]')).map((element) => element.textContent)
+    update(() => view.composer.insertText("/queue "))
+    expect([drawn(), described(), alerts()]).toEqual([["/queue ", "work"], "Command argument: work", ""])
+    // Not part of what is written.
+    expect(surface().textContent).not.toContain("work")
+    update(() => view.send())
+    expect([drawn(), described(), alerts()]).toEqual([["/queue ", "work required"], "", "work is required"])
+    update(() => view.composer.insertText("x"))
+    expect([drawn(), described(), alerts()]).toEqual([[], "", ""])
   })
 
   it("keeps the caller's control at the end of the field until there is something to send", () => {

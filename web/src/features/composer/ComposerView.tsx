@@ -73,6 +73,7 @@ export function ComposerView(props: ComposerViewProps) {
 function Composer(props: ComposerViewProps) {
   const placeholder = () => props.placeholder ?? "Message"
   const errorId = createUniqueId()
+  const hintId = createUniqueId()
   // `spellcheck` is read once here (the surface's initial value); the attribute below follows the prop.
   // `attachments` belongs to the model's chat, as the model does.
   const surface = createModel(() =>
@@ -108,12 +109,13 @@ function Composer(props: ComposerViewProps) {
                 ref={attach(surface)}
                 aria-label={props.label ?? placeholder()}
                 aria-placeholder={props.model.suggested.get()?.concat(", press Tab to use") ?? placeholder()}
-                aria-describedby={errorId}
+                aria-describedby={`${errorId} ${hintId}`}
                 spellcheck={props.spellcheck ?? true}
                 {...stylex.attrs(styles.editor)}
               />
               <Placeholder model={props.model} text={placeholder()} />
               {props.suggestion}
+              <CommandHintLine model={props.model} id={hintId} />
             </div>
             <FieldEnd model={props.model} trailing={props.trailing} />
           </div>
@@ -134,6 +136,37 @@ function Placeholder(props: { model: ComposerModel; text: string }) {
         <span {...stylex.attrs(styles.placeholderText)}>{props.text}</span>
       </div>
     </Show>
+  )
+}
+
+/**
+ * What the command in the field takes, where its next word goes (Mac
+ * `ComposeCommandArgsHintView`). It is placed by an unseen copy of the text
+ * before it, set as the editor sets it, and never is part of the message.
+ */
+function CommandHintLine(props: { model: ComposerModel; id: string }) {
+  const hint = () => props.model.hint.get()
+  const missing = () => hint()?.missing === true
+  return (
+    <>
+      <Show when={hint()}>
+        {(shown) => (
+          <div aria-hidden="true" {...stylex.attrs(styles.placeholder, styles.hint)}>
+            <span {...stylex.attrs(styles.hintBefore)}>{shown().after}</span>
+            <span {...sx(styles.hintName, shown().missing && styles.hintMissing)}>
+              {shown().missing ? `${shown().name} required` : shown().name}
+            </span>
+          </div>
+        )}
+      </Show>
+      {/* Said when a send is refused for it; the rest is only the field's description. */}
+      <span role="alert" {...stylex.attrs(styles.unseen)}>
+        {missing() ? `${hint()?.name} is required` : ""}
+      </span>
+      <span id={props.id} {...stylex.attrs(styles.unseen)}>
+        {hint() && !missing() ? `Command argument: ${hint()?.name}` : ""}
+      </span>
+    </>
   )
 }
 
@@ -425,6 +458,19 @@ const styles = stylex.create({
     overflow: "hidden",
   },
   placeholderText: { flexShrink: 0 },
+  // The command's own line, when empty lines stand above it.
+  hint: { alignItems: "last baseline", gap: 0 },
+  hintBefore: { flexShrink: 0, whiteSpace: "pre", visibility: "hidden" },
+  hintName: { minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis" },
+  hintMissing: { color: color.red },
+  unseen: {
+    position: "absolute",
+    inlineSize: "1px",
+    blockSize: "1px",
+    overflow: "hidden",
+    clipPath: "inset(50%)",
+    whiteSpace: "nowrap",
+  },
   send: {
     flexShrink: 0,
     inlineSize: composerSize.sendButton,

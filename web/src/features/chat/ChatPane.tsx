@@ -273,6 +273,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       sendKey: services.preferences.sendKey,
       actions: shell.messageActions,
       peekRow: (key) => session.client.store.peekRow(key),
+      commandHint: commands.hint,
       // One `suggest` for every list: `@` people, `:` emoji, `/` bot commands and `[[` threads.
       suggest: (trigger) => {
         switch (trigger.kind) {

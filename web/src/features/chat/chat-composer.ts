@@ -63,6 +63,8 @@ export type ChatComposerDeps = {
   readonly peekRow?: (key: ReturnType<typeof rowKey>) => unknown
   /** Rows for the active `@` trigger (`ChatMentions.suggest`). */
   readonly suggest?: SuggestFn
+  /** What a slash command takes (`ChatCommands.hint`). */
+  readonly commandHint?: ComposerModelOptions["commandHint"]
   /** A send or an edit was accepted: the mention check (`ChatMentions.afterSend`). `before`: what the edited message had. */
   readonly onAccepted?: (request: { readonly entities?: ComposerSendRequest["entities"]; readonly before?: readonly Entity[] }) => void
   /**
@@ -125,6 +127,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     ...(deps.sendKey ? { sendKey: deps.sendKey } : {}),
     ...(describeMessage ? { describeMessage } : {}),
     ...(deps.suggest ? { suggest: deps.suggest } : {}),
+    ...(deps.commandHint ? { commandHint: deps.commandHint } : {}),
     onEditLast,
     onEscapeEmpty: deps.focusTimeline,
     ...(deps.pageTimeline ? { onPageKey: deps.pageTimeline } : {}),
