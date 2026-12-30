@@ -203,6 +203,13 @@ describe("code", () => {
     expect(header.parentElement!.classList.contains("codeFigure")).toBe(true)
   })
 
+  it("in a quote has a header of the quote's ground that stays in sight too", () => {
+    const build: Build = (t) => [{ kind: "quote", children: [{ kind: "code", language: "ts", text: t("a") }] }]
+    expect(one(show(build), "blockquote").classList.contains("quoteOfBlocks")).toBe(true)
+    mounted!.unmount()
+    expect(one(show(build, { out: true }), "blockquote").classList.contains("quoteOfBlocksOutgoing")).toBe(true)
+  })
+
   it("has no header without a language, and still copies", () => {
     const onCopyText = vi.fn()
     const root = show((t) => [{ kind: "code", text: t("make") }], { env: createContentEnv({ handlers: { onCopyText } }) })

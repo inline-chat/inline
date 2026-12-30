@@ -40,6 +40,7 @@ import { layer } from "@inline/ui/tokens/layer.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { themeColor } from "@inline/ui/tokens/theme-color.stylex"
 import { Dynamic } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { codeBlockTextClass } from "../message/code-font"
@@ -150,7 +151,11 @@ function BlockBody(props: { block: RichBlock; place: BlockPlace; ctx: RowContent
         {(block) => (
           <blockquote
             dir={block().dir ?? blocksDirection(block().children)}
-            {...sx(textCards.quote, props.ctx.tone === "outgoing" && textCards.quoteOutgoing)}
+            {...sx(
+              textCards.quote,
+              styles.quoteOfBlocks,
+              props.ctx.tone === "outgoing" && [textCards.quoteOutgoing, styles.quoteOfBlocksOutgoing],
+            )}
           >
             <RichBlocks blocks={block().children} place="nested" ctx={props.ctx} />
           </blockquote>
@@ -749,6 +754,9 @@ const styles = stylex.create({
     backgroundClip: "content-box",
   },
   figure: { margin: 0, minInlineSize: 0, maxInlineSize: "100%", overflow: "hidden" },
+  // For the header of code in it: clipped as the code's own figure is, and with its fill to be drawn again.
+  quoteOfBlocks: { overflow: "clip", display: "flow-root", "--card-fill": `color-mix(in srgb, ${themeColor.secondaryBubbleLink} 8%, transparent)` },
+  quoteOfBlocksOutgoing: { "--card-fill": "color-mix(in srgb, currentColor 12%, transparent)" },
   // Clipped, not hidden: a box that could scroll would hold its header instead of the list.
   codeFigure: { overflow: "clip", display: "flow-root", isolation: "isolate" },
   codeHeader: {
