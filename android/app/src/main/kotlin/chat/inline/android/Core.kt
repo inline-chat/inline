@@ -255,7 +255,7 @@ class Core(private val context: Application) {
         val problem = { trouble: Throwable -> Log.w("Inline", if (BuildConfig.DEBUG) "$trouble" else trouble.javaClass.simpleName); if (name != null && trouble.ruined()) anew(name); Unit }
         val store = Store(InlineDatabase.open(builder, Dispatchers.IO), Dispatchers.Default, problem)
         val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
-        val account = Account(store, Engine(connection, store, problem), Outbox(File(context.filesDir, if (name == null) "outbox-demo" else OUTBOX), arrived = ::arrived), problem = problem)
+        val account = Account(store, Engine(connection, store, problem), Outbox(File(context.filesDir, if (name == null) "outbox-demo" else OUTBOX), arrived = ::arrived, moved = photos::moved), problem = problem)
         photos.account = account
         val work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
         work.launch { try { store.check() } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { problem(trouble) } }

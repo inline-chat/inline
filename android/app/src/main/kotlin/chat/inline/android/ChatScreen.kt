@@ -311,6 +311,8 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
                     Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused, stopping, attach, inline.lasting) { out ->
                         val edited = out.edited; val text = out.text
                         if (edited == null) {
+                            // So that they are there at once, until the large ones are read.
+                            for (one in writing.picked) one.preview?.let { small -> one.parcel?.let { core.photos.small(it.first ?: it.file, small) } }
                             // On a full phone the words stay where they are, and whoever wrote them hears about it.
                             if (text.isNotEmpty() || out.parcels.isNotEmpty()) try { account.send(chat, text, out.reply, out.parcels, out.mentions, out.silent) } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { inline.lasting.launch { core.notices.show(words[R.string.refused]) }; throw trouble }
                             // It is on its way, so it isn't a draft any more, also when Android ends the app right now.
