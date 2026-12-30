@@ -12,7 +12,7 @@
  */
 
 import { type Box, photoVariantFor, safeLink } from "@inline/chat-ui"
-import type { AttachmentId, MessageState, PhotoInfo, VideoInfo, VoiceInfo } from "@inline/core-protocol"
+import type { AttachmentId, DocumentInfo, MessageState, PhotoInfo, VideoInfo, VoiceInfo } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
 import { type ReadSignal, signal } from "@inline/reactive"
 
@@ -85,7 +85,8 @@ export type MediaSources = {
   /** A photo (or a video's or document's thumbnail) for a box in CSS pixels. */
   photo(photo: PhotoInfo, box: Box, owner?: MediaOwner, thumbnail?: boolean): MediaSource
   video(video: VideoInfo, owner?: MediaOwner): MediaSource
-  voice(voice: VoiceInfo, owner?: MediaOwner): MediaSource
+  /** A voice note, or a sound sent as a file. */
+  voice(sound: VoiceInfo | DocumentInfo, owner?: MediaOwner): MediaSource
   /** The upload of a send from this device (`owner.attachmentId`), or undefined when there is none. */
   upload?(owner: MediaOwner): UploadSource | undefined
 }

@@ -30,6 +30,7 @@
 
 import type { Box } from "@inline/chat-ui"
 import type {
+  DocumentInfo,
   Intent,
   IntentResult,
   MediaRef,
@@ -691,7 +692,7 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
     if (handoff.holders === 0 && localOfRow.get(handoff.rowKey) === handoff.local.key) localOfRow.delete(handoff.rowKey)
   }
 
-  const ownedFile = (file: VideoInfo | VoiceInfo, owner: MediaOwner): MediaSource | undefined => {
+  const ownedFile = (file: VideoInfo | VoiceInfo | DocumentInfo, owner: MediaOwner): MediaSource | undefined => {
     const target = attachmentTarget(owner) ?? fileTarget(file, owner)
     return target ? entryFor(target).source : undefined
   }

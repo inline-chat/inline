@@ -1,5 +1,5 @@
 /**
- * Voice notes. One plays at a time in the app, apart from its row: rows go
+ * Voice notes, and sound sent as files. One plays at a time in the app, apart from its row: rows go
  * when they are scrolled off or another chat opens, and the note goes on. A
  * row only shows where its note is, and says play, pause and seek; while it
  * is not on screen the small player does (`features/now-playing/`).
@@ -19,7 +19,7 @@ export type VoiceNote = {
   /** Its row's ID, which stays the same when a send from this device completes. */
   readonly key: string
   readonly source: MediaSource
-  /** Seconds, from the message; the file's own length wins once it is known. */
+  /** Seconds, from the message (0: it does not say); the file's own length wins once it is known. */
   readonly duration: number
   /** A send that is not on the server yet: its source is the local copy, which goes when the send completes. */
   readonly sending?: boolean
@@ -28,6 +28,8 @@ export type VoiceNote = {
 export type VoicePlaybackOptions = {
   /** Default: a new `<audio>`, which plays without being in the document. */
   readonly createAudio?: () => HTMLAudioElement
+  /** Default: what an `<audio>` says. */
+  readonly canPlayType?: (type: string) => string
   /** Where the speed is kept. Without it, it lasts as long as the page. */
   readonly storage?: Pick<Storage, "getItem" | "setItem"> | undefined
 }
@@ -55,6 +57,8 @@ export const pauseVoice = (): void => audible.player?.pause()
 
 export class VoicePlayback {
   readonly #createAudio: () => HTMLAudioElement
+  readonly #canPlayType: (type: string) => string
+  readonly #playable = new Map<string, boolean>()
   readonly #track = signal<Track | undefined>(undefined)
   readonly #status = signal<VoiceStatus>("idle")
   readonly #position = signal(0)
@@ -76,8 +80,16 @@ export class VoicePlayback {
 
   constructor(options: VoicePlaybackOptions = {}) {
     this.#createAudio = options.createAudio ?? (() => document.createElement("audio"))
+    this.#canPlayType = options.canPlayType ?? ((type) => document.createElement("audio").canPlayType(type))
     this.#storage = options.storage
     this.#readRate()
+  }
+
+  /** Whether this browser may play sound of this type; it may turn out not to. */
+  canPlay(type: string): boolean {
+    let playable = this.#playable.get(type)
+    if (playable === undefined) this.#playable.set(type, (playable = this.#canPlayType(type) !== ""))
+    return playable
   }
 
   setRate(rate: number): void {

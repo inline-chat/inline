@@ -37,6 +37,8 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
 import { type Accessor, createMemo, For, Show, untrack } from "solid-js"
+import { audioFileType } from "./audio-file"
+import { AudioFileButton, AudioFileTime, AudioFileTimeline, createAudioFile } from "./AudioFile"
 import { displayFileName, splitFileName } from "./file-name"
 import type { GifPlaybackController } from "./gif-playback"
 import { FileKindIcon, ImageOffIcon, PlayIcon, RetryIcon } from "./icons"
@@ -514,9 +516,15 @@ export function DocumentRow(props: {
     () => props.ctx,
     () => props.owner,
   )
+  // While it is being sent, the slot is the upload's.
+  const sound = createMemo(() => {
+    const type = props.raw.kind === "document" && !upload() ? audioFileType(props.raw.document) : undefined
+    return type !== undefined && props.ctx.env.playback.canPlay(type)
+  })
+  const audio = createAudioFile(props)
   return (
     <div
-      ref={attachCurrent<HTMLDivElement>(() => holdPart(revealed.source()))}
+      ref={[attachCurrent<HTMLDivElement>(() => holdPart(revealed.source())), attachCurrent<HTMLDivElement>(() => audio.row())]}
       data-media-box={props.model.key}
       data-media-kind="document"
       {...sx(styles.documentRow, dynamic.documentRow(props.model.height, props.model.minWidth))}
@@ -527,9 +535,16 @@ export function DocumentRow(props: {
           <Show
             when={upload()}
             fallback={
-              <span aria-hidden="true" {...sx(styles.fileIcon, outgoing() && styles.fileIconOutgoing)}>
-                <FileKindIcon icon={props.model.icon} />
-              </span>
+              <Show
+                when={sound()}
+                fallback={
+                  <span aria-hidden="true" {...sx(styles.fileIcon, outgoing() && styles.fileIconOutgoing)}>
+                    <FileKindIcon icon={props.model.icon} />
+                  </span>
+                }
+              >
+                <AudioFileButton audio={audio} name={displayName()} style={outgoing() ? styles.fileIconOutgoing : undefined} />
+              </Show>
             }
           >
             {(upload) => <UploadOverlay upload={upload().source} state={upload().state} variant="file" noun="file" />}
@@ -541,6 +556,9 @@ export function DocumentRow(props: {
           <Show when={upload()} fallback={revealed.status() === "failed" && <RetryOverlay onRetry={revealed.retry} />}>
             {(upload) => <UploadOverlay upload={upload().source} state={upload().state} variant="media" noun="file" />}
           </Show>
+          <Show when={sound()}>
+            <AudioFileButton audio={audio} name={displayName()} style={styles.onThumbnail} />
+          </Show>
         </span>
       </Show>
       <span {...stylex.attrs(styles.documentText)}>
@@ -549,8 +567,16 @@ export function DocumentRow(props: {
           {name().tail && <span {...stylex.attrs(styles.fileTail)}>{name().tail}</span>}
         </span>
         <span {...sx(styles.fileMeta, outgoing() ? styles.onAccentSecondary : styles.secondary)}>
-          {downloadSizeText(props.model.sizeText, props.ctx.env.downloads?.progress(props.ctx.rowId), props.ctx.env.layout.locale)}
+          <Show
+            when={sound() && audio.active()}
+            fallback={downloadSizeText(props.model.sizeText, props.ctx.env.downloads?.progress(props.ctx.rowId), props.ctx.env.layout.locale)}
+          >
+            <AudioFileTime audio={audio} />
+          </Show>
         </span>
+        <Show when={sound() && audio.active()}>
+          <AudioFileTimeline audio={audio} />
+        </Show>
       </span>
       <DownloadButton
         // Not one that is still being sent: the server has nothing to give yet.
@@ -697,7 +723,8 @@ const styles = stylex.create({
     color: color.onAccent,
   },
   fileIconOutgoing: { backgroundColor: color.onAccent, color: color.accent },
-  documentText: { display: "flex", flexDirection: "column", minInlineSize: 0, gap: "1px" },
+  onThumbnail: { position: "absolute", inset: 0, margin: "auto" },
+  documentText: { position: "relative", display: "flex", flexDirection: "column", minInlineSize: 0, gap: "1px" },
   fileName: {
     display: "flex",
     minInlineSize: 0,

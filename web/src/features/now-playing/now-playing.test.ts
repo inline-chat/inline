@@ -99,6 +99,14 @@ describe("the small player", () => {
     expect(says(mine.player)).toEqual(["You", "Priya Nair"])
   })
 
+  it("names an audio file, and the chat it is in", async () => {
+    const media = { kind: "document", document: { id: "6", fileName: "Site visit.mp3", size: 1, mimeType: "audio/mpeg" } as never } as const
+    const s = setup([message({ media }), direct, ...people])
+    await s.settle()
+    s.play()
+    expect(says(s.player)).toEqual(["Site visit.mp3", "Priya Nair"])
+  })
+
   it("is not shown while the message is on screen in the focused chat", async () => {
     const s = setup([message(), thread, ...people])
     await s.settle()

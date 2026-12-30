@@ -11,7 +11,7 @@ import type { MediaSource, MediaSourceState } from "./sources"
 import { pauseVoice, type VoiceNote, VoicePlayback, type VoicePlaybackOptions } from "./voice-playback"
 
 const playbacks: VoicePlayback[] = []
-const setup = (options: Pick<VoicePlaybackOptions, "storage"> = {}) => {
+const setup = (options: Pick<VoicePlaybackOptions, "storage" | "canPlayType"> = {}) => {
   const audios: FakeAudio[] = []
   const playback = new VoicePlayback({
     ...options,
@@ -376,5 +376,56 @@ describe("a voice note's row", () => {
     update(() => state.set({ status: "failed" }))
     expect(says()).toBe("Failed")
     expect(mounted.container.querySelector("button")!.getAttribute("aria-label")).toBe("Couldn’t play. Try again")
+  })
+})
+
+describe("a sound sent as a file", () => {
+  const song = {
+    kind: "message",
+    id: "8:1",
+    chatId: "8" as ChatID,
+    messageId: "1" as MessageID,
+    fromId: "2" as UserID,
+    out: false,
+    date: 1,
+    text: "",
+    state: "sent",
+    media: { kind: "document", document: { id: "8", fileName: "Site visit.mp3", mimeType: "audio/mpeg", size: 5_000_000, fileUniqueId: "f8" } },
+  } as MessageRow
+  const show = (source: MediaSource, canPlayType: (type: string) => string = () => "maybe") => {
+    const { playback, audios } = setup({ canPlayType })
+    const env = createContentEnv({ sources: { photo: () => source, video: () => source, voice: () => source }, playback })
+    mounted = mount(() => <MessageContent message={song} env={env} />)
+    const row = mounted.container
+    const press = (label: string) => update(() => row.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click())
+    return { playback, audios, row, press }
+  }
+
+  it("plays in its row, and only then is its file asked for", () => {
+    const { state, source, log } = file({ status: "pending" })
+    const { audios, row, press } = show(source)
+    expect(log.held).toBe(0)
+    expect(row.textContent).toContain("Site visit.mp35 MB")
+    press("Play Site visit.mp3")
+    expect([log.held, log.retries]).toEqual([1, 1])
+    update(() => state.set({ status: "pending", progress: 0.4 }))
+    // No length before it is known.
+    expect(row.textContent).toContain("0:00")
+    expect(row.querySelector("[role=slider]")).toBeNull()
+    update(() => state.set(ready("blob:a")))
+    const audio = audios[0]!
+    update(() => audio.fire("playing"))
+    audio.duration = 200
+    update(() => audio.fire("loadedmetadata"))
+    update(() => audio.at(50))
+    expect(row.textContent).toContain("0:50 / 3:20")
+    expect(row.querySelector("[role=slider]")!.getAttribute("aria-valuenow")).toBe("50")
+    press("Pause Site visit.mp3")
+    expect(audio.paused).toBe(true)
+  })
+
+  it("is a plain file where the browser cannot play its type", () => {
+    const { row } = show(file(ready("blob:a")).source, () => "")
+    expect([...row.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual(["Download Site visit.mp3"])
   })
 })

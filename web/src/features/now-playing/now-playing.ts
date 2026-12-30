@@ -1,6 +1,6 @@
 /**
  * What the small player shows and does (Mac `AudioNowPlayingPill`): the
- * voice message the session's player has, named as it was when it started.
+ * voice message or audio file the session's player has, named as it was when it started.
  * It needs no row on screen: who sent it and in which chat is taken from the
  * row that was pressed.
  *
@@ -16,6 +16,7 @@ import type { ChatID, MessageID } from "@inline/ids"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { chatTitle, destinationChatId, type AccountSession } from "@inline/view/features"
 import type { DownloadTarget } from "../chat/download"
+import { displayFileName } from "../content/file-name"
 import type { VoiceNote, VoicePlayback, VoiceStatus } from "../content/voice-playback"
 
 export type NowPlayingItem = {
@@ -25,7 +26,7 @@ export type NowPlayingItem = {
   /** Not there for a message that was still being sent when it started; it comes with the send. */
   readonly messageId: MessageID | undefined
   readonly media: MediaContent
-  /** Who sent it. */
+  /** Who sent it; the name of a file. */
   readonly title: string
   /** Where: the chat's title, or what it is when that would say the same name again. */
   readonly detail: string
@@ -140,7 +141,8 @@ export class NowPlaying {
       id === undefined ? undefined : (client.store.peekRow(rowKey("user", id)) as UserRow | undefined)
     const chat = client.store.peekRow(rowKey("chat", row.chatId)) as ChatRow | undefined
     const sender = user(row.fromId)
-    const title = row.out ? "You" : sender ? userDisplayName(sender) : "Voice message"
+    const file = row.media.kind === "document" ? displayFileName(row.media.document.fileName) : undefined
+    const title = file ?? (row.out ? "You" : sender ? userDisplayName(sender) : "Voice message")
     const where = chatTitle(chat, user(chat?.peerUserId))
     return {
       note,
@@ -149,7 +151,7 @@ export class NowPlaying {
       messageId: row.messageId,
       media: row.media,
       title,
-      detail: where === title ? "Voice message" : where,
+      detail: file === undefined && where === title ? "Voice message" : where,
     }
   }
 

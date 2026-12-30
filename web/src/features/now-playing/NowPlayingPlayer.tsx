@@ -34,7 +34,7 @@ function Player(props: { model: NowPlaying; item: NowPlayingItem; bar?: boolean 
   const menu = createModel(
     () =>
       new ContextMenuController({
-        label: "Voice message",
+        label: props.item.media.kind === "document" ? "Audio file" : "Voice message",
         items: () => [
           { type: "item", id: "show", label: "Show Message", onSelect: () => props.model.showMessage() },
           { type: "item", id: "save", label: "Save Audio", disabled: !props.model.canSave(), onSelect: () => props.model.save() },
