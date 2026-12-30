@@ -692,6 +692,7 @@ class UIMessageView: UIView {
     guard self.theme != theme else { return }
     self.theme = theme
     if message.isServiceMessage {
+      serviceContainerView.backgroundColor = serviceContainerColor
       serviceLabel.attributedText = serviceAttributedText()
       return
     }
@@ -2497,11 +2498,7 @@ class UIMessageView: UIView {
     if !supportsContinuousBubbleGradient {
       bubbleView.clearContinuousGradient()
     } else {
-      let lighting = outgoing ? theme.outgoingLighting : theme.incomingLighting
-      bubbleView.configureContinuousGradient(
-        topAlpha: CGFloat(lighting.top),
-        bottomAlpha: CGFloat(lighting.bottom)
-      )
+      bubbleView.configureContinuousGradient(theme.bubbleGradient(outgoing: outgoing))
     }
 
     updateMessageLabelText()

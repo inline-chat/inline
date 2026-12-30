@@ -1,6 +1,7 @@
 import Auth
 import InlineGrid
 import InlineKit
+import InlineTheme
 import InlineUI
 import Logger
 import QuartzCore
@@ -62,6 +63,8 @@ struct ExperimentalRootView: View {
   @StateObject private var tabsManager = TabsManager()
 
   @Environment(Router.self) private var router
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.displayScale) private var displayScale
   @EnvironmentObject private var navigation: Navigation
 
   var body: some View {
@@ -118,6 +121,11 @@ struct ExperimentalRootView: View {
         navigation: navigation,
         onboardingNavigation: onboardingNavigation,
         router: router
+      )
+    }
+    .task(id: colorScheme) {
+      ThemeManager.shared.prepareBackground(
+        variant: ThemeAppearanceVariant(colorScheme: colorScheme), scale: displayScale
       )
     }
     .toastView()

@@ -3,6 +3,7 @@ import InlineIOSUI
 import InlineMessageLayout
 import SwiftUI
 
+/// The Lab page: features still being tried out. Its settings keep their `experimental` names.
 struct ExperimentalView: View {
   @AppStorage(ExperimentalFeatureFlags.newThreadComposerKey)
   private var newThreadComposerEnabled = false
@@ -21,6 +22,26 @@ struct ExperimentalView: View {
 
   var body: some View {
     List {
+      Section {
+        VStack(spacing: 8) {
+          Image(systemName: "testtube.2")
+            .font(.system(size: 28))
+            .foregroundStyle(.white)
+            .frame(width: 56, height: 56)
+            .background(.orange, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .accessibilityHidden(true)
+          Text("Lab")
+            .font(.title2.bold())
+          Text("These options are experimental. They may change or be removed in any future release.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+      }
+
       // Use the same purpose-based groups as macOS; see AGENTS.md when adding experiments.
       Section {
         SettingsItem(icon: "arrow.up.circle", iconColor: .green, title: String(localized: "Upload While Writing")) {
@@ -97,12 +118,12 @@ struct ExperimentalView: View {
       }
     }
     .listStyle(.insetGrouped)
-    .navigationTitle("Experimental")
+    .navigationTitle("Lab")
     .navigationBarTitleDisplayMode(.inline)
   }
 }
 
-#Preview("Experimental") {
+#Preview("Lab") {
   NavigationStack {
     ExperimentalView()
   }

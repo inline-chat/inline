@@ -170,9 +170,13 @@ final class DateSeparatorView: UICollectionReusableView {
       let glassEffect = UIGlassEffect(style: .regular)
       glassEffect.isInteractive = true
       backgroundEffectView.effect = glassEffect
+      backgroundEffectView.backgroundColor = nil
       label.textColor = .label
     } else {
       backgroundEffectView.effect = nil
+      backgroundEffectView.backgroundColor = ThemeManager.shared.snapshot(
+        variant: traitCollection.userInterfaceStyle == .dark ? .dark : .light
+      ).labelCapsule
       label.textColor = .secondaryLabel
     }
   }

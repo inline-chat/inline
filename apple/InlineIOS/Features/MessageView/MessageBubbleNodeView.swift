@@ -1,5 +1,20 @@
 import UIKit
 
+/// What a bubble runs between from the top of the chat to its bottom.
+enum MessageBubbleGradient: Equatable {
+  /// Its own color with white laid over it, this strong.
+  case lit(top: CGFloat, bottom: CGFloat)
+  /// Two colors, on a chat background.
+  case colors(top: UIColor, bottom: UIColor)
+
+  func colors(on fill: UIColor) -> [CGColor] {
+    switch self {
+    case let .lit(top, bottom): [fill.mixedWithWhite(alpha: top).cgColor, fill.mixedWithWhite(alpha: bottom).cgColor]
+    case let .colors(top, bottom): [top.cgColor, bottom.cgColor]
+    }
+  }
+}
+
 /// The bubble fill. It draws through a nine-slice mask, so the fill, corners and tail follow the
 /// view's frame inside any UIView animation, on the same clock as every other node.
 final class MessageBubbleNodeView: UIView {
@@ -7,7 +22,7 @@ final class MessageBubbleNodeView: UIView {
   private var highlightFill: MessageBubbleFillView?
   private(set) var side: MessageBubbleTailSide = .none
   private var fillColor: UIColor = .clear
-  private var lighting: (top: CGFloat, bottom: CGFloat)?
+  private var lighting: MessageBubbleGradient?
   private var lightingVector: (startY: CGFloat, endY: CGFloat) = (0, 1)
   /// Where the gradient sits now, so a copy of this bubble (the context menu's) matches it.
   var currentLightingVector: (startY: CGFloat, endY: CGFloat) { lightingVector }
@@ -34,7 +49,7 @@ final class MessageBubbleNodeView: UIView {
     fatalError("init(coder:) has not been implemented")
   }
 
-  func configure(side: MessageBubbleTailSide, color: UIColor, lighting: (top: CGFloat, bottom: CGFloat)?) {
+  func configure(side: MessageBubbleTailSide, color: UIColor, lighting: MessageBubbleGradient?) {
     self.side = side
     fillColor = color
     self.lighting = lighting
@@ -114,11 +129,9 @@ final class MessageBubbleNodeView: UIView {
 
   private func updateColors() {
     let color = fillColor.resolvedColor(with: traitCollection)
-    let top = color.mixedWithWhite(alpha: lighting?.top ?? 0)
-    let bottom = color.mixedWithWhite(alpha: lighting?.bottom ?? 0)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    fill.gradient.colors = [top.cgColor, bottom.cgColor]
+    fill.gradient.colors = lighting?.colors(on: color) ?? [color.cgColor, color.cgColor]
     fill.isHidden = color.cgColor.alpha <= 0.01
     CATransaction.commit()
   }

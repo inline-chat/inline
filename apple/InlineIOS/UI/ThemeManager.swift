@@ -56,10 +56,29 @@ struct IOSThemeSnapshot: Equatable {
   let incomingSecondaryText: ThemeColorValue
   let outgoingLighting: ThemeBubbleLightingAlphas
   let incomingLighting: ThemeBubbleLightingAlphas
+  /// What is drawn behind the messages; nil for the plain canvas.
+  let background: ChatBackgroundLook?
+
+  /// What the bar and the fade over the chat's two ends blend into.
+  var chatTop: ThemeColorValue { background?.topColor ?? chatCanvas }
+  var chatBottom: ThemeColorValue { background?.bottomColor ?? chatCanvas }
+  /// `ThemeManager.chatLabel` in this appearance. Equal to the next one, which drawn text needs to be found again.
+  var chatLabel: UIColor { background?.labelColor.uiColor ?? .secondaryLabel }
+  /// Behind dates and notices, so symbols and photos don't run through them; nil on a plain chat.
+  var labelCapsule: UIColor? { background?.capsuleColor.uiColor }
+
+  func bubbleGradient(outgoing: Bool) -> MessageBubbleGradient {
+    if outgoing, let colors = background?.bubble {
+      return .colors(top: colors.top.uiColor, bottom: colors.bottom.uiColor)
+    }
+    let lighting = outgoing ? outgoingLighting : incomingLighting
+    return .lit(top: CGFloat(lighting.top), bottom: CGFloat(lighting.bottom))
+  }
 
   static func resolve(
     preset: AppThemePreset,
-    variant: ThemeAppearanceVariant
+    variant: ThemeAppearanceVariant,
+    background: ChatBackgroundOptions = ChatBackgroundOptions()
   ) -> Self {
     let nativeCanvas = ThemeColorValue(rgb: variant == .dark ? 0x000000 : 0xFFFFFF)
     let palette = ThemeCatalog.palette(
@@ -75,9 +94,9 @@ struct IOSThemeSnapshot: Equatable {
       variant: variant,
       outgoing: false
     )
-    let incomingBubble = variant == .dark
-      ? ThemeColorValue(rgb: 0x24262A)
-      : sharedIncomingBubble
+    let look = background.look(canvas: chatCanvas, accent: palette.primary, variant: variant)
+    let incomingBubble = look?.incomingBubble
+      ?? (variant == .dark ? ThemeColorValue(rgb: 0x24262A) : sharedIncomingBubble)
     let incomingLighting = variant == .dark
       ? ThemeBubbleLightingAlphas(
         top: sharedIncomingLighting.top * 0.5,
@@ -90,7 +109,7 @@ struct IOSThemeSnapshot: Equatable {
       variant: variant,
       primary: palette.primary,
       chatCanvas: chatCanvas,
-      outgoingBubble: palette.bubble,
+      outgoingBubble: look?.bubble.bottom ?? palette.bubble,
       incomingBubble: incomingBubble,
       incomingText: .init(rgb: variant == .dark ? 0xFFFFFF : 0x000000),
       incomingSecondaryText: .init(
@@ -101,7 +120,8 @@ struct IOSThemeSnapshot: Equatable {
         variant: variant,
         outgoing: true
       ),
-      incomingLighting: incomingLighting
+      incomingLighting: incomingLighting,
+      background: look
     )
   }
 }
@@ -109,7 +129,7 @@ struct IOSThemeSnapshot: Equatable {
 final class ThemeManager: ObservableObject {
   static let shared = ThemeManager()
 
-  static let themes: [SharedThemeConfig] = AppThemePreset.allCases.map(SharedThemeConfig.init)
+  static let themes: [SharedThemeConfig] = AppThemePreset.allCases.map { SharedThemeConfig(preset: $0) }
 
   private let defaults = UserDefaults.standard
   private let selectedPresetKey = "iosAppThemePreset"
@@ -119,6 +139,17 @@ final class ThemeManager: ObservableObject {
     didSet {
       defaults.set(selectedPreset.rawValue, forKey: selectedPresetKey)
     }
+  }
+
+  /// The chat background, chosen in Settings.
+  @Published var background = ChatBackgroundOptions.stored() {
+    didSet { if background != oldValue { background.store() } }
+  }
+
+  /// A photo is personal, so it doesn't stay on the device after signing out.
+  func removeBackgroundPhoto() {
+    background = background.withoutPhoto
+    ChatBackgroundPhotos.removeAll()
   }
 
   init() {
@@ -135,11 +166,27 @@ final class ThemeManager: ObservableObject {
   }
 
   var selected: ThemeConfig {
-    SharedThemeConfig(preset: selectedPreset)
+    SharedThemeConfig(preset: selectedPreset, background: background)
   }
 
   func snapshot(variant: ThemeAppearanceVariant) -> IOSThemeSnapshot {
-    .resolve(preset: selectedPreset, variant: variant)
+    .resolve(preset: selectedPreset, variant: variant, background: background)
+  }
+
+  /// Small text right on the chat, such as names: the system's gray, or what reads on the background.
+  static var chatLabel: UIColor {
+    guard shared.background.isOn else { return .secondaryLabel }
+    return UIColor { traits in
+      shared.snapshot(variant: traits.userInterfaceStyle == .dark ? .dark : .light).chatLabel
+    }
+  }
+
+  /// Draws the background ahead, so the first chat opens with it.
+  @MainActor
+  func prepareBackground(variant: ThemeAppearanceVariant, scale: CGFloat) {
+    ChatBackgroundPictures.shared.prepare(
+      snapshot(variant: variant).background, size: UIScreen.main.bounds.size, scale: scale
+    )
   }
 
   func switchToTheme(_ theme: ThemeConfig) {
@@ -164,12 +211,14 @@ final class ThemeManager: ObservableObject {
 
 struct SharedThemeConfig: ThemeConfig {
   let preset: AppThemePreset
+  var background = ChatBackgroundOptions()
 
   private func dynamicColor(_ keyPath: KeyPath<IOSThemeSnapshot, ThemeColorValue>) -> UIColor {
     UIColor { traits in
       IOSThemeSnapshot.resolve(
         preset: preset,
-        variant: traits.userInterfaceStyle == .dark ? .dark : .light
+        variant: traits.userInterfaceStyle == .dark ? .dark : .light,
+        background: background
       )[keyPath: keyPath].uiColor
     }
   }
@@ -221,6 +270,12 @@ extension ThemeAppearanceVariant {
 }
 
 extension ThemeColorValue {
+  init(uiColor: UIColor) {
+    var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+    uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+    self.init(red: min(max(red, 0), 1), green: min(max(green, 0), 1), blue: min(max(blue, 0), 1), alpha: alpha)
+  }
+
   var uiColor: UIColor {
     UIColor(
       red: CGFloat(red),
@@ -230,7 +285,7 @@ extension ThemeColorValue {
     )
   }
 
-  fileprivate func blended(with other: ThemeColorValue, amount: Double) -> ThemeColorValue {
+  func blended(with other: ThemeColorValue, amount: Double) -> ThemeColorValue {
     let fraction = min(max(amount, 0), 1)
     return ThemeColorValue(
       red: red + (other.red - red) * fraction,
