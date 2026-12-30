@@ -762,10 +762,10 @@ function PinnedBar(props: {
 /** The find bar over the message area, while it is open. */
 function FindLayer(props: { find: ChatFind; services: AppServices; shell: ShellModel }) {
   const sender = (fromId: UserID, out: boolean): FindSender => {
-    if (out) return { name: "You" }
     const user = props.shell.session.client.store.peekRow(rowKey("user", fromId)) as UserRow | undefined
-    if (!user) return { name: "Unknown" }
-    return { name: userDisplayName(user), seed: userAvatarSeed(user), ...personPhoto(user) }
+    if (!user) return { name: out ? "You" : "Unknown" }
+    const name = userDisplayName(user)
+    return { name: out ? "You" : name, avatarName: name, seed: userAvatarSeed(user), ...personPhoto(user) }
   }
   return <FindBar model={props.find.model} platform={props.services.runtime.app.keyboard.platform} sender={sender} />
 }

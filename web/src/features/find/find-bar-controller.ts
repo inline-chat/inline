@@ -24,6 +24,8 @@ import { findKeyAction, findListMetrics, formatFindDate, listWindow, revealRow, 
 
 export type FindSender = {
   readonly name: string
+  /** The name the avatar takes its letter from, when `name` is not one ("You"). */
+  readonly avatarName?: string
   /** Avatar color seed (`avatarSeed`); defaults to the name. */
   readonly seed?: string
 } & PersonPhoto

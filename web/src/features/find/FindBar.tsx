@@ -249,7 +249,7 @@ function Row(props: { controller: FindBarController; hit: FindHit; index: number
       {...sx(styles.row, active() && styles.rowActive)}
     >
       <span aria-hidden="true" {...stylex.attrs(styles.avatar)}>
-        <Avatar name={presentation().sender.name} seed={presentation().sender.seed} src={presentation().sender.photoUrl} transparent={presentation().sender.photoTransparent} />
+        <Avatar name={presentation().sender.avatarName ?? presentation().sender.name} seed={presentation().sender.seed} src={presentation().sender.photoUrl} transparent={presentation().sender.photoTransparent} />
       </span>
       <span {...stylex.attrs(styles.rowText)}>
         <span {...stylex.attrs(styles.rowHeader)}>
