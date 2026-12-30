@@ -3,10 +3,13 @@ package chat.inline.core
 import chat.inline.core.data.Letter
 import chat.inline.core.data.Lines
 import chat.inline.core.data.Listed
+import chat.inline.core.data.Onward
 import chat.inline.core.data.OutgoingRow
 import chat.inline.core.data.Store
 import chat.inline.core.data.Wish
 import chat.inline.core.data.letter
+import chat.inline.core.data.onward
+import chat.inline.core.data.pairs
 import chat.inline.core.data.states
 import chat.inline.core.data.with
 import chat.inline.core.data.withWishes
@@ -26,7 +29,9 @@ import chat.inline.protocol.MessageAck
 import chat.inline.protocol.MessageFormSubmission
 import chat.inline.protocol.MessageSendMode
 import chat.inline.protocol.PeerBotCommands
+import chat.inline.protocol.Update
 import chat.inline.protocol.UpdateComposeAction.ComposeAction
+import chat.inline.protocol.UpdateMessageId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -543,11 +548,6 @@ class Account(
         engine.call(RpcCall(Method.DELETE_MESSAGES, deleteMessages = DeleteMessagesInput(messages.toList(), store.peer(chat)))).deleteMessages!!.updates
     }
 
-    /** Copies messages into another chat, in the order they were written. Once only: the server can't tell a second try from a second wish. */
-    suspend fun forward(chat: Long, messages: Collection<Long>, to: Long) {
-        engine.stored(engine.call(RpcCall(Method.FORWARD_MESSAGES, forwardMessages = ForwardMessagesInput(store.peer(chat), messages.sorted(), store.peer(to))), again = false).forwardMessages!!.updates)
-    }
-
     /** For everybody in the chat. */
     suspend fun pinMessage(chat: Long, message: Long, pinned: Boolean) {
         val updates = engine.call(RpcCall(Method.PIN_MESSAGE, pinMessage = PinMessageInput(store.peer(chat), message, unpin = !pinned))).pinMessage!!.updates
@@ -626,14 +626,33 @@ class Account(
      * goes away. Each of [parcels] is a message of its own, and the words go with the first. Photos and videos that are
      * sent together are shown as one, and so are other files.
      */
-    suspend fun send(chat: Long, text: String, replyTo: Long? = null, parcels: List<Parcel> = emptyList(), /** Who is mentioned in it, where the words themselves don't say so. */ mentions: MessageEntities? = null, /** Nobody's phone rings. */ silent: Boolean = false) = withContext(NonCancellable) {
+    suspend fun send(chat: Long, text: String, replyTo: Long? = null, parcels: List<Parcel> = emptyList(), /** Who is mentioned in it, where the words themselves don't say so. */ mentions: MessageEntities? = null, /** Nobody's phone rings. */ silent: Boolean = false, /** Messages of another chat that come after it. */ onward: From? = null) {
+        val others = onward?.let { copies(it) }.orEmpty()
+        withContext(NonCancellable) { send(chat, text, replyTo, parcels, mentions, silent, others) }
+    }
+
+    /** Messages of a chat, by their IDs. */
+    class From(val chat: Long, val messages: Collection<Long>)
+
+    /** Copies messages into another chat, in the order they were written. They are on screen there at once, and wait their turn like what is written there. */
+    suspend fun forward(chat: Long, messages: Collection<Long>, to: Long) = send(to, "", onward = From(chat, messages))
+
+    private suspend fun copies(of: From): List<Letter> {
+        val from = store.peer(of.chat); val ids = of.messages.toSortedSet(); val here = store.messages(of.chat, ids); val away = ids - here.keys; val batch = number()
+        // Such as one that was found far back in the chat.
+        val found = if (away.isEmpty()) emptyList() else (withTimeoutOrNull(SOON) { engine.call(RpcCall(Method.GET_MESSAGES, getMessages = GetMessagesInput(from, away.toList()))) } ?: throw ConnectionLost()).getMessages!!.messages
+        val all = (here.values + found).sortedBy { it.id }; if (all.isEmpty()) throw Gone()
+        return all.map { Letter(SendMessageInput(random_id = number()), onward = Onward(from, it.onward(batch, own = it.out_ && from.user != null && from.user?.user_id != store.me), batch)) }
+    }
+
+    private suspend fun send(chat: Long, text: String, replyTo: Long?, parcels: List<Parcel>, mentions: MessageEntities?, silent: Boolean, others: List<Letter>) {
         val peer = store.peer(chat); val now = clock() / 1000; val words = text.ifEmpty { null }; val mode = if (silent) MessageSendMode.MODE_SILENT else null
-        if (parcels.isEmpty()) return@withContext number().let { store.enqueue(chat, now, listOf(Letter(SendMessageInput(peer, text, replyTo, it, entities = mentions, parse_markdown = true, send_mode = mode)))) }
+        if (parcels.isEmpty()) return store.enqueue(chat, now, listOfNotNull(if (words == null && others.isNotEmpty()) null else Letter(SendMessageInput(peer, text, replyTo, number(), entities = mentions, parse_markdown = true, send_mode = mode))) + others)
         // What can be looked at first, and then the rest. Each in the order it was picked.
         val groups = parcels.groupBy { if (it.media.voice != null) 2 else if (it.media.document != null) 1 else 0 }.toSortedMap().flatMap { (kind, all) -> all.chunked(if (kind == 2) 1 else MOST_TOGETHER) }
         val all = groups.flatMap { some -> val group = if (some.size > 1) random.nextLong(1, Long.MAX_VALUE) else null; some.map { Triple(number(), it, group) } }
         outbox.take(all.map { (number, parcel) -> number to parcel }) { media ->
-            store.enqueue(chat, now, all.mapIndexed { i, (number, _, group) -> Letter(SendMessageInput(peer, words.takeIf { i == 0 }, replyTo.takeIf { i == 0 }, number, entities = mentions.takeIf { i == 0 }, parse_markdown = true, send_mode = mode, grouped_id = group), media[i]) })
+            store.enqueue(chat, now, all.mapIndexed { i, (number, _, group) -> Letter(SendMessageInput(peer, words.takeIf { i == 0 }, replyTo.takeIf { i == 0 }, number, entities = mentions.takeIf { i == 0 }, parse_markdown = true, send_mode = mode, grouped_id = group), media[i]) } + others)
         }
     }
 
@@ -654,7 +673,7 @@ class Account(
     }
 
     /** Whether something that was written isn't sent yet. What failed for good doesn't count. */
-    val waiting: Flow<Boolean> = store.outgoingChanges.map { store.toSend().isNotEmpty() }.distinctUntilChanged()
+    val waiting: Flow<Boolean> get() = store.waiting
 
     private val _uploads = MutableStateFlow(emptyMap<Long, Float>())
     /** How much of its file the server has, for the lines that are being brought there: from 0 to 1. */
@@ -686,26 +705,69 @@ class Account(
         } finally { _uploads.update { it - number } }
     }
 
+    /** One message, or those that go on together: again until the server has it or says no for good. */
     private suspend fun deliver(row: OutgoingRow) {
-        var tries = 0
+        val batch = row.letter().onward?.batch; var tries = 0
         while (true) {
             try {
                 engine.link.first { it == Link.Online }
-                // It can have been thrown away while there was no connection.
-                if (!store.waits(row.random)) return
-                // Sending the same number twice is one message, so a lost answer is no reason to hold back. Each time only after another look above.
-                val updates = engine.call(RpcCall(Method.SEND_MESSAGE, sendMessage = row.letter().input), again = false).sendMessage?.updates.orEmpty()
-                val named = updates.filter { it.update_message_id?.random_id == row.random }
-                if (named.isEmpty()) return stubbornly { store.failed(row.random, true) }
-                store.store(listOf(Step(null, 0, 0, named)))
-                return engine.answered(updates)
+                return if (batch == null) hand(row) else carry(row.chat, batch)
             } catch (_: ConnectionLost) { delay(1_000) } catch (cancelled: CancellationException) { throw cancelled } catch (trouble: Exception) {
                 problem(trouble)
                 val refusal = trouble as? Refusal
                 // Being too fast passes for sure. Whatever else can pass may also be about this very message, and there can be others waiting. That shows after five minutes.
-                if (refusal?.code != RpcError.Code.RATE_LIMIT && (++tries == TRIES || refusal?.passing == false)) return stubbornly { store.failed(row.random, true) }
+                if (refusal?.code != RpcError.Code.RATE_LIMIT && (++tries == TRIES || refusal?.passing == false)) return stubbornly { for (one in if (batch == null) listOf(row) else store.batch(row.chat, batch)) store.failed(one.random, true) }
                 delay(maxOf(minOf(3 * maxOf(tries, 1), 30), refusal?.retryAfterSeconds ?: 0) * 1000L)
             }
+        }
+    }
+
+    private suspend fun hand(row: OutgoingRow) {
+        // It can have been thrown away while there was no connection.
+        if (!store.waits(row.random)) return
+        // Sending the same number twice is one message, so a lost answer is no reason to hold back. Each time only after another look above.
+        val updates = engine.call(RpcCall(Method.SEND_MESSAGE, sendMessage = row.letter().input), again = false).sendMessage?.updates.orEmpty()
+        val named = updates.filter { it.update_message_id?.random_id == row.random }
+        if (named.isEmpty()) return stubbornly { store.failed(row.random, true) }
+        store.store(listOf(Step(null, 0, 0, named))); engine.answered(updates)
+    }
+
+    /**
+     * Messages of another chat. They have no number by which the server knows a second try, so before one we look whether
+     * the first came through: its answer can be lost, or the app was ended while it waited for that.
+     */
+    private suspend fun carry(chat: Long, batch: Long) {
+        var rows = store.batch(chat, batch); if (rows.isEmpty()) return
+        val after = rows.firstNotNullOfOrNull { it.letter().onward!!.after }
+        if (after == null) store.asked(chat, rows) else {
+            if (name(rows, look(chat, after), sure = false)) settle()
+            rows = store.batch(chat, batch); if (rows.isEmpty()) return
+        }
+        val updates = engine.call(RpcCall(Method.FORWARD_MESSAGES, forwardMessages = ForwardMessagesInput(rows.first().letter().onward!!.from, rows.map { it.letter().onward!!.copy.id }, store.peer(chat))), again = false).forwardMessages!!.updates
+        name(rows, updates.mapNotNull { it.new_message?.message }, sure = true); engine.answered(updates)
+        // Deleted before the server came to it.
+        for (left in store.batch(chat, batch)) store.failed(left.random, true)
+    }
+
+    /** Says which message each of them became. [sure]: [made] is the answer, and nothing else can be among it. */
+    private suspend fun name(rows: List<OutgoingRow>, made: List<Message>, sure: Boolean): Boolean {
+        val copies = rows.map { it.letter().onward!!.copy }; val pairs = pairs(copies, made, sure); if (pairs.isEmpty()) return false
+        for ((i, one) in pairs) outbox.copied(copies[i], one)
+        store.store(listOf(Step(null, 0, 0, pairs.map { (i, one) -> Update(update_message_id = UpdateMessageId(one.id, rows[i].random)) }))); return true
+    }
+
+    /** One's own messages in the chat after that one, the oldest first. The server can still be at it, so until no more come. */
+    private suspend fun look(chat: Long, after: Long): List<Message> {
+        val peer = store.peer(chat); var before = -1
+        while (true) {
+            val all = ArrayList<Message>(); var from: Long? = null
+            while (true) {
+                val input = GetChatHistoryInput(peer, limit = MOST_MESSAGES, mode = if (from == null) GetChatHistoryMode.HISTORY_MODE_LATEST else GetChatHistoryMode.HISTORY_MODE_OLDER, before_id = from)
+                val page = engine.call(RpcCall(Method.GET_CHAT_HISTORY, getChatHistory = input)).getChatHistory!!.messages
+                all += page; from = page.minOfOrNull { it.id } ?: break; if (from <= after + 1 || all.size >= MOST_BACK) break
+            }
+            val own = all.filter { it.id > after && it.out_ }; if (own.size == before) return own.sortedBy { it.id }
+            before = own.size; delay(3_000)
         }
     }
 
@@ -739,6 +801,7 @@ class Account(
     private companion object {
         const val PAGE = 50
         const val TRIES = 15
+        const val SOON = 8_000L
         /** The server takes no more in one call. */
         const val MOST_PEOPLE = 50
         const val MOST_MESSAGES = 100

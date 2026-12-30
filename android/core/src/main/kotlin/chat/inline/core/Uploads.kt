@@ -43,6 +43,9 @@ import okio.ByteString.Companion.toByteString
 /** The server won't have this file, now or later. */
 class NotTaken : Exception("the file isn't taken")
 
+/** What was to go on to another chat is deleted by now. */
+class Gone : Exception("nothing is left of it")
+
 /**
  * Brings files to the server in pieces, over the connection that is there. Whatever gets lost on the way is asked for or
  * sent once more, and after a new start of the app it goes on with what is missing.

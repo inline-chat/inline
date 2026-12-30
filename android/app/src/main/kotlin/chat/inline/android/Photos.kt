@@ -133,6 +133,14 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
         // What is on screen stays there under its new name, or it would be a few dots of color for a moment.
         sizes.remove(file.name)?.let { (before, pixels) -> val new = source(photo, pixels)?.key ?: return; if (before in whole) whole += new; memory[before]?.let { memory.put(new, it) } }
     }
+    /** The server has a photo once more, under other names. What is here of it is here under those too. */
+    fun copied(from: Photo, to: Photo) {
+        for (size in to.sizes) {
+            val before = from.sizes.find { it.type == size.type }?.let { from.key(it) } ?: continue; val new = to.key(size); if (new == before) continue
+            place(before).takeIf { it.exists() }?.let { file -> place(new).let { if (!it.exists()) Files.put(file, it) } }
+            if (before in whole) whole += new; memory[before]?.let { memory.put(new, it) }
+        }
+    }
     /** What was read of files that are on their way: under which name it is in memory, and for how many pixels. */
     private val sizes = ConcurrentHashMap<String, Pair<String, Int>>()
 

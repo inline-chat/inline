@@ -1,7 +1,9 @@
 package chat.inline.core.data
 
 import chat.inline.protocol.InputMedia
+import chat.inline.protocol.InputPeer
 import chat.inline.protocol.Message
+import chat.inline.protocol.MessageFwdHeader
 import chat.inline.protocol.MessageMedia
 import chat.inline.protocol.SendMessageInput
 import com.squareup.wire.FieldEncoding
@@ -11,31 +13,44 @@ import okio.Buffer
 import okio.ByteString
 
 /**
- * What is kept of a message on its way: [input], as the server gets it, and [file], what stands for its file on this phone
- * until the server's own copy comes. Both are the bytes of one row. The file's part has a number that no field of the
- * server's has, and it never leaves the phone.
+ * A message of another chat that goes on to this one. [copy]: what it will look like here, with the ID that it has there.
+ * [batch]: those that were picked at once go in one call, so that an album stays one. [after]: the newest message of this
+ * chat when the server was first asked for it.
  */
-internal class Letter(val input: SendMessageInput, val file: MessageMedia? = null) {
+internal class Onward(val from: InputPeer, val copy: Message, val batch: Long, val after: Long? = null)
+
+/**
+ * What is kept of a message on its way: [input], as the server gets it, and [file], what stands for its file on this phone
+ * until the server's own copy comes. Of one that goes on from another chat it is [onward], and [input] only has its number.
+ * All of it is the bytes of one row. Our own parts have numbers that no field of the server's has, and never leave the phone.
+ */
+internal class Letter(val input: SendMessageInput, val file: MessageMedia? = null, val onward: Onward? = null) {
     /** Nothing has to be brought to the server before it. */
     val ready get() = file == null || input.media != null
 
     fun with(media: InputMedia) = Letter(input.copy(media = media), file)
 
     fun bytes(): ByteArray {
-        if (file == null) return input.encode()
-        val out = Buffer().write(input.encode()); val own = file.encode()
-        ProtoWriter(out).run { writeTag(FILE, FieldEncoding.LENGTH_DELIMITED); writeVarint32(own.size) }
-        return out.write(own).readByteArray()
+        val out = Buffer().write(input.encode()); val writer = ProtoWriter(out)
+        fun part(tag: Int, bytes: ByteArray) { writer.writeTag(tag, FieldEncoding.LENGTH_DELIMITED); writer.writeVarint32(bytes.size); out.write(bytes) }
+        fun part(tag: Int, number: Long) { writer.writeTag(tag, FieldEncoding.VARINT); writer.writeVarint64(number) }
+        file?.let { part(FILE, it.encode()) }
+        onward?.run { part(FROM, from.encode()); part(COPY, copy.encode()); part(BATCH, batch); after?.let { part(AFTER, it) } }
+        return out.readByteArray()
     }
 
     companion object {
         private const val FILE = 1_000_000
+        private const val FROM = 1_000_001
+        private const val COPY = 1_000_002
+        private const val BATCH = 1_000_003
+        private const val AFTER = 1_000_004
 
         fun of(bytes: ByteArray): Letter {
             val input = SendMessageInput.ADAPTER.decode(bytes); if (input.unknownFields.size == 0) return Letter(input)
-            var file: MessageMedia? = null; val reader = ProtoReader(Buffer().write(input.unknownFields))
-            reader.forEachTag { if (it == FILE) file = MessageMedia.ADAPTER.decode(reader) else reader.readUnknownField(it) }
-            return Letter(input.copy(unknownFields = ByteString.EMPTY), file)
+            var file: MessageMedia? = null; var from: InputPeer? = null; var copy: Message? = null; var batch = 0L; var after: Long? = null; val reader = ProtoReader(Buffer().write(input.unknownFields))
+            reader.forEachTag { when (it) { FILE -> file = MessageMedia.ADAPTER.decode(reader); FROM -> from = InputPeer.ADAPTER.decode(reader); COPY -> copy = Message.ADAPTER.decode(reader); BATCH -> batch = reader.readVarint64(); AFTER -> after = reader.readVarint64(); else -> reader.readUnknownField(it) } }
+            return Letter(input.copy(unknownFields = ByteString.EMPTY), file, from?.let { peer -> copy?.let { Onward(peer, it, batch, after) } })
         }
     }
 }
@@ -46,6 +61,26 @@ internal fun OutgoingRow.with(letter: Letter) = OutgoingRow(random, place, chat,
 /** As the chat shows it until the server's own comes. */
 internal fun OutgoingRow.line(me: Long): Line {
     val letter = letter(); val input = letter.input
-    val message = Message(id = 0, from_id = me, chat_id = chat, message = input.message, out_ = true, date = date, reply_to_msg_id = input.reply_to_msg_id, media = letter.file, entities = input.entities, grouped_id = input.grouped_id)
+    val message = letter.onward?.copy?.copy(id = 0, from_id = me, chat_id = chat, out_ = true, date = date) ?: Message(id = 0, from_id = me, chat_id = chat, message = input.message, out_ = true, date = date, reply_to_msg_id = input.reply_to_msg_id, media = letter.file, entities = input.entities, grouped_id = input.grouped_id)
     return Line(random, message, if (failed) Sending.Failed else Sending.OnItsWay)
 }
+
+/** What a message is when it goes on to another chat: what it says and shows, and whose it was, but nothing that people did to it. [own]: one's own of a direct chat, of which nobody hears where it is from. As on the server. */
+internal fun Message.onward(batch: Long, own: Boolean) = Message(
+    id = id, message = message, entities = entities, media = media, attachments = attachments, block_content = block_content, is_sticker = is_sticker, has_link = has_link,
+    // Not the album's own number: it can go to the chat that it is in.
+    grouped_id = grouped_id?.let { (it xor batch) and Long.MAX_VALUE },
+    fwd_from = fwd_from?.takeIf { it.from_id != 0L && it.from_message_id != 0L } ?: if (own) null else MessageFwdHeader(peer_id, from_id, id),
+)
+
+/** Which of [made] stands for which of [copies]. The server makes them in that order, and leaves out those that are deleted by now. [sure]: there is nothing else among them. */
+internal fun pairs(copies: List<Message>, made: List<Message>, sure: Boolean): List<Pair<Int, Message>> {
+    if (sure && copies.size == made.size) return made.withIndex().map { it.index to it.value }
+    var next = 0
+    return copies.mapIndexedNotNull { i, copy -> (next until made.size).find { copy.became(made[it]) }?.let { next = it + 1; i to made[it] } }
+}
+internal fun Message.became(made: Message): Boolean {
+    val from = fwd_from; val now = made.fwd_from
+    return if (from != null && now != null) from.from_message_id == now.from_message_id && from.from_id == now.from_id else message.orEmpty() == made.message.orEmpty() && media.kind() == made.media.kind()
+}
+private fun MessageMedia?.kind() = when { this == null -> 0; photo != null -> 1; video != null -> 2; document != null -> 3; voice != null -> 4; else -> 5 }
