@@ -13,3 +13,15 @@ export const CANVAS_COLORS: Record<ThemeId, Record<Variant, string>> = {
   "pastel": { light: "#fdfdfe", dark: "#1f1f21" },
   "neon-noir": { light: "#ffffff", dark: "#1c1c1c" },
 }
+
+/** The opaque sidebar color of each theme, for the browser's bar: `sidebarColors` in palette.ts, worked out. */
+export const SIDEBAR_COLORS: Record<ThemeId, Record<Variant, string>> = {
+  "system": { light: "#f4f4f5", dark: "#232326" },
+  "pink": { light: "#f4f0f2", dark: "#2c252a" },
+  "sunset": { light: "#f3f0f0", dark: "#2a2526" },
+  "midnight": { light: "#eef0f4", dark: "#22262e" },
+  "ash": { light: "#eff0f1", dark: "#242528" },
+  "flexoki": { light: "#eef0f3", dark: "#23252b" },
+  "pastel": { light: "#f1f0f4", dark: "#27252d" },
+  "neon-noir": { light: "#f0eff5", dark: "#26242e" },
+}

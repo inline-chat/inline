@@ -262,4 +262,10 @@ export function canvasColors(theme: ThemeId): Record<Variant, string> {
   return { light: toHex(resolved.light.windowBackground), dark: toHex(resolved.dark.windowBackground) }
 }
 
+/** The opaque sidebar color, per variant: the browser's bar has it while the sidebar is all there is to see. */
+export function sidebarColors(theme: ThemeId): Record<Variant, string> {
+  const resolved = resolveTheme(theme)
+  return { light: toHex(resolved.light.sidebarBackground), dark: toHex(resolved.dark.sidebarBackground) }
+}
+
 export { THEME_IDS, VARIANTS }

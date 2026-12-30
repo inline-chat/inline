@@ -2,7 +2,7 @@ import { effect } from "@inline/reactive"
 import { describe, expect, it } from "vitest"
 import { appearanceCommands, APPEARANCE_COMMAND_IDS } from "./commands"
 import { AppearanceController, ROOT_ATTRIBUTES, typographyVariables } from "./controller"
-import { canvasColors } from "./palette"
+import { canvasColors, sidebarColors } from "./palette"
 import { DEFAULT_APPEARANCE_SETTINGS, parseAppearanceSettings, TEXT_SIZE_STEPS } from "./settings"
 import { APPEARANCE_BOOT_KEY, APPEARANCE_STORAGE_KEY, memoryAppearanceStorage } from "./storage"
 import { fakeBinding, fakeMatchMedia, fakeRoot } from "./testing"
@@ -276,6 +276,20 @@ describe("AppearanceController: settings and persistence", () => {
     controller.setTextSize(17)
     matchMedia.setTouch(false)
     expect([controller.textSize.get(), root.properties.size]).toEqual([13, 0])
+  })
+
+  it("knows the color under the browser's bar: the window's, or the sidebar's while that is all there is", () => {
+    const { controller, matchMedia } = setup()
+    expect(controller.barColor.get()).toBe("#ffffff")
+    controller.setAppearance("dark")
+    expect(controller.barColor.get()).toBe(canvasColors("system").dark)
+    controller.sidebarOnly.set(true)
+    controller.setTheme("pink")
+    expect(controller.barColor.get()).toBe(sidebarColors("pink").dark)
+    controller.setAppearance("system")
+    expect(controller.barColor.get()).toBe(sidebarColors("pink").light)
+    matchMedia.setDark(true)
+    expect(controller.barColor.get()).toBe(sidebarColors("pink").dark)
   })
 
   it("shows the last messages in a phone's list until a size is picked there", () => {

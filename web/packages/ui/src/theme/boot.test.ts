@@ -9,7 +9,7 @@ import { fakeBinding, fakeMatchMedia, fakeRoot, type FakeRoot } from "./testing"
 const bootSource = readFileSync(fileURLToPath(new URL("./boot.js", import.meta.url)), "utf8")
 
 /** Runs boot.js as the browser would (a classic script), against fakes for window and document. */
-function runBoot(options: { record?: string | null; systemDark?: boolean; storageThrows?: boolean; root?: FakeRoot }) {
+function runBoot(options: { record?: string | null; systemDark?: boolean; storageThrows?: boolean; root?: FakeRoot; head?: object[] }) {
   const root = options.root ?? fakeRoot()
   const window = {
     localStorage: {
@@ -20,7 +20,7 @@ function runBoot(options: { record?: string | null; systemDark?: boolean; storag
     },
     matchMedia: (query: string) => ({ matches: query === "(prefers-color-scheme: dark)" && !!options.systemDark }),
   }
-  new Function("window", "document", bootSource)(window, { documentElement: root })
+  new Function("window", "document", bootSource)(window, { documentElement: root, createElement: () => ({}), head: { prepend: (tag: object) => void options.head?.unshift(tag) } })
   return root
 }
 
@@ -33,7 +33,9 @@ describe("boot.js", () => {
   })
 
   it("paints the chosen appearance and window color before the app runs", () => {
-    const root = runBoot({ record: record("dark", "#ffffff", "#0d1117") })
+    const head: object[] = []
+    const root = runBoot({ record: record("dark", "#ffffff", "#0d1117"), head })
+    expect(head).toEqual([{ name: "theme-color", content: "#0d1117" }])
     expect(root.properties.get("color-scheme")).toBe("dark")
     expect(root.properties.get("background-color")).toBe("#0d1117")
     expect(root.attributes.get(ROOT_ATTRIBUTES.boot)).toBe("dark")

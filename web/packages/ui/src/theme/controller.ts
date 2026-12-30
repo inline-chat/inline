@@ -10,7 +10,7 @@
  */
 
 import { computed, effect, type ReadSignal, signal } from "@inline/reactive"
-import { CANVAS_COLORS } from "./canvas"
+import { CANVAS_COLORS, SIDEBAR_COLORS } from "./canvas"
 import type { ThemeId, Variant } from "./catalog"
 import {
   type Appearance,
@@ -152,6 +152,10 @@ export class AppearanceController {
   readonly sidebarItemSize: ReadSignal<SidebarItemSize>
   readonly unreadBadgeStyle: ReadSignal<UnreadBadgeStyle>
   readonly centeredChats: ReadSignal<boolean>
+  /** Whether the sidebar is all there is to see (a phone's chat list). The shell sets it. */
+  readonly sidebarOnly = signal(false)
+  /** The color of what lies under the browser's bar, `#rrggbb`. */
+  readonly barColor: ReadSignal<string>
 
   private readonly state
   private readonly systemDark
@@ -198,6 +202,7 @@ export class AppearanceController {
       if (choice === "system") return this.systemDark.get() ? "dark" : "light"
       return choice
     })
+    this.barColor = computed(() => (this.sidebarOnly.get() ? SIDEBAR_COLORS : CANVAS_COLORS)[this.theme.get()][this.resolvedAppearance.get()])
     this.canIncreaseTextSize = computed(() => nextLargerTextSize(this.textSize.get()) !== undefined)
     this.canDecreaseTextSize = computed(() => nextSmallerTextSize(this.textSize.get()) !== undefined)
     this.isDefaultTextSize = computed(() => this.textSize.get() === this.normalTextSize.get())

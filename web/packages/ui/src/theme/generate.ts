@@ -8,7 +8,7 @@
  */
 
 import { THEME_IDS, THEME_TITLES, type ThemeId } from "./catalog"
-import { canvasColors, themeValues, type TokenValue } from "./palette"
+import { canvasColors, sidebarColors, themeValues, type TokenValue } from "./palette"
 
 export const GENERATED_THEMES_PATH = "src/theme/themes.ts"
 export const GENERATED_THEME_COLOR_PATH = "src/tokens/theme-color.stylex.ts"
@@ -58,10 +58,11 @@ export function renderThemesModule(): string {
 }
 
 export function renderCanvasModule(): string {
-  const rows = THEME_IDS.map((theme) => {
-    const { light, dark } = canvasColors(theme)
-    return `  ${JSON.stringify(theme)}: { light: ${JSON.stringify(light)}, dark: ${JSON.stringify(dark)} },`
-  })
+  const rows = (colors: typeof canvasColors) =>
+    THEME_IDS.map((theme) => {
+      const { light, dark } = colors(theme)
+      return `  ${JSON.stringify(theme)}: { light: ${JSON.stringify(light)}, dark: ${JSON.stringify(dark)} },`
+    })
   return [
     HEADER,
     "",
@@ -69,7 +70,12 @@ export function renderCanvasModule(): string {
     "",
     "/** The opaque window color of each theme, for the pre-paint boot script: `canvasColors` in palette.ts, worked out. */",
     "export const CANVAS_COLORS: Record<ThemeId, Record<Variant, string>> = {",
-    ...rows,
+    ...rows(canvasColors),
+    "}",
+    "",
+    "/** The opaque sidebar color of each theme, for the browser's bar: `sidebarColors` in palette.ts, worked out. */",
+    "export const SIDEBAR_COLORS: Record<ThemeId, Record<Variant, string>> = {",
+    ...rows(sidebarColors),
     "}",
     "",
   ].join("\n")

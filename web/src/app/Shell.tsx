@@ -12,7 +12,7 @@
  * above the composer, never over it.
  */
 
-import { browserClock } from "@inline/reactive"
+import { browserClock, effect } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
 import { SplitView, sx, ToastRegion } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -70,6 +70,16 @@ export function Shell(props: { services: AppServices; session: AccountSession })
     // The chat a window opens with takes typing at once, with its caret showing.
     model.focusComposerWhenReady()
     return model
+  })
+  createModel(() => {
+    const { sidebarOnly } = props.services.appearance
+    const stop = effect(() => sidebarOnly.set(shell.narrow.get() && shell.narrowShowsList.get()))
+    return {
+      dispose() {
+        stop()
+        sidebarOnly.set(false)
+      },
+    }
   })
   const marker = (_element: HTMLElement) => {
     const { runtime, views, warmup } = props.services
