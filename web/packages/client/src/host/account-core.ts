@@ -360,6 +360,10 @@ export class AccountCore implements QueryAccount {
       online,
       now,
       requests: agentRequests(this.realtime, db),
+      place: (chatId) => {
+        const chat = db.get(db.ref(DbObjectKind.Chat, chatId))
+        return { parent: chat?.parentChatId, space: chat?.spaceId }
+      },
       thread: (chatId) => db.get(db.ref(DbObjectKind.Chat, chatId))?.agent,
       savedChat: (chatId) => db.get(db.ref(DbObjectKind.Chat, chatId))?.agentState,
       savedAgent: (botUserId) => db.get(db.ref(DbObjectKind.User, botUserId))?.agentState,

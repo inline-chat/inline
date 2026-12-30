@@ -17,7 +17,10 @@ import { ModelHost, SELF } from "./model-host"
 
 const THREAD = 10n
 const CHAT = 11n
+/** A thread inside `CHAT`: whoever is in that one is in this one too. */
+const REPLY = 12n
 const thread = makeChatId(THREAD)
+const reply = makeChatId(REPLY)
 const chat = makeChatId(CHAT)
 const BOT = 2n
 const bot = makeUserId(BOT)
@@ -27,19 +30,20 @@ afterEach(async () => {
   for (const host of running.splice(0)) await host.dispose()
 })
 
-const boot = async ({ online = true, from }: { online?: boolean; from?: ModelHost } = {}) => {
+const boot = async ({ online = true, from, isIn = () => true }: { online?: boolean; from?: ModelHost; isIn?: () => boolean } = {}) => {
   const mh = new ModelHost()
   running.push(mh)
   mh.model.addUser(BOT, "Codex")
   mh.model.addChat({ id: THREAD, title: "Checkout", participants: [BOT] })
   mh.model.addChat({ id: CHAT, title: "Plans", participants: [BOT] })
+  mh.model.addChat({ id: REPLY, title: "Reply", parent: { chatId: CHAT, messageId: 1n } })
   let context: AgentThreadContext = { botUserId: BOT, configuration: { modelId: "sonnet" } }
   const calls: RpcCall["input"][] = []
   const agent = new DemoAgentSettings({
     botUserId: BOT,
     ownerUserId: SELF,
     now: () => mh.time.nowSeconds(),
-    isIn: () => true,
+    isIn,
     bot: () => ({ id: BOT, firstName: "Codex", bot: true }) as never,
     push: (updates) => void mh.transport.pushUpdates(updates),
     setThread: (id, next) => {
@@ -55,6 +59,7 @@ const boot = async ({ online = true, from }: { online?: boolean; from?: ModelHos
   else {
     await mh.seedDisk([], (db) => {
       db.replace({ ...db.get(db.ref(DbObjectKind.Chat, thread))!, agent: { botUserId: bot, modelId: "sonnet" } })
+      db.replace({ ...db.get(db.ref(DbObjectKind.Chat, reply))!, parentChatId: chat })
     })
   }
   await mh.start(online ? {} : { online: false })
@@ -299,6 +304,47 @@ describe("the agents of a chat", () => {
     const resource = mh.ui.state.resources.get(5) as ChatAgentsResource
     expect(resource).toEqual({ kind: "chatAgents", agents: [{ botUserId: "2", settings: true, output: false }], suggested: "2" })
     expect(asked("getPeerBots")).toBe(1)
+  })
+
+  it("are asked for again when somebody joins or leaves the chat, or the one it is in", async () => {
+    let member = false
+    const { mh, asked } = await boot({ isIn: () => member })
+    mh.ui.subscribeTo(5, { kind: "chatAgents", chatId: chat })
+    mh.ui.subscribeTo(6, { kind: "chatAgents", chatId: reply })
+    mh.ui.subscribeTo(7, { kind: "chatAgents", chatId: thread })
+    await mh.synced()
+    const agents = (id = 5) => (mh.ui.state.resources.get(id) as ChatAgentsResource).agents.map(({ botUserId }) => botUserId)
+    expect(agents()).toEqual([])
+    expect(asked("getPeerBots")).toBe(3)
+
+    member = true
+    await mh.transport.pushUpdates([{ update: { oneofKind: "participantAdd", participantAdd: { chatId: CHAT, participant: { userId: BOT, date: 1n } } } } as Update])
+    await mh.synced()
+    expect(agents()).toEqual(["2"])
+    expect(agents(6)).toEqual(["2"])
+    // The other chat has the same people as before.
+    expect(asked("getPeerBots")).toBe(5)
+
+    member = false
+    await mh.transport.pushUpdates([{ update: { oneofKind: "participantDelete", participantDelete: { chatId: CHAT, userId: BOT } } } as Update])
+    await mh.synced()
+    expect(agents()).toEqual([])
+    expect(agents(6)).toEqual([])
+  })
+
+  it("are asked for again when the chat is opened after the server could not say", async () => {
+    const { mh, asked } = await boot()
+    mh.fail = (input) => (input.oneofKind === "getPeerBots" ? RpcError_Code.INTERNAL_ERROR : undefined)
+    mh.ui.subscribeTo(5, { kind: "chatAgents", chatId: chat })
+    await mh.synced()
+    mh.fail = undefined
+    mh.ui.subscribeTo(6, { kind: "chatAgents", chatId: chat })
+    await mh.synced()
+    expect((mh.ui.state.resources.get(5) as ChatAgentsResource).agents).toHaveLength(1)
+    const before = asked("getPeerBots")
+    mh.ui.subscribeTo(7, { kind: "chatAgents", chatId: chat })
+    await mh.synced()
+    expect(asked("getPeerBots")).toBe(before)
   })
 })
 

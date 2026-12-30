@@ -824,6 +824,7 @@ export class CoreHost {
     if (account && query.kind === "spaceMembers") account.retryRoster("space", query.spaceId)
     if (account && query.kind === "userGroups") account.retryRoster("groups", query.spaceId)
     if (account && query.kind === "agentWork") account.agentWork.reopen(query.chatId)
+    if (account && query.kind === "chatAgents") account.agentSettings.reopenAgents(query.chatId)
     if (account && query.kind === "agentSettings") account.agentSettings.refresh(query.chatId, query.botUserId)
     if (account && query.kind === "userSettings") account.ensureSettings()
     if (account && handledQuery(query)) {

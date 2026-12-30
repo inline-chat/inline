@@ -8,7 +8,7 @@
  * keeps for a thread made for an agent (`ThreadAgent`), and how the agent
  * presents its work, in general and in this chat. An agent on screen is asked
  * once per connection, again when it ends a turn, and when somebody opens its
- * settings. What it last said is kept on this device (`agentState` of the chat
+ * settings; which agents a chat has, also when somebody joins or leaves it. What it last said is kept on this device (`agentState` of the chat
  * and of the agent's user), so it shows at once the next time.
  *
  * A change shows at once and goes out one at a time per chat and agent; while
@@ -28,7 +28,7 @@ import {
   type ChatAgentsResource,
   type ThreadAgent,
 } from "@inline/core-protocol"
-import { userId as makeUserId, type ChatID, type UserID } from "@inline/ids"
+import { chatId as makeChatId, spaceId as makeSpaceId, userId as makeUserId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
 import type { AgentDocument, AgentOverride, SavedAgent, SavedChatAgents } from "../database/models"
 import { TransactionFailure } from "../realtime/transactions"
 import { agentOverride, goesBackToDefaults, outputMode, type AgentRequests } from "./agent-requests"
@@ -38,6 +38,8 @@ export type AgentSettingsOptions = PeerContext & {
   requests: AgentRequests
   online: () => boolean
   now: () => number
+  /** The chat this one is in, and its space: whoever is in those may be in this one too. */
+  place: (chatId: ChatID) => { parent?: ChatID | undefined; space?: SpaceID | undefined }
   /** The agent a thread was made for, as stored. */
   thread: (chatId: ChatID) => ThreadAgent | undefined
   savedChat: (chatId: ChatID) => SavedChatAgents | undefined
@@ -120,6 +122,8 @@ type Entry = {
 type ChatState = {
   agents?: ChatAgentsResource["agents"]
   suggested?: UserID
+  /** The last question who they are, unless it was refused or lost. */
+  askingAgents?: object
   askedAgents: number
   askedOverrides: number
   readonly entries: Map<UserID, Entry>
@@ -209,14 +213,30 @@ export class AgentSettingsStore {
     const chat = this.chat(chatId)
     if (this.stopped || !this.options.online() || chat.askedAgents === this.connection) return
     chat.askedAgents = this.connection
-    this.ask(this.options.requests.chatAgents(chatId), ({ agents, suggested }) => {
-      chat.agents = agents
-      if (suggested) chat.suggested = suggested
-      else delete chat.suggested
-      this.saveChat(chatId)
-      this.options.onChange(chatId)
-      for (const botUserId of chat.entries.keys()) this.options.onChange(chatId, botUserId)
-    })
+    const asking = {}
+    chat.askingAgents = asking
+    this.ask(
+      this.options.requests.chatAgents(chatId),
+      ({ agents, suggested }) => {
+        // Somebody joined or left since, and that question has the answer.
+        if (chat.askingAgents !== asking) return
+        chat.agents = agents
+        if (suggested) chat.suggested = suggested
+        else delete chat.suggested
+        this.saveChat(chatId)
+        this.options.onChange(chatId)
+        for (const botUserId of chat.entries.keys()) this.options.onChange(chatId, botUserId)
+      },
+      () => {
+        if (chat.askingAgents === asking) delete chat.askingAgents
+      },
+    )
+  }
+
+  /** A chat is opened: ask again who its agents are when the last question had no answer. */
+  reopenAgents(chatId: ChatID) {
+    const chat = this.chats.get(chatId)
+    if (chat && !chat.askingAgents) chat.askedAgents = 0
   }
 
   /** Somebody opens an agent's settings, or looks at its usage. */
@@ -265,8 +285,31 @@ export class AgentSettingsStore {
       } else if (update.oneofKind === "agentRuntime" && update.agentRuntime.runtime) {
         const { botUserId, bridgeVersion } = update.agentRuntime.runtime
         this.learn(makeUserId(botUserId), { runtime: true, ...(bridgeVersion ? { bridgeVersion } : {}) })
-      }
+      } else this.membersChanged(update)
     }
+  }
+
+  /** Somebody joined or left, or a chat went elsewhere: the agents of the chats that changes may be others now. */
+  private membersChanged(update: Update["update"]) {
+    const changed = whoseMembers(update)
+    if (!changed) return
+    for (const [chatId, chat] of this.chats) {
+      if (chat.askedAgents !== this.connection || !this.isWithin(chatId, changed)) continue
+      if (changed.left && !chat.agents?.some(({ botUserId }) => botUserId === changed.left)) continue
+      chat.askedAgents = 0
+      this.options.onChange(chatId)
+    }
+  }
+
+  private isWithin(chatId: ChatID, { chatId: changed, spaceId }: Members) {
+    const seen = new Set<ChatID>()
+    for (let at: ChatID | undefined = chatId; at && !seen.has(at); ) {
+      const { parent, space } = this.options.place(at)
+      if (at === changed || (spaceId !== undefined && space === spaceId)) return true
+      seen.add(at)
+      at = parent
+    }
+    return false
   }
 
   // Changing
@@ -416,13 +459,13 @@ export class AgentSettingsStore {
   // Requests
 
   /** Take an answer that comes on the connection it was asked on. Refused or lost: the next connection or opening asks again. */
-  private ask<Value>(request: Promise<Value>, take: (value: Value) => void) {
+  private ask<Value>(request: Promise<Value>, take: (value: Value) => void, lost: () => void = () => undefined) {
     const connection = this.connection
     request.then(
       (value) => {
         if (!this.stopped && connection === this.connection) take(value)
       },
-      () => undefined,
+      lost,
     )
   }
 
@@ -523,6 +566,36 @@ export class AgentSettingsStore {
 }
 
 const ITEM = "item:"
+
+/** The chat, or the space, whose people an update says are others now. */
+type Members = { chatId?: ChatID; spaceId?: SpaceID; left?: UserID }
+
+const whoseMembers = (update: Update["update"]): Members | undefined => {
+  switch (update.oneofKind) {
+    case "participantAdd":
+      return { chatId: makeChatId(update.participantAdd.chatId) }
+    case "participantDelete":
+      return { chatId: makeChatId(update.participantDelete.chatId) }
+    case "participantGroupAdd":
+      return { chatId: makeChatId(update.participantGroupAdd.chatId) }
+    case "participantGroupDelete":
+      return { chatId: makeChatId(update.participantGroupDelete.chatId) }
+    case "chatVisibility":
+      return { chatId: makeChatId(update.chatVisibility.chatId) }
+    case "chatInfo":
+      return update.chatInfo.agentContext ? { chatId: makeChatId(update.chatInfo.chatId) } : undefined
+    case "chatMoved":
+      return update.chatMoved.chat ? { chatId: makeChatId(update.chatMoved.chat.id) } : undefined
+    case "spaceMemberAdd": {
+      const { member, user } = update.spaceMemberAdd
+      return member && user?.bot ? { spaceId: makeSpaceId(member.spaceId) } : undefined
+    }
+    case "spaceMemberDelete":
+      return { spaceId: makeSpaceId(update.spaceMemberDelete.spaceId), left: makeUserId(update.spaceMemberDelete.userId) }
+    default:
+      return undefined
+  }
+}
 
 /** The server answered, and said no. */
 const isRefusal = (error: unknown) => error instanceof TransactionFailure && error.kind === "rpc-error"
