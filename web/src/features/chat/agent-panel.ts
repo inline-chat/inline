@@ -55,7 +55,15 @@ export class AgentPanel {
     this.settings = computed(() => subscription.get()?.resource.get() as AgentSettingsResource | undefined)
     this.popover = new PopoverController({ placement: "bottom-end", label: "Agent Settings", onOpenChange: (open) => isOpen.set(open) })
     this.menu = new ContextMenuController({ label: "Choices", items: () => this.#entries.get()() })
-    this.#stops.push(stop, stopFollowing, close, () => this.menu.dispose(), () => this.popover.close({ restoreFocus: false }))
+    // Without an agent its button is gone: the panel does not wait open for the next one.
+    const stopClosing = effect(() => {
+      if (this.agents.get().length > 0) return
+      untracked(() => {
+        this.menu.menu.close({ restoreFocus: false })
+        this.popover.close({ restoreFocus: false })
+      })
+    })
+    this.#stops.push(stop, stopClosing, stopFollowing, close, () => this.menu.dispose(), () => this.popover.close({ restoreFocus: false }))
   }
 
   /** Ask the agent for its settings; without `force`, unless they are fresh. */

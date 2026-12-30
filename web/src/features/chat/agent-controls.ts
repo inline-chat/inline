@@ -221,7 +221,15 @@ export class AgentControls {
         asking = setInterval(refresh, USAGE_REFRESH_MS)
       },
     })
-    this.#stops.push(() => {
+    // What is open from the row goes with it, or it would be there again when the row comes back.
+    const stopClosing = effect(() => {
+      if (this.shown.get()) return
+      untracked(() => {
+        this.usage.close({ restoreFocus: false })
+        for (const { menu } of [this.folder, this.model, this.reasoning, this.permissions, this.menu]) menu.close({ restoreFocus: false })
+      })
+    })
+    this.#stops.push(stopClosing, () => {
       clearInterval(asking)
       this.usage.close({ restoreFocus: false })
     })

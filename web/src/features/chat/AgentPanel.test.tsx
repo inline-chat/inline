@@ -155,6 +155,26 @@ describe("the agent's row under the composer", () => {
     again.panel.dispose()
   })
 
+  it("takes what is open from it along when it goes, and comes back closed", async () => {
+    const { controls, core } = await open({ peerUserId: codex })
+    const goAndReturn = async () => {
+      core.setAgentSettings(codex, agentSettings({ output: { offered: true, chosen: "friendly" } }))
+      await settle()
+      expect(row()).toBeNull()
+      core.setAgentSettings(codex, agentSettings())
+      await settle()
+      expect(row()).not.toBeNull()
+    }
+    await pressed(button("Usage"))
+    expect(controls.usage.isOpen.peek()).toBe(true)
+    await goAndReturn()
+    expect(controls.usage.isOpen.peek()).toBe(false)
+    await pressed(button("Model: Opus 5.6"))
+    expect(choices()).toHaveLength(3)
+    await goAndReturn()
+    expect(choices()).toEqual([])
+  })
+
   it("says why a choice was refused", async () => {
     const { core, toasts } = await open({ peerUserId: codex })
     core.intentMode = "reject"
@@ -275,6 +295,18 @@ describe("Agent Settings", () => {
     await settle()
     expect(dialog().textContent).toContain("Offline.")
     expect(dialog().textContent).not.toContain("has no settings")
+  })
+
+  it("closes when the last agent leaves the chat, and does not open by itself when one comes", async () => {
+    const { core, panel } = await open()
+    await pressed(button("Agent Settings"))
+    core.setAgentSettings(codex, agentSettings({ output: { offered: false }, sections: undefined as never }))
+    await settle()
+    expect(button("Agent Settings")).toBeUndefined()
+    core.setAgentSettings(codex, agentSettings())
+    await settle()
+    expect(button("Agent Settings")).toBeDefined()
+    expect(panel.popover.isOpen.peek()).toBe(false)
   })
 
   it("goes from one agent of the chat to another", async () => {
