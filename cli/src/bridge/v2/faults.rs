@@ -15,6 +15,9 @@ use inline_agent_bridge::harness::{
 use inline_agent_bridge::{DriverFuture, DriverSettingOption, ProviderId, TurnId};
 
 use super::*;
+
+mod gaps;
+
 use crate::bridge::v2::ledger::VoiceHoldState;
 use crate::bridge::v2::work::{self, OwnerCalls};
 
@@ -122,6 +125,13 @@ struct FakeSession {
     refuses: std::sync::atomic::AtomicBool,
     /// It has to be opened again before the next input.
     reopen_first: std::sync::atomic::AtomicBool,
+    /// Every operation that reached the session, in order.
+    ops: Mutex<Vec<OpKind>>,
+    /// Every answer to an interaction, whole.
+    responses: Mutex<Vec<inline_agent_bridge::harness::InteractionResponse>>,
+    /// Like Claude, says that a turn runs only after it took its input: the
+    /// test starts it with `turn_started`.
+    starts_later: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSession {
@@ -132,7 +142,9 @@ impl FakeSession {
             (Delivery::Turn, Some(active)) => return Err(SendError::Busy { active }),
             (Delivery::Turn, None) => {
                 let turn = TurnId::new(format!("turn-{n}")).unwrap();
-                *live = Some(turn.clone());
+                if !self.starts_later.load(Ordering::SeqCst) {
+                    *live = Some(turn.clone());
+                }
                 InputDisposition::Started { turn }
             }
             (_, _) if !self.steers => {
@@ -219,6 +231,10 @@ impl Session for FakeSession {
     }
 
     fn control<'a>(&'a self, op: Op) -> HarnessFuture<'a, OpOutcome, OpError> {
+        self.ops.lock().unwrap().push(op.kind());
+        if let Op::Answer { response, .. } = &op {
+            self.responses.lock().unwrap().push(response.clone());
+        }
         if let Op::Mode { mode } = &op {
             if self.settings_fail.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(OpError::Rejected("busy".into())) });
@@ -442,6 +458,10 @@ struct Posted {
     history: Vec<String>,
     /// Each message's buttons as last sent; none once they were cleared.
     buttons: std::collections::BTreeMap<i64, Vec<(String, Vec<u8>)>>,
+    /// Each message's random ID, and the ID it got.
+    sent: HashMap<i64, i64>,
+    /// The run states reported to Inline, in order.
+    states: Vec<proto::AgentSessionState>,
 }
 
 impl Posted {
@@ -494,9 +514,19 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                 "offline",
             )),
             proto::rpc_call::Input::SendMessage(send) => {
-                let id = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
-                posted.messages.insert(id, send.message.unwrap_or_default());
-                posted.set_buttons(id, send.actions);
+                let new = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
+                // Never one that a deleted message had.
+                let last = posted.sent.values().max();
+                let new = last.map_or(new, |last| new.max(last + 1));
+                let random_id = send.random_id.unwrap_or_default();
+                // A repeated send is the same message, as Inline has it.
+                let known = posted.sent.get(&random_id).copied();
+                let id = known.unwrap_or(new);
+                if known.is_none() {
+                    posted.sent.insert(random_id, id);
+                    posted.messages.insert(id, send.message.unwrap_or_default());
+                    posted.set_buttons(id, send.actions);
+                }
                 Ok(proto::rpc_result::Result::SendMessage(
                     proto::SendMessageResult {
                         updates: vec![proto::Update {
@@ -523,6 +553,12 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                     posted.messages.remove(&id);
                 }
                 Ok(proto::rpc_result::Result::DeleteMessages(Default::default()))
+            }
+            proto::rpc_call::Input::UpdateAgentSessionState(update) => {
+                posted.states.extend(update.state);
+                Ok(proto::rpc_result::Result::UpdateAgentSessionState(
+                    Default::default(),
+                ))
             }
             proto::rpc_call::Input::SyncAgentSessionMessages(sync) => {
                 let mut messages = Vec::new();
@@ -563,6 +599,8 @@ struct FakeHarness {
     missing: Mutex<Vec<String>>,
     /// Another client has the session open.
     elsewhere: std::sync::atomic::AtomicBool,
+    /// When set, opening waits for a permit: an agent that starts slowly.
+    opens_slowly: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
     together: std::sync::atomic::AtomicBool,
     models: Mutex<Vec<inline_agent_bridge::DriverModelOption>>,
@@ -657,6 +695,10 @@ impl HarnessDriver for FakeHarness {
             if self.missing.lock().unwrap().iter().any(|id| id == session.as_str()));
         self.opened.lock().unwrap().push(spec);
         Box::pin(async move {
+            let gate = self.opens_slowly.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
             if missing {
                 return Err(OpenError::NotFound);
             }
@@ -768,6 +810,9 @@ fn session_fixture_on(
         follow_up: Mutex::new(None),
         refuses: Default::default(),
         reopen_first: Default::default(),
+        ops: Mutex::new(Vec::new()),
+        responses: Mutex::new(Vec::new()),
+        starts_later: Default::default(),
     });
     let harness = Arc::new(FakeHarness {
         session,
@@ -775,6 +820,7 @@ fn session_fixture_on(
         folders: Mutex::new(vec![]),
         missing: Mutex::new(vec![]),
         elsewhere: Default::default(),
+        opens_slowly: Mutex::new(None),
         catalog_scopes: Mutex::new(vec![]),
         together: false.into(),
         models: Mutex::new(vec![]),
@@ -2981,6 +3027,8 @@ struct Threads {
     answers: Option<i64>,
     /// Whom the agent's messages ask something.
     asks: Option<i64>,
+    /// The text and the quoted message of each message the bot sent.
+    quotes: Vec<(String, Option<i64>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3009,6 +3057,7 @@ fn threads(
         posts: 0,
         answers: None,
         asks: None,
+        quotes: Vec::new(),
     }));
     let kept = threads.clone();
     backend.handle_rpc(move |_, input| {
@@ -3120,6 +3169,8 @@ fn threads(
             proto::rpc_call::Input::SendMessage(input) => {
                 let known = known(input.peer_id).is_some();
                 threads.posts += usize::from(known);
+                let text = input.message.clone().unwrap_or_default();
+                threads.quotes.push((text, input.reply_to_msg_id));
                 threads.answers.map(|message_id| {
                     let sent = proto::UpdateMessageId {
                         message_id,
