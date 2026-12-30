@@ -259,6 +259,16 @@ describe("a table", () => {
     expect(html).toContain("two<br>lines")
     expect(one(root, "button").getAttribute("aria-label")).toBe("Copied")
   })
+
+  it("is copied in the direction it is shown in", () => {
+    const onCopyText = vi.fn()
+    const root = show((t) => [{ kind: "table", rows: [[t("مسیر"), t("زمان")], [t("/a"), t("12")]], alignments: [] }], {
+      env: createContentEnv({ handlers: { onCopyText } }),
+    })
+    expect(one(root, "[role=region]").getAttribute("dir")).toBe("rtl")
+    update(() => one(root, "button").click())
+    expect(onCopyText.mock.calls[0]![1]).toContain('<table dir="rtl">')
+  })
 })
 
 describe("a line of an agent's work", () => {

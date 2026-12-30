@@ -470,7 +470,7 @@ function TableView(props: { block: TableBlock; ctx: RowContent }) {
             size="small"
             style={styles.copy}
             onClick={() => {
-              const { text, html } = tableClip(props.block)
+              const { text, html } = tableClip(props.block, direction())
               props.ctx.env.handlers.onCopyText?.(text, html)
               copied.trigger()
             }}

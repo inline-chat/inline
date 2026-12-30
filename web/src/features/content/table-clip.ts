@@ -27,7 +27,8 @@ const formats = (document: TextDocument): Formats =>
     .flatMap((block) => (block.kind === "paragraph" ? [block] : block.kind === "quote" ? block.children : []))
     .flatMap((paragraph) => paragraph.children.flatMap(inlineFormats))
 
-export const tableClip = (table: TableBlock): { readonly text: string; readonly html: string } => {
+/** `direction`: the one it is shown in, which can come from its words alone. */
+export const tableClip = (table: TableBlock, direction?: "ltr" | "rtl"): { readonly text: string; readonly html: string } => {
   const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`
   // A bar would end the cell, and a line break the row.
   const markdown = (cell: TableCell) => cell.text.document.text.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ")
@@ -45,6 +46,6 @@ export const tableClip = (table: TableBlock): { readonly text: string; readonly 
       line(table.header.map((_, column) => markdownRules[table.alignments[column] ?? "start"])),
       ...table.rows.map((row) => line(row.map(markdown))),
     ].join("\n"),
-    html: `<table${table.dir ? ` dir="${table.dir}"` : ""}><thead>${html(table.header, "th")}</thead><tbody>${table.rows.map((row) => html(row, "td")).join("")}</tbody></table>`,
+    html: `<table${direction ? ` dir="${direction}"` : ""}><thead>${html(table.header, "th")}</thead><tbody>${table.rows.map((row) => html(row, "td")).join("")}</tbody></table>`,
   }
 }
