@@ -4,6 +4,7 @@ import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { AlbumFiles } from "./AlbumGrid"
 import { createContentEnv } from "./env"
 import { FakeAudio } from "./fake-audio"
 import { MessageContent } from "./MessageContent"
@@ -463,6 +464,33 @@ describe("a sound sent as a file", () => {
     expect(row.querySelector("[role=slider]")!.getAttribute("aria-valuenow")).toBe("50")
     press("Pause Site visit.mp3")
     expect(audio.paused).toBe(true)
+  })
+
+  it("is watched for being on screen once, also in an album whose messages change, and any other file is not", () => {
+    const watched: string[] = []
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe = (element: HTMLElement) => void watched.push(`+${element.dataset.mediaBox}`)
+        unobserve = (element: HTMLElement) => void watched.push(`-${element.dataset.mediaBox}`)
+        disconnect() {}
+      },
+    )
+    const { playback } = setup()
+    const { source } = file({ status: "pending" })
+    const asked: string[] = []
+    const voice = (sound: { id: string }) => (asked.push(sound.id), source)
+    const env = createContentEnv({ sources: { photo: () => source, video: () => source, voice }, playback })
+    const document = (id: string, fileName: string, mimeType: string) =>
+      ({ ...song, id: `8:${id}`, messageId: id, media: { kind: "document", document: { id, fileName, mimeType, size: 5, fileUniqueId: `f${id}` } } }) as unknown as MessageRow
+    const rows = signal([document("1", "a.mp3", "audio/mpeg"), document("2", "b.pdf", "application/pdf")])
+    mounted = mount(() => <AlbumFiles rows={rows.get()} env={env} />)
+    expect([watched.length, watched[0]?.[0]]).toEqual([1, "+"])
+    // A reaction: a new row with the same file.
+    update(() => rows.set(rows.peek().map((row) => ({ ...row, media: structuredClone(row.media) }) as MessageRow)))
+    expect(watched).toHaveLength(1)
+    expect(new Set(asked)).toEqual(new Set(["1"]))
+    vi.unstubAllGlobals()
   })
 
   it("is a plain file again, and says why, once its bytes would not play", () => {

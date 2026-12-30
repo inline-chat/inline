@@ -521,7 +521,7 @@ export function DocumentRow(props: {
     const type = props.raw.kind === "document" && !upload() ? audioFileType(props.raw.document) : undefined
     return type !== undefined && !props.ctx.env.playback.cannotPlay(props.ctx.rowId, type)
   })
-  const audio = createAudioFile(props)
+  const audio = createAudioFile(props, sound)
   const saving = () => props.ctx.env.downloads?.progress(props.ctx.rowId)
   return (
     <div

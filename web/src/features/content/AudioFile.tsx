@@ -23,12 +23,16 @@ import type { VoiceNote } from "./voice-playback"
 
 const noSource = constantSource({ status: "pending" })
 
-/** A row's sound: the player as this file sees it. Its functions are for JSX and handlers. */
-export function createAudioFile(props: { readonly raw: MediaContent; readonly ctx: RowContent; readonly owner?: MediaOwner | undefined }) {
+/** A row's sound: the player as this file sees it. Its functions are for JSX and handlers. `sound`: whether the file is one that plays. */
+export function createAudioFile(
+  props: { readonly raw: MediaContent; readonly ctx: RowContent; readonly owner?: MediaOwner | undefined },
+  sound: () => boolean,
+) {
   const source = createMemo(() =>
-    props.raw.kind === "document" ? props.ctx.env.sources.voice(props.raw.document, props.owner) : noSource,
+    sound() && props.raw.kind === "document" ? props.ctx.env.sources.voice(props.raw.document, props.owner) : noSource,
   )
   const player = () => props.ctx.env.playback
+  const row = createMemo(() => (sound() ? player().row(props.ctx.rowId) : undefined))
   // The message does not say how long it is: the file does, once it is here.
   const note = (): VoiceNote => ({ key: props.ctx.rowId, source: source(), duration: 0 })
   const status = () => player().statusOf(props.ctx.rowId)
@@ -51,7 +55,8 @@ export function createAudioFile(props: { readonly raw: MediaContent; readonly ct
       const state = source().state.get()
       return status() === "loading" && state.status === "pending" ? (state.progress ?? 0) : undefined
     },
-    row: () => (props.raw.kind === "document" ? player().row(props.ctx.rowId) : undefined),
+    /** The same for as long as the row shows the sound. */
+    row,
     toggle: () => player().toggle(note()),
     seek: (fraction: number) => player().seek(note(), fraction),
   }
