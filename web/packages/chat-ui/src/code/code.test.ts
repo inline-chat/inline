@@ -72,6 +72,19 @@ describe("what is colored", () => {
     expect(toned(yaml, "yaml", "quiet")).toContain(": http://a.b")
   })
 
+  it("the rest of the code, behind what only looks like the start of something longer", () => {
+    // A here-string and a shift, not a here-document.
+    expect(toned('read -r a <<< "$line"\nif true; then x; fi', "bash", "accent")).toEqual(["-r", "if", "then", "fi"])
+    expect(toned("x=$((1 << 20))\nif true; then x; fi", "bash", "accent")).toEqual(["if", "then", "fi"])
+    // The next key of a list's item, as far in as the one with the block text.
+    expect(toned("- run: |\n    npm ci\n  port: 80", "yaml", "accent")).toEqual(["80"])
+    expect(toned("- |\n  a: 1\n- 2", "yaml", "accent")).toEqual(["2"])
+    // A function's type, not a tag.
+    expect(toned("interface A { get: <T>(key: string) => T }\nconst a = 1", "tsx", "accent")).toEqual(["interface", "const", "1"])
+    expect(toned("return <b>(why)</b>", "tsx", "type")).toEqual(["b", "b"])
+    expect(toned("a { background: url(//x.y/z.png); top: 0 }", "css", "comment")).toEqual([])
+  })
+
   it("Go and Rust", () => {
     const go = "type A struct { n int }\nfunc (a *A) Go() { fmt.Println(`x\ny`, 'c', NewA()) }"
     expect(toned(go, "go", "accent")).toEqual(["type", "struct", "func"])

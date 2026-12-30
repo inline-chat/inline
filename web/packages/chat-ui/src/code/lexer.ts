@@ -132,7 +132,8 @@ const names = (language: Names): LexLine => {
     }
     return at
   }
-  const tag = /<(?:>|[A-Za-z][\w.:-]*(?=[\s/>]|$)(?!\s+extends\b))/my
+  // Not `<T>(`, which starts a function's type.
+  const tag = /<(?![A-Z]\d?>\()(?:>|[A-Za-z][\w.:-]*(?=[\s/>]|$)(?!\s+extends\b))/my
 
   return (text, start, spans) => {
     const to = text.length
@@ -501,8 +502,13 @@ const shell: LexLine = (text, start, spans) => {
       fresh = false
       continue
     }
+    if (text.startsWith("<<<", at)) {
+      at += 3
+      fresh = false
+      continue
+    }
     if (char === "<" && text[at + 1] === "<") {
-      const opened = match(/<<-?[ \t]*(?:"[^"\n]{1,64}"|'[^'\n]{1,64}'|\\?[\w.-]{1,64})/y, text, at)
+      const opened = match(/<<-?[ \t]*(?:"[^"\n]{1,64}"|'[^'\n]{1,64}'|\\?[A-Za-z_][\w.-]{0,63})/y, text, at)
       if (opened > at) {
         const written = text.slice(at + 2, opened)
         const indented = written.startsWith("-")
@@ -649,7 +655,7 @@ const css: LexLine = (text, start, spans) => {
       continue
     }
     // SCSS. Not the `//` of an address.
-    if (char === "/" && text[at + 1] === "/" && text[at - 1] !== ":") {
+    if (char === "/" && text[at + 1] === "/" && text[at - 1] !== ":" && text[at - 1] !== "(") {
       spans.add(at, to, "comment")
       return state
     }
@@ -725,7 +731,8 @@ const yaml: LexLine = (text, start, spans) => {
     spans.add(0, 3, "quiet")
     at = 3
   }
-  const indent = at
+  /** Of the key the line's value belongs to, which can be behind a list's `-`. */
+  let indent = at
   /** A value may start here. */
   let fresh = true
   while (at < to) {
@@ -784,6 +791,7 @@ const yaml: LexLine = (text, start, spans) => {
     // A key has the text's color, a value a string's, unless it says something else.
     const end = scalarEnd(text, at)
     if (text[end] === ":") {
+      indent = at
       at = end
       spans.add(at, ++at, "quiet")
       continue
