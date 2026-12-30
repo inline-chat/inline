@@ -74,7 +74,7 @@ public enum ThemeSeedRole: String, CaseIterable, Codable, Identifiable, Sendable
   public var title: String { self == .primary ? "Primary" : "Window" }
 }
 
-public struct ThemeColorValue: Codable, Equatable, Sendable {
+public struct ThemeColorValue: Codable, Hashable, Sendable {
   public let red: Double
   public let green: Double
   public let blue: Double
