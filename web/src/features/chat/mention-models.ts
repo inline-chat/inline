@@ -59,7 +59,7 @@ export const addPromptText = (names: readonly string[]): { title: string; descri
   confirmLabel: "Add",
 })
 
-/** Said once an add was accepted. */
+/** Said once the server took the add. */
 export const addedNotice = (names: readonly string[]): { title: string } => ({
   title: `Added ${peopleList(names)}`,
 })
@@ -75,9 +75,10 @@ export type ChatMentionModels = {
 const noticeToast = (notice: ActionNotice): MentionNotice => ({ title: notice.title, description: notice.text, tone: notice.tone })
 
 export const createChatMentionModels = (options: ChatMentionsOptions): ChatMentionModels => {
-  const { client, chatId, viewerId, chat } = options
+  const { client, chatId, viewerId, chat, people } = options
   const participants = createParticipantsModel({ client, chatId, viewerId })
-  const suggestions = createMentionSuggestions({ client, viewerId, participants, recentSenders: recentSenders(chat) })
+  const scope = { access: participants.access, spaceId: participants.spaceId, recentSenders: recentSenders(chat) }
+  const suggestions = people?.suggestions(scope) ?? createMentionSuggestions({ client, viewerId, participants, recentSenders: scope.recentSenders })
   /** Whoever was asked about or added. */
   const settled = { userIds: new Set<UserID>(), groupIds: new Set<string>() }
   let disposed = false
@@ -106,8 +107,10 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
   })
 
   const groupName = (groupId: string) => (client.store.peekRow(rowKey("userGroup", groupId)) as UserGroupRow | undefined)?.name
+  /** One of the account's bots may not be on the device yet. */
+  const botName = (userId: UserID) => people?.ownBots.peek().find((bot) => bot.userId === userId)?.name
   const namesOf = ({ userIds, groupIds }: Mentioned) => [
-    ...userIds.map((id) => options.nameOf?.(id) ?? "Someone"),
+    ...userIds.map((id) => options.nameOf?.(id) ?? botName(id) ?? "Someone"),
     ...groupIds.map((id) => groupName(id) ?? "the group"),
   ]
   const settle = ({ userIds, groupIds }: Mentioned) => {
@@ -119,15 +122,13 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
     for (const id of groupIds) settled.groupIds.delete(id)
   }
 
-  /** Post the add and follow it: accepted says so (with Undo when asked), a refusal or uncertain outcome says why. */
+  /** Post the add, and say how it ended: only the server knows whether somebody can be in the thread. */
   const add = (who: Mentioned, withUndo: boolean): void => {
-    const post = options.addParticipants
-    if (!post) return
-    const handle = post(who)
-    void handle.then((first) => {
+    void options.addParticipants?.(who).outcome.then((outcome) => {
+      if (outcome.status !== "confirmed") release(who)
       if (disposed) return
-      if (first.status !== "accepted") {
-        options.notify(noticeToast(first.notice))
+      if (outcome.status !== "confirmed") {
+        options.notify(noticeToast(outcome.notice))
         return
       }
       const undo = withUndo ? options.removeParticipant : undefined
@@ -136,12 +137,6 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
         tone: "neutral",
         ...(undo ? { action: { label: "Undo", onAction: () => removeAll(who, undo) } } : {}),
       })
-    })
-    void handle.outcome.then((outcome) => {
-      if (outcome.status === "confirmed") return
-      release(who)
-      // The accepted toast stands for a confirmed add; a later refusal or an unknown outcome is said.
-      if (!disposed) options.notify(noticeToast(outcome.notice))
     })
   }
 

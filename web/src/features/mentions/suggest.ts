@@ -6,17 +6,21 @@
  * `roster`, `MentionCompletionViewModel.swift`):
  *
  * - people with access to the chat (the participants model's `access`),
- *   members of the chat's space, the space's user groups, and, when given,
- *   people the viewer has direct messages with; never the viewer;
- * - each person once, under the strongest source: participant, then space
- *   member, then direct chat (the Mac's owned bots and Agents are not in the
+ *   members of the chat's space, the space's user groups, and, when given
+ *   (`MentionPeople`), people the viewer has direct messages with and the
+ *   viewer's own bots; never the viewer;
+ * - each person once, under the strongest source: participant, then own bot,
+ *   then space member, then direct chat (the Mac's Agents are not in the
  *   contract yet);
+ * - in a space, an own bot that is not in it is not offered as one: the
+ *   server lets only members into its threads, and the Mac's way of adding
+ *   the bot to the space first is not here;
  * - people known only from a direct chat appear only when searched.
  *
  * Order without a query (`precedes`): access to the chat first; then who
  * spoke in the chat most recently; pinned direct chats; the latest direct
- * message; then groups, participants, space members and direct-chat people
- * in that order; then name; then ID. With a query, results are bucketed by
+ * message; then groups, participants, own bots, space members and direct-chat
+ * people in that order; then name; then ID. With a query, results are bucketed by
  * how well they match (an exact username, an exact name, whole words, a
  * prefix, initials, a substring, a group's description) and keep that order
  * inside each bucket. Matching uses the app's one name matcher
@@ -29,7 +33,7 @@
  * the member list completes or a name arrives.
  */
 
-import type { MemberRow, RowKey, UserGroupRow, UserRow } from "@inline/core-protocol"
+import type { BotSummary, MemberRow, RowKey, UserGroupRow, UserRow } from "@inline/core-protocol"
 import type { Trigger } from "@inline/composer"
 import type { SpaceID, UserID } from "@inline/ids"
 import { computed, effect, scope, signal, untracked, type ReadSignal, type StoreClient, type SubscriptionHandle } from "@inline/reactive"
@@ -47,7 +51,7 @@ import type { ComposerSuggestion } from "../composer"
 import type { ParticipantAccess } from "../chat-info/participants-model"
 
 /** Where a person is offered from, strongest first (`MentionCompletionSource`). */
-export type MentionSource = "participant" | "spaceMember" | "directChat"
+export type MentionSource = "participant" | "ownedBot" | "spaceMember" | "directChat"
 
 /** What a list row and the mention policy need beyond the composer's fields. */
 export type MentionTarget =
@@ -77,6 +81,8 @@ export type MentionSuggestionsOptions = {
   readonly recentSenders?: ReadSignal<readonly UserID[]>
   /** The viewer's direct chats, for people outside the chat (searched only). */
   readonly directPeers?: ReadSignal<readonly DirectPeer[]>
+  /** The viewer's own bots. */
+  readonly ownBots?: ReadSignal<readonly BotSummary[]>
   /** Most rows returned. Default 50. */
   readonly limit?: number
 }
@@ -111,7 +117,7 @@ type Candidate = {
 /** How many of the chat's latest messages decide who spoke recently (Mac `recentSenderWindow`). */
 export const RECENT_SENDER_WINDOW = 100
 
-const sourceRank: Record<MentionSource, number> = { participant: 1, spaceMember: 3, directChat: 4 }
+const sourceRank: Record<MentionSource, number> = { participant: 1, ownedBot: 2, spaceMember: 3, directChat: 4 }
 
 /** The Mac's `MentionCompletionCandidate.precedes`. */
 const precedes = (a: Candidate, b: Candidate): number => {
@@ -131,6 +137,15 @@ export const mentionLabel = (user: UserRow | undefined): string => {
   const name = userDisplayName(user)
   return `@${name.split(" ")[0] || name}`
 }
+
+/** A bot of the viewer's as a row, for one that is not on the device. */
+const botRow = ({ userId, name, username }: BotSummary): UserRow => ({
+  kind: "user",
+  id: userId,
+  firstName: name,
+  ...(username ? { username } : {}),
+  bot: true,
+})
 
 const groupSubtitle = (group: UserGroupRow): string => {
   const count = `${group.memberCount} ${group.memberCount === 1 ? "person" : "people"}`
@@ -279,6 +294,8 @@ export const createMentionSuggestions = (options: MentionSuggestionsOptions): Me
     return fields
   }
 
+  const ownBots = computed(() => new Map((options.ownBots?.get() ?? []).map((bot) => [bot.userId, botRow(bot)])))
+
   const candidates = computed<readonly Candidate[]>(() => {
     const access = participants.access.get()
     const lists = spaceLists.get()
@@ -292,13 +309,23 @@ export const createMentionSuggestions = (options: MentionSuggestionsOptions): Me
     const direct = new Map<UserID, DirectPeer>()
     for (const peer of options.directPeers?.get() ?? []) direct.set(peer.userId, peer)
 
+    const bots = ownBots.get()
+    const inSpace = participants.spaceId.get() !== undefined
+    const isOwnBot = (id: UserID) => bots.has(id) && (!inSpace || memberIds.has(id))
+
     const out: Candidate[] = []
-    const ids = new Set<UserID>([...access.userIds, ...memberIds, ...direct.keys()])
+    const ids = new Set<UserID>([...access.userIds, ...memberIds, ...[...bots.keys()].filter(isOwnBot), ...direct.keys()])
     ids.delete(viewerId)
     for (const id of ids) {
-      const user = store.row("user", id).get()
+      const user = store.row("user", id).get() ?? bots.get(id)
       if (!user) continue
-      const source: MentionSource = access.userIds.has(id) ? "participant" : memberIds.has(id) ? "spaceMember" : "directChat"
+      const source: MentionSource = access.userIds.has(id)
+        ? "participant"
+        : isOwnBot(id)
+          ? "ownedBot"
+          : memberIds.has(id)
+            ? "spaceMember"
+            : "directChat"
       const peer = direct.get(id)
       out.push({
         key: `user:${id}`,

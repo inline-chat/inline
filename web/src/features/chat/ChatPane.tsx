@@ -214,6 +214,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         viewerId: session.userId,
         client: session.client,
         chat: chat.model,
+        people: shell.mentionPeople,
         notify: (notice) =>
           void shell.toasts.show({
             duration: 6000,

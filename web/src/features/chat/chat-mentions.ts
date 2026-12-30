@@ -21,6 +21,7 @@ import { signal, type ReadSignal, type StoreClient } from "@inline/reactive"
 import type { ComposerSuggestion } from "../composer/autocomplete"
 import type { ActionHandle } from "@inline/view/features"
 import { mentionedByEdit, type MentionAddDecision, type Mentioned } from "../mentions/add-policy"
+import type { MentionPeople } from "../mentions/mention-people"
 import type { ConfirmRequest } from "./message-actions"
 import { createChatMentionModels, type ChatMentionModels } from "./mention-models"
 
@@ -36,6 +37,8 @@ export type ChatMentionsOptions = {
   readonly viewerId: UserID
   readonly client: StoreClient
   readonly chat: MentionsChat
+  /** People of direct chats and the account's bots, for who is not in the chat (`ShellModel.mentionPeople`). */
+  readonly people?: MentionPeople
   /** Show a notice (a toast), with an optional action (Undo). */
   readonly notify: (input: MentionNotice) => void
   /** Display names for the notices. */

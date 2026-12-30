@@ -1,4 +1,5 @@
 /** `@` mention suggestions and the mention add policy. */
+export { MentionPeople, type MentionScope } from "./mention-people"
 export {
   createMentionSuggestions,
   mentionLabel,

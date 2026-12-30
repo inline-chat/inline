@@ -49,6 +49,7 @@ import { SidebarHandle } from "../features/sidebar/handle"
 import type { SidebarTypingSource } from "../features/sidebar/activity"
 import type { SidebarOpenEvent } from "../features/sidebar/sidebar-controller"
 import type { EmojiEngine } from "../features/emoji"
+import { MentionPeople } from "../features/mentions/mention-people"
 import { createCoreMediaSources, type CoreMediaSources } from "../features/media/sources"
 import { createComposeActivityIndex, type ComposeActivityIndex } from "../features/typing/typing-model"
 import { createSessionEmoji, type SessionEmoji } from "./emoji-session"
@@ -189,6 +190,8 @@ export class ShellModel {
   readonly mediaViewer: MediaViewerHost | undefined
   /** Emoji for this account: the reaction picker, the composer's `:` list and button, recents. */
   readonly emoji: SessionEmoji
+  /** Who composers can `@` besides the people of their chat. Nothing is asked for before the first `@`. */
+  readonly mentionPeople: MentionPeople
   /** The emoji table once loaded (reaction chips' names, `MessageRowContext.emojiEngine`); undefined before. */
   readonly emojiEngine: ReadSignal<EmojiEngine | undefined>
   /** Who is composing in each chat, for the sidebar's rows: one `composeActions` subscription for the session. */
@@ -252,6 +255,7 @@ export class ShellModel {
     this.sidebarFailed = computed(() => coreResource.get()?.firstLoad === "failed")
     this.emoji = createSessionEmoji(options.session.userId, storage)
     this.emojiEngine = this.emoji.services.loader.engine
+    this.mentionPeople = new MentionPeople(options.session)
     this.composeActivity = createComposeActivityIndex({ client: options.session.client })
     this.typingFor = (item) => this.composeActivity.forChat(item.chatId)
     const doc = options.document
@@ -777,6 +781,7 @@ export class ShellModel {
     this.#quickSearch.set(undefined)
     this.messageActions.dispose()
     this.composeActivity.dispose()
+    this.mentionPeople.dispose()
     this.mediaViewer?.dispose()
     this.attachments.dispose()
     this.downloads.dispose()

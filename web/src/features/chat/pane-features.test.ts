@@ -1,7 +1,7 @@
 import type { Trigger } from "@inline/composer"
-import type { ChatRow, ComposeActivity, Entity, FindInChatHit, QueryDescriptor, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
-import { chatId as toChatId, messageId as toMessageId, userId as toUserId, type ChatID, type MessageID, type SpaceID } from "@inline/ids"
-import { computed } from "@inline/reactive"
+import type { ChatRow, ComposeActivity, DialogRow, Entity, FindInChatHit, QueryDescriptor, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
+import { chatId as toChatId, messageId as toMessageId, userId as toUserId, type ChatID, type MessageID, type SpaceID, type UserID } from "@inline/ids"
+import { computed, signal } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
 import { AccountSession, actionHandle } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -10,6 +10,7 @@ import { ShellModel } from "../../app/shell-model"
 import { memoryStorage } from "../../app/test-fixtures"
 import { UnsavedWork } from "../../app/unsaved-work"
 import { testHarness, type TestHarness } from "../chat-info/testing"
+import type { SuggestFn } from "../composer/autocomplete"
 import { findCommandIds } from "../find/commands"
 import { createComposeReporter } from "../typing/outgoing"
 import { createChatComposer } from "./chat-composer"
@@ -365,6 +366,49 @@ describe("mentions in the composer", () => {
     expect(mentions.models.peek()).toBeUndefined()
   })
 
+  it("finds people from direct chats, archived ones too, and the account's own bots, asked for with the first chat that needs them", async () => {
+    const s = await setup()
+    const { core } = s.h
+    const grace: UserRow = { kind: "user", id: uid(4), firstName: "Grace" }
+    const never: UserRow = { kind: "user", id: uid(5), firstName: "Nobody" }
+    core.setUsers([...users, grace, never])
+    core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    core.setChat({ kind: "chat", id: cid(400), peerUserId: uid(4), lastMessageId: toMessageId("3"), lastActivityDate: 5 })
+    core.setChat({ kind: "chat", id: cid(500), peerUserId: uid(5) })
+    const dialog = (chat: ChatID, peerUserId: UserID, archived: boolean): DialogRow =>
+      ({ kind: "dialog", id: `d${chat}` as DialogRow["id"], chatId: chat, peerUserId, archived, pinned: false, open: true, unreadCount: 0, unreadMark: false })
+    core.setDialog(dialog(cid(400), uid(4), true))
+    core.setDialog(dialog(cid(500), uid(5), false))
+    core.intentMode = "hold"
+    const chat = await s.open(thread.id)
+    const people = s.shell.mentionPeople
+    const mentions = new ChatMentions({ chatId: chat.chatId, viewerId: me, client: s.session.client, chat: chat.model, people, notify: () => {} })
+    // Nothing before the first `@`.
+    expect(core.intentsOf("listBots")).toEqual([])
+    const composer = composerFor(chat, s, { suggest: mentions.suggest })
+    const titles = computed(() => composer.model.autocomplete.suggestions.get().map((row) => row.title))
+    composer.model.composer.insertText("@")
+    expect(titles.get()).toEqual([])
+    await flushAll(s.h)
+    expect(titles.get()).toEqual(["Ada Lovelace"])
+    core.publish([{ tx: core.intents.at(-1)!.tx, status: "confirmed", bots: [{ userId: uid(8), name: "Scout" }] }])
+    await flushAll(s.h)
+    expect(titles.get()).toEqual(["Ada Lovelace", "Scout"])
+    composer.model.composer.insertText("gra")
+    expect(titles.get()).toEqual(["Grace"])
+    composer.model.composer.insertText(" @nob")
+    expect(titles.get()).toEqual([])
+    composer.dispose()
+    mentions.dispose()
+
+    // The next chat has them at once, and asks the server again.
+    const next = people.suggestions({ access: signal({ userIds: new Set([me]), groupIds: new Set<string>() }), spaceId: signal(undefined) })
+    const suggest: SuggestFn = next.suggest
+    expect(suggest(at).map((row) => row.title)).toEqual(["Scout"])
+    expect(core.intentsOf("listBots")).toHaveLength(2)
+    next.dispose()
+  })
+
   it("says so when a send mentions someone outside the private thread", async () => {
     const s = await setup()
     s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
@@ -485,8 +529,11 @@ describe("mentions in the composer", () => {
     expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "none" })
     expect(r.intents("addChatParticipants")).toHaveLength(1)
     await flushAll(r.s.h)
+    // Nobody is said to be added before the server took them.
+    expect(r.notices).toEqual([])
     r.s.h.core.settleHeld("rejected", "server")
     await flushAll(r.s.h)
+    expect(r.notices).toHaveLength(1)
     expect(r.notices.at(-1)).toMatchObject({ title: "Couldn't add them to this thread", tone: "error" })
     // Not added, so the next mention tries again.
     r.s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })

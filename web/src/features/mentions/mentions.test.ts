@@ -158,6 +158,50 @@ describe("mention suggestions: order (Mac MentionCompletionCandidate.precedes)",
   })
 })
 
+describe("mention suggestions: people from outside the chat", () => {
+  const bots = [
+    { userId: uid(4), name: "Helper", username: "helper_bot" },
+    { userId: uid(40), name: "Scout", username: "scout_bot" },
+  ]
+  const scoped = async (spaceId: typeof space | undefined, options: { access?: UserID[]; direct?: DirectPeer[] } = {}) => {
+    h = testHarness({ me })
+    h.core.setUsers(users)
+    h.core.setSpaceMembers(space, [{ userId: me }, { userId: uid(2) }, { userId: uid(4) }])
+    h.client.subscribe({ kind: "user", userId: uid(9) })
+    mentions = createMentionSuggestions({
+      client: h.client,
+      viewerId: me,
+      // A thread that does not exist yet: who was picked for it, and its space.
+      participants: { access: signal({ userIds: new Set([me, ...(options.access ?? [])]), groupIds: new Set<string>() }), spaceId: signal(spaceId) },
+      ownBots: signal(bots),
+      directPeers: signal(options.direct ?? []),
+    })
+    effect(() => void mentions!.candidates.get())
+    await h.flush()
+    return mentions
+  }
+
+  it("offers the account's own bots outside a space, also ones the device does not have", async () => {
+    const m = await scoped(undefined)
+    expect(titles(m.suggest(at("")))).toEqual(["Helper", "Scout"])
+    expect(m.suggest(at("scout"))[0]).toMatchObject({ subtitle: "@scout_bot", item: { atom: { type: "mention", userId: uid(40) }, label: "@Scout" }, mention: { source: "ownedBot", bot: true } })
+  })
+
+  it("offers in a space only the bots that are in it, before its other members", async () => {
+    const m = await scoped(space)
+    expect(titles(m.suggest(at("")))).toEqual(["Helper", "Ada Lovelace"])
+    expect(m.suggest(at("scout"))).toEqual([])
+  })
+
+  it("offers each once, never the viewer, and people of direct chats only when searched", async () => {
+    const m = await scoped(undefined, { access: [uid(4)], direct: [{ userId: me }, { userId: uid(4) }, { userId: uid(9) }] })
+    expect(titles(m.suggest(at("")))).toEqual(["Helper", "Scout"])
+    expect(m.suggest(at("helper"))).toMatchObject([{ mention: { source: "participant" } }])
+    expect(titles(m.suggest(at("gra")))).toEqual(["Grace Hopper"])
+    expect(m.suggest(at("mo"))).toEqual([])
+  })
+})
+
 describe("mention suggestions: what a row carries", () => {
   it("gives the composer a mention atom and label, and the list what it draws", async () => {
     const { m, stop } = await setup()
