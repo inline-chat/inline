@@ -1263,6 +1263,17 @@ impl Runtime {
         Ok(())
     }
 
+    /// Whether Stop has a turn to end in this chat.
+    fn turn_runs(&self, chat_id: i64) -> bool {
+        self.works.get(&chat_id).is_some_and(WorkHandle::turn_runs)
+    }
+
+    /// Whether a file or a voice message is on its way to this chat's work.
+    fn loads(&self, chat_id: i64) -> bool {
+        let downloads = self.downloads.get(&chat_id);
+        downloads.is_some_and(DownloadQueue::busy) || self.waits_for_voice(chat_id)
+    }
+
     /// Drops a chat's messages still waiting for its work (`/stop`,
     /// `/release`), returning how many there were.
     async fn cancel_held(&mut self, chat_id: i64) -> usize {
@@ -1907,6 +1918,7 @@ impl Runtime {
                 // Only someone who may stop the work stops its voice holds;
                 // the work checks its own controls.
                 if let (Some(chat), Ok(Control::Stop)) = (chat, control)
+                    && !self.turn_runs(chat)
                     && self.access.may_stop(actor_user_id.get()).await
                 {
                     self.cancel_voice_holds(chat).await;
@@ -4547,13 +4559,19 @@ impl Runtime {
         }
         if let Some(control) = control {
             // Voice messages waiting for their transcript stop waiting, and
-            // files still downloading are dropped with what waits behind them.
-            let stopped_voice = if matches!(control, Control::Stop) {
+            // files still downloading are dropped with what waits behind them,
+            // unless Stop has a turn to end: then they run next.
+            let runs_next = matches!(control, Control::Stop) && self.turn_runs(chat_id);
+            let loads = runs_next && self.loads(chat_id);
+            let stopped_voice = if runs_next {
+                0
+            } else if matches!(control, Control::Stop) {
                 self.cancel_voice_holds(chat_id).await
             } else {
                 0
             };
-            let stopped_downloads = if matches!(control, Control::Stop | Control::Release(_))
+            let stopped_downloads = if !runs_next
+                && matches!(control, Control::Stop | Control::Release(_))
                 && grants.permits(Operation::Stop)
             {
                 self.cancel_downloads(chat_id).await
@@ -4590,6 +4608,7 @@ impl Runtime {
                 downloads: stopped_downloads,
                 held: stopped_held,
                 tasks: stopped_tasks,
+                loads,
             };
             let message_id = group.message_id;
             self.tell(chat_id, answer, move |agent, toast| async move {
@@ -7832,11 +7851,15 @@ struct AlsoStopped {
     downloads: usize,
     held: usize,
     tasks: usize,
+    /// One that still loads runs next.
+    loads: bool,
 }
 
 impl AlsoStopped {
     /// The work's answer, with this added.
     fn told_with(&self, toast: Option<String>) -> Option<String> {
+        let loading = || "Stopped. The message that is still loading runs next.".to_owned();
+        let toast = toast.or_else(|| self.loads.then(loading));
         let toast = match toast {
             Some(toast) if self.voice > 0 && toast.starts_with("Nothing is running") => {
                 Some(format!(

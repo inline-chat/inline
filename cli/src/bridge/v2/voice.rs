@@ -485,6 +485,11 @@ impl Runtime {
         waiting
     }
 
+    pub(super) fn waits_for_voice(&self, chat_id: i64) -> bool {
+        let mut holds = self.voice_holds.values();
+        holds.any(|hold| hold.chat_id == chat_id && hold.waiting())
+    }
+
     /// When the run loop next calls [`Self::voice_tick`].
     pub(super) fn voice_wake(&self) -> Option<tokio::time::Instant> {
         let due_ms = self

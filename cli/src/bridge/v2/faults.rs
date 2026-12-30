@@ -4390,7 +4390,8 @@ async fn a_stopped_turn_is_over_before_inline_shows_it() {
     .await
     .unwrap();
     let answer = tokio::time::timeout(Duration::from_secs(1), answer).await;
-    assert_eq!(answer.expect("no answer").unwrap(), None);
+    let next = "Stopped. The next message is running now.".to_owned();
+    assert_eq!(answer.expect("no answer").unwrap(), Some(next));
     let work = &runtime.works[&9];
     assert_eq!(*work.phase.borrow(), WorkPhase::Idle);
     assert_eq!(work.fork_point().unwrap().1, turn);
@@ -7655,7 +7656,8 @@ async fn messages_dropped_unread_with_their_turn_run_next() {
     })
     .await
     .unwrap();
-    assert_eq!(answer.await.unwrap(), None);
+    let next = "Stopped. The next message is running now.".to_owned();
+    assert_eq!(answer.await.unwrap(), Some(next));
     until(|| received_ids(&harness).len() == 5).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(received_ids(&harness)[3..], ids[1..]);

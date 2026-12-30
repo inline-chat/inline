@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use futures_util::{FutureExt, StreamExt};
@@ -641,6 +641,8 @@ pub(crate) struct WorkHandle {
     catalog_session: Arc<std::sync::Mutex<Option<ProviderSessionId>>>,
     /// The session's last completed turn, where a task forks it.
     last_turn: Arc<std::sync::Mutex<Option<TurnId>>>,
+    /// The turn ended and its answer is still being posted: `phase` follows.
+    turn_over: Arc<AtomicBool>,
     pub task: tokio::task::JoinHandle<()>,
 }
 
@@ -664,8 +666,14 @@ impl WorkHandle {
             agent_session_id: Arc::new(AtomicI64::new(0)),
             catalog_session: Arc::new(std::sync::Mutex::new(None)),
             last_turn: Arc::new(std::sync::Mutex::new(None)),
+            turn_over: Arc::new(AtomicBool::new(false)),
             task,
         }
+    }
+
+    /// Whether Stop has a turn to end here.
+    pub(crate) fn turn_runs(&self) -> bool {
+        *self.phase.borrow() == WorkPhase::Running && !self.turn_over.load(Ordering::Acquire)
     }
 
     pub(crate) fn catalog_session(&self) -> Option<ProviderSessionId> {
@@ -734,6 +742,7 @@ pub(crate) fn spawn(
     let agent_session_id = Arc::new(AtomicI64::new(known.agent_session_id.unwrap_or(0)));
     let catalog_session = Arc::new(std::sync::Mutex::new(None));
     let last_turn = Arc::new(std::sync::Mutex::new(None));
+    let turn_over = Arc::new(AtomicBool::new(false));
     let outbox = agent
         .ledger
         .outputs(chat_id)
@@ -765,6 +774,7 @@ pub(crate) fn spawn(
         native: known.native,
         catalog_session: catalog_session.clone(),
         last_turn: last_turn.clone(),
+        turn_over: turn_over.clone(),
         native_from_v1: known.from_v1,
         fork_from: known.fork_from.clone(),
         fork_at: known.fork_at.clone(),
@@ -837,6 +847,7 @@ pub(crate) fn spawn(
         agent_session_id,
         catalog_session,
         last_turn,
+        turn_over,
         task,
     }
 }
@@ -1017,6 +1028,7 @@ struct Actor {
     native: Option<ProviderSessionId>,
     catalog_session: Arc<std::sync::Mutex<Option<ProviderSessionId>>>,
     last_turn: Arc<std::sync::Mutex<Option<TurnId>>>,
+    turn_over: Arc<AtomicBool>,
     /// `native` came from v1 and Inline does not know it yet.
     native_from_v1: bool,
     /// The session the first open forks, for a task forked from its lead.
@@ -1683,7 +1695,7 @@ impl Actor {
             }
             // A request that waits on no turn (Codex elicitations may name
             // none) is what a stop then ends.
-            Control::Stop => match self.stop().await {
+            Control::Stop => match self.stop_and_go_on().await {
                 Some(text)
                     if text.starts_with(NOTHING_RUNNING) && self.cancel_open_cards(actor).await =>
                 {
@@ -1834,6 +1846,25 @@ impl Actor {
                 .is_ok();
         }
         cancelled
+    }
+
+    /// Stop ends what runs now, and the next message that waits runs. A
+    /// second Stop ends that one.
+    async fn stop_and_go_on(&mut self) -> Option<String> {
+        let ran = self
+            .held_session()
+            .is_some_and(|session| live_turn(&session).is_some());
+        // What the agent took into the turn and had not read runs next too.
+        let unread = self.inputs.keys().any(|id| {
+            let record = self.agent.ledger.get(id.as_str()).ok().flatten();
+            record.is_some_and(|it| it.state == InputState::Sent) && !self.agent.was_taken_back(id)
+        });
+        let answer = self.stop().await;
+        let waits = self.held.iter().any(|id| self.inputs.contains_key(id));
+        if ran && (unread || waits) && answer.is_none() {
+            return Some("Stopped. The next message is running now.".to_owned());
+        }
+        answer
     }
 
     /// Stops the running turn; the next message goes on in the same session.
@@ -4575,6 +4606,7 @@ impl Actor {
                     if self.turn.as_ref() == Some(turn) {
                         self.turn = None;
                         self.turn_started = None;
+                        self.turn_over.store(true, Ordering::Release);
                     }
                     self.stopping = false;
                     // A usage limit outlasts the turn it stopped.
@@ -5777,6 +5809,7 @@ impl Actor {
             *current = phase;
             changed
         });
+        self.turn_over.store(false, Ordering::Release);
     }
 
     /// Shows "working" where typing shows while a turn runs, and clears it
@@ -7173,6 +7206,7 @@ pub(crate) mod recovery_tests {
             native: known.native,
             catalog_session: Arc::new(std::sync::Mutex::new(None)),
             last_turn: Arc::new(std::sync::Mutex::new(None)),
+            turn_over: Arc::new(AtomicBool::new(false)),
             native_from_v1: known.from_v1,
             fork_from: known.fork_from.clone(),
             fork_at: known.fork_at.clone(),
