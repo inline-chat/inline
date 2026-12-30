@@ -19,6 +19,8 @@ use inline_agent_bridge::harness::RewindPoint;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
+use super::work::WaitingLines;
+
 /// Where one input stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InputState {
@@ -868,6 +870,26 @@ impl Ledger {
         }
     }
 
+    /// The lines that say a message waits, which a stopped bridge left.
+    pub(crate) fn waiting_lines(&self, chat_id: i64) -> rusqlite::Result<WaitingLines> {
+        let kept = self.default_value(&format!("{THREAD_WAITS}{chat_id}"))?;
+        Ok(kept
+            .and_then(|kept| serde_json::from_str(&kept).ok())
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn save_waiting_lines(
+        &self,
+        chat_id: i64,
+        lines: &WaitingLines,
+    ) -> rusqlite::Result<()> {
+        let key = format!("{THREAD_WAITS}{chat_id}");
+        match serde_json::to_string(lines) {
+            Ok(kept) if *lines != WaitingLines::default() => self.save_default_value(&key, &kept),
+            _ => self.forget_default_value(&key),
+        }
+    }
+
     /// What a task's card says while that is not its status: the task runs
     /// or waits, or the card's last edit did not get through.
     pub(crate) fn task_card(&self, child_chat_id: i64) -> rusqlite::Result<Option<String>> {
@@ -1265,6 +1287,8 @@ fn cleared_at_key(chat_id: i64) -> String {
 fn starts_empty_key(chat_id: i64) -> String {
     format!("thread_starts_empty:{chat_id}")
 }
+
+const THREAD_WAITS: &str = "thread_waits:";
 
 const TASK_CARD: &str = "task_card:";
 

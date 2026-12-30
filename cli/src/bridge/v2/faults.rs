@@ -477,6 +477,8 @@ struct Posted {
     edits: Vec<String>,
     /// Nothing gets through while set.
     offline: bool,
+    /// Messages arrive, and nobody hears that they did.
+    answers_lost: bool,
     /// Rows of an opened session's conversation, in the order they came.
     history: Vec<String>,
     blocks: std::collections::BTreeMap<i64, Option<proto::BlockContent>>,
@@ -556,6 +558,11 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                     posted.messages.insert(id, send.message.unwrap_or_default());
                     posted.blocks.insert(id, send.block_content);
                     posted.set_buttons(id, send.actions);
+                }
+                if posted.answers_lost {
+                    let lost = inline_client::ClientErrorCategory::Network;
+                    let lost = inline_client::BackendError::new(lost, "lost");
+                    return Box::pin(async move { Err(lost) });
                 }
                 Ok(proto::rpc_result::Result::SendMessage(
                     proto::SendMessageResult {
@@ -4166,7 +4173,7 @@ async fn a_message_held_as_its_agent_exits_is_kept() {
     until(|| live(&harness)).await;
     let (held, command) = input(&runtime, 706);
     tx.send(command).await.unwrap();
-    until(|| posted.lock().unwrap().containing("Queued: ") == 1).await;
+    until(|| posted.lock().unwrap().containing("Runs after") == 1).await;
     finish(&harness, inline_agent_bridge::TurnOutcome::ConnectionLost);
     harness.session.hub.emit(Event::State {
         state: inline_agent_bridge::harness::RunState::Offline,
@@ -6076,7 +6083,7 @@ async fn a_folder_that_goes_while_its_session_is_open_is_asked_about() {
 async fn a_pick_during_a_turn_in_a_folder_that_is_gone_waits_for_its_end() {
     let (mut thread, first) = Gone::working().await;
     let second = thread.say(92).await;
-    until(|| thread.containing("Queued") == 1).await;
+    until(|| thread.containing("Runs after") == 1).await;
     thread.folder_goes();
     let third = thread.say(93).await;
     let (card, _) = thread.asked().await;
@@ -7412,7 +7419,7 @@ async fn a_message_that_waited_isnt_refused_while_inline_cant_say_who_may_send_i
     tokio::time::resume();
     until(|| live(&harness)).await;
     assert_eq!(texts(&harness).len(), 2);
-    assert_eq!(posted.lock().unwrap().containing("Queued: "), 1);
+    assert_eq!(posted.lock().unwrap().containing("Queued: "), 0);
 }
 
 /// Without steering a message sent during a turn neither fails nor steers:

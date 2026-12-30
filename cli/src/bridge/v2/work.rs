@@ -5,7 +5,7 @@
 //! it here; this task delivers it, follows its receipts, and carries out the
 //! hold machine's effects in order, feeding their outcomes back.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -39,6 +39,8 @@ use inline_protocol::proto;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
+mod waiting;
+
 use super::api::{self, Failure, Notify, chat_peer};
 use super::doc::{Doc, DocBuilder};
 use super::lead::TaskState;
@@ -47,6 +49,7 @@ use super::limits;
 use super::render::{self, ActionStyle, CardAction, RenderOp, Renderer, Vocabulary};
 use super::settings;
 use super::tools::{Tools, WorkTool};
+pub(crate) use waiting::WaitingLines;
 
 /// Progress edits are coalesced to at most one per slot in this window.
 const EDIT_INTERVAL: Duration = Duration::from_millis(1200);
@@ -54,6 +57,8 @@ const TICK: Duration = Duration::from_secs(15);
 /// The apps drop a compose action after 6 s without a repeat.
 const WORKING_HEARTBEAT: Duration = Duration::from_secs(3);
 const WORKING_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a line that only informs may hold up the work.
+const LINE_PATIENCE: Duration = Duration::from_secs(5);
 /// How long a session has to close, or its background work to stop, before a
 /// thread goes on in another folder. Whoever picked it waits meanwhile.
 const LET_GO_WITHIN: Duration = Duration::from_secs(2);
@@ -771,6 +776,7 @@ pub(crate) fn spawn(
         turn: None,
         turn_started: None,
         waiting: None,
+        waiting_lines: WaitingLines::default(),
         live: Default::default(),
         cards: HashMap::new(),
         card_by_interaction: HashMap::new(),
@@ -1032,6 +1038,8 @@ struct Actor {
     turn: Option<TurnId>,
     turn_started: Option<i64>,
     waiting: Option<(proto::AgentWaitingReason, i64)>,
+    /// The lines that say a message waits (see `show_waiting`).
+    waiting_lines: WaitingLines,
     live: inline_agent_bridge::harness::LiveWork,
     renderer: Renderer,
     cards: HashMap<i64, Card>,
@@ -1160,6 +1168,7 @@ impl Revised {
 
 impl Actor {
     async fn run(mut self, mut rx: mpsc::Receiver<AdmittedCommand>) {
+        self.restore_waiting();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -1188,6 +1197,7 @@ impl Actor {
                 },
                 _ = tick.tick() => {
                     let Some(_tick_activity) = crate::bridge::update_activity::global().maintenance() else { continue; };
+                    self.waiting_lines.try_again();
                     self.flush_outbox().await;
                     self.reopen_forms().await;
                     self.refresh_wakeups().await;
@@ -1214,6 +1224,7 @@ impl Actor {
                 _ = sleep_until(next_working) => {}
             }
             self.publish_phase();
+            self.show_waiting().await;
             self.sync_working().await;
         }
         log::debug!(target: "inline::bridge::v2", "chat={} work stopped", self.chat_id);
@@ -3471,9 +3482,7 @@ impl Actor {
             });
         let waits = self.runs_after_turn(&session, &input.delivery);
         if behind || waits || !allowed {
-            let refused = self.refused_in.is_some() && self.refused_in == live_turn(&session);
-            let note = !queued && (waits || (behind && refused));
-            self.hold_input(&pending.id, message_id, false, note).await;
+            self.hold_input(&pending.id, false).await;
             if behind {
                 Box::pin(self.release_held()).await;
             }
@@ -3506,7 +3515,6 @@ impl Actor {
             Box::pin(self.deliver(pending)).await;
             return;
         }
-        let was_held = self.held.contains(&pending.id);
         self.held.retain(|held| held != &pending.id);
         let carried = self.carried.take();
         // One that waited through a `/clear` leaves what was said behind.
@@ -3642,8 +3650,7 @@ impl Actor {
                     return;
                 }
                 self.refused_in = live_turn(&session);
-                self.hold_input(&pending.id, message_id, true, !was_held && !queued)
-                    .await;
+                self.hold_input(&pending.id, true).await;
                 return;
             }
         } else if let Err(SendError::TurnMismatch { active: None }) = &result {
@@ -3773,21 +3780,11 @@ impl Actor {
     }
 
     /// Keeps input for after the running turn, in arrival order (`front` for
-    /// one that was next when a turn beat it). The sender hears once: `note`
-    /// is false for input already told.
-    async fn hold_input(&mut self, id: &InputId, message_id: i64, front: bool, note: bool) {
+    /// one that was next when a turn beat it). `show_waiting` tells its sender.
+    async fn hold_input(&mut self, id: &InputId, front: bool) {
         if !self.wait(id, front) {
             return;
         }
-        if !note {
-            self.report().await;
-            return;
-        }
-        let text = format!(
-            "Queued: {} can't take messages mid-turn, so this runs after the current turn.",
-            self.agent.agent_name
-        );
-        self.reply(message_id, &text).await;
         self.report().await;
     }
 
@@ -7187,6 +7184,7 @@ pub(crate) mod recovery_tests {
             turn: None,
             turn_started: None,
             waiting: None,
+            waiting_lines: WaitingLines::default(),
             live: Default::default(),
             cards: HashMap::new(),
             card_by_interaction: HashMap::new(),

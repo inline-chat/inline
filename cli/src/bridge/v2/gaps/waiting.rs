@@ -56,7 +56,7 @@ async fn an_edited_queued_message_runs_as_it_reads_now() {
     finish(&harness, Completed);
     until(|| texts(&harness).len() == 4).await;
     assert_eq!(texts(&harness)[3], "then this");
-    assert_eq!(posted.lock().unwrap().containing("Queued: "), 0);
+    assert_eq!(posted.lock().unwrap().containing("Runs after"), 0);
 }
 
 /// Taking `/queue` out sends the message into the running turn.
@@ -147,9 +147,9 @@ async fn what_a_turn_cannot_take_waits_here_and_runs_after_a_stop() {
     until(|| state_of(&ledger, 801) == Some(InputState::Pending)).await;
     assert_eq!(texts(&harness).len(), 1);
     // Its sender sees that it waits, and so does who writes next.
-    until(|| posted.lock().unwrap().containing("Queued: ") == 1).await;
+    until(|| posted.lock().unwrap().containing("Runs after") == 1).await;
     backend.push_event_batch(vec![queued(802, "later", 1), typed(9, 803, "and the docs")]);
-    until(|| posted.lock().unwrap().containing("Queued: ") == 2).await;
+    until(|| posted.lock().unwrap().containing("Runs after") == 3).await;
     assert_eq!(state_of(&ledger, 802), Some(InputState::Pending));
     backend.push_event_batch(vec![command(804, "/stop")]);
     until(|| harness.session.stops.lock().unwrap().len() == 1).await;
@@ -157,7 +157,7 @@ async fn what_a_turn_cannot_take_waits_here_and_runs_after_a_stop() {
     finish(&harness, Interrupted);
     until(|| texts(&harness).len() == 3).await;
     assert_eq!(texts(&harness), ["start", "and the tests", "and the docs"]);
-    assert_eq!(posted.lock().unwrap().containing("Queued: "), 2);
+    assert_eq!(posted.lock().unwrap().containing("Runs after"), 1);
 }
 
 /// A waiting message edited into a command is that command, once.
