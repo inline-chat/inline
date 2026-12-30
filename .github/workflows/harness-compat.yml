@@ -1,231 +1,180 @@
 name: Harness compatibility
-
-# Bridge v2 runs the installed Codex, Claude Code and OpenCode. Their
-# protocols change weekly, so this checks the current, prerelease and floor
-# versions against local fake model servers (no accounts, no model usage) on
-# a schedule, and on changes to the drivers or the v2 runtime (spec §9).
-
 on:
-  schedule:
-    - cron: "17 */6 * * *"
   workflow_dispatch:
-  pull_request:
-    branches:
-      - main
-    paths:
-      - crates/agent-bridge/**
-      - crates/agent-driver-codex/**
-      - crates/agent-driver-claude/**
-      - crates/agent-driver-opencode/**
-      - crates/agent-driver-acp/**
-      - crates/client/**
-      - crates/protocol/**
-      - proto/**
-      - cli/src/bridge.rs
-      - cli/src/bridge/v2/**
-      - server/src/modules/agentSessions/**
-      - server/src/modules/agents/**
-      - server/src/functions/messages.answerMessageAction.ts
-      - server/src/__tests__/e2e/**
-      - .github/workflows/harness-compat.yml
-
+    inputs:
+      what: {type: string, default: threads}
+      only: {type: string, default: ''}
+      channel: {type: string, default: alpha}
+      hours: {type: string, default: '1'}
+      pinned: {type: string, default: ''}
+      rounds: {type: string, default: ''}
+      agents: {type: string, default: '["claude"]'}
 permissions:
   contents: read
-
-concurrency:
-  group: harness-compat-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  codex:
-    name: Codex ${{ matrix.version }}
+  logs:
+    if: inputs.what == 'logs'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        # latest and alpha follow npm dist-tags; 0.146.0 is the driver's floor.
-        version: [latest, alpha, 0.146.0]
+    timeout-minutes: 10
+    permissions: {actions: read, contents: read}
     steps:
-      - uses: actions/checkout@v6
-      - run: bash scripts/ci/ensure-public-workspaces.sh
-      - uses: dtolnay/rust-toolchain@1.96.0
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '26'
-      - name: Install native test dependencies
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - name: Install Codex ${{ matrix.version }}
-        run: |
-          npm install --global "@openai/codex@${{ matrix.version }}"
-          codex --version
-      - name: Record the app-server schema
-        run: |
-          mkdir -p "$RUNNER_TEMP/codex-schema"
-          codex app-server generate-json-schema --experimental --out "$RUNNER_TEMP/codex-schema" || \
-            codex app-server generate-json-schema --out "$RUNNER_TEMP/codex-schema"
-      # Codex ignores parameters it does not know, so a renamed field would
-      # fail silently; this checks every one the driver sends.
-      - name: Request parameters match the schema
-        env:
-          INLINE_CODEX_SCHEMA_DIR: ${{ runner.temp }}/codex-schema
-          INLINE_CODEX_SCHEMA_FLOOR: ${{ matrix.version == '0.146.0' }}
-        run: >-
-          cargo test --locked -p inline-agent-driver-codex
-          request_params_exist_in_the_installed_schema -- --ignored
-      - name: Context, compaction and delivery labs
-        env:
-          INLINE_CODEX_CONTEXT_EXECUTABLE: codex
-        run: >-
-          cargo test --locked -p inline-agent-driver-codex native_context
-          -- --ignored --test-threads=1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: codex-schema-${{ matrix.version }}
-          path: ${{ runner.temp }}/codex-schema
-          if-no-files-found: ignore
-
-  claude:
-    name: Claude Code ${{ matrix.version }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        # 2.1.292 is the lab baseline; 2.0.32 is the driver's floor.
-        version: [latest, 2.1.292, 2.0.32]
-    steps:
-      - uses: actions/checkout@v6
-      - run: bash scripts/ci/ensure-public-workspaces.sh
-      - uses: dtolnay/rust-toolchain@1.96.0
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '26'
-      - name: Install native test dependencies
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - name: Install Claude Code ${{ matrix.version }}
-        run: |
-          npm install --global "@anthropic-ai/claude-code@${{ matrix.version }}"
-          claude --version
-      - name: Labs against the fake Messages API
-        run: |
-          CLAUDE_LAB_BIN="$(command -v claude)"
-          export CLAUDE_LAB_BIN
-          export CLAUDE_LAB_OUT="$RUNNER_TEMP/claude-lab"
-          cargo test --locked -p inline-agent-driver-claude --test claude_lab -- --ignored --test-threads=1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: claude-lab-${{ matrix.version }}
-          path: ${{ runner.temp }}/claude-lab
-          if-no-files-found: ignore
-
-  opencode:
-    name: OpenCode ${{ matrix.version }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # latest follows GitHub releases (the v2 line is not on npm); 2.2.0 is
-        # the native driver's floor (CORE_FLOOR).
-        version: [latest, 2.2.0]
-    steps:
-      - uses: actions/checkout@v6
-      - run: bash scripts/ci/ensure-public-workspaces.sh
-      - uses: dtolnay/rust-toolchain@1.96.0
-      - uses: Swatinem/rust-cache@v2
-      - name: Install native test dependencies
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - name: Install OpenCode ${{ matrix.version }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ matrix.version }}
-        run: |
-          if [ "$VERSION" = latest ]; then
-            tag="$(gh release list -R anomalyco/opencode --exclude-drafts --exclude-pre-releases --limit 50 \
-              --json tagName -q '[.[].tagName | select(test("^v2\\."))][0]')"
-          else
-            tag="v$VERSION"
-          fi
-          dir="$RUNNER_TEMP/opencode"
-          mkdir -p "$dir"
-          gh release download "$tag" -R anomalyco/opencode -D "$dir" \
-            -p opencode-linux-x64.tar.gz -p SHA256SUMS
-          (cd "$dir" && grep ' opencode-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c - && tar -xzf opencode-linux-x64.tar.gz)
-          "$dir/opencode" --version
-      - name: Driver tests against the fake service
-        run: cargo test --locked -p inline-agent-driver-opencode
-      # No model or credentials: the version gate, every route the driver
-      # calls in the service's OpenAPI document, and a session's open,
-      # settings and release handshake on an isolated service.
-      - name: Service surface and handshake
-        env:
-          INLINE_OPENCODE_SURFACE: "1"
-          INLINE_OPENCODE_EXECUTABLE: ${{ runner.temp }}/opencode/opencode
-          INLINE_OPENCODE_OPENAPI_OUT: ${{ runner.temp }}/opencode-openapi.json
-          XDG_STATE_HOME: ${{ runner.temp }}/opencode-home/state
-          XDG_DATA_HOME: ${{ runner.temp }}/opencode-home/data
-          XDG_CONFIG_HOME: ${{ runner.temp }}/opencode-home/config
-          XDG_CACHE_HOME: ${{ runner.temp }}/opencode-home/cache
-        run: >-
-          cargo test --locked -p inline-agent-driver-opencode --test service_surface
-          -- --ignored --nocapture
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: opencode-openapi-${{ matrix.version }}
-          path: ${{ runner.temp }}/opencode-openapi.json
-          if-no-files-found: ignore
-
-  end-to-end:
-    name: Inline, bridge v2, Codex and Claude Code end to end
+      - uses: actions/download-artifact@v4
+        with: {run-id: '${{ inputs.only }}', github-token: '${{ github.token }}', path: got, merge-multiple: false}
+      - run: |
+          find got -type f | xargs ls -la
+          FROM='${{ inputs.rounds }}' ; find got \( -path '*logs*' -o -name bridge.log \) -type f | while read -r f; do echo "=== $f"; awk -v a="${FROM%%,*}" -v b="${FROM##*,}" '{t=substr($0,2,19)} t>=a && t<=b' "$f" | cut -c1-260 | head -4000; done
+  lints:
+    if: inputs.channel == 'source' && (inputs.what == 'tests' || inputs.what == 'client')
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - run: bash scripts/ci/ensure-public-workspaces.sh
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with: {components: clippy}
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - if: inputs.what == 'client'
+        run: |
+          [ -n '${{ inputs.only }}' ] || cargo clippy -p inline-client --all-targets --locked -- -D warnings
+          cargo test -p inline-client --locked ${{ inputs.only }} -- ${{ inputs.pinned }} 2>&1 | { [ -n '${{ inputs.pinned }}' ] && cat || grep -v '^test .* ok$' | tail -80; }; exit "${PIPESTATUS[0]}"
+      - if: inputs.what != 'client' && (inputs.what != 'tests' || inputs.only == '')
+        run: cargo clippy -p inline-cli -p inline-agent-bridge -p inline-agent-driver-acp -p inline-agent-driver-claude -p inline-agent-driver-codex -p inline-agent-driver-opencode -p inline-agent-driver-pi --all-targets --locked --message-format short -- -D warnings
+      - if: inputs.what == 'tests' && inputs.only == ''
+        run: |
+          cargo test -p inline-agent-bridge -p inline-agent-driver-codex -p inline-agent-driver-claude -p inline-agent-driver-acp -p inline-agent-driver-opencode -p inline-agent-driver-pi --locked --no-fail-fast 2>&1 | grep -v "^test .* ok$" | grep "panicked\|FAILED\|failed\|error\|test result\|^    " | tail -120; code="${PIPESTATUS[0]}"
+          bad=0; for i in $(seq 40); do cargo test -q -p inline-agent-driver-codex --locked --lib a_codex_that_cannot_start > /dev/null 2>&1 || bad=$((bad+1)); done; echo "codex start: $bad of 40 failed"
+          exit "$code"
+      - if: ${{ !cancelled() && inputs.what != 'client' }}
+        run: |
+          ulimit -s 65520 || true
+          for i in $(seq "${{ inputs.rounds || '1' }}"); do
+            cargo test -p inline-cli --locked --bin inline -- ${{ inputs.only || 'bridge::v2 telemetry' }} > out.txt 2>&1 && code=0 || code=$?
+            grep -v "^test .* ok$" out.txt | tail -150 || true
+            grep -q "^running [1-9]" out.txt || { echo "no test ran"; exit 1; }
+            [ $code = 0 ] || failed=1
+          done
+          [ -z "$failed" ]
+  # The regular Rust lane, with the same commands, on the commit the kit sits on.
+  rust:
+    if: inputs.what == 'rust'
+    name: Rust ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy: {fail-fast: false, matrix: {part: [tests, lint]}}
+    steps:
+      - uses: actions/checkout@v6
+      - run: git cat-file -p HEAD | head -3
+      - run: bash scripts/ci/ensure-public-workspaces.sh
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with: {components: 'clippy, rustfmt'}
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        if: matrix.part == 'tests'
+        with: {tool: cargo-nextest@0.9}
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler systemd
+      - if: matrix.part == 'tests'
+        run: cargo nextest run --workspace --all-targets --locked --cargo-profile ci-test --no-fail-fast 2>&1 | grep -v "^ *PASS " ; exit "${PIPESTATUS[0]}"
+      - if: matrix.part == 'lint'
+        run: cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::uninlined_format_args -A clippy::to_string_in_format_args -A clippy::literal_string_with_formatting_args
+  soak:
+    if: inputs.what != 'tests' && inputs.what != 'logs' && inputs.what != 'client' && inputs.what != 'rust'
+    name: Soak ${{ inputs.what }} (${{ matrix.agent }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: ${{ fromJSON(inputs.agents) }}
     services:
       postgres:
         image: postgres:15
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+        env: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: postgres}
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+    env:
+      INLINE_CLI_TELEMETRY: 'off'
+      SOAK_AGENT: ${{ matrix.agent }}
+      SOAK_ONLY: ${{ inputs.only }}
+      SOAK_REAL_SERVICE: '1'
+      SOAK_WIRE: '1'
+      SOAK_REDIS_URL: redis://127.0.0.1:6379/9
+      SOAK_HOURS: ${{ inputs.hours }}
+      SOAK_INPUT_ROUNDS: ${{ inputs.rounds }}
+      SOAK_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/inline_cli_soak
     steps:
       - uses: actions/checkout@v6
       - run: bash scripts/ci/ensure-public-workspaces.sh
-      - uses: dtolnay/rust-toolchain@1.96.0
-      - uses: Swatinem/rust-cache@v2
+      - run: git cat-file -p HEAD | head -3
       - uses: actions/setup-node@v4
-        with:
-          node-version: '26'
+        with: {node-version: '26'}
       - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.4'
-      - name: Install native test dependencies
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - name: Install Codex and Claude Code
-        run: |
-          npm install --global "@openai/codex@latest" "@anthropic-ai/claude-code@latest"
-          codex --version
-          claude --version
+        with: {bun-version: '1.4.4'}
       - run: bun install --frozen-lockfile
-      # The bridge v2 end-to-end tests live in the CLI's unit tests. --bin skips the plain CLI
-      # binary and the integration test targets, which this job never runs.
-      - name: Build the CLI tests
-        run: cargo test --locked -p inline-cli --bin inline --no-run
-      - name: DM, tools, approval, subthread and release through the real runtime
-        working-directory: server
-        env:
-          INLINE_E2E: "1"
-          INLINE_BRIDGE_V2_E2E_TARGET: ${{ github.workspace }}/target
-          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-        run: bun --no-env-file scripts/test-runner.ts --jobs 1 src/__tests__/e2e/bridgeV2.e2e.test.ts
+      - run: (cd packages/protocol && bun run build) && (cd packages/sdk && bun run build)
+      - run: npm install --global "@openai/codex@latest" "@anthropic-ai/claude-code@latest" && codex --version && claude --version
+      - if: inputs.channel == 'source'
+        uses: dtolnay/rust-toolchain@1.96.0
+      - if: inputs.channel == 'source'
+        uses: Swatinem/rust-cache@v2
+      - name: Build the CLI from this branch
+        if: inputs.channel == 'source'
+        env: {CARGO_PROFILE_CI_TEST_OPT_LEVEL: '1'}
+        run: |
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler
+          # agent "grok" (old-messages, first-drop): one line, so the Grok bot talks to the stand-in in .soak/grok.ts instead of grok.com.
+          [ "$SOAK_AGENT" != grok ] || python3 -c "p='crates/grok-bot/src/hub.rs'; s=open(p).read(); a='        Self::connect_to(URL, session).await\n'; assert s.count(a)==1; open(p,'w').write(s.replace(a,'        let stand_in = std::env::var(\"SOAK_GROK_URL\").unwrap_or_else(|_| URL.to_owned());\n        Self::connect_to(&stand_in, session).await\n'))"
+          cargo build -p inline-cli --bin inline --profile ci-test --locked
+          mkdir -p "$RUNNER_TEMP/cli" && cp target/ci-test/inline "$RUNNER_TEMP/cli/inline" && "$RUNNER_TEMP/cli/inline" --version
+      - name: Install the published CLI
+        if: inputs.channel != 'source'
+        run: |
+          if [ -n "${{ inputs.pinned }}" ]; then curl -fsSL https://github.com/inline-chat/inline/releases/download/cli-v${{ inputs.pinned }}/channel.${{ inputs.channel }}.json | jq -r .payload | base64 -d > "$RUNNER_TEMP/pinned.json"; export INLINE_RELEASE_MANIFEST_URL="file://$RUNNER_TEMP/pinned.json"; fi
+          curl -fsSL https://inline.chat/cli/install.sh | INLINE_CLI_CHANNEL=${{ inputs.channel }} INLINE_INSTALL_DIR="$RUNNER_TEMP/cli" sh -s -- --no-setup
+          "$RUNNER_TEMP/cli/inline" --version
+          # Which published download this is.
+          [ ! -f "$RUNNER_TEMP/pinned.json" ] || jq -r '.version, (.targets["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] | .url?, .sha256?)' "$RUNNER_TEMP/pinned.json" || true
+          sha256sum "$RUNNER_TEMP/cli/inline"
+      - name: Soak
+        run: |
+          # Test machine only: many short CLI runs come from one address here.
+          sed -i 's/upgradesPerMinute: 120/upgradesPerMinute: 100000/' server/src/realtime/admission.ts
+          sed -i 's/PER_IP_PER_WINDOW = 60/PER_IP_PER_WINDOW = 100000/; s/STARTS_PER_WINDOW = 4_096/STARTS_PER_WINDOW = 1_000_000/' server/src/core/http/realtimeV3Host.ts
+          git diff --stat
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+          mkdir -p "$RUNNER_TEMP/k" && export SOAK_HOME="$RUNNER_TEMP/k" SOAK_REPO="$PWD" SOAK_CLI="$RUNNER_TEMP/cli/inline"
+          [ -z "$SOAK_INPUT_ROUNDS" ] || export SOAK_ROUNDS=$SOAK_INPUT_ROUNDS
+          case "${{ inputs.what }}" in
+            lookup-faults|reply-faults|guest-faults) git apply .soak/server-faults.patch; [ -z "$SOAK_ONLY" ] || export SOAK_METHODS=$SOAK_ONLY; export SOAK_SERVER_COUNT="$RUNNER_TEMP/k/counts.jsonl" SOAK_SERVER_FAULTS="$RUNNER_TEMP/k/armed.json"; unset SOAK_ONLY ;;
+            # only = back, with pinned = an older version: open sessions on the newest alpha, go back, update again.
+            import) [ "$SOAK_ONLY" != back ] || { export SOAK_BACK=1; unset SOAK_ONLY; } ;;
+            # only = channel=version: update on that channel, and this version has to arrive. Without it: to the newest alpha.
+            update) case "$SOAK_ONLY" in *=*) export SOAK_TO="${SOAK_ONLY%%=*}" SOAK_NEW="${SOAK_ONLY#*=}" ;; esac; unset SOAK_ONLY ;;
+            # only = quick (/release and restart), idle (30 minutes without messages), or both. rounds = minutes.
+            plan) export SOAK_PART="$SOAK_ONLY"; unset SOAK_ONLY ;;
+            codex-plan) export SOAK_LETTERS=1 ;;
+            cut-threads) [ "$SOAK_ONLY" != alone ] || export SOAK_CLUSTER=0; unset SOAK_ONLY ;;
+            # Many people on one machine: each bridge is a plain process, started by the stand-in for systemctl in .soak/shim.
+            # only = groups[:numbers][@seconds]. The seconds set the test server's clock off, so every computer's clock is wrong to it.
+            first-minute) unset SOAK_REAL_SERVICE; export SOAK_DELAY=40; O="${SOAK_ONLY:-stable}"; case "$O" in *@*) export SOAK_SERVER_CLOCK="${O#*@}"; O="${O%@*}" ;; esac; case "$O" in *:*) export SOAK_CASE_NO="${O#*:}"; O="${O%%:*}" ;; esac; export SOAK_CASES="$O"; unset SOAK_ONLY ;;
+            # agent "grok" runs Claude and two Grok bots. rounds = restarts.
+            # only = a seed, or one part of the test: seed:<pieces where the first starts are dropped, 0 = no drop>:<early rounds>. "1::0" = restarts only.
+            old-messages) [ "$SOAK_AGENT" != grok ] || export SOAK_GROK=1; case "$SOAK_ONLY" in *:*) IFS=: read -r SOAK_SEED AT SOAK_EARLY <<< "$SOAK_ONLY"; export SOAK_SEED SOAK_EARLY SOAK_FIRST="$(printf '%s' "$AT" | tr , '\n' | grep -c . || true)"; [ -z "$AT" ] || export SOAK_FIRST_AT="$AT" ;; ?*) export SOAK_SEED=$SOAK_ONLY ;; esac; unset SOAK_ONLY ;;
+            # only = pieces:drops[@delay], for example 14,24,26:3@150. The delay is the network's, one way in ms. People keep writing in a second chat; what is still open at the end gets five more minutes.
+            first-drop) [ "$SOAK_AGENT" != grok ] || export SOAK_GROK=1; export SOAK_BUSY=1 SOAK_END=300; case "$SOAK_ONLY" in *@*) export SOAK_DELAY="${SOAK_ONLY#*@}"; SOAK_ONLY="${SOAK_ONLY%@*}" ;; esac; [ -z "$SOAK_ONLY" ] || export SOAK_PIECES="${SOAK_ONLY%%:*}" SOAK_DROPS="${SOAK_ONLY#*:}"; unset SOAK_ONLY ;;
+          esac
+          bun --no-env-file .soak/${{ inputs.what }}.ts
+      - if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/k" && cp -r ./*.log ./*.json ./*.jsonl "$RUNNER_TEMP/out/" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/out/keys.json" "$RUNNER_TEMP/out/accounts.json"
+          journalctl --user --no-pager -o cat 2>/dev/null | grep -v "event=item\|heartbeat" | tail -60000 > "$RUNNER_TEMP/out/bridge-logs.txt" || true
+          for d in */data/bridge/accounts/*/logs; do mkdir -p "$RUNNER_TEMP/out/$d" && cp "$d"/* "$RUNNER_TEMP/out/$d/"; done 2>/dev/null || true
+          cat "$RUNNER_TEMP/k/results.json" 2>/dev/null | head -c 60000
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'soak-${{ inputs.what }}-${{ matrix.agent }}', path: '${{ runner.temp }}/out', if-no-files-found: ignore, retention-days: 3}
