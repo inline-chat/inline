@@ -60,7 +60,14 @@ export function Avatar(props: {
 }
 
 /** Determinate when `value` is given (0..1), indeterminate otherwise. */
-export function Progress(props: { value?: number; label: string; variant?: "bar" | "spinner"; tone?: "warning" | undefined }) {
+export function Progress(props: {
+  value?: number
+  label: string
+  variant?: "bar" | "spinner"
+  tone?: "warning" | undefined
+  /** A spinner in the colour of the text around it: on a button, whatever its fill. */
+  inherit?: boolean
+}) {
   const determinate = () => props.value !== undefined
   const value = () => Math.min(1, Math.max(0, props.value ?? 0))
   const percent = () => (determinate() ? Math.round(value() * 100) : undefined)
@@ -86,7 +93,7 @@ export function Progress(props: { value?: number; label: string; variant?: "bar"
         aria-valuemin={determinate() ? 0 : undefined}
         aria-valuemax={determinate() ? 100 : undefined}
         aria-valuenow={percent()}
-        {...stylex.attrs(styles.spinner)}
+        {...sx(styles.spinner, props.inherit && styles.spinnerInherit)}
       />
     </Show>
   )
@@ -171,6 +178,10 @@ const styles = stylex.create({
     animationDuration: "0.8s",
     animationIterationCount: "infinite",
     animationTimingFunction: "linear",
+  },
+  spinnerInherit: {
+    borderColor: "color-mix(in srgb, currentColor 25%, transparent)",
+    borderTopColor: "currentColor",
   },
 })
 

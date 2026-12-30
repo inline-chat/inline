@@ -80,7 +80,7 @@ function ActionButton(props: { button: ButtonModel; ctx: RowContent; reasons: Re
           }}
           {...sx(...look(), !props.ctx.env.handlers.onAction && styles.disabled)}
         >
-          {pending() && <Progress variant="spinner" label="Waiting for the bot" />}
+          {pending() && <Progress variant="spinner" inherit label="Waiting for the bot" />}
           <Label button={props.button} grow={props.grow} />
         </button>
       }

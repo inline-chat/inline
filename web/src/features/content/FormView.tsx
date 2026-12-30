@@ -94,7 +94,7 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
           aria-disabled={done() ? "true" : undefined}
           style={done() && styles.off}
         >
-          {sending() && <Progress variant="spinner" label="Sending" />}
+          {sending() && <Progress variant="spinner" inherit label="Sending" />}
           {formButtonLabel(props.block, session())}
         </Button>
         <Show when={error() ?? lock()}>
