@@ -510,11 +510,13 @@ export class SessionActions {
     return (await sent).status === "accepted"
   }
 
-  /** A folder with this chat in it, where the chat is. The server names it. */
+  /** A folder with this chat in it, where the chat is, or on top for one from another folder. The server names it. */
   createFolderWith(item: Pick<SidebarItem, "chatId" | "dialogId">): void {
-    const { order, pinnedOrder } = this.#options.client.store.row("dialog", item.dialogId).peek() ?? {}
-    // An order that is still on its way is no place.
-    const place = order && !order.startsWith("~") ? { order, ...(pinnedOrder ? { pinnedOrder } : {}) } : undefined
+    const { order, pinned, pinnedOrder, folderId } = this.#options.client.store.row("dialog", item.dialogId).peek() ?? {}
+    // An order that is still on its way is no place, nor is one between the chats of a folder.
+    const known = order && !order.startsWith("~") && folderId === undefined
+    // A chat keeps its place among the pinned when it is unpinned.
+    const place = known ? { order, ...(pinned && pinnedOrder ? { pinnedOrder } : {}) } : undefined
     void this.#dialogIntent({ kind: "createFolder", chatIds: [item.chatId], ...(place ? { place } : {}) }, "create the folder")
   }
 

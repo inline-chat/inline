@@ -654,6 +654,21 @@ describe("folders in the sidebar", () => {
     expect(s.intents().at(-1)).toEqual({ kind: "moveDialog", chatId: cid(2), pinned: false, after: { folderId: "9" }, before: { folderId: "8" } })
   })
 
+  it("makes a folder where the chat stands: not among the pinned for one that was pinned once, nor inside the folder it is in", async () => {
+    const s = await inbox()
+    const made = () => s.intents().at(-1)
+    s.endpoint.patch({ rows: upserts(dialogRow(5, { order: "d", pinnedOrder: "a" })) })
+    await s.flush()
+    s.run(s.chat(5), "newFolder")
+    expect(made()).toEqual({ kind: "createFolder", chatIds: [cid(5)], place: { order: "d" } })
+    s.endpoint.patch({ rows: upserts(dialogRow(5, { order: "d", pinned: true, pinnedOrder: "a" })) })
+    await s.flush()
+    s.run(s.chat(5), "newFolder")
+    expect(made()).toEqual({ kind: "createFolder", chatIds: [cid(5)], place: { order: "d", pinnedOrder: "a" } })
+    s.run(s.chat(2), "newFolder")
+    expect(made()).toEqual({ kind: "createFolder", chatIds: [cid(2)] })
+  })
+
   it("has a folder's own menu", async () => {
     const s = await inbox()
     expect(labels(s.folder(9))).toEqual(["Pin", "-", "Mark All as Read", "-", "Ungroup (Keep Chats)", "Close Folder and Chats"])
