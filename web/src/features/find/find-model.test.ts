@@ -385,7 +385,11 @@ describe("FindInChatModel: states", () => {
     await answerFind([], { indexComplete: false })
     expect(model.state.get()).toBe("indexIncomplete")
     expect(model.indexComplete.get()).toBe(false)
+    // The list says it; the counter does once the list is hidden.
+    expect(model.counterText.get()).toBeUndefined()
+    model.setShowsResults(false)
     expect(model.counterText.get()).toBe("No results")
+    model.setShowsResults(true)
     search("release")
     await answerFind([hit(3)], { indexComplete: false })
     expect(model.state.get()).toBe("results")

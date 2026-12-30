@@ -127,7 +127,7 @@ describe("QuickSearchPalette", () => {
     expect(model.query.peek()).toBe("a")
   })
 
-  it("says that messages were searched on this device, and nothing about messages when they were not", async () => {
+  it("says that nothing was found, and that messages were searched on this device when they were", async () => {
     const { model } = await opened()
     // No space on screen: no Create row for what nothing matches.
     const status = async (query: string) => {
@@ -137,10 +137,10 @@ describe("QuickSearchPalette", () => {
         expect(model.isLoading.peek()).toBe(false)
       })
       expect(options()).toHaveLength(0)
-      return mounted!.container.querySelector("[role=status]")?.textContent
+      return [...mounted!.container.querySelector("[role=status]")!.children].map((line) => line.textContent)
     }
-    expect(await status("zzqxzzqx")).toBe("Searched messages on this device")
-    expect(await status("ж")).toBe("No results found")
+    expect(await status("zzqxzzqx")).toEqual(["No results", "Only messages on this device were searched"])
+    expect(await status("ж")).toEqual(["No results"])
   })
 
   it("brings the active row into view when the arrows take it past the edge", async () => {

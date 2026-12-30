@@ -162,7 +162,7 @@ function Panel(props: { controller: FindBarController }) {
     <Show
       when={hits().length > 0}
       fallback={
-        <div {...stylex.attrs(styles.panel, styles.panelEmpty)}>
+        <div role="status" {...stylex.attrs(styles.panel, styles.panelEmpty)}>
           <EmptyState state={model().state.get()} onRetry={() => model().retry()} />
         </div>
       }

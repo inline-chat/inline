@@ -236,17 +236,21 @@ function Status(props: { commands: boolean; empty: QuickSearchEmptyState; hasIte
   const emptyText = () => {
     if (props.empty === "error") return "Failed to load"
     if (props.empty === "blank") return props.commands ? "Type to search chats, people and commands" : "Type to search chats and people"
-    // Older messages can be on the server only: nothing found here is not "no results".
-    return props.messages.status === "done" ? "Searched messages on this device" : "No results found"
+    return "No results"
   }
+  // Older messages can be on the server only.
+  const deviceOnly = () => props.empty === "noResults" && props.messages.status === "done"
   return (
     <Switch>
       <Match when={!props.hasItems && props.empty === "loading"}>
         <Searching />
       </Match>
       <Match when={!props.hasItems}>
-        <div role="status" {...stylex.attrs(styles.statusRow)}>
-          {emptyText()}
+        <div role="status">
+          <div {...stylex.attrs(styles.statusRow)}>{emptyText()}</div>
+          <Show when={deviceOnly()}>
+            <div {...stylex.attrs(styles.statusNote)}>Only messages on this device were searched</div>
+          </Show>
         </div>
       </Match>
       <Match when={props.hasItems}>
@@ -571,6 +575,7 @@ const styles = stylex.create({
     opacity: 0.8,
   },
   searching: { opacity: 0.9 },
+  statusNote: { paddingInline: space.xs, color: color.secondaryLabel, fontSize: font.sizeSubheadline },
   footer: {
     // They are all about keys.
     display: { default: "flex", [TOUCH]: "none" },

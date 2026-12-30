@@ -293,7 +293,8 @@ export class FindInChatModel {
     this.counterText = computed(() => {
       const state = this.state.get()
       if (state === "idle" || state === "searching") return undefined
-      if (state !== "results") return state === "error" ? undefined : "No results"
+      // The list says it under the field while it shows.
+      if (state !== "results") return state === "error" || this.#showsResults.get() ? undefined : "No results"
       const total = this.total.get()
       if (!total) return undefined
       const position = this.position.get()
