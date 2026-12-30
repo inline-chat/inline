@@ -56,6 +56,15 @@ describe("Reply in Thread in a message's menu", () => {
     expect(shown).toEqual(beside ? [parent, thread] : [thread])
     shell.dispose()
   })
+
+  it("opens it in place on a phone, which shows one pane: Back goes to the chat", () => {
+    const { session, shell } = setup(undefined, { threadsInSidePane: () => true })
+    shell.narrow.set(true)
+    session.workspace.open({ kind: "chat", chatId: toChatId("5") })
+    void session.actions.replyInThread({ chatId: "5", messageId: "1", rowId: "5:1", row: { replies: { chatId: "6" } } } as never)
+    expect(session.workspace.panes.peek()).toHaveLength(1)
+    shell.dispose()
+  })
 })
 
 describe("ShellModel", () => {
@@ -329,19 +338,11 @@ describe("ShellModel", () => {
     for (const [name, open] of entryPoints) {
       open()
       expect(s.shell.narrowShowsList.peek(), name).toBe(false)
-      s.shell.toggleSidebar()
+      s.session.registry.run(navigationCommandIds.focusSidebar)
       expect(s.shell.narrowShowsList.peek(), name).toBe(true)
       open()
       expect(s.shell.narrowShowsList.peek(), `${name}, again`).toBe(false)
     }
-    // Behind the list: not something the user asked to see.
-    s.shell.toggleSidebar()
-    workspace.open(message, { focus: false })
-    expect(s.shell.narrowShowsList.peek()).toBe(true)
-    // The shell lets go of the workspace with everything else.
-    s.shell.dispose()
-    workspace.open(message)
-    expect(s.shell.narrowShowsList.peek()).toBe(true)
   })
 
   it("has nothing to show instead of the list while nothing is open, on a phone", () => {
@@ -393,7 +394,11 @@ describe("ShellModel", () => {
     open({ kind: "archived" })
     expect(sidebar.mode.peek()).toBe("archived")
     expect(searches).toEqual(["launch", "closed"])
+    // On a phone the list is a place of its own.
     expect(s.shell.narrowShowsList.peek()).toBe(true)
+    s.shell.narrow.set(false)
+    open(chat)
+    open({ kind: "archived" })
     expect(workspace.focusedDestination.peek()).toEqual(chat)
     open({ kind: "newThread" })
     expect(workspace.focusedDestination.peek()).toEqual({ kind: "newThread" })

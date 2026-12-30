@@ -543,6 +543,11 @@ export class AccountSession {
     return this.#history ? this.#history.backTo(entryId) : workspace.goToEntry(workspace.focusedPaneId.peek(), entryId)
   }
 
+  /** Whether the browser's Back stays in the app. */
+  get browserHasEarlier(): boolean {
+    return this.#history?.hasEarlier() ?? false
+  }
+
   /** Connect the view callbacks. Returns a function that disconnects them. */
   attachView(hooks: SessionViewHooks): () => void {
     this.#view = hooks

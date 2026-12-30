@@ -44,8 +44,8 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
       <TitleStrip
         tone="sidebar"
         leading={
-          // On a phone with nothing open there is no chat to show.
-          <Show when={!props.shell.narrow.get() || props.shell.session.workspace.focusedDestination.get().kind !== "empty"}>
+          // On a phone there is no chat beside the list.
+          <Show when={!props.shell.narrow.get()}>
             <SidebarToggle shell={props.shell} />
           </Show>
         }
@@ -84,17 +84,24 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
   )
 }
 
+/** The sidebar's button; on a phone, the way back. */
 export function SidebarToggle(props: { shell: ShellModel }) {
   const collapsed = () => props.shell.sidebarCollapsed.get()
-  const narrow = () => props.shell.narrow.get()
   return (
-    <IconButton
-      label={narrow() ? (collapsed() ? "Back to Chats" : "Show Chat") : collapsed() ? "Show Sidebar" : "Hide Sidebar"}
-      icon={narrow() && collapsed() ? <BackIcon /> : <SidebarIcon />}
-      size="small"
-      aria-expanded={collapsed() ? "false" : "true"}
-      onClick={() => props.shell.toggleSidebar()}
-    />
+    <Show
+      when={props.shell.narrow.get()}
+      fallback={
+        <IconButton
+          label={collapsed() ? "Show Sidebar" : "Hide Sidebar"}
+          icon={<SidebarIcon />}
+          size="small"
+          aria-expanded={collapsed() ? "false" : "true"}
+          onClick={() => props.shell.toggleSidebar()}
+        />
+      }
+    >
+      <IconButton label={props.shell.backShowsList.get() ? "Back to Chats" : "Back"} icon={<BackIcon />} size="small" onClick={() => props.shell.toggleSidebar()} />
+    </Show>
   )
 }
 

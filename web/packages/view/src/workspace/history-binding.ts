@@ -42,10 +42,12 @@
  *    the photo viewer) closes that and stays (`closeOnTop`): the browser is
  *    taken back to where it was.
  *
- * The app never adds entries the user did not cause (no guard entries), so
+ * The app adds no entries the user did not cause (no guard entries), so
  * browser Back leaves the app only from the first entry of the app's own
  * session history, which is what a user expects. Browsers also skip entries
- * pushed without a user gesture, which rules out guard tricks anyway.
+ * pushed without a user gesture, which rules out guard tricks anyway. The one
+ * exception is a real place: on a phone the chat list goes under a chat that
+ * was opened by its address (`ShellModel`, which asks `hasEarlier` first).
  */
 
 import type { Destination } from "./destination"
@@ -83,6 +85,8 @@ export type HistoryBinding = {
   forward(): boolean
   /** Take the focused pane back to an earlier entry, over all those between: leaving Settings from one of its pages. */
   backTo(entry: EntryId): boolean
+  /** Whether this tab's history has an entry of the app before the current one, also from before a reload. */
+  hasEarlier(): boolean
   dispose(): void
 }
 
@@ -375,6 +379,7 @@ export const bindWorkspaceToHistory = (
     back: () => stepTo(-1),
     forward: () => stepTo(1),
     backTo,
+    hasEarlier: () => currentSeq !== undefined && [...known.keys()].some((seq) => seq < currentSeq!),
     dispose: () => {
       cancelTimeout?.()
       unsubscribeWorkspace()

@@ -16,10 +16,11 @@
  */
 
 import type { ChatID } from "@inline/ids"
-import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+import { batch, computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { SplitViewController, ToastQueue, type SplitViewState } from "@inline/ui"
 import {
   closePageCommand,
+  emptyDestination,
   isEmptyField,
   navigationCommandIds,
   type Destination,
@@ -99,6 +100,17 @@ export const isPage = (destination: Destination): boolean => pageKinds.has(desti
 
 /** Pages that keep their form for the session (`page-forms.ts`): Escape leaves them from a field with text too. */
 const keptFormKinds: ReadonlySet<DestinationKind> = new Set(["newThread", "createSpace"])
+
+/** The chat whose messages a destination shows. */
+const shownChat = (destination: Destination | undefined): ChatID | undefined =>
+  destination && paneViewKind(destination) === "chat" ? destinationChatId(destination) : undefined
+
+/** Whether a page belongs to what was there before it: Back leads there, not to the list. */
+const openedFrom = (destination: Destination, before: Destination): boolean => {
+  if (before.kind === "empty") return false
+  if (destination.kind === "thread") return destination.parentChatId === destinationChatId(before)
+  return isPage(destination) || destination.kind === "space" || (paneViewKind(before) === "chat" && shownChat(destination) === shownChat(before))
+}
 
 /** Whether a field of the form has another text than it came with. */
 const typedIn = (form: HTMLFormElement | null | undefined): boolean =>
@@ -229,8 +241,6 @@ export class ShellModel {
   /** What is typed while Quick Search loads for a Mod+K. */
   #quickSearchTyping: HeldTyping | undefined
   #sidebar: HTMLElement | null = null
-  /** On a phone: Settings was opened from the list, which is where leaving it goes. */
-  #settingsFromList = true
   /** Focus was last in a composer: the user was typing a message. */
   #wasInComposer = false
   #disposed = false
@@ -259,8 +269,17 @@ export class ShellModel {
       },
     })
     const splitCollapsed = this.split.isCollapsed(SIDEBAR_PANE)
+    this.narrowShowsList = computed(() => this.session.workspace.focusedDestination.get().kind === "empty")
     // One column below `NARROW_WIDTH`: the list or the chat. "Collapsed" then means the chat is showing.
     this.sidebarCollapsed = computed(() => (this.narrow.get() ? !this.narrowShowsList.get() : splitCollapsed.get()))
+    this.#backTarget = computed(() => {
+      const { entries, index } = this.session.workspace.focusedPane.get()
+      const shown = shownChat(entries[index]?.destination)
+      return entries.slice(0, index).findLast(({ destination }) => shown === undefined || shownChat(destination) !== shown)
+    })
+    this.backShowsList = computed(
+      () => (this.#backTarget.get()?.destination.kind ?? (this.session.workspace.canClosePane.get() ? undefined : "empty")) === "empty",
+    )
     // In the corner of the message list above the composer (each chat pane attaches `toasts.container`).
     this.toasts = options.toasts ?? new ToastQueue({ label: "Notifications", offset: TOAST_OFFSET })
     this.quickSearch = { get: () => this.#quickSearch.get(), peek: () => this.#quickSearch.peek() }
@@ -283,7 +302,8 @@ export class ShellModel {
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
       ...(options.origin !== undefined ? { origin: options.origin } : {}),
       open: (destination, intent) => {
-        const beside = destination.kind === "thread" && options.threadsInSidePane?.()
+        // A phone shows one pane.
+        const beside = destination.kind === "thread" && !this.narrow.peek() && options.threadsInSidePane?.()
         this.session.workspace.open(destination, { intent: intent ?? (beside ? "otherPane" : "here") })
       },
       renameThread: (chatId) => {
@@ -374,7 +394,6 @@ export class ShellModel {
       this.#detach.push(followMediaSession(this.nowPlaying, item, mediaSession))
     }
 
-    let wasSettings = this.settingsOpen.peek()
     this.#detach.push(
       // Signing out, or the data cannot be used: what plays has no controls there.
       effect(() => {
@@ -406,29 +425,16 @@ export class ShellModel {
       ...(options.document
         ? [listenTypeAnywhere(options.document, () => (this.activeComposer() as ComposerModel | undefined) ?? null)]
         : []),
-      // The narrow layout follows the focused destination: a chat shows the chat, nothing shows the list.
-      options.session.workspace.subscribe((change) => {
+      options.session.workspace.subscribe(() => {
         const destination = options.session.workspace.focusedDestination.peek()
-        const settings = destination.kind === "settings"
-        const left = wasSettings && !settings
-        if (settings && !wasSettings) this.#settingsFromList = this.narrowShowsList.peek()
-        wasSettings = settings
-        // Something opened from Settings shows; leaving it goes back to where it was opened.
-        this.narrowShowsList.set(destination.kind === "empty" || (left && change.kind !== "push" && this.#settingsFromList))
         this.#clearSettingsBehind()
         this.#leaveListAddress(destination)
         // Gone before the title field came: opening that chat info later is not a rename.
         if (destination.kind !== "chatInfo" || destination.chatId !== this.renaming.peek()) this.renaming.set(undefined)
       }),
-      // Opening what the pane already shows changes nothing, but on a phone the list may cover it.
-      options.session.workspace.onOpened((opened) => {
-        if (opened.focused) this.narrowShowsList.set(options.session.workspace.focusedDestination.peek().kind === "empty")
-      }),
       options.session.registry.register(
         closePageCommand({
-          enabled: computed(
-            () => isPage(options.session.workspace.focusedDestination.get()) && !(this.narrow.get() && this.narrowShowsList.get()),
-          ),
+          enabled: computed(() => isPage(options.session.workspace.focusedDestination.get())),
           leavesField: (field) => this.#escapeLeavesField(field),
           run: () => this.#escapePage(),
         }),
@@ -453,6 +459,9 @@ export class ShellModel {
     this.#clearSettingsBehind()
     // The address the app was opened at.
     this.#leaveListAddress(this.session.workspace.focusedDestination.peek())
+    // After a reload the list is there already.
+    const shown = this.session.workspace.currentEntry()
+    if (shown && this.narrow.peek() && !this.narrowShowsList.peek() && !this.session.browserHasEarlier) this.#putListBeneath([shown])
   }
 
   /**
@@ -481,7 +490,7 @@ export class ShellModel {
     if (destination.kind !== "search") this.#quickSearch.peek()?.close()
     const page = this.#pageOf(destination)
     if (page.kind !== "empty") this.session.workspace.open(page)
-    else if (destination.kind === "allChats" || destination.kind === "archived") this.narrowShowsList.set(true)
+    else if ((destination.kind === "allChats" || destination.kind === "archived") && this.narrow.peek()) this.#showList()
   }
 
   #watchComposerFocus(doc: Document): () => void {
@@ -561,12 +570,57 @@ export class ShellModel {
 
   #watchWidth(view: Window): () => void {
     const query = view.matchMedia(`(max-width: ${NARROW_WIDTH}px)`)
-    const update = () => this.narrow.set(query.matches)
-    update()
-    this.narrowShowsList.set(this.session.workspace.focusedDestination.peek().kind === "empty")
+    const update = () => {
+      if (query.matches && !this.narrowShowsList.peek()) {
+        const chain = this.#shownChain()
+        if (this.#entryBefore(chain[0]!)?.destination.kind !== "empty") this.#putListBeneath(chain)
+      }
+      this.narrow.set(query.matches)
+    }
+    this.narrow.set(query.matches)
     query.addEventListener("change", update)
     return () => query.removeEventListener("change", update)
   }
+
+  /** What the focused pane shows, after the chat it was opened from, if it was: a chat's thread or Chat Info, a page. */
+  #shownChain(): readonly HistoryEntry[] {
+    const { entries, index } = this.session.workspace.focusedPane.peek()
+    let first = index
+    while (first > 0 && openedFrom(entries[first]!.destination, entries[first - 1]!.destination)) first--
+    return entries.slice(first, index + 1)
+  }
+
+  /** On a phone the list is a place of its own, and a chat is opened from it: Back goes there, however the chat was reached. */
+  #putListBeneath(chain: readonly HistoryEntry[]): void {
+    const { workspace } = this.session
+    const pane = workspace.focusedPane.peek()
+    const before = this.#entryBefore(chain[0]!)
+    batch(() => {
+      if (before?.destination.kind === "empty") workspace.goToEntry(pane.id, before.id)
+      else workspace.replace(emptyDestination)
+      for (const { destination } of chain) workspace.open(destination)
+    })
+  }
+
+  #entryBefore(entry: HistoryEntry): HistoryEntry | undefined {
+    const { entries } = this.session.workspace.focusedPane.peek()
+    return entries[entries.indexOf(entry) - 1]
+  }
+
+  /** On a phone: to the list, over what was opened since. */
+  #showList(): void {
+    const { workspace } = this.session
+    const pane = workspace.focusedPane.peek()
+    if (this.narrowShowsList.peek()) return
+    const list = pane.entries.slice(0, pane.index).findLast((entry) => entry.destination.kind === "empty")
+    if (list) this.session.backTo(list.id)
+    else workspace.replace(emptyDestination)
+  }
+
+  /** Where a phone's arrow goes: what the pane showed before, as Back does, but not another place in the same chat. */
+  readonly #backTarget: ReadSignal<HistoryEntry | undefined>
+  /** The phone's arrow leads to the list. */
+  readonly backShowsList: ReadSignal<boolean>
 
   /** Ref callback for the sidebar column. */
   readonly sidebarElement = (element: HTMLElement): (() => void) => {
@@ -734,7 +788,7 @@ export class ShellModel {
     if (this.settingsOpen.peek()) return this.#paneFrames.get(this.session.workspace.focusedPaneId.peek())?.() ?? false
     if (this.sidebarCollapsed.peek()) {
       // The narrow layout has its own switch: the wide layout's saved collapse stays as it is.
-      if (this.narrow.peek()) this.narrowShowsList.set(true)
+      if (this.narrow.peek()) this.#showList()
       else this.split.setCollapsed(SIDEBAR_PANE, false)
       const nextFrame = this.#options.nextFrame ?? ((fn: () => void) => void Promise.resolve().then(fn))
       nextFrame(() => this.#focusSidebarNow())
@@ -745,8 +799,8 @@ export class ShellModel {
 
   /** True below `NARROW_WIDTH` (a phone): one column, the list or the chat. */
   readonly narrow = signal(false)
-  /** In the narrow layout: the list shows (else the chat). */
-  readonly narrowShowsList = signal(true)
+  /** In the narrow layout: the list shows, as nothing is open (else the chat). */
+  readonly narrowShowsList: ReadSignal<boolean>
   /** The thread being renamed: its title field, in chat info, takes focus and clears this. */
   readonly renaming = signal<ChatID | undefined>(undefined)
 
@@ -755,7 +809,10 @@ export class ShellModel {
     if (this.settingsOpen.peek()) return
     if (this.narrow.peek()) {
       // With nothing open there is no chat to show instead of the list.
-      this.narrowShowsList.set(!this.narrowShowsList.peek() || this.session.workspace.focusedDestination.peek().kind === "empty")
+      if (this.narrowShowsList.peek()) return
+      const target = this.#backTarget.peek()
+      if (target) this.session.backTo(target.id)
+      else if (!this.session.workspace.closePane()) this.session.workspace.replace(emptyDestination)
       return
     }
     const willCollapse = !this.sidebarCollapsed.peek()

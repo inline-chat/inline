@@ -5,7 +5,7 @@ import { chatId, spaceId, userId as toUserId } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { createManualClock, ToastQueue } from "@inline/ui"
-import { KeyboardDispatcher, navigationCommandIds, type Destination, type OpenIntent } from "@inline/view"
+import { bindWorkspaceToHistory, createMemoryHistory, KeyboardDispatcher, navigationCommandIds, type Destination, type OpenIntent } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
 import { Show } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -263,7 +263,7 @@ describe("Escape on a page", () => {
     expect(shown()).toEqual(chat("5"))
   })
 
-  it("does nothing while composing, under an open dialog, after another handler, or with the list showing on a phone", () => {
+  it("does nothing while composing, under an open dialog or after another handler", () => {
     show()
     open(chat("5"))
     open({ kind: "settings" })
@@ -277,11 +277,6 @@ describe("Escape on a page", () => {
     document.addEventListener("keydown", taken)
     escape()
     document.removeEventListener("keydown", taken)
-    update(() => {
-      shell.narrow.set(true)
-      shell.narrowShowsList.set(true)
-    })
-    escape()
     expect(shown()).toEqual({ kind: "settings" })
   })
 })
@@ -304,10 +299,7 @@ describe("the strip's Back", () => {
     const labels = () => [...document.querySelectorAll("header button")].map((button) => button.getAttribute("aria-label"))
     expect(labels()).toEqual(["Show Sidebar", "Back"])
     update(() => shell.toggleSidebar())
-    update(() => {
-      shell.narrow.set(true)
-      shell.narrowShowsList.set(false)
-    })
+    update(() => shell.narrow.set(true))
     expect(labels()).toEqual(["Back to Chats"])
   })
 })
@@ -588,10 +580,7 @@ describe("focus after leaving a page", () => {
     show()
     open(chat("5"))
     open({ kind: "createSpace" })
-    update(() => {
-      shell.narrow.set(narrow)
-      shell.narrowShowsList.set(false)
-    })
+    update(() => shell.narrow.set(narrow))
     escape()
     shell.registerComposer(session.workspace.focusedPaneId.peek(), { focus: () => (calls.push("composer"), true), focused: signal(false) })
     await Promise.resolve()
@@ -757,11 +746,110 @@ describe("Settings", () => {
     open(settings())
     escape()
     expect(shown()).toEqual(chat("5"))
-    expect(shell.narrowShowsList.peek()).toBe(false)
     update(() => shell.toggleSidebar())
     open(settings())
-    expect(shell.narrowShowsList.peek()).toBe(false)
     escape()
     expect(shell.narrowShowsList.peek()).toBe(true)
+  })
+})
+
+describe("the phone's list, chat and Back", () => {
+  let width: { matches: boolean; change(): void }
+  /** The window as opened at `address`: the browser's history, and a shell for a phone or not. */
+  const openAt = (address: string, phone = true, history = createMemoryHistory(address), memory?: unknown) => {
+    const binding = bindWorkspaceToHistory(session.workspace, history, { memory: { read: () => memory, write: (value) => (memory = value) } })
+    session.setHistory(binding)
+    shell.dispose()
+    const listeners = new Set<() => void>()
+    width = { matches: phone, change: () => update(() => listeners.forEach((listener) => listener())) }
+    vi.stubGlobal("matchMedia", () => ({
+      get matches() {
+        return width.matches
+      },
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    }))
+    shell = new ShellModel({
+      runtime: { storage: memoryStorage(), attachShell: (attached) => ((hooks = attached), () => {}) },
+      session,
+      document,
+      toasts: new ToastQueue({ clock: createManualClock() }),
+      nextFrame: (fn) => void fn(),
+    })
+    return { history, paths: () => history.entries().map((entry) => entry.path), memory: () => memory, binding }
+  }
+  const arrow = () => update(() => shell.toggleSidebar())
+  const list = () => shell.narrowShowsList.peek()
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("the arrow and the browser's Back do the same: the list is a place of its own", () => {
+    const { history, paths } = openAt("/")
+    expect(list()).toBe(true)
+    open(chat("5"))
+    arrow()
+    expect([list(), history.current().path, history.index()]).toEqual([true, "/", 0])
+    open(chat("6"))
+    expect(list()).toBe(false)
+    history.back()
+    expect([list(), shown(), paths()]).toEqual([true, { kind: "empty" }, ["/", "/c/6"]])
+  })
+
+  it("a chat opened by its address has the list under it once, also after a reload", () => {
+    const { history, paths, memory, binding } = openAt("/c/5")
+    expect([shown(), paths(), history.index()]).toEqual([chat("5"), ["/", "/c/5"], 1])
+    binding.dispose()
+    const again = openAt("/c/5", true, history, memory())
+    expect(again.paths()).toEqual(["/", "/c/5"])
+    history.back()
+    expect(list()).toBe(true)
+  })
+
+  it("a window that becomes narrow has the list under its chat, one time however often it turns", () => {
+    const { paths } = openAt("/c/5", false)
+    open(chat("6"))
+    for (const matches of [true, false, true]) {
+      width.matches = matches
+      width.change()
+    }
+    expect([shown(), paths()]).toEqual([chat("6"), ["/c/5", "/", "/c/6"]])
+    arrow()
+    expect(list()).toBe(true)
+  })
+
+  it("a window that becomes narrow over Settings or Chat Info keeps the chat they were opened from", () => {
+    const { paths } = openAt("/c/5", false)
+    open(chat("6"))
+    open({ kind: "settings" })
+    width.matches = true
+    width.change()
+    expect(paths()).toEqual(["/c/5", "/c/6", "/", "/c/6", "/settings"])
+    update(() => shell.leavePage())
+    expect(shown()).toEqual(chat("6"))
+    arrow()
+    expect(list()).toBe(true)
+  })
+
+  it("the arrow of a thread, a profile or Chat Info goes to the chat it was opened from, over places in one chat", () => {
+    const { history } = openAt("/")
+    const toList = () => shell.backShowsList.peek()
+    open(chat("5"))
+    expect(toList()).toBe(true)
+    open({ kind: "thread", parentChatId: chatId("5"), threadId: chatId("6") })
+    open({ kind: "message", chatId: chatId("6"), messageId: "3" as never })
+    expect(toList()).toBe(false)
+    arrow()
+    expect(shown()).toEqual(chat("5"))
+    open({ kind: "chatInfo", chatId: chatId("5") })
+    arrow()
+    expect([shown(), history.index()]).toEqual([chat("5"), 1])
+    arrow()
+    expect([list(), history.index()]).toEqual([true, 0])
+  })
+
+  it("a pane beside another is closed by the arrow, which shows the other", () => {
+    openAt("/c/5")
+    update(() => void session.workspace.open(chat("6"), { intent: "newPane" }))
+    arrow()
+    expect([shown(), session.workspace.panes.peek()].map((value) => (Array.isArray(value) ? value.length : value))).toEqual([chat("5"), 1])
   })
 })
