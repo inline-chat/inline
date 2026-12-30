@@ -270,6 +270,10 @@ export class ShellModel {
     })
     const splitCollapsed = this.split.isCollapsed(SIDEBAR_PANE)
     this.narrowShowsList = computed(() => this.session.workspace.focusedDestination.get().kind === "empty")
+    this.sidebarOnly = computed(() => {
+      const shown = this.session.workspace.focusedDestination.get()
+      return this.narrow.get() && (shown.kind === "empty" || (shown.kind === "settings" && shown.page === undefined))
+    })
     // One column below `NARROW_WIDTH`: the list or the chat. "Collapsed" then means the chat is showing.
     this.sidebarCollapsed = computed(() => (this.narrow.get() ? !this.narrowShowsList.get() : splitCollapsed.get()))
     this.#backTarget = computed(() => {
@@ -803,6 +807,8 @@ export class ShellModel {
   readonly narrow = signal(false)
   /** In the narrow layout: the list shows, as nothing is open (else the chat). */
   readonly narrowShowsList: ReadSignal<boolean>
+  /** In the narrow layout: a list in the sidebar's color fills the window, the chats' or that of Settings' pages. */
+  readonly sidebarOnly: ReadSignal<boolean>
   /** The thread being renamed: its title field, in chat info, takes focus and clears this. */
   readonly renaming = signal<ChatID | undefined>(undefined)
 

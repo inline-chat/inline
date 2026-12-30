@@ -345,6 +345,21 @@ describe("ShellModel", () => {
     }
   })
 
+  it("knows when a list in the sidebar's color fills a phone's window: the chats, or the pages of Settings", () => {
+    const s = setup()
+    const { workspace } = s.session
+    expect(s.shell.sidebarOnly.peek()).toBe(false)
+    s.shell.narrow.set(true)
+    expect(s.shell.sidebarOnly.peek()).toBe(true)
+    workspace.open({ kind: "settings" })
+    expect(s.shell.sidebarOnly.peek()).toBe(true)
+    workspace.open({ kind: "settings", page: "privacy" })
+    expect(s.shell.sidebarOnly.peek()).toBe(false)
+    workspace.open({ kind: "chat", chatId: toChatId("5") })
+    expect(s.shell.sidebarOnly.peek()).toBe(false)
+    s.shell.dispose()
+  })
+
   it("has nothing to show instead of the list while nothing is open, on a phone", () => {
     const s = setup()
     s.shell.narrow.set(true)

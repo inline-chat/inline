@@ -73,7 +73,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
   })
   createModel(() => {
     const { sidebarOnly } = props.services.appearance
-    const stop = effect(() => sidebarOnly.set(shell.narrow.get() && shell.narrowShowsList.get()))
+    const stop = effect(() => sidebarOnly.set(shell.sidebarOnly.get()))
     return {
       dispose() {
         stop()
@@ -107,7 +107,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
   // The sidebar, or the list of Settings, is at the window's edge and goes on under a notch there.
   const sidebarAtEdge = () => !narrow() && (shell.settingsOpen.get() || !shell.sidebarCollapsed.get())
   return (
-    <div ref={attach(marker)} {...sx(styles.window, sidebarAtEdge() && styles.sidebarAtEdge)}>
+    <div ref={attach(marker)} {...sx(styles.window, sidebarAtEdge() && styles.sidebarAtEdge, shell.sidebarOnly.get() && styles.sidebarOnly)}>
       <Show when={!signingOut()} fallback={<StatusScreen services={props.services} screen="signingOut" />}>
         <Switch fallback={<WideLayout services={props.services} shell={shell} />}>
           {/* The whole window, without the chats' sidebar. A status screen comes first, as over a chat. */}
@@ -217,6 +217,7 @@ const styles = stylex.create({
       ":dir(rtl)": `linear-gradient(to left, ${color.sidebarBackground} ${covered.right}, transparent 0)`,
     },
   },
+  sidebarOnly: { backgroundColor: color.sidebarBackground },
   split: {
     blockSize: "100%",
   },
