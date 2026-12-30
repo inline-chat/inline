@@ -39,6 +39,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case chatIcon
   case sidebarTint
   case messageStyle
+  case chatBackground
   case preferredSkinTone
   case unreadBadgeStyle
   case compactToolbar
@@ -101,7 +102,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case updateChannel
 #endif
 
-  // Experimental
+  // Lab
   case newThreadAgentPicker
   case sidebarAgentRowNewThread
   case inlineMathAttachments
@@ -147,7 +148,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
          .translationMode, .translationLanguage, .readableLanguages,
          .openReplyThreadsInSidePane, .openChatsCleanup, .developerMode:
       .general
-    case .appearance, .theme, .sidebarItemSize, .sidebarActiveItemStyle, .chatIcon, .sidebarTint, .messageStyle, .preferredSkinTone,
+    case .appearance, .theme, .sidebarItemSize, .sidebarActiveItemStyle, .chatIcon, .sidebarTint, .messageStyle, .chatBackground, .preferredSkinTone,
          .unreadBadgeStyle, .compactToolbar, .centeredChats, .fonts, .fontSize,
          .lineSpacing, .fallbackFont, .codeFont:
       .appearance
@@ -213,6 +214,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .sidebarActiveItemStyle: "Active Item Style"
     case .sidebarTint: "Sidebar Tint"
     case .messageStyle: "Message Style"
+    case .chatBackground: "Chat Background"
     case .preferredSkinTone: "Preferred Skin Tone"
     case .unreadBadgeStyle: "Unread Badge Style"
     case .compactToolbar: "Compact Toolbar"
@@ -296,7 +298,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .openChatsCleanup: "Sidebar"
     case .appearance, .theme: "Appearance"
     case .sidebarItemSize, .sidebarActiveItemStyle, .chatIcon, .sidebarTint: "Sidebar"
-    case .messageStyle: "Messages"
+    case .messageStyle, .chatBackground: "Messages"
     case .preferredSkinTone: "Emoji"
     case .unreadBadgeStyle: "Badges"
     case .compactToolbar: "Toolbar"
@@ -369,6 +371,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .sidebarActiveItemStyle: ["selected", "highlight", "glass", "solid", "gray", "dia"]
     case .sidebarTint: ["glass", "translucent", "color"]
     case .messageStyle: ["bubbles", "layout"]
+    case .chatBackground: ["wallpaper", "photo", "pattern", "doodles", "gradient", "color"]
     case .preferredSkinTone: ["emoji"]
     case .unreadBadgeStyle: ["count", "dot", "unread"]
     case .compactToolbar: ["titlebar", "height"]
@@ -463,7 +466,8 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
           SettingsSearchEntry(
             id: item,
             title: String(localized: item.title),
-            keywords: item.keywords,
+            // The page's name before it was Lab.
+            keywords: item.keywords + (category == .experimental ? ["experimental"] : []),
             context: [String(localized: item.section), category.title]
           )
         }

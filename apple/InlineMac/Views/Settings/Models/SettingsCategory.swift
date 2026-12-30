@@ -73,7 +73,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     case .privacy:
       return String(localized: "Privacy")
     case .experimental:
-      return String(localized: "Experimental")
+      return String(localized: "Lab")
     case .debug:
       return String(localized: "Debug")
     }

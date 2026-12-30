@@ -6,6 +6,7 @@ import InlineMacUI
 import InlineMessageLayout
 import InlineUI
 import Logger
+import MacTheme
 import Observation
 import TextProcessing
 import TimelineAppKit
@@ -3866,6 +3867,7 @@ final class TimelineDatePill: NSView {
   private let label = NSTextField(labelWithString: "")
   private let background: NSView
   private let style: Style
+  private let floating: Bool
   private var dayStart: Date?
   nonisolated override var isFlipped: Bool { true }
 
@@ -3874,6 +3876,7 @@ final class TimelineDatePill: NSView {
   /// list shows it only while it moves.
   init(floating: Bool) {
     style = Self.style
+    self.floating = floating
     if style == .glass, #available(macOS 26.0, *) {
       let glass = NSGlassEffectView()
       glass.style = .regular
@@ -3896,10 +3899,7 @@ final class TimelineDatePill: NSView {
     }
     super.init(frame: .zero)
     wantsLayer = true
-    // Laid out all the same: its frame is where a click on the title lands.
-    background.isHidden = !floating
     label.font = .systemFont(ofSize: Self.fontSize, weight: .medium)
-    label.textColor = Self.titleColor
     label.alignment = .center
     label.lineBreakMode = .byTruncatingTail
     addSubview(background)
@@ -3945,9 +3945,15 @@ final class TimelineDatePill: NSView {
   /// Plain: Telegram's on a plain chat, the chat's own color at 80% with no edge or shadow (Mo, 2026-12-11: "the least
   /// attention grabbing"). On the chat it can't be seen; floating, it veils the messages under the title.
   private func updateColors() {
+    let isOnBackground = ChatBackgroundPreference.isOn
+    // Laid out all the same: its frame is where a click on the title lands. In the list it shows only on a chat
+    // background, where symbols would run through the title.
+    background.isHidden = !floating && !isOnBackground
+    label.textColor = isOnBackground ? .secondaryLabelColor : Self.titleColor
     guard style == .plain, let layer = background.layer else { return }
     effectiveAppearance.performAsCurrentDrawingAppearance {
-      layer.backgroundColor = Theme.windowContentBackgroundColor.withAlphaComponent(0.8).cgColor
+      layer.backgroundColor = isOnBackground
+        ? Theme.chatCapsuleColor.cgColor : Theme.windowContentBackgroundColor.withAlphaComponent(0.8).cgColor
     }
   }
 
@@ -3968,6 +3974,10 @@ final class TimelineDatePill: NSView {
       x: floor(frame.midX - labelWidth / 2), y: floor((Self.height - labelHeight) / 2), width: labelWidth, height: labelHeight
     )
   }
+}
+
+extension TimelineDatePill: AppThemeRefreshable {
+  func refreshAppTheme() { updateColors() }
 }
 
 /// A day row: its pill `pillTop` below the row's top. The floating header takes the pill over at that inset

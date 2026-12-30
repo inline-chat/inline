@@ -287,6 +287,7 @@ extension AppDelegate {
         NewThreadComposeDraftStore(userID: logoutAccountID).clear()
       }
       PeerBotCommandsStore.shared.clear()
+      AppSettings.shared.removeChatBackgroundPhoto()
     }
     ObjectCache.shared.clear()
 

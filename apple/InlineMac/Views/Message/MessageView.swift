@@ -12,6 +12,7 @@ import struct InlineProtocol.MessageEntity
 import InlineMacUI
 import InlineUI
 import Logger
+import MacTheme
 import Nuke
 import NukeUI
 import SwiftUI
@@ -412,29 +413,24 @@ class MessageViewAppKit: NSView {
     let view = MessageBubbleBackgroundView()
     view.cornerRadius = Theme.messageBubbleCornerRadius
     view.backgroundColor = bubbleBackgroundColor
-    let alphas = bubbleGradientOverlayAlphas
-    view.configureContinuousGradient(topAlpha: alphas.top, bottomAlpha: alphas.bottom)
+    view.configureContinuousGradient(bubbleGradient)
     return view
   }()
 
   private lazy var bubbleTailView: MessageBubbleTailView = {
     let view = MessageBubbleTailView()
-    let alphas = bubbleGradientOverlayAlphas
-    view.configureContinuousGradient(topAlpha: alphas.top, bottomAlpha: alphas.bottom)
+    view.configureContinuousGradient(bubbleGradient)
     return view
   }()
 
-  private var bubbleGradientOverlayAlphas: (top: CGFloat, bottom: CGFloat) {
-    Theme.messageBubbleGradientOverlayAlphas(
-      appearance: effectiveAppearance,
-      outgoing: outgoing
-    )
+  private var bubbleGradient: Theme.MessageBubbleGradient {
+    Theme.messageBubbleGradient(appearance: effectiveAppearance, outgoing: outgoing)
   }
 
   private func configureContinuousBubbleGradientLighting() {
-    let alphas = bubbleGradientOverlayAlphas
-    bubbleView.configureContinuousGradient(topAlpha: alphas.top, bottomAlpha: alphas.bottom)
-    bubbleTailView.configureContinuousGradient(topAlpha: alphas.top, bottomAlpha: alphas.bottom)
+    let gradient = bubbleGradient
+    bubbleView.configureContinuousGradient(gradient)
+    bubbleTailView.configureContinuousGradient(gradient)
   }
 
   private var shineEffectView: ShineEffectView?
@@ -2133,15 +2129,19 @@ class MessageViewAppKit: NSView {
     let name = sender.shortDisplayName
     if nameLabel.stringValue != name || nameLabel.superview == nil {
       nameLabel.stringValue = name
-      nameLabel.textColor = NSColor(
-        InitialsCircle.ColorPalette
-          .color(for: UserAvatar.getNameForInitials(user: sender))
-      )
+      nameLabel.textColor = nameColor(of: sender)
     }
     if nameLabel.superview !== self {
       addSubview(nameLabel, positioned: .below, relativeTo: contentView)
       needsLayout = true
     }
+  }
+
+  /// The person's own color, or on a chat background, where that may not read, the color for text on it.
+  private func nameColor(of sender: User) -> NSColor {
+    ChatBackgroundPreference.isOn
+      ? Theme.chatLabelColor
+      : NSColor(InitialsCircle.ColorPalette.color(for: UserAvatar.getNameForInitials(user: sender)))
   }
 
   /// The reply preview follows the plan: a reused view adds, refills or removes it.
@@ -2931,6 +2931,12 @@ class MessageViewAppKit: NSView {
 
   func reflectBoundsChange(fraction _: CGFloat) {
     syncContinuousBubbleGradient()
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    // The gradient holds plain colors, so it doesn't follow by itself when the Mac turns dark.
+    configureContinuousBubbleGradientLighting()
   }
 
   override func viewDidMoveToWindow() {
@@ -4314,6 +4320,9 @@ extension MessageViewAppKit: AppThemeRefreshable {
     syncBubbleTail()
     configureContinuousBubbleGradientLighting()
     syncContinuousBubbleGradient()
+    nameLabelIfLoaded?.textColor = nameColor(
+      of: outgoing ? (dependencies?.rootData?.currentUserInfo?.user ?? from) : from
+    )
     setupMessageText()
   }
 }

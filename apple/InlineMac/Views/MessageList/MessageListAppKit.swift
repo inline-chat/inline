@@ -4528,7 +4528,7 @@ final class DateSeparatorTableCell: NSView {
 
     label.translatesAutoresizingMaskIntoConstraints = false
     label.font = .systemFont(ofSize: 12, weight: .regular)
-    label.textColor = .secondaryLabelColor
+    label.textColor = Theme.chatLabelColor
     label.alignment = .center
     label.lineBreakMode = .byTruncatingTail
 
@@ -4572,7 +4572,7 @@ final class CollapsedHistoryTableCell: NSView {
 
     label.translatesAutoresizingMaskIntoConstraints = false
     label.font = .systemFont(ofSize: 12, weight: .regular)
-    label.textColor = .secondaryLabelColor
+    label.textColor = Theme.chatLabelColor
     label.alignment = .center
     label.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(didClickLabel)))
     addSubview(label)
@@ -4612,7 +4612,7 @@ final class CollapsedHistoryTableCell: NSView {
   }
 
   override func mouseExited(with event: NSEvent) {
-    label.textColor = .secondaryLabelColor
+    label.textColor = Theme.chatLabelColor
   }
 
   @objc private func didClickLabel() {
