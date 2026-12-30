@@ -29,10 +29,10 @@ class Arrived(val file: File, val first: File?, val media: MessageMedia, val her
 class Outbox(
     private val folder: File,
     internal val disk: CoroutineDispatcher = Dispatchers.IO,
-    /** Before the chat shows the server's own, so that nobody loads what was here all the time. */
-    internal val arrived: suspend (Arrived) -> Unit = {},
     /** Where a file came from, and the address that it has in the message from now on. */
     private val moved: (File, String) -> Unit = { _, _ -> },
+    /** Before the chat shows the server's own, so that nobody loads what was here all the time. */
+    internal val arrived: suspend (Arrived) -> Unit = {},
 ) {
     private val turn = Mutex()
 
