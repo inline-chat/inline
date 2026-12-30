@@ -29,6 +29,12 @@ while read -r line; do
       echo '{"type":"extension_ui_request","id":"ask-1","method":"input","title":"Which branch?"}' ;;
     *'"ask-1"'*) sleep 0.2; answer "$asked" '{"disposition":"handled"}' ;;
     *'/stuck'*) answer "$id" '{"disposition":"started"}'; echo '{"type":"agent_start"}'; sleep 30 ;;
+    *'/slow'*) slow=1; ends=1; answer "$id" '{"disposition":"started"}'; echo '{"type":"agent_start"}' ;;
+    *'"queued"'*'"steer"'*) answer "$id" '{"disposition":"queued"}' ;;
+    *'"clear_queue"'*)
+      if [ -n "$slow" ]; then
+        slow=; sleep 2.5; answer "$id" '{"steering":["queued"],"followUp":[]}'
+      else answer "$id" '{"steering":[],"followUp":[]}'; fi ;;
     *'/crash'*) answer "$id" '{"disposition":"started"}'; echo '{"type":"agent_start"}'; sleep 3; exit 1 ;;
     *'/long'*) answer "$id" '{"disposition":"started"}'; echo '{"type":"agent_start"}' ;;
     *'/hook'*)
@@ -48,7 +54,8 @@ while read -r line; do
       echo '{"type":"agent_settled"}' ;;
     *'"abort"'*)
       if [ -n "$compacting" ]; then refuse "$compacting" 'Compaction cancelled'; compacting=; fi
-      answer "$id" null ;;
+      answer "$id" null
+      if [ -n "$ends" ]; then echo '{"type":"agent_settled"}'; fi ;;
   esac
 done
 "#;
@@ -358,12 +365,16 @@ async fn stop_closes_a_pi_that_does_not_stop() {
         .send(steer("are you stuck?", turn))
         .await
         .expect("accepted");
+    let asked = std::time::Instant::now();
     session
         .control(Op::Interrupt {
             cancel_queued: false,
         })
         .await
         .expect("stopped");
+    // Not a command's whole wait for the queue. `sleep` holds the output open
+    // for some seconds after `sh` is gone.
+    assert!(asked.elapsed() < Duration::from_secs(20));
     // The message Pi never read is reported, the one it ran is not.
     let mut cancelled = Vec::new();
     let outcome = loop {
@@ -383,6 +394,33 @@ async fn stop_closes_a_pi_that_does_not_stop() {
     assert_eq!(outcome, TurnOutcome::Interrupted);
     reaches(&mut events, RunState::Released).await;
     assert!(session.live_work().is_idle());
+}
+
+/// Pi empties its queue only after Stop has gone on without its answer. A
+/// message that an extension's hook still holds is not in it: given back, it
+/// would run twice.
+#[tokio::test]
+async fn a_message_a_slow_pi_gave_back_waits_again() {
+    let (session, mut events) = session();
+    let turn = started(session.send(input("/slow")).await.expect("accepted"));
+    for text in ["queued", "held by a hook"] {
+        let sent = session.send(steer(text, turn.clone())).await;
+        sent.expect("accepted");
+    }
+    let stop = Op::Interrupt {
+        cancel_queued: false,
+    };
+    session.control(stop).await.expect("stopped");
+    let mut facts = Vec::new();
+    let quiet = Duration::from_millis(300);
+    while let Ok(Some(envelope)) = tokio::time::timeout(quiet, events.next()).await {
+        if let Event::Input { id, fact } = envelope.event
+            && id.as_str() != "/slow"
+        {
+            facts.push((id.to_string(), fact));
+        }
+    }
+    assert_eq!(facts, [("queued".to_owned(), InputFact::Unread)]);
 }
 
 /// A message Pi took but had not read when it died is lost with it, so its
