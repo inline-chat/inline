@@ -195,6 +195,13 @@ describe("code", () => {
     expect(onCopyText).toHaveBeenCalledWith("const a = 1\nconst b = 2")
   })
 
+  it("holds its header in sight, in a figure that clips and so does not hold it itself", () => {
+    const root = show((t) => [{ kind: "code", language: "ts", text: t("a") }])
+    const header = one(root, "figcaption")
+    expect(header.classList.contains("codeHeaderInSight")).toBe(true)
+    expect(header.parentElement!.classList.contains("codeFigure")).toBe(true)
+  })
+
   it("has no header without a language, and still copies", () => {
     const onCopyText = vi.fn()
     const root = show((t) => [{ kind: "code", text: t("make") }], { env: createContentEnv({ handlers: { onCopyText } }) })

@@ -457,6 +457,8 @@ const styles = stylex.create({
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: LINE,
+    // For what is on it and needs its ground (a code block's header).
+    "--card-fill": FAINT_FILL,
     backgroundColor: FAINT_FILL,
   },
   cardQuiet: { borderColor: "transparent" },

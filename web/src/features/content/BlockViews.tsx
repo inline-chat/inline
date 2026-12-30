@@ -36,6 +36,7 @@ import { IconButton, keepFocus, Progress, sx } from "@inline/ui/solid"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
+import { layer } from "@inline/ui/tokens/layer.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -179,6 +180,7 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
   const lines = createMemo(() => lineCount(props.block.code))
   const colors = createModel(() => new CodeColors())
   const parts = createMemo(() => colors.read(props.block.code, props.block.language))
+  const outgoing = () => props.ctx.tone === "outgoing"
   const copy = () =>
     props.ctx.env.handlers.onCopyText && (
       <IconButton
@@ -193,10 +195,10 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
       />
     )
   return (
-    <figure dir="ltr" {...sx(styles.figure, textCards.code, props.ctx.tone === "outgoing" && textCards.codeOutgoing)}>
+    <figure dir="ltr" {...sx(styles.figure, styles.codeFigure, textCards.code, outgoing() && textCards.codeOutgoing)}>
       <Show when={props.block.language}>
         {(language) => (
-          <figcaption {...stylex.attrs(styles.codeHeader)}>
+          <figcaption {...sx(styles.codeHeader, styles.codeHeaderInSight, outgoing() && styles.codeHeaderOutgoing)}>
             <span {...stylex.attrs(styles.codeLanguage)}>{languageName(language())}</span>
             {copy()}
           </figcaption>
@@ -216,7 +218,7 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
           <code ref={colors.attach} class={codeBlockTextClass}>
             <CodeText
               parts={parts()}
-              classNames={props.ctx.tone === "outgoing" ? outgoingCodeClasses : codeClasses}
+              classNames={outgoing() ? outgoingCodeClasses : codeClasses}
               find={props.block.find}
               findClass={findMarkClass}
             />
@@ -591,7 +593,7 @@ function CalloutView(props: { block: CalloutBlock; ctx: RowContent }) {
     <aside
       role="note"
       dir={direction()}
-      {...sx(styles.callout, calloutTones[props.block.tone], ctx().cardOnAccent && contentText.cardOnAccent)}
+      {...sx(styles.callout, ctx().cardOnAccent && contentText.cardOnAccent, calloutTones[props.block.tone])}
     >
       <span role="img" aria-label={calloutLabels[props.block.tone]} {...sx(styles.calloutIcon, calloutIconTones[props.block.tone])}>
         {calloutIcons[props.block.tone]()}
@@ -676,6 +678,15 @@ const LINE = "color-mix(in srgb, currentColor 14%, transparent)"
 const FAINT_LINE = "color-mix(in srgb, currentColor 8%, transparent)"
 const FAINT_FILL = "color-mix(in srgb, currentColor 4.5%, transparent)"
 
+/** What the header of code that scrolls past has above it, where the messages fade out. */
+const HEADER_ABOVE = "7px"
+// The fills of `textCards.code` and, from `--card-fill`, of the card around it, as layers over a color.
+const CARD_LAYER = "linear-gradient(var(--card-fill, transparent), var(--card-fill, transparent))"
+const CODE_TINT = "color-mix(in srgb, currentColor 6%, transparent)"
+const CODE_TINT_OUTGOING = "color-mix(in srgb, currentColor 14%, transparent)"
+const CODE_GROUND = `linear-gradient(${CODE_TINT}, ${CODE_TINT}), ${CARD_LAYER}`
+const CODE_GROUND_OUTGOING = `linear-gradient(${CODE_TINT_OUTGOING}, ${CODE_TINT_OUTGOING}), ${CARD_LAYER}`
+
 const shimmer = stylex.keyframes({
   "0%": { opacity: 1 },
   "50%": { opacity: 0.45 },
@@ -719,6 +730,8 @@ const styles = stylex.create({
     backgroundClip: "content-box",
   },
   figure: { margin: 0, minInlineSize: 0, maxInlineSize: "100%", overflow: "hidden" },
+  // Clipped, not hidden: a box that could scroll would hold its header instead of the list.
+  codeFigure: { overflow: "clip", display: "flow-root", isolation: "isolate" },
   codeHeader: {
     display: "flex",
     alignItems: "center",
@@ -733,6 +746,26 @@ const styles = stylex.create({
     borderBlockEndColor: FAINT_LINE,
     fontSize: `calc(${chatText.messageFontSize} * 11 / 13)`,
     lineHeight: 1.2,
+  },
+  /**
+   * Stays under the chat's title while its code scrolls past. The code goes
+   * behind it, so it has the ground its figure lies on, in layers: the code's
+   * tint, that of a card around it, and the bubble. It starts a little above
+   * the figure, which clips that at rest: the messages fade out there.
+   */
+  codeHeaderInSight: {
+    position: "sticky",
+    zIndex: layer.raised,
+    insetBlockStart: 0,
+    marginBlockStart: `calc(-1 * ${HEADER_ABOVE})`,
+    paddingBlockStart: HEADER_ABOVE,
+    minBlockSize: `calc(24px + ${HEADER_ABOVE})`,
+    backgroundColor: color.secondaryBubble,
+    backgroundImage: CODE_GROUND,
+  },
+  codeHeaderOutgoing: {
+    backgroundColor: { default: color.bubble, "@media (prefers-contrast: more)": color.selectedContentBackground },
+    backgroundImage: CODE_GROUND_OUTGOING,
   },
   codeLanguage: { opacity: 0.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   copy: { flexShrink: 0, color: "inherit", opacity: { default: 0.5, ":hover": 1, ":focus-visible": 1 } },
@@ -1015,18 +1048,22 @@ const TINT_RED = `color-mix(in srgb, ${color.red} 8%, transparent)`
 const calloutTones = stylex.create({
   info: {
     borderColor: `color-mix(in srgb, ${color.blue} 22%, transparent)`,
+    "--card-fill": TINT_BLUE,
     backgroundImage: `linear-gradient(${TINT_BLUE}, ${TINT_BLUE})`,
   },
   success: {
     borderColor: `color-mix(in srgb, ${color.green} 22%, transparent)`,
+    "--card-fill": TINT_GREEN,
     backgroundImage: `linear-gradient(${TINT_GREEN}, ${TINT_GREEN})`,
   },
   warning: {
     borderColor: `color-mix(in srgb, ${color.orange} 22%, transparent)`,
+    "--card-fill": TINT_ORANGE,
     backgroundImage: `linear-gradient(${TINT_ORANGE}, ${TINT_ORANGE})`,
   },
   error: {
     borderColor: `color-mix(in srgb, ${color.red} 22%, transparent)`,
+    "--card-fill": TINT_RED,
     backgroundImage: `linear-gradient(${TINT_RED}, ${TINT_RED})`,
   },
 })
