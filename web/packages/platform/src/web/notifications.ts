@@ -35,6 +35,7 @@ type Shown = {
   readonly data: NotificationData
   /** The messages it stands for, the shown one last. */
   readonly requests: readonly NotificationRequest[]
+  readonly byWorker: boolean
 }
 
 export interface WebNotifications {
@@ -111,8 +112,11 @@ export const createWebNotifications = (env: WebEnv, worker?: WorkerNotifier): We
       ...(request.silent || silent ? { silent: true } : {}),
       ...(request.urgent ? { requireInteraction: true } : {}),
     }
-    const hold = (notification: PageNotificationLike) => {
-      open.set(key, { notification, data, requests })
+    const hold = (notification: PageNotificationLike, byWorker: boolean) => {
+      // The browser replaces by tag only what was shown the same way.
+      const before = open.get(key)
+      if (before && before.byWorker !== byWorker) remove(key)
+      open.set(key, { notification, data, requests, byWorker })
       notification.onclose = () => {
         if (open.get(key)?.notification === notification) open.delete(key)
       }
@@ -125,7 +129,7 @@ export const createWebNotifications = (env: WebEnv, worker?: WorkerNotifier): We
         // Chrome on Android throws.
         return false
       }
-      hold(notification)
+      hold(notification, false)
       notification.onclick = () => {
         try {
           env.window.focus()
@@ -151,7 +155,7 @@ export const createWebNotifications = (env: WebEnv, worker?: WorkerNotifier): We
         if (open.get(key)?.notification === notification && !showInPage()) open.delete(key)
       },
     )
-    hold(notification)
+    hold(notification, true)
     return true
   }
 

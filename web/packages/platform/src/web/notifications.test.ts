@@ -13,7 +13,8 @@ const setup = (permission = "granted") => {
 }
 
 /** Service worker notifications, on screen until closed. */
-const fakeWorker = (ready: boolean) => {
+const fakeWorker = (startsReady: boolean) => {
+  let ready = startsReady
   const shown: { title: string; options: WorkerNotificationOptions; failed: () => void; closed: boolean }[] = []
   let listener: ((click: NotificationClick) => boolean) | undefined
   const notifier: WorkerNotifier = {
@@ -25,7 +26,7 @@ const fakeWorker = (ready: boolean) => {
     },
     onClick: (each) => void (listener = each),
   }
-  return { notifier, shown, click: (click: NotificationClick) => listener?.(click) }
+  return { notifier, shown, setReady: (next: boolean) => void (ready = next), click: (click: NotificationClick) => listener?.(click) }
 }
 
 const message = (tag: string, chatId = "1") => ({
@@ -272,6 +273,21 @@ describe("web notifications", () => {
       expect(refused.t.notifications.instances).toHaveLength(1)
       refused.n.close("a")
       expect(refused.t.notifications.instances[0]?.closed).toBe(true)
+    })
+
+    it("leaves one per group when the worker becomes ready, or goes, between two messages", () => {
+      const { t, worker, n } = withWorker({ ready: false })
+      const { instances } = t.notifications
+      // The browser replaces by tag only what was shown the same way.
+      n.show({ ...message("a"), group: "chat_1" })
+      worker.setReady(true)
+      n.show({ ...message("b"), group: "chat_1" })
+      expect([instances[0]?.closed, worker.shown[0]?.closed]).toEqual([true, false])
+      worker.setReady(false)
+      n.show({ ...message("c"), group: "chat_1" })
+      expect([worker.shown[0]?.closed, instances[1]?.closed]).toEqual([true, false])
+      n.close("c")
+      expect(instances[1]?.closed).toBe(true)
     })
 
     it("works in Chrome on Android", () => {
