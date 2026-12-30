@@ -574,7 +574,8 @@ export class ShellModel {
     const update = () => {
       if (query.matches && !this.narrowShowsList.peek()) {
         const chain = this.#shownChain()
-        if (this.#entryBefore(chain[0]!)?.destination.kind !== "empty") this.#putListBeneath(chain)
+        // A pane starts empty, which is no place for Back when the address was a chat's.
+        if (this.#entryBefore(chain[0]!)?.destination.kind !== "empty" || !this.session.browserHasEarlier) this.#putListBeneath(chain)
       }
       this.narrow.set(query.matches)
     }

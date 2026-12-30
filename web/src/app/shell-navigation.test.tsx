@@ -816,6 +816,18 @@ describe("the phone's list, chat and Back", () => {
     expect(list()).toBe(true)
   })
 
+  it("a window opened wide at a chat has the list under it once it is narrow: a phone turned upright", () => {
+    const { history, paths } = openAt("/c/5", false)
+    expect(paths()).toEqual(["/c/5"])
+    for (const matches of [true, false, true]) {
+      width.matches = matches
+      width.change()
+    }
+    expect([shown(), paths()]).toEqual([chat("5"), ["/", "/c/5"]])
+    history.back()
+    expect(list()).toBe(true)
+  })
+
   it("a window that becomes narrow over Settings or Chat Info keeps the chat they were opened from", () => {
     const { paths } = openAt("/c/5", false)
     open(chat("6"))
