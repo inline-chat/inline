@@ -77,7 +77,8 @@ export type FakeTimelineHost = {
   resizeRow(key: ItemKey, height: number): void
   /** Deliver zero-size observer entries next frame, as for rows under a hidden ancestor. Layout does not change. */
   emitZeroSizes(keys: readonly ItemKey[]): void
-  resizeViewport(height: number): void
+  /** `shift`: what the top edge moves down by, when it is that edge that moves. */
+  resizeViewport(height: number, shift?: number): void
   setInsets(insets: Insets): void
   setActivity(activity: Activity): void
 
@@ -133,6 +134,7 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
   let snapPending = false
   let clampPending = false
   let viewportPending = false
+  let viewportShift: number | undefined
   let pendingSizes = new Map<ItemKey, number>()
   const listeners = new Set<HostListener>()
   const log: HostEvent[] = []
@@ -294,7 +296,8 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
     }
     if (viewportPending) {
       viewportPending = false
-      emit({ kind: "viewport" })
+      emit({ kind: "viewport", ...(viewportShift ? { shift: viewportShift } : {}) })
+      viewportShift = undefined
     }
     if (clampPending) {
       clampPending = false
@@ -332,8 +335,9 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
     emitZeroSizes: (keys) => {
       for (const key of keys) pendingSizes.set(key, 0)
     },
-    resizeViewport: (height) => {
+    resizeViewport: (height, shift) => {
       viewport = height
+      viewportShift = shift
       clampOffset()
       viewportPending = true
     },

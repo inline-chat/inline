@@ -113,6 +113,8 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
     return { nextOrder, nextByKey }
   }
 
+  /** The viewport on screen when its size was last reported. */
+  let lastBox: { readonly top: number; readonly bottom: number } | undefined
   const ResizeObserverClass = view?.ResizeObserver ?? globalThis.ResizeObserver
   const resizeObserver =
     typeof ResizeObserverClass === "function"
@@ -132,7 +134,12 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
           }
           // Row sizes first, so the viewport event sees a settled size cache.
           if (rows.length) emit({ kind: "resize", rows })
-          if (viewportChanged) emit({ kind: "viewport" })
+          if (viewportChanged) {
+            const box = viewportBox()
+            const shift = lastBox && Math.abs(box.bottom - lastBox.bottom) < 1 ? box.top - lastBox.top : 0
+            lastBox = box
+            emit({ kind: "viewport", ...(shift !== 0 ? { shift } : {}) })
+          }
         })
       : undefined
 

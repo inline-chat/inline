@@ -352,3 +352,33 @@ describe("dom host: scrolling and time", () => {
     expect(events).toEqual([])
   })
 })
+
+describe("dom host: the viewport's edges", () => {
+  it("says how far the top edge moved when a bar came above the list, and nothing when the bottom edge moved", () => {
+    let report: (entries: { target: Element }[]) => void = () => {}
+    const observer = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(callback: (entries: never[]) => void) {
+        report = callback as typeof report
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    try {
+      const { container, events } = setup()
+      const at = (top: number, height: number) => {
+        stubRect(container, top, height)
+        Object.defineProperty(container, "clientHeight", { value: height, configurable: true })
+        report([{ target: container }])
+        return events.at(-1)
+      }
+      expect(at(46, 600)).toEqual({ kind: "viewport" })
+      expect(at(82, 564)).toEqual({ kind: "viewport", shift: 36 })
+      expect(at(82, 540)).toEqual({ kind: "viewport" })
+      expect(at(46, 576)).toEqual({ kind: "viewport", shift: -36 })
+    } finally {
+      globalThis.ResizeObserver = observer
+    }
+  })
+})

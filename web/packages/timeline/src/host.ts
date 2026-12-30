@@ -66,8 +66,11 @@ export type HostEvent =
   | { kind: "rows"; keys: readonly ItemKey[]; measured: readonly RowSize[] }
   /** Row sizes changed, batched per frame. Zero-size entries may be included; the controller ignores them. */
   | { kind: "resize"; rows: readonly RowSize[] }
-  /** The viewport's size or the insets changed. */
-  | { kind: "viewport" }
+  /**
+   * The viewport's size or the insets changed. `shift`: how far its top edge moved down over the messages, its bottom
+   * edge staying where it was (a bar came above the list; negative when it goes).
+   */
+  | { kind: "viewport"; shift?: number }
   | ({ kind: "activity" } & Activity)
 
 export type HostListener = (event: HostEvent) => void
