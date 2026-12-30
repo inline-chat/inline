@@ -524,6 +524,8 @@ const styles = stylex.create({
     insetBlock: 0,
     insetInlineStart: 0,
     inlineSize: { default: "17.5px", "@media (pointer: coarse)": "28px" },
+    // The wider one for a finger lies over the edge of the picture.
+    zIndex: { default: "auto", "@media (pointer: coarse)": 1 },
     paddingInlineStart: "1.5px",
     boxSizing: "border-box",
     display: "flex",
