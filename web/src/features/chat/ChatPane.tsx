@@ -12,28 +12,22 @@
  * over the pane. The chat's attachments are the session's.
  */
 
-import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type MessageRowId, type UserRow } from "@inline/core-protocol"
-import { messagePreview, personPhoto, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
+import { receivedMessageRowId, rowKey, type MessageRow, type MessageRowId, type UserRow } from "@inline/core-protocol"
+import { personPhoto, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { browserClock, computed, effect, signal, untracked, type ReadSignal, type ViewStore } from "@inline/reactive"
+import { browserClock, computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { covered } from "@inline/ui/tokens/viewport.stylex"
-import { MenuContent, sx } from "@inline/ui/solid"
-import { ContextMenuController } from "@inline/ui"
+import { sx } from "@inline/ui/solid"
 import { navigationCommandIds, type PaneId } from "@inline/view"
 import {
   AccountSettings,
   actionHandle,
-  advancePinnedBar,
-  emptyPinnedBar,
   messageRowActions,
-  pinnedBarTitle,
-  updatePinnedBar,
-  type PinnedBarState,
 } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
@@ -55,22 +49,21 @@ import type { FindSender } from "../find/find-bar-controller"
 import { ackEntries, DayPill, MessageActionsController, MessageActionsRegion, reactorEntries } from "../message"
 import { createTimelineSurface, TimelineView } from "../timeline"
 import { createComposeReporter } from "../typing/outgoing"
-import { type ContentEnv, MessageThumbnail } from "../content"
+import { MessageThumbnail } from "../content"
 import { pauseVoice } from "../content/voice-playback"
 import { ActivityButtons } from "./ActivityButtons"
 import { AgentChanges, AgentControls } from "./agent-controls"
 import { AgentControlsRow } from "./AgentControls"
 import { AgentRunButton } from "./AgentRunButton"
+import { PinnedBar, ThreadAnchorBar } from "./ChatBars"
 import { createChatComposer } from "./chat-composer"
 import { BotNoAccess, botNoAccessNotice } from "./BotNoAccess"
 import { ChatContent } from "./chat-content"
 import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
-import { pinnedEntries } from "./chat-menus"
 import { ChatTranslation } from "./chat-translation"
 import { LinkPreviewMenu } from "./link-preview-menu"
-import type { ConfirmRequest } from "./message-actions"
 import { reactionTarget } from "./message-layers"
 import { attachMessageReader } from "./message-reader"
 import type { MessageSelection } from "./message-selection"
@@ -538,12 +531,14 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         store={session.client.store}
         env={content.env}
         chatId={chat.chatId}
+        centered={services.appearance.centeredChats.get()}
         onOpen={openMessage}
       />
       <PinnedBar
         store={session.client.store}
         env={content.env}
         chatId={chat.chatId}
+        centered={services.appearance.centeredChats.get()}
         onOpen={(messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true })}
         unpin={(messageIds) => {
           for (const messageId of messageIds) {
@@ -618,147 +613,6 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   )
 }
 
-/**
- * A reply thread's parent message, above its messages (Mac `ReplyThreadAnchor`):
- * the sender and one line of text; activating it goes to the message in its chat.
- * Nothing for other chats, or while the parent is not loaded.
- */
-function ThreadAnchorBar(props: {
-  store: ViewStore
-  env: ContentEnv
-  chatId: ChatID
-  onOpen: (parentChatId: ChatID, messageId: MessageID) => void
-}) {
-  const parentOf = () => {
-    const chat = props.store.row("chat", props.chatId).get() as ChatRow | undefined
-    return chat?.parentChatId && chat.parentMessageId ? { chatId: chat.parentChatId, messageId: chat.parentMessageId } : undefined
-  }
-  const parent = () => {
-    const ids = parentOf()
-    return ids ? (props.store.row("message", receivedMessageRowId(ids.chatId, ids.messageId)).get() as MessageRow | undefined) : undefined
-  }
-  return (
-    <Show when={parent()}>
-      {(message) => {
-        const sender = () => props.store.row("user", message().fromId).get() as UserRow | undefined
-        return (
-          <button
-            type="button"
-            onClick={() => {
-              const ids = parentOf()
-              if (ids) props.onOpen(ids.chatId, ids.messageId)
-            }}
-            {...stylex.attrs(styles.anchor)}
-          >
-            <span aria-hidden="true" {...stylex.attrs(styles.anchorBar)} />
-            <MessageThumbnail message={message()} env={props.env} />
-            <span {...stylex.attrs(styles.anchorLines)}>
-              <span {...stylex.attrs(styles.anchorName)}>
-                <bdi>{message().out ? "You" : sender() ? userDisplayName(sender()!) : "Message"}</bdi>
-              </span>
-              <span dir="auto" {...stylex.attrs(styles.anchorText)}>
-                {messagePreview(message())}
-              </span>
-            </span>
-          </button>
-        )
-      }}
-    </Show>
-  )
-}
-
-/**
- * The chat's pins (Mac `PinnedMessageHeaderView`): the shown pin's text; a
- * click goes to it and moves the bar to the next older pin (`pinned-bar.ts`);
- * a secondary click offers Go to Message, Unpin and Unpin All.
- */
-class PinnedBarModel {
-  readonly #state = signal<PinnedBarState>(emptyPinnedBar)
-  readonly state: ReadSignal<PinnedBarState> = this.#state
-  readonly #stop: () => void
-  constructor(store: ViewStore, chatId: ChatID) {
-    const row = store.row("chat", chatId)
-    this.#stop = effect(() => {
-      const ids = (row.get() as ChatRow | undefined)?.pinnedMessageIds ?? []
-      untracked(() => this.#state.set(updatePinnedBar(this.#state.peek(), ids)))
-    })
-  }
-  /** The pin to go to; the bar moves on to the next older one. */
-  advance(): MessageID | undefined {
-    const step = advancePinnedBar(this.#state.peek())
-    this.#state.set(step.state)
-    return step.target
-  }
-  dispose(): void {
-    this.#stop()
-  }
-}
-
-function PinnedBar(props: {
-  store: ViewStore
-  env: ContentEnv
-  chatId: ChatID
-  onOpen: (messageId: MessageID) => void
-  unpin: (messageIds: readonly MessageID[]) => void
-  ask: (request: ConfirmRequest) => void
-}) {
-  // One bar per chat view (keyed by the chat): `store` and `chatId` are fixed for its life.
-  const model = createModel(() => new PinnedBarModel(props.store, props.chatId))
-  const state = () => model.state.get()
-  const message = () => {
-    const shown = state().shown
-    return props.store.row("message", shown ? receivedMessageRowId(props.chatId, shown) : "").get() as MessageRow | undefined
-  }
-  const menu = createModel(
-    () =>
-      new ContextMenuController({
-        label: "Pinned messages",
-        items: () =>
-          pinnedEntries(model.state.get(), {
-            onOpen: (messageId) => props.onOpen(messageId),
-            unpin: (messageIds) => props.unpin(messageIds),
-            ask: (request) => props.ask(request),
-          }),
-      }),
-  )
-  const count = () => state().messageIds.length
-  const text = () => {
-    const pinned = message()
-    return pinned ? messagePreview(pinned) : "Pinned message"
-  }
-  return (
-    <Show when={state().shown}>
-      {(shown) => (
-        <>
-          <button
-            type="button"
-            {...(count() > 1 ? { "aria-description": `${state().messageIds.indexOf(shown()) + 1} of ${count()}` } : {})}
-            onClick={() => {
-              const target = model.advance()
-              if (target !== undefined) props.onOpen(target)
-            }}
-            onContextMenu={(event) => {
-              event.preventDefault()
-              menu.openAt({ x: event.clientX, y: event.clientY, width: 0, height: 0 }, { keyboard: false, returnFocus: event.currentTarget })
-            }}
-            {...stylex.attrs(styles.anchor)}
-          >
-            <span aria-hidden="true" {...stylex.attrs(styles.anchorBar)} />
-            <Show when={message()}>{(message) => <MessageThumbnail message={message()} env={props.env} />}</Show>
-            <span {...stylex.attrs(styles.anchorLines)}>
-              <span {...stylex.attrs(styles.anchorName)}>{pinnedBarTitle(state())}</span>
-              <span dir="auto" {...stylex.attrs(styles.anchorText)}>
-                {text()}
-              </span>
-            </span>
-          </button>
-          <MenuContent menu={menu.menu} />
-        </>
-      )}
-    </Show>
-  )
-}
-
 /** The find bar over the message area, while it is open. */
 function FindLayer(props: { find: ChatFind; services: AppServices; shell: ShellModel }) {
   const sender = (fromId: UserID, out: boolean): FindSender => {
@@ -778,49 +632,6 @@ const styles = stylex.create({
     blockSize: "100%",
     minBlockSize: 0,
     backgroundColor: color.windowBackground,
-  },
-  anchor: {
-    display: "flex",
-    alignItems: "stretch",
-    gap: space.sm,
-    flexShrink: 0,
-    paddingBlock: space.sm,
-    paddingInline: space.lg,
-    borderWidth: 0,
-    borderBlockEndWidth: 1,
-    borderBlockEndStyle: "solid",
-    borderBlockEndColor: color.separator,
-    backgroundColor: {
-      default: color.windowBackground,
-      ":hover": color.controlHover,
-    },
-    color: color.label,
-    textAlign: "start",
-    cursor: "pointer",
-    fontFamily: font.familySystem,
-  },
-  anchorBar: {
-    flexShrink: 0,
-    inlineSize: 3,
-    borderRadius: radius.pill,
-    backgroundColor: color.accent,
-  },
-  anchorLines: {
-    display: "flex",
-    flexDirection: "column",
-    minInlineSize: 0,
-  },
-  anchorName: {
-    fontSize: font.sizeCallout,
-    fontWeight: font.weightSemibold,
-    color: color.accent,
-  },
-  anchorText: {
-    fontSize: font.sizeCallout,
-    color: color.secondaryLabel,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
   },
   timeline: {
     // The find bar is an overlay positioned in the message area.

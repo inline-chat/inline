@@ -7,7 +7,7 @@ import type { MenuEntry } from "@inline/ui"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
-import { ChatMenus, pinnedEntries, type ChatMenuActions } from "./chat-menus"
+import { ChatMenus, pinnedEntries, pinnedListEntries, type ChatMenuActions } from "./chat-menus"
 
 const me = toUserId("1")
 const other = toUserId("2")
@@ -254,5 +254,15 @@ describe("the pinned bar's menu", () => {
     expect(actions.unpin).toHaveBeenCalledTimes(1)
     actions.ask.mock.calls[0]![0].run()
     expect(actions.unpin).toHaveBeenLastCalledWith([id(1), id(2)])
+  })
+  it("lists every pin, the newest first, in its button's menu", () => {
+    const actions = { onOpen: vi.fn(), unpin: vi.fn(), ask: vi.fn() }
+    const texts: Record<string, string> = { "1": "Ada: Agenda", "3": "Mo: Press kit" }
+    const entries = pinnedListEntries({ messageIds: [id(1), id(2), id(3)], shown: id(2) }, (messageId) => texts[messageId], actions)
+    expect(labels(entries)).toEqual(["Mo: Press kit", "Pinned message unavailable", "Ada: Agenda", "-", "Unpin", "Unpin All 3 Messages…"])
+    expect(entries.map((entry) => entry.type === "radio" && entry.checked)).toEqual([false, true, false, false, false, false])
+    const [first] = entries
+    if (first?.type === "radio") first.onSelect?.()
+    expect(actions.onOpen).toHaveBeenCalledWith(id(3))
   })
 })

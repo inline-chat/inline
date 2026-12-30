@@ -194,6 +194,42 @@ describe("ChatPane", () => {
     expect(s.h.core.scripted.posted).toContainEqual(expect.objectContaining({ kind: "intent", intent: { kind: "openDirectChat", userId: "9" } }))
   })
 
+  it("has the pin in the messages' column, with an x for one and a list for several", async () => {
+    const s = await setup()
+    const pinned = (n: number, text: string): MessageRow => ({
+      kind: "message",
+      id: `${thread.id}:${n}`,
+      chatId: thread.id,
+      messageId: String(n) as MessageID,
+      fromId: uid(2),
+      out: false,
+      date: n,
+      text,
+      state: "sent",
+    })
+    const button = (label: string) => s.container.querySelector<HTMLElement>(`button[aria-label="${label}"]`)
+    s.h.core.setChat({ ...thread, pinnedMessageIds: ["5" as MessageID] })
+    await s.open(thread.id)
+    // On its way: the second line is empty, and does not say the first one again.
+    const bar = () => button("Unpin")?.parentElement ?? button("Pinned Messages")?.parentElement
+    expect(bar()?.querySelector("button")?.textContent).toBe("Pinned Message")
+    s.h.core.scripted.patch({ rows: [pinned(5, "Press kit"), pinned(3, "Agenda"), users[0]!].map((row) => ({ op: "upsert" as const, row })) })
+    await flushAll(s.h)
+    expect(bar()?.querySelector("button")?.textContent).toBe("Pinned MessagePress kit")
+    expect(bar()?.parentElement?.className).toContain("insetCentered")
+    button("Unpin")!.click()
+    await flushAll(s.h)
+    expect(s.h.core.intents.at(-1)?.intent).toEqual({ kind: "pinMessage", chatId: thread.id, messageId: "5", unpin: true })
+
+    s.h.core.setChat({ ...thread, pinnedMessageIds: ["5" as MessageID, "3" as MessageID] })
+    await flushAll(s.h)
+    expect(button("Unpin")).toBeNull()
+    button("Pinned Messages")!.click()
+    await flushAll(s.h)
+    const items = () => [...document.querySelectorAll('[role^="menuitem"]')].map((item) => item.textContent)
+    expect(items().slice(0, 2)).toEqual(["Ada: Press kit", "Ada: Agenda"])
+  })
+
   it("goes to a linked message again when the same link is opened again", async () => {
     const s = await setup()
     await s.open(thread.id)

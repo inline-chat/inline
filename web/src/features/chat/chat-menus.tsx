@@ -315,20 +315,16 @@ export function ChatMenuDialogs(props: { menus: ChatMenus }) {
   )
 }
 
-/** The pinned bar's: its pin, or all of them. */
-export const pinnedEntries = (
-  state: PinnedBarState,
-  actions: {
-    readonly onOpen: (messageId: MessageID) => void
-    readonly unpin: (messageIds: readonly MessageID[]) => void
-    readonly ask: (request: ConfirmRequest) => void
-  },
-): MenuEntry[] => {
-  const { messageIds, shown } = state
+type PinActions = {
+  readonly onOpen: (messageId: MessageID) => void
+  readonly unpin: (messageIds: readonly MessageID[]) => void
+  readonly ask: (request: ConfirmRequest) => void
+}
+
+const unpinEntries = ({ messageIds, shown }: PinnedBarState, actions: PinActions): MenuEntry[] => {
   if (shown === undefined) return []
   const count = messageIds.length
   return [
-    { type: "item", id: "go", label: "Go to Message", onSelect: () => actions.onOpen(shown) },
     { type: "item", id: "unpin", label: "Unpin", onSelect: () => actions.unpin([shown]) },
     ...(count > 1
       ? [
@@ -348,3 +344,25 @@ export const pinnedEntries = (
       : []),
   ]
 }
+
+/** The pinned bar's: its pin, or all of them. */
+export const pinnedEntries = (state: PinnedBarState, actions: PinActions): MenuEntry[] => {
+  const { shown } = state
+  if (shown === undefined) return []
+  return [{ type: "item", id: "go", label: "Go to Message", onSelect: () => actions.onOpen(shown) }, ...unpinEntries(state, actions)]
+}
+
+/** The list at the bar's end: every pin, the newest first, with a check on the shown one, then unpinning. */
+export const pinnedListEntries = (state: PinnedBarState, describe: (id: MessageID) => string | undefined, actions: PinActions): MenuEntry[] => [
+  ...[...state.messageIds].reverse().map(
+    (id): MenuEntry => ({
+      type: "radio",
+      id: `pin:${id}`,
+      label: describe(id) ?? "Pinned message unavailable",
+      checked: id === state.shown,
+      onSelect: () => actions.onOpen(id),
+    }),
+  ),
+  { type: "separator", id: "unpinning" },
+  ...unpinEntries(state, actions),
+]
