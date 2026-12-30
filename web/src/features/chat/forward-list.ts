@@ -25,15 +25,17 @@ export class ForwardList {
   readonly #chosenId = signal<ChatID | undefined>(undefined)
   readonly #stop: Dispose
 
-  constructor(chats: ReadSignal<readonly ChatCandidate[] | undefined>, targets: ReadSignal<unknown>) {
+  constructor(chats: ReadSignal<readonly ChatCandidate[] | undefined>, targets: ReadSignal<readonly { readonly chatId: ChatID }[] | undefined>) {
     this.query = this.#query
     this.shown = computed(() => {
       // The closed dialog keeps no chat's row up to date.
-      if (!targets.get()) return none
+      const source = targets.get()?.[0]?.chatId
+      if (source === undefined) return none
       const needle = this.#query.get().trim().toLowerCase()
-      return (chats.get() ?? [])
-        .filter((chat) => !chat.archived && (needle === "" || forwardTitle(chat).toLowerCase().includes(needle)))
-        .slice(0, LIMIT)
+      const found = (chats.get() ?? []).filter((chat) => !chat.archived && (needle === "" || forwardTitle(chat).toLowerCase().includes(needle)))
+      // The chat they are in is the last one anyone means: Return would repeat them there. Typed, it is found as any other.
+      const from = needle === "" ? found.find((chat) => chat.chatId === source) : undefined
+      return (from ? [...found.filter((chat) => chat !== from), from] : found).slice(0, LIMIT)
     })
     this.chosen = computed(() => {
       const shown = this.shown.get()

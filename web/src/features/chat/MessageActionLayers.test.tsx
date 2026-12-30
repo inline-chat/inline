@@ -31,7 +31,7 @@ afterEach(() => mounted?.unmount())
 
 it("Forward draws each chat with the sidebar's colour seed and photo", () => {
   const none = signal(undefined)
-  const targets = signal<object | undefined>(undefined)
+  const targets = signal<readonly object[] | undefined>(undefined)
   const layers = {
     forwardTargets: targets,
     pendingConfirm: none,
@@ -47,7 +47,7 @@ it("Forward draws each chat with the sidebar's colour seed and photo", () => {
   mounted = mount(() => <MessageActionLayers layers={layers} emoji={createEmojiServices()} chats={chats} />)
   // Closed, it follows no chat.
   expect(avatars).toEqual([])
-  update(() => targets.set({}))
+  update(() => targets.set([{ chatId: "1" }]))
   expect(avatars.map(({ seed, src }) => ({ seed, src }))).toEqual([
     { seed: "Release notes", src: undefined },
     { seed: "Ada Lovelace", src: "https://cdn.example/a.jpg" },

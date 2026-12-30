@@ -174,7 +174,10 @@ const styles = stylex.create({
   chatList: {
     marginBlockStart: space.sm,
     // One height however many chats match: the dialog stays where it is while you type.
-    blockSize: 320,
+    // It goes to the dialog's edge, so a row is cut there and not above it.
+    blockSize: `calc(320px + ${space.xl})`,
+    marginBlockEnd: `calc(-1 * ${space.xl})`,
+    paddingBlockEnd: space.sm,
     overflowY: "auto",
     minInlineSize: 320,
   },

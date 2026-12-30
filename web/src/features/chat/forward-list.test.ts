@@ -13,7 +13,7 @@ const icons = chat("3", "Icons", { parentChatId: "1", subtitle: "Design" })
 
 const setup = () => {
   const chats = signal<readonly ChatCandidate[] | undefined>([design, release, icons, chat("4", "Old", { archived: true })])
-  const targets = signal<object | undefined>({})
+  const targets = signal<readonly { chatId: ChatID }[] | undefined>([{ chatId: "9" as ChatID }])
   return { chats, targets, list: new ForwardList(chats, targets) }
 }
 
@@ -22,10 +22,19 @@ it("starts with every chat and the first one chosen, whatever was typed the last
   list.setQuery("rel")
   expect(list.shown.peek()).toEqual([release])
   targets.set(undefined)
-  targets.set({})
+  targets.set([{ chatId: "9" as ChatID }])
   expect(list.query.peek()).toBe("")
   expect(list.shown.peek()).toEqual([design, release, icons])
   expect(list.chosen.peek()).toBe(design)
+})
+
+it("the chat the message is in comes last, so Return does not send it back there; typing its name still finds it", () => {
+  const { list, targets } = setup()
+  targets.set([{ chatId: design.chatId }])
+  expect(list.shown.peek()).toEqual([release, icons, design])
+  expect(list.chosen.peek()).toBe(release)
+  list.setQuery("design")
+  expect(list.shown.peek()).toEqual([design, icons])
 })
 
 it("the arrows move the choice and stop at the ends; typing chooses the first match", () => {
