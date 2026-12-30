@@ -243,4 +243,18 @@ describe("a finger's menu", () => {
     menu.dispose()
     vi.unstubAllGlobals()
   })
+
+  test("does not open once what it was for is gone, while it waits for the keyboard", async () => {
+    vi.stubGlobal("visualViewport", Object.assign(new EventTarget(), { width: 390, height: 380, offsetLeft: 0, offsetTop: 0, scale: 1 }))
+    vi.useFakeTimers()
+    mount(h("input")).focus()
+    const { menu, target } = open({})
+    pointer(target, "pointerdown", { pointerType: "touch" })
+    contextmenu(target, 90, 120)
+    menu.dispose()
+    vi.advanceTimersByTime(2_000)
+    expect([menu.menu.isOpen.peek(), openLayerCount(document)]).toEqual([false, 0])
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
 })

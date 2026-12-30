@@ -49,6 +49,7 @@ export class ContextMenuController {
   readonly menu: MenuController
   readonly #trigger: ContextMenuTrigger
   readonly #touchAnchor: ContextMenuOptions["touchAnchor"]
+  #disposed = false
 
   constructor(options: ContextMenuOptions) {
     this.menu = new MenuController({ placement: "bottom-start", offset: 2, ...options })
@@ -58,7 +59,10 @@ export class ContextMenuController {
       onInvoke: (invocation) => {
         const { target } = invocation
         if (!invocation.touch || !target) return this.openFor(invocation)
-        withRoom(target.ownerDocument, () => this.openFor({ ...invocation, anchor: (target.isConnected && this.#touchAnchor?.(target)) || invocation.anchor }))
+        withRoom(target.ownerDocument, () => {
+          if (this.#disposed) return
+          this.openFor({ ...invocation, anchor: (target.isConnected && this.#touchAnchor?.(target)) || invocation.anchor })
+        })
       },
     })
   }
@@ -120,6 +124,7 @@ export class ContextMenuController {
   }
 
   dispose(): void {
+    this.#disposed = true
     this.menu.dispose()
   }
 }
