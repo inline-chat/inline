@@ -798,6 +798,16 @@ struct Card {
     reopens: Option<Doc>,
 }
 
+impl Card {
+    fn waits_for(&self) -> proto::AgentWaitingReason {
+        if self.approval {
+            proto::AgentWaitingReason::Approval
+        } else {
+            proto::AgentWaitingReason::Question
+        }
+    }
+}
+
 /// One answer to a card's question.
 #[derive(Clone, Debug)]
 struct Answer {
@@ -3467,6 +3477,20 @@ impl Actor {
             .any(|card| open.contains(&card.interaction))
     }
 
+    /// The newest open card that holds something up. A question the agent
+    /// asked without waiting for its answer does not.
+    fn next_card(&self) -> Option<(proto::AgentWaitingReason, i64)> {
+        let open = self.session.as_ref()?.live_work().interactions;
+        self.cards
+            .iter()
+            .filter(|(_, card)| {
+                open.contains(&card.interaction)
+                    && !card.form.as_ref().is_some_and(|form| form.asynchronous)
+            })
+            .max_by_key(|(message_id, _)| **message_id)
+            .map(|(message_id, card)| (card.waits_for(), *message_id))
+    }
+
     /// Runs what waits, oldest first, while the session is open and no turn is
     /// in the way. Each that waits for the turn starts its own, so the rest
     /// wait for that one to end.
@@ -4115,8 +4139,9 @@ impl Actor {
                     });
                     self.turn_started = Some(now_ms() as i64 / 1000);
                     self.update_busy.progressed();
-                    // Running again: whatever limit it waited on has reset.
-                    self.waiting = None;
+                    // Running again: whatever limit it waited on has reset. A
+                    // sub-agent may still have a card open.
+                    self.waiting = self.next_card();
                     for input in inputs {
                         self.mark(input, InputState::Consumed);
                         self.inputs.remove(input);
@@ -4153,7 +4178,7 @@ impl Actor {
                     self.stopping = false;
                     // A usage limit outlasts the turn it stopped.
                     if !matches!(self.waiting, Some((proto::AgentWaitingReason::Limit, _))) {
-                        self.waiting = None;
+                        self.waiting = self.next_card();
                     }
                 }
             },
@@ -4545,26 +4570,17 @@ impl Actor {
                 self.update_busy.progressed();
                 self.card_by_interaction
                     .insert(interaction.clone(), message_id);
-                self.waiting = Some((
-                    if form.is_some() {
-                        proto::AgentWaitingReason::Question
-                    } else {
-                        proto::AgentWaitingReason::Approval
-                    },
-                    message_id,
-                ));
-                self.cards.insert(
-                    message_id,
-                    Card {
-                        chat: outgoing.chat,
-                        interaction,
-                        approval: form.is_none(),
-                        form,
-                        answered: Vec::new(),
-                        refused: 0,
-                        reopens: None,
-                    },
-                );
+                let card = Card {
+                    chat: outgoing.chat,
+                    interaction,
+                    approval: form.is_none(),
+                    form,
+                    answered: Vec::new(),
+                    refused: 0,
+                    reopens: None,
+                };
+                self.waiting = Some((card.waits_for(), message_id));
+                self.cards.insert(message_id, card);
                 self.report().await;
             }
         }
@@ -4793,7 +4809,7 @@ impl Actor {
                             .remove(&message_id)
                             .map_or(chat, |card| card.chat);
                         if self.waiting.is_some_and(|(_, card)| card == message_id) {
-                            self.waiting = None;
+                            self.waiting = self.next_card();
                         }
                         self.update_busy.progressed();
                     }
