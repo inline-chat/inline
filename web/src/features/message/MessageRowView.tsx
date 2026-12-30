@@ -33,7 +33,7 @@ import type { ContentRenderOptions, ContentSlot, MessageRowContentSource } from 
 import type { FindRanges } from "./find"
 import { StateIcon } from "./icons"
 import { type BubbleKind, rowLayout } from "./layout"
-import type { MessageTimes, ReplyPresentation, SenderPresentation } from "./presentation"
+import { editedNote, type MessageTimes, type ReplyPresentation, type SenderPresentation } from "./presentation"
 import { reactionChipLabel } from "../emoji/display"
 import type { EmojiEngine } from "../emoji/engine"
 import {
@@ -485,7 +485,15 @@ function Meta(props: {
           )}
         </Show>
         <Show when={props.message.editDate !== undefined}>
-          <span {...stylex.attrs(styles.edited)}>edited</span>
+          <span
+            onPointerEnter={(event) => {
+              // Each time: it may have been edited again.
+              event.currentTarget.title = editedNote(props.message, props.times) ?? ""
+            }}
+            {...stylex.attrs(styles.edited)}
+          >
+            edited
+          </span>
         </Show>
         <span>{state()?.insteadOfTime ?? times().time(props.message.date)}</span>
         <Show when={state()}>

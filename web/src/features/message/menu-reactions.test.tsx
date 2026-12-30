@@ -28,7 +28,7 @@ afterEach(() => {
 
 const action = (id: string, extra: Partial<MessageAction> = {}): MessageAction => ({ id, label: id, group: "a", enabled: true, run: () => {}, ...extra })
 
-const setup = (actions: readonly MessageAction[] = [action("reply"), action("react"), action("delete", { group: "b" })]) => {
+const setup = (actions: readonly MessageAction[] = [action("reply"), action("react"), action("delete", { group: "b" })], notes: readonly string[] = []) => {
   const did: string[] = []
   const services = createEmojiServices({
     store: memoryKeyValueStore(),
@@ -38,6 +38,7 @@ const setup = (actions: readonly MessageAction[] = [action("reply"), action("rea
   })
   const controller = new MessageActionsController({
     actionsFor: () => actions,
+    notes: () => notes,
     reactionEntries: () => [{ type: "item", id: "2", label: "Theo" }],
     quickReactions: {
       services,
@@ -71,6 +72,24 @@ it("are the picker's, the message's own first, in place of Add Reaction", () => 
   expect(s.named("React with ❤️").getAttribute("aria-checked")).toBe("true")
   expect(s.buttons()[0]!.getAttribute("aria-checked")).toBe("false")
   expect(s.items()).toEqual(["reply", "separator-1", "delete"])
+})
+
+it("leave the last lines to what is known of the message, which a reaction's own menu does not have", () => {
+  const s = setup(undefined, ["Edited Nov 17, 2026, 3:07 PM"])
+  s.open()
+  expect(s.controller.contextMenu.menu.entries.peek().slice(-2)).toMatchObject([
+    { type: "item", id: "delete" },
+    { type: "note", label: "Edited Nov 17, 2026, 3:07 PM" },
+  ])
+  const note = document.getElementById(document.querySelector("[role=menu]")!.getAttribute("aria-describedby")!)
+  expect(note?.textContent).toBe("Edited Nov 17, 2026, 3:07 PM")
+  update(() => s.controller.contextMenu.menu.close())
+  const chip = s.row.appendChild(document.createElement("button"))
+  chip.setAttribute(REACTION_CHIP_ATTRIBUTE, "👍")
+  const stop = s.controller.list.attach(document.body)
+  update(() => chip.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 })))
+  expect(s.items()).toEqual(["2"])
+  stop()
 })
 
 it("react, or take the reaction back, once the menu is closed; only a new one counts as a pick", () => {

@@ -72,7 +72,7 @@ import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model
 import { ChatHeader } from "./ChatHeader"
 import { PeerLocalTime } from "./peer-local-time"
 import { ChatToolbar } from "./ChatToolbar"
-import { createDayLabels, createRenderItem, reactionTimes } from "./ChatMessages"
+import { createDayLabels, createRenderItem, messageNotes, reactionTimes } from "./ChatMessages"
 import { NoAccess } from "./NoAccess"
 import { attachSelection, SelectionBar } from "./SelectionBar"
 import { SuggestedMessage } from "./SuggestedMessage"
@@ -390,6 +390,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       copy: copyNoted,
       openMedia: (input) => content.env.handlers.onOpenMedia?.(input),
     })
+    const notes = messageNotes(services.timeZone)
     const controller = new MessageActionsController({
       actionsFor: (rowId) => messageRowActions(actions, rowId),
       quickReactions: {
@@ -398,6 +399,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         choose: (rowId, emoji) => shell.messageActions.toggleReaction(rowId, emoji),
         more: (rowId) => shell.messageActions.openFullPicker(rowId),
       },
+      notes: (rowId) => notes(messageRow(rowId)),
       reactionEntries: (rowId, emoji) => reactorEntries(messageRow(rowId)?.reactions?.find((reaction) => reaction.emoji === emoji), { ...people, when }),
       ackEntries: (rowId) => ackEntries(messageRow(rowId)?.acks, people),
       previewEntries: (rowId, key) => previewMenu.entries(rowId, key),

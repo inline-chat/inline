@@ -128,6 +128,22 @@ describe("MessageRowSignalView", () => {
     expect([said(), state()]).toEqual(["12:00", "Sent"])
   })
 
+  it("says when it was edited over the word, and the new time after another edit", () => {
+    const row = signal<MessageRow | undefined>(message("Hello"))
+    const context: MessageRowContext = { times: { ...times, tooltip: (seconds) => `day ${seconds}` }, isDM: true, handlers: {} }
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
+    const word = () => Array.from(rowElement()!.querySelectorAll("span")).find((span) => span.textContent === "edited" && !span.children.length)
+    expect(word()).toBeUndefined()
+    const title = () => {
+      word()!.dispatchEvent(new PointerEvent("pointerenter"))
+      return word()!.title
+    }
+    update(() => row.set(message("Hello", { editDate: 10 })))
+    expect(title()).toBe("Edited day 10")
+    update(() => row.set(message("Hello!", { editDate: 20 })))
+    expect(title()).toBe("Edited day 20")
+  })
+
   it("opens the sender from their name, a button, and from their avatar", () => {
     const sender = { userId: "2" as UserID, name: "Dena", fullName: "Dena Lee", seed: "2", color: "#c00" }
     const opened: string[] = []

@@ -12,7 +12,7 @@ import { space } from "../tokens/space.stylex"
 import { CheckIcon, ChevronIcon, DotIcon } from "./icons"
 import { shared, sx } from "./styles"
 
-type ItemEntry = Exclude<MenuEntry, { type: "separator" | "label" }>
+type ItemEntry = Exclude<MenuEntry, { type: "separator" | "label" | "note" }>
 
 /**
  * A menu's content: rendered only while open, in the top layer. Submenus
@@ -49,14 +49,14 @@ function OpenMenu(props: { menu: MenuController; header?: JSX.Element }) {
 /** `id` is fixed for the view's life (entries are keyed by it). */
 function MenuEntryView(props: { menu: MenuController; id: string; entry: MenuEntry; indent: boolean }) {
   const item = (): ItemEntry | undefined =>
-    props.entry.type === "separator" || props.entry.type === "label" ? undefined : props.entry
+    props.entry.type === "separator" || props.entry.type === "label" || props.entry.type === "note" ? undefined : props.entry
   return (
     <Switch>
       <Match when={props.entry.type === "separator"}>
         <Separator menu={props.menu} id={props.id} />
       </Match>
-      <Match when={props.entry.type === "label" ? props.entry : undefined}>
-        {(entry) => <Label menu={props.menu} id={props.id} label={entry().label} />}
+      <Match when={props.entry.type === "label" || props.entry.type === "note" ? props.entry : undefined}>
+        {(entry) => <Label menu={props.menu} id={props.id} label={entry().label} note={entry().type === "note"} />}
       </Match>
       <Match when={item()}>
         {(entry) => (
@@ -76,9 +76,9 @@ function Separator(props: { menu: MenuController; id: string }) {
   return <div ref={attach(props.menu.item(props.id))} {...stylex.attrs(shared.separator)} />
 }
 
-function Label(props: { menu: MenuController; id: string; label: string }) {
+function Label(props: { menu: MenuController; id: string; label: string; note: boolean }) {
   return (
-    <div ref={attach(props.menu.item(props.id))} {...stylex.attrs(styles.label)}>
+    <div ref={attach(props.menu.item(props.id))} {...sx(styles.label, props.note && styles.note)}>
       {props.label}
     </div>
   )
@@ -182,4 +182,5 @@ const styles = stylex.create({
     fontWeight: font.weightSemibold,
     color: color.secondaryLabel,
   },
+  note: { fontSize: font.sizeSubheadline, fontWeight: font.weightRegular, whiteSpace: "nowrap" },
 })

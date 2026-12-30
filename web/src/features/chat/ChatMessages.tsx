@@ -20,6 +20,7 @@ import { AlbumFiles, AlbumGrid, MessageContent, MessageThumbnail, ServiceRow, ty
 import {
   CONTENT_SLOT_SECTIONS,
   createMessageTimes,
+  editedNote,
   DaySeparatorRow,
   MessageRowView,
   planContent,
@@ -142,6 +143,12 @@ export const createDayLabels = (timeZone: string): ((item: TimelineItem) => stri
 export const reactionTimes = (timeZone: string): ((seconds: number) => string) => {
   const formatter = formatterFor(timeZone)
   return (seconds) => `${formatter.dayLabel(seconds).text}, ${formatter.time(seconds)}`
+}
+
+/** What a message's menu says at its end: when it was edited. */
+export const messageNotes = (timeZone: string): ((message: MessageRow | undefined) => readonly string[]) => {
+  const times = createMessageTimes(formatterFor(timeZone))
+  return (message) => [editedNote(message, times)].filter((note) => note !== undefined)
 }
 
 export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<TimelineItem>) => JSX.Element) => {

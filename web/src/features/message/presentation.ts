@@ -137,6 +137,10 @@ export type MessageTimes = {
   tooltip(seconds: number): string
 }
 
+/** "Edited Nov 17, 2026, 3:07 PM" (the Mac menu's footnote), or nothing for a message as it was sent. */
+export const editedNote = (message: Pick<MessageRow, "editDate"> | undefined, times: MessageTimes): string | undefined =>
+  message?.editDate === undefined ? undefined : `Edited ${times.tooltip(message.editDate)}`
+
 /**
  * Message times from one formatter, cached per minute. Create one per
  * formatter (per locale or time zone change), above the list.

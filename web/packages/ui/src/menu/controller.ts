@@ -72,6 +72,8 @@ export type MenuEntry =
   | (Omit<ItemBase, "keepOpen" | "shortcut"> & { type: "submenu"; items: Entries })
   | { type: "separator"; id: string }
   | { type: "label"; id: string; label: string }
+  /** A small quiet line of what is known, under the items (the Mac menus' footnotes). It describes the menu. */
+  | { type: "note"; id: string; label: string }
 
 export type FocusableEntry = Extract<MenuEntry, { type: "item" | "checkbox" | "radio" | "submenu" }>
 
@@ -633,6 +635,11 @@ export class MenuController {
             }
           })
         }),
+        // Focus never reaches a note, so a screen reader hears it with the menu.
+        effect(() => {
+          const notes = this.#entries.get().filter((entry) => entry.type === "note")
+          setAttr(element, "aria-describedby", notes.map((note) => this.itemDomId(note.id)).join(" ") || null)
+        }),
         listen(element, "keydown", (event: KeyboardEvent) => {
           if (!owns(event) || event.defaultPrevented) return
           if (this.handleKeyDown(event)) {
@@ -677,7 +684,7 @@ export class MenuController {
           element.setAttribute("role", "separator")
           return
         }
-        if (entry.type === "label") {
+        if (entry.type === "label" || entry.type === "note") {
           element.setAttribute("role", "presentation")
           element.removeAttribute("tabindex")
           return

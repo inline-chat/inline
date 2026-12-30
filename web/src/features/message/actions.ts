@@ -100,6 +100,8 @@ export type MessageActionsOptions = {
   readonly actionsFor: MessageActionsSource
   /** The quick reactions at the top of a row's own menu. They take the place of its Add Reaction ("react"). */
   readonly quickReactions?: MenuReactionsOptions<MessageRowId>
+  /** What is known of a row, in small lines at the end of its own menu: when it was edited. */
+  readonly notes?: (rowId: MessageRowId) => readonly string[]
   /** What the menu shows on one of a row's reaction chips instead: who reacted. Empty for the row's own menu. */
   readonly reactionEntries?: (rowId: MessageRowId, emoji: string) => readonly MenuEntry[]
   /** The same on the pill of those who acked. */
@@ -231,7 +233,11 @@ export class MessageActionsController {
         const own = this.#ownEntries.get()
         if (own.length > 0) return own
         const actions = options.actionsFor(rowId)
-        return menuEntries(this.menuReactions.get() ? actions.filter((action) => action.id !== "react") : actions, rowId)
+        const notes = options.notes?.(rowId) ?? []
+        return [
+          ...menuEntries(this.menuReactions.get() ? actions.filter((action) => action.id !== "react") : actions, rowId),
+          ...notes.map((label, index) => ({ type: "note" as const, id: `note-${index}`, label })),
+        ]
       },
       shouldOpen: (event) => {
         if (isLinkOrEditable(event.target)) return false

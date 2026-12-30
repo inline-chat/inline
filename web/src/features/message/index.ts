@@ -21,6 +21,7 @@ export { emojiSize, isEmojiGrapheme, type EmojiSize } from "./emoji"
 export { rowLayout, type BubbleKind, type RowLayout, type RowLayoutInput } from "./layout"
 export {
   createMessageTimes,
+  editedNote,
   presentReply,
   presentSender,
   presentVia,
