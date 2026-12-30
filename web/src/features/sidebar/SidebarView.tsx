@@ -60,6 +60,8 @@ export type SidebarViewProps = {
   onOpened?: (event: SidebarOpenEvent) => void
   /** Put a chat or a folder somewhere else: its row was dragged there. False when refused. Without it rows cannot be dragged. */
   onMove?: SidebarCallbacks["onMove"]
+  /** Files were dropped on a chat, which was opened for them. Without it no row takes files. */
+  onFiles?: SidebarCallbacks["onFiles"]
   /** Replace the modifier-to-intent map (`openIntentFor`). */
   openIntent?: OpenIntentMap
   /** For "focus sidebar" and similar commands. Keep it stable. */
@@ -94,6 +96,9 @@ export function SidebarView(props: SidebarViewProps) {
     },
     get onMove() {
       return untrack(() => props.onMove)
+    },
+    get onFiles() {
+      return untrack(() => props.onFiles)
     },
   }
   // A memo: the app reads it from one of our signals, which the factory below does not track.

@@ -74,6 +74,7 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           onNewThread={() => props.shell.session.openNewThread()}
           onOpened={(event) => props.shell.openedFromSidebar(event)}
           onMove={props.shell.session.actions.moveInSidebar}
+          onFiles={(item, files) => props.shell.attachments.forChat(item.chatId).add(files)}
         />
       </div>
       {/* Between the list and the buttons, where the Mac's is: the list ends above it. */}

@@ -63,6 +63,7 @@ import {
   type SidebarDensity,
   type UnreadBelow,
 } from "./geometry"
+import { attachFileDrop } from "./file-drop"
 import type { SidebarHandle, SidebarSnapshot } from "./handle"
 import {
   listKeyAction,
@@ -116,6 +117,8 @@ export type SidebarCallbacks = {
   readonly openIntent?: OpenIntentMap
   /** Put a chat or a folder somewhere else (its row was dragged there); false when refused. Without it rows cannot be dragged. */
   readonly onMove?: (moved: SidebarNeighbor, place: SidebarPlace) => Promise<boolean>
+  /** Files were dropped on a chat, which was opened for them. Without it no row takes files. */
+  readonly onFiles?: (item: SidebarItem, files: readonly File[]) => void
 }
 
 export type SidebarControllerOptions = {
@@ -200,7 +203,7 @@ export class SidebarController {
   readonly slotCount: ReadSignal<number>
   /** The room between the rows for the line under the pinned chats and for "New thread". */
   readonly gap: ReadSignal<ListGap>
-  /** A dragged row over the folder that takes it when it is let go. */
+  /** The row that takes what is dragged over it when it is let go: a folder a chat's row, a chat files. */
   readonly dropTarget: ReadSignal<RowKey | undefined>
   /** Whether a pinned chat's row says so with a pin: where no line sets them apart. */
   readonly pinMarks: ReadSignal<boolean>
@@ -239,6 +242,8 @@ export class SidebarController {
   /** The gap with that many pinned chats. */
   readonly #gapOf: (pinned: number) => ListGap
   readonly #arranged = signal<Arrangement | undefined>(undefined)
+  readonly #filesOver = signal<RowKey | undefined>(undefined)
+  readonly #clock: Clock
   #endDrag: Dispose | undefined
   #scroller: HTMLElement | null = null
   #listbox: HTMLElement | null = null
@@ -255,9 +260,10 @@ export class SidebarController {
     this.#ready = options.ready ?? computed(() => true)
     this.#viewportHeight = signal(options.initialViewportHeight ?? 900)
     this.#typeahead = new TitleTypeahead(options.clock ? { clock: options.clock } : {})
-    this.#unreadTimer = new Timer(options.clock ?? systemClock)
-    this.#unreadScrollTimer = new Timer(options.clock ?? systemClock)
-    this.#warmTimer = new Timer(options.clock ?? systemClock)
+    this.#clock = options.clock ?? systemClock
+    this.#unreadTimer = new Timer(this.#clock)
+    this.#unreadScrollTimer = new Timer(this.#clock)
+    this.#warmTimer = new Timer(this.#clock)
     this.mode = this.model.mode
     this.hasFocus = this.#hasFocus
     this.contextKey = this.#contextKey
@@ -298,7 +304,7 @@ export class SidebarController {
       },
       { equals: sameGap },
     )
-    this.dropTarget = computed(() => this.#arranged.get()?.onto)
+    this.dropTarget = computed(() => this.#arranged.get()?.onto ?? this.#filesOver.get())
     this.pinMarks = computed(() => list.get().mode !== "inbox")
     this.#index = computed(() => {
       const map = new Map<RowKey, number>()
@@ -1089,6 +1095,22 @@ export class SidebarController {
       }
       this.#endDrag = dragRow(host, key, event, grab)
     }
+    const detachFiles = attachFileDrop(element, {
+      keyAt: (target) => this.#keyFromTarget(target),
+      takes: (key) => this.#callbacks.onFiles !== undefined && this.model.item(key).peek() !== undefined,
+      openFolder: (key) => {
+        if (this.model.folder(key).peek()) this.model.setExpanded(key, true)
+      },
+      over: (key) => this.#filesOver.set(key),
+      // The chat first: the files wait in its composer.
+      drop: (key, files) => {
+        const item = this.model.item(key).peek()
+        if (!item) return
+        this.activate(key, "here", "pointer")
+        this.#callbacks.onFiles?.(item, files)
+      },
+      clock: this.#clock,
+    })
     let resting: RowKey | undefined
     const restOn = (key: RowKey | undefined) => {
       if (key === resting) return
@@ -1137,6 +1159,7 @@ export class SidebarController {
       element.removeEventListener("mousedown", onMouseDown)
       element.removeEventListener("pointerdown", onPointerDown)
       this.#endDrag?.()
+      detachFiles()
       restOn(undefined)
       element.removeEventListener("pointerover", onPointerOver)
       element.removeEventListener("pointerleave", onPointerLeave)

@@ -22,7 +22,7 @@ export type DropTargetOptions = {
 /** The parts of a drag event the controller reads. */
 type DragFacts = Pick<DragEvent, "dataTransfer" | "defaultPrevented" | "preventDefault">
 
-const carriesFiles = (event: DragFacts): boolean => {
+export const carriesFiles = (event: DragFacts): boolean => {
   const types = event.dataTransfer?.types
   if (!types) return false
   for (const type of Array.from(types)) if (type === "Files") return true

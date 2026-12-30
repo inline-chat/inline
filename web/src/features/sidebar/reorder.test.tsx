@@ -173,6 +173,7 @@ describe("dragging a row", () => {
   let tree: (order: (DialogRow | FolderRow)[], parents: Record<RowKey, RowKey>) => void
   let moves: { chat: SidebarNeighbor; place: SidebarPlace }[]
   let answer: boolean | Promise<boolean>
+  let dropped: { chat: ChatID; files: string[] }[]
   let clientHeight: PropertyDescriptor | undefined
 
   const row = (n: number) => mounted.container.querySelector<HTMLElement>(`[data-sidebar-key="${keyOf(n)}"]`)!
@@ -193,6 +194,14 @@ describe("dragging a row", () => {
       pointer("pointermove", window, top + 10 + rows * 40, { ...init, ...more })
       frame()
     }
+  }
+  /** Files from outside over a row, or let go on it. Whether it takes them. */
+  const files = (type: string, target: EventTarget, more: { types?: string[]; relatedTarget?: EventTarget } = {}) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...(more.relatedTarget ? { relatedTarget: more.relatedTarget } : {}) })
+    const transfer = { types: more.types ?? ["Files"], files: [new File(["x"], "a.png")], dropEffect: "none" }
+    Object.defineProperty(event, "dataTransfer", { value: transfer })
+    update(() => target.dispatchEvent(event))
+    return event.defaultPrevented
   }
   const release = async () => {
     pointer("pointerup", window, 0, { buttons: 0 })
@@ -220,6 +229,7 @@ describe("dragging a row", () => {
     model = new SidebarModel({ client, workspace: new Workspace({ createId: () => "w" }) })
     moves = []
     answer = true
+    dropped = []
     mounted = mount(() => (
       <SidebarView
         model={model}
@@ -228,6 +238,7 @@ describe("dragging a row", () => {
           moves.push({ chat, place })
           return answer
         }}
+        onFiles={(item, files) => dropped.push({ chat: item.chatId, files: files.map((file) => file.name) })}
       />
     ))
     listbox().parentElement!.getBoundingClientRect = () => new DOMRect(0, LIST_TOP, 240, 400)
@@ -543,6 +554,27 @@ describe("dragging a row", () => {
       expect(moves).toEqual([{ chat: cid(2), place: { pinned: false, after: cid(3), keepsFolder: true } }])
     })
 
+    it("files resting on a closed folder open it, and a chat in it takes them", async () => {
+      update(() => model.setExpanded(A, false))
+      expect(order()).toEqual(["1", "2", "A", "B", "5"])
+      expect(files("dragover", element(A)!)).toBe(false)
+      await later(300)
+      // Only crossed: it stays closed.
+      files("dragover", element(B)!)
+      await later(400)
+      expect(order()).toEqual(["1", "2", "A", "B", "5"])
+      files("dragover", element(A)!)
+      await later(300)
+      files("dragover", element(A)!)
+      await later(400)
+      expect(order()).toEqual(["1", "2", "A", "3", "4", "B", "5"])
+      // The folder itself is no chat.
+      expect(files("drop", element(A)!)).toBe(false)
+      expect(files("dragover", element(keyOf(3))!)).toBe(true)
+      expect(files("drop", element(keyOf(3))!)).toBe(true)
+      expect(dropped).toEqual([{ chat: cid(3), files: ["a.png"] }])
+    })
+
     it("does not drag a thread from under its chat", async () => {
       tree([one, two, three], { [keyOf(3)]: keyOf(2) })
       const move = grab(keyOf(3))
@@ -560,6 +592,30 @@ describe("dragging a row", () => {
     for (let i = 0; i < 9; i++) frame()
     expect(scroller.scrollTop).toBeGreaterThan(30)
     expect(scroller.scrollTop).toBeLessThan(60)
+  })
+
+  it("a chat's row takes files from outside: it lights up under them, and opens when they are dropped", () => {
+    const lit = () => [1, 2, 3, 4, 5].filter((n) => row(n).classList.contains("dropTarget"))
+    expect(files("dragover", row(2))).toBe(true)
+    expect(lit()).toEqual([2])
+    files("dragover", row(3))
+    expect(lit()).toEqual([3])
+    // On to one of its parts, and out of the list.
+    files("dragleave", row(3), { relatedTarget: row(3).firstElementChild! })
+    expect(lit()).toEqual([3])
+    files("dragleave", row(3))
+    expect(lit()).toEqual([])
+    // Text, and the room between the rows, are nothing for it.
+    expect(files("dragover", row(2), { types: ["text/plain"] })).toBe(false)
+    expect(files("dragover", listbox())).toBe(false)
+    expect(files("drop", listbox())).toBe(false)
+    expect(model.selectedChatId.peek()).toBeUndefined()
+
+    files("dragover", row(2))
+    expect(files("drop", row(2))).toBe(true)
+    expect(lit()).toEqual([])
+    expect(model.selectedChatId.peek()).toBe(cid(2))
+    expect(dropped).toEqual([{ chat: cid(2), files: ["a.png"] }])
   })
 
   it("is not offered in a list ordered by activity", async () => {
