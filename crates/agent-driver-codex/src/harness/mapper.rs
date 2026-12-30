@@ -757,6 +757,27 @@ impl CodexMapper {
                 }
                 events.push(event);
             }
+            // A hook on the computer refused the message. Codex ends the turn
+            // as if all were well, with no answer and no other word on it.
+            "hook/completed" if parent.is_none() && refused_by_hook(params) => {
+                let mut event = notice(NoticeLevel::Warning, TURN_STOPPED_NOTICE, params);
+                if let Event::Notice(notice) = &mut event {
+                    let said = params
+                        .pointer("/run/entries")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|entry| entry["kind"] != "context")
+                        .find_map(|entry| string(entry.get("text")));
+                    notice.message = Some(match said {
+                        Some(said) => {
+                            format!("A hook on this computer refused the message: {said}")
+                        }
+                        None => "A hook on this computer refused the message.".to_owned(),
+                    });
+                }
+                events.push(event);
+            }
             // The reviewer is a model call: the wait has a name.
             "item/autoApprovalReview/started" | "item/autoApprovalReview/completed"
                 if parent.is_none() =>
@@ -2387,6 +2408,12 @@ fn notice(level: NoticeLevel, code: &str, native: &Value) -> Event {
     })
 }
 
+fn refused_by_hook(params: &Value) -> bool {
+    let run = &params["run"];
+    run["eventName"] == "userPromptSubmit"
+        && matches!(run["status"].as_str(), Some("blocked" | "stopped"))
+}
+
 fn request_id_string(id: Option<&Value>) -> Option<String> {
     match id? {
         Value::String(id) => Some(id.clone()),
@@ -3315,6 +3342,30 @@ mod tests {
             Some("t1")
         );
         assert_eq!(mapper.active_turn().map(TurnId::as_str), Some("turn-1"));
+    }
+
+    #[test]
+    fn a_message_a_hook_refused_says_so() {
+        // As the real Codex 0.181 sends it.
+        let hook = |event: &str, status: &str, entries: Value| {
+            let run = json!({"eventName": event, "status": status, "entries": entries});
+            let params = json!({"threadId": "t", "turnId": "t1", "run": run});
+            let mapped = CodexMapper::new("t").notification("hook/completed", &params);
+            match mapped.events.as_slice() {
+                [Event::Notice(notice)] if notice.code == TURN_STOPPED_NOTICE => {
+                    notice.message.clone()
+                }
+                _ => None,
+            }
+        };
+        let why = json!([{"kind": "feedback", "text": "Not on Fridays"}]);
+        assert_eq!(
+            hook("userPromptSubmit", "blocked", why.clone()).as_deref(),
+            Some("A hook on this computer refused the message: Not on Fridays")
+        );
+        assert!(hook("userPromptSubmit", "stopped", json!([])).is_some());
+        assert!(hook("userPromptSubmit", "completed", why.clone()).is_none());
+        assert!(hook("preToolUse", "blocked", why).is_none());
     }
 
     #[test]
