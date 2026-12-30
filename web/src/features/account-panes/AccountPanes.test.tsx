@@ -4,6 +4,7 @@ import type { ChatRow, Intent, UserGroupRow, UserRow } from "@inline/core-protoc
 import { chatId, spaceId, userId, type ChatID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
+import { userAvatarSeed } from "@inline/chat-ui"
 import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -12,6 +13,13 @@ import { createEmojiServices } from "../emoji"
 import { BotList, DeviceList, ProfileDraft, ThreadDraft } from "./form-model"
 import { NotificationModePicker } from "./AccountControls"
 import { BotsSection, OtherDevices, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
+
+/** What the avatars drawn so far took their colours from. */
+const avatarSeeds = vi.hoisted((): string[] => [])
+vi.mock("../../../packages/ui/src/avatar/avatar", async (load) => {
+  const avatar = await load<typeof import("../../../packages/ui/src/avatar/avatar")>()
+  return { ...avatar, avatarStyle: (seed: string) => (avatarSeeds.push(seed), avatar.avatarStyle(seed)) }
+})
 
 const me = userId("1")
 const ada = userId("2")
@@ -653,6 +661,18 @@ describe("lists only the server has", () => {
     expect(sent("deleteBot")).toEqual([{ kind: "deleteBot", botUserId: ada }])
     await answer({ status: "confirmed" })
     expect(document.querySelectorAll("li")).toHaveLength(0)
+  })
+
+  it("draws a bot in the colour it has everywhere else, before its row is here and after", async () => {
+    await show(() => <BotsSection session={session} list={bots()} />)
+    await connect()
+    const row = { kind: "user", id: userId("77"), firstName: "Helper", lastName: "Two", bot: true } as const
+    avatarSeeds.length = 0
+    await answer({ status: "confirmed", bots: [{ userId: row.id, name: "Helper Two", username: "helper_bot" }] })
+    h.core.setUsers([row])
+    await settle()
+    expect(session.client.store.peekRow("user:77")).toBeDefined()
+    expect(new Set(avatarSeeds)).toEqual(new Set([userAvatarSeed(row)]))
   })
 
   it("signs another device out only after the alert", async () => {

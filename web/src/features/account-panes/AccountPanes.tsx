@@ -1408,7 +1408,9 @@ export function BotsSection(props: Common & { list: BotList }) {
 function BotAvatar(props: { session: AccountSession; userId: UserID; name: string }) {
   // Bot rows are keyed by user ID, so the bot is fixed for this avatar's life.
   const user = createModel(() => new SubscribedUser(props.session, props.userId))
-  return <Avatar name={props.name} seed={props.userId} src={user.row.get()?.photoUrl} transparent={user.row.get()?.photoTransparent} size="small" />
+  // The listed name is the row's own, so the colour is the same before the row is here.
+  const seed = () => (user.row.get() ? userAvatarSeed(user.row.get()) : props.name)
+  return <Avatar name={props.name} seed={seed()} src={user.row.get()?.photoUrl} transparent={user.row.get()?.photoTransparent} size="small" />
 }
 
 /** One user's row, kept on the page while a view shows it. */
