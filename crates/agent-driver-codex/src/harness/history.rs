@@ -13,6 +13,9 @@ use serde_json::Value;
 /// Client message id prefixes the bridge (v1 and v2) puts on its input.
 const INLINE_CLIENT_PREFIXES: &[&str] = &["inline-agent-bridge:"];
 
+/// The last words of a chat that Codex took over from Claude Code or Cursor.
+const TAKEN_OVER: &str = "<EXTERNAL SESSION IMPORTED>";
+
 /// One `Turn` from `thread/turns/list` or `thread/read`.
 pub(crate) fn turn(value: &Value) -> Option<HistoryTurn> {
     let id = value.get("id")?.as_str()?.to_owned();
@@ -55,8 +58,9 @@ pub(crate) fn turn(value: &Value) -> Option<HistoryTurn> {
             "agentMessage" => {
                 let text =
                     without_directives(item.get("text").and_then(Value::as_str).unwrap_or(""));
+                let text = without_foreign_tools(&text, &mut steps);
                 let text = text.trim();
-                if !text.is_empty() && !item_id.is_empty() {
+                if !text.is_empty() && text != TAKEN_OVER && !item_id.is_empty() {
                     entries.push(HistoryEntry {
                         role: HistoryRole::Assistant,
                         item_ref: item_id.to_owned(),
@@ -197,6 +201,40 @@ fn strip_markup(text: &str) -> String {
     clean.replace("</inline-message>", "").trim().to_owned()
 }
 
+/// In a chat taken over from another agent Codex writes each tool call and
+/// result as text. They count as work here, as Codex's own do.
+fn without_foreign_tools(text: &str, steps: &mut HistorySteps) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    loop {
+        let next = ["[external_agent_tool_call: ", "[external_agent_tool_result"]
+            .into_iter()
+            .filter_map(|open| Some((rest.find(open)?, open)))
+            .min();
+        let Some((from, open)) = next else {
+            break;
+        };
+        let name = open.trim_start_matches('[').trim_end_matches([':', ' ']);
+        let end = format!("[/{name}]");
+        let Some(length) = rest[from..].find(&end) else {
+            break;
+        };
+        if let Some(tool) = rest[from..].strip_prefix("[external_agent_tool_call: ") {
+            match tool.split(']').next().unwrap_or_default() {
+                "Bash" | "Shell" => steps.commands += 1,
+                "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => steps.edits += 1,
+                "WebSearch" | "WebFetch" => steps.web += 1,
+                "Task" | "Agent" => steps.agents += 1,
+                _ => steps.tools += 1,
+            }
+        }
+        kept.push_str(rest[..from].trim_end());
+        rest = &rest[from + length + end.len()..];
+    }
+    kept.push_str(rest);
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -252,6 +290,23 @@ mod tests {
         .unwrap();
         assert_eq!(turn.entries[0].text, "> Which device?\n\nthe Mac");
         assert_eq!(turn.entries[1].text, "Checked.\n\n\nDone.");
+    }
+
+    #[test]
+    fn a_chat_taken_over_from_claude_ends_with_its_answer() {
+        // As the real Codex 0.181 gave it back.
+        let note = "I will look.\n\n[external_agent_tool_call: Bash]\ncommand: ls\n[/external_agent_tool_call]";
+        let found = "[external_agent_tool_result: error]\na.txt\n[/external_agent_tool_result]";
+        let turn = turn(&json!({"id": "t", "status": "completed", "items": [
+            {"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "Which files?"}]},
+            {"type": "agentMessage", "id": "a1", "text": note},
+            {"type": "agentMessage", "id": "a2", "text": found},
+            {"type": "agentMessage", "id": "a3", "text": "One: a.txt."},
+            {"type": "agentMessage", "id": "a4", "text": "<EXTERNAL SESSION IMPORTED>"}]}))
+        .unwrap();
+        let texts: Vec<_> = turn.entries.iter().map(|it| it.text.as_str()).collect();
+        assert_eq!(texts, ["Which files?", "I will look.", "One: a.txt."]);
+        assert_eq!((turn.steps.commands, turn.steps.tools), (1, 0));
     }
 
     #[test]
