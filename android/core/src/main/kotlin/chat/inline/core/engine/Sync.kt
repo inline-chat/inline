@@ -11,6 +11,7 @@ import chat.inline.protocol.GetSpaceInput
 import chat.inline.protocol.GetUpdatesInput
 import chat.inline.protocol.GetUpdatesResult
 import chat.inline.protocol.GetUpdatesStateInput
+import chat.inline.protocol.GetUpdatesStateResult
 import chat.inline.protocol.InputPeer
 import chat.inline.protocol.InputPeerChat
 import chat.inline.protocol.Method
@@ -23,6 +24,7 @@ import chat.inline.protocol.UpdateBucket
 import chat.inline.protocol.UpdateBucketChat
 import chat.inline.protocol.UpdateBucketSpace
 import chat.inline.protocol.UpdateBucketUser
+import chat.inline.protocol.User
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +52,8 @@ internal class Sync(
     private val ask: suspend (RpcCall) -> RpcResult,
     private val problem: (Throwable) -> Unit,
     private val scope: CoroutineScope,
+    /** Gets what was read because it was missed, once it is stored. */
+    private val missed: (List<Update>) -> Unit = {},
 ) {
     private val at = HashMap<Bucket, Long>()
     /** The chat with each person, also when we don't have it. */
@@ -279,7 +283,7 @@ internal class Sync(
             storeNow(listOf(Step(bucket, from, page.seq, page.updates, beside, whole = true)))
         }
         for (other in behind) if (other != bucket) catchUp(other)
-        page.updates.forEach(::learn)
+        page.updates.forEach(::learn); missed(page.updates)
         return page.final_ != false && bucket !in behind
     }
 
@@ -355,15 +359,20 @@ internal class Sync(
         null
     }
 
+    /** The account as far as it was read before the connection was lost. With many chats and a weak network, one connection may never live long enough for all of it. */
+    private class Begun(val state: GetUpdatesStateResult, val me: User) { val pages = ArrayList<GetChatsResult>() }
+    private var begun: Begun? = null
+
     private suspend fun replaceAccount() {
         val noted = meanwhile ?: HashMap<Bucket, Long>().also { meanwhile = it }
         // The positions come first: a change made while the lists are read is then read again instead of missed.
-        val state = ask(RpcCall(Method.GET_UPDATES_STATE, getUpdatesState = GetUpdatesStateInput())).getUpdatesState!!
-        val me = ask(RpcCall(Method.GET_ME, getMe = GetMeInput())).getMe!!.user!!
-        val pages = ArrayList<GetChatsResult>()
+        // Only for the first time. Later there is something to show, and changes are stored in between.
+        val before = begun.takeIf { checked == null }; val now = before ?: Begun(ask(RpcCall(Method.GET_UPDATES_STATE, getUpdatesState = GetUpdatesStateInput())).getUpdatesState!!, ask(RpcCall(Method.GET_ME, getMe = GetMeInput())).getMe!!.user!!)
+        begun = now.takeIf { checked == null }; val state = now.state; val pages = now.pages
+        if (pages.isEmpty() || pages.last().next_offset != null)
         do { pages += stubbornly { chats(after = pages.lastOrNull()?.next_offset) } } while (pages.last().next_offset != null)
         storing.withLock {
-            ledger.replaceAccount(me, pages, (state.seq ?: 0).toLong(), state.date); load()
+            ledger.replaceAccount(now.me, pages, (state.seq ?: 0).toLong(), state.date); begun = null; load()
             for (now in reading.values + listOfNotNull(looking)) now.stale = true
         }
         meanwhile = null
@@ -371,7 +380,8 @@ internal class Sync(
         val (numbered, free) = loose.partition { (it.seq ?: 0) > 0 }; loose.clear(); hold(numbered, noted); loose.clear()
         if (free.isNotEmpty()) for (bucket in store(free.map { Step(null, 0, 0, listOf(it)) })) catchUp(bucket)
         for ((bucket, seq) in noted) if (concerns(bucket) && (at[bucket] ?: -1) < seq) { heard(bucket, seq); catchUp(bucket) }
-        lookAtTheRest()
+        // What changed between two connections nobody told us, neither then nor now.
+        if (before != null) discover() else lookAtTheRest()
     }
 
     private fun lookAtTheRest() { for (bucket in unclear) if (bucket !in at) catchUp(bucket); lookAtTheOpen(); look() }

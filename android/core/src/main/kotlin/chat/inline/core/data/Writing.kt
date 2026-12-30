@@ -4,6 +4,7 @@ import chat.inline.core.engine.Bucket
 import chat.inline.protocol.Chat
 import chat.inline.protocol.Dialog
 import chat.inline.protocol.Message
+import chat.inline.protocol.MessageAck
 import chat.inline.protocol.MessageAttachments
 import chat.inline.protocol.MessageReactions
 import chat.inline.protocol.Peer
@@ -24,6 +25,8 @@ class Commit {
     /** Someone is new here or has changed. */
     var people = false
     val chats = HashMap<Long, ChatChange>()
+    /** Messages that changed or went and aren't stored, by chat. A copy that someone still has is out of date. 0: it can be any of the chat. */
+    val elsewhere = HashSet<Pair<Long, Long>>()
     fun chat(id: Long) = chats.getOrPut(id, ::ChatChange)
 }
 
@@ -72,10 +75,19 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         // Some are only an ID. Others say who someone is, and leave out the rest.
         if (before != null && user.min == true && user.first_name == null && user.last_name == null && user.username == null) return
         val content = (full?.copy(first_name = user.first_name, last_name = user.last_name, username = user.username, badge = user.badge, bot = user.bot, bot_info = user.bot_info, profile_photo = user.profile_photo) ?: user).encode()
-        if (before?.contentEquals(content) != true) { tables.put(UserRow(user.id, content)); commit.lists = true; commit.people = true }
+        if (before?.contentEquals(content) == true) return
+        tables.put(UserRow(user.id, content))
+        if (before == null || User.ADAPTER.decode(before).seen() != User.ADAPTER.decode(content).seen()) { commit.lists = true; commit.people = true }
     }
 
-    suspend fun put(space: Space) { tables.put(SpaceRow(space.id, space.encode())); commit.lists = true }
+    suspend fun put(space: Space) {
+        val before = tables.space(space.id); val content = space.encode(); if (before?.contentEquals(content) == true) return
+        tables.put(SpaceRow(space.id, content)); if (before == null || Space.ADAPTER.decode(before).seen() != space.seen()) commit.lists = true
+    }
+
+    /** Without what no screen shows. The address of a photo is another one in every answer. */
+    private fun User.seen() = copy(profile_photo = profile_photo?.copy(cdn_url = null))
+    private fun Space.seen() = copy(photo_url = photo_url?.let { "" }, seq = null)
 
     // ---- chats ----
 
@@ -97,9 +109,10 @@ internal class Writing(private val tables: Tables, private val me: Long, private
     /** Which messages of the chat are stored. */
     suspend fun hold(chat: Long, how: suspend (ChatRow) -> ChatRow) { tables.chat(chat)?.let { tables.put(how(it)); commit.listed += chat } }
 
-    /** With the threads in it, which nobody but the chat leads to. What was written and not sent yet stays: the chat can come back. */
-    suspend fun removeChat(id: Long) {
-        for (thread in tables.children(id)) if (thread != id) removeChat(thread)
+    /** With the threads in it, which nobody but the chat leads to. What was written and not sent yet stays: the chat can come back, unless it is gone [forEver]. */
+    suspend fun removeChat(id: Long, forEver: Boolean = false) {
+        for (thread in tables.children(id)) if (thread != id) removeChat(thread, forEver)
+        if (forEver) { tables.removeAllOutgoing(id); commit.chat(id).outgoing = true }
         tables.removeMessages(id, Long.MAX_VALUE); tables.removeDialog(id); tables.removeChat(id); forget(Bucket.Chat(id))
         commit.listed += id; commit.chat(id).all = true
     }
@@ -128,10 +141,10 @@ internal class Writing(private val tables: Tables, private val me: Long, private
     suspend fun begin(chat: Chat, messages: List<Message>) {
         val newest = chat.last_msg_id
         tables.put(PositionRow(2, chat.id, (chat.seq ?: 0).toLong())); put(chat)
-        replaceMessages(chat.id, newest ?: 0, Long.MAX_VALUE, messages, whole = false)
+        replaceMessages(chat.id, newest ?: 0, Long.MAX_VALUE, messages.map { it.unsure() }, whole = false); newest?.let { removeBefore(chat.id, it) }
         // There can be others after it, such as what was said in a call. The list says nothing of those.
         hold(chat.id) { it.with(newest = newest, heldFrom = null) }
-        commit.chat(chat.id).all = true; restart(chat.id, (chat.seq ?: 0).toLong())
+        commit.chat(chat.id).all = true; commit.elsewhere += chat.id to 0; restart(chat.id, (chat.seq ?: 0).toLong())
     }
 
     private suspend fun position(chat: Long): Long? = tables.position(2, chat)
@@ -198,18 +211,18 @@ internal class Writing(private val tables: Tables, private val me: Long, private
     /**
      * [whole]: nothing is left out. Edits that the server pushes, and the messages in the chat list, say nothing about
      * reactions and attachments. With [current] those are right even if the message was edited since, because what
-     * changed about them later is made once more after this.
+     * changed about them later is made once more after this. Who has seen to it is said only where it is asked for.
      */
     suspend fun put(message: Message, whole: Boolean, current: Boolean = false) {
         val row = tables.message(message.chat_id, message.id); val stored = row?.let { Message.ADAPTER.decode(it.content) }
         // Two answers can cross on their way. The later version stays.
         if (stored != null && (stored.rev ?: 0) > (message.rev ?: 0)) {
-            if (current) write(stored.copy(reactions = message.reactions, attachments = message.attachments), row.random, row)
+            if (current) write(stored.copy(reactions = message.reactions, attachments = message.attachments).with(message.keeping(stored).states).keeping(null), row.random, row)
             return
         }
         val sentAs = tables.sentAs(message.chat_id, message.id)
         if (sentAs != null) { tables.removeOutgoing(sentAs); commit.chat(message.chat_id).outgoing = true }
-        write(if (whole || stored == null) message else message.copy(reactions = stored.reactions, attachments = stored.attachments), row?.random ?: sentAs, row)
+        write((if (whole || stored == null) message else message.copy(reactions = stored.reactions, attachments = stored.attachments)).keeping(stored), row?.random ?: sentAs, row)
     }
 
     private suspend fun write(message: Message, random: Long?, stored: MessageRow?) {
@@ -227,7 +240,7 @@ internal class Writing(private val tables: Tables, private val me: Long, private
 
     private suspend fun remove(chat: Long, ids: Collection<Long>) {
         for (id in ids) {
-            if (tables.removeMessage(chat, id) > 0) commit.chat(chat).messages[id] = null
+            if (tables.removeMessage(chat, id) > 0) commit.chat(chat).messages[id] = null else commit.elsewhere += chat to id
             // One of ours that was deleted before we got it back.
             tables.sentAs(chat, id)?.let { tables.removeOutgoing(it); commit.chat(chat).outgoing = true }
         }
@@ -257,6 +270,9 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         asked?.let { again(it) }
     }
 
+    /** Nobody tells us any more what happens to these, and they would still be shown where others answer them. The one that the lists show is as new as the rest: it can be from before a long call. */
+    suspend fun removeBefore(chat: Long, first: Long, but: Long = 0) { tables.removeBefore(chat, first, but); commit.chat(chat).all = true }
+
     /** What changed while they were asked for, on top of the messages that came. Only the messages need it: the rest has these changes already. */
     suspend fun again(asked: Asked) {
         for ((update, whole) in asked.changes) { change(update, whole); update.delete_messages?.let { remove(asked.chat, it.message_ids) } }
@@ -265,12 +281,16 @@ internal class Writing(private val tables: Tables, private val me: Long, private
     /** What a change does to a message as such. Done twice it is the same as once. */
     private suspend fun change(update: Update, whole: Boolean) {
         update.new_message?.message?.let { put(it, whole) }
-        update.edit_message?.message?.let { if (tables.message(it.chat_id, it.id) != null) put(it, whole) }
+        update.edit_message?.message?.let { if (tables.message(it.chat_id, it.id) != null) put(it, whole) else commit.elsewhere += it.chat_id to it.id }
         update.update_reaction?.reaction?.let { new ->
             change(new.chat_id, new.message_id) { it.copy(reactions = MessageReactions((it.reactions?.reactions.orEmpty().filterNot { old -> old.user_id == new.user_id && old.emoji == new.emoji }) + new)) }
         }
         update.delete_reaction?.let { old ->
             change(old.chat_id, old.message_id) { it.copy(reactions = MessageReactions(it.reactions?.reactions.orEmpty().filterNot { r -> r.user_id == old.user_id && r.emoji == old.emoji })) }
+        }
+        update.acknowledgement?.let { new ->
+            new.user?.let { put(it.copy(min = true)) }; val ack = new.message_ack ?: MessageAck(new.max_id, new.user_id, new.revision, new.cleared)
+            change(new.chat_id, ack.message_id) { it.with(ack) }
         }
         // Such as the preview of a link, which comes after the message. One with nothing in it was taken away.
         update.message_attachment?.let { new ->
@@ -282,11 +302,11 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         }
     }
 
-    private suspend fun messagesOf(update: Update): Long? = update.new_message?.message?.chat_id ?: update.edit_message?.message?.chat_id ?: update.update_reaction?.reaction?.chat_id ?: update.delete_reaction?.chat_id ?: update.message_attachment?.let { new -> new.chat_id.takeIf { it != 0L } ?: chatOf(new.peer_id) } ?: chatOf(update.delete_messages?.peer_id)
+    private suspend fun messagesOf(update: Update): Long? = update.new_message?.message?.chat_id ?: update.edit_message?.message?.chat_id ?: update.update_reaction?.reaction?.chat_id ?: update.delete_reaction?.chat_id ?: update.acknowledgement?.chat_id ?: update.message_attachment?.let { new -> new.chat_id.takeIf { it != 0L } ?: chatOf(new.peer_id) } ?: chatOf(update.delete_messages?.peer_id)
     fun restart(chat: Long, at: Long) { for (one in asked) if (one.chat == chat) one.restart(at) }
 
     private suspend fun clear(clear: UpdateClearChatHistory, date: Long?, seq: Long) {
-        clear.deleted_chat_ids.forEach { removeChat(it) }
+        clear.deleted_chat_ids.forEach { removeChat(it, forEver = true) }
         val space = clear.space_id
         if (space == null) clear(chatOf(clear.peer_id) ?: return, clear.before_date ?: Long.MAX_VALUE, seq)
         // Not in the order of the chats' own changes, so messages written since can be here already.
@@ -357,7 +377,7 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         update.chat_moved?.chat?.let { put(it, maxOf(it.seq ?: 0, update.seq ?: 0)) }
         update.chat_info?.let { new -> change(new.chat_id) { it.copy(title = new.title ?: it.title, emoji = new.emoji?.ifEmpty { null } ?: it.emoji.takeIf { new.emoji == null }, untitled = new.untitled ?: it.untitled) } }
         update.chat_visibility?.let { new -> change(new.chat_id) { it.copy(is_public = new.is_public) } }
-        update.delete_chat?.let { removeChat(chatOf(it.peer_id) ?: return) }
+        update.delete_chat?.let { removeChat(chatOf(it.peer_id) ?: return, forEver = true) }
         // A thread in the chat can still be ours, when we were added to the thread itself. Only the server can tell.
         update.user_removed_from_chat?.let { removeWithThreads(it.chat_id) }
         update.user_added_to_chat?.let { expect(it.chat_id) }

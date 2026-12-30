@@ -118,11 +118,16 @@ class Connection(
     private suspend fun attempt(network: Long): End = coroutineScope {
         val end = CompletableDeferred<End>()
         launch {
-            var wasVisible = true
+            var left: Long? = null
             conditions.collectLatest {
                 if (it.network != network) end.complete(End.NetworkChanged)
-                if (it.visible) { if (!wasVisible) checkNow.trySend(Unit); wasVisible = true; return@collectLatest }
-                wasVisible = false
+                if (it.visible) {
+                    // While the phone sleeps no delay goes on, so one that was left hours ago can seem to be there still.
+                    val away = clock() - (left ?: return@collectLatest); left = null
+                    if (away in 0 until STAY_AFTER_LEAVING) checkNow.trySend(Unit) else end.complete(End.Hidden)
+                    return@collectLatest
+                }
+                if (left == null) left = clock()
                 delay(STAY_AFTER_LEAVING)
                 end.complete(End.Hidden)
             }
