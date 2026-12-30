@@ -505,6 +505,18 @@ describe("dragging a row", () => {
       expect(order()).toEqual(["1", "2", "A", "3", "4", "B", "5"])
     })
 
+    it("shows the chat put into a folder that was closed when its last one left", async () => {
+      update(() => model.setExpanded(A, false))
+      tree([one, two, folder("A"), three, five], {})
+      expect(order()).toEqual(["1", "2", "A", "3", "5"])
+      grab(keyOf(5))(-1.7)
+      await release()
+      expect(moves).toEqual([{ chat: cid(5), place: { pinned: false, folderId: "A" } }])
+      tree([one, two, folder("A"), five, three], { [keyOf(5)]: A })
+      await later(200)
+      expect(order()).toEqual(["1", "2", "A", "5", "3"])
+    })
+
     it("a click on a folder shows and hides its chats, and a drag of it does not", async () => {
       const click = () => {
         update(() => element(A)!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })))

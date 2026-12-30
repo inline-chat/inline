@@ -14,7 +14,7 @@
  * `tabindex`), so a reorder moves elements without rendering a row body.
  */
 
-import type { RowKey, SidebarNeighbor } from "@inline/core-protocol"
+import { rowKey, type RowKey, type SidebarNeighbor } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 import {
   batch,
@@ -1080,7 +1080,12 @@ export class SidebarController {
           if (arrangement?.lifted) pressed = true
           this.#arranged.set(arrangement)
         },
-        move: (moved: SidebarNeighbor, place: SidebarPlace) => move(moved, this.model.hasFolders.peek() ? place : { ...place, keepsFolder: true }),
+        move: (moved: SidebarNeighbor, place: SidebarPlace) => {
+          const into = place.folderId === undefined ? undefined : rowKey("folder", place.folderId)
+          // Its first chat shows, also when it was closed on the last one.
+          if (into && this.model.node(into).peek()?.expanded === undefined) this.model.setExpanded(into, true)
+          return move(moved, this.model.hasFolders.peek() ? place : { ...place, keepsFolder: true })
+        },
       }
       this.#endDrag = dragRow(host, key, event, grab)
     }
