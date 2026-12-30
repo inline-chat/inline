@@ -78,12 +78,14 @@ import chat.inline.ui.RoundButton
 import chat.inline.ui.Spinner
 import chat.inline.ui.Text
 import chat.inline.ui.Type
+import chat.inline.ui.rest
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Photos and videos over the whole screen. Two fingers make one larger, a swipe goes to the next one, and pulling it away closes it. */
@@ -100,13 +102,15 @@ internal fun Viewer(core: Core, deeds: Deeds, all: List<Picture>, first: Int, on
     val large = remember { mutableStateMapOf<Picture, Any>() }
     LaunchedEffect(at) {
         val three = listOfNotNull(all[at], all.getOrNull(at + 1), all.getOrNull(at - 1)); (large.keys.toSet() - three.toSet()).forEach { large -= it }
-        for (one in three) if (large[one] !is Bitmap) launch { large[one] = pictures?.get(one.source, LARGE, keep = false) ?: false }
+        // One that can't be had now is asked for again, and each time later.
+        for (one in three) if (large[one] !is Bitmap && pictures != null) launch { var wait = 5_000L; while (true) { val got = pictures.get(one.source, LARGE, keep = false); large[one] = got ?: false; if (got != null) break; pictures.rest(wait); wait = min(wait * 3, 120_000) } }
     }
     fun bitmap(one: Picture) = large[one] as? Bitmap
     var size by remember { mutableStateOf(Size.Zero) }; val zoom = remember { Animatable(1f) }; var moved by remember { mutableStateOf(Offset.Zero) }; var pull by remember { mutableFloatStateOf(0f) }; val slide = remember { Animatable(0f) }; var bare by remember { mutableStateOf(false) }
     val video = if (picture.video) remember(at) { Film(core, deeds.thing(picture.key)?.let { thing -> suspend { deeds.file(thing) } }) } else null
     /** Its edges don't come further in than those of the screen. */
     fun hold(to: Offset, by: Float): Offset { val picture = all[at]; val fit = min(size.width / picture.width, size.height / picture.height); val x = max(0f, (picture.width * fit * by - size.width) / 2); val y = max(0f, (picture.height * fit * by - size.height) / 2); return Offset(to.x.coerceIn(-x, x), to.y.coerceIn(-y, y)) }
+    LaunchedEffect(size) { moved = hold(moved, zoom.value) }
     // For as long as the page is there, so that the next swipe can begin while the last one still moves.
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }.pointerInput(Unit) {
         detectTapGestures(onDoubleTap = { on -> if (!all[at].video) scope.launch { val from = zoom.value; val to = if (from > 1.05f) 1f else 2.5f; val start = moved; val end = if (to == 1f) Offset.Zero else hold((Offset(size.width / 2, size.height / 2) - on) * (to - 1), to); zoom.animateTo(to, spring(1f, 500f)) { moved = lerp(start, end, (value - from) / (to - from)) } } }) { bare = !bare }
@@ -114,16 +118,18 @@ internal fun Viewer(core: Core, deeds: Deeds, all: List<Picture>, first: Int, on
         awaitEachGesture {
             // What is under the finger can want it for itself, such as the position of a video.
             if (awaitFirstDown(false).isConsumed) return@awaitEachGesture
-            var sideways = 0f; var way: Boolean? = null; val from = slide.value
+            var sideways = 0f; var way: Boolean? = null; var from = 0f; var far = Offset.Zero; var moves = false
             while (true) {
                 val event = awaitPointerEvent(); if (event.changes.none { it.pressed }) break
                 val by = event.calculateZoom(); val pan = event.calculatePan()
                 if (event.changes.size == 1 && zoom.value <= 1.01f) {
                     // Which way it goes is settled once, when the finger has moved a little.
-                    sideways += pan.x; pull += pan.y; if (way == null && max(abs(pull), abs(sideways)) > viewConfiguration.touchSlop) { way = abs(sideways) > abs(pull) && all.size > 1 }
+                    sideways += pan.x; pull += pan.y; if (way == null && max(abs(pull), abs(sideways)) > viewConfiguration.touchSlop) { way = abs(sideways) > abs(pull) && all.size > 1; /* The last one can still move until here. */ from = slide.value - sideways }
                     if (way == true) { val end = sideways > 0 && at == 0 || sideways < 0 && at == all.size - 1; pull = 0f; val to = from + if (end) sideways / 4 else sideways; scope.launch { slide.snapTo(to) } }
                     if (way != null) event.changes.forEach { if (it.positionChanged()) it.consume() }
                 } else if (!all[at].video && (by != 1f || pan != Offset.Zero)) {
+                    // One finger that hardly moves is a tap.
+                    far += pan; if (event.changes.size > 1 || far.getDistance() > viewConfiguration.touchSlop) moves = true; if (!moves) continue
                     val new = (zoom.value * by).coerceIn(1f, 6f); val middle = event.calculateCentroid(false) - Offset(size.width / 2, size.height / 2)
                     moved = hold((moved - middle) * (new / zoom.value) + middle + pan, new); scope.launch { zoom.snapTo(new) }; event.changes.forEach { if (it.positionChanged()) it.consume() }
                 }
@@ -173,7 +179,11 @@ internal fun Viewer(core: Core, deeds: Deeds, all: List<Picture>, first: Int, on
 @Composable
 private fun FilmView(film: Film, modifier: Modifier) {
     val view = LocalView.current; val audio = LocalContext.current.getSystemService(AudioManager::class.java)
-    LaunchedEffect(film) { film.core.sound.stop(); if (film.file == null) film.file = film.get?.invoke().also { film.trouble = it == null } }
+    LaunchedEffect(film) {
+        film.core.sound.stop()
+        // Again when there is a connection.
+        while (film.file == null) { val before = film.core.photos.back.value; film.file = film.get?.invoke(); film.trouble = film.file == null; if (film.file != null || film.get == null) break; film.core.photos.back.first { it != before }; film.trouble = false }
+    }
     val file = film.file ?: return
     LaunchedEffect(film, film.on) { view.keepScreenOn = film.on; try { while (film.on) { delay(50); film.player?.let { film.at = it.currentPosition.toFloat() / it.duration.coerceAtLeast(1) } } } finally { view.keepScreenOn = false } }
     // Nobody wants to hear one that isn't seen.

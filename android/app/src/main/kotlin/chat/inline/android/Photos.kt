@@ -12,7 +12,6 @@ import chat.inline.protocol.Photo
 import chat.inline.protocol.UserProfilePhoto
 import chat.inline.ui.Pictures
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
@@ -48,7 +47,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     /** Goes up when an account leaves. What was still on its way for it isn't kept. */
     @Volatile private var round = 0
     /** A list that is flung asks for many at once. */
-    private val doors = Semaphore(6)
+    private val doors = Semaphore(6); private val roads = Semaphore(6)
 
     init { work.launch(Dispatchers.IO) { tidy(first = true) } }
 
@@ -79,29 +78,30 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
         else -> null
     }
 
-    private suspend fun load(source: Source, pixels: Int, now: Int, keep: Boolean): Bitmap? = doors.withPermit {
-        try {
-            if (round != now) return@withPermit null
-            val file = file(source) ?: return@withPermit null
-            if (round != now) { if (file.parentFile == files) file.delete(); return@withPermit null }
+    private suspend fun load(source: Source, pixels: Int, now: Int, keep: Boolean): Bitmap? = try {
+        if (round != now) return null
+        val file = file(source) ?: return null
+        doors.withPermit {
+            if (round != now) { if (file.parentFile == files) file.delete(); return null }
             var full = false
             val bitmap = try {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
                     val sample = sample(info.size.width, info.size.height, pixels); full = sample == 1; decoder.setTargetSampleSize(sample)
                 }
             } catch (broken: Exception) { if (file.parentFile == files) file.delete(); throw broken }
-            if (!keep) return@withPermit bitmap
+            if (!keep) return bitmap
             // Its key first: whoever finds the picture asks whether it is all of it.
             if (full) whole += source.key else whole -= source.key
             bitmap.also { memory.put(source.key, it) }
-        } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null } catch (_: OutOfMemoryError) { memory.evictAll(); null }
-    }
+        }
+    } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null } catch (_: OutOfMemoryError) { memory.evictAll(); null }
 
     /** One that is on its way to the server lies in a folder of its own. */
     private suspend fun file(source: Source): File? {
         account?.outbox?.file(source.url)?.let { return it }
         val file = place(source.key)
-        if (!file.exists()) { if (!Files.fetch(http(), source.url, { renew(source) }, LARGEST, file)) return null; if (came.addAndGet(file.length()) > OFTEN) { came.set(0); tidy() } }
+        // Those that have to be got wait for each other, and never hold up one that is here.
+        if (!file.exists()) { if (!roads.withPermit { file.exists() || Files.fetch(http(), source.url, { renew(source) }, LARGEST, file) }) return null; if (came.addAndGet(file.length()) > OFTEN) { came.set(0); tidy() } }
         file.setLastModified(System.currentTimeMillis()); return file
     }
     // Whoever sends a photo picks its name. This way it can't be one of another file.
@@ -119,8 +119,7 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
 
     /** One of ours that is on the server now. Its picture is here already, under the name it has there. */
     fun keep(photo: Photo, file: File) {
-        val largest = photo.best() ?: return; val key = largest.file_unique_id ?: "${photo.id}-${largest.type}"; val to = place(key); if (to.exists()) return
-        try { files.mkdirs(); file.copyTo(to) } catch (_: IOException) { to.delete() }
+        val largest = photo.best() ?: return; val key = largest.file_unique_id ?: "${photo.id}-${largest.type}"; val to = place(key); if (!to.exists()) Files.put(file, to)
     }
 
     /** The file of a photo as it is on the server, to save or share it. */

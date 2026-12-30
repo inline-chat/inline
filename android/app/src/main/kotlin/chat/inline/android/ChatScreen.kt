@@ -167,8 +167,9 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
     LaunchedEffect(visible, link, known) {
         if (!visible || !known || link != Link.Online) return@LaunchedEffect
         // Many come into sight one after the other. Watched here, so that the screen isn't put together anew for each of them.
-        snapshotFlow { seen }.collectLatest { to ->
-            if (to == 0L) return@collectLatest
+        snapshotFlow { seen to (page.value?.lines?.let { it.complete && it.lines.isEmpty() } == true) }.collectLatest { (to, empty) ->
+            // Without a message there is nothing to have seen, but it can be marked all the same.
+            if (to == 0L) { if (empty && dialog?.unread_mark == true) quietly { account.read(chat) }; return@collectLatest }
             delay(250)
             // Marked as unread by hand, on any device: opening it takes that away. Marking it while it is open here doesn't come through this.
             if (dialog?.unread_mark == true || to > (dialog?.read_max_id ?: 0)) quietly { account.read(chat, to) }
@@ -221,7 +222,7 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
     fun pick(from: Uri, how: Picked.How) {
         val one = Picked(from, how); writing.picked += one
         // Also when the page is left meanwhile: what is picked stays with what is written.
-        inline.lasting.launch {
+        one.work = inline.lasting.launch {
             val parcel = try { core.attach.prepare(one, words) } catch (trouble: NotSent) { writing.picked.remove(one); launch { core.notices.show(if (one.name.isEmpty()) words[trouble.say] else words.with(R.string.not_attached, one.name, words[trouble.say])) }; return@launch }
             // It can have been left out while it was made ready.
             if (one in writing.picked) one.parcel = parcel else withContext(Dispatchers.IO) { parcel.file.delete(); parcel.first?.delete() }
@@ -229,8 +230,8 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
     }
     val attach = attachments(core, words, ::pick)
     LaunchedEffect(chat) { core.given(chat) { what -> what.forward?.let(writing::forward); if (what.text.isNotEmpty()) writing.add(what.text); what.files.forEach { pick(it, Picked.How.Look) } } }
-    LifecycleStartEffect(chat) { onStopOrDispose { inline.drafts.set(chat, writing.draft()) } }
-    LaunchedEffect(chat) { snapshotFlow { writing.draft() }.collectLatest { delay(1_000); inline.drafts.set(chat, it) } }
+    LifecycleStartEffect(chat) { onStopOrDispose { inline.drafts.set(chat, writing.draft(), writing.names()) } }
+    LaunchedEffect(chat) { snapshotFlow { writing.draft() to writing.names() }.collectLatest { (text, names) -> delay(1_000); inline.drafts.set(chat, text, names) } }
     LaunchedEffect(chat) {
         var last = 0L
         snapshotFlow { writing.text }.drop(1).collect { text ->
@@ -310,7 +311,8 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
                     Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused, stopping, attach, inline.lasting) { out ->
                         val edited = out.edited; val text = out.text
                         if (edited == null) {
-                            if (text.isNotEmpty() || out.parcels.isNotEmpty()) account.send(chat, text, out.reply, out.parcels, out.mentions, out.silent)
+                            // On a full phone the words stay where they are, and whoever wrote them hears about it.
+                            if (text.isNotEmpty() || out.parcels.isNotEmpty()) try { account.send(chat, text, out.reply, out.parcels, out.mentions, out.silent) } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { inline.lasting.launch { core.notices.show(words[R.string.refused]) }; throw trouble }
                             // It is on its way, so it isn't a draft any more, also when Android ends the app right now.
                             inline.drafts.set(chat, "")
                             // The words come first, as on the iPhone. The server is asked once: twice would be two of each.
@@ -341,8 +343,8 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
         selecting?.let { (row, text) -> SelectText(text, if (row.id > 0) { part -> selecting = null; message(row)?.let { writing.quote(it, part) } } else null) { selecting = null } }
         deeds.filling?.let { (row, id) ->
             // It can be gone or closed by now, and then so is the sheet.
-            val about = page.value?.message(row); val form = about?.let { deeds.form(it, id) }; if (form == null) LaunchedEffect(Unit) { deeds.filling = null }
-            else FormSheet(about, form, remember(row.key, id) { deeds.filled(row, id) }, deeds.waits(row, id), deeds.answered(row, form), { deeds.answer(row, about, form, it) }) { deeds.filling = null }
+            val about = page.value?.message(row); val form = about?.let { deeds.form(it, id) }; if (form == null) LaunchedEffect(Unit) { deeds.closed(row, id) }
+            else FormSheet(about, form, remember(row.key, id) { deeds.filled(row, id) }, deeds.waits(row, id), deeds.answered(row, about, form), { deeds.answer(row, about, form, it) }) { deeds.filling = null }
         }
     }
     deeds.asking?.let { (row, action) -> Question(action.confirm?.title?.ifBlank { null } ?: action.text, action.confirm?.text?.ifBlank { null }, action.confirm?.confirm_text?.ifBlank { null } ?: action.text, words[R.string.cancel], danger = action.style == MessageAction.Style.STYLE_DESTRUCTIVE, onNo = { deeds.asking = null }) { deeds.press(row, action) } }
@@ -504,7 +506,7 @@ private fun PinnedBar(account: Account, chat: Long, ids: List<Long>, words: Word
 private fun mentions(account: Account, chat: Long, listed: Listed?, writing: Writing): List<Mentioned> {
     // Only what this says matters, and not every letter.
     val asked by remember(writing) { derivedStateOf { writing.mentioning } }; var all by remember(chat) { mutableStateOf(emptyList<Mentioned>()) }
-    LaunchedEffect(asked, listed?.person == null) {
+    LaunchedEffect(asked, listed == null, listed?.person == null) {
         // Between two people everything is said to the other one.
         val asked = asked; if (asked == null || listed == null || listed.person != null) { all = emptyList(); return@LaunchedEffect }
         val everyone = listed.chat.is_public == true && listed.chat.parent_chat_id == null; val me = account.self.filterNotNull().first().id; var inside = account.members(chat)

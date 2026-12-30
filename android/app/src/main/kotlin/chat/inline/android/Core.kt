@@ -41,6 +41,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -50,7 +51,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -85,6 +89,8 @@ class Core(private val context: Application) {
             internal val looking = Looking(account)
             /** What is being written, by chat: a draft can't keep the photos in it. */
             internal val writing = HashMap<Long, Writing>()
+            /** What bots were told, by chat. */
+            internal val told = HashMap<Long, Told>()
             /** On the main thread, for as long as the account is open: what was begun on a page goes on when the page is gone. */
             internal val lasting by lazy { CoroutineScope(work.coroutineContext + Dispatchers.Main.immediate) }
             /** Does something, and says so if it comes to nothing: without a connection, when the server doesn't want it, or on a full phone. */
@@ -188,6 +194,11 @@ class Core(private val context: Application) {
         }
         scope.launch { conditions.map { it.network != null }.distinctUntilChanged().collect { if (it) endSessions() } }
     }
+
+    /** Something that was written waits to be sent. */
+    @OptIn(ExperimentalCoroutinesApi::class) private val waits = state.flatMapLatest { now -> when (now) { State.Starting -> emptyFlow(); is State.SignedIn -> now.account.waiting; else -> flowOf(false) } }
+    /** Connects without anyone looking at the app, and is done when all of it is sent. */
+    suspend fun sendWaiting() { conditions.update { it.copy(busy = true) }; try { waits.first { !it } } finally { conditions.update { it.copy(busy = false) } } }
 
     /** One change of account at a time. It is finished also when the screen that asked for it is gone. */
     private suspend fun <T> change(work: suspend () -> T): T = scope.async { starting.join(); changing.withLock { work() } }.await()
@@ -315,7 +326,7 @@ class Core(private val context: Application) {
             private var shown = 0
             override fun onActivityStarted(activity: Activity) { shown++; reword(); conditions.update { it.copy(visible = true) } }
             // One that is only turned is back at once.
-            override fun onActivityStopped(activity: Activity) { shown--; if (shown == 0 && !activity.isChangingConfigurations) conditions.update { it.copy(visible = false) } }
+            override fun onActivityStopped(activity: Activity) { shown--; if (shown == 0 && !activity.isChangingConfigurations) { conditions.update { it.copy(visible = false) }; scope.launch { if (session != null && waits.first()) Later.ask(context) } } }
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
             override fun onActivityResumed(activity: Activity) = Unit
             override fun onActivityPaused(activity: Activity) = Unit

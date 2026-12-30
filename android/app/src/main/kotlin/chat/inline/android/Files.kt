@@ -62,7 +62,7 @@ class Files(private val folder: () -> File, private val http: () -> OkHttpClient
     }
 
     /** One of ours that is on the server now, so that nobody gets back what was here all the time. */
-    fun keep(id: String, name: String, file: File) { val to = place(id, name); if (to.isFile) return; try { to.parentFile?.mkdirs(); file.copyTo(to, overwrite = true); _changed.update { it + 1 } } catch (_: IOException) { to.delete() } }
+    fun keep(id: String, name: String, file: File) { val to = place(id, name); if (!to.isFile && put(file, to)) _changed.update { it + 1 } }
 
     /** The ones that weren't asked for for longest go first. */
     private fun tidy(first: Boolean = false) {
@@ -94,9 +94,13 @@ class Files(private val folder: () -> File, private val http: () -> OkHttpClient
         /** Gets a file, with a new address if the old one is over. False: not now. */
         suspend fun fetch(http: OkHttpClient, url: String?, renew: suspend () -> String?, largest: Long, to: File, part: (Float) -> Unit = {}): Boolean {
             val first = url?.takeIf { !over(it) }; val code = first?.let { download(http, it, largest, to, part) } ?: GONE
-            if (code == GONE) return renew()?.takeIf { it != first }?.let { download(http, it, largest, to, part) } == DONE
+            // Without a new one, the old one is tried if it wasn't yet: the phone's clock can be wrong.
+            if (code == GONE) return (renew() ?: url)?.takeIf { it != first }?.let { download(http, it, largest, to, part) } == DONE
             return code == DONE
         }
+        /** All of it or nothing: Android can end the app halfway, and half a file would pass for the whole one. */
+        fun put(file: File, to: File): Boolean { var half: File? = null; return try { to.parentFile?.mkdirs(); half = File.createTempFile(PART, null, to.parentFile); file.copyTo(half, overwrite = true); half.renameTo(to) } catch (_: IOException) { false } finally { half?.delete() } }
+
         private const val DONE = 0; private const val GONE = 1; private const val NOT_NOW = 2
 
         private suspend fun download(http: OkHttpClient, url: String, largest: Long, to: File, part: (Float) -> Unit): Int = coroutineScope {

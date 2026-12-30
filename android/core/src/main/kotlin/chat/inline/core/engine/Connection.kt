@@ -97,7 +97,7 @@ class Connection(
         var failures = 0
         while (true) {
             _link.value = Link.Waiting
-            val start = conditions.first { it.network != null && it.visible }
+            val start = conditions.first { it.network != null && it.wanted }
             _link.value = Link.Connecting
             when (val end = attempt(start.network!!)) {
                 End.Refused -> { _link.value = Link.Refused; return }
@@ -106,7 +106,7 @@ class Connection(
                     failures = if (end.lasted >= GOOD_CONNECTION) 1 else failures + 1
                     // A new network or the app coming back is worth trying at once.
                     val before = conditions.value
-                    if (withTimeoutOrNull(wait(failures)) { conditions.dropWhile { it == before }.first { it.network != null && it.visible } } != null) failures = 0
+                    if (withTimeoutOrNull(wait(failures)) { conditions.dropWhile { it == before }.first { it.network != null && it.wanted } } != null) failures = 0
                 }
             }
         }
@@ -121,7 +121,7 @@ class Connection(
             var left: Long? = null
             conditions.collectLatest {
                 if (it.network != network) end.complete(End.NetworkChanged)
-                if (it.visible) {
+                if (it.wanted) {
                     // While the phone sleeps no delay goes on, so one that was left hours ago can seem to be there still.
                     val away = clock() - (left ?: return@collectLatest); left = null
                     if (away in 0 until STAY_AFTER_LEAVING) checkNow.trySend(Unit) else end.complete(End.Hidden)

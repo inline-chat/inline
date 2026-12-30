@@ -154,6 +154,14 @@ class AccountTest {
         server.post(TEAM, BOB, "meanwhile"); conditions.value = Conditions(1, true); wait(); assertEquals(listOf("meanwhile"), texts(TEAM))
     }
 
+    @Test fun `what was written without a network goes out when nobody looks at the app`() = world {
+        start(); wait(); away(); account.send(TEAM, "later"); conditions.value = Conditions(null, false); wait(60); assertTrue(account.waiting.first())
+        // The app was left, so it doesn't connect by itself. Android lets it, for this.
+        conditions.value = Conditions(1, false); wait(60); assertTrue(account.waiting.first()); assertEquals(Link.Waiting, account.link.value)
+        conditions.value = Conditions(1, false, busy = true); wait(); assertFalse(account.waiting.first()); lines(TEAM).lines.single().let { assertEquals("later" to null, it.message.message to it.sending) }
+        conditions.value = Conditions(1, false); wait(40); assertEquals(Link.Waiting, account.link.value)
+    }
+
     @Test fun `an unreachable server is tried less and less often`() = world {
         var tries = 0; server.reachable = false
         start { tries++; server.open() }

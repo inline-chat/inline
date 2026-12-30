@@ -1,6 +1,7 @@
 package chat.inline.android
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation3.runtime.NavKey
@@ -88,7 +90,9 @@ class MainActivity : ComponentActivity() {
     /** Something that another app shares. A chat is picked for it. */
     private fun shared(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
-        val files = (0 until (intent.clipData?.itemCount ?: 0)).mapNotNull { intent.clipData!!.getItemAt(it).uri }; val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.take(20_000).orEmpty()
+        // Another app fills this in, and can put anything there. What it has besides is only for the preview in the list of apps.
+        val files = try { if (intent.action == Intent.ACTION_SEND) listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)) else IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty().filterNotNull() } catch (_: RuntimeException) { emptyList() }
+        val text = try { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()?.take(20_000).orEmpty() } catch (_: RuntimeException) { "" }
         if (files.isEmpty() && text.isEmpty()) return
         val core = (application as InlineApp).core; core.handed = Handed(text, files.take(MOST)); core.asked.value++
         if (files.size > MOST) lifecycleScope.launch { core.notices.show(core.words.value.count(R.plurals.at_once, MOST)) }

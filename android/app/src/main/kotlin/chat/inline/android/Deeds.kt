@@ -57,9 +57,19 @@ internal fun Message.thing(key: Long): Thing? {
     return null
 }
 
+/** What bots were told in a chat, and what is being filled in for them. It is there as long as the app is: an answer can take long, and nobody has to wait for it in the chat. */
+@Stable internal class Told {
+    /** The buttons and forms whose answer isn't here yet, and what the message was like when they were pressed. */
+    val pressed = MutableStateFlow(emptyMap<Pair<Long, String>, Message>())
+    val filled = HashMap<Pair<Long, String>, Filling>()
+    /** The forms that a bot has, and what they asked. It closes one that is answered. Until then nobody answers it a second time, unless the bot asks something else in it. */
+    val done = mutableStateMapOf<Pair<Long, String>, Any>()
+    var alert by mutableStateOf<MessageActionAlert?>(null)
+}
+
 /** What someone does with the messages of a chat besides reading them: files, voice messages, and the buttons of bots. It is there as long as the chat is on screen. */
 @Stable internal class Deeds(private val core: Core, private val inline: Core.State.SignedIn, private val chat: Long, private val context: Context, private val scope: CoroutineScope, private val page: () -> Page?, private val write: (String) -> Unit, private val go: (Place) -> Unit) {
-    private val account = inline.account; private val words get() = core.words.value
+    private val account = inline.account; private val told = inline.told.getOrPut(chat) { Told() }; private val words get() = core.words.value
     /** What was opened or closed by hand in what agents write, by row. */
     val open = MutableStateFlow(emptyMap<Long, Map<Int, Boolean>>())
     fun pin(message: Long, on: Boolean) { inline.act { pinMessage(chat, message, on) } }
@@ -73,18 +83,18 @@ internal fun Message.thing(key: Long): Thing? {
     /** What goes on with the files and buttons of the messages. */
     fun live(pages: Flow<Page>): Flow<Live> {
         val here = combine(pages.map { it.things }.distinctUntilChanged { a, b -> a.size == b.size && a.indices.all { a[it].id == b[it].id && a[it].key == b[it].key } }, core.files.changed) { things, _ -> things to things.filter { here(it) != null }.mapTo(HashSet()) { it.key } }.flowOn(Dispatchers.IO)
-        return combine(account.uploads, core.files.going, here, core.sound.now, pressed) { up, down, (things, here), sound, pressed ->
+        return combine(account.uploads, core.files.going, here, core.sound.now, waiting(pages)) { up, down, (things, here), sound, pressed ->
             val parts = HashMap<Long, Float>(); for (thing in things) (up[thing.key] ?: down[thing.id])?.let { parts[thing.key] = it }
             // Photos have nothing to be got here, but they can be on their way out.
             for ((key, part) in up) parts[key] = part
-            Live(parts, here, sound?.let { now -> things.find { it.id == now.id }?.let { Playing(it.key, now.at, now.time, now.on) } }, pressed.keys)
+            Live(parts, here, sound?.let { now -> things.find { it.id == now.id }?.let { Playing(it.key, now.at, now.time, now.on) } }, pressed)
         }.distinctUntilChanged()
     }
 
     private fun own(thing: Thing): File? = thing.url?.let(account.outbox::file)
     fun here(thing: Thing): File? = own(thing)?.takeIf { it.isFile } ?: core.files.here(thing.id, thing.name)
     /** Gets it if it isn't here. Null when it can't be had now, or someone stopped it. */
-    suspend fun file(thing: Thing): File? = withContext(Dispatchers.IO) { here(thing) } ?: core.files.get(Wanted(thing.id, thing.name, thing.url) { try { account.renew(thing.message.chat_id, thing.message.id)?.thing(thing.key)?.url } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null } })
+    suspend fun file(thing: Thing): File? = withContext(Dispatchers.IO) { own(thing)?.takeIf { it.isFile } ?: core.files.get(Wanted(thing.id, thing.name, thing.url) { try { account.renew(thing.message.chat_id, thing.message.id)?.thing(thing.key)?.url } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { null } }) }
 
     fun thing(key: Long): Thing? = page()?.message(key)?.thing(key)
 
@@ -96,7 +106,7 @@ internal fun Message.thing(key: Long): Thing? {
         if (thing.id in core.files.going.value) { core.files.stop(thing.id); return }
         scope.launch {
             val before = withContext(Dispatchers.IO) { here(thing) }; if (thing.kind == Thing.Kind.Voice) wanted = thing.id
-            val file = before ?: file(thing)
+            val file = file(thing)
             if (file == null) { if (!stopped(thing)) core.notices.show(words[R.string.cant_get]); return@launch }
             if (thing.kind == Thing.Kind.Voice) { if (wanted == thing.id && !core.sound.play(thing.id, file)) core.notices.show(words[R.string.cant_open]) }
             else if (before != null) show(thing, file)
@@ -164,13 +174,15 @@ internal fun Message.thing(key: Long): Thing? {
 
     // ---- the buttons of bots ----
 
-    /** The ones whose answer isn't here yet, and what the message was like when they were pressed. */
-    private val pressed = MutableStateFlow(emptyMap<Pair<Long, String>, Message>())
+    /** The ones that wait for an answer. When the message is another one since, it says by itself what came of it, often before the bot answers. Only a form still waits then, until the bot has it. */
+    private fun waiting(pages: Flow<Page>): Flow<Set<Pair<Long, String>>> = combine(pages, told.pressed) { page, pressed -> pressed.filter { (name, then) -> waits(name, then, page) }.keys }.distinctUntilChanged()
+    private fun waits(name: Pair<Long, String>, then: Message, page: Page?): Boolean { val now = page?.message(name.first); return now == null || now === then || name.second.startsWith(Rows.FORM) || now.message == then.message && now.actions == then.actions && now.block_content == then.block_content }
+    private fun waits(name: Pair<Long, String>) = told.pressed.value[name]?.let { waits(name, it, page()) } == true
     /** Wants to be sure first. */
     var asking by mutableStateOf<Pair<Row, MessageAction>?>(null)
-    var alert by mutableStateOf<MessageActionAlert?>(null)
+    var alert by told::alert
 
-    fun press(row: Row, id: String) { if (id.startsWith(Rows.FORM)) { if (row.key to id !in pressed.value) filling = row to id.removePrefix(Rows.FORM); return }; val action = page()?.message(row)?.actions?.rows.orEmpty().firstNotNullOfOrNull { line -> line.actions.find { it.action_id == id } } ?: return; if (action.confirm != null) asking = row to action else press(row, action) }
+    fun press(row: Row, id: String) { if (id.startsWith(Rows.FORM)) { if (!waits(row.key to id)) filling = row to id.removePrefix(Rows.FORM); return }; val action = page()?.message(row)?.actions?.rows.orEmpty().firstNotNullOfOrNull { line -> line.actions.find { it.action_id == id } } ?: return; if (action.confirm != null) asking = row to action else press(row, action) }
     fun press(row: Row, action: MessageAction) {
         asking = null; val message = page()?.message(row) ?: return; val name = row.key to action.action_id
         action.copy_text?.let { copy(context, it.text); if (android.os.Build.VERSION.SDK_INT < 33) scope.launch { core.notices.show(words[R.string.copied]) }; return }
@@ -182,27 +194,28 @@ internal fun Message.thing(key: Long): Thing? {
 
     /** The form that is being filled in: its row, and its name. */
     var filling by mutableStateOf<Pair<Row, String>?>(null)
-    private val filled = HashMap<Pair<Long, String>, Filling>()
     /** What was filled in stays when the sheet is closed. */
-    fun filled(row: Row, form: String) = filled.getOrPut(row.key to form) { Filling() }
+    fun filled(row: Row, form: String) = told.filled.getOrPut(row.key to form) { Filling() }
+    /** The bot closed it, or took it away. */
+    fun closed(row: Row, form: String) { filling = null; told.filled -= row.key to form; told.done -= row.key to form }
     /** The bot has it, and hasn't answered. */
-    @Composable fun waits(row: Row, form: String): Boolean { val now by pressed.collectAsStateWithLifecycle(); return row.key to Rows.FORM + form in now }
+    @Composable fun waits(row: Row, form: String): Boolean { val now by told.pressed.collectAsStateWithLifecycle(); return row.key to Rows.FORM + form in now }
     fun form(message: Message, id: String): BlockForm? = message.forms().find { it.form_id == id && !it.closed }
-    fun answer(row: Row, message: Message, form: BlockForm, with: MessageFormSubmission) = ask(row, message, row.key to Rows.FORM + form.form_id, form.form_id, with) { filled(row, form.form_id).sent(form); done[row.key to form.form_id] = form; if (filling?.first?.key == row.key) filling = null }
-    /** Those that the bot has, as they were then. It closes one that is answered. Until then nobody answers it a second time, unless the bot asks something else in it. */
-    private val done = mutableStateMapOf<Pair<Long, String>, BlockForm>()
-    fun answered(row: Row, form: BlockForm) = done[row.key to form.form_id] == form
+    fun answer(row: Row, message: Message, form: BlockForm, with: MessageFormSubmission) = ask(row, message, row.key to Rows.FORM + form.form_id, form.form_id, with) {
+        val name = row.key to form.form_id; told.filled[name]?.sent(form); told.done[name] = form.asked(message.message.orEmpty()); told.pressed.update { it - (row.key to Rows.FORM + form.form_id) }
+        if (filling?.let { it.first.key to it.second } == name) filling = null
+    }
+    fun answered(row: Row, message: Message, form: BlockForm): Boolean { val then = told.done[row.key to form.form_id] ?: return false; return then == form.asked(message.message.orEmpty()) }
 
     /** Tells the bot, and waits for what it says to that. */
-    private fun ask(row: Row, message: Message, name: Pair<Long, String>, id: String, form: MessageFormSubmission?, done: () -> Unit = {}) {
-        if (name in pressed.value) return
-        pressed.update { it + (name to message) }; val since = System.nanoTime()
-        scope.launch {
-            // The message says by itself what came of it, often before the bot answers.
-            val watch = launch { while (true) { delay(300); val now = page()?.message(row); if (now != null && now !== message && (now.message != message.message || now.actions != message.actions || now.block_content != message.block_content)) { pressed.update { it - name }; break } } }
-            try { val answer = account.press(chat, message.id, id, form); done(); answer?.let { core.tell(it, context, (System.nanoTime() - since) / 1_000_000_000) { alert = it } } }
+    private fun ask(row: Row, message: Message, name: Pair<Long, String>, id: String, form: MessageFormSubmission?, taken: () -> Unit = {}) {
+        if (waits(name)) return
+        told.pressed.update { it + (name to message) }; val since = System.nanoTime()
+        // Also when the chat is left meanwhile.
+        inline.lasting.launch {
+            try { account.press(chat, message.id, id, form, taken)?.let { core.tell(it, context, (System.nanoTime() - since) / 1_000_000_000) { alert = it } } }
             catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { core.notices.show(words[if (trouble is ConnectionLost) R.string.no_connection else R.string.action_failed]) }
-            finally { watch.cancel(); pressed.update { it - name } }
+            finally { told.pressed.update { if (it[name] === message) it - name else it } }
         }
     }
     private suspend fun place(peer: Peer?, message: Long?): Place? = (peer?.chat?.chat_id ?: peer?.user?.user_id?.let { account.direct(it) })?.let { Place.Chat(it, message) }

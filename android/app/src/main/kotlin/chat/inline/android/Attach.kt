@@ -6,6 +6,8 @@ import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import android.provider.OpenableColumns
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -27,8 +29,13 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -40,6 +47,8 @@ import kotlinx.coroutines.withContext
     var name by mutableStateOf(""); var under by mutableStateOf(""); var preview by mutableStateOf<Bitmap?>(null); var video by mutableStateOf(false)
     /** Null while it is made ready. */
     var parcel by mutableStateOf<Parcel?>(null)
+    /** What makes it ready. It ends when someone leaves this out. */
+    internal var work: Job? = null
 }
 
 /** Why something can't be sent. [say] is for the person. */
@@ -65,9 +74,12 @@ class Attach(private val context: Context) {
         name = Files.safe(name.ifBlank { words[R.string.file] }); if (size > MOST) throw NotSent(R.string.too_large)
         one.name = name; one.under = if (size > 0) words.size(size) else ""
         try {
-            if (one.how != Picked.How.File && type.startsWith("image/") && type != "image/gif") doors.withPermit { photo(one) }?.let { return@withContext it }
-            if (one.how != Picked.How.File && type == "video/mp4") video(one, words)?.let { return@withContext it }
-            document(one, name, type)
+            // The app that has it can take its time, and holds up nothing else with that.
+            val file = copy(one.from); var used = false
+            try {
+                val ready = if (one.how == Picked.How.File) null else if (type.startsWith("image/") && type != "image/gif") doors.withPermit { photo(one, file) } else if (type == "video/mp4") video(one, file, words) else null
+                (ready ?: document(file, name, type)).also { used = it.file == file }
+            } finally { if (!used) file.delete() }
         } catch (trouble: NotSent) { throw trouble } catch (stopped: CancellationException) { throw stopped } catch (_: SecurityException) { throw NotSent(R.string.cant_open) } catch (_: IOException) { throw NotSent(R.string.cant_open) } catch (_: OutOfMemoryError) { throw NotSent(R.string.cant_open) } catch (_: RuntimeException) { /* Whatever goes wrong in the app that has the file is thrown here. */ throw NotSent(R.string.cant_open) }
     }
 
@@ -85,10 +97,10 @@ class Attach(private val context: Context) {
     }
 
     /** Null: as a photo nobody could see anything of it, so it goes as a file. */
-    private suspend fun photo(one: Picked): Parcel? {
+    private suspend fun photo(one: Picked, from: File): Parcel? {
         val longest = if (one.how == Picked.How.Camera) 1_600 else 2_560; var strange = false
         val bitmap = try {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, one.from)) { decoder, info, _ ->
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(from)) { decoder, info, _ ->
                 val w = info.size.width; val h = info.size.height; strange = max(w, h) > 20 * min(w, h) || w < 50 && h < 50; val by = min(1f, longest.toFloat() / max(w, h))
                 decoder.setTargetSize(max(1, (w * by).roundToInt()), max(1, (h * by).roundToInt())); decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
             }
@@ -106,12 +118,12 @@ class Attach(private val context: Context) {
     private fun Bitmap.small(): Bitmap { val by = min(1f, 400f / min(width, height)); return if (by == 1f) this else Bitmap.createScaledBitmap(this, max(1, (width * by).roundToInt()), max(1, (height * by).roundToInt()), true) }
 
     /** Null: the phone can't read it, so it goes as a file. */
-    private suspend fun video(one: Picked, words: Words): Parcel? {
-        val file = copy(one.from); val about = MediaMetadataRetriever()
+    private suspend fun video(one: Picked, file: File, words: Words): Parcel? {
+        val about = MediaMetadataRetriever()
         try {
             about.setDataSource(file.path); fun number(key: Int) = about.extractMetadata(key)?.toIntOrNull() ?: 0
             val turned = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0; val a = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH); val b = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT); val w = if (turned) b else a; val h = if (turned) a else b; val length = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            if (w <= 0 || h <= 0) { file.delete(); return null }
+            if (w <= 0 || h <= 0) return null
             val picture = doors.withPermit { about.getFrameAtTime(min(1_000L, length.toLong()) * 1_000)?.let { frame -> val by = min(1f, 1_280f / max(frame.width, frame.height)); if (by == 1f) frame else Bitmap.createScaledBitmap(frame, max(1, (frame.width * by).roundToInt()), max(1, (frame.height * by).roundToInt()), true) } }
             val first = picture?.let { new().also { out -> out.outputStream().use { stream -> it.compress(Bitmap.CompressFormat.JPEG, 80, stream) } } }
             withContext(Dispatchers.Main) { one.video = true; one.preview = picture?.small(); one.under = words.length((length + 500) / 1000) }
@@ -119,20 +131,19 @@ class Attach(private val context: Context) {
                 date = System.currentTimeMillis() / 1000, w = w, h = h, duration = max(1, (length + 500) / 1000), size = file.length().toInt(), photo = first?.let { photo(picture.width, picture.height, it, Photo.Format.FORMAT_JPEG) },
                 has_audio = about.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != null,
             ))), first)
-        } catch (_: RuntimeException) { file.delete(); return null } finally { about.release() }
+        } catch (stopped: CancellationException) { throw stopped } catch (_: RuntimeException) { return null } finally { about.release() }
     }
 
-    private suspend fun document(one: Picked, name: String, type: String): Parcel {
-        val file = copy(one.from)
-        return Parcel(file, MessageMedia(document = MessageDocument(Document(file_name = name, mime_type = type.ifBlank { "application/octet-stream" }, size = file.length().toInt(), date = System.currentTimeMillis() / 1000))))
-    }
+    private fun document(file: File, name: String, type: String) = Parcel(file, MessageMedia(document = MessageDocument(Document(file_name = name, mime_type = type.ifBlank { "application/octet-stream" }, size = file.length().toInt(), date = System.currentTimeMillis() / 1000))))
 
-    private suspend fun copy(from: Uri): File {
+    private suspend fun copy(from: Uri): File = coroutineScope {
+        // Opening it can mean that the other app gets it from somewhere first, and waiting for that notices nothing.
+        val signal = CancellationSignal(); val stop = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { signal.cancel() } }
         val to = new(); var done = false
         try {
-            (context.contentResolver.openInputStream(from) ?: throw IOException()).use { read -> to.outputStream().use { write -> val part = ByteArray(256 * 1024); var all = 0L; while (true) { val count = read.read(part); if (count < 0) break; all += count; if (all > MOST) throw NotSent(R.string.too_large); write.write(part, 0, count); kotlin.coroutines.coroutineContext.ensureActive() }; if (all == 0L) throw NotSent(R.string.empty_file) } }
-            done = true; return to
-        } finally { if (!done) to.delete() }
+            (context.contentResolver.openAssetFileDescriptor(from, "r", signal)?.createInputStream() ?: throw IOException()).use { read -> to.outputStream().use { write -> val part = ByteArray(256 * 1024); var all = 0L; while (true) { val count = read.read(part); if (count < 0) break; all += count; if (all > MOST) throw NotSent(R.string.too_large); write.write(part, 0, count); ensureActive() }; if (all == 0L) throw NotSent(R.string.empty_file) } }
+            done = true; to
+        } catch (_: OperationCanceledException) { ensureActive(); throw IOException() } finally { stop.cancel(); if (!done) to.delete() }
     }
 
     /** What nobody sent the last time. */

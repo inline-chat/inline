@@ -64,8 +64,14 @@ private fun forms(blocks: List<Block>, depth: Int): List<BlockForm> = if (depth 
 /** The part of the text that is meant. */
 internal fun BlockText?.of(text: String): String? { if (this == null) return null; val from = offset.coerceIn(0, text.length.toLong()).toInt(); return text.substring(from, (from + length.coerceIn(0, text.length.toLong())).coerceIn(from.toLong(), text.length.toLong()).toInt()).trim().ifEmpty { null } }
 
+/** What a form asks. Where its words stand in the message doesn't matter: a bot can write something before them. */
+internal fun BlockForm.asked(text: String): Any = listOf(form_id, title.of(text)) + fields.map { field -> listOf(
+    field.copy(label = null, header_ = null, description = null, select = field.select?.let { all -> all.copy(options = all.options.map { it.copy(label = null, description = null, preview = null) }) }),
+    listOf(field.label, field.header_, field.description).plus(field.select?.options.orEmpty().flatMap { listOf(it.label, it.description, it.preview) }).map { it.of(text) },
+) }
+
 /**
- * What someone has filled in of a form so far, by its fields. It is here as long as the chat is on screen, and is written
+ * What someone has filled in of a form so far, by its fields. It is here as long as the app is, and is written
  * down nowhere: some of it can be secret. The bot can change the form meanwhile, so that comes with every question.
  */
 @Stable internal class Filling {
@@ -101,6 +107,8 @@ internal fun BlockText?.of(text: String): String? { if (this == null) return nul
         for (field in form.fields) {
             val about = field.number
             if (about != null) {
+                // What the bot wrote there goes back as it was. Shown, it can have fewer digits.
+                val given = about.default_value; if (field.field_id !in written && given != null) { out += MessageFormValue(field.field_id, number = given); continue }
                 val text = number(field, locale).trim(); if (text.isEmpty()) { if (field.required) return no(field, R.string.form_required); continue }
                 val number = read(text, locale) ?: return no(field, R.string.form_number)
                 if (about.integer && number % 1 != 0.0) return no(field, R.string.form_whole)
@@ -130,7 +138,7 @@ internal fun BlockText?.of(text: String): String? { if (this == null) return nul
             field.toggle?.let { return MessageFormValue(id, toggle = it.default_value) }
             return field.number?.default_value?.let { MessageFormValue(id, number = it) }
         }
-        fun show(number: Double, locale: Locale): String = NumberFormat.getInstance(locale).apply { isGroupingUsed = false; maximumFractionDigits = 6 }.format(number)
+        fun show(number: Double, locale: Locale): String = NumberFormat.getInstance(locale).apply { isGroupingUsed = false; maximumFractionDigits = 340 }.format(number)
         /** As people write numbers in their language. A point is taken as well, unless it stands between thousands there. */
         fun read(text: String, locale: Locale): Double? {
             val signs = DecimalFormatSymbols.getInstance(locale); val place = ParsePosition(0); val found = DecimalFormat("0.######", signs).apply { isGroupingUsed = false }.parse(text, place)
@@ -143,6 +151,8 @@ internal fun BlockText?.of(text: String): String? { if (this == null) return nul
 @Composable
 internal fun FormSheet(message: Message, form: BlockForm, filling: Filling, /** It is on its way. */ busy: Boolean, /** The bot has it. */ sent: Boolean, onSend: (MessageFormSubmission) -> Unit, onClosed: () -> Unit) = Sheet(onClosed) { _ ->
     val words = LocalWords.current; val text = message.message.orEmpty(); val colors = Inline.colors
+    // The bot can have changed the field since.
+    val wrong = filling.wrong?.let { (id, say) -> form.fields.find { it.field_id == id }?.takeIf { say != R.string.form_range || it.number?.min != null || it.number?.max != null }?.let { it to say } }
     Text(form.title.of(text) ?: words[R.string.form_answer], Modifier.padding(horizontal = 20.dp).padding(bottom = 10.dp).semantics { heading() }, Type.title)
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 6.dp), Arrangement.spacedBy(20.dp)) {
         for (field in form.fields) Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -152,14 +162,14 @@ internal fun FormSheet(message: Message, form: BlockForm, filling: Filling, /** 
                 if (field.toggle == null) Text(field.label.of(text).orEmpty(), Modifier.semantics { heading() }, Type.name); field.description.of(text)?.let { Text(it, style = Type.small, color = colors.quiet) }
             }
             Column(Modifier.fillMaxWidth().clip(Shapes.card).background(colors.fill)) { Question(field, field.label.of(text).orEmpty(), text, filling, !busy && !sent, words) }
-            filling.wrong?.takeIf { it.first == field.field_id }?.let { (_, say) ->
+            wrong?.takeIf { it.first == field }?.let { (_, say) ->
                 val about = field.number; val range = listOfNotNull(about?.min, about?.max).map { Filling.show(it, words.locale) }
                 Text(if (say != R.string.form_range) words[say] else if (range.size == 2) words.with(R.string.form_range, range[0], range[1]) else words.with(if (about?.min != null) R.string.form_least else R.string.form_most, range[0]), Modifier.padding(horizontal = 4.dp), Type.small, colors.danger)
             }
         }
     }
     // A field further up can be the one that is wrong.
-    filling.wrong?.let { (id, _) -> form.fields.find { it.field_id == id }?.label.of(text)?.let { Text(words.with(R.string.form_look_at, it), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), Type.small, colors.danger, 1) } }
+    wrong?.let { (field, _) -> field.label.of(text)?.let { Text(words.with(R.string.form_look_at, it), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), Type.small, colors.danger, 1) } }
     MainButton(if (sent) words[R.string.form_sent] else form.submit_label?.trim()?.ifEmpty { null } ?: words[R.string.form_send], Modifier.padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 14.dp), enabled = !sent, busy = busy) { filling.all(form, words.locale)?.let(onSend) }
 }
 
@@ -172,7 +182,7 @@ private fun ColumnScope.Question(field: BlockFormField, label: String, text: Str
             val secret = typed.kind == BlockFormText.Kind.KIND_SECRET; val long = typed.kind == BlockFormText.Kind.KIND_MULTILINE
             PlainField(filling.value(field)?.text.orEmpty(), { filling.text(field, it) }, typed.placeholder?.trim()?.ifEmpty { null } ?: words[R.string.form_your_answer], room, lines = if (long) 6 else 1, enabled = enabled, look = if (secret) PasswordVisualTransformation() else VisualTransformation.None, keyboard = if (secret) KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password) else KeyboardOptions(KeyboardCapitalization.Sentences))
         }
-        field.toggle != null -> SwitchRow(label, filling.value(field)?.toggle == true, last = true) { if (enabled) filling.toggle(field, it) }
+        field.toggle != null -> SwitchRow(label, filling.value(field)?.toggle == true, last = true, lines = Int.MAX_VALUE) { if (enabled) filling.toggle(field, it) }
         field.number != null -> PlainField(filling.number(field, words.locale), { filling.number(field, it.take(40)) }, words[R.string.form_your_number], room, enabled = enabled, keyboard = KeyboardOptions(keyboardType = if (field.number!!.integer && (field.number!!.min ?: -1.0) >= 0) KeyboardType.Number else KeyboardType.Text))
         else -> Text(words[R.string.unknown_setting], room, color = Inline.colors.quiet)
     }
@@ -183,7 +193,7 @@ private fun ColumnScope.Choices(field: BlockFormField, select: BlockFormSelect, 
     val now = filling.value(field)?.selection; val picked = now?.option_ids.orEmpty()
     select.options.forEachIndexed { i, option ->
         val on = option.option_id in picked; val name = option.label.of(text).orEmpty()
-        CardRow(if (option.recommended) words.with(R.string.form_recommended, name) else name, Modifier.semantics { selected = on }, under = option.description.of(text), last = i == select.options.size - 1 && !select.allow_other, enabled = enabled, onTap = { filling.pick(field, option.option_id) }) { if (on) Icon(Icons.Check, null, size = 20.dp, color = Inline.colors.accent) }
+        CardRow(if (option.recommended) words.with(R.string.form_recommended, name) else name, Modifier.semantics { selected = on }, under = option.description.of(text), last = i == select.options.size - 1 && !select.allow_other, enabled = enabled, lines = Int.MAX_VALUE, onTap = { filling.pick(field, option.option_id) }) { if (on) Icon(Icons.Check, null, size = 20.dp, color = Inline.colors.accent) }
         if (on) option.preview.of(text)?.let { Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).background(Inline.colors.fill, Shapes.button).padding(12.dp)) { Text(it, style = Type.small.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Normal)) } }
     }
     if (select.allow_other) PlainField(now?.other_text.orEmpty(), { filling.other(field, it) }, words[R.string.form_other], modifier, enabled = enabled, keyboard = KeyboardOptions(KeyboardCapitalization.Sentences))

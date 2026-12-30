@@ -7,10 +7,12 @@ import chat.inline.protocol.BlockFormOption
 import chat.inline.protocol.BlockFormSelect
 import chat.inline.protocol.BlockFormText
 import chat.inline.protocol.BlockFormToggle
+import chat.inline.protocol.BlockText
 import chat.inline.protocol.MessageFormSelection
 import chat.inline.protocol.MessageFormValue
 import java.util.Locale
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -54,6 +56,19 @@ class FormsTest {
         other.number(half, "3,25"); assertEquals(3.25, other.of(form(half), Locale.GERMANY).single().number); other.number(half, "1.000"); other.no(form(half), "a", R.string.form_number, Locale.GERMANY)
         val persian = Locale.forLanguageTag("fa-u-nu-arabext"); other.number(half, "۳"); assertEquals(3.0, other.of(form(half), persian).single().number); other.number(half, "3"); assertEquals(3.0, other.of(form(half), persian).single().number)
         other.number(half, ""); assertEquals(emptyList(), other.of(form(half.copy(required = false))))
+    }
+
+    @Test fun `what the bot wrote goes back as it was`() {
+        val field = BlockFormField(field_id = "a", required = true, number = BlockFormNumber(default_value = 0.0000005, min = 0.0000005)); val filling = Filling()
+        assertEquals(0.0000005, filling.of(form(field)).single().number); assertEquals("0.0000005", filling.number(field, Locale.US)); assertEquals("0.1", Filling.show(0.1, Locale.US)); assertEquals("1234.5", Filling.show(1234.5, Locale.US))
+        filling.number(field, "0.0000001"); filling.no(form(field), "a", R.string.form_range)
+    }
+
+    @Test fun `a form asks the same wherever it stands, until its words change`() {
+        fun text(from: Int, length: Int) = BlockText(from.toLong(), length.toLong())
+        fun at(from: Int) = BlockForm(form_id = "f", title = text(from, 5), fields = listOf(BlockFormField(field_id = "a", label = text(from + 6, 3), select = BlockFormSelect(listOf(BlockFormOption("x", label = text(from + 10, 2)))))))
+        val before = at(0).asked("Where Who is"); assertEquals(before, at(4).asked("Now Where Who is")); assertNotEquals(before, at(0).asked("Where Why is")); assertNotEquals(before, at(0).copy(fields = emptyList()).asked("Where Who is"))
+        assertNotEquals(before, at(0).let { it.copy(fields = it.fields.map { one -> one.copy(required = true) }) }.asked("Where Who is"))
     }
 
     @Test fun `on or off is always an answer`() { val field = BlockFormField(field_id = "a", required = true, toggle = BlockFormToggle(true)); val filling = Filling(); assertEquals(listOf(MessageFormValue("a", toggle = true)), filling.of(form(field))); filling.toggle(field, false); assertEquals(listOf(MessageFormValue("a", toggle = false)), filling.of(form(field))); assertTrue(filling.wrong == null) }
