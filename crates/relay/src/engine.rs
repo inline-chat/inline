@@ -3612,7 +3612,13 @@ fn ended(
     match result {
         Some(Ok(result)) => result,
         Some(Err(error)) => {
-            log::error!(target: "inline::bridge::relay", "connector task failed: {error}");
+            // Not the error itself: a panic can quote the text it failed on.
+            let how = if error.is_panic() {
+                "panicked"
+            } else {
+                "was cancelled"
+            };
+            log::error!(target: "inline::bridge::relay", "connector task {how}");
             Err(ConnectorError::new(
                 FailureKind::Transient,
                 "the connection stopped unexpectedly",

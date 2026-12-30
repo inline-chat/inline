@@ -435,6 +435,12 @@ impl MuseConnector {
                             }
                         }
                     }
+                    // This tick restarts the quiet timeout above, so do its
+                    // work here too while a side chat waits.
+                    if let Some(reason) = client.link().close_reason() {
+                        return Err(MuseError::Closed(Some(reason)));
+                    }
+                    self.flush_stale(&mut state, events).await;
                     continue;
                 }
                 Some((session, event)) = lane_events.recv() => {
