@@ -526,7 +526,7 @@ export class CoreHost {
             context.queries.invalidate((query) =>
               scope === "chat"
                 ? query.kind === "chatParticipants" && query.chatId === id
-                : query.kind === "spaceMembers" && query.spaceId === id,
+                : query.kind === (scope === "space" ? "spaceMembers" : "userGroups") && query.spaceId === id,
             )
           }
           this.scheduleFlush()
@@ -811,6 +811,7 @@ export class CoreHost {
     if (account && query.kind === "chat") account.retryChat(query.chatId)
     if (account && query.kind === "chatParticipants") account.retryRoster("chat", query.chatId)
     if (account && query.kind === "spaceMembers") account.retryRoster("space", query.spaceId)
+    if (account && query.kind === "userGroups") account.retryRoster("groups", query.spaceId)
     if (account && query.kind === "agentWork") account.agentWork.reopen(query.chatId)
     if (account && query.kind === "userSettings") account.ensureSettings()
     if (account && handledQuery(query)) {

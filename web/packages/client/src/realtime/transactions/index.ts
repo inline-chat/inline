@@ -91,6 +91,7 @@ export {
   getSpaceMembers,
   type GetSpaceMembersContext,
 } from "./get-space-members"
+export { GetUserGroupsTransaction, type GetUserGroupsContext } from "./get-user-groups"
 export {
   GetChatParticipantsTransaction,
   getChatParticipants,

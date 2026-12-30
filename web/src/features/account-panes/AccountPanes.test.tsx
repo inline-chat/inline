@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /** The account panes in a real document, over a scripted core: what a press sends, what is asked first, and where the focus goes. */
-import type { ChatRow, Intent, UserRow } from "@inline/core-protocol"
+import type { ChatRow, Intent, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { chatId, spaceId, userId, type ChatID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
@@ -306,6 +306,43 @@ describe("a space's page", () => {
     expect(sent("deleteSpace")).toEqual([{ kind: "deleteSpace", spaceId: team }])
     await answer({ status: "confirmed" })
     expect(alert()).toBeNull()
+  })
+
+  it("does not count the groups before the server has said which there are", async () => {
+    const design: UserGroupRow = { kind: "userGroup", id: "4", spaceId: team, name: "design", userIds: [ada], memberCount: 1, currentUserIsMember: false }
+    const headings = () => [...document.querySelectorAll("h2")].map((heading) => heading.textContent)
+    const status = () => [...document.querySelectorAll('[role="status"]')].map((item) => item.textContent)
+    h.core.setGroups([], { complete: false, loading: true })
+    await open()
+    expect(headings()).toContain("Groups")
+    expect(status()).toEqual(["Loading groups…"])
+    // One is here from a chat it is in.
+    h.core.setGroups([design], { complete: false, loading: true })
+    await settle()
+    expect(headings()).toContain("Groups")
+    expect(document.body.textContent).toContain("@design")
+    expect(status()).toEqual([])
+    h.core.setGroups([design], { complete: false, failed: true })
+    await settle()
+    expect(headings()).toContain("Groups")
+    expect(status()).toEqual(["Couldn't load the groups."])
+    h.core.setGroups([{ ...design, id: "5", name: "support" }])
+    await settle()
+    expect(headings()).toContain("Groups (2)")
+    expect(status()).toEqual([])
+  })
+
+  it("does not make a new group of one that is gone while its form is open", async () => {
+    const design: UserGroupRow = { kind: "userGroup", id: "4", spaceId: team, name: "design", userIds: [ada], memberCount: 1, currentUserIsMember: false }
+    h.core.setGroups([design])
+    await open()
+    await press(button("Edit"))
+    h.core.setGroups([{ ...design, spaceId: spaceId("8") }])
+    await settle()
+    type("name", "designers")
+    await press(button("Save"))
+    expect(sent("createUserGroup")).toEqual([])
+    expect(sent("updateUserGroup")).toMatchObject([{ groupId: "4", name: "designers" }])
   })
 
   it("deletes a group only after the alert, then closes its form", async () => {

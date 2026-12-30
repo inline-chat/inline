@@ -30,6 +30,7 @@ import type {
   MessageRow,
   QueryDescriptor,
   ResourceValue,
+  RosterResource,
   Row,
   RowKey,
   SubId,
@@ -87,6 +88,7 @@ export class FakeChatCore {
   readonly #participants = new Map<ChatID, { userIds: UserID[]; groupIds: string[]; roster: RosterState }>()
   readonly #members = new Map<SpaceID, { members: SpaceMemberInput[]; roster: RosterState }>()
   readonly #groups = new Map<string, UserGroupRow>()
+  #groupsRoster: Omit<RosterResource, "kind"> = { complete: true, loading: false }
   #spaces: readonly SpaceRow[] = []
   #connection: CoreResource["connection"] | undefined
   #firstLoad: CoreResource["firstLoad"]
@@ -187,8 +189,10 @@ export class FakeChatCore {
     this.publish()
   }
 
-  setGroups(rows: readonly UserGroupRow[]): void {
+  /** `roster`: what a space's list of them says of itself. */
+  setGroups(rows: readonly UserGroupRow[], roster: Partial<Omit<RosterResource, "kind">> = {}): void {
     for (const row of rows) this.#groups.set(row.id, row)
+    this.#groupsRoster = { complete: roster.complete ?? true, loading: roster.loading ?? false, ...(roster.failed ? { failed: true } : {}) }
     this.publish()
   }
 
@@ -316,7 +320,7 @@ export class FakeChatCore {
         const groups = [...this.#groups.values()]
           .filter((group) => group.spaceId === query.spaceId)
           .sort((a, b) => a.name.localeCompare(b.name) || compareIds(a.id, b.id))
-        return { keys: groups.map(rowKeyOf), rows: groups }
+        return { keys: groups.map(rowKeyOf), rows: groups, resource: { kind: "roster", ...this.#groupsRoster } }
       }
       case "sidebar": {
         // Every dialog, with its chat and other person: enough for models that read a dialog row.

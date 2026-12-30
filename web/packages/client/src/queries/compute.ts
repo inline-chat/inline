@@ -65,6 +65,9 @@ import {
   userGroupRow,
 } from "./membership"
 
+/** What a `roster` resource is about: a chat's participants, a space's members or a space's groups. */
+export type RosterScope = "chat" | "space" | "groups"
+
 /** What the materializer needs from a running account core. */
 export type QueryAccount = {
   /** Committed state only. */
@@ -101,10 +104,10 @@ export type QueryAccount = {
   wantMessages?(keys: readonly string[]): void
   /** A chat is on screen, stored or not: read it from the server once per session (pinned messages, title). */
   wantChat?(chatId: ChatID): void
-  /** A chat's participants or a space's members are listed: fetch them when the device does not hold them all. */
-  wantRoster?(scope: "chat" | "space", id: string): void
-  /** Fetch state of a chat's participants or a space's members. */
-  roster?(scope: "chat" | "space", id: string): { loading: boolean; failed: boolean }
+  /** A chat's participants, or a space's members or groups, are listed: fetch what the device does not hold, or may hold an old copy of. */
+  wantRoster?(scope: RosterScope, id: string): void
+  /** Fetch state of such a list. */
+  roster?(scope: RosterScope, id: string): { loading: boolean; failed: boolean }
   /** The resource of a subscription the host answers itself (media, search), by its handle. */
   handleResource?(handle: number): ResourceValue | undefined
   /** Whether reactions notify; not in the stored settings row. */
@@ -321,6 +324,13 @@ class Collector {
   }
 }
 
+const rosterResource = (complete: boolean, fetch: { loading: boolean; failed: boolean } | undefined): ResourceValue => ({
+  kind: "roster",
+  complete,
+  loading: fetch?.loading ?? false,
+  ...(fetch?.failed ? { failed: true } : {}),
+})
+
 const emptyList = (): QueryResult => ({ rows: noRows, keys: [], deps: emptyDeps() })
 
 export const computeQuery = (
@@ -336,7 +346,7 @@ export const computeQuery = (
     if (query.kind === "chatWindow") {
       return { ...emptyList(), resource: emptyWindow() }
     }
-    if (query.kind === "chatParticipants" || query.kind === "spaceMembers") {
+    if (query.kind === "chatParticipants" || query.kind === "spaceMembers" || query.kind === "userGroups") {
       return { ...emptyList(), resource: { kind: "roster", complete: false, loading: false } }
     }
     if (query.kind === "composeActions") {
@@ -431,9 +441,15 @@ export const computeQuery = (
       collect.deps.kinds.add(DbObjectKind.UserGroup)
       const groups = view
         .all(DbObjectKind.UserGroup)
-        .filter((group) => group.spaceId === query.spaceId)
+        .filter((group) => group.spaceId === query.spaceId && !group.unlisted)
         .sort(compareGroups)
-      return collect.result(groups.map((group) => collect.add(keyed(userGroupRow(group)))))
+      collect.needs(DbObjectKind.Space, query.spaceId)
+      const complete = view.get(DbObjectKind.Space, query.spaceId)?.groupsKnown === true
+      account.wantRoster?.("groups", query.spaceId)
+      return collect.result(
+        groups.map((group) => collect.add(keyed(userGroupRow(group)))),
+        rosterResource(complete, account.roster?.("groups", query.spaceId)),
+      )
     }
     case "spaces": {
       collect.deps.kinds.add(DbObjectKind.Space)
@@ -579,13 +595,7 @@ const chatParticipants = (collect: Collector, account: QueryAccount, chatId: Cha
   // The people come after the chat: without it there is nothing to keep them with.
   if (!chat) account.wantChat?.(chatId)
   account.wantRoster?.("chat", chatId)
-  const fetch = account.roster?.("chat", chatId) ?? { loading: false, failed: false }
-  return collect.result(keys, {
-    kind: "roster",
-    complete: chat?.participantRosterComplete === true,
-    loading: fetch.loading,
-    ...(fetch.failed ? { failed: true } : {}),
-  })
+  return collect.result(keys, rosterResource(chat?.participantRosterComplete === true, account.roster?.("chat", chatId)))
 }
 
 /** A space's members: the account first, then by join date. */
@@ -604,13 +614,7 @@ const spaceMembers = (collect: Collector, account: QueryAccount, spaceId: string
     collect.addUser(member.userId)
   }
   account.wantRoster?.("space", spaceId)
-  const fetch = account.roster?.("space", spaceId) ?? { loading: false, failed: false }
-  return collect.result(keys, {
-    kind: "roster",
-    complete: space?.memberRosterComplete === true,
-    loading: fetch.loading,
-    ...(fetch.failed ? { failed: true } : {}),
-  })
+  return collect.result(keys, rosterResource(space?.memberRosterComplete === true, account.roster?.("space", spaceId)))
 }
 
 /**

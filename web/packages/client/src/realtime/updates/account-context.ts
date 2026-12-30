@@ -1,4 +1,4 @@
-import type { ChatID, DialogID, UserID } from "@inline/ids"
+import type { ChatID, DialogID, SpaceID, UserID } from "@inline/ids"
 import type { Db } from "../../database"
 import type { DialogStateField } from "./dialog-state"
 
@@ -22,6 +22,7 @@ type AccountContext = {
  * not say how old it is:
  * - `purge`: a bucket's chat or space went with the account's access;
  * - `people`: somebody joined or left a chat;
+ * - `groups`: this account made, changed or deleted one of a space's groups;
  * - `pins`: the server said what is pinned in a chat;
  * - `dialog`: a record of a whole dialog came, or one thing in it changed (its
  *   field);
@@ -32,6 +33,7 @@ type AccountContext = {
 type Change =
   | `purge:${string}`
   | `${"people" | "pins"}:${ChatID}`
+  | `groups:${SpaceID}`
   | `${"dialog" | "mark" | "replay"}:${DialogID}`
   | `dialog:${DialogID}:${DialogStateField}`
 

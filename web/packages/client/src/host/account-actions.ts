@@ -57,7 +57,7 @@ import { pinMessage } from "../realtime/transactions/pin-message"
 import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
 import { Mutation, Query } from "../realtime/transactions/transaction"
 import { applyAnswer } from "../realtime/updates"
-import { purgeSpace, putUserGroup } from "../realtime/updates/membership"
+import { deleteUserGroup, purgeSpace, putOwnUserGroup } from "../realtime/updates/membership"
 import { rejectionReason } from "./errors"
 import { dialogForChat, directChatWith, inputPeerForChat } from "./peers"
 import { sendOrKeep, type KeptWork } from "./waiting"
@@ -913,7 +913,7 @@ const perform = async (
           (result, writer) => {
             if (result?.oneofKind !== "createUserGroup") return
             for (const user of result.createUserGroup.users) upsertUser(writer, user)
-            if (result.createUserGroup.group) putUserGroup(writer, result.createUserGroup.group)
+            if (result.createUserGroup.group) putOwnUserGroup(writer, result.createUserGroup.group)
           },
         ),
       )
@@ -936,7 +936,7 @@ const perform = async (
           (result, writer) => {
             if (result?.oneofKind !== "updateUserGroup") return
             for (const user of result.updateUserGroup.users) upsertUser(writer, user)
-            if (result.updateUserGroup.group) putUserGroup(writer, result.updateUserGroup.group)
+            if (result.updateUserGroup.group) putOwnUserGroup(writer, result.updateUserGroup.group)
           },
         ),
       )
@@ -949,8 +949,7 @@ const perform = async (
           Method.DELETE_USER_GROUP,
           { oneofKind: "deleteUserGroup", deleteUserGroup: { groupId: protocolId(inlineId(intent.groupId)) } },
           (_result, writer) => {
-            const ref = writer.ref(DbObjectKind.UserGroup, inlineId(intent.groupId))
-            if (writer.get(ref)) writer.delete(ref)
+            deleteUserGroup(writer, inlineId(intent.groupId))
           },
         ),
       )

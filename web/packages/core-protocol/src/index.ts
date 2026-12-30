@@ -397,7 +397,11 @@ export type QueryDescriptor =
   | { kind: "chatParticipants"; chatId: ChatID }
   /** A space's members: the account first, then by join date; each with its user row. `roster` resource. */
   | { kind: "spaceMembers"; spaceId: SpaceID }
-  /** A space's user groups on the device, by name (for group mentions). */
+  /**
+   * A space's user groups, by name (for group mentions). `roster` resource:
+   * `complete` once the server has said which there are. Asked for again each
+   * time it is subscribed to, as no update says that they changed.
+   */
   | { kind: "userGroups"; spaceId: SpaceID }
   /** The account's spaces, by name. */
   | { kind: "spaces" }

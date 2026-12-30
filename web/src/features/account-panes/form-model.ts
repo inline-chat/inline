@@ -8,7 +8,7 @@
  * else stateful.
  */
 
-import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, RowKey, SpaceRow, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
+import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, ResourceValue, RowKey, SpaceRow, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal, type Signal } from "@inline/reactive"
@@ -92,6 +92,12 @@ export class ActionForm {
 const caughtUp = (session: AccountSession, sub: SubId): ReadSignal<boolean> => {
   const answered = session.client.store.answered(sub)
   return computed(() => answered.get() && session.coreResource.get()?.connection === "connected")
+}
+
+/** Why a list may not be all there is: it is on its way, or could not be loaded. */
+const missingOf = (state: ResourceValue | undefined): "loading" | "failed" | undefined => {
+  if (state?.kind !== "roster") return "loading"
+  return state.complete ? undefined : state.failed ? "failed" : "loading"
 }
 
 /** An action that asks first: the alert (`ConfirmDialog`) and the action's own form, whose refusal the alert shows. */
@@ -409,6 +415,8 @@ export class ProfileDraft {
 export class SpaceGroups {
   readonly form: ActionForm
   readonly groups: ReadSignal<readonly UserGroupRow[]>
+  /** The list may not be all of them: it is on its way, or could not be loaded. */
+  readonly missing: ReadSignal<"loading" | "failed" | undefined>
   readonly #unsubscribe: () => void
 
   constructor(
@@ -425,6 +433,7 @@ export class SpaceGroups {
         return row?.kind === "userGroup" ? [row] : []
       }),
     )
+    this.missing = computed(() => missingOf(handle.resource.get()))
   }
 
   /** Create (no `groupId`) or update a group. Resolves true when the server took it. */
@@ -674,11 +683,7 @@ export class SpaceInvites {
         .map((member) => ({ member, user: store.rowByKey(rowKey("user", member.userId)).get() as UserRow | undefined }))
         .sort((left, right) => roleRank(left.member) - roleRank(right.member)),
     )
-    this.membersMissing = computed(() => {
-      const state = roster.resource.get()
-      if (state?.kind !== "roster" || state.complete) return undefined
-      return state.failed ? "failed" : "loading"
-    })
+    this.membersMissing = computed(() => missingOf(roster.resource.get()))
   }
 
   /** True after the server said the space has no invite link (an admin may create one). */

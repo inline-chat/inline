@@ -266,6 +266,16 @@ export class DemoSpaceCalls {
         this.changed(spaceId)
         return { result: { oneofKind: "deleteMember", deleteMember: { updates: [update] } } }
       }
+      case "getUserGroups": {
+        const space = this.mine(input.getUserGroups.spaceId)
+        if (!space) return noSpace()
+        const ownOnly = space.isPublic === true && !this.manages(space.id)
+        const groups = Array.from(this.groups.values())
+          .filter((group) => !group.deleted && group.spaceId === space.id && (!ownOnly || group.userIds.includes(self)))
+          .sort((left, right) => left.name.localeCompare(right.name))
+        const users = [...new Set(groups.flatMap((group) => group.userIds))].flatMap((userId) => this.model.encodeDemoUser(userId) ?? [])
+        return { result: { oneofKind: "getUserGroups", getUserGroups: { groups: groups.map((group) => this.encodeGroup(group)), users } } }
+      }
       case "createUserGroup":
       case "updateUserGroup":
         return this.saveGroup(input)

@@ -23,7 +23,7 @@ import {
 import { DbQueryPlanType } from "../database/types"
 import type { InlinePersistenceStore } from "../database/persistence"
 import { isInlineSqliteSchemaTooNew } from "../database/sqlite/schema"
-import type { QueryAccount } from "../queries/compute"
+import type { QueryAccount, RosterScope } from "../queries/compute"
 import { CommittedView, VIEW_KINDS, type ReplicaView } from "../queries/view"
 import { RealtimeClient, type RealtimeClientOptions } from "../realtime/realtime"
 import { isRefused } from "../realtime/refused"
@@ -37,6 +37,7 @@ import {
   getChats,
   getMe,
   GetSpaceMembersTransaction,
+  GetUserGroupsTransaction,
   getUserSettings,
 } from "../realtime/transactions"
 import { readFresh } from "../realtime/transactions/asked"
@@ -192,8 +193,8 @@ export type AccountCoreOptions = {
   onAgentWorkChange?: (chatId: ChatID) => void
   /** A chat's suggested message changed. */
   onSuggestionChange?: (chatId: ChatID) => void
-  /** A roster fetch started or ended (`chatParticipants`, `spaceMembers`). */
-  onRosterChange?: (scope: "chat" | "space", id: string) => void
+  /** A roster fetch started or ended (`chatParticipants`, `spaceMembers`, `userGroups`). */
+  onRosterChange?: (scope: RosterScope, id: string) => void
   /** Milliseconds since the epoch. */
   now?: () => number
   track: <T>(task: Promise<T>) => Promise<T>
@@ -241,7 +242,7 @@ export class AccountCore implements QueryAccount {
   private leaving = false
   private readonly detach: Array<() => void> = []
   private readonly watchers = new Set<() => boolean>()
-  /** Lists of people asked for in this session, by `${scope}:${id}` (`wantRoster`). */
+  /** Lists of people and groups asked for in this session, by `${scope}:${id}` (`wantRoster`). */
   private readonly rosters = new Map<string, { state: "loading" | "whole" | "partial" | "failed" }>()
   private settingsRequested = false
 
@@ -700,7 +701,7 @@ export class AccountCore implements QueryAccount {
   }
 
   /** What a list of people says about its fetch. */
-  roster(scope: "chat" | "space", id: string) {
+  roster(scope: RosterScope, id: string) {
     const state = this.rosters.get(`${scope}:${id}`)?.state
     if (state) return { loading: state === "loading", failed: state === "failed" }
     // Not asked for: the list is whole, or its chat is not here (it may be on its way).
@@ -709,13 +710,14 @@ export class AccountCore implements QueryAccount {
   }
 
   /** Whether the replica holds the whole list; undefined without its chat or space. */
-  private rosterComplete(scope: "chat" | "space", id: string): boolean | undefined {
+  private rosterComplete(scope: RosterScope, id: string): boolean | undefined {
     const row =
       scope === "chat"
         ? this.committed.get(DbObjectKind.Chat, id)
         : this.committed.get(DbObjectKind.Space, id)
     if (!row) return undefined
-    return (row.kind === DbObjectKind.Chat ? row.participantRosterComplete : row.memberRosterComplete) === true
+    if (row.kind === DbObjectKind.Chat) return row.participantRosterComplete === true
+    return (scope === "groups" ? row.groupsKnown : row.memberRosterComplete) === true
   }
 
   /**
@@ -724,8 +726,11 @@ export class AccountCore implements QueryAccount {
    * the list was whole and no longer is: the account lost the chat and has it
    * back, somebody the device does not know joined, a change was refused.
    * What the server did not give is asked for on the next connection.
+   *
+   * A space's groups are asked for whatever the replica holds: no update
+   * says that they changed.
    */
-  wantRoster(scope: "chat" | "space", id: string) {
+  wantRoster(scope: RosterScope, id: string) {
     if (this.stopping) return
     const key = `${scope}:${id}`
     const complete = this.rosterComplete(scope, id)
@@ -733,8 +738,12 @@ export class AccountCore implements QueryAccount {
     if (complete == null) return void this.rosters.delete(key)
     const known = this.rosters.get(key)
     if (known?.state === "loading") return
-    if (complete) return void this.rosters.set(key, { state: "whole" })
-    if (known && known.state !== "whole") return
+    if (scope === "groups") {
+      if (known) return
+    } else {
+      if (complete) return void this.rosters.set(key, { state: "whole" })
+      if (known && known.state !== "whole") return
+    }
     const read: { state: "loading" | "whole" | "partial" | "failed" } = { state: "loading" }
     this.rosters.set(key, read)
     void this.options.track(
@@ -742,7 +751,9 @@ export class AccountCore implements QueryAccount {
         (last) =>
           scope === "chat"
             ? new GetChatParticipantsTransaction({ chatId: id as ChatID }, last)
-            : new GetSpaceMembersTransaction({ spaceId: id as SpaceID }, last),
+            : scope === "space"
+              ? new GetSpaceMembersTransaction({ spaceId: id as SpaceID }, last)
+              : new GetUserGroupsTransaction({ spaceId: id as SpaceID }, last),
         (transaction) => this.realtime.execute(transaction),
       ).then(
         () => {
@@ -758,11 +769,11 @@ export class AccountCore implements QueryAccount {
     )
   }
 
-  /** Forget that a list could not be had, so that whoever lists it asks again. */
-  retryRoster(scope: "chat" | "space", id: string) {
+  /** Forget that a list could not be had, or may be old by now (groups), so that whoever lists it asks again. */
+  retryRoster(scope: RosterScope, id: string) {
     const key = `${scope}:${id}`
     const state = this.rosters.get(key)?.state
-    if (state !== "failed" && state !== "partial") return
+    if (state !== "failed" && state !== "partial" && !(scope === "groups" && state === "whole")) return
     this.rosters.delete(key)
     this.options.onRosterChange?.(scope, id)
   }
@@ -1106,7 +1117,7 @@ export class AccountCore implements QueryAccount {
   /** What was asked for while offline, or not answered, is asked for once the connection opens. */
   private drainWaitingFetches() {
     for (const key of this.rosters.keys()) {
-      const [scope, id] = key.split(":") as ["chat" | "space", string]
+      const [scope, id] = key.split(":") as [RosterScope, string]
       this.retryRoster(scope, id)
     }
     const chats = [...this.chatsAwaitingConnection]

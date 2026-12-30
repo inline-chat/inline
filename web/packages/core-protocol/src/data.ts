@@ -127,9 +127,9 @@ export type UserSettingsPatch = {
 // Rosters
 
 /**
- * State of a member list (`chatParticipants`, `spaceMembers`).
+ * State of a member list (`chatParticipants`, `spaceMembers`, `userGroups`).
  * - `complete`: the device holds the whole list as of the last server
- *   snapshot, kept live since. False: it may be partial.
+ *   snapshot, kept live since (groups are not). False: it may be partial.
  * - `loading`: a fetch from the server is in flight.
  * - `failed`: the last fetch failed; the list is what the device has.
  */

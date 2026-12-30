@@ -1044,11 +1044,13 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
   return (
     <>
       <Switch>
-        <Match when={groups().length === 0 && !props.canManage}>{null}</Match>
+        <Match when={groups().length === 0 && !props.canManage && model.missing.get() !== "failed"}>{null}</Match>
         {/* A new group to edit is a new form. */}
         <Match when={props.canManage ? forms.current.get() : undefined} keyed>
           {(editingId) => {
-            const group = () => (editingId !== "new" ? groups().find((row) => row.id === editingId) : undefined)
+            // Known to be new by what was pressed: a group that is gone meanwhile must not be saved as a new one.
+            const isNew = editingId === "new"
+            const group = () => (!isNew ? groups().find((row) => row.id === editingId) : undefined)
             return (
               <InlineForm
                 forms={forms}
@@ -1059,11 +1061,11 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                   // People in the group the list does not show (not loaded) stay in it.
                   const shown = new Set(props.members.map(({ member }) => member.userId))
                   const hidden = (editingGroup?.userIds ?? []).filter((userId) => !shown.has(userId))
-                  return model.save(editingGroup?.id, name, [...hidden, ...(data.getAll("member").map(String) as UserID[])])
+                  return model.save(isNew ? undefined : editingId, name, [...hidden, ...(data.getAll("member").map(String) as UserID[])])
                 }}
                 separated
               >
-                <h2 {...stylex.attrs(styles.subtitle)}>{group() ? "Edit Group" : "New Group"}</h2>
+                <h2 {...stylex.attrs(styles.subtitle)}>{isNew ? "New Group" : "Edit Group"}</h2>
                 <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={80} autocomplete="off" busy={busy()} />
                 <ul {...stylex.attrs(styles.memberList)}>
                   <For each={props.members} keyed={memberKey}>
@@ -1102,7 +1104,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                 <ErrorText form={model.form} />
                 <div {...stylex.attrs(styles.actions, styles.start)}>
                   <Button type="submit" variant="primary" busy={busy()}>
-                    {busy() ? "Saving…" : group() ? "Save" : "Create Group"}
+                    {busy() ? "Saving…" : isNew ? "Create Group" : "Save"}
                   </Button>
                   <Button onClick={() => forms.close()} busy={busy()}>
                     Cancel
@@ -1119,7 +1121,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
         </Match>
         <Match when={true}>
           <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
-            <h2 {...stylex.attrs(styles.subtitle)}>Groups ({groups().length})</h2>
+            <h2 {...stylex.attrs(styles.subtitle)}>Groups{model.missing.get() ? "" : ` (${groups().length})`}</h2>
             <p {...stylex.attrs(styles.description)}>Mention a group to reach everyone in it, or add it to a thread.</p>
             <ul {...stylex.attrs(styles.memberList)}>
               <For each={groups()} keyed={(row) => row.id}>
@@ -1142,6 +1144,13 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                 )}
               </For>
             </ul>
+            <Show when={groups().length === 0 || model.missing.get() === "failed" ? model.missing.get() : undefined}>
+              {(why) => (
+                <p role="status" {...stylex.attrs(styles.description, styles.late)}>
+                  {why() === "failed" ? "Couldn't load the groups." : "Loading groups…"}
+                </p>
+              )}
+            </Show>
             <Show when={props.canManage}>
               <div {...stylex.attrs(styles.actions, styles.start)}>
                 <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>

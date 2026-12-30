@@ -152,6 +152,7 @@ const CALLS: Record<string, (world: World) => Input> = {
   GET_UPDATES: () => ({ oneofKind: "getUpdates", getUpdates: { bucket: UpdateBucket.create({ type: { oneofKind: "user", user: {} } }), startSeq: 0n, seqEnd: 0n, totalLimit: 10, limit: 10 } }),
   GET_UPDATES_STATE: () => ({ oneofKind: "getUpdatesState", getUpdatesState: { date: BigInt(ANCHOR) } }),
   GET_UPLOAD_STATE: ({ upload }) => ({ oneofKind: "getUploadState", getUploadState: { uploadId: upload().uploadId } }),
+  GET_USER_GROUPS: () => ({ oneofKind: "getUserGroups", getUserGroups: { spaceId: NORTHWIND } }),
   GET_USER_SETTINGS: () => ({ oneofKind: "getUserSettings", getUserSettings: {} }),
   INVITE_TO_SPACE: () => ({ oneofKind: "inviteToSpace", inviteToSpace: { spaceId: NORTHWIND, via: { oneofKind: "email", email: "new@example.com" } } }),
   INVOKE_MESSAGE_ACTION: ({ chat, server }) => {
@@ -452,6 +453,7 @@ describe("spaces", () => {
     const later = world.reload().ask({ oneofKind: "getChatParticipants", getChatParticipants: { chatId } })
     expect(later.groups.map((entry) => entry.name)).toEqual(["Writers"])
     expect(later.users.some((user) => user.id === NOAH)).toBe(true)
+    expect(ask({ oneofKind: "getUserGroups", getUserGroups: { spaceId: NORTHWIND } }).groups.map(({ name }) => name)).toEqual(["Design", "Support", "Writers"])
     expect(refusal({ oneofKind: "deleteUserGroup", deleteUserGroup: { groupId: group!.id } })).toBe(RpcError_Code.BAD_REQUEST)
     ask({ oneofKind: "removeChatParticipant", removeChatParticipant: { chatId, groupId: group!.id } })
     ask({ oneofKind: "deleteUserGroup", deleteUserGroup: { groupId: group!.id } })

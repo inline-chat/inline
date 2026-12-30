@@ -336,6 +336,8 @@ export interface Space extends DbModelBase<DbObjectKind.Space> {
   memberRosterSeq?: number
   /** True after a roster snapshot; false after a repair that did not fetch it. */
   memberRosterComplete?: boolean
+  /** The server said which groups the space has (`getUserGroups`), once or more. */
+  groupsKnown?: boolean
 }
 
 export interface SyncGlobalState
@@ -471,6 +473,8 @@ export interface UserGroup
   userIds: UserID[]
   currentUserIsMember: boolean
   date: number
+  /** In a chat here, but not one the server lists for the account in its space (`applySpaceGroups`). */
+  unlisted?: boolean
 }
 
 /** A personal dialog folder (InlineKit `DialogFolder`). */
