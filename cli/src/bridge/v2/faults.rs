@@ -127,6 +127,8 @@ struct FakeSession {
     reopen_first: std::sync::atomic::AtomicBool,
     /// Every operation that reached the session, in order.
     ops: Mutex<Vec<OpKind>>,
+    /// What it was asked to review.
+    reviews: Mutex<Vec<inline_agent_bridge::harness::ReviewTarget>>,
     /// Every answer to an interaction, whole.
     responses: Mutex<Vec<inline_agent_bridge::harness::InteractionResponse>>,
     /// Like Claude, says that a turn runs only after it took its input: the
@@ -237,6 +239,9 @@ impl Session for FakeSession {
 
     fn control<'a>(&'a self, op: Op) -> HarnessFuture<'a, OpOutcome, OpError> {
         self.ops.lock().unwrap().push(op.kind());
+        if let Op::Review { target } = &op {
+            self.reviews.lock().unwrap().push(target.clone());
+        }
         if let Op::Answer { response, .. } = &op {
             self.responses.lock().unwrap().push(response.clone());
         }
@@ -816,6 +821,7 @@ fn session_fixture_on(
         refuses: Default::default(),
         reopen_first: Default::default(),
         ops: Mutex::new(Vec::new()),
+        reviews: Mutex::new(Vec::new()),
         responses: Mutex::new(Vec::new()),
         starts_later: Default::default(),
         takes_nothing: Default::default(),

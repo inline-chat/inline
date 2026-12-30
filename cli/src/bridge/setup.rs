@@ -807,7 +807,7 @@ fn agent_command_args_hint(command: &str) -> Option<&'static str> {
         "reasoning" => "[effort]",
         "permissions" => "[mode]",
         "plan" => "[off]",
-        "review" => "[branch]",
+        "review" => "[branch or what to look at]",
         "share" | "unshare" => "[@person]",
         _ => return None,
     })

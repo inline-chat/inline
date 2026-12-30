@@ -145,6 +145,23 @@ fn children(paths: &[String], base: &str) -> Vec<WorkEntry> {
     entries
 }
 
+/// Whether Git knows `name` in `folder`, such as a branch.
+pub(super) async fn is_commit(folder: &Path, name: &str) -> bool {
+    let commit = format!("{name}^{{commit}}");
+    let known = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(commit)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    let known = tokio::time::timeout(std::time::Duration::from_secs(5), known).await;
+    known.is_ok_and(|status| status.is_ok_and(|status| status.success()))
+}
+
 /// `git ls-files` for tracked and untracked, non-ignored files under `base`.
 fn git_files(folder: &Path, base: &Path) -> Option<(Vec<String>, bool)> {
     let mut command = Command::new("git");

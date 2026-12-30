@@ -3597,11 +3597,14 @@ impl Actor {
                 self.native_op(Op::Mode { mode: id }, done).await
             }
             SessionOp::Review(branch) => {
+                use inline_agent_bridge::harness::ReviewTarget;
                 let target = match branch {
-                    Some(branch) => {
-                        inline_agent_bridge::harness::ReviewTarget::BaseBranch { branch }
+                    Some(branch) if super::files::is_commit(&self.folder(), &branch).await => {
+                        ReviewTarget::BaseBranch { branch }
                     }
-                    None => inline_agent_bridge::harness::ReviewTarget::UncommittedChanges,
+                    // Anything else says what to look at, as in Codex itself.
+                    Some(instructions) => ReviewTarget::Custom { instructions },
+                    None => ReviewTarget::UncommittedChanges,
                 };
                 self.native_op(Op::Review { target }, "Reviewing.").await
             }

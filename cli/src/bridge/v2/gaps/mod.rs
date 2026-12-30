@@ -134,6 +134,8 @@ mod photo;
 
 mod marks;
 
+mod review;
+
 /// Asks each of `prompts`, one after another on one card, with two choices.
 fn question(id: &str, prompts: &[&str]) -> Event {
     use inline_agent_bridge::harness::{
