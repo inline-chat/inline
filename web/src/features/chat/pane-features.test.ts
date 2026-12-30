@@ -594,6 +594,58 @@ describe("mentions in the composer", () => {
     r.mentions.dispose()
   })
 
+  /** The mentions of a chat whose text was a draft from before: nothing was typed, so nothing is known at the send. */
+  const fromDraft = async (s: Awaited<ReturnType<typeof setup>>, id: ChatID) => {
+    const chat = await s.open(id)
+    const asked: ConfirmRequest[] = []
+    const mentions = new ChatMentions({
+      chatId: chat.chatId,
+      viewerId: me,
+      client: s.session.client,
+      chat: chat.model,
+      notify: () => {},
+      nameOf: (userId) => users.find((user) => user.id === userId)?.firstName,
+      addParticipants: () => { throw new Error("not asked yet") },
+      ask: (request) => void asked.push(request),
+    })
+    return { mentions, asked }
+  }
+
+  it("asks once for all that were mentioned before who is in the thread was known", async () => {
+    const s = await setup()
+    s.h.core.setGroups([designers])
+    s.h.core.setChat({ ...thread, spaceId: work })
+    s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: false, loading: true })
+    const { mentions, asked } = await fromDraft(s, thread.id)
+    mentions.afterSend([mentionOf("3")])
+    mentions.afterSend([theGroup])
+    await flushAll(s.h)
+    expect(asked).toEqual([])
+    s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    await flushAll(s.h)
+    // A second question would take the place of the first, which was then never answered.
+    expect(asked.map(({ title }) => title)).toEqual(["Add 2 mentions?"])
+    mentions.dispose()
+  })
+
+  it("does not ask for somebody a reply thread was opened to, before the thread's own people are known", async () => {
+    const s = await setup()
+    const reply: ChatRow = { ...thread, id: cid(301), parentChatId: thread.id, parentMessageId: toMessageId("7") }
+    s.h.core.setChat(reply)
+    s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    s.h.core.setParticipants(reply.id, [], { complete: false, loading: true })
+    const { mentions, asked } = await fromDraft(s, reply.id)
+    mentions.afterSend([mentionOf("3")])
+    await flushAll(s.h)
+    expect(asked).toEqual([])
+    s.h.core.setParticipants(reply.id, [uid(3)], { complete: true })
+    await flushAll(s.h)
+    expect(asked).toEqual([])
+    // Known now: somebody who is in neither.
+    expect(mentions.afterSend([mentionOf("9")])).toMatchObject({ kind: "prompt", userIds: [uid(9)] })
+    mentions.dispose()
+  })
+
   it("waits for who is in the thread when a mention was sent before that was known", async () => {
     const r = await ruleFourteen(thread)
     r.mentions.dispose()

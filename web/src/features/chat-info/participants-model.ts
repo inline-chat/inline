@@ -123,6 +123,8 @@ export type ParticipantsModel = {
   readonly showEmpty: ReadSignal<boolean>
   readonly counts: ReadSignal<{ readonly people: number; readonly groups: number }>
   readonly access: ReadSignal<ParticipantAccess>
+  /** `status` for `access`, which also needs the chat's own grants when the list comes from elsewhere. */
+  readonly accessStatus: ReadSignal<ParticipantsStatus>
   dispose(): void
 }
 
@@ -144,6 +146,12 @@ type Active = { readonly query: QueryDescriptor; readonly handle: SubscriptionHa
 const roster = (handle: SubscriptionHandle | undefined): RosterResource | undefined => {
   const value = handle?.resource.get()
   return value?.kind === "roster" ? value : undefined
+}
+
+const fetchStatus = (handle: SubscriptionHandle | undefined): ParticipantsStatus => {
+  const value = roster(handle)
+  if (!value) return "pending"
+  return value.loading ? "loading" : value.failed ? "failed" : "ready"
 }
 
 const sameSet = <T>(a: ReadonlySet<T>, b: ReadonlySet<T>) => a.size === b.size && [...a].every((value) => b.has(value))
@@ -223,6 +231,12 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
   const current = signal<Active | undefined>(undefined)
   const previous = signal<Active | undefined>(undefined)
   const ownGrants = signal<SubscriptionHandle | undefined>(undefined)
+  /** The chat's own grants count for access when its list comes from elsewhere. */
+  const wantsOwnGrants = computed(() => {
+    const src = source.get()
+    const own = chat.get()
+    return src.kind !== "resolving" && own !== undefined && own.peerUserId === undefined && (src.inherited || src.kind === "space")
+  })
 
   const release = (active: Active | undefined) => {
     if (active && !active.borrowed) active.handle.unsubscribe()
@@ -282,11 +296,8 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
       })
     })
 
-    // The chat's own grants count for access when its list comes from elsewhere.
     effect(() => {
-      const src = source.get()
-      const own = chat.get()
-      const wanted = src.kind !== "resolving" && own !== undefined && own.peerUserId === undefined && (src.inherited || src.kind === "space")
+      const wanted = wantsOwnGrants.get()
       untracked(() => {
         const handle = ownGrants.peek()
         if (wanted && !handle) ownGrants.set(client.subscribe({ kind: "chatParticipants", chatId }))
@@ -319,12 +330,12 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
     if (source.get().kind === "resolving") return shown.get() ? "loading" : "pending"
     const active = shown.get()
     if (!active) return "pending"
-    if (active.query.kind === "user") return "ready"
-    const value = roster(active.handle)
-    if (!value) return "pending"
-    if (value.loading) return "loading"
-    if (value.failed) return "failed"
-    return "ready"
+    return active.query.kind === "user" ? "ready" : fetchStatus(active.handle)
+  })
+
+  const accessStatus = computed<ParticipantsStatus>(() => {
+    const list = status.get()
+    return list === "ready" && wantsOwnGrants.get() ? fetchStatus(ownGrants.get()) : list
   })
 
   const complete = computed(() => {
@@ -448,6 +459,7 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
     showEmpty,
     counts,
     access,
+    accessStatus,
     dispose: () => {
       stopScope()
       for (const handle of chatSubs.values()) handle.unsubscribe()

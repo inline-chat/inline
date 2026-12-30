@@ -64,6 +64,11 @@ export const addedNotice = (names: readonly string[]): { title: string } => ({
   title: `Added ${peopleList(names)}`,
 })
 
+const together = (all: readonly Mentioned[]): Mentioned => ({
+  userIds: all.flatMap(({ userIds }) => userIds),
+  groupIds: all.flatMap(({ groupIds }) => groupIds),
+})
+
 export type ChatMentionModels = {
   readonly participants: ParticipantsModel
   readonly suggestions: MentionSuggestions
@@ -182,13 +187,14 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
   /** Checks that came before the list of who is in did. */
   let waiting: Mentioned[] = []
   const stopWaiting = effect(() => {
-    const status = participants.status.get()
+    const status = participants.accessStatus.get()
     if (status !== "ready" && status !== "failed") return
     untracked(() => {
       const ready = waiting
       waiting = []
       // Could not be had: everyone would look like an outsider. Say nothing rather than something wrong.
-      if (status === "ready") for (const mentioned of ready) check(mentioned)
+      // One check for all: a second question would take the place of the first.
+      if (status === "ready" && ready.length > 0) check(together(ready))
     })
   })
 
@@ -196,7 +202,7 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
     participants,
     suggestions,
     afterSend: (mentioned) => {
-      const status = participants.status.peek()
+      const status = participants.accessStatus.peek()
       if (status === "ready") return check(mentioned)
       if (status !== "failed") waiting.push(mentioned)
       return { kind: "none" }
