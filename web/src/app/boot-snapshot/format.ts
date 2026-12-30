@@ -60,7 +60,8 @@ export type SnapshotProblem =
   /** Written with another format or other row types. */
   | "shape"
 
-const ROW_KINDS: ReadonlySet<RowKind> = new Set(["user", "chat", "dialog", "space", "message", "draft", "member", "userGroup"])
+/** Every kind there is: one that is missing here would throw the whole snapshot away. */
+const ROW_KINDS: Readonly<Record<RowKind, true>> = { user: true, chat: true, dialog: true, space: true, message: true, draft: true, member: true, userGroup: true, folder: true, settings: true }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
@@ -81,7 +82,7 @@ const isClientData = (value: unknown): value is ClientSnapshotData => {
     if (list.resource !== undefined && !isRecord(list.resource)) return false
   }
   for (const row of store.rows) {
-    if (!isRecord(row) || !ROW_KINDS.has(row.kind as RowKind) || typeof row.id !== "string") return false
+    if (!isRecord(row) || typeof row.kind !== "string" || !Object.hasOwn(ROW_KINDS, row.kind) || typeof row.id !== "string") return false
   }
   return true
 }
