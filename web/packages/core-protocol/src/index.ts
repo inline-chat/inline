@@ -434,8 +434,13 @@ export type QueryDescriptor =
    * Bytes to show (`MediaResource`, no list). A subscription is a claim: it
    * downloads at `visible` priority (within the auto-download limits), or
    * first and without limits with `priority: "opened"` (the user asked).
+   *
+   * `"stream"` downloads nothing: it is for playing a file that is not all
+   * here. The answer is `ready` when it is on the device, else `absent` with a
+   * `url` to play from, or without one when there is none. `refused`: the
+   * `url` of an earlier answer that did not work, for a new one.
    */
-  | { kind: "media"; media: MediaRef; priority?: "visible" | "opened" }
+  | { kind: "media"; media: MediaRef; priority?: "visible" | "opened" | "stream"; refused?: string }
   /** Who is composing in one chat, or in every chat (`ComposeResource`; the list carries their user rows). */
   | { kind: "composeActions"; chatId?: ChatID }
   /**

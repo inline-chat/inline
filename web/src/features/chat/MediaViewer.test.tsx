@@ -187,6 +187,45 @@ describe("MediaViewer", () => {
       expect(root.querySelector("a[download]")?.getAttribute("href")).toBe("blob:v")
     })
 
+    it("offers the message's Save for one it cannot play, whose file is not here", () => {
+      const calls: string[] = []
+      const source = { state: signal<MediaSourceState>(ready("https://media.test/v")), retry: () => {} } satisfies MediaSource
+      const owner = { chatId: "5", messageId: "1", state: "sent" } as never
+      const video = { ...item("v"), kind: "video", photo: undefined, owner, video: { id: "9", width: 800, height: 600, duration: 1, size: 5 } } as unknown as ViewerItem
+      const model = new MediaViewerModel({
+        items: [video],
+        index: 0,
+        sources: { photo: () => source, video: () => source, voice: () => source },
+        actions: {
+          actionsFor: () => [{ id: "saveMedia", label: "Save Video", enabled: true, run: ({ rowId }) => void calls.push(rowId) }],
+          showInChat: () => undefined,
+        },
+      })
+      mounted = mount(() => <MediaViewer model={model} />)
+      update(() => model.open())
+      cleanups.push(() => model.dispose())
+      const element = mounted.container.querySelector("video")!
+      Object.defineProperty(element, "error", { value: { code: 4 } })
+      update(() => element.dispatchEvent(new Event("error")))
+      const download = [...mounted.container.querySelectorAll("[role=status] button")].find((button) => button.textContent!.trim() === "Download")
+      ;(download as HTMLButtonElement).click()
+      expect([calls, mounted.container.querySelector("a[download]")]).toEqual([["5:v"], null])
+    })
+
+    it("shows its poster until it has a picture", () => {
+      cleanups.push(listShownPhoto("poster" as PhotoID, "blob:poster", 300))
+      const source = { state: signal<MediaSourceState>(ready("blob:v")), retry: () => {} } satisfies MediaSource
+      const video = { ...item("v"), kind: "video", photo: undefined, video: { id: "9", width: 800, height: 600, duration: 1, size: 5, thumbnail: photo("poster") } } as unknown as ViewerItem
+      const model = new MediaViewerModel({ items: [video], index: 0, sources: { photo: () => source, video: () => source, voice: () => source } })
+      mounted = mount(() => <MediaViewer model={model} />)
+      update(() => model.open())
+      cleanups.push(() => model.dispose())
+      const root = mounted.container
+      expect(root.querySelector("img")?.getAttribute("src")).toBe("blob:poster")
+      update(() => root.querySelector("video")!.dispatchEvent(new Event("loadeddata")))
+      expect(root.querySelector("img")).toBeNull()
+    })
+
     it("with sound but no picture counts as one it cannot play", () => {
       const { element, root } = openVideo()
       Object.defineProperty(element()!, "videoWidth", { value: 0, configurable: true })

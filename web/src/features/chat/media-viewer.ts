@@ -9,7 +9,8 @@
  * size, asked with priority `opened` (`sources.open`) and held while shown
  * (`sources.hold`), so it is not dropped for being off the timeline. The
  * photos on either side are held too, so a step shows them at once. A photo
- * can be zoomed (`viewer-zoom.ts`); a video plays with the browser's controls.
+ * can be zoomed (`viewer-zoom.ts`); a video plays with the browser's controls,
+ * while the rest of it is on its way (`media/video-stream.ts`).
  *
  * Its menu (the More button and a secondary click beside or on the media) is what the
  * Mac offers for a photo or video outside its message: Show in Chat and
@@ -23,6 +24,7 @@ import { ContextMenuController, DialogController, type Part } from "@inline/ui"
 import type { OpenMediaInput } from "../content/env"
 import type { MediaOwner, MediaSource, MediaSources } from "../content/sources"
 import { pauseVoice } from "../content/voice-playback"
+import { VideoStream } from "../media/video-stream"
 import { menuEntries, type MessageAction } from "../message/actions"
 import { ViewerZoom } from "./viewer-zoom"
 
@@ -42,6 +44,7 @@ export type ViewerItem = {
 export type ViewerSources = MediaSources & {
   open?(source: MediaSource): void
   hold?(source: MediaSource): Dispose
+  stream?(video: VideoInfo, owner: MediaOwner | undefined): VideoStream | undefined
 }
 
 const largest = (photo: PhotoInfo): { width: number; height: number } | undefined => {
@@ -143,28 +146,43 @@ export type MediaViewerOptions = {
  * format or its decoding, or sound with no picture (a codec it lacks).
  */
 export class VideoPlayback {
+  /** It has a picture to show. */
+  readonly started: ReadSignal<boolean>
+  readonly #started = signal(false)
   readonly #unplayable = signal(false)
   readonly unplayable: ReadSignal<boolean> = this.#unplayable
   /** For the `<video>`'s ref. */
   readonly part = {
     attach: (video: HTMLVideoElement): Dispose => {
+      const stream = this.source instanceof VideoStream ? this.source : undefined
+      this.#started.set(false)
+      const unfollow = stream?.follow(video)
       const onError = () => {
+        if (stream?.failed(video)) return
         // 3 is a decoding error, 4 a format it does not take; the others are not about the file.
         if ((video.error?.code ?? 0) >= 3) this.#unplayable.set(true)
       }
       const onMetadata = () => {
         if (video.videoWidth === 0) this.#unplayable.set(true)
       }
+      const onData = () => this.#started.set(true)
+      video.addEventListener("loadeddata", onData)
       video.addEventListener("play", pauseVoice)
       video.addEventListener("error", onError)
       video.addEventListener("loadedmetadata", onMetadata)
       if (video.error) onError()
       return () => {
+        unfollow?.()
+        video.removeEventListener("loadeddata", onData)
         video.removeEventListener("play", pauseVoice)
         video.removeEventListener("error", onError)
         video.removeEventListener("loadedmetadata", onMetadata)
       }
     },
+  }
+
+  constructor(private readonly source: MediaSource) {
+    this.started = this.#started
   }
 }
 
@@ -214,7 +232,7 @@ export class MediaViewerModel {
     this.source = computed(() => {
       const item = this.current.get()
       if (!item) return undefined
-      if (item.kind === "video" && item.video) return sources.video(item.video, item.owner)
+      if (item.kind === "video" && item.video) return sources.stream?.(item.video, item.owner) ?? sources.video(item.video, item.owner)
       if (item.photo) return sources.photo(item.photo, { width: item.width, height: item.height }, item.owner)
       return undefined
     })
@@ -246,6 +264,7 @@ export class MediaViewerModel {
     this.#stop = effect(() => {
       const source = this.source.get()
       if (!source) return
+      if (source instanceof VideoStream) return source.hold()
       sources.open?.(source)
       return sources.hold?.(source)
     })
@@ -290,6 +309,13 @@ export class MediaViewerModel {
       // Of the message's own media: a picture inside its text or a link preview is not what they would copy.
       ...(item.owner && !item.owner.embedded ? [...pick("copyImage", "media"), ...pick("saveMedia", "media")] : []),
     ]
+  }
+
+  /** Save the file of the item shown; undefined where its message cannot be saved from. Tracked. */
+  readonly save = (): (() => void) | undefined => {
+    const item = this.current.get()
+    const action = this.actions.get().find((candidate) => candidate.id === "saveMedia" && candidate.enabled)
+    return item && action ? () => action.run({ rowId: item.rowId, via: "menu" }) : undefined
   }
 
   open(): void {

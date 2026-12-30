@@ -681,6 +681,8 @@ export class AccountCore implements QueryAccount {
       view: this.committed,
       attachment: (id) => this.sends?.attachment(id),
       want: (keys) => this.wantMessages(keys as MessageKey[]),
+      refreshUrl: (asset, stale) => this.refreshMediaUrl(asset, stale),
+      now: this.options.now ?? Date.now,
       onChange: (handle) => this.options.onHandleChange?.(handle),
       log: this.options.logger.withScope("HostMedia"),
     })

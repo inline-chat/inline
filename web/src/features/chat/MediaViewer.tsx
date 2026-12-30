@@ -11,7 +11,7 @@
  * `DialogController`). Part of the viewer's chunk.
  */
 
-import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
+import { attach, attachCurrent, createDerivedModel } from "@inline/reactive/solid"
 import { ChevronIcon, CloseIcon, IconButton, MenuContent, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -134,12 +134,12 @@ function Current(props: { model: MediaViewerModel }) {
   // Keyed by the item, so stepping to another one starts its view afresh (a video from the start).
   return (
     <Show when={item() && source() ? item()!.key : undefined} keyed fallback={<div {...stylex.attrs(styles.media)} />}>
-      {(_key) => <MediaView source={source()!} item={item()!} zoom={props.model.zoom} />}
+      {(_key) => <MediaView source={source()!} item={item()!} zoom={props.model.zoom} save={props.model.save} />}
     </Show>
   )
 }
 
-function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZoom }) {
+function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZoom; save: () => (() => void) | undefined }) {
   const label = () => (props.item.kind === "video" ? "Video" : "Photo")
   const url = createMemo(() => {
     const state = props.source.state.get()
@@ -149,8 +149,8 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
     const state = props.source.state.get()
     return state.status === "pending" ? state : undefined
   }
-  // The photo as the chat shows it now, drawn at the final size until the large one has decoded.
-  const placeholder = untrack(() => (props.item.kind === "photo" ? shownPhotoUrl(props.item.photo?.id) : undefined))
+  // The photo, or the video's poster, as the chat shows it now, drawn at the final size until there is more to see.
+  const placeholder = untrack(() => shownPhotoUrl((props.item.kind === "photo" ? props.item.photo : props.item.video?.thumbnail)?.id))
   const reveal = createDerivedModel(() => {
     const next = url()
     return untrack(() => new RevealController({ url: props.item.kind === "photo" ? next : undefined }))
@@ -159,7 +159,10 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
   const isPhoto = () => props.item.kind === "photo"
   const view = () => props.zoom.view.get()
   const zoomed = () => isPhoto() && view().scale > 1
-  const playback = createModel(() => new VideoPlayback())
+  const playback = createDerivedModel(() => {
+    const { source } = props
+    return untrack(() => new VideoPlayback(source))
+  })
   const retry = () => {
     props.source.retry()
     reveal().retry()
@@ -189,7 +192,7 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
             zoomed() && dynamic.zoom(view().x, view().y, view().scale),
           )}
         >
-          <Show when={placeholder !== undefined && reveal().status.get() !== "loaded"}>
+          <Show when={placeholder !== undefined && !(isPhoto() ? reveal().status.get() === "loaded" : playback().started.get())}>
             <img src={placeholder} alt="" aria-hidden="true" decoding="sync" {...stylex.attrs(styles.layer)} />
           </Show>
           <Show when={reveal().url !== undefined ? reveal() : undefined} keyed>
@@ -203,10 +206,10 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
               />
             )}
           </Show>
-          <Show when={props.item.kind === "video" && !playback.unplayable.get() ? url() : undefined}>
+          <Show when={props.item.kind === "video" && !playback().unplayable.get() ? url() : undefined}>
             {(url) => (
               <video
-                ref={attach<HTMLVideoElement>(playback.part)}
+                ref={attachCurrent<HTMLVideoElement>(() => playback().part)}
                 src={url()}
                 controls
                 autoplay
@@ -216,13 +219,25 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
               />
             )}
           </Show>
-          <Show when={playback.unplayable.get() ? url() : undefined}>
+          <Show when={playback().unplayable.get() ? url() : undefined}>
             {(url) => (
               <div role="status" {...stylex.attrs(styles.layer, styles.failed)}>
                 <p {...stylex.attrs(styles.failedText)}>This browser can't play this video.</p>
-                <a href={url()} download="video.mp4" {...stylex.attrs(styles.retry, styles.download)}>
-                  Download
-                </a>
+                {/* A link of the server's cannot be saved from here: the message's Save fetches it. */}
+                <Show
+                  when={props.save()}
+                  fallback={
+                    <a href={url()} download="video.mp4" {...stylex.attrs(styles.retry, styles.download)}>
+                      Download
+                    </a>
+                  }
+                >
+                  {(save) => (
+                    <button type="button" onClick={() => save()()} {...stylex.attrs(styles.retry)}>
+                      Download
+                    </button>
+                  )}
+                </Show>
               </div>
             )}
           </Show>

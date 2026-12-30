@@ -191,6 +191,8 @@ export type MediaResource = {
   mimeType?: string
   /** Bytes of the ready file; changes when the cached file changed. */
   size?: number
+  /** For a `stream` subscription: a signed link that is good for a while. Not a file of the device's. */
+  url?: string
   /** Why it failed, for the UI to word ("network", "expired", "notFound", ...). */
   failure?: string
   /** For an attachment: what it is and how its upload is going. */

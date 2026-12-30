@@ -845,7 +845,7 @@ export class CoreHost {
         return
       }
       context.queries.setReady(sub, true, { handle })
-      if (query.kind === "media") account.media?.open(handle, query.media, query.priority ?? "visible")
+      if (query.kind === "media") account.media?.open(handle, query.media, query.priority, query.refused)
       else if (query.kind === "searchServerMessages" || query.kind === "searchUsers") {
         void account.openHandled(handle, query)
       } else account.search?.open(handle, query)

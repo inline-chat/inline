@@ -29,15 +29,23 @@ import {
   type MediaEvent,
   type UploadJobRecord,
 } from "../media"
+import { linkExpiresAt } from "../media/download/link-expiry"
 import { DbObjectKind, messageKey, type Message } from "../database/models"
 import { mediaContent, messageContent } from "../queries/content"
 import type { ReplicaView } from "../queries/view"
 import type { ContentBlock, MediaContent, PhotoInfo } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 
+type MediaPriority = "visible" | "opened" | "stream"
+
+/** A link that ends sooner than this is replaced before a video starts on it. */
+const STREAM_LINK_MARGIN_MS = 60 * 60 * 1000
+
 type Claim = {
   ref: MediaRef
-  opened: boolean
+  priority: MediaPriority
+  /** Of a `stream` claim: the link that did not work. */
+  refused?: string | undefined
   key?: CacheKey
   asset?: MediaAsset
   download?: DownloadHandle
@@ -57,6 +65,10 @@ export type HostMediaOptions = {
   attachment: (attachmentId: string) => { info: AttachmentInfo; job?: UploadJobRecord; source?: () => Promise<Blob | undefined> } | undefined
   /** A message a subscription names is not resident: read it from disk (its arrival re-resolves). */
   want?: (messageKeys: readonly string[]) => void
+  /** A newer signed link for a file than `stale`. */
+  refreshUrl: (asset: MediaAsset, stale: string) => Promise<string | undefined>
+  /** Milliseconds since the epoch. */
+  now: () => number
   /** A subscription's resource changed. */
   onChange: (handle: number) => void
   log: Log
@@ -240,12 +252,14 @@ export class HostMedia {
   }
 
   /** A `media` subscription opened (or its reference changed). */
-  open(handle: number, ref: MediaRef, priority: "visible" | "opened" = "visible") {
+  open(handle: number, ref: MediaRef, priority: MediaPriority = "visible", refused?: string) {
     this.close(handle)
     const claim: Claim = {
       ref,
-      opened: priority === "opened",
-      resource: { kind: "media", state: "absent" },
+      priority,
+      refused,
+      // A `stream` claim is not answered yet.
+      resource: { kind: "media", state: priority === "stream" ? "queued" : "absent" },
       generation: 0,
     }
     this.claims.set(handle, claim)
@@ -270,6 +284,8 @@ export class HostMedia {
         claim.asset = asset
         continue
       }
+      // What plays from a link goes on from it.
+      if (asset && claim.resource.url !== undefined) continue
       void this.resolve(handle, claim)
     }
   }
@@ -423,13 +439,18 @@ export class HostMedia {
       await this.showReady(handle, claim, generation)
       return
     }
+    if (claim.priority === "stream") {
+      const url = await this.streamLink(asset, claim.refused)
+      if (current()) this.set(handle, claim, { kind: "media", state: "absent", ...(url ? { url } : {}) })
+      return
+    }
     const scheduler = this.options.media.scheduler
-    if (!claim.opened && !scheduler.allowsAuto(asset)) {
+    if (claim.priority !== "opened" && !scheduler.allowsAuto(asset)) {
       this.set(handle, claim, { kind: "media", state: "absent" })
       return
     }
     claim.download?.release()
-    claim.download = scheduler.request(asset, claim.opened ? "opened" : "visible")
+    claim.download = scheduler.request(asset, claim.priority)
     const status = scheduler.status(key)
     this.set(handle, claim, {
       kind: "media",
@@ -448,6 +469,16 @@ export class HostMedia {
         this.set(handle, claim, { kind: "media", state: "failed", failure: code ?? "network" })
       },
     )
+  }
+
+  /** A link to play a file from: the message's own, or a new one when that has ended, soon will, or was refused. */
+  private async streamLink(asset: MediaAsset, refused: string | undefined): Promise<string | undefined> {
+    const { url } = asset
+    if (url === undefined) return undefined
+    const left = (linkExpiresAt(url) ?? Number.POSITIVE_INFINITY) - this.options.now()
+    if (url !== refused && left > STREAM_LINK_MARGIN_MS) return url
+    const fresh = await this.options.refreshUrl(asset, url)
+    return fresh ?? (url !== refused && left > 0 ? url : undefined)
   }
 
   private async showReady(handle: number, claim: Claim, generation: number) {
