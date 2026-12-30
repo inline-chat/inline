@@ -25,6 +25,7 @@ import type { ChatMediaTabId } from "./chat-media-model"
 import { ChatMediaTab } from "./ChatMediaTab"
 import { InfoActions } from "./InfoActions"
 import { rows } from "./rows"
+import { tabIcons } from "./tab-icons"
 import { SpacePicture, spaceTitle } from "../../app/SpacePicture"
 
 export function ChatInfoPane(props: {
@@ -45,7 +46,7 @@ export function ChatInfoPane(props: {
       <Tabs
         wide
         controller={props.model.tabsController}
-        tabs={props.model.tabs.get()}
+        tabs={props.model.tabs.get().map((tab) => ({ ...tab, icon: tabIcons[tab.id] }))}
         renderPanel={(id) =>
           id === "participants" ? (
             <ParticipantsPanel model={props.model} />
@@ -109,21 +110,21 @@ function PersonCard(props: { model: ChatInfoModel }) {
   )
   return (
     <Show when={person()}>
-      <div role="group" aria-label="About" {...stylex.attrs(styles.card)}>
-        <div {...stylex.attrs(styles.list)}>
+      <div role="group" aria-label="About" {...stylex.attrs(rows.card)}>
+        <div {...stylex.attrs(rows.cardList)}>
           <Show when={person()?.bio}>
-            <div {...stylex.attrs(styles.field, styles.memberLine, styles.fieldText)}>{field("bio", () => person()?.bio)}</div>
+            <div {...stylex.attrs(styles.field, rows.line, styles.fieldText)}>{field("bio", () => person()?.bio)}</div>
           </Show>
           <Show when={person()?.username}>
             {(username) => (
-              <button type="button" title="Copy username" onClick={() => props.model.copyUsername?.(username())} {...stylex.attrs(styles.field, styles.memberLine, styles.fieldAction)}>
+              <button type="button" title="Copy username" onClick={() => props.model.copyUsername?.(username())} {...stylex.attrs(styles.field, rows.line, styles.fieldAction)}>
                 {field("username", username)}
               </button>
             )}
           </Show>
           <Show when={person()?.email}>
             {(email) => (
-              <a href={`mailto:${encodeURIComponent(email()).replace("%40", "@")}`} title="Write an email" {...stylex.attrs(styles.field, styles.memberLine, styles.fieldAction)}>
+              <a href={`mailto:${encodeURIComponent(email()).replace("%40", "@")}`} title="Write an email" {...stylex.attrs(styles.field, rows.line, styles.fieldAction)}>
                 {field("email", email)}
               </a>
             )}
@@ -137,7 +138,7 @@ function PersonCard(props: { model: ChatInfoModel }) {
 /** Where a thread lives: its space, and the chat it was started from. */
 function PlaceCard(props: { model: ChatInfoModel }) {
   const row = (line: { title: () => string; detail: () => string; help: () => string; icon: () => JSX.Element; open: () => void }) => (
-    <button type="button" title={line.help()} onClick={() => line.open()} {...stylex.attrs(rows.row, styles.memberRow, styles.addRow, styles.memberLine)}>
+    <button type="button" title={line.help()} onClick={() => line.open()} {...stylex.attrs(rows.row, styles.memberRow, styles.addRow, rows.line)}>
       <span aria-hidden="true" {...stylex.attrs(styles.placeIcon)}>
         {line.icon()}
       </span>
@@ -153,8 +154,8 @@ function PlaceCard(props: { model: ChatInfoModel }) {
   return (
     <Show when={props.model.place.get()}>
       {(place) => (
-        <div role="group" aria-label="Place" {...stylex.attrs(styles.card)}>
-          <div {...stylex.attrs(styles.list)}>
+        <div role="group" aria-label="Place" {...stylex.attrs(rows.card)}>
+          <div {...stylex.attrs(rows.cardList)}>
             <Show when={place().space}>
               {(space) =>
                 row({
@@ -195,7 +196,7 @@ function ParticipantsPanel(props: { model: ChatInfoModel }) {
   return (
     <div {...stylex.attrs(styles.panel)}>
       <AddPeople model={props.model.addPeople} />
-      <div {...stylex.attrs(styles.card)}>
+      <div {...stylex.attrs(rows.card)}>
         <Show when={addRow()}>
           <button
             type="button"
@@ -211,7 +212,7 @@ function ParticipantsPanel(props: { model: ChatInfoModel }) {
         </Show>
         <Show when={!empty()} fallback={<p {...stylex.attrs(styles.note)}>No one has been added yet.</p>}>
           <ContextMenuArea controller={props.model.participantMenu}>
-            <div ref={[attach(props.model.list.root), attach(props.model.memberListPart)]} {...sx(styles.list, addRow() && styles.listAfterAdd)}>
+            <div ref={[attach(props.model.list.root), attach(props.model.memberListPart)]} {...sx(rows.cardList, styles.list, addRow() && styles.listAfterAdd)}>
               <For each={ids()}>{(key) => <ParticipantRow model={props.model} id={key} />}</For>
             </div>
           </ContextMenuArea>
@@ -297,7 +298,7 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
     <div
       ref={attach(props.model.list.option(props.id))}
       data-participant={props.id}
-      {...sx(rows.row, styles.memberRow, styles.memberLine, props.model.list.isActive(props.id).get() && rows.rowActive)}
+      {...sx(rows.row, styles.memberRow, rows.line, props.model.list.isActive(props.id).get() && rows.rowActive)}
     >
       <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar)}>
         <Show when={item()}>
@@ -411,25 +412,11 @@ const styles = stylex.create({
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
   },
-  // Clipped by its corners, so rows and the focus ring reach the edge.
-  card: {
-    display: "flex",
-    flexDirection: "column",
-    overflow: "clip",
-    borderRadius: radius.content,
-    borderWidth: space.hairline,
-    borderStyle: "solid",
-    borderColor: color.separator,
-    backgroundColor: color.textBackground,
-  },
-  // Every row draws its line above it: the card's edge cuts the first one off, unless "Add People" is above.
   list: {
-    display: "flex",
-    flexDirection: "column",
-    marginBlockStart: "-1px",
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
   },
+  // "Add People" is above the first row.
   listAfterAdd: { marginBlockStart: 0 },
   // The Mac's field row: a small caption over the value.
   field: {
@@ -460,18 +447,6 @@ const styles = stylex.create({
   fieldValue: { overflowWrap: "anywhere", whiteSpace: "pre-wrap" },
   // The Mac's row: 42 with a name and a second line in it.
   memberRow: { paddingInline: space.lg, borderRadius: 0 },
-  memberLine: {
-    position: "relative",
-    "::before": {
-      content: '""',
-      position: "absolute",
-      insetBlockStart: 0,
-      insetInlineStart: space.lg,
-      insetInlineEnd: 0,
-      blockSize: space.hairline,
-      backgroundColor: color.separator,
-    },
-  },
   addRow: {
     inlineSize: "100%",
     borderWidth: 0,

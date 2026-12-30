@@ -174,11 +174,21 @@ describe("media grid keyboard", () => {
     return { g, opened, nearEnd: () => nearEnd, size }
   }
 
-  it("matches the CSS grid's columns: 100 px cells, 4 px gaps", () => {
-    expect(columnsFor(99)).toBe(1)
-    expect(columnsFor(204)).toBe(2)
-    expect(columnsFor(320)).toBe(3)
-    expect(columnsFor(416)).toBe(4)
+  it("matches the CSS grid's columns: cells of 128 px or more 2 px apart, and three across at least", () => {
+    expect(columnsFor(640)).toBe(4)
+    expect(columnsFor(518)).toBe(4)
+    expect(columnsFor(517)).toBe(3)
+    expect(columnsFor(280)).toBe(3)
+  })
+
+  it("rounds the grid's outer corners, also above a short last row", () => {
+    const { g, size } = grid(6)
+    const rounded = (index: number) => Object.entries(g.corners(index)).flatMap(([corner, on]) => (on ? [corner] : []))
+    expect([0, 1, 3, 4, 5].map(rounded)).toEqual([["topStart"], [], ["topEnd", "bottomEnd"], ["bottomStart"], ["bottomEnd"]])
+    size.set(8)
+    expect([3, 7].map(rounded)).toEqual([["topEnd"], ["bottomEnd"]])
+    size.set(1)
+    expect(rounded(0)).toEqual(["topStart", "topEnd", "bottomStart", "bottomEnd"])
   })
 
   it("moves by cell and by row, mirrors left and right in right to left, opens with Enter, asks for more at the last row", () => {

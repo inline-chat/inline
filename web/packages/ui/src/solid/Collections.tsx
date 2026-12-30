@@ -7,6 +7,7 @@ import { createMemo, For, Show } from "solid-js"
 import type { ListboxController, ListboxOption } from "../listbox/controller"
 import { KeyboardRing } from "../listbox/keyboard-ring"
 import type { TabsController } from "../tabs/controller"
+import { createTabLabelFit, type TabLabelFit } from "../tabs/fit-labels"
 import { revealSelectedTab } from "../tabs/reveal-selected"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
@@ -100,23 +101,28 @@ function OptionRow(props: {
  * Tabs with their panels. `renderPanel` is called for the selected tab only.
  * `wide`: the strip is as wide as the panels, its tabs share that width, and
  * it stays at the top of the page while a long panel scrolls under it.
+ * Tabs with an `icon` show it in place of their words where the strip is too
+ * narrow for them all.
  */
 export function Tabs(props: {
   controller: TabsController
-  tabs: ReadonlyArray<{ id: string; label: string }>
+  tabs: ReadonlyArray<{ id: string; label: string; icon?: () => JSX.Element }>
   renderPanel: (id: string) => JSX.Element
   wide?: boolean
 }) {
   const ids = () => props.tabs.map((tab) => tab.id)
-  const label = (id: string) => props.tabs.find((tab) => tab.id === id)?.label ?? ""
+  const tab = (id: string) => props.tabs.find((candidate) => candidate.id === id)
+  const fit = createTabLabelFit()
   return (
     <div {...stylex.attrs(styles.tabs)}>
       <div {...stylex.attrs(styles.tabBar, !!props.wide && styles.tabBarWide)}>
         <div
-          ref={both(attach(props.controller.list), attach(revealSelectedTab(props.controller)))}
+          ref={[attach(props.controller.list), attach(revealSelectedTab(props.controller)), attach(fit.strip)]}
           {...stylex.attrs(styles.tabList, !!props.wide && styles.tabListWide)}
         >
-          <For each={ids()}>{(id) => <Tab controller={props.controller} id={id} label={label(id)} wide={!!props.wide} />}</For>
+          <For each={ids()}>
+            {(id) => <Tab controller={props.controller} id={id} label={tab(id)?.label ?? ""} icon={tab(id)?.icon} fit={fit} wide={!!props.wide} />}
+          </For>
         </div>
       </div>
       <For each={ids()}>
@@ -131,11 +137,13 @@ export function Tabs(props: {
 }
 
 /** `id` is fixed for the tab's life (tabs are keyed by it). */
-function Tab(props: { controller: TabsController; id: string; label: string; wide: boolean }) {
+function Tab(props: { controller: TabsController; id: string; label: string; icon?: () => JSX.Element; fit: TabLabelFit; wide: boolean }) {
+  const compact = () => props.icon !== undefined && props.fit.compact.get()
   return (
     <button
       type="button"
       ref={attach(props.controller.tab(props.id))}
+      title={compact() ? props.label : undefined}
       {...sx(
         styles.tab,
         props.wide && styles.tabWide,
@@ -144,7 +152,14 @@ function Tab(props: { controller: TabsController; id: string; label: string; wid
         props.controller.isSelected(props.id).get() && styles.tabSelected,
       )}
     >
-      {props.label}
+      <Show when={compact()}>
+        <span aria-hidden="true" {...stylex.attrs(styles.tabIcon)}>
+          {props.icon?.()}
+        </span>
+      </Show>
+      <span ref={attach(props.fit.label)} {...sx(compact() && styles.tabLabelUnseen)}>
+        {props.label}
+      </span>
     </button>
   )
 }
@@ -220,6 +235,7 @@ const styles = stylex.create({
   },
   tabListWide: { flexGrow: 1 },
   tab: {
+    position: "relative",
     flexShrink: 0,
     whiteSpace: "nowrap",
     height: size.controlSmall,
@@ -234,6 +250,9 @@ const styles = stylex.create({
   },
   // One width for all while the longest fits, then each its own, close enough for chat info's six on a phone.
   tabWide: { flexGrow: 1, flexBasis: 0, minInlineSize: "max-content", paddingInline: space.xs },
+  tabIcon: { display: "flex", alignItems: "center", justifyContent: "center" },
+  // Still the tab's name, and still measured (`fit-labels.ts`).
+  tabLabelUnseen: { position: "absolute", insetInlineStart: 0, opacity: 0, pointerEvents: "none", clipPath: "inset(50%)" },
   // Inside the edge: the strip scrolls, so it would cut a ring around the tab.
   tabRing: { outlineOffset: `calc(-1 * ${size.focusRingWidth})` },
   tabSelected: {

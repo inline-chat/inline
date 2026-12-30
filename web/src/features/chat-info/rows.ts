@@ -1,4 +1,4 @@
-/** Rows of people, in chat info and in the people picker. */
+/** Rows and the cards that hold them, in chat info and in the people picker. */
 
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -12,6 +12,31 @@ export const rows = stylex.create({
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: "1px",
   },
+  // Clipped by its corners, so rows and the focus ring reach the edge.
+  card: {
+    display: "flex",
+    flexDirection: "column",
+    overflow: "clip",
+    borderRadius: radius.content,
+    borderWidth: space.hairline,
+    borderStyle: "solid",
+    borderColor: color.separator,
+    backgroundColor: color.textBackground,
+  },
+  // A row's own line, above it, from where its text starts: the card's edge cuts the first one off (`cardList`).
+  line: {
+    position: "relative",
+    "::before": {
+      content: '""',
+      position: "absolute",
+      insetBlockStart: 0,
+      insetInlineStart: space.lg,
+      insetInlineEnd: 0,
+      blockSize: space.hairline,
+      backgroundColor: color.separator,
+    },
+  },
+  cardList: { display: "flex", flexDirection: "column", marginBlockStart: "-1px" },
   row: {
     boxSizing: "border-box",
     display: "flex",

@@ -1,14 +1,14 @@
 /**
  * One shared-media tab: a grid of square cells for photos and videos (the
- * Mac's adaptive grid, 100 px minimum, 4 px gaps), rows for files, voice
- * and links, and the footer (loading, Load More, failed with Retry, empty).
+ * Mac's, `media-grid.ts`), a card of rows for files, voice and links, and
+ * the footer (loading, Load More, failed with Retry, empty).
  * Cells reserve their square before anything loads, so nothing shifts.
  * Each cell and row reads only its own item.
  */
 
 import type { RowKey } from "@inline/core-protocol"
 import { attach } from "@inline/reactive/solid"
-import { Button } from "@inline/ui/solid"
+import { Button, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -19,6 +19,7 @@ import { createMemo, For, Match, Show, Switch } from "solid-js"
 // The file itself, not the content index: chat info does not load the content views.
 import { downloadSizeText } from "../content/transfer"
 import type { ChatInfoModel } from "./chat-info-model"
+import { rows } from "./rows"
 import type { ChatMediaItem, ChatMediaModel, ChatMediaTabId } from "./chat-media-model"
 
 /** The box a cell asks a photo variant for. */
@@ -39,9 +40,11 @@ export function ChatMediaTab(props: { model: ChatInfoModel; tab: ChatMediaTabId 
         when={props.tab === "media"}
         fallback={
           <Show when={ids().length > 0}>
-            <ul aria-label={tabLabels[props.tab]} {...stylex.attrs(styles.rows)}>
-              <For each={ids()}>{(key) => <MediaRow model={props.model} media={media} id={key} />}</For>
-            </ul>
+            <div {...stylex.attrs(rows.card)}>
+              <ul aria-label={tabLabels[props.tab]} {...stylex.attrs(rows.cardList, styles.rows)}>
+                <For each={ids()}>{(key) => <MediaRow model={props.model} media={media} id={key} />}</For>
+              </ul>
+            </div>
           </Show>
         }
       >
@@ -80,6 +83,7 @@ function MediaCell(props: { model: ChatInfoModel; media: ChatMediaModel; id: Row
     if (!current?.photo || !sources) return undefined
     return sources.photo(current.photo, CELL_BOX, current.owner, current.video !== undefined)
   })
+  const corners = () => props.model.mediaGrid.corners(props.index)
   return (
     <li {...stylex.attrs(styles.cellItem)}>
       <button
@@ -88,7 +92,15 @@ function MediaCell(props: { model: ChatInfoModel; media: ChatMediaModel; id: Row
         tabindex={props.model.mediaGrid.isTabStop(props.index).get() ? 0 : -1}
         aria-label={mediaItem()?.label ?? "Media"}
         onClick={() => props.model.mediaGrid.open(props.index)}
-        {...stylex.attrs(styles.cell, styles.focusRing)}
+        {...sx(
+          styles.cell,
+          corners().topStart && styles.topStart,
+          corners().topEnd && styles.topEnd,
+          corners().bottomStart && styles.bottomStart,
+          corners().bottomEnd && styles.bottomEnd,
+          styles.focusRing,
+          styles.cellRing,
+        )}
       >
         <Show when={source()} keyed>
           {(current) => <Thumbnail source={current} />}
@@ -126,7 +138,7 @@ function MediaRow(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowK
     <Switch>
       <Match when={ofKind(item(), "file")}>
         {(file) => (
-          <li {...stylex.attrs(styles.row)}>
+          <li {...stylex.attrs(styles.row, rows.line)}>
             <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
               {file().typeText}
             </span>
@@ -157,7 +169,7 @@ function MediaRow(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowK
       </Match>
       <Match when={ofKind(item(), "voice")}>
         {(voice) => (
-          <li {...stylex.attrs(styles.row)}>
+          <li {...stylex.attrs(styles.row, rows.line)}>
             <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
               ♪
             </span>
@@ -173,7 +185,7 @@ function MediaRow(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowK
       </Match>
       <Match when={ofKind(item(), "link")}>
         {(link) => (
-          <li {...stylex.attrs(styles.row)}>
+          <li {...stylex.attrs(styles.row, rows.line)}>
             <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
               ↗
             </span>
@@ -251,9 +263,9 @@ const styles = stylex.create({
   panel: { display: "flex", flexDirection: "column", gap: space.md, minInlineSize: 0 },
   grid: {
     display: "grid",
-    gridTemplateColumns: "repeat(auto-fill, minmax(100px, 1fr))",
-    // `MEDIA_CELL_MIN` and `MEDIA_CELL_GAP` in media-grid.ts (StyleX needs literals here).
-    gap: "4px",
+    // `columnsFor` in media-grid.ts (StyleX needs literals here): 128 px at least, and three across at any width.
+    gridTemplateColumns: "repeat(auto-fill, minmax(min(128px, calc((100% - 4px) / 3)), 1fr))",
+    gap: "2px",
     margin: 0,
     padding: 0,
     listStyle: "none",
@@ -267,17 +279,23 @@ const styles = stylex.create({
     aspectRatio: "1",
     padding: 0,
     borderWidth: 0,
-    borderRadius: radius.control,
+    borderRadius: 0,
     overflow: "hidden",
     backgroundColor: color.controlTrack,
     cursor: "pointer",
     contentVisibility: "auto",
-    containIntrinsicSize: "auto 100px",
+    containIntrinsicSize: "auto 128px",
   },
+  topStart: { borderStartStartRadius: "10px" },
+  topEnd: { borderStartEndRadius: "10px" },
+  bottomStart: { borderEndStartRadius: "10px" },
+  bottomEnd: { borderEndEndRadius: "10px" },
   focusRing: {
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: "1px",
   },
+  // Over the cells beside it, which are drawn after it.
+  cellRing: { zIndex: { default: "auto", ":focus-visible": 1 } },
   thumbnailBox: { position: "absolute", inset: 0, display: "block" },
   thumbnail: { display: "block", inlineSize: "100%", blockSize: "100%", objectFit: "cover" },
   duration: {
@@ -291,17 +309,14 @@ const styles = stylex.create({
     fontSize: font.sizeFootnote,
     fontVariantNumeric: "tabular-nums",
   },
-  rows: { display: "flex", flexDirection: "column", margin: 0, padding: 0, listStyle: "none" },
+  rows: { marginInline: 0, marginBlockEnd: 0, padding: 0, listStyle: "none" },
   row: {
     display: "flex",
     alignItems: "center",
     gap: space.lg,
     minBlockSize: "48px",
-    paddingInline: space.md,
+    paddingInline: space.lg,
     paddingBlock: space.sm,
-    borderBlockEndWidth: space.hairline,
-    borderBlockEndStyle: "solid",
-    borderBlockEndColor: color.separator,
     contentVisibility: "auto",
     containIntrinsicSize: "auto 48px",
   },
@@ -322,7 +337,7 @@ const styles = stylex.create({
   rowTitle: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
   rowSubtitle: { color: color.secondaryLabel, fontSize: font.sizeCallout, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   rowMeta: { color: color.secondaryLabel, fontSize: font.sizeCallout, fontVariantNumeric: "tabular-nums", flexShrink: 0 },
-  link: { color: color.link, textDecoration: { default: "none", ":hover": "underline" } },
+  link: { color: color.label, textDecoration: { default: "none", ":hover": "underline" } },
   sentinel: { display: "block", blockSize: "1px" },
   footer: {
     display: "flex",

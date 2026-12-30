@@ -1,7 +1,7 @@
 /**
  * Keyboard navigation of the shared-media grid: one roving tab stop over
- * square cells laid out by CSS (`repeat(auto-fill, minmax(100px, 1fr))`,
- * 4 px gaps, the Mac's `GridItem(.adaptive(minimum: 100), spacing: 4)`).
+ * square cells laid out by CSS (`ChatMediaTab.tsx`; the Mac's
+ * `ChatInfoMediaGridMetrics`: 4 across at 640, 3 below about 520).
  * Framework-free; the grid element's part measures its columns.
  *
  * Keys: arrows move one cell (Left and Right swap in right to left), Up and
@@ -13,12 +13,30 @@
 import { computed, signal, type ReadSignal } from "@inline/reactive"
 import type { Part } from "@inline/ui"
 
-/** The Mac's grid: cells at least 100 px wide with 4 px between them. */
-export const MEDIA_CELL_MIN = 100
-export const MEDIA_CELL_GAP = 4
+/** The Mac's grid: cells at least 128 px wide with 2 px between them, and never fewer than three across. */
+export const MEDIA_CELL_MIN = 128
+export const MEDIA_CELL_GAP = 2
+const MIN_COLUMNS = 3
 
 /** Columns the CSS grid makes at a width. */
-export const columnsFor = (width: number): number => Math.max(1, Math.floor((width + MEDIA_CELL_GAP) / (MEDIA_CELL_MIN + MEDIA_CELL_GAP)))
+export const columnsFor = (width: number): number => Math.max(MIN_COLUMNS, Math.floor((width + MEDIA_CELL_GAP) / (MEDIA_CELL_MIN + MEDIA_CELL_GAP)))
+
+/** The grid's outer corners that a cell sits on: each is rounded. */
+export type GridCorners = { readonly topStart: boolean; readonly topEnd: boolean; readonly bottomStart: boolean; readonly bottomEnd: boolean }
+
+/** A short last row also rounds the cell above its gap, so the grid keeps a rounded outline. */
+export const cornersOf = (index: number, count: number, columns: number): GridCorners => {
+  const lastRow = Math.floor((count - 1) / columns)
+  const row = Math.floor(index / columns)
+  const column = index % columns
+  const last = index === count - 1
+  return {
+    topStart: index === 0,
+    topEnd: row === 0 && (column === columns - 1 || last),
+    bottomStart: row === lastRow && column === 0,
+    bottomEnd: last || (row === lastRow - 1 && column === columns - 1 && count % columns !== 0),
+  }
+}
 
 export type MediaGridOptions = {
   /** Cells, in order. */
@@ -45,7 +63,7 @@ const defaultObserveWidth = (element: Element, onWidth: (width: number) => void)
 }
 
 export const createMediaGrid = (options: MediaGridOptions) => {
-  const columns = signal(1)
+  const columns = signal(MIN_COLUMNS)
   const active = signal(0)
   const cells = new Map<number, HTMLElement>()
   let rtl = false
@@ -164,5 +182,6 @@ export const createMediaGrid = (options: MediaGridOptions) => {
     root,
     cell,
     isTabStop,
+    corners: (index: number): GridCorners => cornersOf(index, options.count.get(), columns.get()),
   }
 }
