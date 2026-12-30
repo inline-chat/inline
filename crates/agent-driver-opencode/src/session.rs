@@ -1228,6 +1228,12 @@ impl SessionInner {
                     })?
                     .map(data)
                     .unwrap_or_default();
+                // The next prompt would settle the undo, and drop the note
+                // put in just before it: who wrote it, and the thread around.
+                let settled = api.post(&self.path("/revert/commit"), json!({})).await;
+                if let Err(error) = settled {
+                    log::warn!(target: "inline::bridge::opencode", "undo left staged: {}", op_error(error).reason());
+                }
                 Ok(OpOutcome::Accepted { native })
             }
             Op::Mode { mode } => {

@@ -596,6 +596,16 @@ async fn no_content(State(fake): State<Fake>, axum::Json(body): axum::Json<Value
     StatusCode::NO_CONTENT
 }
 
+async fn revert_stage(State(fake): State<Fake>, axum::Json(body): axum::Json<Value>) -> StatusCode {
+    record(&fake, "revert", json!({"stage": body})).await;
+    StatusCode::OK
+}
+
+async fn revert_commit(State(fake): State<Fake>) -> StatusCode {
+    record(&fake, "revert", json!("commit")).await;
+    StatusCode::NO_CONTENT
+}
+
 async fn permission_reply(
     State(fake): State<Fake>,
     Path((_, request)): Path<(String, String)>,
@@ -688,6 +698,8 @@ async fn serve_as(folder: &std::path::Path, script: Script, pid: u32) -> (Fake, 
         .route("/api/session/{id}/interrupt", post(interrupt))
         .route("/api/session/{id}/fork", post(fork))
         .route("/api/session/{id}/model", post(no_content))
+        .route("/api/session/{id}/revert/stage", post(revert_stage))
+        .route("/api/session/{id}/revert/commit", post(revert_commit))
         .route("/api/experimental/session/{id}/log", get(log))
         .route("/api/shell/{id}", delete(shell_delete))
         .route("/api/experimental/job", get(jobs))
@@ -1427,6 +1439,22 @@ async fn settings_apply_what_opencode_takes_and_skip_the_rest() {
         })
         .await;
     assert!(matches!(nothing, Err(OpError::Unavailable(_))));
+}
+
+/// A prompt settles an undo itself, and takes the note that was put in just
+/// before it along, 2.2.6: who wrote the prompt, and the thread around it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undo_is_settled_before_the_next_message() {
+    let folder = tempfile::tempdir().unwrap();
+    let (fake, url) = serve(folder.path(), Script::default()).await;
+    let harness = harness(&fake, url).await;
+    let session = harness.open(resume(folder.path())).await.unwrap();
+    let to = RewindPoint::Turn {
+        turn: TurnId::new("msg_1").unwrap(),
+    };
+    session.control(Op::RewindFiles { to }).await.unwrap();
+    let staged = json!({"stage": {"messageID": "msg_1", "files": true}});
+    assert_eq!(fake.requests("revert"), vec![staged, json!("commit")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
