@@ -180,9 +180,9 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
  * and, for a thread, Follow Thread or Unfollow Thread (`setDialogFollow`);
  * then, each with its hook, Open in New Tab, Copy Link and, for a thread,
  * Rename Thread. Each maps to the dialog intent of the same name; refusals
- * go to `notify`.
+ * go to `notify`. `threads`: the ones below the row, which are closed with it.
  */
-export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem): readonly SidebarRowAction[] => {
+export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem, threads: () => readonly SidebarItem[] = () => []): readonly SidebarRowAction[] => {
   const { hooks: live, intent: send } = session.lists
   const hooks = live.get()
   const chatId = item.chatId
@@ -192,9 +192,10 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
     id: "close",
     label: "Close from Sidebar",
     run: () => {
+      const below = threads().filter((thread) => !thread.temporary)
       // Leave the chat first when it is on screen (the Mac does): selected, it would stay in the list as a temporary row.
-      if (item.selected) live.peek().open?.({ kind: "empty" })
-      if (item.temporary !== true) session.closeChats([chatId])
+      if (item.selected || below.some((thread) => thread.selected)) live.peek().open?.({ kind: "empty" })
+      if (item.temporary !== true) session.closeChats([chatId, ...below.map((thread) => thread.chatId)])
     },
   }
   if (item.temporary === true) {
@@ -255,7 +256,7 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
 
 /** A chat's menu in the sidebar's list: `sidebarRowActions`, and the folders it can go to. */
 export const sidebarChatActions = (session: SessionActions, sidebar: SidebarModel, item: SidebarItem): readonly SidebarRowAction[] => {
-  const actions = sidebarRowActions(session, item)
+  const actions = sidebarRowActions(session, item, () => sidebar.under(item.key))
   const folders = item.temporary ? undefined : sidebar.foldersFor(item.key)
   if (!folders) return actions
   const { current, others } = folders
@@ -294,7 +295,13 @@ export const sidebarFolderActions = (session: SessionActions, sidebar: SidebarMo
   const { hooks } = session.lists
   const edit = hooks.get().editFolder
   const unread = sidebar.under(folder.key).filter((item) => item.hasUnread || activityBadge(item))
-  const remove = (closeChats: boolean) => () => session.removeFolder(folder, sidebar.chatsIn(folder.key), closeChats)
+  const remove = (closeChats: boolean) => () => {
+    const chatIds = sidebar.chatsIn(folder.key)
+    const shown = sidebar.selectedChatId.peek()
+    // As when a chat is closed: the one on screen first.
+    if (closeChats && shown !== undefined && chatIds.includes(shown)) hooks.peek().open?.({ kind: "empty" })
+    session.removeFolder(folder, chatIds, closeChats)
+  }
   return [
     { id: "pin", label: folder.pinned ? "Unpin" : "Pin", run: () => void session.moveInSidebar({ folderId: folder.id }, { pinned: !folder.pinned }) },
     ...(edit

@@ -669,6 +669,40 @@ describe("folders in the sidebar", () => {
     expect(made()).toEqual({ kind: "createFolder", chatIds: [cid(2)] })
   })
 
+  it("closes a chat with the threads under it, and leaves the one on screen", async () => {
+    const s = await inbox()
+    const sub = s.sub((query) => query.kind === "sidebar" && query.mode === "inbox")
+    const threads = [dialogRow(6), dialogRow(7)]
+    s.endpoint.patch({
+      rows: upserts(...threads, ...[6, 7].map((id) => chatRow(id, { parentChatId: cid(5), dialogId: String(id) as never }))),
+      lists: [{ sub, op: "replace", keys: ["dialog:5", "dialog:6", "dialog:7"] as RowKey[] }],
+      resources: [{ sub, value: { kind: "sidebar", parents: { ["dialog:6" as RowKey]: "dialog:5" as RowKey, ["dialog:7" as RowKey]: "dialog:6" as RowKey } } }],
+    })
+    await s.flush()
+    const opened: unknown[] = []
+    s.session.attachActions({ ...s.hooks, open: (destination) => opened.push(destination) })
+    s.session.workspace.open({ kind: "chat", chatId: cid(7) })
+    s.session.sidebar.setExpanded("dialog:5" as RowKey, false)
+    const before = s.intents().length
+    s.run(s.chat(5), "close")
+    expect(opened).toEqual([{ kind: "empty" }])
+    expect(s.intents().slice(before)).toEqual([5, 6, 7].map((id) => ({ kind: "setDialogOpen", chatId: cid(id), open: false })))
+  })
+
+  it("leaves the chat on screen when its folder is closed, and no other", async () => {
+    const s = await inbox()
+    const opened: unknown[] = []
+    s.session.attachActions({ ...s.hooks, open: (destination) => opened.push(destination) })
+    s.session.workspace.open({ kind: "chat", chatId: cid(5) })
+    s.run(s.folder(9), "close")
+    expect(opened).toEqual([])
+    s.session.workspace.open({ kind: "chat", chatId: cid(3) })
+    s.run(s.folder(9), "ungroup")
+    expect(opened).toEqual([])
+    s.run(s.folder(9), "close")
+    expect(opened).toEqual([{ kind: "empty" }])
+  })
+
   it("has a folder's own menu", async () => {
     const s = await inbox()
     expect(labels(s.folder(9))).toEqual(["Pin", "-", "Mark All as Read", "-", "Ungroup (Keep Chats)", "Close Folder and Chats"])
