@@ -157,7 +157,7 @@ const threadSetup = (settings: AgentSettingsResource, thread: ThreadAgent): Agen
           model: {
             title: model,
             ...(modelId !== undefined ? { selected: modelId } : {}),
-            options: catalog?.models ?? [],
+            options: owner ? (catalog?.models ?? []) : [],
             ...(catalog?.defaultModelId !== undefined ? { defaultId: catalog.defaultModelId } : { automatic: useDefault(undefined) }),
             choose: owner
               ? (id) => {
@@ -176,7 +176,7 @@ const threadSetup = (settings: AgentSettingsResource, thread: ThreadAgent): Agen
             title: level ?? "Automatic",
             known: level !== undefined,
             ...(thread.reasoningId !== undefined ? { selected: thread.reasoningId } : {}),
-            options: levels,
+            options: owner ? levels : [],
             automatic: useDefault(labelOf(catalog?.reasoning, usual)),
             choose: owner ? (id) => change({ reasoningId: id ?? (byName ? usual : undefined) }) : none,
           },

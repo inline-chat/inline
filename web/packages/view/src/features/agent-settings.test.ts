@@ -111,7 +111,8 @@ describe("a thread made for the agent", () => {
   it("is changed by the agent's owner only, and its folder only before the first turn", () => {
     const watched = setup({}, { owner: false })
     expect(watched.model!.choose("haiku")).toBeUndefined()
-    expect(watched.folder!.options).toEqual([])
+    // Without a choice it is plain text, not a menu that does nothing.
+    expect(watched).toMatchObject({ folder: { options: [] }, model: { title: "Opus 5.6", options: [] }, reasoning: { title: "High", options: [] } })
     const started = setup({}, { folderOpen: false })
     expect(started.folder).toMatchObject({ title: "inline", options: [] })
     expect(started.folder!.choose("landing")).toBeUndefined()
