@@ -157,7 +157,9 @@ export const installServiceWorker = (
     await scope.caches.delete(own)
     // Everything is downloaded and checked before anything is written.
     const shell = download(config.shell, true)
-    const assets = Promise.all(config.assets.map((entry) => download(entry, false)))
+    // A name without a hash (the scripts in <head>) can stand for the last build's file in the browser's cache.
+    const hashed = (entry: PrecacheEntry) => new URL(entry.url, origin).pathname.startsWith(config.assetsPath)
+    const assets = Promise.all(config.assets.map((entry) => download(entry, !hashed(entry))))
     const [shellResponse, assetResponses] = await Promise.all([shell, assets])
     const cache = await scope.caches.open(own)
     try {

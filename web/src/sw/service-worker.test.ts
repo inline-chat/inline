@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { META_CACHE, shellCacheName } from "./protocol"
+import { META_CACHE, revisionOf, shellCacheName } from "./protocol"
 import { FakeBrowser, type FakeWindow } from "./testing/fake-browser"
 import { host, TEST_SHELL_POLICY, testBuild, type TestBuild } from "./testing/test-build"
 
@@ -39,6 +39,22 @@ describe("install", () => {
     // No lab page, lab chunk or source map.
     expect(b1.config.assets.map((entry) => entry.url)).not.toContain("/assets/lab-b1.js")
     expect(b1.config.assets.map((entry) => entry.url)).not.toContain(`${b1.paths.entry}.map`)
+  })
+
+  it("asks the host for a file without a hash in its name, which the browser may keep from the last build", async () => {
+    const browser = new FakeBrowser()
+    const b1 = testBuild(1)
+    host(browser.network, b1)
+    const script = new TextEncoder().encode("boot")
+    browser.network.serve("/boot-guard.js", script)
+    const revision = revisionOf(await crypto.subtle.digest("SHA-256", script))
+    browser.deployScript({ ...b1.config, assets: [...b1.config.assets, { url: "/boot-guard.js", revision, size: 4 }] })
+    await browser.register()
+    await browser.settle()
+    const cacheOf = (path: string) => browser.network.log.find((request) => request.url === path)?.cache
+    expect(cacheOf("/")).toBe("no-cache")
+    expect(cacheOf("/boot-guard.js")).toBe("no-cache")
+    expect(cacheOf(b1.paths.entry)).toBe("default")
   })
 
   it("keeps the shell's response headers but drops transfer headers", async () => {
