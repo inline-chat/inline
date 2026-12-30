@@ -37,7 +37,7 @@ pub use envelope::{
     Author, AuthorKind, Conversation, GroupMessage, Mention, MessageEntity, ReplyRef, SentVia,
     envelope_of, origin_of,
 };
-pub use guide::{GuideFacts, WATCHING, trusted_guide};
+pub use guide::{ASIDE, GuideFacts, WATCHING, trusted_guide};
 pub use handoff::{HandoffInstruction, HandoffProvider, HandoffTarget, handoff_instruction};
 pub use hold::{
     CLAUDE_EXIT_GRACE, CLAUDE_IDLE_WINDOW, CODEX_IDLE_WINDOW, HoldEffect, HoldEvent, HoldMachine,

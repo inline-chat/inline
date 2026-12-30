@@ -426,6 +426,7 @@ impl Ledger {
         }
     }
 
+    /// Whether this thread only answers a side question (`/btw`).
     /// The work that wrote in this chat to ask something: the answer is its.
     pub(crate) fn asked_in(&self, chat_id: i64) -> rusqlite::Result<Option<i64>> {
         let work = self.default_value(&format!("thread_asked:{chat_id}"))?;
@@ -455,6 +456,15 @@ impl Ledger {
         }
     }
 
+    pub(crate) fn is_aside(&self, chat_id: i64) -> bool {
+        let known = self.default_value(&format!("thread_aside:{chat_id}"));
+        known.is_ok_and(|known| known.is_some())
+    }
+
+    pub(crate) fn save_aside(&self, chat_id: i64) -> rusqlite::Result<()> {
+        self.save_default_value(&format!("thread_aside:{chat_id}"), "on")
+    }
+
     /// The work of thread `from`, and its plan mode, goes on in thread `to`.
     pub(crate) fn move_thread_plans(&self, from: i64, to: i64) -> rusqlite::Result<()> {
         if self.thread_plans(from)? {
@@ -480,6 +490,7 @@ impl Ledger {
         let last = last.unwrap_or_default().to_string();
         self.save_default_value(&cleared_at_key(chat_id), &last)?;
         self.forget_default_value(&undo_point_key(chat_id))?;
+        self.forget_default_value(&format!("thread_aside:{chat_id}"))?;
         self.save_default_value(&starts_empty_key(chat_id), "on")
     }
 

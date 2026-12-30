@@ -8080,8 +8080,12 @@ async fn a_fork_of_a_thread_in_plan_mode_starts_in_it() {
         connect(&runtime).await;
         runtime.agent.ledger.save_thread_plans(9, planned).unwrap();
         let (fork, message) = (text.starts_with("/fork"), direct(901, text));
+        let kind = match fork {
+            true => NewThread::Fork,
+            false => NewThread::Fresh,
+        };
         runtime
-            .new_thread(&message, Grants::OWNER, None, fork)
+            .new_thread(&message, None, Grants::OWNER, None, kind)
             .await
             .unwrap();
         until(|| harness.session.received.lock().unwrap().len() == 1).await;

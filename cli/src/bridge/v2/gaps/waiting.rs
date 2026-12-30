@@ -431,7 +431,7 @@ async fn a_deleted_new_does_not_run_and_a_deleted_direction_does() {
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *harness.opens_slowly.lock().unwrap() = Some(gate.clone());
     let message = direct(801, "/new Drop the old table");
-    let made = runtime.new_thread(&message, Grants::OWNER, None, false);
+    let made = runtime.new_thread(&message, None, Grants::OWNER, None, NewThread::Fresh);
     made.await.unwrap();
     until(|| harness.opened.lock().unwrap().len() == 1).await;
     let lead = input_id(2, 9, 801, "lead");

@@ -723,6 +723,7 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
             "sessions",
             "new",
             "fork",
+            "btw",
             "stop",
             "queue",
             "model",

@@ -13,12 +13,13 @@ use std::time::Duration;
 
 use futures_util::{FutureExt, StreamExt};
 use inline_agent_bridge::group::{
-    ConsiderOutcome, ConsiderQueue, ContextBudget, ContextMessage, DailySpeakGateBudget, DayKey,
-    GateAdmission, GateAvailability, Grants, GuideFacts, HandoffInstruction, HandoffProvider,
-    HandoffTarget, HoldEffect, HoldEvent, HoldMachine, HoldState, IdleRelease, JoinContext,
-    JoinContextInput, Operation, ParticipationMode, PassiveBatch, PendingInput, Publication,
-    PublicationEffect, PublicationEvent, ReleaseCause, SpeakGateError, SpeakVerdict, WATCHING,
-    WorkPhase, gate_admission, handoff_instruction, release_event, run_state_event, trusted_guide,
+    ASIDE, ConsiderOutcome, ConsiderQueue, ContextBudget, ContextMessage, DailySpeakGateBudget,
+    DayKey, GateAdmission, GateAvailability, Grants, GuideFacts, HandoffInstruction,
+    HandoffProvider, HandoffTarget, HoldEffect, HoldEvent, HoldMachine, HoldState, IdleRelease,
+    JoinContext, JoinContextInput, Operation, ParticipationMode, PassiveBatch, PendingInput,
+    Publication, PublicationEffect, PublicationEvent, ReleaseCause, SpeakGateError, SpeakVerdict,
+    WATCHING, WorkPhase, gate_admission, handoff_instruction, release_event, run_state_event,
+    trusted_guide,
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
@@ -282,11 +283,16 @@ impl Agent {
         }
     }
 
-    fn guide(&self, facts: GuideFacts) -> String {
+    fn guide(&self, chat_id: i64, facts: GuideFacts) -> String {
         let mut guide = trusted_guide(facts);
         // Only Claude Code wakes itself: tried for no other agent.
         if self.vocabulary == Vocabulary::Claude {
             guide.push_str(WATCHING);
+        }
+        // Said with every start of the session, so it outlasts a shortened
+        // history.
+        if self.ledger.is_aside(chat_id) {
+            guide.push_str(ASIDE);
         }
         guide
     }
@@ -303,7 +309,9 @@ impl Agent {
     ) -> OpenSpec {
         OpenSpec {
             mode,
-            instructions: Some(self.guide(self.guide_facts(chat_id, &folder, output_mode))),
+            instructions: Some(
+                self.guide(chat_id, self.guide_facts(chat_id, &folder, output_mode)),
+            ),
             folder,
             settings,
             title: None,
@@ -3321,10 +3329,13 @@ impl Actor {
             }
             let knows = self.agent.ledger.knows_guide(native.as_str());
             self.untold_guide = (!knows).then(|| Untold {
-                guide: trusted_guide(GuideFacts {
-                    inline_tools: facts.inline_tools && has_tools,
-                    ..facts
-                }),
+                guide: self.agent.guide(
+                    chat_id,
+                    GuideFacts {
+                        inline_tools: facts.inline_tools && has_tools,
+                        ..facts
+                    },
+                ),
                 has_tools,
             });
         }

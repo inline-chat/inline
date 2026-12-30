@@ -625,6 +625,9 @@ pub(crate) struct Runtime {
     loop_roots: HashMap<i64, i64>,
     /// The album whose first photo last came as a reply, by chat.
     replied_albums: HashMap<i64, i64>,
+    /// The album that last came with `/new`, `/fork` or `/btw`, by chat, and
+    /// the thread it opened.
+    opening_albums: HashMap<i64, (i64, i64)>,
     /// (chat, person) → when they were last told they can't use this agent,
     /// so a mention without access gets an answer instead of silence.
     access_notices: HashMap<(i64, i64), tokio::time::Instant>,
@@ -850,6 +853,7 @@ impl Runtime {
             loop_guards: LoopGuards::default(),
             loop_roots: HashMap::new(),
             replied_albums: HashMap::new(),
+            opening_albums: HashMap::new(),
             access_notices: HashMap::new(),
             skills: None,
             listed_skills: HashMap::new(),
@@ -4503,7 +4507,7 @@ impl Runtime {
             && matches!(
                 group.command(),
                 Some((
-                    "new" | "fork" | "sessions" | "stop" | "release" | "close" | "terminal",
+                    "new" | "fork" | "btw" | "sessions" | "stop" | "release" | "close" | "terminal",
                     _
                 ))
             )
@@ -4511,8 +4515,16 @@ impl Runtime {
             self.withdraw(chat_id, group.message_id).await?;
         }
         let control = match group.command().map(|(name, _)| name) {
-            Some("new") => return self.new_thread(&typed, grants, participation, false).await,
-            Some("fork") => return self.new_thread(&typed, grants, participation, true).await,
+            Some(command @ ("new" | "fork" | "btw")) => {
+                let kind = match command {
+                    "new" => NewThread::Fresh,
+                    "fork" => NewThread::Fork,
+                    _ => NewThread::Aside,
+                };
+                return self
+                    .new_thread(&typed, Some(message), grants, participation, kind)
+                    .await;
+            }
             Some("sessions") => return self.sessions_picker(group).await,
             Some("stop") => Some(Control::Stop),
             // `/close` is the v1 name, kept so habits and old menus still work.
@@ -4638,6 +4650,11 @@ impl Runtime {
             Some(_) => None,
             None => self.asked_from(group, required, grants).await?,
         };
+        // The command is with an album's first photo: the rest goes there too.
+        let album = message.metadata.grouped_id;
+        let opened = self.opening_albums.get(&chat_id);
+        let opened = opened.filter(|(it, _)| group.command().is_none() && album == Some(*it));
+        let asked_from = asked_from.or(opened.map(|(_, thread)| *thread));
         let work_chat = asked_from.unwrap_or(chat_id);
         // What follows asks Inline a few things more and starts the agent:
         // the person sees now that their message is being worked on. Work
@@ -5966,15 +5983,36 @@ impl Runtime {
 
     /// `/new`: a new Inline thread under this chat with a fresh native session.
     /// `/fork`: one whose session forks this thread's conversation so far;
-    /// this thread and its session go on unchanged.
+    /// this thread and its session go on unchanged. `/btw`: a fork that only
+    /// answers a question. `message` brings the files sent with the command.
     async fn new_thread(
         &mut self,
         group: &GroupMessage,
+        message: Option<&MessageRecord>,
         grants: Grants,
         participation: Option<proto::AgentParticipation>,
-        fork: bool,
+        kind: NewThread,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if !grants.permits(Operation::StartWork) {
+            return Ok(());
+        }
+        let fork = kind != NewThread::Fresh;
+        let task = group
+            .text
+            .trim_start()
+            .trim_start_matches('/')
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim().to_owned())
+            .unwrap_or_default();
+        if kind == NewThread::Aside && (self.config.acp || task.is_empty()) {
+            let agent = &self.config.agent_name;
+            let answer = match self.config.acp {
+                true => format!(
+                    "{agent} can't look back at this conversation from another thread. Use /queue to ask after this turn."
+                ),
+                false => "Write your question after /btw.".to_owned(),
+            };
+            self.reply(group.chat_id, group.message_id, &answer).await;
             return Ok(());
         }
         let fork_point = if fork {
@@ -5984,7 +6022,14 @@ impl Runtime {
                     self.reply(
                         group.chat_id,
                         group.message_id,
-                        "There's no session here to fork yet. Send a message first, or use /new.",
+                        match kind {
+                            NewThread::Aside => {
+                                "There's nothing here to look back at yet. Send your question as a message."
+                            }
+                            _ => {
+                                "There's no session here to fork yet. Send a message first, or use /new."
+                            }
+                        },
                     )
                     .await;
                     return Ok(());
@@ -5999,7 +6044,11 @@ impl Runtime {
             .create_reply_thread(CreateReplyThreadRequest {
                 parent_chat_id: InlineId::new(group.chat_id),
                 parent_message_id: Some(InlineId::new(group.message_id)),
-                title: fork.then(|| format!("{} fork", self.config.agent_name)),
+                title: match kind {
+                    NewThread::Fresh => None,
+                    NewThread::Fork => Some(format!("{} fork", self.config.agent_name)),
+                    NewThread::Aside => Some(question_title(&task)),
+                },
                 description: None,
                 emoji: None,
                 participants: Vec::new(),
@@ -6008,6 +6057,9 @@ impl Runtime {
             .await?;
         let chat_id = created.chat_id.get();
         self.own_threads.insert(chat_id, true);
+        if let Some(album) = message.and_then(|message| message.metadata.grouped_id) {
+            self.opening_albums.insert(group.chat_id, (album, chat_id));
+        }
         // The new thread keeps its parent's model, reasoning, permissions
         // and folder. A fork works where its session did, so it resumes there.
         if let Some(settings) = self.parent_settings(group.chat_id, chat_id, fork)? {
@@ -6020,6 +6072,11 @@ impl Runtime {
             if ledger.thread_plans(group.chat_id)? {
                 ledger.save_thread_plans(chat_id, true)?;
             }
+        }
+        if kind == NewThread::Aside {
+            self.agent.ledger.save_aside(chat_id)?;
+        }
+        if kind == NewThread::Fork {
             let text = format!(
                 "Forked from [this conversation](inline://chat?id={}). Continue here; the original goes on there.",
                 group.chat_id
@@ -6065,14 +6122,21 @@ impl Runtime {
                     .unwrap_or_default(),
             ),
         );
-        let task = group
-            .text
-            .trim_start()
-            .trim_start_matches('/')
-            .split_once(char::is_whitespace)
-            .map(|(_, rest)| rest.trim().to_owned())
-            .unwrap_or_default();
-        if task.is_empty() {
+        let mut content = InputContent {
+            text: task,
+            envelope: Some(envelope_of(group, self.config.owner_user_id)),
+            ..InputContent::default()
+        };
+        if let Some(sent) = message.and_then(|message| {
+            crate::bridge::runtime::normalize_inbound_content(
+                &message.content,
+                &message.metadata.entities,
+                self.config.bot_user_id,
+            )
+        }) {
+            content.attachments = sent.attachments;
+        }
+        if content.text.is_empty() && content.attachments.is_empty() {
             return Ok(());
         }
         let id = input_id(
@@ -6090,11 +6154,7 @@ impl Runtime {
         }
         let input = Input {
             id: InputId::new(id)?,
-            content: InputContent {
-                text: task,
-                envelope: Some(envelope_of(group, self.config.owner_user_id)),
-                ..InputContent::default()
-            },
+            content,
             origin: origin_of(group, self.config.owner_user_id),
             delivery: Delivery::Turn,
         };
@@ -6103,20 +6163,9 @@ impl Runtime {
             sender: UserId(group.author.user_id),
             required: Operation::StartWork,
         };
-        if let Some(work) = self.works.get(&chat_id) {
-            let _ = work
-                .tx
-                .send(Command::Input {
-                    input: Box::new(input),
-                    pending,
-                    message_id: group.message_id,
-                    // `/new` starts the work in its own thread.
-                    answer_reply: false,
-                    reply_to: None,
-                })
-                .await;
-        }
-        Ok(())
+        // `/new` starts the work in its own thread.
+        self.hand_over(chat_id, input, pending, group.message_id, false, None)
+            .await
     }
 
     async fn list_files(
@@ -7518,6 +7567,33 @@ fn mentioned_users(message: &GroupMessage) -> Vec<i64> {
         .collect()
 }
 
+/// What a new thread's session knows of the thread it was asked in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewThread {
+    /// `/new`: nothing.
+    Fresh,
+    /// `/fork`: all of it, to go on with it.
+    Fork,
+    /// `/btw`: all of it, to answer a question.
+    Aside,
+}
+
+/// A thread named after the question asked in it: its first line, or as many
+/// whole words of it as fit.
+fn question_title(question: &str) -> String {
+    const FITS: usize = 60;
+    let line = question.lines().next().unwrap_or_default().trim();
+    if line.chars().count() <= FITS {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(FITS).collect();
+    let words = cut.rsplit_once(char::is_whitespace);
+    format!(
+        "{}…",
+        words.map_or(cut.as_str(), |(words, _)| words.trim_end())
+    )
+}
+
 /// What a control in the apps does here, or the answer when it does nothing.
 fn app_control(op: i32) -> Result<Control, &'static str> {
     match proto::AgentSessionControl::try_from(op) {
@@ -7537,6 +7613,7 @@ const RESUME_IS_GONE: &str = "There is no /resume any more. Send a message to go
 pub(crate) const INLINE_COMMANDS: &[&str] = &[
     "new",
     "fork",
+    "btw",
     "sessions",
     "stop",
     "pause",
@@ -8143,6 +8220,10 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
     } else {
         "/compact · shrink the session's context"
     };
+    let aside = match acp {
+        true => "",
+        false => "/btw <question> · ask in a new thread while the work here goes on\n",
+    };
     let sessions = match vocabulary {
         Vocabulary::Codex | Vocabulary::Claude => {
             "/sessions [words] · open a session from this machine here, with its whole conversation (or paste its link or id)\n"
@@ -8158,6 +8239,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
          {context}\n\
          /new <task> · a new thread with a fresh session\n\
          /fork [message] · continue this conversation in a new thread; this one stays as it is\n\
+         {aside}\
          {sessions}\
          /follow, /unfollow · answer every message in this thread, or only mentions and replies\n\
          /share @name, /unshare @name · who may use me (owner)\n\

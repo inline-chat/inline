@@ -748,6 +748,7 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
     commands.push(("new", "Start a new thread with a fresh session"));
     if native {
         commands.push(("fork", "Continue this conversation in a new thread"));
+        commands.push(("btw", "Ask a side question in a new thread"));
     }
     commands.extend([
         ("stop", "Stop the current turn"),
@@ -805,6 +806,7 @@ fn agent_command_args_hint(command: &str) -> Option<&'static str> {
         "sessions" => "[words in its title]",
         "new" => "[task]",
         "fork" => "[message]",
+        "btw" => "<question>",
         "queue" => "<instruction>",
         "model" => "[model]",
         "reasoning" => "[effort]",
