@@ -3479,7 +3479,17 @@ impl Runtime {
                     }
                 };
                 if !self.works.contains_key(&chat_id) {
-                    return "Nothing is open in this thread yet. Send a message first.".to_owned();
+                    // The turn before a restart can still be undone.
+                    let undoes = matches!(op, SessionOp::Undo)
+                        && !self.moved.contains_key(&chat_id)
+                        && matches!(self.agent.ledger.undo_point(chat_id), Ok(Some(_)));
+                    if !undoes {
+                        return "Nothing is open in this thread yet. Send a message first."
+                            .to_owned();
+                    }
+                    if let Err(error) = self.ensure_work(chat_id, None).await {
+                        return format!("Could not open this thread: {error}");
+                    }
                 }
                 if matches!(op, SessionOp::Mode(_)) {
                     self.end_thread_yes(chat_id);

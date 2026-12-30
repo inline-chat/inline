@@ -91,6 +91,8 @@ fn command(message_id: i64, text: &str) -> ClientEvent {
 
 mod timer;
 
+mod undo;
+
 fn edited(message_id: i64, text: &str) -> ClientEvent {
     let ClientEvent::MessageStored { mut message } = typed(9, message_id, text) else {
         unreachable!()

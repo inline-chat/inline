@@ -26,8 +26,9 @@ use inline_agent_bridge::harness::{
     EventStream, FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input,
     InputContent, InputDisposition, InputFact, InputId, Interaction, InteractionId,
     InteractionResponse, LiveWork, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin,
-    OutputMode, QuestionForm, RunState, RuntimeHealth, SendError, Session, SettingsChange,
-    SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
+    OutputMode, QuestionForm, RewindPoint, RunState, RuntimeHealth, SendError, Session,
+    SettingsChange, SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate,
+    UserId, WaitingOn,
 };
 use inline_agent_bridge::{
     HostToolResult, InputAttachmentKind, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnContext,
@@ -761,7 +762,6 @@ pub(crate) fn spawn(
         uncertain: HashMap::new(),
         outbox,
         rendering_turn: None,
-        last_turn_input: None,
         turn_origin: None,
         lead_reports: Vec::new(),
         turn_ended: None,
@@ -1051,8 +1051,6 @@ struct Actor {
     outbox: VecDeque<Outgoing>,
     /// The turn whose output is being rendered, for the answer's identity.
     rendering_turn: Option<TurnId>,
-    /// The first input of the latest turn: what `/undo` rewinds to.
-    last_turn_input: Option<InputId>,
     /// Who started the latest turn and with which message: where its prompt
     /// suggestion goes. `None` for turns no Inline message started.
     turn_origin: Option<(TurnId, UserId, i64)>,
@@ -1287,12 +1285,12 @@ impl Actor {
             }
             Command::SetMode(mode) => self.renderer.set_mode(mode),
             Command::Session { op, reply } => {
-                let clears = matches!(op, SessionOp::Clear);
+                let changes = matches!(op, SessionOp::Clear | SessionOp::Undo);
                 let toast = self.session_op(op).await;
                 // As above: told it was busy, they still hear whether the
-                // thread was cleared.
+                // thread was cleared or its last turn undone.
                 if let Err(Some(toast)) = reply.send(toast)
-                    && clears
+                    && changes
                 {
                     self.notice(&toast).await;
                 }
@@ -3850,18 +3848,60 @@ impl Actor {
                 };
                 self.native_op(Op::Review { target }, "Reviewing.").await
             }
-            SessionOp::Undo => match self.last_turn_input.clone() {
-                Some(input) => {
-                    self.native_op(
-                        Op::RewindFiles {
-                            to: inline_agent_bridge::harness::RewindPoint::Input { input },
-                        },
-                        "Undid the last turn's file changes.",
-                    )
-                    .await
-                }
-                None => Some("Nothing to undo yet.".to_owned()),
+            SessionOp::Undo => self.undo().await,
+        }
+    }
+
+    /// `/undo` takes back the latest turn, also after its session was let go:
+    /// then it opens again first.
+    async fn undo(&mut self) -> Option<String> {
+        let agent = self.agent.agent_name.clone();
+        let to = match self.agent.ledger.undo_point(self.chat_id) {
+            Ok(Some(to)) => to,
+            Ok(None) => return Some("There is nothing to undo.".to_owned()),
+            Err(error) => return Some(format!("Could not undo: {error}")),
+        };
+        if self.held_session().is_none() && !super::missing_folder::is_gone(&self.folder()) {
+            self.event(HoldEvent::AcquireRequested).await;
+        }
+        let Some(session) = self.held_session() else {
+            return Some(format!(
+                "Nothing was undone: {agent} could not open this session."
+            ));
+        };
+        // Also one that waited for the session and has just started.
+        if self.turn.is_some() || session.live_work().turn.is_some() {
+            return Some(format!("{agent} is working. Stop it first, then /undo."));
+        }
+        if let Err(error) = session.control(Op::RewindFiles { to }).await {
+            return Some(format!("Not available: {}", error.reason()));
+        }
+        // Once: again it would put the same files back over newer changes.
+        if let Err(error) = self.agent.ledger.forget_undo_point(self.chat_id) {
+            log::warn!(target: "inline::bridge::v2", "chat={} undo point kept: {error}", self.chat_id);
+        }
+        Some(if self.agent.vocabulary == Vocabulary::OpenCode {
+            "Undid the last turn: its file changes and its messages.".to_owned()
+        } else {
+            // Claude puts back what its own edits changed since that message,
+            // and still remembers the work.
+            "The files are as they were before your last message. What commands or sub-agents changed stays.".to_owned()
+        })
+    }
+
+    /// Remembers the turn that starts as the one `/undo` takes back.
+    fn keep_undo_point(&self, turn: &TurnId, input: &InputId) {
+        let to = match self.agent.vocabulary {
+            // Read by the message's ID; an input's is known only while the
+            // session stays open.
+            Vocabulary::OpenCode => RewindPoint::Turn { turn: turn.clone() },
+            Vocabulary::Claude => RewindPoint::Input {
+                input: input.clone(),
             },
+            _ => return,
+        };
+        if let Err(error) = self.agent.ledger.save_undo_point(self.chat_id, &to) {
+            log::warn!(target: "inline::bridge::v2", "chat={} undo point not saved: {error}", self.chat_id);
         }
     }
 
@@ -4092,6 +4132,9 @@ impl Actor {
             log::warn!(target: "inline::bridge::v2", "chat={destination} plan mode not moved: {error}");
         }
         self.move_child(from);
+        if let Err(error) = self.agent.ledger.move_undo_point(from, destination) {
+            log::warn!(target: "inline::bridge::v2", "chat={destination} undo point not moved: {error}");
+        }
         // The DM's reports stay in the ledger for its next work.
         self.lead_reports.clear();
         self.taken_reports.clear();
@@ -4284,8 +4327,12 @@ impl Actor {
                     }
                     self.supersede_latest_plan().await;
                     self.turn = Some(turn.clone());
-                    if let Some(first) = inputs.first() {
-                        self.last_turn_input = Some(first.clone());
+                    // A message of this thread's, not a command of the
+                    // agent's own (`/compact`).
+                    if let Some(first) = inputs.first()
+                        && self.inputs.contains_key(first)
+                    {
+                        self.keep_undo_point(turn, first);
                     }
                     self.turn_origin = inputs.first().and_then(|first| {
                         let (_, pending, message_id) = self.inputs.get(first)?;
@@ -6883,7 +6930,6 @@ pub(crate) mod recovery_tests {
             uncertain: HashMap::new(),
             outbox,
             rendering_turn: None,
-            last_turn_input: None,
             turn_origin: None,
             lead_reports: Vec::new(),
             turn_ended: None,

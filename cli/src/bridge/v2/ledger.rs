@@ -15,6 +15,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use inline_agent_bridge::harness::RewindPoint;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -447,6 +448,7 @@ impl Ledger {
         };
         let last = last.unwrap_or_default().to_string();
         self.save_default_value(&cleared_at_key(chat_id), &last)?;
+        self.forget_default_value(&undo_point_key(chat_id))?;
         self.save_default_value(&starts_empty_key(chat_id), "on")
     }
 
@@ -463,6 +465,36 @@ impl Ledger {
 
     pub(crate) fn has_started(&self, chat_id: i64) -> rusqlite::Result<()> {
         self.forget_default_value(&starts_empty_key(chat_id))
+    }
+
+    /// Where `/undo` takes this thread's session back to: before its latest
+    /// turn, as `/undo` hands it to the agent. Kept beside the thread's
+    /// settings, as it outlives the session's connection and a restart.
+    pub(crate) fn undo_point(&self, chat_id: i64) -> rusqlite::Result<Option<RewindPoint>> {
+        let point = self.default_value(&undo_point_key(chat_id))?;
+        Ok(point.and_then(|point| serde_json::from_str(&point).ok()))
+    }
+
+    pub(crate) fn save_undo_point(
+        &self,
+        chat_id: i64,
+        point: &RewindPoint,
+    ) -> rusqlite::Result<()> {
+        let point = serde_json::to_string(point).unwrap_or_default();
+        self.save_default_value(&undo_point_key(chat_id), &point)
+    }
+
+    pub(crate) fn forget_undo_point(&self, chat_id: i64) -> rusqlite::Result<()> {
+        self.forget_default_value(&undo_point_key(chat_id))
+    }
+
+    /// The last turn of thread `from` is thread `to`'s to undo.
+    pub(crate) fn move_undo_point(&self, from: i64, to: i64) -> rusqlite::Result<()> {
+        if let Some(point) = self.undo_point(from)? {
+            self.save_undo_point(to, &point)?;
+            self.forget_undo_point(from)?;
+        }
+        Ok(())
     }
 
     fn forget_default_value(&self, key: &str) -> rusqlite::Result<()> {
@@ -1203,6 +1235,10 @@ const TASK_CARD: &str = "task_card:";
 
 fn task_card_key(child_chat_id: i64) -> String {
     format!("{TASK_CARD}{child_chat_id}")
+}
+
+fn undo_point_key(chat_id: i64) -> String {
+    format!("thread_undo:{chat_id}")
 }
 
 fn thread_plan_key(chat_id: i64) -> String {
