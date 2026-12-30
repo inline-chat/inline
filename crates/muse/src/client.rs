@@ -17,7 +17,8 @@ pub struct SendChat {
     pub session_id: Option<String>,
     /// Remote message this replies to (quote reply).
     pub in_reply_to: Option<String>,
-    /// Client correlation id, echoed as `metadata.client_request_id`.
+    /// Client correlation id. Muse accepts it as `metadata.client_request_id`
+    /// but neither keeps it nor tells it back (December 2026).
     pub request_id: Option<String>,
     /// Background Muse reads but keeps out of the chat (a
     /// `context_attachment` item).

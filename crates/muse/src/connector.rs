@@ -221,6 +221,13 @@ impl MuseConnector {
         }
     }
 
+    /// Tells the running sync to follow a side chat, if it doesn't yet.
+    fn announce_lane(&self, session: &str) {
+        if let Some(tx) = self.new_lanes.lock().expect("lanes lock").as_ref() {
+            let _ = tx.send(session.to_owned());
+        }
+    }
+
     async fn current(&self) -> ConnectorResult<MuseClient> {
         let guard = self.client.lock().await;
         match guard.as_ref() {
@@ -968,6 +975,18 @@ fn parent_of(event: &ChatEvent, id: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether this is the message sent with `request_id`. Muse doesn't keep that
+/// id, so a card is known by its label. The owner's own messages carry none:
+/// the relay knows those by their echo.
+fn is_sent_as(event: &ChatEvent, request_id: &str) -> bool {
+    event.name == "message.user"
+        && (client_request_id(event).as_deref() == Some(request_id)
+            || event
+                .str("display_text")
+                .or_else(|| event.str("content"))
+                .is_some_and(|text| inline_relay::render::is_request_card(text, request_id)))
+}
+
 fn client_request_id(event: &ChatEvent) -> Option<String> {
     event
         .payload
@@ -1541,9 +1560,12 @@ fn map_error(error: MuseError, sending: bool) -> ConnectorError {
         {
             FailureKind::Rejected
         }
-        MuseError::Timeout(_) | MuseError::Closed(_) | MuseError::Reset { .. } if sending => {
-            FailureKind::Uncertain
+        // Muse never got it, or said so.
+        MuseError::Connect(_) | MuseError::Upgrade(_) | MuseError::Http { status: 429, .. } => {
+            FailureKind::Transient
         }
+        // A gateway error or a cut link says nothing about the message.
+        _ if sending => FailureKind::Uncertain,
         _ => FailureKind::Transient,
     };
     ConnectorError::new(kind, error.to_string())
@@ -1560,6 +1582,7 @@ impl Connector for MuseConnector {
             turns: false,
             reply_threads: true,
             interrupt: false,
+            request_ids: false,
         }
     }
 
@@ -1639,9 +1662,7 @@ impl Connector for MuseConnector {
             if let Some(session) = lane {
                 // The side chat exists now: follow it, and name it after its
                 // Inline chat the first time.
-                if let Some(tx) = self.new_lanes.lock().expect("lanes lock").as_ref() {
-                    let _ = tx.send(session.to_owned());
-                }
+                self.announce_lane(session);
                 let title = self
                     .lane_titles
                     .lock()
@@ -1664,15 +1685,24 @@ impl Connector for MuseConnector {
     ) -> BoxFuture<'a, ConnectorResult<Option<String>>> {
         Box::pin(async move {
             let client = self.current().await?;
-            let (history, _) = client
-                .history(reply_to.and_then(lane_session), 30, None)
-                .await
-                .map_err(|e| map_error(e, false))?;
-            Ok(history
+            let lane = reply_to.and_then(lane_session);
+            let (history, _) = match client.history(lane, 100, None).await {
+                // Its first message makes a side chat, so nothing arrived.
+                Err(MuseError::Http { status: 404, .. }) if lane.is_some() => return Ok(None),
+                history => history.map_err(|e| map_error(e, false))?,
+            };
+            let found = history
                 .iter()
-                .filter(|e| e.name == "message.user")
-                .find(|e| client_request_id(e).as_deref() == Some(request_id))
-                .and_then(|e| e.message_id().map(str::to_string)))
+                .find(|event| is_sent_as(event, request_id))
+                .and_then(|e| e.message_id().map(str::to_string));
+            // It may be the side chat's first message, whose send never got to
+            // follow it. Its answer would go unseen.
+            if found.is_some()
+                && let Some(session) = lane
+            {
+                self.announce_lane(session);
+            }
+            Ok(found)
         })
     }
 
@@ -1825,6 +1855,12 @@ impl Connector for MuseConnector {
                 .insert(session.clone(), title);
             Ok(Some(format!("{LANE_PREFIX}{session}")))
         })
+    }
+
+    fn follow_lane(&self, root: &str) {
+        if let Some(session) = lane_session(root) {
+            self.announce_lane(session);
+        }
     }
 
     fn describe(&self) -> BoxFuture<'_, String> {
@@ -2315,6 +2351,25 @@ mod tests {
         assert_eq!(assistant_text(&json!({})), None);
     }
 
+    /// As Muse's history has them: the request id sent along is gone.
+    #[test]
+    fn a_sent_card_is_found_by_its_label() {
+        let card = |name: &str, request: &str| {
+            let short = inline_relay::render::short_request_id(request);
+            let text = format!(
+                "**Ben** @ben asked in **# Hiring**\n> hi\n\n*Inline · request {short} · from a guest*"
+            );
+            event(
+                name,
+                json!({"message_id": "u1", "display_text": text, "content": text,
+                       "metadata": {"client_app_id": "hatch-web", "context_seq": 46}}),
+            )
+        };
+        assert!(is_sent_as(&card("message.user", "r1"), "r1"));
+        assert!(!is_sent_as(&card("message.user", "r2"), "r1"));
+        assert!(!is_sent_as(&card("message.assistant", "r1"), "r1"));
+    }
+
     #[test]
     fn errors_map_to_delivery_classes() {
         assert_eq!(
@@ -2325,16 +2380,22 @@ mod tests {
             map_error(MuseError::Timeout("x"), true).kind,
             FailureKind::Uncertain
         );
+        let http = |status| MuseError::Http {
+            status,
+            endpoint: "x",
+        };
+        for (status, sending, kind) in [
+            (400, true, FailureKind::Rejected),
+            (429, true, FailureKind::Transient),
+            (408, true, FailureKind::Uncertain),
+            (502, true, FailureKind::Uncertain),
+            (502, false, FailureKind::Transient),
+        ] {
+            assert_eq!(map_error(http(status), sending).kind, kind, "{status}");
+        }
         assert_eq!(
-            map_error(
-                MuseError::Http {
-                    status: 400,
-                    endpoint: "x"
-                },
-                true
-            )
-            .kind,
-            FailureKind::Rejected
+            map_error(MuseError::Shape("chat.stream"), true).kind,
+            FailureKind::Uncertain
         );
         assert_eq!(
             map_error(MuseError::Connect("x".into()), true).kind,

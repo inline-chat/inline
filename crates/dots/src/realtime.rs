@@ -188,13 +188,56 @@ pub fn interpret_frame(text: &str, room_id: &str, dot_member: &str) -> Vec<Signa
     signals
 }
 
+/// Several signals that waited together, without those a later one replaces:
+/// one fetch covers any number of changes.
+pub fn merge(waiting: Vec<Signal>) -> Vec<Signal> {
+    let mut merged: Vec<Signal> = Vec::with_capacity(waiting.len());
+    for mut signal in waiting {
+        merged.retain(|earlier| match (earlier, &mut signal) {
+            (Signal::Typing(_), Signal::Typing(_))
+            | (Signal::Wake, Signal::Wake)
+            | (Signal::RoomChanged, Signal::RoomChanged) => false,
+            (
+                Signal::ReadReceipt {
+                    account_user_id: earlier,
+                    ..
+                },
+                Signal::ReadReceipt {
+                    account_user_id, ..
+                },
+            ) => earlier != account_user_id,
+            (
+                Signal::MessageChanged {
+                    message_id: earlier,
+                    task_id: known,
+                },
+                Signal::MessageChanged {
+                    message_id,
+                    task_id,
+                },
+            ) if earlier == message_id => {
+                if task_id.is_none() {
+                    task_id.clone_from(known);
+                }
+                false
+            }
+            _ => true,
+        });
+        merged.push(signal);
+    }
+    merged
+}
+
 /// One socket session: connect, subscribe, forward signals until it drops.
+/// The channel never fills up, so a slow reader of `signals` can't keep the
+/// socket from being read (its pong would be missed, and a good connection
+/// dropped).
 pub async fn session(
     url: &Url,
     policy: &RealtimePolicy,
     room_id: &str,
     dot_member: &str,
-    signals: &mpsc::Sender<Signal>,
+    signals: &mpsc::UnboundedSender<Signal>,
 ) -> DotsResult<()> {
     policy.check(url)?;
     crate::ensure_crypto_provider();
@@ -230,7 +273,7 @@ pub async fn session(
                             if signal == Signal::Subscribed {
                                 subscribed = true;
                             }
-                            if signals.send(signal).await.is_err() {
+                            if signals.send(signal).is_err() {
                                 return Ok(());
                             }
                         }
@@ -378,6 +421,47 @@ mod tests {
                 message_id: "m".into(),
                 task_id: Some("t".into())
             }]
+        );
+    }
+
+    #[test]
+    fn signals_that_waited_together_are_merged() {
+        let changed = |id: &str, task: Option<&str>| Signal::MessageChanged {
+            message_id: id.into(),
+            task_id: task.map(str::to_owned),
+        };
+        let read = |member: &str, at: &str| Signal::ReadReceipt {
+            account_user_id: member.into(),
+            last_read_at: at.into(),
+        };
+        let mut waiting = vec![Signal::Subscribed];
+        for _ in 0..60 {
+            waiting.extend([Signal::Typing(true), Signal::Wake]);
+        }
+        waiting.extend([
+            changed("a", Some("t")),
+            changed("b", None),
+            read("dot", "1"),
+            changed("a", None),
+            read("owner", "1"),
+            read("dot", "2"),
+            Signal::Typing(false),
+            Signal::Disconnected("closed".into()),
+            Signal::Subscribed,
+        ]);
+        assert_eq!(
+            merge(waiting),
+            vec![
+                Signal::Subscribed,
+                Signal::Wake,
+                changed("b", None),
+                changed("a", Some("t")),
+                read("owner", "1"),
+                read("dot", "2"),
+                Signal::Typing(false),
+                Signal::Disconnected("closed".into()),
+                Signal::Subscribed,
+            ]
         );
     }
 

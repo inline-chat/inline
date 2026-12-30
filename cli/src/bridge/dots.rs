@@ -1549,6 +1549,7 @@ mod tests {
                 turns: false,
                 reply_threads: false,
                 interrupt: false,
+                request_ids: true,
             }
         }
         fn run<'a>(

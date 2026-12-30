@@ -106,6 +106,15 @@ pub fn short_request_id(request_id: &str) -> String {
         .collect()
 }
 
+/// Whether `text` is the card of this request. The only trace of a request in
+/// a network that keeps no id with a message.
+pub fn is_request_card(text: &str, request_id: &str) -> bool {
+    text.contains(&format!(
+        "Inline · request {}",
+        short_request_id(request_id)
+    ))
+}
+
 fn person(who: &Person) -> String {
     let name = one_line(&who.name);
     match who
