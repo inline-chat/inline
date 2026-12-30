@@ -350,7 +350,8 @@ export const createNotificationController = (options: NotificationControllerOpti
     session,
     clock,
     notice(chatId, messageId, title, body) {
-      if (!options.notifications.available) return
+      // Signed out while the press was on its way: nothing of this account may come up.
+      if (disposed || !options.notifications.available) return
       const tag = `${messageNotificationTag(chatId, messageId)}.notice`
       const data: MessageNotificationData = { kind: "message", chatId, messageId, userId: me }
       notices.add(tag)

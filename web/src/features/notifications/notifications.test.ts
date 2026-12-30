@@ -783,6 +783,15 @@ describe("notification buttons", () => {
     expect(c.endpoint.commands("intent")).toEqual([])
   })
 
+  it("leave no notice of a press that ends with the sign-out", async () => {
+    const c = await fromBot([button("yes", "Approve")])
+    c.fake.notifications.click(tag(5, 51), "bot:yes")
+    c.attachment?.()
+    c.session.dispose()
+    await c.flush()
+    expect(notice(c)).toBeUndefined()
+  })
+
   it("leave no notice behind when the page goes", async () => {
     const c = await fromBot([])
     c.fake.notifications.click(tag(5, 51), "reply", "on it")
