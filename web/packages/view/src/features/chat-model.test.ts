@@ -102,6 +102,24 @@ describe("ChatModel", () => {
     expect(asked()).toBe(0)
   })
 
+  it("asks for its agents when it is about to be opened, and hands that to what shows them", async () => {
+    const s = setup()
+    const beside = () => s.openSubs().filter(({ kind }) => kind === "chatAgents" || kind === "agentSettings" || kind === "agentWork")
+    s.model.warmBeside()
+    expect(beside()).toEqual([])
+    s.endpoint.patch({ rows: upserts(chatRow(5, { agent: { botUserId: uid(9) } })) })
+    await s.flush()
+    const agents = { kind: "chatAgents", chatId: cid(5) } as const
+    const settings = { kind: "agentSettings", chatId: cid(5), botUserId: uid(9) } as const
+    expect(beside()).toEqual(expect.arrayContaining([agents, settings, { kind: "agentWork", chatId: cid(5) }]))
+    const shown = [s.model.showBeside(agents), s.model.showBeside(settings)]
+    expect(beside()).toHaveLength(3)
+    for (const handle of shown) handle.unsubscribe()
+    expect(beside()).toHaveLength(1)
+    s.model.dispose()
+    expect(beside()).toEqual([])
+  })
+
   it("exposes rows by key, the window state and the header", async () => {
     const s = setup()
     await s.openWindow(windowResource({ hasOlder: true, unreadBoundary: mid(1) }))

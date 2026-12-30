@@ -271,6 +271,9 @@ export class ChatModel {
   #roster: { readonly sub: Signal<SubscriptionHandle | undefined>; readonly dispose: Dispose } | undefined
   #agentWork: { readonly value: ReadSignal<AgentWorkResource | undefined>; readonly dispose: Dispose } | undefined
   readonly #beside = new Set<SubscriptionHandle>()
+  /** Asked for ahead (`warmBeside`), until something shows it. */
+  #warmed: SubscriptionHandle[] = []
+  #stopWarming: Dispose | undefined
   readonly #reads: ReadMarker
   /** A read-all for a hand-set unread mark is on its way (one at a time). */
   #clearingMark = false
@@ -457,7 +460,10 @@ export class ChatModel {
    * strip are there with the messages.
    */
   showBeside(query: QueryDescriptor): SubscriptionHandle {
-    const handle = (this.#options.subscribe ?? this.#client.subscribe)(query)
+    this.#stopWarming?.()
+    this.#stopWarming = undefined
+    const at = this.#warmed.findIndex((warmed) => plainEqual(warmed.query, query))
+    const handle = this.#warmed.splice(at, at < 0 ? 0 : 1)[0] ?? (this.#options.subscribe ?? this.#client.subscribe)(query)
     const shown: SubscriptionHandle = {
       ...handle,
       unsubscribe: () => {
@@ -467,6 +473,30 @@ export class ChatModel {
     }
     this.#beside.add(shown)
     return shown
+  }
+
+  /**
+   * The chat is likely opened next: ask for its agents, and for the settings
+   * of the one it was made for or is with, so they show with its messages.
+   */
+  warmBeside(): void {
+    if (this.#stopWarming || this.#disposed) return
+    void this.agentWork
+    this.#stopWarming = scoped(() => {
+      effect(() => {
+        const chat = this.chat.get()
+        if (!chat || !this.mayHaveAgents.get()) return
+        const botUserId = chat.agent?.botUserId ?? chat.peerUserId
+        untracked(() => {
+          this.#warm({ kind: "chatAgents", chatId: this.chatId })
+          if (botUserId !== undefined) this.#warm({ kind: "agentSettings", chatId: this.chatId, botUserId })
+        })
+      })
+    })[1]
+  }
+
+  #warm(query: QueryDescriptor): void {
+    if (!this.#warmed.some((warmed) => plainEqual(warmed.query, query))) this.#warmed.push(this.#client.subscribe(query))
   }
 
   /** What `showBeside` shows now and the core has answered. */
@@ -1042,6 +1072,8 @@ export class ChatModel {
     this.#draftSub.unsubscribe()
     this.#roster?.dispose()
     this.#roster = undefined
+    this.#stopWarming?.()
+    for (const warmed of this.#warmed.splice(0)) warmed.unsubscribe()
     this.#agentWork?.dispose()
     this.#agentWork = undefined
   }
