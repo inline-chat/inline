@@ -74,6 +74,8 @@ export type NewThreadOptions = {
 }
 
 type Refused = Extract<SendOutcome, { status: "rejected" }>
+/** A thread that is there, for a message that did not get into it yet. */
+type Made = { readonly chatId: ChatID; readonly key: string; readonly groups: Set<string> }
 /** What the thread is to be, as it was when Send was pressed. */
 type Plan = {
   readonly title: string
@@ -120,7 +122,7 @@ export class NewThread {
   /** The page as the last start left it. */
   #kept: KeptNewThread | undefined
   /** A thread that was made but whose message was refused: the next try goes there, not into another new one. */
-  #made: { readonly chatId: ChatID; readonly key: string; readonly groups: Set<string> } | undefined
+  #made: Made | undefined
   #openedFor: SpaceID | undefined
   /** The space came from where the page was opened, not from a choice made on it. */
   #given = false
@@ -466,11 +468,14 @@ export class NewThread {
   }
 
   /** The thread, made now or there already from a try before, with everyone in it. */
-  async #make({ title, where, isPublic, participantIds, groupIds }: Plan): Promise<ChatID | Refused> {
+  async #make({ title, where, isPublic, participantIds, groupIds }: Plan, hold: (made: Made) => void): Promise<ChatID | Refused> {
     const { client, intents } = this.session
     const actions = { store: client.store, tracker: intents }
     const key = JSON.stringify([where, isPublic, participantIds])
-    if (this.#made?.key !== key) {
+    // Taken by this send alone: one sent while it waits is another thread's first message.
+    let thread = this.#made?.key === key ? this.#made : undefined
+    this.#made = undefined
+    if (!thread) {
       const handle = actionHandle(
         client.intent({
           kind: "createThread",
@@ -486,9 +491,10 @@ export class NewThread {
       const made = first.status === "accepted" && first.created && groupIds.length === 0 ? first : await handle.outcome
       const chatId = "created" in made ? made.created?.chatId : undefined
       if (chatId === undefined) return refused(("notice" in made && made.notice.text) || "failed")
-      this.#made = { chatId, key, groups: new Set() }
+      thread = { chatId, key, groups: new Set() }
     }
-    const { chatId, groups } = this.#made!
+    hold(thread)
+    const { chatId, groups } = thread
     // In before the message, which tells them.
     const added = groupIds.filter((id) => !groups.has(id))
     if (added.length > 0) {
@@ -504,10 +510,12 @@ export class NewThread {
     const plan = this.#plan(words)
     if ("status" in plan) return plan
     let chatId: ChatID | undefined
+    let thread: Made | undefined
     let close: Dispose | undefined
+    let done = false
     try {
       const sent = await send(async () => {
-        const made = await this.#make(plan)
+        const made = await this.#make(plan, (held) => (thread = held))
         if (typeof made !== "string") return made
         const lease = this.session.openChat(made, "latest")
         // A photo's row joins the window the pane opens with, as the text's does.
@@ -520,7 +528,10 @@ export class NewThread {
         return { chatId: made, model: lease.model }
       })
       if (sent.status !== "accepted" || chatId === undefined) return refused(("reason" in sent && sent.reason) || "failed")
+      done = true
     } finally {
+      // The next try goes on with it.
+      if (!done && thread) this.#made = thread
       close?.()
     }
     // It goes on as it began, as on the Mac.
@@ -530,7 +541,6 @@ export class NewThread {
       drafts.keep(chatId)
     }
     batch(() => {
-      this.#made = undefined
       this.#openedFor = undefined
       this.people.close()
     })

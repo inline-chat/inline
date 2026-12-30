@@ -346,6 +346,33 @@ describe("who is in a new thread", () => {
     composer.dispose()
   })
 
+  it("makes a thread of its own for a message sent while the one before it waits for its group", async () => {
+    inSpace()
+    const reading = h.client.subscribe({ kind: "userGroups", spaceId: spaceId("3") })
+    const composer = pane()
+    composer.insertAtom(group("4"), "@Design")
+    await h.flush()
+    const first = composer.send()
+    await answer({ status: "confirmed", created: { chatId: chatId("9") } })
+    // The group is being added. The next message is not for it.
+    h.core.threadId = chatId("10")
+    composer.insertText("Only for me")
+    await finish(composer.send())
+    expect(h.core.intentsOf("sendText")).toMatchObject([{ chatId: "10", text: "Only for me" }])
+    const adding = h.core.intents.find(({ intent }) => intent.kind === "addChatParticipants")!
+    h.core.publish([{ tx: adding.tx, status: "rejected", reason: "server" } as never])
+    await h.flush()
+    await first
+    // Tried again it goes to its own thread, not to the other's.
+    const again = composer.send()
+    await answer({ status: "confirmed" })
+    await finish(again)
+    expect(h.core.intentsOf("createThread")).toHaveLength(2)
+    expect(h.core.intentsOf("sendText").at(-1)).toMatchObject({ chatId: "9" })
+    reading.unsubscribe()
+    composer.dispose()
+  })
+
   it("says so when a mentioned group cannot be added: offline, or another space's", async () => {
     const reading = h.client.subscribe({ kind: "userGroups", spaceId: spaceId("3") })
     const composer = pane()
