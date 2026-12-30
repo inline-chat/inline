@@ -47,8 +47,8 @@ use super::intake::{
     MessageFacts, asked, grants_by_user, grants_from_operations, group_message, has_scoped_grants,
 };
 use super::lead::{
-    DIRECTED, LeadRequest, MAX_RUNNING_TASKS, SendMode, SpawnTask, TASK_INSTRUCTIONS, TaskReport,
-    card_text, note_text, report_event_id, report_text, status_word,
+    CUT_OFF, DIRECTED, LeadRequest, MAX_RUNNING_TASKS, SendMode, SpawnTask, TASK_INSTRUCTIONS,
+    TaskReport, TaskState, card_text, note_text, report_event_id, report_text,
 };
 use super::ledger::{Begin, ChildRecord, InputState, LeadEventRecord, Ledger, input_id};
 use super::missing_folder;
@@ -541,6 +541,10 @@ pub(crate) struct Runtime {
     /// `wait_tasks` calls waiting for a task to finish: (tasks, reply);
     /// no tasks is any.
     waiters: Vec<(Vec<i64>, oneshot::Sender<HostToolResult>)>,
+    /// What tasks' cards are to say whose last edit did not get through.
+    unshown_tasks: HashMap<i64, String>,
+    /// Tasks their lead stopped and gave nothing to do since.
+    lead_stopped: HashSet<i64>,
     /// (lead, title, brief) → the task started for it and when, so a
     /// spawn_thread retried after a tool timeout returns the same task.
     recent_spawns: HashMap<(i64, String, String), (i64, Instant)>,
@@ -802,6 +806,8 @@ impl Runtime {
             moves: Some(moves),
             lead: Some(lead),
             waiters: Vec::new(),
+            unshown_tasks: HashMap::new(),
+            lead_stopped: HashSet::new(),
             recent_spawns: HashMap::new(),
             own_threads: HashMap::new(),
             follows: HashMap::new(),
@@ -989,6 +995,7 @@ impl Runtime {
                 _ = connection.tick() => {
                     let started = Instant::now();
                     self.keep_connected().await;
+                    self.settle_task_cards().await;
                     self.catch_up_idle_imports();
                     // A harness that needs setup shows in the apps right away.
                     if self.reported_health.as_ref() != Some(&self.agent.harness.describe().health) {
@@ -1436,6 +1443,16 @@ impl Runtime {
     /// Input a previous run may have sent is settled with its session and
     /// never sent again; input it certainly never sent runs now.
     async fn recover(&mut self) {
+        // The restart ended whatever ran; a task that goes on says so.
+        let cut_off = self.agent.ledger.running_children().unwrap_or_default();
+        for child in &cut_off {
+            let ledger = &self.agent.ledger;
+            // Its card still says what it did before.
+            if matches!(ledger.task_card(*child), Ok(None)) {
+                let _ = ledger.save_task_card(*child, Some(DIRECTED));
+            }
+            let _ = ledger.set_child_status(*child, CUT_OFF);
+        }
         let unresolved = match self.agent.ledger.unresolved() {
             Ok(records) => records,
             Err(error) => {
@@ -1547,6 +1564,14 @@ impl Runtime {
                 log::warn!(target: "inline::bridge::v2", "cannot recover pending publication: {error}")
             }
         }
+        // Whatever their cards said, those tasks do nothing now.
+        for task in self.agent.ledger.task_cards().unwrap_or_default() {
+            if let Ok(Some(child)) = self.agent.ledger.child(task) {
+                let status = child.status.unwrap_or_else(|| DIRECTED.to_owned());
+                self.unshown_tasks.insert(task, status);
+            }
+        }
+        self.settle_task_cards().await;
         // Task reports no lead input took yet reach their lead again.
         let leads: HashSet<i64> = self
             .agent
@@ -3629,6 +3654,9 @@ impl Runtime {
             if *destination == from {
                 *destination = to;
             }
+        }
+        if let Some(status) = self.unshown_tasks.remove(&from) {
+            self.unshown_tasks.insert(to, status);
         }
         self.moved.insert(from, to);
     }
@@ -6154,7 +6182,7 @@ impl Runtime {
             | LeadRequest::List { reply, .. }
             | LeadRequest::Wait { reply, .. }
             | LeadRequest::NotifyOwner { reply, .. } => reply.is_closed(),
-            LeadRequest::Report(_) => false,
+            LeadRequest::State { .. } | LeadRequest::Report(_) => false,
         };
         if abandoned {
             return;
@@ -6176,6 +6204,7 @@ impl Runtime {
                 targets,
                 reply,
             } => {
+                let targets: Vec<i64> = targets.into_iter().map(|it| self.task_now(it)).collect();
                 if let Err(error) = self.lead_only(caller) {
                     let _ = reply.send(HostToolResult::failure(error));
                 } else if let Some(result) = self.wait_now(caller, &targets) {
@@ -6194,6 +6223,7 @@ impl Runtime {
                 call_id,
                 reply,
             } => {
+                let target = self.task_now(target);
                 let result = match self
                     .send_to_task(caller, target, text, mode, interrupt, &call_id)
                     .await
@@ -6208,6 +6238,7 @@ impl Runtime {
                 target,
                 reply,
             } => {
+                let target = self.task_now(target);
                 let result = match self.stop_task(caller, target).await {
                     Ok(result) => result,
                     Err(error) => HostToolResult::failure(error),
@@ -6233,8 +6264,18 @@ impl Runtime {
                 };
                 let _ = reply.send(result);
             }
+            LeadRequest::State {
+                child_chat_id,
+                state,
+            } => self.task_state(child_chat_id, state).await,
             LeadRequest::Report(report) => self.task_report(report).await,
         }
+    }
+
+    /// The thread a task goes on in: its lead may know it by the one it was
+    /// moved or forked out of.
+    fn task_now(&self, target: i64) -> i64 {
+        self.moved.get(&target).copied().unwrap_or(target)
     }
 
     /// A task with a turn running or its session still starting.
@@ -6262,7 +6303,7 @@ impl Runtime {
         tokio::time::timeout(
             TASK_CONTROL_TIMEOUT,
             self.ask(chat, |reply| Command::Control {
-                control: Control::Stop,
+                control: Control::StopTask,
                 actor,
                 reply,
             }),
@@ -6272,21 +6313,106 @@ impl Runtime {
     }
 
     /// Records a task's status and shows it on the lead's card.
-    async fn set_task_status(&self, child_chat_id: i64, status: &str) {
+    async fn set_task_status(&mut self, child_chat_id: i64, status: &str) {
         let Ok(Some(child)) = self.agent.ledger.child(child_chat_id) else {
             return;
         };
         let _ = self.agent.ledger.set_child_status(child_chat_id, status);
-        if let Some(card) = child.card_message_id
-            && let Err(error) = api::edit_markdown(
-                &self.agent.bot,
-                child.lead_chat_id,
-                card,
-                &card_text(&self.config.agent_name, &child.title, child_chat_id, status),
-            )
-            .await
+        self.show_task_status(child_chat_id, &child, status).await;
+    }
+
+    /// The card follows the task while it runs. Its status stays "running"
+    /// until its turn ends: a lead that waits for it goes on waiting.
+    async fn task_state(&mut self, child_chat_id: i64, state: TaskState) {
+        let Ok(Some(child)) = self.agent.ledger.child(child_chat_id) else {
+            return;
+        };
+        let status = child.status.as_deref().unwrap_or(DIRECTED);
+        match state {
+            // One its lead stopped to give it something else goes on with that.
+            TaskState::Stopped { by_lead: true } if !self.lead_stopped.contains(&child_chat_id) => {
+            }
+            TaskState::Stopped { .. } => self.set_task_status(child_chat_id, "stopped").await,
+            TaskState::Refused => self.set_task_status(child_chat_id, "failed").await,
+            TaskState::Running { directed: true } if status != DIRECTED => {
+                self.set_task_status(child_chat_id, DIRECTED).await;
+            }
+            TaskState::Running { .. } => {
+                self.show_task_status(child_chat_id, &child, DIRECTED).await;
+            }
+            TaskState::Waits(why) => self.show_task_status(child_chat_id, &child, why).await,
+            TaskState::Idle => self.show_task_status(child_chat_id, &child, status).await,
+        }
+        if matches!(state, TaskState::Stopped { .. } | TaskState::Refused) {
+            self.answer_waiters();
+        }
+    }
+
+    /// A task ended without an answer: a lead that waits for it goes on.
+    fn answer_waiters(&mut self) {
+        let lead = self.config.dm_chat_id;
+        for (targets, reply) in std::mem::take(&mut self.waiters) {
+            match self.wait_now(lead, &targets) {
+                Some(result) => {
+                    let _ = reply.send(result);
+                }
+                None => self.waiters.push((targets, reply)),
+            }
+        }
+    }
+
+    async fn show_task_status(&mut self, child_chat_id: i64, child: &ChildRecord, status: &str) {
+        let shown = self.agent.ledger.task_card(child_chat_id).ok().flatten();
+        let mut shown = shown.or_else(|| child.status.clone());
+        // After an edit that failed, nobody knows what the card says.
+        let unsure = self.unshown_tasks.remove(&child_chat_id).is_some();
+        let saved = self.agent.ledger.child(child_chat_id).ok().flatten();
+        let differs = |shown: &str| {
+            let saved = saved.as_ref();
+            saved.is_some_and(|child| child.status.as_deref() != Some(shown))
+        };
+        if (unsure || shown.as_deref() != Some(status))
+            && let Some(card) = child.card_message_id
         {
-            log::warn!(target: "inline::bridge::v2", "task card edit failed: {error}");
+            let text = card_text(&self.config.agent_name, &child.title, child_chat_id, status);
+            let edited = api::edit_markdown(&self.agent.bot, child.lead_chat_id, card, &text);
+            match edited.await {
+                Ok(()) => shown = Some(status.to_owned()),
+                Err(error) => {
+                    log::warn!(target: "inline::bridge::v2", "task card edit failed: {error}");
+                    // A card that is gone needs no other try.
+                    if matches!(error.failure(), api::Failure::Retry(_)) {
+                        self.unshown_tasks.insert(child_chat_id, status.to_owned());
+                        // It may have got through all the same.
+                        if differs(status) {
+                            shown = Some(status.to_owned());
+                        }
+                    } else {
+                        shown = Some(status.to_owned());
+                    }
+                }
+            }
+        }
+        // Kept while the card says something else than the task's status, for
+        // a restart to put right.
+        let differs = shown.filter(|shown| differs(shown));
+        if let Err(error) = self
+            .agent
+            .ledger
+            .save_task_card(child_chat_id, differs.as_deref())
+        {
+            log::warn!(target: "inline::bridge::v2", "task card not recorded: {error}");
+        }
+    }
+
+    /// Tries the cards again whose last edit did not get through.
+    async fn settle_task_cards(&mut self) {
+        for (child_chat_id, status) in self.unshown_tasks.clone() {
+            if let Ok(Some(child)) = self.agent.ledger.child(child_chat_id) {
+                self.show_task_status(child_chat_id, &child, &status).await;
+            } else {
+                self.unshown_tasks.remove(&child_chat_id);
+            }
         }
     }
 
@@ -6627,7 +6753,6 @@ impl Runtime {
         if mode == SendMode::Note {
             return self.note_task(target, text, call_id).await;
         }
-        self.set_task_status(target, DIRECTED).await;
         // Queue only means something while a turn runs.
         let running = self
             .works
@@ -6639,23 +6764,22 @@ impl Runtime {
         } else {
             Delivery::Turn
         };
-        if interrupt
-            && self
-                .works
-                .get(&target)
-                .is_some_and(|work| *work.phase.borrow() == WorkPhase::Running)
-        {
+        let interrupted = interrupt && running;
+        if interrupted {
             let _ = self.halt_task(target, self.config.owner_user_id).await;
         }
-        self.direct_task(
-            target,
-            &format!("**From the DM**\n\n{text}"),
-            text,
-            None,
-            delivery,
-            crate::bridge::helpers::interaction_random_id("v2-lead-send", call_id).get(),
-        )
-        .await?;
+        let visible = format!("**From the DM**\n\n{text}");
+        let random_id = crate::bridge::helpers::interaction_random_id("v2-lead-send", call_id);
+        let sent = self.direct_task(target, &visible, text, None, delivery, random_id.get());
+        if let Err(error) = sent.await {
+            // Nothing follows the turn it stopped, which may take a moment.
+            if interrupted {
+                self.lead_stopped.insert(target);
+            }
+            return Err(error);
+        }
+        self.lead_stopped.remove(&target);
+        self.set_task_status(target, DIRECTED).await;
         Ok(HostToolResult::success(
             json!({
                 "chat_id": target,
@@ -6755,6 +6879,7 @@ impl Runtime {
         if !self.works.contains_key(&target) {
             return Ok(HostToolResult::success("Nothing is running there."));
         }
+        self.lead_stopped.insert(target);
         let toast = self.halt_task(target, self.config.owner_user_id).await;
         if toast.is_none() {
             self.set_task_status(target, "stopped").await;
@@ -6773,7 +6898,11 @@ impl Runtime {
                 .works
                 .get(&chat)
                 .is_some_and(|work| *work.phase.borrow() == WorkPhase::Running);
-            if running && self.halt_task(chat, actor).await.is_none() {
+            if !running {
+                continue;
+            }
+            self.lead_stopped.insert(chat);
+            if self.halt_task(chat, actor).await.is_none() {
                 self.set_task_status(chat, "stopped").await;
                 stopped += 1;
             }
@@ -6895,7 +7024,7 @@ impl Runtime {
         let Ok(Some(child)) = self.agent.ledger.child(report.child_chat_id) else {
             return;
         };
-        self.set_task_status(report.child_chat_id, status_word(report.outcome))
+        self.set_task_status(report.child_chat_id, report.status())
             .await;
         // A lead waiting on this task takes the result in its running turn.
         if report.directed {
@@ -6907,7 +7036,7 @@ impl Runtime {
                 let finished = json!({"finished": [{
                     "chat_id": report.child_chat_id,
                     "title": child.title,
-                    "status": status_word(report.outcome),
+                    "status": report.status(),
                     "answer": report.answer,
                 }]});
                 if reply.send(json_result(&finished)).is_ok() {
@@ -6927,7 +7056,7 @@ impl Runtime {
             text: if report.directed {
                 report_text(&child.title, report.child_chat_id, &report)
             } else {
-                note_text(&child.title, report.child_chat_id, report.outcome)
+                note_text(&child.title, report.child_chat_id, report.status())
             },
         };
         if let Err(error) = self.agent.ledger.add_lead_event(&event) {

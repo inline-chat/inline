@@ -40,6 +40,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::api::{self, Failure, Notify, chat_peer};
 use super::doc::{Doc, DocBuilder};
+use super::lead::TaskState;
 use super::ledger::{InputState, Ledger};
 use super::limits;
 use super::render::{self, ActionStyle, CardAction, RenderOp, Renderer, Vocabulary};
@@ -348,6 +349,8 @@ fn idle_release_for(vocabulary: Vocabulary) -> IdleRelease {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     Stop,
+    /// The lead's own stop of one of its tasks: it knows, so it isn't told.
+    StopTask,
     /// Runs what waited for the thread's folder, which is there again.
     RunWaiting,
     Release(ReleaseCause),
@@ -761,6 +764,8 @@ pub(crate) fn spawn(
         turn_origin: None,
         lead_reports: Vec::new(),
         turn_ended: None,
+        task_state: TaskState::Idle,
+        lead_stops: false,
         final_text: None,
         taken_reports: HashSet::new(),
         lead_inputs: HashSet::new(),
@@ -1062,6 +1067,10 @@ struct Actor {
     /// The lead's task reports waiting for its next input, like Codex's
     /// sub-agent notifications: they never start a turn on their own.
     lead_reports: Vec<super::ledger::LeadEventRecord>,
+    /// What this task's card last heard.
+    task_state: TaskState,
+    /// The lead stopped the turn that is ending.
+    lead_stops: bool,
     /// A turn just ended, for a task's report to its lead: whether the lead
     /// directed it.
     turn_ended: Option<(TurnId, inline_agent_bridge::TurnOutcome, bool)>,
@@ -1414,15 +1423,23 @@ impl Actor {
             return;
         };
         let answer = self.final_text.take();
-        // A turn the lead directed reports its answer; one the owner had with
-        // the task directly leaves the lead a note. A stop is not reported:
-        // whoever stopped it knows.
-        if outcome == inline_agent_bridge::TurnOutcome::Interrupted
-            || self.chat_id == self.agent.dm_chat_id
-            || !matches!(self.agent.ledger.child(self.chat_id), Ok(Some(_)))
-        {
+        let lead_stopped = std::mem::take(&mut self.lead_stops);
+        if !self.is_task() {
             return;
         }
+        // A turn the lead directed reports its answer; one the owner had with
+        // the task directly leaves the lead a note. A stop is not reported:
+        // whoever stopped it knows. The task's card shows it, last, after
+        // anything else this turn had to show.
+        if outcome == inline_agent_bridge::TurnOutcome::Interrupted {
+            // A turn that began meanwhile is told again after it.
+            self.task_state = TaskState::Stopped {
+                by_lead: lead_stopped,
+            };
+            self.send_task_state(self.task_state);
+            return;
+        }
+        let at_limit = matches!(self.waiting, Some((proto::AgentWaitingReason::Limit, _)));
         let _ = self
             .agent
             .lead
@@ -1431,8 +1448,78 @@ impl Actor {
                 turn: turn.to_string(),
                 outcome,
                 answer: directed.then_some(answer).flatten(),
+                at_limit,
                 directed,
             }));
+        // The card says that now. What still waits after the turn, such as a
+        // sub-agent's request, is told again.
+        if !at_limit {
+            self.task_state = TaskState::Idle;
+        }
+    }
+
+    /// Whether this is a thread the DM's lead started for a task.
+    fn is_task(&self) -> bool {
+        self.chat_id != self.agent.dm_chat_id
+            && matches!(self.agent.ledger.child(self.chat_id), Ok(Some(_)))
+    }
+
+    /// A task whose work goes on in this thread is its lead's task here.
+    fn move_child(&self, from: i64) {
+        if let Err(error) = self.agent.ledger.move_child(from, self.chat_id) {
+            log::warn!(target: "inline::bridge::v2", "chat={} task not moved: {error}", self.chat_id);
+        }
+    }
+
+    /// Keeps a task's card in the DM on what the task is doing.
+    fn show_task_state(&mut self) {
+        let state = match (self.waiting, &self.turn) {
+            // How it ended follows.
+            _ if self.stopping => return,
+            (Some((proto::AgentWaitingReason::Question, _)), _) => {
+                TaskState::Waits("has a question for you")
+            }
+            (Some((proto::AgentWaitingReason::Limit, _)), _) => {
+                TaskState::Waits("at its usage limit")
+            }
+            (Some(_), _) => TaskState::Waits("needs your approval"),
+            (None, Some(turn)) => TaskState::Running {
+                directed: self.directed_turns.contains(turn),
+            },
+            (None, None) if self.waits_for_turn() => match self.hold.state() {
+                HoldState::HeldElsewhere { .. } => TaskState::Waits("open elsewhere"),
+                HoldState::Released => TaskState::Waits("could not start"),
+                _ => TaskState::Idle,
+            },
+            (None, None) => TaskState::Idle,
+        };
+        if state != self.task_state && self.is_task() {
+            self.send_task_state(state);
+        }
+        self.task_state = state;
+    }
+
+    /// A turn works on what the lead sent: the task runs, also while a request
+    /// from before still waits and its card says that.
+    fn directed(&mut self, turn: &TurnId) {
+        if self.directed_turns.insert(turn.clone()) && self.is_task() {
+            self.task_state = TaskState::Running { directed: true };
+            self.send_task_state(self.task_state);
+        }
+    }
+
+    /// A task's direction ended before any turn took it.
+    fn direction_ended(&self, input: &InputId, state: TaskState) {
+        if self.turn.is_none() && self.is_lead_input(input) && self.is_task() {
+            self.send_task_state(state);
+        }
+    }
+
+    fn send_task_state(&self, state: TaskState) {
+        let _ = self.agent.lead.send(super::lead::LeadRequest::State {
+            child_chat_id: self.chat_id,
+            state,
+        });
     }
 
     /// Runs the speak gate on a ready batch: the harness's own side call
@@ -1525,6 +1612,12 @@ impl Actor {
             return Some(NO_ACCESS.to_owned());
         }
         match control {
+            Control::StopTask => {
+                let refused = self.stop().await;
+                // With no turn to end, the next one's end is not the lead's.
+                self.lead_stops = refused.is_none() && self.stopping;
+                refused
+            }
             // A request that waits on no turn (Codex elicitations may name
             // none) is what a stop then ends.
             Control::Stop => match self.stop().await {
@@ -1644,6 +1737,7 @@ impl Actor {
                 self.carry(input, message_id);
             }
             self.mark(id, InputState::Discarded);
+            self.direction_ended(id, TaskState::Stopped { by_lead: false });
         }
         waiting.len()
     }
@@ -2354,6 +2448,7 @@ impl Actor {
             .copy_thread(from, destination)
             .map_err(|error| format!("Could not retain thread settings: {error}"))?;
         self.chat_id = destination;
+        self.move_child(from);
         // The DM's reports stay in the ledger for its next work.
         self.lead_reports.clear();
         self.taken_reports.clear();
@@ -3139,6 +3234,7 @@ impl Actor {
         if !allowed && !unknown {
             self.inputs.remove(&pending.id);
             self.mark(&pending.id, InputState::Failed);
+            self.direction_ended(&pending.id, TaskState::Refused);
             self.reply(
                 message_id,
                 "This was not sent: the sender no longer has access to this agent.",
@@ -3182,6 +3278,7 @@ impl Actor {
         if let Err(reason) = mode {
             self.inputs.remove(&pending.id);
             self.mark(&pending.id, InputState::Failed);
+            self.direction_ended(&pending.id, TaskState::Refused);
             self.reply(
                 message_id,
                 &format!("This was not sent: {reason} Send it again, or pick another mode."),
@@ -3371,7 +3468,7 @@ impl Actor {
                     receipt.disposition
                 {
                     if self.lead_inputs.contains(&pending.id) {
-                        self.directed_turns.insert(turn.clone());
+                        self.directed(&turn);
                     }
                     self.supersede_latest_plan().await;
                     self.turn = Some(turn.clone());
@@ -3415,6 +3512,7 @@ impl Actor {
                 self.carried = carried;
                 self.inputs.remove(&pending.id);
                 self.mark(&pending.id, InputState::Failed);
+                self.direction_ended(&pending.id, TaskState::Refused);
                 self.reply(
                     message_id,
                     &format!(
@@ -3938,6 +4036,7 @@ impl Actor {
         if let Err(error) = self.agent.ledger.move_thread_plans(from, destination) {
             log::warn!(target: "inline::bridge::v2", "chat={destination} plan mode not moved: {error}");
         }
+        self.move_child(from);
         // The DM's reports stay in the ledger for its next work.
         self.lead_reports.clear();
         self.taken_reports.clear();
@@ -4125,8 +4224,8 @@ impl Actor {
         match &envelope.event {
             Event::Turn { turn, phase } => match phase {
                 TurnPhase::Started { inputs } => {
-                    if inputs.iter().any(|input| self.lead_inputs.contains(input)) {
-                        self.directed_turns.insert(turn.clone());
+                    if inputs.iter().any(|input| self.is_lead_input(input)) {
+                        self.directed(turn);
                     }
                     self.supersede_latest_plan().await;
                     self.turn = Some(turn.clone());
@@ -4184,7 +4283,11 @@ impl Actor {
             },
             Event::Usage { usage } => self.agent.record_usage(self.chat_id, usage),
             Event::Input { id, fact } => match fact {
-                InputFact::Consumed { .. } => {
+                InputFact::Consumed { turn } => {
+                    // Codex names what waited in its queue only now.
+                    if self.turn.as_ref() == Some(turn) && self.is_lead_input(id) {
+                        self.directed(turn);
+                    }
                     self.mark(id, InputState::Consumed);
                     self.inputs.remove(id);
                     self.settled(id).await;
@@ -5366,6 +5469,7 @@ impl Actor {
     /// Reports the run state to Inline when it changes (spec §7).
     async fn report(&mut self) {
         self.publish_phase();
+        self.show_task_state();
         let Some(agent_session_id) =
             Some(self.agent_session_id.load(Ordering::Acquire)).filter(|id| *id > 0)
         else {
@@ -6552,6 +6656,57 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod recovery_tests {
     use super::*;
+    /// A sub-agent's request outlives the turn: the card says how that ended,
+    /// then that the task waits. The next direction runs all the same.
+    pub(crate) fn what_still_waits_is_told_after_the_end(agent: Arc<Agent>) {
+        let mut work = actor(agent);
+        work.chat_id = 10;
+        work.waiting = Some((proto::AgentWaitingReason::Approval, 5));
+        for turn in ["turn-1", "turn-2"] {
+            let turn = TurnId::new(turn).unwrap();
+            work.directed(&turn);
+            work.turn = Some(turn.clone());
+            work.show_task_state();
+            work.turn = None;
+            work.turn_ended = Some((turn, inline_agent_bridge::TurnOutcome::Completed, true));
+            work.report_to_lead();
+            work.show_task_state();
+        }
+    }
+
+    /// The next turn begins before the stop of the last one is told: known as
+    /// the lead's from its start, or only once it runs, as with what waited in
+    /// Codex.
+    pub(crate) async fn the_turn_after_a_stop_is_shown(agent: Arc<Agent>, direction: InputId) {
+        let mut work = actor(agent);
+        work.event(HoldEvent::AcquireRequested).await;
+        work.chat_id = 10;
+        for (stopped, next, known) in [("turn-1", "turn-2", true), ("turn-2", "turn-3", false)] {
+            let [stopped, next] = [stopped, next].map(|turn| TurnId::new(turn).unwrap());
+            work.directed(&stopped);
+            work.turn = Some(stopped.clone());
+            work.show_task_state();
+            if known {
+                work.directed(&next);
+            }
+            let outcome = inline_agent_bridge::TurnOutcome::Interrupted;
+            work.turn_ended = Some((stopped, outcome, true));
+            let phase = TurnPhase::Started { inputs: Vec::new() };
+            let turn = next.clone();
+            work.envelope(envelope(&work, 100, Event::Turn { turn, phase }))
+                .await;
+            let read = Event::Input {
+                id: direction.clone(),
+                fact: InputFact::Consumed { turn: next },
+            };
+            work.envelope(envelope(&work, 101, read)).await;
+        }
+        // A server it left running ends, and no turn: none is the lead's stop.
+        work.turn = None;
+        assert_eq!(work.control(Control::StopTask, 1).await, None);
+        assert!(!work.lead_stops);
+    }
+
     pub(crate) async fn acp_migration_preserves_unavailable_session(agent: Arc<Agent>) {
         let mut work = actor(agent);
         work.native_from_v1 = true;
@@ -6666,6 +6821,8 @@ pub(crate) mod recovery_tests {
             turn_origin: None,
             lead_reports: Vec::new(),
             turn_ended: None,
+            task_state: TaskState::Idle,
+            lead_stops: false,
             final_text: None,
             taken_reports: HashSet::new(),
             lead_inputs: HashSet::new(),

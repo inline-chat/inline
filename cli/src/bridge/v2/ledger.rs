@@ -773,6 +773,63 @@ impl Ledger {
             .collect()
     }
 
+    /// Tasks whose lead's direction was still running.
+    pub(crate) fn running_children(&self) -> rusqlite::Result<Vec<i64>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let mut statement = connection.prepare(
+            "SELECT child_chat_id FROM v2_children WHERE status = ?1 ORDER BY child_chat_id",
+        )?;
+        statement
+            .query_map([super::lead::DIRECTED], |row| row.get(0))?
+            .collect()
+    }
+
+    /// A task goes on in another thread.
+    pub(crate) fn move_child(&self, from: i64, to: i64) -> rusqlite::Result<()> {
+        {
+            let connection = self.connection.lock().expect("ledger poisoned");
+            connection.execute(
+                "UPDATE OR REPLACE v2_children SET child_chat_id = ?2 WHERE child_chat_id = ?1",
+                params![from, to],
+            )?;
+        }
+        let shows = self.task_card(from)?;
+        self.save_task_card(from, None)?;
+        match shows {
+            Some(shows) => self.save_task_card(to, Some(&shows)),
+            None => Ok(()),
+        }
+    }
+
+    /// What a task's card says while that is not its status: the task runs
+    /// or waits, or the card's last edit did not get through.
+    pub(crate) fn task_card(&self, child_chat_id: i64) -> rusqlite::Result<Option<String>> {
+        self.default_value(&task_card_key(child_chat_id))
+    }
+
+    pub(crate) fn save_task_card(
+        &self,
+        child_chat_id: i64,
+        shows: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        let key = task_card_key(child_chat_id);
+        match shows {
+            Some(shows) => self.save_default_value(&key, shows),
+            None => self.forget_default_value(&key),
+        }
+    }
+
+    /// The tasks whose cards say something else than their status.
+    pub(crate) fn task_cards(&self) -> rusqlite::Result<Vec<i64>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let mut statement =
+            connection.prepare("SELECT key FROM v2_defaults WHERE key LIKE 'task_card:%'")?;
+        let keys = statement.query_map([], |row| row.get::<_, String>(0))?;
+        keys.map(|key| Ok(key?.trim_start_matches(TASK_CARD).parse().ok()))
+            .filter_map(Result::transpose)
+            .collect()
+    }
+
     pub(crate) fn set_child_status(
         &self,
         child_chat_id: i64,
@@ -1140,6 +1197,12 @@ fn cleared_at_key(chat_id: i64) -> String {
 
 fn starts_empty_key(chat_id: i64) -> String {
     format!("thread_starts_empty:{chat_id}")
+}
+
+const TASK_CARD: &str = "task_card:";
+
+fn task_card_key(child_chat_id: i64) -> String {
+    format!("{TASK_CARD}{child_chat_id}")
 }
 
 fn thread_plan_key(chat_id: i64) -> String {

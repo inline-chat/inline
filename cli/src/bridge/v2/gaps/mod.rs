@@ -57,6 +57,8 @@ fn state_of(ledger: &Ledger, message: i64) -> Option<InputState> {
     ledger.get(&id).unwrap().map(|record| record.state)
 }
 
+mod task_card;
+
 /// `/queue` and then `text`, as an app sends it.
 fn queued(message_id: i64, text: &str, revision: i64) -> ClientEvent {
     let ClientEvent::MessageStored { mut message } =

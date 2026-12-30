@@ -6657,6 +6657,25 @@ async fn task_reports_never_start_a_turn_and_ride_with_the_next_input() {
     assert!(!context_of(&next).contains("Task: one"));
 }
 
+/// The next report a task sends its lead, past what its card shows.
+async fn next_report(
+    lead: &mut mpsc::UnboundedReceiver<crate::bridge::v2::lead::LeadRequest>,
+    within_ms: u64,
+) -> Option<crate::bridge::v2::lead::TaskReport> {
+    let report = async {
+        loop {
+            match lead.recv().await? {
+                crate::bridge::v2::lead::LeadRequest::Report(report) => return Some(report),
+                _ => continue,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_millis(within_ms), report)
+        .await
+        .ok()
+        .flatten()
+}
+
 #[tokio::test]
 async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     let (mut runtime, harness, mut cleanup) = fixture(false);
@@ -6719,13 +6738,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     .unwrap();
     until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
     harness.session.hub.emit(completed("turn-0", &[&id]));
-    let report = tokio::time::timeout(Duration::from_secs(3), lead.recv())
-        .await
-        .expect("the lead hears")
-        .unwrap();
-    let crate::bridge::v2::lead::LeadRequest::Report(report) = report else {
-        panic!("a report");
-    };
+    let report = next_report(&mut lead, 3_000).await.expect("the lead hears");
     assert_eq!(report.child_chat_id, 10);
     assert_eq!(report.turn, "turn-0");
     assert_eq!(report.outcome, inline_agent_bridge::TurnOutcome::Completed);
@@ -6750,9 +6763,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
         .hub
         .emit(completed("turn-after-restart", &[&id]));
     let mut seen = Vec::new();
-    while let Ok(Some(crate::bridge::v2::lead::LeadRequest::Report(report))) =
-        tokio::time::timeout(Duration::from_millis(500), lead.recv()).await
-    {
+    while let Some(report) = next_report(&mut lead, 500).await {
         assert!(report.directed);
         seen.push(report.turn);
     }
@@ -6761,9 +6772,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     // note, without the answer.
     harness.session.hub.emit(completed("turn-1", &[]));
     let mut notes = Vec::new();
-    while let Ok(Some(crate::bridge::v2::lead::LeadRequest::Report(report))) =
-        tokio::time::timeout(Duration::from_millis(300), lead.recv()).await
-    {
+    while let Some(report) = next_report(&mut lead, 300).await {
         notes.push(report);
     }
     assert!(!notes.is_empty());
@@ -6810,11 +6819,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
             duration_ms: None,
         },
     });
-    assert!(
-        tokio::time::timeout(Duration::from_millis(200), lead.recv())
-            .await
-            .is_err()
-    );
+    assert!(next_report(&mut lead, 200).await.is_none());
 }
 
 #[tokio::test]
@@ -6932,6 +6937,7 @@ async fn a_waiting_lead_takes_a_finished_task_in_its_turn() {
             turn: "t1".to_owned(),
             outcome: inline_agent_bridge::TurnOutcome::Completed,
             answer: Some("All green.".to_owned()),
+            at_limit: false,
             directed: true,
         }))
         .await;
