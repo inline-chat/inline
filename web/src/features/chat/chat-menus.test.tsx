@@ -92,6 +92,18 @@ describe("the chat's menu", () => {
     expect(menus.more().find((entry) => entry.type === "checkbox")).toMatchObject({ checked: true })
   })
 
+  it("has the bell's menu where the strip has no room for the bell", async () => {
+    const { menus, send, t } = await setup({ createdBy: other, spaceId, isPublic: false })
+    const entry = menus.more({ notifications: true })[1]!
+    expect(entry).toMatchObject({ type: "submenu", label: "Notifications" })
+    const modes = entry.type === "submenu" && typeof entry.items === "function" ? entry.items() : []
+    expect(labels(modes)).toEqual(["Default", "All Messages", "Mentions", "None"])
+    const none = modes.at(-1)!
+    if (none.type === "radio") none.onSelect?.()
+    await t.flush()
+    expect(JSON.stringify([...send.mock.calls, ...t.core.scripted.posted])).toContain('"mode":"none"')
+  })
+
   it("leaves out what the viewer may not do, and says how to get out of a thread", async () => {
     const { menus } = await setup({ createdBy: other, spaceId, isPublic: false })
     expect(labels(menus.more())).toEqual(["Chat Info", "-", "Rename Chat…", "-", "Pin", "Mark as Unread", "Archive", "-", "Leave Chat…"])

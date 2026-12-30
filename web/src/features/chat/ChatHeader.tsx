@@ -4,7 +4,8 @@
  * for a direct message with a bot. While the sidebar is hidden the connection
  * state comes first (the sidebar's status line has it otherwise). Typing and other compose activity
  * draws as `TypingLine`: the accent color with the Mac's dots. With
- * none of them a thread says where it lives: "Space / Parent chat".
+ * none of them a thread says where it lives: "Space / Parent chat", or only
+ * the chat in a strip as narrow as a phone.
  */
 
 import type { ChatID, MessageID, SpaceID } from "@inline/ids"
@@ -119,14 +120,14 @@ function PlaceLine(props: {
             type="button"
             aria-label={`Open Space ${owner().name}`}
             onClick={() => props.onOpenSpace(owner().id)}
-            {...stylex.attrs(styles.placePart, styles.placeSpace)}
+            {...sx(styles.placePart, styles.placeSpace, !!props.place.parent && styles.roomy)}
           >
             <span dir="auto">{owner().name}</span>
           </button>
         )}
       </Show>
       <Show when={props.place.space && props.place.parent}>
-        <span aria-hidden="true" {...stylex.attrs(styles.placeSlash)}>
+        <span aria-hidden="true" {...stylex.attrs(styles.placeSlash, styles.roomy)}>
           /
         </span>
       </Show>
@@ -244,5 +245,6 @@ const styles = stylex.create({
   waitingLine: { overflow: "visible" },
   // Short of room, the space's name gives way first.
   placeSpace: { flexShrink: 1000 },
+  roomy: { display: { default: "block", "@container (max-width: 480px)": "none" } },
   placeSlash: { color: color.tertiaryLabel, fontSize: font.sizeSubheadline, lineHeight: font.lineHeightTight },
 })

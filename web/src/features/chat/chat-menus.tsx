@@ -86,8 +86,8 @@ export class ChatMenus {
     ]
   }
 
-  /** "…": the everyday items of the Mac toolbar's menu, in its order. */
-  more(): MenuEntry[] {
+  /** "…": the everyday items of the Mac toolbar's menu, in its order. `notifications`: also the bell's menu, where the strip has no bell. */
+  more(options: { notifications?: boolean } = {}): MenuEntry[] {
     const { actions, chat: { chatId }, dialog, session } = this.options
     untracked(() => this.followRole())
     const row = dialog.get()
@@ -149,6 +149,7 @@ export class ChatMenus {
     }
     return [
       { type: "item", id: "info", label: "Chat Info", onSelect: () => actions.onOpenPeople() },
+      ...(options.notifications ? [{ type: "submenu" as const, id: "notifications", label: "Notifications", items: () => this.notifications() }] : []),
       ...(nudges.length > 0 ? [{ type: "separator" as const, id: "nudges" }, ...nudges] : []),
       ...(copy
         ? ([
