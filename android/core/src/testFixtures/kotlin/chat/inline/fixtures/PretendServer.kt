@@ -21,6 +21,8 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         val changes = ArrayList<Update>()
         /** The one that was pinned last first. */
         var pins = emptyList<Long>()
+        /** Unread ones that mention the person or answer them, and their own that someone reacted to. */
+        val mentions = java.util.TreeSet<Long>(); val reactions = java.util.TreeSet<Long>()
         var lastId = 0L
         /** Every new line is what the lists show, except those of a transcript. */
         private var newest: Long? = null
@@ -161,6 +163,26 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
 
     private val agents = HashMap<Long, AgentSession>()
     /** An agent works in the chat, or does something else than before. */
+    /** This message is meant for the person, or with [reaction] it is theirs and someone reacted to it. */
+    fun means(chat: Long, id: Long, reaction: Boolean = false) = synchronized(this) { val room = rooms.getValue(chat); (if (reaction) room.reactions else room.mentions) += id; push(meant(room, if (reaction) emptyList() else listOf(id), if (reaction) listOf(id) else emptyList())) }
+    private fun meant(room: Room, mentions: List<Long> = emptyList(), reactions: List<Long> = emptyList(), gone: Collection<Long> = emptyList()): Update {
+        room.dialog = room.dialog.copy(unread_mentions_count = room.mentions.size, unread_reactions_count = room.reactions.size)
+        return changeAccount(Update(unread_activity = UpdateUnreadActivity(room.chat.peer_id, room.mentions.size, room.reactions.size, mentions, reactions, gone.toList())))
+    }
+
+    /** How the bots are set, by chat. */
+    val settings = HashMap<Long, BotChatSettingsDocument>()
+    /** What a bot says when one of its settings is changed. By itself it takes the new value. */
+    var onSet: (chat: Long, item: String, value: BotChatSettingsValue?) -> BotChatSettingsResponse? = { _, _, _ -> null }
+    private fun set(chat: Long, input: InvokeBotChatSettingsItemInput): BotChatSettingsResponse {
+        val now = settings.getValue(chat); if (input.document_revision != now.revision) return BotChatSettingsResponse(problem = BotChatSettingsProblem(BotChatSettingsProblem.Code.STALE, "changed", now))
+        onSet(chat, input.item_id, input.value_)?.let { return it }
+        val new = now.copy(revision = "${now.revision}+", sections = now.sections.map { part -> part.copy(items = part.items.map { one -> if (one.id != input.item_id) one else one.copy(toggle = one.toggle?.copy(value_ = input.value_?.bool_value == true), select = one.select?.copy(value_ = input.value_?.string_value.orEmpty()), folder = one.folder?.copy(value_ = input.value_?.string_value.orEmpty())) }) })
+        settings[chat] = new; return BotChatSettingsResponse(document = new)
+    }
+    /** Of the spaces: whether the person looks after them. */
+    val leads = HashSet<Long>()
+
     fun works(chat: Long, bot: Long, state: AgentRunState, id: Long = 1) = synchronized(this) {
         val room = rooms.getValue(chat); val one = AgentSession(id = id, peer_id = room.chat.peer_id, bot_user_id = bot, state = AgentSessionState(run_state = state, revision = (agents[id]?.state?.revision ?: 0) + 1)); agents[id] = one
         push(room.change(Update(agent_session_state = UpdateAgentSessionState(one))))
@@ -415,7 +437,10 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         Method.GET_MESSAGES -> { val input = call.getMessages!!; room(input.peer_id)?.let { RpcResult(getMessages = GetMessagesResult(input.message_ids.mapNotNull { id -> it.messages[id] }, seq = it.changes.size.toLong())) } }
         Method.READ_MESSAGES -> {
             val input = call.readMessages!!; readAs = input.peer_id
-            room(input.peer_id)?.let { room -> RpcResult(readMessages = ReadMessagesResult(listOfNotNull(read(room, input.max_id ?: room.lastId)))) }
+            room(input.peer_id)?.let { room ->
+                val gone = room.mentions + room.reactions; if (input.read_activity == true && gone.isNotEmpty()) { room.mentions.clear(); room.reactions.clear(); push(meant(room, gone = gone)) }
+                RpcResult(readMessages = ReadMessagesResult(listOfNotNull(read(room, input.max_id ?: room.lastId))))
+            }
         }
         Method.UPDATE_DIALOG_OPEN -> room(call.updateDialogOpen!!.peer_id)?.let { open(it, call.updateDialogOpen!!.open_); RpcResult(updateDialogOpen = UpdateDialogOpenResult(it.now(), it.dialog, users[it.with()])) }
         Method.UPDATE_DIALOG_ORDER -> room(call.updateDialogOrder!!.peer_id)?.let { room -> call.updateDialogOrder!!.pinned?.let { pin(room, it); told(room) }; RpcResult(updateDialogOrder = UpdateDialogOrderResult(room.now(), room.dialog, users[room.with()])) }
@@ -452,7 +477,23 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
                 val at = it.message!!.indexOf(words, ignoreCase = true); GlobalMessageSearchHit(it.peer_id, it.chat_id, it.id, it.date, it.from_id, listOf(GlobalSearchExcerpt(GlobalSearchExcerpt.Field.BODY, it.message!!, listOf(GlobalSearchExcerpt.Range(at, words.length)))))
             }))
         }
-        Method.UPDATE_PROFILE -> call.updateProfile!!.let { input -> val new = users.getValue(me.id).copy(first_name = input.first_name, last_name = input.last_name); users[me.id] = new; RpcResult(updateProfile = UpdateProfileResult(new)) }
+        Method.UPDATE_PROFILE -> call.updateProfile!!.let { input -> val new = users.getValue(me.id).let { it.copy(first_name = input.first_name ?: it.first_name, last_name = input.last_name ?: it.last_name, bio = input.bio ?: it.bio) }; users[me.id] = new; RpcResult(updateProfile = UpdateProfileResult(new)) }
+        Method.CHECK_USERNAME -> { val name = call.checkUsername!!.username.trim(); RpcResult(checkUsername = CheckUsernameResult(name, if (!Regex("[\\p{L}\\p{N}_]{2,64}").matches(name)) UsernameAvailability.USERNAME_INVALID else users.values.find { it.username.equals(name, ignoreCase = true) }.let { if (it == null) UsernameAvailability.USERNAME_AVAILABLE else if (it.id == me.id) UsernameAvailability.USERNAME_CURRENT else UsernameAvailability.USERNAME_TAKEN })) }
+        Method.CHANGE_USERNAME -> { val new = users.getValue(me.id).copy(username = call.changeUsername!!.username.ifBlank { null }); users[me.id] = new; RpcResult(changeUsername = ChangeUsernameResult(new)) }
+        Method.SET_PROFILE_PHOTO -> { val name = call.setProfilePhoto!!.file_unique_id; val new = users.getValue(me.id).copy(profile_photo = if (name.isEmpty()) null else UserProfilePhoto(cdn_url = "https://$MADE_UP_PICTURES/file/$name", file_unique_id = name)); users[me.id] = new; RpcResult(setProfilePhoto = SetProfilePhotoResult(new)) }
+        Method.GET_UNREAD_ACTIVITY -> { val input = call.getUnreadActivity!!; room(input.peer_id)?.let { RpcResult(getUnreadActivity = GetUnreadActivityResult((if (input.reactions) it.reactions else it.mentions).toList(), it.mentions.size, it.reactions.size, true)) } }
+        Method.READ_ACTIVITY -> { val input = call.readActivity!!; room(input.peer_id)?.let { room ->
+            val last = input.max_id ?: Long.MAX_VALUE; val gone = input.message_ids.toSet() + (if (input.all_mentions) room.mentions.filter { it <= last } else emptyList()) + if (input.all_reactions) room.reactions.filter { it <= last } else emptyList()
+            room.mentions -= gone; room.reactions -= gone; push(meant(room, gone = gone)); RpcResult(readActivity = ReadActivityResult())
+        } }
+        Method.UNPIN_ALL_MESSAGES -> room(call.unpinAllMessages!!.peer_id)?.let { room -> room.pins = emptyList(); RpcResult(unpinAllMessages = UnpinAllMessagesResult(listOf(room.change(Update(pinned_messages = UpdatePinnedMessages(room.chat.peer_id, emptyList())))))) }
+        Method.GET_PEER_BOTS -> room(call.getPeerBots!!.peer_id)?.let { room -> RpcResult(getPeerBots = GetPeerBotsResult((members[room.chat.id].orEmpty() + listOfNotNull(room.with()) + agents.values.filter { it.peer_id == room.chat.peer_id }.map { it.bot_user_id }).mapNotNull { users[it] }.filter { it.bot == true }.map { PeerBot(it, if (room.chat.id in settings) listOf(BotCapability(BotCapability.Kind.CHAT_SETTINGS, 1)) else emptyList()) })) }
+        Method.REQUEST_BOT_CHAT_SETTINGS -> room(call.requestBotChatSettings!!.peer_id)?.let { RpcResult(requestBotChatSettings = RequestBotChatSettingsResult(settings[it.chat.id]?.let { now -> BotChatSettingsResponse(document = now) } ?: BotChatSettingsResponse(problem = BotChatSettingsProblem(BotChatSettingsProblem.Code.UNREACHABLE, "The bot isn’t there.")))) }
+        Method.INVOKE_BOT_CHAT_SETTINGS_ITEM -> { val input = call.invokeBotChatSettingsItem!!; room(input.peer_id)?.takeIf { it.chat.id in settings }?.let { RpcResult(invokeBotChatSettingsItem = InvokeBotChatSettingsItemResult(set(it.chat.id, input))) } }
+        Method.UPDATE_CHAT_VISIBILITY -> { val input = call.updateChatVisibility!!; rooms[input.chat_id]?.let { room -> room.chat = room.chat.copy(is_public = input.is_public); if (!input.is_public) members[room.chat.id] = input.participants.mapNotNull { it.user_id }.toSet(); push(room.change(Update(chat_visibility = UpdateChatVisibility(room.chat.id, input.is_public)))); RpcResult(updateChatVisibility = UpdateChatVisibilityResult(room.now())) } }
+        Method.GET_SPACE_MEMBERS -> { val space = call.getSpaceMembers!!.space_id; spaces[space]?.let { RpcResult(getSpaceMembers = GetSpaceMembersResult(listOf(Member(id = 1, space_id = space, user_id = me.id, role = if (space in leads) Member.Role.ADMIN else Member.Role.MEMBER)))) } }
+        Method.INVITE_TO_INLINE -> { val id = (users.keys.maxOrNull() ?: 0) + 1; val new = User(id = id, email = call.inviteToInline!!.email); val chat = (rooms.keys.maxOrNull() ?: 0) + 1; chat(chat, "", new); val room = rooms.getValue(chat); RpcResult(inviteToInline = InviteToInlineResult(new, room.now(), room.dialog)) }
+        Method.SEARCH_MESSAGES -> { val input = call.searchMessages!!; room(input.peer_id)?.let { room -> RpcResult(searchMessages = SearchMessagesResult(room.messages.headMap(input.offset_id ?: Long.MAX_VALUE, false).descendingMap().values.filter { one -> val media = one.media; when (input.filter) { SearchMessagesFilter.FILTER_PHOTO_VIDEO -> media?.photo != null || media?.video != null; SearchMessagesFilter.FILTER_DOCUMENTS -> media?.document != null; SearchMessagesFilter.FILTER_LINKS -> "https://" in one.message.orEmpty(); SearchMessagesFilter.FILTER_VOICE_MEMOS -> media?.voice != null; else -> true } }.take(input.limit ?: 50))) } }
         Method.GET_SESSIONS -> RpcResult(getSessions = GetSessionsResult(sessions.toList()))
         Method.REVOKE_SESSION -> { sessions.removeAll { it.id == call.revokeSession!!.session_id }; RpcResult(revokeSession = RevokeSessionResult(revoked = true)) }
         Method.SEND_COMPOSE_ACTION -> { typing = call.sendComposeAction!!.action; RpcResult(sendComposeAction = SendComposeActionResult()) }
