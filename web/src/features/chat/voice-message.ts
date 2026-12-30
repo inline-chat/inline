@@ -19,10 +19,15 @@ import { signal, type ReadSignal, type StoreClient } from "@inline/reactive"
 /** Where the optimistic row goes (`appendTo` the chat window), as for other sends. */
 type PlaceRow = (row: MessageRow) => { row: MessageRow; appendTo?: number[] }
 
+/** Whether it went into the chat; when not, why, in words, where that is known. */
+export type VoiceSent = { readonly sent: boolean; readonly why?: string }
+
 export type VoiceMessageOptions = {
   readonly client: Pick<StoreClient, "intent" | "store">
   /** The chat it goes to; or, where the chat is made by its first message, what makes it and has `send` put the message in it. */
-  readonly chatId: ChatID | ((send: (chatId: ChatID, placeRow: PlaceRow) => Promise<boolean>) => Promise<boolean>)
+  readonly chatId: ChatID | ((send: (chatId: ChatID, placeRow: PlaceRow) => Promise<boolean>) => Promise<VoiceSent>)
+  /** Why a message could not be sent as things are: said before it is recorded, as a recording that is refused is lost. */
+  readonly refusal?: () => string | undefined
   readonly userId: UserID
   /** Default: the page's (`pageVoiceEnv`). */
   readonly env?: VoiceRecorderEnv
@@ -63,6 +68,8 @@ export class VoiceMessage {
   async start(): Promise<void> {
     this.#error.set(null)
     this.#cancelled = false
+    const refusal = this.#options.refusal?.()
+    if (refusal !== undefined) return this.#error.set(refusal)
     this.#options.onStart?.()
     try {
       await this.recorder.start(
@@ -119,10 +126,10 @@ export class VoiceMessage {
       this.#error.set("Couldn't send the voice message.")
       return false
     }
-    const sent = await (typeof into === "function"
+    const { sent, why }: VoiceSent = await (typeof into === "function"
       ? into((chatId, place) => this.#sendTo(chatId, place, attachmentId, recording, duration))
-      : this.#sendTo(into, placeRow, attachmentId, recording, duration))
-    this.#error.set(sent ? null : "Couldn't send the voice message.")
+      : this.#sendTo(into, placeRow, attachmentId, recording, duration).then((sent) => ({ sent })))
+    this.#error.set(sent ? null : (why ?? "Couldn't send the voice message."))
     return sent
   }
 

@@ -71,6 +71,7 @@ export function NewThreadPane(props: NewThreadPaneProps) {
       client: session.client,
       userId: session.userId,
       chatId: thread.voiceChat(made),
+      refusal: () => thread.voiceRefusal(),
       silent: () => thread.silent.peek(),
       onStart: onRecord,
     })

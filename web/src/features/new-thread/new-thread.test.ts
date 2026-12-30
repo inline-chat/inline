@@ -2,9 +2,11 @@ import { createComposerController } from "@inline/composer"
 import type { IntentResult } from "@inline/core-protocol"
 import { chatId, spaceId, userId } from "@inline/ids"
 import { AccountSession } from "@inline/view/features"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import type { VoiceRecorderEnv } from "@inline/platform"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import { SessionAttachments } from "../chat/chat-attachments"
+import { VoiceMessage } from "../chat/voice-message"
 import { NewThread, placeholderTitle, type KeptNewThread } from "./new-thread"
 
 const space = (id: string) => ({ kind: "space" as const, id: spaceId(id), name: `Space ${id}` })
@@ -308,6 +310,28 @@ describe("who is in a new thread", () => {
     composer.dispose()
   })
 
+  it("says so before a voice message is recorded, not after", async () => {
+    inSpace()
+    h.core.setSpaceMembers(spaceId("3"), [member("1")])
+    thread.people.toggle(userId("2"))
+    await h.flush()
+    const getUserMedia = vi.fn(() => Promise.reject(new Error("not here")))
+    const voice = new VoiceMessage({
+      client: h.client,
+      userId: userId("1"),
+      chatId: thread.voiceChat(() => {}),
+      refusal: () => thread.voiceRefusal(),
+      env: { mediaDevices: { getUserMedia }, isTypeSupported: () => true } as unknown as VoiceRecorderEnv,
+    })
+    await voice.start()
+    expect(voice.error.peek()).toMatch("in Space 3, so can't be in its threads. Choose Home, or take them out.")
+    expect(getUserMedia).not.toHaveBeenCalled()
+    thread.choose(undefined)
+    await voice.start()
+    expect(getUserMedia).toHaveBeenCalledOnce()
+    voice.dispose()
+  })
+
   it("leaves it to the server while the space's members are not all known", async () => {
     h.core.setSpaceMembers(spaceId("3"), [member("1")], { complete: false })
     inSpace()
@@ -423,7 +447,24 @@ describe("what else New Thread sends", () => {
     expect([sentTo, made]).toEqual([["9"], ["9"]])
     const untaken = voice(async () => false)
     await h.flush()
-    expect([await untaken, made]).toEqual([false, ["9"]])
+    expect([await untaken, made]).toEqual([{ sent: false }, ["9"]])
+  })
+
+  it("says why the thread for a voice message could not be made", async () => {
+    const voice = new VoiceMessage({ client: h.client, userId: userId("1"), chatId: thread.voiceChat(() => {}), env: {} as VoiceRecorderEnv })
+    const recording = { blob: new Blob(["x"]), fileName: "voice.webm", mimeType: "audio/webm", durationMs: 2000, waveform: new Uint8Array() }
+    vi.spyOn(voice.recorder, "stop").mockResolvedValue(recording as never)
+    h.core.threadId = undefined
+    h.core.intentMode = "confirm"
+    const { intent } = h.client
+    vi.spyOn(h.client, "intent").mockImplementation((sent) => {
+      h.core.intentMode = sent.kind === "createThread" ? "offline" : "confirm"
+      return intent.call(h.client, sent)
+    })
+    const sent = voice.send()
+    await finish(sent)
+    expect([await sent, h.core.intentsOf("sendMedia")]).toEqual([false, []])
+    expect(voice.error.peek()).toMatch(/^Couldn't start the thread/)
   })
 
   it("sends silently, and the thread goes on that way", async () => {

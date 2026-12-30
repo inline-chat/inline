@@ -407,7 +407,13 @@ export class NewThread {
     }
   }
 
-  /** A voice message that makes the thread. False when it could not, or was not taken there. */
+  /** Why a voice message could not make the thread as it is set up now. */
+  voiceRefusal(): string | undefined {
+    const plan = this.#plan({ text: "", entities: [] })
+    return "status" in plan ? plan.reason : undefined
+  }
+
+  /** A voice message that makes the thread. */
   voiceChat(onMade: (chatId: ChatID) => void): Extract<VoiceMessageOptions["chatId"], Function> {
     return async (send) => {
       this.#sending++
@@ -417,10 +423,10 @@ export class NewThread {
         const taken = await send(into.chatId, (row) => ({ row, appendTo: [into.model.windowSub] }))
         return taken ? { status: "accepted" } : refused("failed")
       }).finally(() => this.#sending--)
-      if (typeof sent !== "string") return false
+      if (typeof sent !== "string") return { sent: false, ...(sent.reason && sent.reason !== "failed" ? { why: sent.reason } : {}) }
       this.#keep()
       onMade(sent)
-      return true
+      return { sent: true }
     }
   }
 
