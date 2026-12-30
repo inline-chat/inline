@@ -49,6 +49,7 @@ import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import type { ChatCandidate } from "@inline/view/quick-search"
 import { FolderEditor } from "../features/sidebar/folder-editor"
 import { VoicePlayback } from "../features/content/voice-playback"
+import { followMediaSession } from "../features/now-playing/media-session"
 import { NowPlaying } from "../features/now-playing/now-playing"
 import { SidebarHandle } from "../features/sidebar/handle"
 import type { SidebarTypingSource } from "../features/sidebar/activity"
@@ -361,6 +362,13 @@ export class ShellModel {
           },
         })
       : undefined
+
+    const mediaSession = options.document?.defaultView?.navigator?.mediaSession
+    if (mediaSession) {
+      // While the viewer is open the keys are its video's, which the browser sees to by itself.
+      const item = computed(() => (this.mediaViewer?.viewer.get() ? undefined : this.nowPlaying.item.get()))
+      this.#detach.push(followMediaSession(this.nowPlaying, item, mediaSession))
+    }
 
     let wasSettings = this.settingsOpen.peek()
     this.#detach.push(

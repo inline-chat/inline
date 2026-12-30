@@ -81,6 +81,20 @@ export class NowPlaying {
     return item ? this.playback.durationOf(item.note) : 0
   }
 
+  /** How fast it plays. */
+  get rate(): ReadSignal<number> {
+    return this.playback.rate
+  }
+
+  play(): void {
+    const item = this.#item.peek()
+    if (item) this.playback.play(item.note)
+  }
+
+  pause(): void {
+    this.playback.pause()
+  }
+
   toggle(): void {
     const item = this.#item.peek()
     if (item) this.playback.toggle(item.note)
