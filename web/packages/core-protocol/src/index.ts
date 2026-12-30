@@ -878,10 +878,11 @@ export type Intent =
    * among the pinned chats or the others. That also pins or unpins it, and
    * keeps a chat the list only showed because it is selected. With `folderId`
    * it goes into that folder, between two of its chats, at the end without
-   * them (`pinned` is the folder's then); without, out of the one it is in.
+   * them (`pinned` is the folder's then); without, out of the one it is in,
+   * unless `keepsFolder`: moved in a list that shows no folders.
    * `invalid` when a neighbor is gone or its order is still on its way. Durable.
    */
-  | { kind: "moveDialog"; chatId: ChatID; pinned: boolean; folderId?: string; after?: SidebarNeighbor; before?: SidebarNeighbor }
+  | { kind: "moveDialog"; chatId: ChatID; pinned: boolean; folderId?: string; keepsFolder?: true; after?: SidebarNeighbor; before?: SidebarNeighbor }
   /**
    * Put back a chat that was closed (undo) with the order it had: in its
    * folder when that is still there, among the pinned chats with a

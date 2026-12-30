@@ -85,6 +85,7 @@ export type SidebarSource = Pick<
   | "item"
   | "folder"
   | "node"
+  | "hasFolders"
   | "setExpanded"
   | "selectedChatId"
   | "dialogByChat"
@@ -1079,7 +1080,7 @@ export class SidebarController {
           if (arrangement?.lifted) pressed = true
           this.#arranged.set(arrangement)
         },
-        move,
+        move: (moved: SidebarNeighbor, place: SidebarPlace) => move(moved, this.model.hasFolders.peek() ? place : { ...place, keepsFolder: true }),
       }
       this.#endDrag = dragRow(host, key, event, grab)
     }

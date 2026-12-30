@@ -3,7 +3,7 @@
 
 import type { ChatRow, DialogRow, FolderRow, QueryDescriptor, Row, RowKey, SidebarNeighbor, SubId } from "@inline/core-protocol"
 import { rowKeyOf } from "@inline/core-protocol"
-import type { ChatID, DialogID } from "@inline/ids"
+import type { ChatID, DialogID, SpaceID } from "@inline/ids"
 import { createScheduler, createStoreClient, manualTime } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { scriptedEndpoint } from "@inline/reactive/testing"
@@ -493,6 +493,15 @@ describe("dragging a row", () => {
       await release()
       update(() => element(A)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 })))
       expect(order()).toEqual(["1", "A", "3", "4", "2", "B", "5"])
+    })
+
+    it("leaves a chat in its folder when the list is a space's, which shows none", async () => {
+      update(() => model.setSpace("7" as SpaceID))
+      deliver([one, { ...two, folderId: "A" }, three])
+      const move = grab(keyOf(2))
+      move(1)
+      await release()
+      expect(moves).toEqual([{ chat: cid(2), place: { pinned: false, after: cid(3), keepsFolder: true } }])
     })
 
     it("does not drag a thread from under its chat", async () => {

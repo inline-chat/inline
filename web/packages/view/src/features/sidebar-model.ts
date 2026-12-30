@@ -154,6 +154,8 @@ export const NEW_FOLDER_TITLE = "New Folder"
 export type SidebarPlace = {
   readonly pinned: boolean
   readonly folderId?: string
+  /** The list shows no folders: a chat stays in the one it is in. */
+  readonly keepsFolder?: true
   readonly after?: SidebarNeighbor
   readonly before?: SidebarNeighbor
 }

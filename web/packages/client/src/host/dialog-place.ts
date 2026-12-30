@@ -110,9 +110,10 @@ export const dialogPlace = (db: Db, move: Move<"moveDialog">): DialogPlace | und
   }
   const order = betweenRoots(db, move.pinned, move.after, move.before)
   if (order === undefined) return undefined
-  if (dialog.folderId !== undefined && !move.pinned) return { pinned: false, destination: "root", order }
+  const leaves = dialog.folderId !== undefined && !move.keepsFolder
+  if (leaves && !move.pinned) return { pinned: false, destination: "root", order }
   // With `pinned` the server also puts the chat in the sidebar, and out of its folder: for one from the other lane, and one that was not in the list.
-  const stays = (dialog.pinned === true) === move.pinned && (move.pinned || dialog.open === true) && dialog.archived !== true && dialog.folderId === undefined
+  const stays = (dialog.pinned === true) === move.pinned && (move.pinned || dialog.open === true) && dialog.archived !== true && !leaves
   return { ...(stays ? {} : { pinned: move.pinned }), ...(move.pinned ? { pinnedOrder: order } : { order }) }
 }
 

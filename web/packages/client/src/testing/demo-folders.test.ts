@@ -239,6 +239,17 @@ it("puts a chat below a folder that stands among another one's chats", async () 
   expect(around("Lunch")).toEqual(["  Customer calls", "Lunch", "[Inside]"])
 })
 
+it("keeps a chat in its folder that is moved in a space's list, which shows no folders", async () => {
+  await boot()
+  const folderId = folder("Planning")
+  await move({ kind: "moveDialog", chatId: chat("Weekly planning"), pinned: false, after: chat("Customer calls"), keepsFolder: true })
+  expect(around("Planning", 0, 3)).toEqual(["[Planning]", "  Q1 roadmap", "  Customer calls", "  Weekly planning"])
+  await run({ kind: "moveFolder", folderId, pinned: true })
+  await move({ kind: "moveDialog", chatId: chat("Design reviews"), pinned: false, folderId, after: chat("Q1 roadmap"), before: chat("Customer calls") })
+  await move({ kind: "moveDialog", chatId: chat("Design reviews"), pinned: true, before: chat("Launch week"), keepsFolder: true })
+  expect(around("Design reviews", 2, 1)).toEqual(["^[Planning]", "  Q1 roadmap", "  ^Design reviews", "  Customer calls"])
+})
+
 it("refuses a place that is not there", async () => {
   await boot()
   const was = tree()
