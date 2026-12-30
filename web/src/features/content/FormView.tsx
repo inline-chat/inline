@@ -563,8 +563,9 @@ const styles = stylex.create({
     color: color.secondaryLabel,
     pointerEvents: "none",
   },
-  options: { display: "flex", flexDirection: "column", gap: "4px", minInlineSize: 0 },
-  option: { display: "flex", alignItems: "flex-start", minInlineSize: 0, cursor: "default" },
+  options: { display: "flex", flexDirection: "column", gap: { default: "4px", "@media (pointer: coarse)": 0 }, minInlineSize: 0 },
+  // The whole line is pressed; a finger needs a taller one.
+  option: { display: "flex", alignItems: "flex-start", minInlineSize: 0, paddingBlock: { default: 0, "@media (pointer: coarse)": "10px" }, cursor: "default" },
   // Middle of the first line, with the text 20px in.
   check: {
     fontSize: "inherit",
@@ -609,7 +610,7 @@ const styles = stylex.create({
   previewText: { gridArea: "1 / 1", whiteSpace: "pre-wrap", overflowWrap: "anywhere", textAlign: "left" },
   previewDimmed: { opacity: 0.55 },
   previewHidden: { visibility: "hidden" },
-  toggle: { display: "flex", alignItems: "flex-start", gap: "8px", minInlineSize: 0, cursor: "default" },
+  toggle: { display: "flex", alignItems: "flex-start", gap: "8px", minInlineSize: 0, paddingBlock: { default: 0, "@media (pointer: coarse)": "8px" }, cursor: "default" },
   // A checkbox drawn as the kit's switch.
   switch: {
     appearance: "none",

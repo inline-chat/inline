@@ -46,6 +46,7 @@ import { TitleStrip } from "../../app/TitleStrip"
 import { DropOverlay } from "../composer/AttachButton"
 import { DropTarget } from "../composer/drop-target"
 import { ComposerView } from "../composer/ComposerView"
+import { composerSize } from "../composer/composer.stylex"
 import { ComposerEmojiPicker } from "../emoji/composer-picker"
 import { ComposerEmojiButton } from "../emoji/ComposerEmojiButton"
 import { FindBar } from "../find/FindBar"
@@ -844,6 +845,8 @@ const styles = stylex.create({
     marginInline: "auto",
   },
   emojiButton: {
+    position: "relative",
+    "::before": { content: "''", position: "absolute", inset: composerSize.sendReach },
     flexShrink: 0,
     inlineSize: "28px",
     blockSize: "28px",

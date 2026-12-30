@@ -1024,6 +1024,8 @@ const styles = stylex.create({
     cursor: "pointer",
     outline: { default: "1px solid transparent", ":focus-visible": `2px solid ${color.focusRing}` },
     outlineOffset: { default: "-1px", ":focus-visible": "1px" },
+    // Room for a finger, up to the chips around it.
+    "::before": { content: { default: null, "@media (pointer: coarse)": "''" }, position: "absolute", insetBlock: "-6px", insetInline: "-3px" },
   },
   chipEmoji: { fontSize: "14px", lineHeight: 1 },
   // Mac `ReactionChipMetrics`: 4px between the emoji and the first face, the others 4px over the one before, 4px after.

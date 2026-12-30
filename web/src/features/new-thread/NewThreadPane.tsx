@@ -31,6 +31,7 @@ import type { ComposerAttachments } from "../composer/attachments"
 import { ComposerView } from "../composer/ComposerView"
 import { DropTarget } from "../composer/drop-target"
 import { createComposerModel, type ComposerModel, type ComposerModelOptions } from "../composer/model"
+import { composerSize } from "../composer/composer.stylex"
 import type { EmojiServices, EmojiSuggest } from "../emoji"
 import { ComposerEmojiPicker } from "../emoji/composer-picker"
 import { ComposerEmojiButton } from "../emoji/ComposerEmojiButton"
@@ -275,5 +276,13 @@ const styles = stylex.create({
   people: { flexShrink: 1, maxInlineSize: "260px" },
   pillText: { overflow: "hidden", textOverflow: "ellipsis" },
   popover: { boxSizing: "border-box", inlineSize: "300px", maxInlineSize: "calc(100vw - 24px)", padding: space.md },
-  emojiButton: { flexShrink: 0, inlineSize: "28px", blockSize: "28px", borderRadius: radius.pill, color: color.secondaryLabel },
+  emojiButton: {
+    position: "relative",
+    "::before": { content: "''", position: "absolute", inset: composerSize.sendReach },
+    flexShrink: 0,
+    inlineSize: "28px",
+    blockSize: "28px",
+    borderRadius: radius.pill,
+    color: color.secondaryLabel,
+  },
 })

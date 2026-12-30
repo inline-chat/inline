@@ -15,6 +15,7 @@ import type { ChatID } from "@inline/ids"
 import { effect, untracked } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
 import type { ChatInfoTab, PaneId } from "@inline/view"
+import { chatPlace } from "@inline/view/features"
 import { ChatInfoMissing, ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
 import { ThreadDraft, ThreadSettings } from "../features/account-panes"
 import type { ChatRow } from "@inline/core-protocol"
@@ -80,12 +81,19 @@ export function ChatInfoBody(props: {
     const row = chat()
     return row !== undefined && row.peerUserId === undefined
   })
+  const place = () => {
+    const row = chat()
+    return row && isThread() ? chatPlace(session().client.store, row) : undefined
+  }
   // Not here and not on its way: the account cannot see it, or it could not be asked for.
   const missing = () => chat() === undefined && model.participants.status.get() === "failed"
   return (
     <Show when={!missing()} fallback={<ChatInfoMissing />}>
       <ChatInfoPane
         model={model}
+        place={place()}
+        onOpenSpace={(spaceId) => void session().workspace.openInPane(props.paneId, { kind: "space", spaceId, page: "members" })}
+        onOpenParent={(chatId, messageId) => void session().workspace.openInPane(props.paneId, { kind: "message", chatId, messageId })}
         settingsExtra={
           <Show when={isThread()}>
             <ThreadSettings

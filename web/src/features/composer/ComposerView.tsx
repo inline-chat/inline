@@ -381,6 +381,7 @@ const styles = stylex.create({
     minInlineSize: 0,
   },
   side: {
+    position: "relative",
     flexShrink: 0,
     inlineSize: composerSize.sideButton,
     blockSize: composerSize.sideButton,
@@ -390,6 +391,7 @@ const styles = stylex.create({
     borderRadius: radius.pill,
     backgroundColor: { default: color.textBackground, ":hover": color.controlHover, ":active": color.controlPressed },
     color: color.label,
+    "::before": { content: "''", position: "absolute", inset: composerSize.sideReach },
   },
   // No box of its own: empty, it leaves no gap.
   beside: { display: "contents" },
@@ -478,6 +480,7 @@ const styles = stylex.create({
     whiteSpace: "nowrap",
   },
   send: {
+    position: "relative",
     flexShrink: 0,
     inlineSize: composerSize.sendButton,
     blockSize: composerSize.sendButton,
@@ -485,6 +488,7 @@ const styles = stylex.create({
     borderRadius: radius.pill,
     transitionProperty: "background-color, color",
     transitionDuration: motion.durationFast,
+    "::before": { content: "''", position: "absolute", inset: composerSize.sendReach },
   },
   trailing: { display: "flex", flexShrink: 0, margin: composerSize.sendInset },
   // An open picker keeps its button.

@@ -14,6 +14,8 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { avatarPhoto } from "@inline/chat-ui"
 import type { RowKey } from "@inline/core-protocol"
+import type { ChatID, MessageID, SpaceID } from "@inline/ids"
+import type { ChatPlace } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
@@ -28,12 +30,18 @@ export function ChatInfoPane(props: {
   model: ChatInfoModel
   /** More settings under the dialog's (rename and delete a thread), from the app. */
   settingsExtra?: JSX.Element
+  /** Where the thread lives, for a finger: with a mouse the title strip has it (`ChatHeader`). */
+  place?: ChatPlace | undefined
+  onOpenSpace?: (spaceId: SpaceID) => void
+  /** To the message the thread answers. */
+  onOpenParent?: (chatId: ChatID, messageId: MessageID) => void
 }) {
   const tabs = () => props.model.tabs.get()
   return (
     <section aria-label="Chat info" {...stylex.attrs(styles.pane)}>
       <Header model={props.model} />
       <PersonCard model={props.model} />
+      <Show when={props.place}>{(place) => <PlaceCard place={place()} onOpenSpace={props.onOpenSpace} onOpenParent={props.onOpenParent} />}</Show>
       <Show when={tabs().length > 1} fallback={<SettingsPanel model={props.model} extra={props.settingsExtra} />}>
         <Tabs
           wide
@@ -125,6 +133,32 @@ function PersonCard(props: { model: ChatInfoModel }) {
         </div>
       </div>
     </Show>
+  )
+}
+
+/** A thread's space, and the chat of the message it answers. Each opens. */
+function PlaceCard(props: {
+  place: ChatPlace
+  onOpenSpace: ((spaceId: SpaceID) => void) | undefined
+  onOpenParent: ((chatId: ChatID, messageId: MessageID) => void) | undefined
+}) {
+  const row = (label: string, value: () => string, open: () => void) => (
+    <button type="button" onClick={open} {...stylex.attrs(styles.field, styles.memberLine, styles.fieldAction)}>
+      <span {...stylex.attrs(styles.fieldLabel)}>{label}</span>
+      <span dir="auto" {...stylex.attrs(styles.fieldValue)}>
+        {value()}
+      </span>
+    </button>
+  )
+  return (
+    <div role="group" aria-label="Place" {...stylex.attrs(styles.card, styles.place)}>
+      <div {...stylex.attrs(styles.list)}>
+        <Show when={props.place.space}>{(space) => row("space", () => space().name, () => props.onOpenSpace?.(space().id))}</Show>
+        <Show when={props.place.parent}>
+          {(parent) => row("parent chat", () => parent().title, () => props.onOpenParent?.(parent().chatId, parent().messageId))}
+        </Show>
+      </div>
+    </div>
   )
 }
 
@@ -423,6 +457,7 @@ const styles = stylex.create({
     borderColor: color.separator,
     backgroundColor: color.textBackground,
   },
+  place: { display: { default: "none", "@media (pointer: coarse)": "flex" } },
   // Every row draws its line above it: the card's edge cuts the first one off, unless "Add People" is above.
   list: {
     display: "flex",

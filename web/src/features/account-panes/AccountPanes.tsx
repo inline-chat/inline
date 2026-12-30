@@ -1658,6 +1658,7 @@ const styles = stylex.create({
     gap: space.sm,
     flexGrow: 1,
     minInlineSize: 0,
+    minBlockSize: { default: null, "@media (pointer: coarse)": "42px" },
     paddingBlock: space.xs,
     paddingInline: space.xs,
     borderWidth: 0,

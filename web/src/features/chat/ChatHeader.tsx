@@ -39,7 +39,9 @@ export const subtitleText = (subtitle: ChatSubtitle): string | undefined => {
 
 /**
  * `onOpenInfo`: the title opens chat info (the Mac opens it from the title
- * in the toolbar). Without it the title is plain text.
+ * in the toolbar), and for a finger all of the area does: its lines are too
+ * thin to tell apart, and Chat Info has the space and the parent chat.
+ * Without it the title is plain text.
  */
 export function ChatHeader(props: {
   chat: OpenChat
@@ -102,6 +104,9 @@ export function ChatHeader(props: {
           </p>
         </Show>
       </div>
+      <Show when={props.onOpenInfo}>
+        <span aria-hidden="true" {...stylex.attrs(styles.press)} onClick={() => props.onOpenInfo?.()} />
+      </Show>
     </div>
   )
 }
@@ -156,8 +161,9 @@ function ActivityLine(props: { chat: OpenChat }) {
 
 const styles = stylex.create({
   // Mac toolbar title: a 30 pt picture, 8 pt, then the text.
-  row: { display: "flex", alignItems: "center", gap: "8px", minInlineSize: 0 },
+  row: { position: "relative", display: "flex", alignItems: "center", gap: "8px", minInlineSize: 0 },
   picture: { display: "inline-flex", flexShrink: 0 },
+  press: { display: { default: "none", "@media (pointer: coarse)": "block" }, position: "absolute", insetBlock: "-6px", insetInline: 0 },
   header: {
     display: "flex",
     flexDirection: "column",

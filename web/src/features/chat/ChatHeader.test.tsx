@@ -52,6 +52,16 @@ it("the title opens Chat Info", () => {
   expect(onOpenInfo).toHaveBeenCalledOnce()
 })
 
+it("for a finger the whole area opens Chat Info, once", () => {
+  update(() => header.set({ ...base, place }))
+  // The last child, over the others; only shown with a coarse pointer.
+  const area = mounted!.container.firstElementChild!.lastElementChild as HTMLElement
+  expect([area.tagName, area.getAttribute("aria-hidden")]).toEqual(["SPAN", "true"])
+  area.click()
+  expect(onOpenInfo).toHaveBeenCalledOnce()
+  expect(onOpenSpace).not.toHaveBeenCalled()
+})
+
 it("a thread's line opens its space, or the message it answers", () => {
   update(() => header.set({ ...base, place }))
   press("Open Parent Chat Plans")

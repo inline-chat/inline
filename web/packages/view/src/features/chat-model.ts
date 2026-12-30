@@ -50,6 +50,7 @@ import {
   type Signal,
   type StoreClient,
   type SubscriptionHandle,
+  type ViewStore,
 } from "@inline/reactive"
 import { DraftSaves, type UnfinishedEdit } from "./drafts"
 import { chatAvatar, chatTitle, compareMessageIds, type AvatarInput } from "./helpers"
@@ -91,6 +92,21 @@ export type WindowKeep = { readonly from: MessageID; readonly to: MessageID }
 export type ChatPlace = {
   readonly space?: { readonly id: SpaceID; readonly name: string }
   readonly parent?: { readonly chatId: ChatID; readonly messageId: MessageID; readonly title: string }
+}
+
+/** Where `chat`, a thread, lives. Tracked. */
+export const chatPlace = (store: ViewStore, chat: ChatRow): ChatPlace | undefined => {
+  const space = chat.spaceId === undefined ? undefined : store.row("space", chat.spaceId).get()
+  const { parentChatId: parentId, parentMessageId: messageId } = chat
+  const parent = parentId === undefined || messageId === undefined ? undefined : { chatId: parentId, messageId }
+  if (!space && !parent) return undefined
+  const parentRow = parent && store.row("chat", parent.chatId).get()
+  const parentPeer = parentRow?.peerUserId === undefined ? undefined : store.row("user", parentRow.peerUserId).get()
+  return {
+    ...(space ? { space: { id: space.id, name: space.name } } : {}),
+    // The Mac's word while the parent is not on the device; it opens all the same.
+    ...(parent ? { parent: { ...parent, title: parentRow ? chatTitle(parentRow, parentPeer) : "Thread" } } : {}),
+  }
 }
 
 /** Inputs of the chat header. The subtitle also needs the session's connection display. */
@@ -326,25 +342,12 @@ export class ChatModel {
       const id = peerUserId.get()
       return id === undefined ? undefined : store.row("user", id).get()
     })
-    const placeOf = (chat: ChatRow): ChatPlace | undefined => {
-      const space = chat.spaceId === undefined ? undefined : store.row("space", chat.spaceId).get()
-      const { parentChatId: parentId, parentMessageId: messageId } = chat
-      const parent = parentId === undefined || messageId === undefined ? undefined : { chatId: parentId, messageId }
-      if (!space && !parent) return undefined
-      const parentRow = parent && store.row("chat", parent.chatId).get()
-      const parentPeer = parentRow?.peerUserId === undefined ? undefined : store.row("user", parentRow.peerUserId).get()
-      return {
-        ...(space ? { space: { id: space.id, name: space.name } } : {}),
-        // The Mac's word while the parent is not on the device; it opens all the same.
-        ...(parent ? { parent: { ...parent, title: parentRow ? chatTitle(parentRow, parentPeer) : "Thread" } } : {}),
-      }
-    }
     this.header = computed(
       () => {
         const chat = chatRow.get()
         const peerId = peerUserId.get()
         const peer = this.peer.get()
-        const place = chat && peerId === undefined ? placeOf(chat) : undefined
+        const place = chat && peerId === undefined ? chatPlace(store, chat) : undefined
         return {
           chatId,
           title: chatTitle(chat, peer, peerId),

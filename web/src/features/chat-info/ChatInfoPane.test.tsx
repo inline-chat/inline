@@ -6,7 +6,7 @@
  */
 import type { ChatRow, DialogRow, MessageRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
-import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type DialogID } from "@inline/ids"
+import { chatId as toChatId, messageId as toMessageId, spaceId as toSpaceId, userId as toUserId, type DialogID } from "@inline/ids"
 import { computed, signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { IntentTracker } from "@inline/view/features"
@@ -98,6 +98,24 @@ describe("ChatInfoPane", () => {
     expect(container.querySelectorAll("[data-participant]").length).toBe(3)
     expect(container.textContent).toContain("Ada Lovelace")
     expect(container.textContent).toContain("You")
+  })
+
+  it("opens the space and the parent chat of a thread", async () => {
+    const { m } = await setup()
+    mounted?.unmount()
+    const opened: string[] = []
+    mounted = mount(() => (
+      <ChatInfoPane
+        model={m}
+        place={{ space: { id: toSpaceId("7"), name: "Team" }, parent: { chatId: toChatId("4"), messageId: toMessageId("40"), title: "Plans" } }}
+        onOpenSpace={(id) => opened.push(`space ${id}`)}
+        onOpenParent={(id, message) => opened.push(`message ${id}/${message}`)}
+      />
+    ))
+    const rows = [...mounted.container.querySelectorAll<HTMLElement>('[aria-label="Place"] button')]
+    expect(rows.map((row) => row.textContent)).toEqual(["spaceTeam", "parent chatPlans"])
+    for (const row of rows) row.click()
+    expect(opened).toEqual(["space 7", "message 4/40"])
   })
 
   it("shows what a direct chat's person shares: about, a username that copies, an email link, and their time", async () => {
