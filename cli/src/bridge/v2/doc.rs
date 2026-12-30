@@ -478,7 +478,7 @@ impl DocBuilder {
 
     /// One file's diff.
     pub(crate) fn diff(&mut self, path: &str, change: DiffChange, diff: Option<&str>) {
-        let (additions, deletions) = diff.map_or((None, None), |diff| {
+        let counts = diff.map(|diff| {
             let added = diff
                 .lines()
                 .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
@@ -487,18 +487,34 @@ impl DocBuilder {
                 .lines()
                 .filter(|line| line.starts_with('-') && !line.starts_with("---"))
                 .count();
-            (Some(added as u32), Some(removed as u32))
+            (added, removed)
         });
-        let path = self.span(path);
-        let text = diff
+        self.edited_file(EditedFile {
+            path,
+            before: None,
+            change,
+            diff,
+            cut: false,
+            counts,
+        });
+    }
+
+    /// One file's diff, of which `diff` may be only the start.
+    pub(crate) fn edited_file(&mut self, file: EditedFile) {
+        let path = self.span(file.path);
+        let previous_path = file.before.map(|before| self.span(before));
+        let text = file
+            .diff
             .filter(|diff| !diff.is_empty())
             .map(|diff| self.span(diff.trim_end()));
         self.push_block(proto::block::Kind::Diff(proto::BlockDiff {
             path: Some(path),
+            previous_path,
             text,
-            change: change as i32,
-            additions,
-            deletions,
+            change: file.change as i32,
+            additions: file.counts.map(|(added, _)| added as u32),
+            deletions: file.counts.map(|(_, removed)| removed as u32),
+            truncated: file.cut.then_some(true),
             ..Default::default()
         }));
     }
@@ -579,6 +595,19 @@ pub(crate) struct Elapsed<'a> {
 
 pub(crate) use proto::block_callout::Kind as CalloutKind;
 pub(crate) use proto::block_diff::Change as DiffChange;
+
+/// One file as a diff block shows it.
+pub(crate) struct EditedFile<'a> {
+    pub path: &'a str,
+    /// Its path before a move.
+    pub before: Option<&'a str>,
+    pub change: DiffChange,
+    pub diff: Option<&'a str>,
+    /// `diff` is only the start: the app says so.
+    pub cut: bool,
+    /// Lines added and removed in all of it.
+    pub counts: Option<(usize, usize)>,
+}
 
 /// Claude marks the option it recommends with "(Recommended)" on its label.
 pub(crate) fn is_recommended(label: &str) -> bool {

@@ -33,7 +33,12 @@ pub(crate) use super::blocks::question::{
     card_again, is_question_form, pick_card, pickable, takes_reply,
 };
 use super::blocks::{self, DecisionState, Resolution};
-use super::doc::{ActivityKind, CalloutKind, DiffChange, Doc, DocBuilder, Elapsed, Status};
+use super::doc::{
+    ActivityKind, CalloutKind, DiffChange, Doc, DocBuilder, EditedFile, Elapsed, Status,
+};
+
+#[path = "edits.rs"]
+mod edits;
 use super::limits;
 
 /// Harness vocabulary for row titles.
@@ -213,6 +218,8 @@ pub(crate) struct Renderer {
     proposed_plan: Option<String>,
     /// Codex's review this turn, as it wrote it.
     review: Option<String>,
+    /// The files this turn's edits changed.
+    edits: edits::Edits,
     /// A card the turn waits on is open: the live header says so (Oct 31
     /// rule 7).
     awaiting_card: bool,
@@ -256,6 +263,7 @@ impl Renderer {
             plan: None,
             proposed_plan: None,
             review: None,
+            edits: Default::default(),
             shown_errors: Vec::new(),
             limit_told: false,
             awaiting_card: false,
@@ -390,6 +398,7 @@ impl Renderer {
                     self.plan = None;
                     self.proposed_plan = None;
                     self.review = None;
+                    self.edits = Default::default();
                     self.shown_errors.clear();
                     self.limit_told = false;
                     self.awaiting_card = false;
@@ -587,6 +596,16 @@ impl Renderer {
             self.friendly_item(item, &id, ops);
             return;
         }
+        // Only a turn seen from its start: half of one would be a wrong list.
+        if self.turn.is_some()
+            && let ItemUpdate::Completed {
+                body: ItemBody::FileChange { changes },
+                status: ItemStatus::Completed,
+            } = &item.update
+            && !self.has_ended(&id)
+        {
+            self.edits.add(changes, self.folder.as_deref());
+        }
         // A message to the person now is its own message, between the work
         // before it and the work after.
         if is_message && item.parent.is_none() && item.phase == Some(AgentMessagePhase::Delivered) {
@@ -697,6 +716,14 @@ impl Renderer {
         }
     }
 
+    /// Whether the open progress message shows this row as finished already.
+    fn has_ended(&self, id: &str) -> bool {
+        self.slot
+            .iter()
+            .flat_map(|slot| &slot.rows)
+            .any(|row| row.id == id && !matches!(row.status, Status::Running | Status::Waiting))
+    }
+
     /// The open progress message as it is now.
     pub(crate) fn progress(&mut self) -> Vec<RenderOp> {
         let mut ops = Vec::new();
@@ -757,7 +784,8 @@ impl Renderer {
             if !limits::progress_fits(&doc) && self.split_slot(ops) {
                 continue;
             }
-            let doc = self.bounded_progress(self.slot.as_ref().unwrap(), "Working", true, doc);
+            let doc =
+                self.bounded_progress(self.slot.as_ref().unwrap(), "Working", true, false, doc);
             ops.push(RenderOp::Progress { slot: id, doc });
             return;
         }
@@ -766,11 +794,27 @@ impl Renderer {
     /// A running child or a single large command cannot move to a finished
     /// message yet. Keep its recent activity visible within the same native
     /// progress disclosure instead of repeatedly publishing an invalid edit.
-    fn bounded_progress(&self, slot: &Slot, summary: &str, working: bool, doc: Doc) -> Doc {
+    fn bounded_progress(
+        &self,
+        slot: &Slot,
+        summary: &str,
+        working: bool,
+        last: bool,
+        doc: Doc,
+    ) -> Doc {
         if limits::progress_fits(&doc) {
             return doc;
         }
         // The bounded view keeps the live elapsed time a working row shows.
+        if last && !self.edits.is_empty() {
+            let mut builder = DocBuilder::new();
+            self.write_ended(&mut builder, slot, summary, true);
+            self.edits.write(&mut builder, false);
+            let named = builder.finish();
+            if limits::progress_fits(&named) {
+                return named;
+            }
+        }
         let (started_at, elapsed_text) = self.progress_elapsed(slot);
         let elapsed = || {
             Some(Elapsed {
@@ -788,6 +832,9 @@ impl Renderer {
                 );
                 self.write_slot(inner, &recent);
             });
+            if last {
+                self.edits.write(&mut builder, false);
+            }
             let limited = builder.finish();
             if limits::progress_fits(&limited) {
                 return limited;
@@ -809,6 +856,9 @@ impl Renderer {
             inner.paragraph("Showing recent output; full details remain in the agent session.");
             inner.code(&tail, None);
         });
+        if last {
+            self.edits.write(&mut builder, false);
+        }
         builder.finish()
     }
 
@@ -879,14 +929,35 @@ impl Renderer {
     /// turn's task list under it, compact.
     fn ended_doc(&self, slot: &Slot, summary: &str, plan: bool) -> Doc {
         let mut builder = DocBuilder::new();
+        self.write_ended(&mut builder, slot, summary, plan);
+        if plan {
+            self.edits.write(&mut builder, true);
+        }
+        builder.finish()
+    }
+
+    fn write_ended(&self, builder: &mut DocBuilder, slot: &Slot, summary: &str, plan: bool) {
         if slot.rows.is_empty() {
             builder.footer(summary);
         } else {
             builder.progress(summary, false, None, |inner| self.write_slot(inner, slot));
         }
         if plan && let Some(steps) = &self.plan {
-            blocks::plan::pinned(&mut builder, steps, true);
+            blocks::plan::pinned(builder, steps, true);
         }
+    }
+
+    /// The files this turn changed on their own, when nothing else is left to
+    /// show above its answer.
+    fn edits_doc(&self) -> Doc {
+        let mut builder = DocBuilder::new();
+        self.edits.write(&mut builder, true);
+        let doc = builder.finish();
+        if limits::progress_fits(&doc) {
+            return doc;
+        }
+        let mut builder = DocBuilder::new();
+        self.edits.write(&mut builder, false);
         builder.finish()
     }
 
@@ -1168,7 +1239,7 @@ impl Renderer {
         } else {
             self.ended_doc(&slot, &summary, plan)
         };
-        let doc = self.bounded_progress(&slot, &summary, false, doc);
+        let doc = self.bounded_progress(&slot, &summary, false, plan, doc);
         ops.push(RenderOp::EndProgress { slot: id, doc });
     }
 
@@ -1270,7 +1341,16 @@ impl Renderer {
         // The answer lands before its progress goes, so the chat never shows
         // neither.
         let mut unposted = None;
-        if quiet && let Some(slot) = self.slot.take() {
+        if outcome == TurnOutcome::Completed
+            && !self.edits.is_empty()
+            && (quiet || self.slot.is_none())
+        {
+            self.open_slot(now);
+            if let Some(slot) = self.slot.take() {
+                let doc = self.edits_doc();
+                ops.push(RenderOp::EndProgress { slot: slot.id, doc });
+            }
+        } else if quiet && let Some(slot) = self.slot.take() {
             unposted = Some(slot.id);
         } else {
             self.end_slot(elapsed, verb, true, ops);
@@ -2748,15 +2828,19 @@ fn row_detail(builder: &mut DocBuilder, body: &ItemBody, delta: &str, folder: Op
                     FileChangeKind::Update { moved_to: Some(_) } => DiffChange::Renamed,
                     FileChangeKind::Update { moved_to: None } => DiffChange::Modified,
                 };
+                // Its start, like any other diff: the counts cover all of it.
                 let diff = display_diff(change)
                     .filter(|_| shown < MAX_ROW_DIFF_CHARS)
-                    .map(|diff| tail_scrubbed(&diff));
-                shown += diff.as_deref().map_or(0, str::len);
-                builder.diff(
-                    &relative(&change.path.display().to_string(), folder),
-                    kind,
-                    diff.as_deref(),
-                );
+                    .map(|diff| edits::head(&diff, 2 * MAX_DETAIL_CHARS));
+                shown += diff.as_ref().map_or(0, |(diff, _)| diff.len());
+                builder.edited_file(EditedFile {
+                    path: &relative(&change.path.display().to_string(), folder),
+                    before: None,
+                    change: kind,
+                    diff: diff.as_ref().map(|(diff, _)| diff.as_str()),
+                    cut: diff.as_ref().is_some_and(|(_, cut)| *cut),
+                    counts: change.diff.is_some().then(|| line_counts(change)),
+                });
             }
         }
         ItemBody::Reasoning { summary, .. } => {
