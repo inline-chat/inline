@@ -6,7 +6,7 @@
  *   model and the suggestions (`mention-models.ts`) are made at the first
  *   `@`: they ask the core for the chat's people. Other triggers (`:`, `/`)
  *   get nothing here.
- * - `afterSend(entities, before)` runs the decision once a message or an
+ * - `afterSend(entities, before, text)` runs the decision once a message or an
  *   edit that adds mentions is accepted (`mention-models.ts`): `autoAdd` posts
  *   `addChatParticipants` at once and says so with Undo; `prompt` asks in
  *   the confirmation alert and adds on confirm; refusals and uncertain
@@ -20,7 +20,7 @@ import type { ChatID, UserID } from "@inline/ids"
 import { signal, type ReadSignal, type StoreClient } from "@inline/reactive"
 import type { ComposerSuggestion } from "../composer/autocomplete"
 import type { ActionHandle } from "@inline/view/features"
-import { mentionedByEdit, type MentionAddDecision, type Mentioned } from "../mentions/add-policy"
+import { mentionedByEdit, mentionNames, type MentionAddDecision, type Mentioned } from "../mentions/add-policy"
 import type { MentionPeople } from "../mentions/mention-people"
 import type { ConfirmRequest } from "./message-actions"
 import { createChatMentionModels, type ChatMentionModels } from "./mention-models"
@@ -91,11 +91,11 @@ export class ChatMentions {
     return none
   }
 
-  /** A message was accepted with these entities: the check. `before`: what the message had before an edit. Returns the decision, for tests. */
-  afterSend(entities: readonly Entity[] | undefined, before?: readonly Entity[]): MentionAddDecision {
+  /** A message was accepted with these entities: the check. `before`: what the message had before an edit; `text`: what the entities are in. Returns the decision, for tests. */
+  afterSend(entities: readonly Entity[] | undefined, before?: readonly Entity[], text = ""): MentionAddDecision {
     const mentioned = mentionedByEdit(entities, before)
     if (mentioned.userIds.length + mentioned.groupIds.length === 0) return { kind: "none" }
-    return this.#make()?.afterSend(mentioned) ?? { kind: "none" }
+    return this.#make()?.afterSend(mentioned, mentionNames(text, entities)) ?? { kind: "none" }
   }
 
   dispose(): void {

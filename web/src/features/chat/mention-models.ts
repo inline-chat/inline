@@ -18,6 +18,8 @@
  *   an Undo or a Cancel holds. After an add that failed, the next mention
  *   tries again.
  * - Until the list of who is in is here, a check waits for it.
+ * - Somebody the device does not have yet (a draft from before a reload) is
+ *   called what the message calls them.
  * - Without `addParticipants` (an older core or no wiring) both decisions say
  *   only that the person is not in this thread.
  * - The viewer's space membership decides with the thread's creator who may
@@ -32,7 +34,7 @@ import type { SpaceID, UserID } from "@inline/ids"
 import { computed, effect, untracked } from "@inline/reactive"
 import type { ActionNotice, ActionOutcome } from "@inline/view/features"
 import { createParticipantsModel, type ParticipantsModel } from "../chat-info/participants-model"
-import { mentionAddContext, mentionAddDecision, policyMessageCount, type MentionAddDecision, type Mentioned } from "../mentions/add-policy"
+import { mentionAddContext, mentionAddDecision, policyMessageCount, type MentionAddDecision, type Mentioned, type MentionNames } from "../mentions/add-policy"
 import { createMentionSuggestions, recentSenders, type MentionSuggestions } from "../mentions/suggest"
 import type { ChatMentionsOptions, MentionNotice } from "./chat-mentions"
 
@@ -73,7 +75,7 @@ export type ChatMentionModels = {
   readonly participants: ParticipantsModel
   readonly suggestions: MentionSuggestions
   /** A message that mentions these was accepted: the decision, acted on as above. `none` also while it waits for who is in. */
-  afterSend(mentioned: Mentioned): MentionAddDecision
+  afterSend(mentioned: Mentioned, names?: MentionNames): MentionAddDecision
   dispose(): void
 }
 
@@ -89,6 +91,8 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
   const suggestions = people?.suggestions(scope) ?? createMentionSuggestions({ client, viewerId, participants, recentSenders: scope.recentSenders })
   /** Whoever was asked about or added. */
   const settled = { userIds: new Set<UserID>(), groupIds: new Set<string>() }
+  /** What the messages called whom they mentioned. */
+  const called = { users: new Map<UserID, string>(), groups: new Map<string, string>() }
 
   // The viewer's member row in the thread's space (owner or admin may auto-add, as the creator may).
   const chatRow = computed(() => client.store.row("chat", chatId).get() as ChatRow | undefined)
@@ -117,8 +121,8 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
   /** One of the account's bots may not be on the device yet. */
   const botName = (userId: UserID) => people?.ownBots.peek().find((bot) => bot.userId === userId)?.name
   const namesOf = ({ userIds, groupIds }: Mentioned) => [
-    ...userIds.map((id) => options.nameOf?.(id) ?? botName(id) ?? "Someone"),
-    ...groupIds.map((id) => groupName(id) ?? "the group"),
+    ...userIds.map((id) => options.nameOf?.(id) ?? botName(id) ?? called.users.get(id) ?? "Someone"),
+    ...groupIds.map((id) => groupName(id) ?? called.groups.get(id) ?? "the group"),
   ]
   const settle = ({ userIds, groupIds }: Mentioned) => {
     for (const id of userIds) settled.userIds.add(id)
@@ -216,7 +220,9 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
   return {
     participants,
     suggestions,
-    afterSend: (mentioned) => {
+    afterSend: (mentioned, names) => {
+      for (const [id, name] of names?.users ?? []) called.users.set(id, name)
+      for (const [id, name] of names?.groups ?? []) called.groups.set(id, name)
       const status = participants.accessStatus.peek()
       if (status === "ready") return check(mentioned)
       if (status !== "failed") waiting.push(mentioned)

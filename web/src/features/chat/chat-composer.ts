@@ -66,7 +66,7 @@ export type ChatComposerDeps = {
   /** What a slash command takes (`ChatCommands.hint`). */
   readonly commandHint?: ComposerModelOptions["commandHint"]
   /** A send or an edit was accepted: the mention check (`ChatMentions.afterSend`). `before`: what the edited message had. */
-  readonly onAccepted?: (request: { readonly entities?: ComposerSendRequest["entities"]; readonly before?: readonly Entity[] }) => void
+  readonly onAccepted?: (request: { readonly text: string; readonly entities?: ComposerSendRequest["entities"]; readonly before?: readonly Entity[] }) => void
   /**
    * This user's typing in the chat, and the uploads of media sent from it
    * ("sending photo", `followUploadActivity` over the attachments'
@@ -195,7 +195,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       }
       if (outcome.status === "accepted") {
         if (request.kind === "send") chat.model.draftSent(request.revision)
-        onAccepted?.({ ...(request.entities ? { entities: request.entities } : {}), ...(before ? { before } : {}) })
+        onAccepted?.({ text: request.text, ...(request.entities ? { entities: request.entities } : {}), ...(before ? { before } : {}) })
       }
       return outcome
     },

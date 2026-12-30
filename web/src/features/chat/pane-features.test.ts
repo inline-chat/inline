@@ -665,6 +665,20 @@ describe("mentions in the composer", () => {
     mentions.dispose()
   })
 
+  it("calls somebody by the name in the message when the device does not have them yet", async () => {
+    const s = await setup()
+    s.h.core.setChat({ ...thread, spaceId: work })
+    s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    const { mentions, asked } = await fromDraft(s, thread.id)
+    const text = "@Design and @Zoe: see here"
+    mentions.afterSend([{ ...theGroup, offset: 0, length: 7 } as Entity, { ...mentionOf("9"), offset: 12, length: 4 } as Entity], undefined, text)
+    await flushAll(s.h)
+    expect(asked).toEqual([
+      expect.objectContaining({ title: "Add 2 mentions?", description: "Zoe and Design aren't in this thread and won't see your message unless added." }),
+    ])
+    mentions.dispose()
+  })
+
   it("does not ask for somebody a reply thread was opened to, before the thread's own people are known", async () => {
     const s = await setup()
     const reply: ChatRow = { ...thread, id: cid(301), parentChatId: thread.id, parentMessageId: toMessageId("7") }

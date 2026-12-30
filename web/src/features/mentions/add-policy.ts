@@ -78,6 +78,21 @@ export const mentionedIn = (entities: readonly Entity[] | undefined): Mentioned 
   return { userIds, groupIds }
 }
 
+/** What a message calls whom it mentions, without the `@`: for somebody the device does not have yet. */
+export type MentionNames = { readonly users: ReadonlyMap<UserID, string>; readonly groups: ReadonlyMap<string, string> }
+
+export const mentionNames = (text: string, entities: readonly Entity[] | undefined): MentionNames => {
+  const users = new Map<UserID, string>()
+  const groups = new Map<string, string>()
+  for (const entity of entities ?? []) {
+    const name = text.slice(entity.offset, entity.offset + entity.length).trim().replace(/^@+/, "")
+    if (!name) continue
+    if (entity.type === "mention" && entity.userId !== undefined) users.set(entity.userId, name)
+    else if (entity.type === "groupMention" && entity.groupId !== undefined) groups.set(entity.groupId, name)
+  }
+  return { users, groups }
+}
+
 /** Whom an edit mentions that the message did not mention before. */
 export const mentionedByEdit = (entities: readonly Entity[] | undefined, before: readonly Entity[] | undefined): Mentioned => {
   const now = mentionedIn(entities)

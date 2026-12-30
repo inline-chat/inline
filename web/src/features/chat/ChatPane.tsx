@@ -287,7 +287,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
             return threadLinks.suggest(trigger)
         }
       },
-      onAccepted: (request) => void mentions.afterSend(request.entities, request.before),
+      onAccepted: (request) => void mentions.afterSend(request.entities, request.before, request.text),
       reporter: createComposeReporter({ chatId: chat.chatId, clock: browserClock(), client: session.client }),
       // Voice messages; the row joins the window's end while it shows the latest messages.
       voice: {

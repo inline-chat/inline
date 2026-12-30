@@ -430,7 +430,7 @@ describe("a chat's composer", () => {
     const before = [{ type: "mention", offset: 0, length: 4, userId: "2" }]
     const told: unknown[] = []
     const { model } = s.open({
-      onAccepted: ({ entities, before }) => void told.push([entities?.map((entity) => entity.type), before]),
+      onAccepted: ({ text, entities, before }) => void told.push([text.trim(), entities?.map((entity) => entity.type), before]),
       peekRow: (key) => (key === receivedMessageKey("5" as ChatID, "9" as MessageID) ? { messageId: "9", entities: before } : undefined),
     })
     model.composer.insertAtom({ type: "groupMention", groupId: "4" }, "@Design")
@@ -445,8 +445,8 @@ describe("a chat's composer", () => {
     void model.composer.send()
     await s.answer({ status: "rejected", reason: "offline" } as never)
     expect(told).toEqual([
-      [["groupMention"], undefined],
-      [["groupMention"], before],
+      ["@Design", ["groupMention"], undefined],
+      ["@Design", ["groupMention"], before],
     ])
   })
 
