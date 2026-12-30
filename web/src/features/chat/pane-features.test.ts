@@ -594,6 +594,43 @@ describe("mentions in the composer", () => {
     r.mentions.dispose()
   })
 
+  it("says who was added and who was not when the server takes only some, and Undo is for those it took", async () => {
+    const r = await ruleFourteen({ ...thread, spaceId: work, createdBy: me }, "hold")
+    r.s.h.core.setGroups([designers])
+    await flushAll(r.s.h)
+    r.mentions.afterSend([mentionOf("3"), theGroup])
+    await flushAll(r.s.h)
+    // The server answers for each, so the core is asked for each.
+    const [alan, design] = r.s.h.core.intents.filter(({ intent }) => intent.kind === "addChatParticipants")
+    r.s.h.core.publish([{ tx: alan!.tx, status: "rejected", reason: "server" }, { tx: design!.tx, status: "confirmed" }])
+    await flushAll(r.s.h)
+    expect(r.notices).toEqual([
+      expect.objectContaining({ title: "Couldn't add Alan", tone: "error" }),
+      expect.objectContaining({ title: "Added Design" }),
+    ])
+    r.notices[1]!.action!.onAction()
+    await flushAll(r.s.h)
+    expect(r.intents("removeChatParticipant")).toEqual([{ kind: "removeChatParticipant", chatId: thread.id, groupId: "500" }])
+    // Alan is not in, so the next mention tries again; the group's Undo holds.
+    r.s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    await flushAll(r.s.h)
+    expect(r.mentions.afterSend([mentionOf("3"), theGroup])).toEqual({ kind: "autoAdd", userIds: [uid(3)], groupIds: [] })
+    r.mentions.dispose()
+  })
+
+  it("says who was added, with Undo, also when the chat was left before the server answered", async () => {
+    const r = await ruleFourteen({ ...thread, createdBy: me }, "hold")
+    r.mentions.afterSend([mentionOf("3")])
+    await flushAll(r.s.h)
+    r.mentions.dispose()
+    r.s.h.core.settleHeld("confirmed")
+    await flushAll(r.s.h)
+    expect(r.notices).toEqual([expect.objectContaining({ title: "Added Alan" })])
+    r.notices[0]!.action!.onAction()
+    await flushAll(r.s.h)
+    expect(r.intents("removeChatParticipant")).toEqual([{ kind: "removeChatParticipant", chatId: thread.id, userId: uid(3) }])
+  })
+
   /** The mentions of a chat whose text was a draft from before: nothing was typed, so nothing is known at the send. */
   const fromDraft = async (s: Awaited<ReturnType<typeof setup>>, id: ChatID) => {
     const chat = await s.open(id)

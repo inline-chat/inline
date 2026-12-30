@@ -30,7 +30,7 @@
 import { memberRowId, rowKey, type ChatRow, type MemberRow, type UserGroupRow } from "@inline/core-protocol"
 import type { SpaceID, UserID } from "@inline/ids"
 import { computed, effect, untracked } from "@inline/reactive"
-import type { ActionNotice } from "@inline/view/features"
+import type { ActionNotice, ActionOutcome } from "@inline/view/features"
 import { createParticipantsModel, type ParticipantsModel } from "../chat-info/participants-model"
 import { mentionAddContext, mentionAddDecision, policyMessageCount, type MentionAddDecision, type Mentioned } from "../mentions/add-policy"
 import { createMentionSuggestions, recentSenders, type MentionSuggestions } from "../mentions/suggest"
@@ -79,6 +79,9 @@ export type ChatMentionModels = {
 
 const noticeToast = (notice: ActionNotice): MentionNotice => ({ title: notice.title, description: notice.text, tone: notice.tone })
 
+/** The session ended first: there is nobody to tell. */
+const signedOut = (outcome: ActionOutcome): boolean => outcome.status === "rejected" && outcome.reason === "disposed"
+
 export const createChatMentionModels = (options: ChatMentionsOptions): ChatMentionModels => {
   const { client, chatId, viewerId, chat, people } = options
   const participants = createParticipantsModel({ client, chatId, viewerId })
@@ -86,7 +89,6 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
   const suggestions = people?.suggestions(scope) ?? createMentionSuggestions({ client, viewerId, participants, recentSenders: scope.recentSenders })
   /** Whoever was asked about or added. */
   const settled = { userIds: new Set<UserID>(), groupIds: new Set<string>() }
-  let disposed = false
 
   // The viewer's member row in the thread's space (owner or admin may auto-add, as the creator may).
   const chatRow = computed(() => client.store.row("chat", chatId).get() as ChatRow | undefined)
@@ -127,20 +129,33 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
     for (const id of groupIds) settled.groupIds.delete(id)
   }
 
-  /** Post the add, and say how it ended: only the server knows whether somebody can be in the thread. */
+  /**
+   * Post the adds, and say how they ended: only the server knows whether
+   * somebody can be in the thread, and it answers for each. Also said when
+   * the chat was left meanwhile: they are in it all the same.
+   */
   const add = (who: Mentioned, withUndo: boolean): void => {
-    void options.addParticipants?.(who).outcome.then((outcome) => {
-      if (outcome.status !== "confirmed") release(who)
-      if (disposed) return
-      if (outcome.status !== "confirmed") {
-        options.notify(noticeToast(outcome.notice))
-        return
+    const post = options.addParticipants
+    if (!post) return
+    const each = [...who.userIds.map((id) => ({ userIds: [id], groupIds: [] })), ...who.groupIds.map((id) => ({ userIds: [], groupIds: [id] }))]
+    // The names are read now: a chat that was left may no longer have them.
+    void Promise.all(each.map(async (one) => ({ one, names: namesOf(one), outcome: await post(one).outcome }))).then((ended) => {
+      if (ended.some(({ outcome }) => signedOut(outcome))) return
+      const added = ended.filter(({ outcome }) => outcome.status === "confirmed")
+      const others = ended.filter(({ outcome }) => outcome.status !== "confirmed")
+      for (const { one } of others) release(one)
+      const outcome = others[0]?.outcome
+      if (outcome && outcome.status !== "confirmed") {
+        const notice = noticeToast(outcome.notice)
+        const some = added.length > 0 && outcome.notice.kind === "refused"
+        options.notify(some ? { ...notice, title: `Couldn't add ${peopleList(others.flatMap(({ names }) => names))}` } : notice)
       }
+      if (added.length === 0) return
       const undo = withUndo ? options.removeParticipant : undefined
       options.notify({
-        ...addedNotice(namesOf(who)),
+        ...addedNotice(added.flatMap(({ names }) => names)),
         tone: "neutral",
-        ...(undo ? { action: { label: "Undo", onAction: () => removeAll(who, undo) } } : {}),
+        ...(undo ? { action: { label: "Undo", onAction: () => removeAll(together(added.map(({ one }) => one)), undo) } } : {}),
       })
     })
   }
@@ -148,7 +163,7 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
   const removeAll = ({ userIds, groupIds }: Mentioned, remove: NonNullable<ChatMentionsOptions["removeParticipant"]>): void => {
     for (const who of [...userIds.map((userId) => ({ userId })), ...groupIds.map((groupId) => ({ groupId }))]) {
       void remove(who).outcome.then((outcome) => {
-        if (!disposed && outcome.status !== "confirmed") options.notify(noticeToast(outcome.notice))
+        if (outcome.status !== "confirmed" && !signedOut(outcome)) options.notify(noticeToast(outcome.notice))
       })
     }
   }
@@ -208,7 +223,6 @@ export const createChatMentionModels = (options: ChatMentionsOptions): ChatMenti
       return { kind: "none" }
     },
     dispose: () => {
-      disposed = true
       stopWaiting()
       stopSpace()
       spaceSub?.unsubscribe()
