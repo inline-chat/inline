@@ -466,6 +466,7 @@ struct Posted {
     offline: bool,
     /// Rows of an opened session's conversation, in the order they came.
     history: Vec<String>,
+    blocks: std::collections::BTreeMap<i64, Option<proto::BlockContent>>,
     /// Each message's buttons as last sent; none once they were cleared.
     buttons: std::collections::BTreeMap<i64, Vec<(String, Vec<u8>)>>,
     /// Each message's random ID, and the ID it got.
@@ -535,6 +536,7 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                 if known.is_none() {
                     posted.sent.insert(random_id, id);
                     posted.messages.insert(id, send.message.unwrap_or_default());
+                    posted.blocks.insert(id, send.block_content);
                     posted.set_buttons(id, send.actions);
                 }
                 Ok(proto::rpc_result::Result::SendMessage(
@@ -555,6 +557,7 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
             proto::rpc_call::Input::EditMessage(edit) => {
                 posted.edits.push(edit.text.clone());
                 posted.messages.insert(edit.message_id, edit.text);
+                posted.blocks.insert(edit.message_id, edit.block_content);
                 posted.set_buttons(edit.message_id, edit.actions);
                 Ok(proto::rpc_result::Result::EditMessage(Default::default()))
             }

@@ -29,7 +29,9 @@ use inline_agent_bridge::harness::{
 use inline_agent_bridge::{AgentMessagePhase, PlanStep, TurnId, TurnOutcome};
 use serde_json::Value;
 
-pub(crate) use super::blocks::question::{QUESTION_FORM_ID, pick_card, pickable, takes_reply};
+pub(crate) use super::blocks::question::{
+    card_again, is_question_form, pick_card, pickable, takes_reply,
+};
 use super::blocks::{self, DecisionState, Resolution};
 use super::doc::{ActivityKind, CalloutKind, DiffChange, Doc, DocBuilder, Elapsed, Status};
 use super::limits;

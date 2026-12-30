@@ -791,6 +791,11 @@ struct Card {
     form: Option<QuestionForm>,
     /// Answers so far, when the card asks its questions one at a time.
     answered: Vec<Answer>,
+    /// How many times its form came back with answers that did not get
+    /// through.
+    refused: u32,
+    /// Its form is to open again, once an edit gets through.
+    reopens: Option<Doc>,
 }
 
 /// One answer to a card's question.
@@ -1113,6 +1118,7 @@ impl Actor {
                 _ = tick.tick() => {
                     let Some(_tick_activity) = crate::bridge::update_activity::global().maintenance() else { continue; };
                     self.flush_outbox().await;
+                    self.reopen_forms().await;
                     self.refresh_wakeups().await;
                     self.event(HoldEvent::Tick).await;
                     // What waits for Inline to say who may send it.
@@ -1987,13 +1993,47 @@ impl Actor {
         let Some(form) = card.form else {
             return Some(NOT_PENDING.to_owned());
         };
-        if values.iter().any(|value| value.value.is_none()) {
-            return Some("Some answers were not received. Fill in the form again.".to_owned());
+        let refused = if values.iter().any(|value| value.value.is_none()) {
+            "Some answers were not received. Fill in the form again.".to_owned()
+        } else {
+            let answers = form_answers(&form, values);
+            self.renderer.note_answers(&card.interaction, &answers);
+            let response = InteractionResponse::Answers { answers };
+            self.answer(card.interaction.clone(), response, actor)
+                .await?
+        };
+        // The request can be gone by now.
+        if let Some(open) = self.cards.get_mut(&message_id)
+            && refused != NOT_PENDING
+        {
+            open.refused += 1;
+            let doc = render::card_again(&self.agent.agent_name, &form, open.refused, &refused);
+            open.reopens = Some(doc);
+            self.reopen_forms().await;
         }
-        let answers = form_answers(&form, values);
-        self.renderer.note_answers(&card.interaction, &answers);
-        let response = InteractionResponse::Answers { answers };
-        self.answer(card.interaction, response, actor).await
+        Some(refused)
+    }
+
+    /// Opens forms again whose answers did not get through. Inline has a sent
+    /// one closed until then.
+    async fn reopen_forms(&mut self) {
+        let reopen: Vec<(i64, i64, Doc, InteractionId)> = self
+            .cards
+            .iter()
+            .filter_map(|(message_id, card)| {
+                let doc = card.reopens.clone()?;
+                Some((card.chat, *message_id, doc, card.interaction.clone()))
+            })
+            .collect();
+        for (chat, message_id, doc, interaction) in reopen {
+            let actions = with_dismiss(None, &interaction);
+            let edited = self.try_edit(chat, message_id, &doc, actions).await;
+            if !matches!(edited, Err(Failure::Retry(_)))
+                && let Some(card) = self.cards.get_mut(&message_id)
+            {
+                card.reopens = None;
+            }
+        }
     }
 
     async fn answer(
@@ -4521,6 +4561,8 @@ impl Actor {
                         approval: form.is_none(),
                         form,
                         answered: Vec::new(),
+                        refused: 0,
+                        reopens: None,
                     },
                 );
                 self.report().await;
@@ -6717,6 +6759,8 @@ pub(crate) mod recovery_tests {
                 approval: true,
                 form: None,
                 answered: Vec::new(),
+                refused: 0,
+                reopens: None,
             },
         );
         work.waiting = Some((proto::AgentWaitingReason::Approval, message_id));
@@ -7037,6 +7081,8 @@ pub(crate) mod recovery_tests {
                     approval: true,
                     form: None,
                     answered: Vec::new(),
+                    refused: 0,
+                    reopens: None,
                 },
             );
         }
@@ -7106,6 +7152,8 @@ pub(crate) mod recovery_tests {
                 approval: true,
                 form: None,
                 answered: Vec::new(),
+                refused: 0,
+                reopens: None,
             },
         );
         let tap = ActionData::Decision {
@@ -7241,6 +7289,8 @@ pub(crate) mod recovery_tests {
                     approval: !question,
                     form: card_form,
                     answered: Vec::new(),
+                    refused: 0,
+                    reopens: None,
                 },
             );
         }
@@ -7307,6 +7357,8 @@ pub(crate) mod recovery_tests {
                 approval: form.is_none(),
                 form,
                 answered: Vec::new(),
+                refused: 0,
+                reopens: None,
             };
             work.cards.insert(message_id, card);
         }

@@ -52,7 +52,7 @@ use super::lead::{
 };
 use super::ledger::{Begin, ChildRecord, InputState, LeadEventRecord, Ledger, input_id};
 use super::missing_folder;
-use super::render::{ActionStyle, QUESTION_FORM_ID, Vocabulary};
+use super::render::{ActionStyle, Vocabulary, is_question_form};
 use super::settings;
 use super::skills::{self, Skill, SkillPublisher};
 use super::tools::Tools;
@@ -1845,7 +1845,7 @@ impl Runtime {
                 form_id,
                 values,
             } => {
-                let answer = if form_id == QUESTION_FORM_ID {
+                let answer = if is_question_form(form_id) {
                     self.put(chat_id.get(), |reply| Command::Form {
                         message_id: message_id.get(),
                         actor: actor_user_id.get(),
