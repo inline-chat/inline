@@ -230,6 +230,15 @@ it("keeps a move into a folder made offline over a restart, and refuses what nee
   expect(world!.server!.chatsInFolder(1n)).toHaveLength(4)
 })
 
+it("puts a chat below a folder that stands among another one's chats", async () => {
+  await boot()
+  // As two devices can leave it: a folder made with its order between those of Planning's chats.
+  await run({ kind: "createFolder", chatIds: [], title: "Inside", place: { order: placeOf("Weekly planning").order! } })
+  expect(around("Inside", 1, 0)).toEqual(["  Customer calls", "[Inside]"])
+  await move({ kind: "moveDialog", chatId: chat("Lunch"), pinned: false, after: inFolder("Planning"), before: inFolder("Inside") })
+  expect(around("Lunch")).toEqual(["  Customer calls", "Lunch", "[Inside]"])
+})
+
 it("refuses a place that is not there", async () => {
   await boot()
   const was = tree()

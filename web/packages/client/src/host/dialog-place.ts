@@ -82,7 +82,8 @@ const betweenRoots = (db: Db, pinned: boolean, after: SidebarNeighbor | undefine
   }
   const [low, high] = [after === undefined ? undefined : orderOf(after, true), before === undefined ? undefined : orderOf(before, false)]
   if ((after !== undefined && low === undefined) || (before !== undefined && high === undefined)) return undefined
-  return orderBetween(low, high)
+  // What is next may stand among the folder's chats: put there while the folder was pinned, say. Then below the folder is enough.
+  return orderBetween(low, high) ?? (typeof after === "object" && !pinned ? orderBetween(folderOf(db, after.folderId)?.order, high) : undefined)
 }
 
 /** Between two chats of a folder, at its end without them. */
