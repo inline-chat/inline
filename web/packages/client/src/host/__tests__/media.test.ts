@@ -86,9 +86,8 @@ describe("media subscriptions", () => {
         states.set(change.sub - 10, seen)
       }
     }
-    // At most four download at once: one waited in the queue. (Messages not
-    // resident yet show `absent` until they are read from disk.)
-    const paths = Array.from(states.values(), (seen) => seen.filter((state) => state !== "absent").join(" "))
+    // At most four download at once: one waited in the queue.
+    const paths = Array.from(states.values(), (seen) => seen.join(" "))
     expect(paths.filter((path) => path === "queued downloading ready")).toHaveLength(1)
     expect(paths.filter((path) => path === "downloading ready")).toHaveLength(4)
     const ready = mediaOf(mh.ui, 10)!
@@ -114,6 +113,22 @@ describe("media subscriptions", () => {
     mh.ui.subscribeTo(11, { kind: "media", media: ref(ids[0]!) })
     await mh.until(() => mediaOf(mh.ui, 11)?.state === "ready", "ready again")
     expect(mh.transfers.httpRequests.length).toBeGreaterThan(requests)
+  })
+
+  it("is not said to be absent before the device was looked through: a page keeps what it has when another tab's core takes over", async () => {
+    const { mh, ids } = await boot(1)
+    mh.ui.subscribeTo(10, { kind: "media", media: ref(ids[0]!) })
+    await mh.until(() => mediaOf(mh.ui, 10)?.state === "ready", "ready")
+    const said = () =>
+      mh.ui.patches.flatMap((patch) => patch.resources.flatMap(({ sub, value }) => (sub === 11 && value.kind === "media" ? [value.state] : [])))
+    // The file is here and only has to be read.
+    mh.ui.subscribeTo(11, { kind: "media", media: ref(ids[0]!) })
+    await mh.until(() => said().includes("ready"), "read")
+    expect(said()).toEqual(["ready"])
+    // One that is nowhere is said to be absent all the same.
+    mh.ui.subscribeTo(12, { kind: "media", media: ref(999n) })
+    await mh.until(() => mediaOf(mh.ui, 12) !== undefined, "looked")
+    expect(mediaOf(mh.ui, 12)).toEqual({ kind: "media", state: "absent" })
   })
 
   it("says what the downloads take, clears them, and keeps the limit it is given", async () => {

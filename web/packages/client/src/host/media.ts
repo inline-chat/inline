@@ -50,7 +50,8 @@ type Claim = {
   asset?: MediaAsset
   download?: DownloadHandle
   unpin?: () => void
-  resource: MediaResource
+  /** Undefined until it is known: the page keeps what an earlier core gave it. */
+  resource?: MediaResource
   /** The last failure may pass once the network is back. */
   retryable?: boolean
   /** Bumped on every resolve, so a late read for an older state is dropped. */
@@ -63,8 +64,8 @@ export type HostMediaOptions = {
   view: ReplicaView
   /** What the attachment coordinator knows about a local attachment. */
   attachment: (attachmentId: string) => { info: AttachmentInfo; job?: UploadJobRecord; source?: () => Promise<Blob | undefined> } | undefined
-  /** A message a subscription names is not resident: read it from disk (its arrival re-resolves). */
-  want?: (messageKeys: readonly string[]) => void
+  /** A message a subscription names is not resident: read it from disk (its arrival re-resolves). Settles once the disk was read. */
+  want?: (messageKeys: readonly string[]) => Promise<void>
   /** A newer signed link for a file than `stale`. */
   refreshUrl: (asset: MediaAsset, stale: string) => Promise<string | undefined>
   /** Milliseconds since the epoch. */
@@ -258,8 +259,6 @@ export class HostMedia {
       ref,
       priority,
       refused,
-      // A `stream` claim is not answered yet.
-      resource: { kind: "media", state: priority === "stream" ? "queued" : "absent" },
       generation: 0,
     }
     this.claims.set(handle, claim)
@@ -280,12 +279,12 @@ export class HostMedia {
       if (!keys.has(messageKey(claim.ref.chatId, claim.ref.messageId))) continue
       const asset = this.assetFor(claim.ref)
       // The same file (a refreshed URL, a reaction): the running download keeps going.
-      if (asset && claim.key && cacheId(asset.key) === cacheId(claim.key) && claim.resource.state !== "absent") {
+      if (asset && claim.key && cacheId(asset.key) === cacheId(claim.key) && claim.resource?.state !== "absent") {
         claim.asset = asset
         continue
       }
       // What plays from a link goes on from it.
-      if (asset && claim.resource.url !== undefined) continue
+      if (asset && claim.resource?.url !== undefined) continue
       void this.resolve(handle, claim)
     }
   }
@@ -319,7 +318,7 @@ export class HostMedia {
     if (!online) return
     // What failed while the network was going away is asked for again; a file that cannot be had is not.
     for (const [handle, claim] of this.claims) {
-      if (claim.retryable && claim.resource.state === "failed") void this.resolve(handle, claim)
+      if (claim.retryable && claim.resource?.state === "failed") void this.resolve(handle, claim)
     }
   }
 
@@ -398,7 +397,7 @@ export class HostMedia {
         return
       }
       // An attachment's bytes never change: a progress event reads nothing again.
-      const blob = claim.resource.blob ?? (await local.source?.())
+      const blob = claim.resource?.blob ?? (await local.source?.())
       if (!current()) return
       const upload = uploadProgress(local.job)
       this.set(handle, claim, {
@@ -413,7 +412,12 @@ export class HostMedia {
     const asset = this.assetFor(claim.ref)
     if (!asset) {
       const key = messageKey(claim.ref.chatId, claim.ref.messageId)
-      if (!this.options.view.get(DbObjectKind.Message, key)) this.options.want?.([key])
+      if (!this.options.view.get(DbObjectKind.Message, key)) {
+        const read = this.options.want?.([key])
+        // Not said to be absent before the disk was read: what plays or shows in a tab while another one takes over would go.
+        if (!claim.key) await read
+        if (!current()) return
+      }
       this.release(claim)
       this.set(handle, claim, { kind: "media", state: "absent" })
       return
@@ -504,7 +508,7 @@ export class HostMedia {
     if (event.type !== "download-progress" && event.type !== "download-queued") return
     for (const [handle, claim] of this.claims) {
       if (!claim.key || cacheId(claim.key) !== event.id) continue
-      if (claim.resource.state === "ready") continue
+      if (claim.resource?.state === "ready") continue
       if (event.type === "download-progress") {
         this.set(handle, claim, {
           kind: "media",

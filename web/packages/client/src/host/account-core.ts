@@ -1001,14 +1001,21 @@ export class AccountCore implements QueryAccount {
   }
 
   private readonly requestedLastMessages = new Set<string>()
+  /** Of those, the ones the disk is being read for. */
+  private readonly messageReads = new Map<MessageKey, Promise<void>>()
 
   /**
    * A query needs these messages and they are not resident: read them from
    * disk once (a missing row stays missing; no retry loop). A row that was
    * found is forgotten here, so if memory later evicts it (a window trim) the
-   * query that still shows it can read it again.
+   * query that still shows it can read it again. Settles once the disk was read.
    */
-  wantMessages(keys: readonly MessageKey[]) {
+  async wantMessages(keys: readonly MessageKey[]): Promise<void> {
+    this.readWanted(keys)
+    await Promise.all(keys.map((key) => this.messageReads.get(key)))
+  }
+
+  private readWanted(keys: readonly MessageKey[]) {
     const wanted = keys.filter((key) => !this.requestedLastMessages.has(key))
     if (wanted.length === 0 || this.stopping) return
     for (const key of wanted) this.requestedLastMessages.add(key)
@@ -1018,9 +1025,17 @@ export class AccountCore implements QueryAccount {
         if (this.db.get(this.db.ref(DbObjectKind.Message, key)) != null) this.requestedLastMessages.delete(key)
       }
     }
+    const reading = this.db.hydrateObjects(DbObjectKind.Message, wanted)
+    const read = reading.then(
+      () => undefined,
+      () => undefined,
+    )
+    for (const key of wanted) this.messageReads.set(key, read)
+    void read.then(() => {
+      for (const key of wanted) if (this.messageReads.get(key) === read) this.messageReads.delete(key)
+    })
     void this.options.track(
-      this.db
-        .hydrateObjects(DbObjectKind.Message, wanted)
+      reading
         .then(() => this.fetchMissingMessages(wanted))
         .then(forgetFound)
         .catch((error: unknown) => {
