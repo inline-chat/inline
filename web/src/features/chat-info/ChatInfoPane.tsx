@@ -328,7 +328,12 @@ function SettingsPanel(props: { model: ChatInfoModel; extra?: JSX.Element }) {
   const settings = () => props.model.settings.get()
   return (
     <div {...stylex.attrs(styles.panel, styles.settings)}>
-      <SettingRow model={props.model} control="notifications" label="Notifications">
+      <SettingRow
+        model={props.model}
+        control="notifications"
+        label="Notifications"
+        {...(settings().followsParent ? { description: "Default is the same as the parent chat." } : {})}
+      >
         <SegmentedControl<NotificationChoice>
           label="Notifications"
           options={NOTIFICATION_CHOICES}

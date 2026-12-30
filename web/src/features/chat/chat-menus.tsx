@@ -18,7 +18,7 @@ import { canClearHistory } from "./clear-history-rule"
 import type { ConfirmRequest } from "./message-actions"
 import { Nudge, offersNudge } from "./nudge"
 import type { ContentToast } from "./chat-content"
-import { NOTIFICATION_MODES, notificationMode, notificationModeLabel } from "./notification-modes"
+import { defaultFollowsParent, NOTIFICATION_MODES, notificationMode, notificationModeLabel } from "./notification-modes"
 
 /** What the menus act through. Read when an item is chosen. */
 export type ChatMenuActions = {
@@ -67,11 +67,13 @@ export class ChatMenus {
     const { chat, dialog } = this.options
     const { chatId } = chat
     const selected = notificationMode(dialog.get())
+    const followsParent = defaultFollowsParent(this.#chat())
     return NOTIFICATION_MODES.map((mode) => ({
       type: "radio",
       id: mode,
       label: notificationModeLabel(mode),
       checked: selected === mode,
+      ...(mode === "default" && followsParent ? { detail: "Same as the parent chat" } : {}),
       onSelect: () => this.#run({ kind: "setDialogNotifications", chatId, mode }, "change the chat's notifications"),
     }))
   }

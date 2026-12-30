@@ -47,6 +47,7 @@ import {
 import type { ChatInfoTab } from "@inline/view"
 import { actionHandle, chatAvatar, chatTitle, type ActionHandle, type ActionNotice, type AvatarInput, type IntentTracker } from "@inline/view/features"
 import type { MediaSources, OpenMediaInput, RowDownloads } from "../content"
+import { defaultFollowsParent } from "../chat/notification-modes"
 import { PeerLocalTime } from "../chat/peer-local-time"
 import type { MediaVisibility } from "../media/visibility"
 import { createAddPeople, type AddPeopleModel } from "./add-people"
@@ -109,6 +110,8 @@ export type ChatSettings = {
   readonly available: boolean
   readonly isThread: boolean
   readonly notifications: NotificationChoice
+  /** The default is the parent chat's setting. */
+  readonly followsParent: boolean
   readonly following: boolean
   readonly pinned: boolean
   readonly archived: boolean
@@ -432,6 +435,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
         available: row !== undefined,
         isThread: isThread.get(),
         notifications: row?.notificationMode ?? "default",
+        followsParent: defaultFollowsParent(chat.get()),
         following: row?.followMode === "following",
         pinned: row?.pinned ?? false,
         archived: row?.archived ?? false,

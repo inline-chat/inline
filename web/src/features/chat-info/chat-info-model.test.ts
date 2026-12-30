@@ -186,6 +186,15 @@ describe("chat info: participants", () => {
 })
 
 describe("chat info: settings controls", () => {
+  it("knows a thread that notifies as its parent chat does", async () => {
+    const { t, m, stop } = await setup(thread)
+    expect(m.settings.peek().followsParent).toBe(false)
+    t.core.setChat({ ...thread, parentChatId: toChatId("99") })
+    await t.flush()
+    expect(m.settings.peek().followsParent).toBe(true)
+    stop()
+  })
+
   it("posts each control's intent and moves the control in the same task", async () => {
     const archiving: unknown[] = []
     const { t, m, stop } = await setup(thread, { archiving })

@@ -109,6 +109,15 @@ describe("the chat's menu", () => {
     expect(labels(menus.more())).toEqual(["Chat Info", "-", "Rename Chat…", "-", "Pin", "Mark as Unread", "Archive", "-", "Leave Chat…"])
   })
 
+  it("says that a reply thread's Default is the parent chat's setting, and nothing of the sort elsewhere", async () => {
+    const details = (menus: ChatMenus) => menus.notifications().map((entry) => ("detail" in entry ? entry.detail : undefined))
+    const top = await setup({ createdBy: other, spaceId })
+    expect(details(top.menus)).toEqual([undefined, undefined, undefined, undefined])
+    top.t.dispose()
+    const reply = await setup({ createdBy: other, spaceId, parentChatId: toChatId("99"), parentMessageId: "3" as MessageID })
+    expect(details(reply.menus)).toEqual(["Same as the parent chat", undefined, undefined, undefined])
+  })
+
   it("renames, moves, pins and keeps a chat", async () => {
     const row: DialogRow = { kind: "dialog", id: "100" as DialogID, chatId, pinned: false, archived: false, open: true, unreadCount: 0, unreadMark: false }
     const dialog = signal<DialogRow | undefined>(row)

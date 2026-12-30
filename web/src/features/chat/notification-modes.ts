@@ -1,6 +1,6 @@
 /** How a chat notifies: like the account, or its own way (Mac `DialogNotificationSettings`). */
 
-import type { DialogRow } from "@inline/core-protocol"
+import type { ChatRow, DialogRow } from "@inline/core-protocol"
 
 export type NotificationMode = "default" | NonNullable<DialogRow["notificationMode"]>
 
@@ -16,3 +16,6 @@ export const NOTIFICATION_MODES = Object.keys(labels) as readonly NotificationMo
 export const notificationModeLabel = (mode: NotificationMode): string => labels[mode]
 
 export const notificationMode = (dialog: DialogRow | undefined): NotificationMode => dialog?.notificationMode ?? "default"
+
+/** A reply thread without a setting of its own notifies as its parent chat does (`inheritedNotificationMode`). */
+export const defaultFollowsParent = (chat: ChatRow | undefined): boolean => chat?.parentChatId !== undefined
