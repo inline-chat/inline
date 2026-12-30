@@ -742,6 +742,21 @@ describe("notification buttons", () => {
     await c.settle("sendText", { status: "rejected", reason: "storageFull" })
     expect(notice(c)?.body).toBe("Couldn’t send “on it”. Open the chat to try again.")
     expect(c.endpoint.commands("intent").some(({ intent }) => intent.kind === "markRead")).toBe(false)
+    // Opening the chat brings it back: after what its draft holds, as a reply.
+    expect(c.intent("saveDraft").intent).toMatchObject({ chatId: cid(5), text: "on it", unseen: { from: "" } })
+    expect(c.session.drafts.leftReplies.get(cid(5))).toBe(mid(51))
+  })
+
+  it("a click on what the worker could not send puts it in the chat's draft", async () => {
+    const c = await fromBot([])
+    const { notifications } = c.fake.platform
+    if (!notifications.available) throw new Error("no notifications")
+    const data = { kind: "message", chatId: "5", messageId: "51", userId: ME, unsent: "**on** it" }
+    notifications.show({ tag: "left", title: "Deployer", data })
+    c.fake.notifications.click("left")
+    expect(c.intent("saveDraft").intent).toMatchObject({ chatId: cid(5), text: "**on** it", unseen: { from: "" } })
+    expect(c.session.drafts.leftReplies.get(cid(5))).toBe(mid(51))
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId: cid(5), messageId: mid(51) })
   })
 
   it("open the chat with the reply set where the notification has no field", async () => {
@@ -783,13 +798,14 @@ describe("notification buttons", () => {
     expect(c.endpoint.commands("intent")).toEqual([])
   })
 
-  it("leave no notice of a press that ends with the sign-out", async () => {
+  it.each([["bot:yes"], ["reply", "on it"]])("leave no notice of a press that ends with the sign-out: %s", async (id, typed?: string) => {
     const c = await fromBot([button("yes", "Approve")])
-    c.fake.notifications.click(tag(5, 51), "bot:yes")
+    c.fake.notifications.click(tag(5, 51), id, typed)
     c.attachment?.()
     c.session.dispose()
     await c.flush()
     expect(notice(c)).toBeUndefined()
+    expect(c.endpoint.commands("intent").some(({ intent }) => intent.kind === "saveDraft")).toBe(false)
   })
 
   it("leave no notice behind when the page goes", async () => {

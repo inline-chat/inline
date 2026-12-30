@@ -24,7 +24,7 @@ const MAX_LABEL_LENGTH = 64
 /** How long a notification waits to hear whether the user owns its bot, which some buttons need. */
 export const OWNER_WAIT_MS = 2_000
 
-export type ButtonsSession = Pick<AccountSession, "client" | "intents" | "openChat" | "actions"> & {
+export type ButtonsSession = Pick<AccountSession, "client" | "intents" | "openChat" | "actions" | "drafts"> & {
   readonly workspace: Pick<AccountSession["workspace"], "open" | "panes">
 }
 
@@ -113,15 +113,34 @@ export class NotificationButtons {
     const { model, release } = session.openChat(chatId)
     const result = await model.send(text, entities, messageId)
     release()
-    if (result.status === "rejected") return failed(typed)
+    if (result.status === "rejected") {
+      // Signed out meanwhile.
+      if (result.reason === "disposed") return
+      this.keepUnsent(typed, chatId, messageId)
+      return failed(typed)
+    }
     // Answering a message means it was read, as when replying in the chat.
     session.client.intent({ kind: "markRead", chatId, maxId: messageId }).catch(() => undefined)
+  }
+
+  /** A reply that was not sent is in the chat's draft from here on, after what that holds, for whoever opens the chat to try again. */
+  keepUnsent(typed: string, chatId: ChatID, messageId: MessageID): void {
+    const { session } = this.#options
+    const { model, release } = session.openChat(chatId)
+    // Which draft the chat has may not be known here: the core joins the two.
+    void model.saveDraft(typed, undefined, 1, { from: "" })
+    if (!this.#shown(chatId) && !session.drafts.leftReplies.has(chatId)) model.keepLeftReply(messageId)
+    release()
+  }
+
+  #shown(chatId: ChatID): boolean {
+    return chatsInPanes(this.#options.session.workspace.panes.peek()).includes(chatId)
   }
 
   /** Reply where the notification has no field to type in: the chat, with the reply set. */
   #openReply(chatId: ChatID, messageId: MessageID) {
     const { session } = this.#options
-    const shown = chatsInPanes(session.workspace.panes.peek()).includes(chatId)
+    const shown = this.#shown(chatId)
     if (!shown) {
       // For the composer that opens with the chat.
       const { model, release } = session.openChat(chatId)

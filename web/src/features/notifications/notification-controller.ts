@@ -82,7 +82,7 @@ export type CoreRole = "connecting" | "leader" | "follower" | "handoff" | "super
  * `dialogFor` is the session's chat-to-dialog lookup (`ChatRow.dialogId`),
  * the same as `dialogRowOf` below.
  */
-export type NotificationSession = Pick<AccountSession, "userId" | "client" | "chats" | "dialogFor" | "intents" | "openChat" | "actions"> & {
+export type NotificationSession = Pick<AccountSession, "userId" | "client" | "chats" | "dialogFor" | "intents" | "openChat" | "actions" | "drafts"> & {
   readonly workspace: Pick<Workspace, "open"> & {
     readonly panes: ReadSignal<readonly PaneState[]>
     readonly focusedDestination: ReadSignal<Destination>
@@ -148,6 +148,8 @@ export type MessageNotificationData = {
   readonly messageId: string
   /** The recipient, as the Mac's `recipientUserId`: a click never acts for another account. */
   readonly userId: string
+  /** A typed reply that no window was left to send (`src/sw/notification-clicks.ts`). */
+  readonly unsent?: string
 }
 
 const isMessageData = (data: NotificationData): data is MessageNotificationData =>
@@ -498,7 +500,10 @@ export const createNotificationController = (options: NotificationControllerOpti
         const messageId = data.messageId as MessageID
         forget(tag)
         if (press) buttons.press(press, chatId, messageId)
-        else session.workspace.open({ kind: "message", chatId, messageId })
+        else {
+          if (data.unsent !== undefined) buttons.keepUnsent(data.unsent, chatId, messageId)
+          session.workspace.open({ kind: "message", chatId, messageId })
+        }
         return true
       }),
     )

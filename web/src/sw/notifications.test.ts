@@ -161,11 +161,16 @@ describe("notifications through the worker", () => {
     expect(browser.opened).toEqual([])
     const notice = browser.notifications.get("chat_5_message_51.notice")!
     expect(notice.options.body).toBe("Couldn’t send “on it”. Open the chat to try again.")
-    // The next page leaves it; a click opens the chat.
+    // The next page leaves it; a click opens the chat. It is the only copy, so it stays until a window has it.
     await notifierIn(await browser.openWindow("/"), build.buildId, false)
     expect(browser.notifications.size).toBe(1)
     await browser.clickNotification("chat_5_message_51.notice")
     expect(browser.opened).toEqual(["/c/5/m/51"])
+    expect([...browser.notifications].map(([key, { options: { body } }]) => [key, body])).toEqual([["chat_5_message_51.notice", notice.options.body]])
+    const { clicks } = await notifierIn(await browser.openWindow("/c/5"), build.buildId)
+    await browser.clickNotification("chat_5_message_51.notice")
+    expect(clicks).toEqual([{ tag: "chat_5_message_51.notice", data: { chatId: "5", unsent: "on it" } }])
+    expect(browser.notifications.size).toBe(0)
   })
 
   it("closes one that is still on its way to the screen", async () => {

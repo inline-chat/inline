@@ -88,14 +88,17 @@ export const handleNotificationClicks = (scope: ServiceWorkerScopeLike): Notific
       return
     }
     // Nobody is there to send it. The text stays where it can be read, not in an address.
-    if (press?.reply !== undefined) return keepReply(shown, press.reply)
+    if (press?.reply !== undefined) return keepReply(shown, `${shown.click.tag}.notice`, press.reply)
     const url = new URL(shown.url, scope.location.origin)
     if (url.origin === scope.location.origin) await scope.clients.openWindow(url.href)
+    // The new window knows nothing of it. A click once that is up puts it in the chat's draft.
+    const { tag, data } = shown.click
+    if (typeof data.unsent === "string") await keepReply(shown, tag, data.unsent)
   }
 
-  const keepReply = (shown: ShownNotification, reply: string): Promise<void> => {
-    const tag = `${shown.click.tag}.notice`
-    const data: ShownNotification = { ...shown, id: `${shown.id}.notice`, owner: "", actions: [], click: { ...shown.click, tag } }
+  const keepReply = (shown: ShownNotification, tag: string, reply: string): Promise<void> => {
+    const click = { ...shown.click, tag, data: { ...shown.click.data, unsent: reply } }
+    const data: ShownNotification = { ...shown, id: `${shown.id}.notice`, owner: "", actions: [], click }
     return scope.registration.showNotification(shown.click.title, {
       tag,
       body: `Couldn’t send “${reply}”. Open the chat to try again.`,
