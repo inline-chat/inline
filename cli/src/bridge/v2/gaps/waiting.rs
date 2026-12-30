@@ -114,6 +114,23 @@ async fn queued_messages_run_one_by_one_after_a_stop() {
     }
 }
 
+/// Codex takes nothing in while it shortens its history, and would keep what
+/// is in its own queue there after a Stop.
+#[tokio::test]
+async fn what_a_turn_cannot_take_waits_here_and_runs_after_a_stop() {
+    let (backend, posted, harness, ledger, _stop, _cleanup) = turn_running(true).await;
+    harness.session.takes_nothing.store(true, Ordering::SeqCst);
+    backend.push_event_batch(vec![typed(9, 801, "and the tests")]);
+    until(|| state_of(&ledger, 801) == Some(InputState::Pending)).await;
+    assert_eq!(texts(&harness).len(), 1);
+    // Its sender sees that it waits.
+    until(|| posted.lock().unwrap().containing("Queued: ") == 1).await;
+    backend.push_event_batch(vec![command(802, "/stop")]);
+    until(|| harness.session.stops.lock().unwrap().len() == 1).await;
+    finish(&harness, Interrupted);
+    until(|| texts(&harness) == ["start", "and the tests"]).await;
+}
+
 /// A waiting message edited into a command is that command, once.
 #[tokio::test]
 async fn a_waiting_message_edited_into_a_command_does_not_also_run() {

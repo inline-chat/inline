@@ -3128,6 +3128,7 @@ impl Actor {
         } else {
             Vec::new()
         };
+        let without_reports = (!reports.is_empty()).then(|| input.content.clone());
         if !reports.is_empty() {
             let texts: Vec<&str> = reports.iter().map(|report| report.text.as_str()).collect();
             let context =
@@ -3187,18 +3188,24 @@ impl Actor {
                 expected_turn: active.clone(),
                 priority: SteerPriority::Next,
             };
-            if queued || !takes_mid_turn(&session, &input.delivery) {
+            let waits = queued || !takes_mid_turn(&session, &input.delivery);
+            if !waits {
+                result = session.send(input.clone()).await;
+            }
+            // Codex takes nothing into a review or while it shortens its
+            // history.
+            if waits || matches!(result, Err(SendError::Busy { .. })) {
                 // A turn started first: this waits for it, ahead of the rest,
-                // and keeps the context it already took.
+                // and keeps the context it already took. The reports wait by
+                // themselves.
                 self.return_reports(reports);
                 if let Some((kept, _, _)) = self.inputs.get_mut(&pending.id) {
-                    kept.content = input.content.clone();
+                    kept.content = without_reports.unwrap_or_else(|| input.content.clone());
                 }
                 self.hold_input(&pending.id, message_id, true, !was_held && !queued)
                     .await;
                 return;
             }
-            result = session.send(input.clone()).await;
         } else if let Err(SendError::TurnMismatch { active: None }) = &result {
             input.delivery = Delivery::Turn;
             result = session.send(input.clone()).await;

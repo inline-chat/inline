@@ -132,6 +132,8 @@ struct FakeSession {
     /// Like Claude, says that a turn runs only after it took its input: the
     /// test starts it with `turn_started`.
     starts_later: std::sync::atomic::AtomicBool,
+    /// Its running turn takes nothing in, as when Codex shortens its history.
+    takes_nothing: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSession {
@@ -140,6 +142,9 @@ impl FakeSession {
         let mut live = self.live.lock().unwrap();
         let disposition = match (&input.delivery, live.clone()) {
             (Delivery::Turn, Some(active)) => return Err(SendError::Busy { active }),
+            (_, Some(active)) if self.takes_nothing.load(Ordering::SeqCst) => {
+                return Err(SendError::Busy { active });
+            }
             (Delivery::Turn, None) => {
                 let turn = TurnId::new(format!("turn-{n}")).unwrap();
                 if !self.starts_later.load(Ordering::SeqCst) {
@@ -813,6 +818,7 @@ fn session_fixture_on(
         ops: Mutex::new(Vec::new()),
         responses: Mutex::new(Vec::new()),
         starts_later: Default::default(),
+        takes_nothing: Default::default(),
     });
     let harness = Arc::new(FakeHarness {
         session,
