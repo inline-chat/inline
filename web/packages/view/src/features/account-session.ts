@@ -294,7 +294,7 @@ export class AccountSession {
     this.client = this.#connection.client
     // Before any subscription, so no result or dialog row is missed.
     this.intents = new IntentTracker({ core: this.core, store: this.client.store })
-    this.drafts = new DraftSaves(this.client)
+    this.drafts = new DraftSaves(this.client, options.clock)
 
     this.core.post({ kind: "session", action: "start", session: { userId: options.userId, token: options.token } })
 
@@ -605,7 +605,9 @@ export class AccountSession {
 
   /** Save what is kept across reloads now (the app calls it on `pagehide`). */
   flush(): void {
-    if (!this.#disposed) this.#workspaceStore?.save(this.workspace)
+    if (this.#disposed) return
+    this.#workspaceStore?.save(this.workspace)
+    this.drafts.flush()
   }
 
   /**

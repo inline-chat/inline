@@ -40,6 +40,7 @@ import { registerFindCommands } from "../features/find/commands"
 import { selectedContent, toClip } from "../features/chat/clipboard"
 import { chatSelectionText } from "../features/find/selection"
 import type { ComposerModel } from "../features/composer/model"
+import type { NewThreadKeeping } from "../features/new-thread/new-thread"
 import { type HeldTyping, holdTyping } from "../features/composer/hold-typing"
 import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
@@ -119,7 +120,7 @@ const readLayout = (raw: string | null | undefined): Partial<SplitViewState> | u
 }
 
 export type ShellModelOptions = {
-  readonly runtime: Pick<AppRuntime, "attachShell" | "storage">
+  readonly runtime: Pick<AppRuntime, "attachShell" | "storage"> & Partial<Pick<AppRuntime, "keptComposers" | "unsavedWork">>
   readonly session: AccountSession
   /** Schedules work for the next frame (after a collapsed sidebar is shown again). */
   readonly nextFrame?: (fn: () => void) => void
@@ -558,10 +559,15 @@ export class ShellModel {
   /**
    * The forms of New Thread and Create a Space (`PageForms`, from the account
    * panes' chunk), made when one first opens: they outlive their panes, and
-   * end with the session.
+   * end with the session. `keeping`: where the New Thread page outlives the window.
    */
-  pageForms<T extends { readonly unsaved: boolean; dispose(): void }>(create: () => T): T {
-    if (!this.#pageForms) this.#pageForms = create()
+  pageForms<T extends { readonly unsaved: boolean; dispose(): void }>(create: (keeping: NewThreadKeeping | undefined) => T): T {
+    if (!this.#pageForms) {
+      const { keptComposers: kept, unsavedWork } = this.#options.runtime
+      this.#pageForms = create(
+        kept && unsavedWork && { read: () => kept.readNewThread(), write: (state) => kept.writeNewThread(state), onFlush: (flush) => unsavedWork.onFlush(flush) },
+      )
+    }
     return this.#pageForms as T
   }
 

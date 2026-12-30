@@ -17,7 +17,7 @@ import type { ShellModel } from "./shell-model"
 
 export function AccountPaneBody(props: { services: AppServices; shell: ShellModel; paneId: PaneId; destination: Destination }) {
   const session = () => props.shell.session
-  const forms = () => props.shell.pageForms(() => new PageForms(session()))
+  const forms = () => props.shell.pageForms((keeping) => new PageForms(session(), keeping))
   const copyText = (text: string) => {
     void Promise.resolve(props.services.copyText(text)).then((copied) => {
       if (copied !== false) props.shell.toasts.show({ title: "Copied" })

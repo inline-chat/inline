@@ -34,7 +34,7 @@ export function SettingsBody(props: { services: AppServices; shell: ShellModel; 
   const devices = createModel(() => new DeviceList(session))
   const bots = createModel(() => new BotList(session))
   const sections = {
-    profile: () => <ProfileEditor session={session} draft={shell.pageForms(() => new PageForms(session)).profile} />,
+    profile: () => <ProfileEditor session={session} draft={shell.pageForms((keeping) => new PageForms(session, keeping)).profile} />,
     otherDevices: () => <OtherDevices session={session} list={devices} />,
     bots: () => <BotsSection session={session} list={bots} />,
     notificationMode: () => <NotificationModePicker session={session} />,

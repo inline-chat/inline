@@ -59,6 +59,7 @@ import {
   type SaveResult,
 } from "./boot-snapshot"
 import type { BootMetrics } from "./perf"
+import { KeptComposers, eraseKeptComposers } from "./kept-composers"
 import { KeptTextStore, eraseKeptText } from "./kept-text"
 import { UnsavedWork } from "./unsaved-work"
 
@@ -193,6 +194,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   readonly app: AppModel<S>
   readonly metrics: BootMetrics
   readonly unsavedWork = new UnsavedWork()
+  /** What the session's composers hold besides their drafts, on the device. */
+  keptComposers: KeptComposers | undefined
   /** The link role of the current account's core connection, where the connector reports one. */
   readonly role: ReadSignal<CoreRole | undefined>
   readonly signedOutReason: ReadSignal<SignedOutReason | undefined>
@@ -248,7 +251,10 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     if (initial && known.hasHydrated && !(known.token && known.currentUserId === initial.user)) {
       eraseBootSnapshot(options.storage)
       // A session that cannot be read right now may be back at the next start.
-      if (known.status !== "storageUnavailable") eraseKeptText(options.storage)
+      if (known.status !== "storageUnavailable") {
+        eraseKeptText(options.storage)
+        eraseKeptComposers(options.storage)
+      }
       this.#bootSnapshot.set("discarded")
     } else if (initial) {
       this.#pendingSnapshot = initial
@@ -500,7 +506,10 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     // The app model got the same answer first and has ended the session.
     this.#bootSnapshot.set("discarded")
     eraseBootSnapshot(this.#options.storage)
-    if (state.status !== "storageUnavailable") eraseKeptText(this.#options.storage)
+    if (state.status !== "storageUnavailable") {
+      eraseKeptText(this.#options.storage)
+      this.#eraseComposers()
+    }
   }
 
   async #erase(userId: UserID): Promise<void> {
@@ -512,7 +521,14 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     // Message text, names and the sidebar: erased on every end of an account.
     eraseBootSnapshot(this.#options.storage)
     eraseKeptText(this.#options.storage)
+    this.#eraseComposers()
     await this.#options.eraseAccountData?.(userId)
+  }
+
+  /** Also ends the ended session's own: its composers may still be closing. */
+  #eraseComposers(): void {
+    this.keptComposers?.erase()
+    eraseKeptComposers(this.#options.storage)
   }
 
   #wireSession(session: AccountSession): Dispose {
@@ -526,6 +542,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       // An auth store that had already answered (the demo) confirms now.
       this.#confirmProvisional()
     }
+    this.keptComposers = new KeptComposers(this.#options.storage, session.userId)
+    session.drafts.keepIn(this.keptComposers)
     const keptText = new KeptTextStore(session, this.#options.storage)
     const resumed = keptText.resume()
     if (resumed > 0) log?.info("kept text sent again", { items: resumed })

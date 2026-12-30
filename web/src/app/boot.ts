@@ -40,6 +40,7 @@ import { connectAccount } from "../core/connect"
 import { createPermissionPrompt, type PermissionPrompt } from "../features/notifications/permission"
 import { PreferencesStore } from "../features/settings/preferences"
 import { readBootSnapshot } from "./boot-snapshot"
+import { eraseKeptComposers } from "./kept-composers"
 import { eraseKeptText } from "./kept-text"
 import { buildDiagnostics } from "./diagnostics"
 import { eraseAccountEmoji } from "./emoji-storage"
@@ -113,7 +114,10 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       return false
     }
   })()
-  if (signedOut) eraseKeptText(browserStorage)
+  if (signedOut) {
+    eraseKeptText(browserStorage)
+    eraseKeptComposers(browserStorage)
+  }
   const snapshotRead = readBootSnapshot(browserStorage, {
     signedOut: () => signedOut,
     now: () => performance.now(),

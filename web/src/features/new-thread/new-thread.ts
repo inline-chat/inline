@@ -3,15 +3,16 @@
  * on the Mac. Its name comes from the message until somebody names it.
  *
  * One per session. The panes that show it (the start page and `/new`) come
- * and go and share what was typed and picked, so leaving loses nothing.
+ * and go and share what was typed and picked, so leaving loses nothing; with
+ * `keeping`, neither does a reload (the Mac's `NewThreadComposeDraftStore`).
  */
 
-import { createChatText, prepareOutgoingText, type SendOutcome, type SendRequest } from "@inline/composer"
+import { createChatText, prepareOutgoingText, type ComposerController, type SendOutcome, type SendRequest } from "@inline/composer"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
-import { batch, computed, signal, type Dispose, type ReadSignal } from "@inline/reactive"
+import { batch, computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { actionHandle, type AccountSession } from "@inline/view/features"
 import { SpacesList } from "../account-panes/form-model"
-import { createAddPeople, type AddPeopleModel } from "../chat-info/add-people"
+import { createAddPeople, type AddCandidate, type AddPeopleModel } from "../chat-info/add-people"
 import { MAX_MESSAGE_LENGTH } from "../chat/chat-composer"
 import type { ComposerModelOptions } from "../composer/model"
 
@@ -19,6 +20,26 @@ import type { ComposerModelOptions } from "../composer/model"
 export const placeholderTitle = (text: string): string => [...text.replace(/\s+/g, " ").trim()].slice(0, 60).join("") || "Message"
 
 type Draft = NonNullable<ComposerModelOptions["initial"]>
+
+/** What is on the page, for the next start. */
+export type KeptNewThread = {
+  readonly text: string
+  readonly entities?: Draft["entities"]
+  readonly where?: SpaceID
+  readonly people: readonly Pick<AddCandidate, "userId" | "name" | "username" | "avatar">[]
+}
+
+/** Where it is kept past the page (`KeptComposers`). */
+export type NewThreadKeeping = {
+  read(): KeptNewThread | undefined
+  /** False when it could not be kept. */
+  write(state: KeptNewThread | undefined): boolean
+  /** Call this when the page may be going away. */
+  onFlush(flush: () => void): Dispose
+}
+
+/** How long after the last change the page is written. */
+const KEEP_AFTER_MS = 300
 
 export class NewThread {
   readonly spaces: SpacesList
@@ -35,10 +56,18 @@ export class NewThread {
   #openedFor: SpaceID | undefined
   /** The space came from where the page was opened, not from a choice made on it. */
   #given = false
-  readonly #stopOpened: Dispose
+  readonly #disposers: Dispose[] = []
+  readonly #composers = new Set<Pick<ComposerController, "flushDraft">>()
   #sending = 0
+  /** The page as last read or written, and whether that is on the device. */
+  #known = ""
+  #keptHere = false
+  #timer: ReturnType<typeof setTimeout> | undefined
 
-  constructor(private readonly session: AccountSession) {
+  constructor(
+    private readonly session: AccountSession,
+    private readonly keeping?: NewThreadKeeping,
+  ) {
     this.spaces = new SpacesList(session)
     this.where = computed(() => {
       const chosen = this.#where.get()
@@ -54,13 +83,81 @@ export class NewThread {
       embedded: true,
     })
     this.people.open()
+    if (keeping) this.#restore(keeping)
     // Not for a return to the page, by Back or to its pane: that keeps the choice.
-    this.#stopOpened = session.workspace.onOpened(({ paneId }) => {
-      const destination = session.workspace.currentEntry(paneId)?.destination
-      if (destination?.kind !== "newThread") return
-      if (destination.spaceId !== undefined) this.#give(destination.spaceId)
-      else if (this.#given) this.#give(undefined)
-    })
+    this.#disposers.push(
+      session.workspace.onOpened(({ paneId }) => {
+        const destination = session.workspace.currentEntry(paneId)?.destination
+        if (destination?.kind !== "newThread") return
+        if (destination.spaceId !== undefined) this.#give(destination.spaceId)
+        else if (this.#given) this.#give(undefined)
+      }),
+    )
+  }
+
+  #restore(keeping: NewThreadKeeping): void {
+    const kept = keeping.read()
+    if (kept) {
+      if (kept.text.trim() !== "") this.#draft = { text: kept.text, ...(kept.entities ? { entities: kept.entities } : {}), revision: 1 }
+      if (kept.where !== undefined) this.#where.set(kept.where)
+      this.people.restore(kept.people)
+      this.#known = JSON.stringify(kept)
+      this.#keptHere = true
+    }
+    this.#disposers.push(
+      effect(() => {
+        this.where.get()
+        this.people.pickedPeople.get()
+        untracked(() => this.#changed())
+      }),
+      keeping.onFlush(() => {
+        for (const composer of this.#composers) composer.flushDraft()
+        this.#keep()
+      }),
+    )
+  }
+
+  /** A pane's composer: the last keystrokes are its own until it saves them. */
+  follow(composer: Pick<ComposerController, "flushDraft">): Dispose {
+    this.#composers.add(composer)
+    return () => this.#composers.delete(composer)
+  }
+
+  #changed(): void {
+    if (!this.keeping) return
+    this.#keptHere = false
+    clearTimeout(this.#timer)
+    this.#timer = setTimeout(() => this.#keep(), KEEP_AFTER_MS)
+  }
+
+  /** Write the page if it changed. One on its way stays as it was: it is done with, or it comes back, with the answer. */
+  #keep(): void {
+    clearTimeout(this.#timer)
+    if (!this.keeping || this.#sending > 0) return
+    const people = this.people.pickedPeople.peek()
+    const where = this.where.peek()
+    const state: KeptNewThread | undefined =
+      this.#draft || people.length > 0
+        ? {
+            text: this.#draft?.text ?? "",
+            ...(this.#draft?.entities?.length ? { entities: this.#draft.entities } : {}),
+            ...(where !== undefined ? { where } : {}),
+            people: people.map(({ userId, name, username, avatar }) => ({
+              userId,
+              name,
+              ...(username ? { username } : {}),
+              avatar: { name: avatar.name, seed: avatar.seed },
+            })),
+          }
+        : undefined
+    const text = state ? JSON.stringify(state) : ""
+    if (text === this.#known) {
+      this.#keptHere = true
+      return
+    }
+    // Another tab's page has been kept over this one: that is not this one's to take away.
+    if (!state && JSON.stringify(this.keeping.read()) !== this.#known) this.#known = ""
+    else if ((this.#keptHere = this.keeping.write(state))) this.#known = text
   }
 
   choose(spaceId: SpaceID | undefined): void {
@@ -91,6 +188,7 @@ export class NewThread {
       ...(this.#draft ? { initial: this.#draft } : {}),
       saveDraft: (text, entities, revision) => {
         this.#draft = text.trim() === "" ? undefined : { text, entities, revision }
+        this.#changed()
       },
       send: async (request) => {
         const { where } = this
@@ -104,8 +202,10 @@ export class NewThread {
           this.#draft ??= words
           // Opened for another space meanwhile: the words come back with the place they were meant for.
           if (where.peek() !== from) this.choose(from)
+          this.#keep()
           return sent
         }
+        this.#keep()
         onMade(sent)
         return { status: "accepted" }
       },
@@ -114,7 +214,7 @@ export class NewThread {
 
   /** Something here that only this window has. */
   get unsaved(): boolean {
-    return this.#draft !== undefined || this.#sending > 0 || this.people.pickedIds.peek().length > 0
+    return this.#sending > 0 || (!this.#keptHere && (this.#draft !== undefined || this.people.pickedIds.peek().length > 0))
   }
 
   async #send(request: SendRequest): Promise<ChatID | Extract<SendOutcome, { status: "rejected" }>> {
@@ -165,7 +265,9 @@ export class NewThread {
   }
 
   dispose(): void {
-    this.#stopOpened()
+    this.#keep()
+    clearTimeout(this.#timer)
+    for (const dispose of this.#disposers.splice(0)) dispose()
     this.people.dispose()
     this.spaces.dispose()
   }

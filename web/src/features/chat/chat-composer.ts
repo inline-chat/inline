@@ -6,7 +6,7 @@
  * check and the `pagehide` flush. Framework-free; the pane view creates it
  * with `createModel` per chat, and disposing it flushes the pending draft and
  * leaves an unfinished edit and the reply target with the session, for the
- * composer that shows the chat next.
+ * composer that shows the chat next, also after a reload (`DraftSaves`).
  *
  * Also, when given: `@` suggestions (`suggest`, from `ChatMentions`), the
  * check after a send with mentions (`onAccepted`), this user's
@@ -21,9 +21,9 @@ import { rowKey, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { messagePreview, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID } from "@inline/ids"
 import { pageVoiceEnv, voiceMimeType } from "@inline/platform"
-import type { Dispose, ReadSignal } from "@inline/reactive"
+import { effect, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
-import { receivedMessageKey, type ComposerSendRequest } from "@inline/view/features"
+import { receivedMessageKey, type ComposerSendRequest, type UnfinishedEdit } from "@inline/view/features"
 import { editOf } from "./message-actions"
 import { followUploadActivity, withAttachments, type AttachmentSendRequest, type ComposerAttachments } from "../composer/attachments"
 import type { SuggestFn } from "../composer/autocomplete"
@@ -93,6 +93,7 @@ const chatTextOf = ({ drafts, chatId }: OpenChat): ChatText => {
 
 export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const { chat } = deps
+  chat.drafts.recall(chat.chatId)
   const chatText = chatTextOf(chat)
   const initial = chat.initialDraft()
   const peekRow = deps.peekRow
@@ -184,7 +185,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       // Refused after the chat was left: nothing on screen holds the text.
       if (outcome.status !== "accepted" && closed) {
         if (request.edit) {
-          chat.model.keepUnfinishedEdit({ messageId: request.edit.messageId, text: request.text, entities: request.entities })
+          chat.model.keepUnfinishedEdit({ ...request.edit, text: request.text, entities: request.entities })
         } else if (request.replyTo && chatText.shown.length === 0 && !leftReplies.has(chat.chatId)) {
           // The text becomes the draft again. A composer that shows the chat takes both back itself (`ChatText`).
           chat.model.keepLeftReply(request.replyTo.messageId)
@@ -213,8 +214,9 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   ]
   const unfinished = chat.model.takeUnfinishedEdit()
   if (unfinished) {
-    const row = chat.model.messageRow(unfinished.messageId)
-    const [target, content] = row ? editOf(row, unfinished.messageId) : [{ messageId: unfinished.messageId }, null]
+    const { messageId, mayBeEmpty } = unfinished
+    const row = chat.model.messageRow(messageId)
+    const [target, content] = row ? editOf(row, messageId) : [{ messageId, ...(mayBeEmpty ? { mayBeEmpty } : {}) }, null]
     model.composer.startEdit(target, unfinished, content)
   }
   // Behind an edit, it waits with the draft. A message deleted
@@ -222,19 +224,39 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const replyTo = leftReplies.get(chat.chatId)
   leftReplies.delete(chat.chatId)
   if (replyTo) model.composer.setReply({ messageId: replyTo })
+  const { editing, doc, sending, reply } = model.composer
+  const unfinishedEdit = (): UnfinishedEdit | undefined => {
+    const edit = editing.peek()
+    if (!edit) return undefined
+    const { text, entities } = doc.peek()
+    return { ...edit, text, entities }
+  }
+  // Not a reply on its way with files: the send keeps it if it is refused.
+  const waitingReply = (): MessageID | undefined => (editing.peek() || !sending.peek() ? reply.peek()?.messageId : undefined)
+  // On the device from here on, for a page that closes with the chat open.
+  const held = chat.drafts.hold(chat.chatId, () => {
+    const edit = unfinishedEdit()
+    const replyTo = waitingReply()
+    return { ...(edit ? { edit } : {}), ...(replyTo ? { reply: replyTo } : {}) }
+  })
+  disposers.push(
+    held.release,
+    effect(() => {
+      if (editing.get()) doc.get()
+      reply.get()
+      sending.get()
+      silent.get()
+      untracked(held.changed)
+    }),
+  )
   return {
     model,
     dispose: () => {
       closed = true
-      const { editing, doc, sending, reply } = model.composer
-      const edit = editing.peek()
-      if (edit) {
-        const { text, entities } = doc.peek()
-        chat.model.keepUnfinishedEdit({ messageId: edit.messageId, text, entities })
-      }
-      // Not one on its way with files: the send keeps it if it is refused.
-      const replyTo = reply.peek()
-      if (replyTo && (edit || !sending.peek())) chat.model.keepLeftReply(replyTo.messageId)
+      const edit = unfinishedEdit()
+      if (edit) chat.model.keepUnfinishedEdit(edit)
+      const replyTo = waitingReply()
+      if (replyTo) chat.model.keepLeftReply(replyTo)
       for (const dispose of disposers.splice(0).reverse()) dispose()
       model.dispose()
     },

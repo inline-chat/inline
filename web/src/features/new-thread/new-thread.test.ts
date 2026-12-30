@@ -4,7 +4,7 @@ import { chatId, spaceId, userId } from "@inline/ids"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
-import { NewThread, placeholderTitle } from "./new-thread"
+import { NewThread, placeholderTitle, type KeptNewThread } from "./new-thread"
 
 const space = (id: string) => ({ kind: "space" as const, id: spaceId(id), name: `Space ${id}` })
 let h: TestHarness
@@ -241,4 +241,85 @@ it("names the thread after its message, on one line", () => {
   expect(placeholderTitle("  a\n\n b ")).toBe("a b")
   expect(placeholderTitle("👋".repeat(70))).toBe("👋".repeat(60))
   expect(placeholderTitle("\n")).toBe("Message")
+})
+
+describe("New Thread after a reload", () => {
+  /** The device, and a page that is closed and opened again. */
+  const device = () => {
+    let kept: string | undefined
+    const flushes = new Set<() => void>()
+    const keeping = {
+      read: () => (kept ? (JSON.parse(kept) as KeptNewThread) : undefined),
+      write: (state: KeptNewThread | undefined) => {
+        kept = state && JSON.stringify(state)
+        return true
+      },
+      onFlush: (flush: () => void) => {
+        flushes.add(flush)
+        return () => flushes.delete(flush)
+      },
+    }
+    const open = () => {
+      thread.dispose()
+      thread = new NewThread(session, keeping)
+      const composer = pane()
+      thread.follow(composer)
+      return composer
+    }
+    return { open, hide: () => flushes.forEach((flush) => flush()), kept: () => kept, write: keeping.write }
+  }
+
+  it("has the text, the people and the space again, and nothing once it is sent", async () => {
+    const page = device()
+    h.core.setUsers([{ kind: "user", id: userId("2"), firstName: "Sara" }])
+    const sara = h.client.subscribe({ kind: "user", userId: userId("2") })
+    const first = page.open()
+    first.insertText("Launch")
+    thread.people.toggle(userId("2"))
+    await h.flush()
+    expect(thread.unsaved).toBe(true)
+    page.hide()
+    expect(thread.unsaved).toBe(false)
+    // Found by a search, she is not on the device at the next start.
+    sara.unsubscribe()
+    const next = page.open()
+    expect([next.doc.peek().text, thread.people.pickedIds.peek(), thread.people.pickedPeople.peek().map((person) => person.name)]).toEqual(["Launch", ["2"], ["Sara"]])
+    await finish(next.send())
+    expect(h.core.intentsOf("createThread")).toMatchObject([{ participantIds: ["2"] }])
+    expect(page.kept()).toBeUndefined()
+
+    h.core.setSpaces([space("7")])
+    await h.flush()
+    thread.choose(spaceId("7"))
+    next.insertText("For everyone")
+    page.hide()
+    page.open()
+    expect(thread.where.peek()).toBe("7")
+  })
+
+  it("keeps the words of a message on its way until it is made", async () => {
+    const page = device()
+    h.core.threadId = undefined
+    const composer = page.open()
+    composer.insertText("Launch")
+    page.hide()
+    const sent = composer.send()
+    await h.flush()
+    page.hide()
+    expect(page.kept()).toContain("Launch")
+    await answer({ status: "confirmed", created: { chatId: chatId("9") } })
+    await finish(sent)
+    expect(page.kept()).toBeUndefined()
+  })
+
+  it("takes nothing away that another tab has written since", async () => {
+    const page = device()
+    const composer = page.open()
+    composer.insertText("Launch")
+    page.hide()
+    page.write({ text: "Written elsewhere", people: [] })
+    await finish(composer.send())
+    page.hide()
+    expect(page.kept()).toContain("Written elsewhere")
+  })
 })

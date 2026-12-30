@@ -81,6 +81,8 @@ export const createAddPeople = (options: AddPeopleOptions) => {
   const searched = signal<readonly UserRow[]>([])
   /** Everyone the search has shown, so a pick keeps its chip after the next query. */
   const seen = new Map<UserID, UserRow>()
+  /** People picked on an earlier page, who may not be on the device. */
+  const restored = new Map<UserID, AddCandidate>()
   const searching = signal(false)
   const searchFailed = signal(false)
   let search: { query: string; handle: SubscriptionHandle; stop: Dispose } | undefined
@@ -131,7 +133,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     const stored = store.row("user", userId).get()
     // A person found by the server search may not be on the device.
     const user = stored?.kind === "user" ? stored : seen.get(userId)
-    if (user?.kind !== "user") return undefined
+    if (user?.kind !== "user") return restored.get(userId)
     const name = userDisplayName(user)
     const username = user.username?.trim().replace(/^@+/, "") || undefined
     const previous = candidateCache.get(userId)
@@ -314,6 +316,11 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     close,
     setQuery: (value: string) => query.set(value),
     toggle,
+    /** Pick these again, as an earlier page had them. */
+    restore: (people: readonly AddCandidate[]) => {
+      for (const person of people) restored.set(person.userId, person)
+      picked.set(people.map((person) => person.userId))
+    },
     handleKey,
     submit,
     dispose: () => {

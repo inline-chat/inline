@@ -47,12 +47,14 @@ export function NewThreadPane(props: NewThreadPaneProps) {
       }),
     })
     const unregister = register(model)
+    const unfollow = thread.follow(model.composer)
     return {
       model,
       dispose: () => {
         here = false
         unregister()
         model.dispose()
+        unfollow()
       },
     }
   })
