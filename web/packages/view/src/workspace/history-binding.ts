@@ -107,7 +107,7 @@ export type HistoryBindingOptions = {
   readonly closeOnTop?: () => boolean
 }
 
-/** Stamps kept in `memory`: the newest ones. */
+/** Stamps kept in `memory`: the newest ones, and the current one last. */
 const REMEMBERED_STAMPS = 200
 
 /** How long an in-app Back or Forward waits for the browser's `popstate` before writing again. */
@@ -156,14 +156,20 @@ export const bindWorkspaceToHistory = (
           lastSeq = Math.max(lastSeq, stamp.seq)
         }
       }
+      // An address opened in the tab (not a reload) took the place of what was ahead of the entry it was on.
+      const last = readStamp({ inline: saved.at(-1) })
+      if (last?.ws === workspaceId && readStamp(history.current().state)?.ws !== workspaceId) {
+        for (const seq of Array.from(known.keys())) if (seq > last.seq) known.delete(seq)
+      }
     }
   }
+  /** The browser is on the entry of `stamp`, which is kept last. */
   const remember = (stamp: HistoryStamp) => {
     known.set(stamp.seq, stamp)
     if (!options.memory) return
     const stamps = [...known.values()].sort((left, right) => left.seq - right.seq).slice(-REMEMBERED_STAMPS)
     try {
-      options.memory.write(stamps)
+      options.memory.write([...stamps.filter(({ seq }) => seq !== stamp.seq), stamp])
     } catch {
       // Storage full or unavailable: Back after a reload falls back to moving the pane.
     }

@@ -416,6 +416,31 @@ describe("after a reload", () => {
   })
 })
 
+describe("an address opened in the tab after going back", () => {
+  test("in-app Back counts no entries the browser dropped, so it stays in the app", () => {
+    const history = createMemoryHistory("https://elsewhere")
+    let clock = 1000
+    let stored: unknown
+    const memory = { read: () => stored, write: (value: unknown) => void (stored = value) }
+    history.push("/", null)
+    const first = new Workspace({ createId: () => "ws" })
+    const before = bindWorkspaceToHistory(first, history, { now: () => clock++, memory })
+    first.open(chat("1"))
+    first.open(chat("2"))
+    history.go(-2)
+    const saved = serializeWorkspace(first)
+    before.dispose()
+
+    // A link from outside loads the page again; what was ahead is gone.
+    history.push("/c/5", null)
+    const workspace = restoreWorkspace(saved)
+    const binding = bindWorkspaceToHistory(workspace, history, { now: () => clock++, memory })
+    const list = workspace.focusedPane.peek().entries.find(({ destination }) => destination.kind === "empty")!
+    expect(binding.backTo(list.id)).toBe(true)
+    expect([workspace.focusedDestination.peek(), history.current().path, history.index()]).toEqual([{ kind: "empty" }, "/", 1])
+  })
+})
+
 describe("back over several entries at once", () => {
   const settings = (page?: "data" | "privacy"): Destination => (page ? { kind: "settings", page } : { kind: "settings" })
 
