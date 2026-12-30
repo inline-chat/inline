@@ -7861,6 +7861,11 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
             unreachable!("ACP providers and Pi have capability-limited help above")
         }
     };
+    let context = if vocabulary == Vocabulary::Claude {
+        "/compact, /clear · shrink or reset the session's context"
+    } else {
+        "/compact · shrink the session's context"
+    };
     let sessions = match vocabulary {
         Vocabulary::Codex | Vocabulary::Claude => {
             "/sessions [words] · open a session from this machine here, with its whole conversation (or paste its link or id)\n"
@@ -7873,7 +7878,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
          /model, /reasoning, /permissions · change them for this thread\n\
          /stop · stop the current turn\n\
          /queue <message> · run it after the current turn\n\
-         /compact, /clear · shrink or reset the session's context\n\
+         {context}\n\
          /new <task> · a new thread with a fresh session\n\
          /fork [message] · continue this conversation in a new thread; this one stays as it is\n\
          {sessions}\
@@ -8171,8 +8176,10 @@ mod tests {
     fn help_names_each_harness_own_commands() {
         let codex = help_text("Codex", Vocabulary::Codex, false);
         assert!(codex.contains("/review") && !codex.contains("/undo"));
+        assert!(codex.contains("/compact") && !codex.contains("/clear"));
         let claude = help_text("Claude", Vocabulary::Claude, false);
         assert!(claude.contains("/undo") && claude.contains("skills"));
+        assert!(claude.contains("/compact, /clear"));
         assert!(claude.contains("/share") && claude.contains("/follow"));
         for help in [codex, claude] {
             assert!(help.contains("/stop"));

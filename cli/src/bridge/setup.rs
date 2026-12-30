@@ -756,8 +756,11 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
         ("reasoning", "Show or choose reasoning effort"),
         ("permissions", "Show or choose the permission mode"),
         ("compact", "Shrink this session's context"),
-        ("clear", "Start fresh here without reverting files"),
     ]);
+    // Only Claude can; typed to another, the bridge says what does it there.
+    if provider_id == "claude" {
+        commands.push(("clear", "Start fresh here without reverting files"));
+    }
     match provider_id {
         "codex" => commands.extend([
             ("plan", "Codex plan mode; /plan off to leave"),
