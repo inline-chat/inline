@@ -37,6 +37,7 @@ const isNewThread = (value: unknown): value is KeptNewThread =>
   typeof value.text === "string" &&
   (value.entities === undefined || Array.isArray(value.entities)) &&
   (value.where === undefined || typeof value.where === "string") &&
+  (value.whereName === undefined || typeof value.whereName === "string") &&
   Array.isArray(value.people) &&
   value.people.every((person) => isRecord(person) && typeof person.userId === "string" && typeof person.name === "string" && isRecord(person.avatar))
 

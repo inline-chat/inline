@@ -442,7 +442,7 @@ describe("New Thread after a reload", () => {
       thread.follow(composer)
       return composer
     }
-    return { open, hide: () => flushes.forEach((flush) => flush()), kept: () => kept, write: keeping.write }
+    return { open, keeping, hide: () => flushes.forEach((flush) => flush()), kept: () => kept, write: keeping.write }
   }
 
   it("has the text, the people and the space again, and nothing once it is sent", async () => {
@@ -471,6 +471,35 @@ describe("New Thread after a reload", () => {
     page.hide()
     page.open()
     expect(thread.where.peek()).toBe("7")
+  })
+
+  it("says the names of the space and of who is mentioned from the first frame, before the device has answered", async () => {
+    const page = device()
+    h.core.setUsers([{ kind: "user", id: userId("2"), firstName: "Sara" }])
+    h.core.setSpaces([space("7")])
+    await h.flush()
+    const first = page.open()
+    thread.choose(spaceId("7"))
+    first.insertAtom({ type: "mention", userId: userId("2") }, "@Sara")
+    first.insertAtom({ type: "groupMention", groupId: "4" }, "@Design team")
+    first.dispose()
+    const names = () => [thread.spaceName.peek(), thread.names.peek()]
+    const shown = ["Space 7", ["Sara", "Design team"]]
+    expect(names()).toEqual(shown)
+    page.hide()
+    // The next page starts with nothing in its store.
+    const next = testHarness({ me: userId("1") })
+    next.core.autoAnswer = false
+    const later = new AccountSession({ userId: userId("1"), token: "t", connect: () => ({ core: next.core.endpoint, client: next.client, close: () => {} }), clock: next.time })
+    thread.dispose()
+    thread = new NewThread(later, { keeping: page.keeping })
+    expect(names()).toEqual(shown)
+    // Home has no name to keep, and another space has not this one's.
+    thread.choose(spaceId("8"))
+    expect(thread.spaceName.peek()).toBeUndefined()
+    thread.dispose()
+    next.dispose()
+    thread = new NewThread(session)
   })
 
   it("has whether the last thread in a space was public", () => {

@@ -28,7 +28,7 @@ import { withAttachments, type AttachmentSendRequest } from "../composer/attachm
 import type { ComposerSuggestion } from "../composer/autocomplete"
 import type { ComposerModelOptions } from "../composer/model"
 import { sendErrorText } from "../composer/text"
-import { mentionedIn, type Mentioned } from "../mentions/add-policy"
+import { mentionedIn, mentionNames, type Mentioned } from "../mentions/add-policy"
 import type { MentionPeople } from "../mentions/mention-people"
 import type { MentionSuggestions } from "../mentions/suggest"
 
@@ -42,6 +42,8 @@ export type KeptNewThread = {
   readonly text: string
   readonly entities?: Draft["entities"]
   readonly where?: SpaceID
+  /** What the space is called, to say it before the device has answered. */
+  readonly whereName?: string
   readonly people: readonly Pick<AddCandidate, "userId" | "name" | "username" | "avatar">[]
 }
 
@@ -93,8 +95,8 @@ export class NewThread {
   readonly #where = signal<SpaceID | undefined>(undefined)
   /** Where the thread goes: home (only the people picked) or a space (everyone in it). A space left since is home again. */
   readonly where: ReadSignal<SpaceID | undefined>
-  /** The space chosen, once its row is here. */
-  readonly space: ReadSignal<SpaceRow | undefined>
+  /** What the space chosen is called; undefined at Home, and while that is not known. */
+  readonly spaceName: ReadSignal<string | undefined>
   /** Everyone in the space sees it. A thread at Home is always private. Kept as it was for the next one, as on the Mac. */
   readonly isPublic: ReadSignal<boolean>
   readonly #public = signal(false)
@@ -112,6 +114,8 @@ export class NewThread {
   /** The space's members while somebody is to be in a private thread there. */
   readonly #members = signal<SubscriptionHandle | undefined>(undefined)
   #draft: Draft | undefined
+  /** The page as the last start left it. */
+  #kept: KeptNewThread | undefined
   /** A thread that was made but whose message was refused: the next try goes there, not into another new one. */
   #made: { readonly chatId: ChatID; readonly key: string; readonly groups: Set<string> } | undefined
   #openedFor: SpaceID | undefined
@@ -140,9 +144,11 @@ export class NewThread {
       return here ? chosen : undefined
     })
     const { store } = session.client
-    this.space = computed(() => {
+    this.spaceName = computed(() => {
       const id = this.where.get()
-      return id === undefined ? undefined : (store.rowByKey(rowKey("space", id)).get() as SpaceRow | undefined)
+      if (id === undefined) return undefined
+      const row = store.rowByKey(rowKey("space", id)).get() as SpaceRow | undefined
+      return row?.name ?? (id === this.#kept?.where ? this.#kept.whereName : undefined)
     })
     this.isPublic = computed(() => this.where.get() !== undefined && this.#public.get())
     const me: ReadonlySet<UserID> = new Set([session.userId])
@@ -159,10 +165,12 @@ export class NewThread {
         if (this.isPublic.get()) return []
         const picked = this.people.pickedPeople.get()
         const { userIds, groupIds } = this.#mentioned.get()
+        // Who is not on the device, or not read from it yet, is called what the message calls them.
+        const said = mentionNames(this.#draft?.text ?? "", this.#draft?.entities as readonly Entity[] | undefined)
         return [
           ...picked.map((person) => person.name),
-          ...userIds.filter((id) => !me.has(id) && !picked.some((person) => person.userId === id)).map((id) => this.#nameOf(id)),
-          ...groupIds.flatMap((id) => (store.rowByKey(rowKey("userGroup", id)).get() as UserGroupRow | undefined)?.name ?? []),
+          ...userIds.filter((id) => !me.has(id) && !picked.some((person) => person.userId === id)).map((id) => this.#nameOf(id, said.users.get(id))),
+          ...groupIds.flatMap((id) => (store.rowByKey(rowKey("userGroup", id)).get() as UserGroupRow | undefined)?.name ?? said.groups.get(id) ?? []),
         ]
       },
       { equals: plainEqual },
@@ -194,14 +202,14 @@ export class NewThread {
   }
 
   /** Tracks the person's name. */
-  #nameOf(userId: UserID): string {
+  #nameOf(userId: UserID, said = "Someone"): string {
     const user = this.session.client.store.row("user", userId).get() as UserRow | undefined
-    return user ? userShortName(user) : (this.options.mentions?.ownBots.get().find((bot) => bot.userId === userId)?.name ?? "Someone")
+    return user ? userShortName(user) : (this.options.mentions?.ownBots.get().find((bot) => bot.userId === userId)?.name ?? said)
   }
 
   #restore(keeping: NewThreadKeeping): void {
     this.#public.set(keeping.readPublic())
-    const kept = keeping.read()
+    const kept = (this.#kept = keeping.read())
     if (kept) {
       if (kept.text.trim() !== "") {
         this.#draft = { text: kept.text, ...(kept.entities ? { entities: kept.entities } : {}), revision: 1 }
@@ -244,12 +252,14 @@ export class NewThread {
     if (!this.keeping || this.#sending > 0) return
     const people = this.people.pickedPeople.peek()
     const where = this.where.peek()
+    const whereName = this.spaceName.peek()
     const state: KeptNewThread | undefined =
       this.#draft || people.length > 0
         ? {
             text: this.#draft?.text ?? "",
             ...(this.#draft?.entities?.length ? { entities: this.#draft.entities } : {}),
             ...(where !== undefined ? { where } : {}),
+            ...(whereName !== undefined ? { whereName } : {}),
             people: people.map(({ userId, name, username, avatar }) => ({
               userId,
               name,
@@ -436,7 +446,7 @@ export class NewThread {
       const outsiders = this.#outsiders(participantIds)
       if (outsiders.length > 0) {
         const names = untracked(() => outsiders.map((id) => this.#nameOf(id)))
-        const spaceName = this.space.peek()?.name ?? "this space"
+        const spaceName = this.spaceName.peek() ?? "this space"
         return refused(`${peopleList(names)} ${names.length === 1 ? "isn't" : "aren't"} in ${spaceName}, so can't be in its threads. Choose Home, or take them out.`)
       }
     }

@@ -174,8 +174,8 @@ function Audience(props: { thread: NewThread; focusComposer: () => void }) {
     }
   })
   const spaceName = () => {
-    const row = props.thread.space.get()
-    return row ? spaceTitle(row.name) : "Space"
+    const name = props.thread.spaceName.get()
+    return name === undefined ? "Space" : spaceTitle(name)
   }
   const home = () => props.thread.where.get() === undefined
   const isPublic = () => props.thread.isPublic.get()
