@@ -41,9 +41,12 @@ import androidx.compose.ui.unit.sp
             text = Color.Black, quiet = Color(0x993C3C43), faint = Color(0x4D3C3C43), line = Color(0x2E3C3C43), fill = Color(0xFFF0F0F3), press = Color(0x14787880),
             raised = Color(0xFAFFFFFF), edge = Color(0x1A000000), outgoing = Color(0xFF42BEFA) to Color(0xFF05A9F8), incoming = Color(0xFFF1F1F1) to Color(0xFFECECEC), failed = Color(0xFFFF3B30),
         )
-        val Dark = Colors(
+        val Dark = dark(fill = Color(0xFF1C1C1E))
+        /** On a sheet, which has the color that fields have on a page. */
+        internal val DarkSheet = dark(fill = Color(0xFF2C2C2E))
+        private fun dark(fill: Color) = Colors(
             dark = true, accent = Color(0xFF0091FF), danger = Color(0xFFFF453A), background = Color.Black, ground = Color.Black, card = Color(0xFF1C1C1E),
-            text = Color.White, quiet = Color(0x99EBEBF5), faint = Color(0x4DEBEBF5), line = Color(0x73545458), fill = Color(0xFF1C1C1E), press = Color(0x33787880),
+            text = Color.White, quiet = Color(0x99EBEBF5), faint = Color(0x4DEBEBF5), line = Color(0x73545458), fill = fill, press = Color(0x33787880),
             raised = Color(0xFA1E1F21), edge = Color(0x1FFFFFFF), outgoing = Color(0xFF3097FF) to Color(0xFF0D85FF), incoming = Color(0xFF2F3135) to Color(0xFF25272B), failed = Color(0xFFFF453A),
         )
     }
@@ -80,6 +83,9 @@ private val LocalColors = staticCompositionLocalOf { Colors.Light }
 object Inline {
     val colors: Colors @Composable @ReadOnlyComposable get() = LocalColors.current
 }
+
+/** What is on a sheet, with colors that show there too. */
+@Composable fun OnSheet(content: @Composable () -> Unit) = CompositionLocalProvider(LocalColors provides if (Inline.colors.dark) Colors.DarkSheet else Inline.colors, content = content)
 
 @Composable
 fun InlineTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
