@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /** Where focus is after a message's menu closes. */
 import { afterEach, describe, expect, it } from "vitest"
-import { MESSAGE_ROW_ATTRIBUTE, MessageActionsController, REACTION_CHIP_ATTRIBUTE } from "./actions"
+import { LINK_PREVIEW_ATTRIBUTE, MESSAGE_ROW_ATTRIBUTE, MessageActionsController, REACTION_CHIP_ATTRIBUTE } from "./actions"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -21,6 +21,7 @@ const setup = () => {
   const text = element("p", row)
   const controller = new MessageActionsController({
     actionsFor: () => [{ id: "copy", label: "Copy Text", enabled: true, run: () => {} }],
+    previewEntries: (_rowId, key) => (key === "preview:7" ? [{ type: "item", id: "openLink", label: "Open Link" }] : []),
     reactionEntries: (_rowId, emoji) => (emoji === "👍" ? [{ type: "item", id: "2", label: "Theo" }] : []),
   })
   const menu = controller.contextMenu
@@ -90,6 +91,47 @@ describe("focus after a message menu", () => {
     t.rightClick()
     t.clickMore()
     expect(t.menu.isOpen.peek()).toBe(true)
+  })
+})
+
+describe("the menu on a link preview", () => {
+  const card = (t: ReturnType<typeof setup>, attributes: Record<string, string>) => {
+    const link = t.row.appendChild(document.createElement("a"))
+    link.href = "https://example.com/"
+    for (const [name, value] of Object.entries(attributes)) link.setAttribute(name, value)
+    return link.appendChild(document.createElement("span"))
+  }
+  const secondaryClick = (element: Element) => {
+    const events = [
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse", button: 2 }),
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2 }),
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+    ]
+    for (const event of events) element.dispatchEvent(event)
+    return events
+  }
+
+  it("is the preview's own, while another link keeps the browser's", () => {
+    const t = setup()
+    const ids = () => t.menu.entries.peek().map((entry) => entry.id)
+    const [, press, request] = secondaryClick(card(t, { [LINK_PREVIEW_ATTRIBUTE]: "preview:7" }))
+    expect(ids()).toEqual(["openLink"])
+    expect([press!.defaultPrevented, request!.defaultPrevented]).toEqual([true, true])
+    t.clickMore()
+    expect(ids()).toEqual(["copy"])
+    t.menu.close()
+    expect(secondaryClick(card(t, {}))[2]!.defaultPrevented).toBe(false)
+    expect(t.menu.isOpen.peek()).toBe(false)
+  })
+
+  it("opens from the keyboard on the focused card", () => {
+    const t = setup()
+    const link = card(t, { [LINK_PREVIEW_ATTRIBUTE]: "preview:7" }).parentElement!
+    link.focus()
+    link.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }))
+    expect(t.menu.entries.peek().map((entry) => entry.id)).toEqual(["openLink"])
+    t.menu.close()
+    expect(document.activeElement).toBe(link)
   })
 })
 

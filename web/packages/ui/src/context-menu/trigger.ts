@@ -99,8 +99,8 @@ const holdToOpen = (event: TouchEvent): void => {
   if (!view || !isAppleTouch(view)) return
   timed = event
   // Selecting text and the callout are what iOS does with a long press. Links and text fields keep them:
-  // regions leave those to the browser.
-  const style = target.closest("a[href], input, textarea, [contenteditable]") ? undefined : (target as HTMLElement).style
+  // regions leave those to the browser. Not a link whose region has a menu for it.
+  const style = target.closest("a[href]:not([data-own-menu]), input, textarea, [contenteditable]") ? undefined : (target as HTMLElement).style
   const suppress = (value: string) => {
     style?.setProperty("-webkit-touch-callout", value)
     style?.setProperty("-webkit-user-select", value)

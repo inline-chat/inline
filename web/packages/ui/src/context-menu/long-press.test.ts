@@ -108,6 +108,11 @@ describe("a long press on iPhone and iPad", () => {
     down(link)
     expect(link.getAttribute("style")).toBeNull()
     expect(set).toHaveBeenCalledTimes(2)
+    // Unless the link has a menu of its own.
+    link.setAttribute("data-own-menu", "")
+    const onLink = vi.spyOn(link.style, "setProperty")
+    down(link)
+    expect(onLink).toHaveBeenCalledWith("-webkit-touch-callout", "none")
   })
 
   test("a region that declines leaves the touch to the browser", () => {

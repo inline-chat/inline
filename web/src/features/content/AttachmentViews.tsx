@@ -25,6 +25,7 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import type { JSX } from "@solidjs/web"
 import { For, Show } from "solid-js"
+import { LINK_PREVIEW_ATTRIBUTE } from "../message/actions"
 import { TaskBox } from "./icons"
 import { PhotoBox, PlayBadge } from "./MediaViews"
 import { contentText, faintTone, quietTone } from "./RichText"
@@ -57,8 +58,14 @@ const TASK_WIDTH = 260
 const askedWidth = (models: readonly AttachmentModel[]): number =>
   Math.max(...models.map((model) => (model.kind === "urlPreview" ? model.width : TASK_WIDTH)))
 
-/** An anchor for a safe web link, or a plain container when there is none. */
-function CardLink(props: { link: WebLink | undefined; ctx: RowContent; children: JSX.Element; style: stylex.StyleXStyles }) {
+/** An anchor for a safe web link, or a plain container when there is none. A link preview, named by its key, has a menu of its own. */
+function CardLink(props: {
+  link: WebLink | undefined
+  ctx: RowContent
+  children: JSX.Element
+  style: stylex.StyleXStyles
+  preview?: string
+}) {
   return (
     <Show when={props.link} fallback={<div {...stylex.attrs(styles.card, props.style)}>{props.children}</div>}>
       {(link) => (
@@ -66,6 +73,8 @@ function CardLink(props: { link: WebLink | undefined; ctx: RowContent; children:
           href={link().href}
           target="_blank"
           rel="noopener noreferrer"
+          {...{ [LINK_PREVIEW_ATTRIBUTE]: props.preview }}
+          data-own-menu={props.preview !== undefined ? "" : undefined}
           onClick={(event) => props.ctx.env.handlers.onExternalLink?.(link(), event)}
           {...stylex.attrs(styles.card, props.style, styles.link)}
         >
@@ -87,6 +96,7 @@ export function UrlPreviewCard(props: { model: UrlPreviewModel; ctx: RowContent 
       fallback={
         <CardLink
           link={props.model.link}
+          preview={props.model.key}
           ctx={props.ctx}
           style={[
             styles.compact,
@@ -131,7 +141,12 @@ export function UrlPreviewCard(props: { model: UrlPreviewModel; ctx: RowContent 
         </CardLink>
       }
     >
-      <CardLink link={props.model.link} ctx={props.ctx} style={[styles.large, ground(props.ctx, props.model.link)]}>
+      <CardLink
+        link={props.model.link}
+        preview={props.model.key}
+        ctx={props.ctx}
+        style={[styles.large, ground(props.ctx, props.model.link)]}
+      >
         <Show when={props.model.media}>
           {(media) => (
             <PhotoBox

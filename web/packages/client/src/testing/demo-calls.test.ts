@@ -98,6 +98,10 @@ const AGENT = 9_000n
 const CALLS: Record<string, (world: World) => Input> = {
   ADD_CHAT_PARTICIPANT: ({ chat }) => ({ oneofKind: "addChatParticipant", addChatParticipant: { chatId: chat("Onboarding flow"), userId: AVA } }),
   ADD_REACTION: ({ chat }) => ({ oneofKind: "addReaction", addReaction: { peerId: chatInputPeer(chat("Launch week")), messageId: 250n, emoji: "👍" } }),
+  ADD_SPACE_URL_PREVIEW_EXCLUSION: ({ chat }) => ({
+    oneofKind: "addSpaceUrlPreviewExclusion",
+    addSpaceUrlPreviewExclusion: { spaceId: NORTHWIND, host: "example.com", peerId: chatInputPeer(chat("Launch week")), messageId: 241n },
+  }),
   CANCEL_UPLOAD: ({ upload }) => ({ oneofKind: "cancelUpload", cancelUpload: { uploadId: upload().uploadId } }),
   CHANGE_USERNAME: () => ({ oneofKind: "changeUsername", changeUsername: { username: "somebody" } }),
   CLEAR_CHAT_HISTORY: ({ chat }) => ({ oneofKind: "clearChatHistory", clearChatHistory: { target: { oneofKind: "peerId", peerId: chatInputPeer(chat("Launch week")) }, keepLastDays: 0, deleteReplyThreads: false } }),

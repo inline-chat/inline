@@ -63,6 +63,7 @@ import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
 import { pinnedEntries } from "./chat-menus"
 import { ChatTranslation } from "./chat-translation"
+import { LinkPreviewMenu } from "./link-preview-menu"
 import type { ConfirmRequest } from "./message-actions"
 import { attachMessageReader } from "./message-reader"
 import type { MessageSelection } from "./message-selection"
@@ -361,6 +362,10 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       if (typeof detachToasts === "function") detachToasts()
     }
   }
+  const copyNoted = (text: string, what: string) =>
+    void services.copyText(text).then((copied) => {
+      if (copied) void shell.toasts.show({ duration: 3000, title: what })
+    })
   // Hover quick actions and the context menu of this chat's rows; keyboard focus on a row
   // is the target of the message commands (Mod+E, Mod+Backspace, ...).
   const rowActions = createModel(() => {
@@ -377,10 +382,17 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       open: (userId: UserID) => void session.workspace.open({ kind: "user", userId }),
     }
     const when = reactionTimes(services.timeZone)
+    const previewMenu = new LinkPreviewMenu({
+      session,
+      openExternal: services.openExternal,
+      copy: copyNoted,
+      openMedia: (input) => content.env.handlers.onOpenMedia?.(input),
+    })
     const controller = new MessageActionsController({
       actionsFor: (rowId) => messageRowActions(actions, rowId),
       reactionEntries: (rowId, emoji) => reactorEntries(messageRow(rowId)?.reactions?.find((reaction) => reaction.emoji === emoji), { ...people, when }),
       ackEntries: (rowId) => ackEntries(messageRow(rowId)?.acks, people),
+      previewEntries: (rowId, key) => previewMenu.entries(rowId, key),
       onEmojiClick: (rowId, emoji) => {
         if (shell.messageActions.addReaction(rowId, emoji)) shell.emoji.services.usage.recordReaction(emoji)
       },
@@ -397,6 +409,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         detachAnchors()
         stopFocus()
         controller.dispose()
+        previewMenu.dispose()
         if (controller.focusedRowId.peek() !== null) actions.setFocused(undefined)
       },
     }
@@ -456,11 +469,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
               chat={chat.model}
               isDirect={isDM()}
               onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
-              copy={(text, what) =>
-                void services.copyText(text).then((copied) => {
-                  if (copied) void shell.toasts.show({ duration: 3000, title: what })
-                })
-              }
+              copy={copyNoted}
               copyLater={(text) => services.copyText(text)}
               toast={(toast) => void shell.toasts.show({ duration: 3000, ...toast })}
               ask={(request) => shell.messageActions.ask(request)}

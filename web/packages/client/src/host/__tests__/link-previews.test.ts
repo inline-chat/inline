@@ -1,11 +1,11 @@
 import { RpcError_Code, Update, type MessageAttachment } from "@inline-chat/protocol/core"
 import type { MessageRow } from "@inline/core-protocol"
-import { chatId, messageId } from "@inline/ids"
+import { chatId, messageId, spaceId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { chatPeer } from "../../testing/server-model/protocol"
 import { ModelHost } from "./model-host"
 
-/** Taking the link preview off one's own message, through the real host. */
+/** Taking the link preview off one's own message, and a site's off for a space, through the real host. */
 
 const chat = chatId(10)
 const running: ModelHost[] = []
@@ -60,4 +60,18 @@ describe("removing a link preview", () => {
     expect((await mh.final("r")).status).toBe("rejected")
     expect(row()?.attachments).toHaveLength(1)
   })
+})
+
+it("turns a site's previews off for the space, and the message's goes with the answer", async () => {
+  const { mh, row } = await boot()
+  mh.respond = (_method, input) =>
+    input.oneofKind === "addSpaceUrlPreviewExclusion"
+      ? { result: { oneofKind: "addSpaceUrlPreviewExclusion", addSpaceUrlPreviewExclusion: { updates: attached({ id: 70n, attachment: { oneofKind: undefined } }) } } }
+      : undefined
+  mh.intent("x", { kind: "excludeLinkPreviews", spaceId: spaceId(9), host: "example.com", chatId: chat, messageId: messageId(1) })
+  expect((await mh.final("x")).status).toBe("confirmed")
+  await mh.synced()
+  expect(row()?.attachments).toBeUndefined()
+  const sent = mh.extraRpcs.flatMap(({ input }) => (input.oneofKind === "addSpaceUrlPreviewExclusion" ? [input.addSpaceUrlPreviewExclusion] : []))
+  expect(sent).toMatchObject([{ spaceId: 9n, host: "example.com", messageId: 1n, peerId: { type: { oneofKind: "chat" } } }])
 })

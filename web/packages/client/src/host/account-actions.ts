@@ -83,6 +83,7 @@ export type AccountActionIntent = Extract<
       | "forwardMessages"
       | "pinMessage"
       | "removeLinkPreview"
+      | "excludeLinkPreviews"
       | "unreadActivity"
       | "translateMessages"
       | "chatTranscript"
@@ -1032,6 +1033,29 @@ const perform = async (
           (result, writer) => {
             if (result?.oneofKind !== "deleteMessageAttachment") throw new Error("invalid")
             applyAnswer(writer, result.deleteMessageAttachment.updates)
+          },
+          { chatId: intent.chatId },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "excludeLinkPreviews": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.ADD_SPACE_URL_PREVIEW_EXCLUSION,
+          {
+            oneofKind: "addSpaceUrlPreviewExclusion",
+            addSpaceUrlPreviewExclusion: {
+              spaceId: BigInt(intent.spaceId),
+              host: intent.host,
+              peerId: inputPeerForChat(db, intent.chatId),
+              messageId: BigInt(intent.messageId),
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "addSpaceUrlPreviewExclusion") throw new Error("invalid")
+            applyAnswer(writer, result.addSpaceUrlPreviewExclusion.updates)
           },
           { chatId: intent.chatId },
         ),

@@ -825,6 +825,8 @@ export type Intent =
   | { kind: "pinMessage"; chatId: ChatID; messageId: MessageID; unpin?: boolean }
   /** Take a link preview off the viewer's own message, for everyone (`attachmentId` is the attachment's `id`). Online. */
   | { kind: "removeLinkPreview"; chatId: ChatID; messageId: MessageID; attachmentId: InlineID }
+  /** No link previews of a site in a space from now on, for its admins; the message's own goes at once. Online. */
+  | { kind: "excludeLinkPreviews"; spaceId: SpaceID; host: string; chatId: ChatID; messageId: MessageID }
   /** The chat's unread mentions (and replies), or the viewer's messages with unseen reactions, oldest first. Online. */
   | { kind: "unreadActivity"; chatId: ChatID; reactions?: boolean }
   /** Mark mentions and reactions seen: these messages, or every one of a kind. Online; the server's update brings the counts. */

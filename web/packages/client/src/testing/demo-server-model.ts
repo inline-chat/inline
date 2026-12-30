@@ -24,7 +24,7 @@ import {
   type User,
 } from "@inline-chat/protocol/core"
 import { DemoAgentTurn } from "./demo-agent-turn"
-import { removeLinkPreview } from "./demo-link-preview"
+import { excludeLinkPreviews, removeLinkPreview } from "./demo-link-preview"
 import type { DemoAccount, DemoChatPlan } from "./demo-account"
 import { DemoAccountCalls } from "./demo-account-calls"
 import { badRequest, fail, unsequenced } from "./demo-answers"
@@ -1127,13 +1127,18 @@ export class DemoServerModel extends ServerModel {
         this.changed(chat.id)
         return { result: { oneofKind: "editMessage", editMessage: { updates: [update] } } }
       }
-      case "deleteMessageAttachment": {
-        const request = input.deleteMessageAttachment
+      case "deleteMessageAttachment":
+      case "addSpaceUrlPreviewExclusion": {
+        const request = input.oneofKind === "deleteMessageAttachment" ? input.deleteMessageAttachment : input.addSpaceUrlPreviewExclusion
         const chatId = inputPeerChatId(request.peerId) ?? 0n
-        const own = this.lazy(chatId)?.get(request.messageId) ?? this.storedMessage(chatId, request.messageId)
-        const outcome = removeLinkPreview(own, request, this.selfUserId)
+        const messageId = request.messageId ?? 0n
+        const message = this.lazy(chatId)?.get(messageId) ?? this.storedMessage(chatId, messageId)
+        const outcome =
+          input.oneofKind === "deleteMessageAttachment"
+            ? removeLinkPreview(message, input.deleteMessageAttachment, this.selfUserId)
+            : excludeLinkPreviews(message, input.addSpaceUrlPreviewExclusion)
         if ("result" in outcome) {
-          this.markModified(chatId, request.messageId)
+          this.markModified(chatId, messageId)
           this.changed(chatId)
         }
         return outcome

@@ -101,6 +101,8 @@ export type MessageActionsOptions = {
   readonly reactionEntries?: (rowId: MessageRowId, emoji: string) => readonly MenuEntry[]
   /** The same on the pill of those who acked. */
   readonly ackEntries?: (rowId: MessageRowId) => readonly MenuEntry[]
+  /** What the menu shows on one of a row's link previews instead: what to do with the link. Empty for the row's own menu. */
+  readonly previewEntries?: (rowId: MessageRowId, key: string) => readonly MenuEntry[]
   /** An emoji in a message's text was clicked. */
   readonly onEmojiClick?: (rowId: MessageRowId, emoji: string) => void
   /** Accessible name of the context menu. Default "Message actions". */
@@ -114,6 +116,9 @@ export const QUICK_ACTION_ATTRIBUTE = "data-quick-action"
 /** The attribute a reaction chip carries, naming its emoji. */
 export const REACTION_CHIP_ATTRIBUTE = "data-reaction-chip"
 
+/** The attribute a link preview's card carries, naming its key (`UrlPreviewModel.key`). */
+export const LINK_PREVIEW_ATTRIBUTE = "data-link-preview"
+
 /** Where a reaction picker for a row is anchored. */
 export type ReactionPickerAnchor = { readonly rowId: MessageRowId; readonly rect: Rect }
 
@@ -125,9 +130,10 @@ const rowIdOf = (target: EventTarget | null): MessageRowId | null => {
   return row?.getAttribute(MESSAGE_ROW_ATTRIBUTE) ?? null
 }
 
-const reactionOf = (target: EventTarget | null): string | null => {
+/** What the element nearest around the target with this attribute says in it. */
+const namedBy = (target: EventTarget | null, attribute: string): string | null => {
   if (!target || typeof (target as Element).closest !== "function") return null
-  return (target as Element).closest(`[${REACTION_CHIP_ATTRIBUTE}]`)?.getAttribute(REACTION_CHIP_ATTRIBUTE) ?? null
+  return (target as Element).closest(`[${attribute}]`)?.getAttribute(attribute) ?? null
 }
 
 /** What has a use for its own clicks, and code, where a double click selects. */
@@ -144,8 +150,9 @@ const isFocusVisible = (target: EventTarget | null): boolean => {
   }
 }
 
+/** Links keep the browser's menu (open in new tab, copy link), save a preview's card, which has its own; so do fields. */
 const isLinkOrEditable = (target: EventTarget | null): boolean => {
-  if (!target || typeof (target as Element).closest !== "function") return false
+  if (!target || typeof (target as Element).closest !== "function" || namedBy(target, LINK_PREVIEW_ATTRIBUTE) !== null) return false
   return (target as Element).closest('a[href], input, textarea, [contenteditable=""], [contenteditable="true"]') !== null
 }
 
@@ -162,6 +169,8 @@ export class MessageActionsController {
   readonly #menuReaction = signal<string | null>(null)
   /** The menu is open for the pill of those who acked. */
   readonly #menuAcks = signal(false)
+  /** The link preview of that row the menu is open for. */
+  readonly #menuPreview = signal<string | null>(null)
   readonly #picker = signal<ReactionPickerAnchor | null>(null)
   readonly #selecting = signal(false)
   readonly #active = new Map<MessageRowId, ReadSignal<boolean>>()
@@ -189,16 +198,24 @@ export class MessageActionsController {
         const rowId = this.#menuRow.get()
         if (rowId === null) return []
         const emoji = this.#menuReaction.get()
-        const people = emoji !== null ? options.reactionEntries?.(rowId, emoji) : this.#menuAcks.get() ? options.ackEntries?.(rowId) : undefined
-        return people?.length ? people : menuEntries(options.actionsFor(rowId), rowId)
+        const preview = this.#menuPreview.get()
+        const own =
+          emoji !== null
+            ? options.reactionEntries?.(rowId, emoji)
+            : preview !== null
+              ? options.previewEntries?.(rowId, preview)
+              : this.#menuAcks.get()
+                ? options.ackEntries?.(rowId)
+                : undefined
+        return own?.length ? own : menuEntries(options.actionsFor(rowId), rowId)
       },
       shouldOpen: (event) => {
-        // Links keep the browser's menu (open in new tab, copy link); so do fields.
         if (isLinkOrEditable(event.target)) return false
         const rowId = rowIdOf(event.target)
         if (rowId === null) return false
         if (options.actionsFor(rowId).length === 0) return false
-        this.#menuReaction.set(reactionOf(event.target))
+        this.#menuReaction.set(namedBy(event.target, REACTION_CHIP_ATTRIBUTE))
+        this.#menuPreview.set(namedBy(event.target, LINK_PREVIEW_ATTRIBUTE))
         this.#menuAcks.set((event.target as Element).closest(`[${ACK_PILL_ATTRIBUTE}]`) !== null)
         this.#menuRow.set(rowId)
         return true
@@ -258,6 +275,7 @@ export class MessageActionsController {
     menu.close({ restoreFocus: false })
     this.#menuReaction.set(null)
     this.#menuAcks.set(false)
+    this.#menuPreview.set(null)
     this.#menuRow.set(rowId)
     this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false, button: options.button ?? null })
   }

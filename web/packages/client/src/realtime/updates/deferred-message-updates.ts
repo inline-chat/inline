@@ -112,6 +112,10 @@ export const deferredMessageKeysFromRpcResult = (
       return deferredMessageKeysFromUpdates(
         result.deleteMessageAttachment.updates,
       )
+    case "addSpaceUrlPreviewExclusion":
+      return deferredMessageKeysFromUpdates(
+        result.addSpaceUrlPreviewExclusion.updates,
+      )
     case "editMessage":
       return deferredMessageKeysFromUpdates(
         result.editMessage.updates,
