@@ -77,6 +77,10 @@ class Connection(
     private val _link = MutableStateFlow(Link.Waiting)
     val link: StateFlow<Link> = _link.asStateFlow()
 
+    private val _stranger = MutableStateFlow(false); private var unknown = 0
+    /** The server says again and again that it doesn't know this session. That can still pass, so it is the person who decides to sign in again. */
+    val stranger: StateFlow<Boolean> = _stranger.asStateFlow()
+
     /** What the server sends by itself, in order. */
     val events = Channel<Event>(Channel.UNLIMITED)
 
@@ -144,7 +148,7 @@ class Connection(
             checkNow.tryReceive()
             current.value = pipe
             events.send(Event.Opened)
-            _link.value = Link.Online
+            _link.value = Link.Online; unknown = 0; _stranger.value = false
             return coroutineScope {
                 val heard = Heard()
                 val listening = launch { while (true) { if (!alive(pipe, heard)) { pipe.close(); break } } }
@@ -168,8 +172,10 @@ class Connection(
     }
 
     /** Only a revoked session is final: the server uses the other reasons for passing trouble too. */
-    private fun ended(error: ConnectionError, lasted: Long): End =
-        if (error.reason == ConnectionError.Reason.SESSION_REVOKED) End.Refused else End.Lost(lasted)
+    private fun ended(error: ConnectionError, lasted: Long): End {
+        if (error.reason == ConnectionError.Reason.INVALID_AUTH && ++unknown >= UNKNOWN_FOR_SURE) _stranger.value = true
+        return if (error.reason == ConnectionError.Reason.SESSION_REVOKED) End.Refused else End.Lost(lasted)
+    }
 
     private class Heard { @Volatile var count = 0L }
 
@@ -193,7 +199,7 @@ class Connection(
         (message.rpc_result?.req_msg_id ?: message.rpc_error?.req_msg_id)?.let { owed -= it }
         message.rpc_result?.let { calls.remove(it.req_msg_id)?.complete(it) }
         // 504: the server gave up waiting for itself, and can't say whether it was done.
-        message.rpc_error?.let { calls.remove(it.req_msg_id)?.completeExceptionally(if (it.code == 504) NoAnswer() else Refusal(it.error_code, it.message, it.retry_after_seconds)) }
+        message.rpc_error?.let { calls.remove(it.req_msg_id)?.completeExceptionally(if (it.code == 504) NoAnswer() else Refusal(it.error_code, it.message, it.retry_after_seconds, it.code)) }
         message.message?.update?.let { events.send(Event.Pushed(it.updates)) }
     }
 
@@ -246,5 +252,6 @@ class Connection(
         const val GOOD_CONNECTION = 20_000L
         const val LONG_ANSWER = 30_000L
         const val CALL_IN_ALL = 60_000L
+        const val UNKNOWN_FOR_SURE = 5
     }
 }

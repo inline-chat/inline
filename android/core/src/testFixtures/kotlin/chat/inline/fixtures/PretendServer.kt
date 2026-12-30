@@ -5,6 +5,9 @@ import chat.inline.core.engine.Transport
 import chat.inline.protocol.*
 import java.io.IOException
 import kotlinx.coroutines.channels.Channel
+import okio.ByteString
+import okio.ByteString.Companion.encodeUtf8
+import okio.ByteString.Companion.toByteString
 
 /**
  * Inline's server, as far as the app uses it, inside the process: one account and its chats, numbered changes, and the
@@ -16,6 +19,8 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         /** Milliseconds. What the server tells of a message is rounded to a second, up or down. */
         val written = HashMap<Long, Long>()
         val changes = ArrayList<Update>()
+        /** The one that was pinned last first. */
+        var pins = emptyList<Long>()
         var lastId = 0L
         /** Every new line is what the lists show, except those of a transcript. */
         private var newest: Long? = null
@@ -144,6 +149,26 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         val room = rooms.getValue(chat); room.met = true; room.dialog = room.dialog.copy(open_ = true)
         val update = Update(new_chat = UpdateNewChat(room.now(), users[room.chat.peer_id?.user?.user_id])); push(if (made) room.change(update) else update)
     }
+
+    private fun pinMessage(room: Room, id: Long, on: Boolean): Update { room.pins = (if (on) listOf(id) else emptyList()) + room.pins.filterNot { it == id }; return room.change(Update(pinned_messages = UpdatePinnedMessages(room.chat.peer_id, room.pins))) }
+    fun pinMessage(chat: Long, id: Long, on: Boolean = true) = synchronized(this) { push(pinMessage(rooms.getValue(chat), id, on)) }
+
+    /** The preview of a link comes some time after its message, and [preview] null takes it away. */
+    fun attach(chat: Long, id: Long, preview: UrlPreview?) = synchronized(this) {
+        val room = rooms.getValue(chat); val one = MessageAttachment(id = id, url_preview = preview); room.messages[id] = room.messages.getValue(id).let { it.copy(attachments = MessageAttachments(it.attachments?.attachments.orEmpty().filterNot { old -> old.id == id } + listOfNotNull(one.takeIf { preview != null }))) }
+        push(room.change(Update(message_attachment = UpdateMessageAttachment(one, id, room.chat.peer_id, chat))))
+    }
+
+    private val agents = HashMap<Long, AgentSession>()
+    /** An agent works in the chat, or does something else than before. */
+    fun works(chat: Long, bot: Long, state: AgentRunState, id: Long = 1) = synchronized(this) {
+        val room = rooms.getValue(chat); val one = AgentSession(id = id, peer_id = room.chat.peer_id, bot_user_id = bot, state = AgentSessionState(run_state = state, revision = (agents[id]?.state?.revision ?: 0) + 1)); agents[id] = one
+        push(room.change(Update(agent_session_state = UpdateAgentSessionState(one))))
+    }
+    var onStop: (AgentSession) -> Unit = {}
+    /** What someone's bot says when its button is pressed. */
+    var onPress: (Message, String) -> MessageActionResponseUi? = { _, _ -> null }
+    private var pressed = 0L
 
     /** An agent in the chat says what it does. */
     fun agentState(chat: Long) = synchronized(this) { val room = rooms.getValue(chat); push(room.change(Update(agent_session_state = UpdateAgentSessionState(AgentSession(id = 1, peer_id = room.chat.peer_id))))) }
@@ -274,6 +299,53 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         }
     }
 
+    // ---- files ----
+
+    /** The server looks at a file when it has all of it. */
+    var wontHave: (CreateUploadInput) -> Boolean = { false }
+    /** What was brought here, by the name the server gave it. */
+    val files = HashMap<String, ByteArray>()
+    private val loads = LinkedHashMap<ByteString, Load>()
+    private val media = HashMap<Long, MessageMedia>()
+
+    private inner class Load(val input: CreateUploadInput, number: Int) {
+        val id = "upload-$number".encodeUtf8(); val name = "INP$number"; val parts = ((input.byte_count + PART - 1) / PART).toInt()
+        private val bytes = ByteArray(input.byte_count.toInt()); private val here = java.util.BitSet()
+        var complete: UploadComplete? = null
+        fun had() = (0 until parts).filter { part -> val from = part * PART / GRAIN; val until = (minOf((part + 1L) * PART, bytes.size.toLong()) + GRAIN - 1).toInt() / GRAIN; here.nextClearBit(from) >= until }
+        fun take(piece: SaveUploadPartInput): Boolean {
+            val offset = piece.offset ?: 0; val at = piece.part_index * PART + offset; val end = at + piece.data_.size; val whole = minOf((piece.part_index + 1) * PART, bytes.size)
+            if (complete != null || offset % GRAIN != 0 || end > whole || end != whole && piece.data_.size % GRAIN != 0) return false
+            piece.data_.toByteArray().copyInto(bytes, at); here.set(at / GRAIN, (end + GRAIN - 1) / GRAIN); return true
+        }
+        fun finish(): UploadComplete = complete ?: run {
+            check(input.sha256.size == 0 || bytes.toByteString().sha256() == input.sha256) { "other bytes" }
+            files[name] = bytes; val number = 9_000L + files.size; val at = "https://$MADE_UP_PICTURES/file/$name"; val date = seconds()
+            fun photo(name: String, at: String, w: Int, h: Int) = Photo(id = number, date = date, sizes = listOf(PhotoSize(type = "f", w = w, h = h, size = bytes.size, cdn_url = at, file_unique_id = name)), file_unique_id = name)
+            val first = input.thumbnail_file_unique_id?.let { photo(it, "https://$MADE_UP_PICTURES/file/$it", input.video?.width ?: 100, input.video?.height ?: 100) }
+            val size = bytes.size
+            when (input.kind) {
+                UploadKind.UPLOAD_KIND_PHOTO -> { val new = size(bytes).let { (w, h) -> photo(name, at, w, h) }; media[number] = MessageMedia(photo = MessagePhoto(new)); UploadComplete(name, photo = new) }
+                UploadKind.UPLOAD_KIND_VIDEO -> { val info = input.video!!; val new = Video(id = number, date = date, w = info.width, h = info.height, duration = info.duration, size = size, photo = first, cdn_url = at, is_animated = info.is_animated, has_audio = info.has_audio, file_unique_id = name); media[number] = MessageMedia(video = MessageVideo(new)); UploadComplete(name, video = new) }
+                UploadKind.UPLOAD_KIND_VOICE -> { val info = input.voice!!; val new = Voice(id = number, date = date, duration = info.duration, size = size, mime_type = input.mime_type, cdn_url = at, waveform = info.waveform, file_unique_id = name); media[number] = MessageMedia(voice = MessageVoice(new)); UploadComplete(name, voice = new) }
+                else -> { val new = Document(id = number, file_name = java.net.URLDecoder.decode(input.file_name.replace("+", "%2B"), "UTF-8"), mime_type = input.mime_type, size = size, cdn_url = at, date = date, photo = first, file_unique_id = name); media[number] = MessageMedia(document = MessageDocument(new)); UploadComplete(name, document = new) }
+            }.also { complete = it }
+        }
+    }
+
+    /** The demo knows how to look at a picture. */
+    var size: (ByteArray) -> Pair<Int, Int> = { 100 to 100 }
+
+    private fun begin(input: CreateUploadInput): Load? {
+        if (input.client_upload_id.size != 16 || input.byte_count <= 0 || input.mime_type.isBlank() || input.file_name.isBlank()) return null
+        val load = loads.getOrPut(input.client_upload_id) { Load(input, loads.size + 1) }
+        if (load.input.copy(inline_data = null) != input.copy(inline_data = null)) return null
+        input.inline_data?.let { all -> if (load.complete == null) { all.toByteArray().asList().chunked(PART).forEachIndexed { i, part -> load.take(SaveUploadPartInput(load.id, i, part.toByteArray().toByteString())) }; if (!wontHave(input)) load.finish() } }
+        return load
+    }
+
+    private fun media(input: InputMedia) = media[input.photo?.photo_id ?: input.video?.video_id ?: input.document?.document_id ?: input.voice?.voice_id ?: 0]
+
     private fun Room.with() = chat.peer_id?.user?.user_id
     private fun named(ids: List<Long?>) = ids.toSet().mapNotNull(users::get)
     private fun room(peer: InputPeer?) = peer?.chat?.let { rooms[it.chat_id] } ?: peer?.user?.let { u -> rooms.values.find { it.chat.peer_id?.user?.user_id == u.user_id } }
@@ -291,7 +363,7 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
             val input = call.getChats!!; val all = rooms.values.filter { it.met && it.chat.id > (input.offset?.chat_id ?: 0) }.sortedBy { it.chat.id }; val page = all.take(input.limit ?: all.size)
             RpcResult(getChats = GetChatsResult(page.map { it.dialog }, page.map { it.now() }, page.mapNotNull { spaces[it.chat.space_id] }.distinct(), named(page.flatMap { listOf(it.now().last_msg_id?.let(it.messages::get)?.from_id, it.with()) }), page.mapNotNull { it.messages[it.now().last_msg_id ?: 0]?.copy(attachments = null) }, next_offset = if (page.size < all.size) ChatListOffset(page.last().chat.id) else null))
         }
-        Method.GET_CHAT -> (room(call.getChat!!.peer_id) ?: call.getChat!!.peer_id?.user?.let { users[it.user_id] }?.let { with -> val id = (rooms.keys.maxOrNull() ?: 0) + 1; chat(id, "", with); rooms[id] })?.let { it.met = true; RpcResult(getChat = GetChatResult(chat = it.now(), dialog = it.dialog, messages = if (call.getChat!!.include_recent_messages) it.messages.values.toList().takeLast(100).reversed() else emptyList(), user = users[it.with()])) }
+        Method.GET_CHAT -> (room(call.getChat!!.peer_id) ?: call.getChat!!.peer_id?.user?.let { users[it.user_id] }?.let { with -> val id = (rooms.keys.maxOrNull() ?: 0) + 1; chat(id, "", with); rooms[id] })?.let { it.met = true; RpcResult(getChat = GetChatResult(chat = it.now(), dialog = it.dialog, messages = if (call.getChat!!.include_recent_messages) it.messages.values.toList().takeLast(100).reversed() else emptyList(), user = users[it.with()], pinned_message_ids = it.pins)) }
         Method.GET_CHAT_HISTORY -> {
             val input = call.getChatHistory!!
             room(input.peer_id)?.let { RpcResult(getChatHistory = GetChatHistoryResult(it.messages.headMap(input.before_id ?: Long.MAX_VALUE).values.toList().takeLast(input.limit ?: 50).reversed(), seq = it.changes.size.toLong())) }
@@ -317,12 +389,28 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
                 sent[number]?.let { (_, id) -> if (id !in room.messages) sent -= number }
                 val (_, id) = sent.getOrPut(number) {
                     val id = ++room.lastId
-                    val message = Message(id = id, from_id = me.id, peer_id = room.chat.peer_id, chat_id = room.chat.id, message = input.message, reply_to_msg_id = input.reply_to_msg_id, out_ = true, date = rounded(), rev = 1)
+                    val message = Message(id = id, from_id = me.id, peer_id = room.chat.peer_id, chat_id = room.chat.id, message = input.message, reply_to_msg_id = input.reply_to_msg_id, out_ = true, date = rounded(), rev = 1, media = input.media?.let { media(it) ?: return null }, grouped_id = input.grouped_id)
                     room.add(message); made = room.change(Update(new_message = UpdateNewMessage(message))); onSent(room.chat.id, input.message.orEmpty()); room.chat.id to id
                 }
                 // Asked again, the server only says which message it was.
                 RpcResult(sendMessage = SendMessageResult(listOfNotNull(Update(update_message_id = UpdateMessageId(id, number)), made)))
             }
+        }
+        Method.PIN_MESSAGE -> { val input = call.pinMessage!!; room(input.peer_id)?.takeIf { input.message_id in it.messages }?.let { RpcResult(pinMessage = PinMessageResult(listOf(pinMessage(it, input.message_id, !input.unpin)))) } }
+        Method.FORWARD_MESSAGES -> { val input = call.forwardMessages!!; val from = room(input.from_peer_id); val to = room(input.to_peer_id)
+            if (from == null || to == null) null else RpcResult(forwardMessages = ForwardMessagesResult(input.message_ids.mapNotNull(from.messages::get).map { old ->
+                val message = Message(id = ++to.lastId, from_id = me.id, peer_id = to.chat.peer_id, chat_id = to.chat.id, message = old.message, entities = old.entities, media = old.media, block_content = old.block_content, fwd_from = MessageFwdHeader(from.chat.peer_id, old.from_id, old.id), out_ = true, date = rounded(), rev = 1)
+                to.add(message); to.change(Update(new_message = UpdateNewMessage(message)))
+            }))
+        }
+        Method.GET_AGENT_SESSION_STATES -> room(call.getAgentSessionStates!!.peer_id)?.let { room -> RpcResult(getAgentSessionStates = GetAgentSessionStatesResult(agents.values.filter { it.peer_id == room.chat.peer_id })) }
+        Method.CONTROL_AGENT_SESSION -> agents[call.controlAgentSession!!.agent_session_id]?.let { onStop(it); RpcResult(controlAgentSession = ControlAgentSessionResult(1)) }
+        Method.INVOKE_MESSAGE_ACTION -> { val input = call.invokeMessageAction!!; room(input.peer_id)?.messages?.get(input.message_id)?.let { message -> val id = ++pressed; onPress(message, input.action_id)?.let { push(changeAccount(Update(message_action_answered = UpdateMessageActionAnswered(id, it)))) }; RpcResult(invokeMessageAction = InvokeMessageActionResult(id)) } }
+        Method.CREATE_UPLOAD -> { val input = call.createUpload!!; begin(input)?.let { RpcResult(createUpload = CreateUploadResult(it.id, PART, it.parts, seconds() + 86_400, it.had(), it.complete, piece_granularity = GRAIN)) } }
+        Method.SAVE_UPLOAD_PART -> { val input = call.saveUploadPart!!; loads.values.find { it.id == input.upload_id }?.let { if (it.take(input)) RpcResult(saveUploadPart = SaveUploadPartResult()) else null } }
+        Method.FINISH_UPLOAD -> loads.values.find { it.id == call.finishUpload!!.upload_id }?.let { load ->
+            val missing = (0 until load.parts).toSet() - load.had().toSet()
+            RpcResult(finishUpload = if (missing.isNotEmpty()) FinishUploadResult(missing = UploadMissingParts(missing.toList())) else if (wontHave(load.input)) FinishUploadResult(failed = UploadFailure(UploadFailure.Code.UPLOAD_FAILURE_INVALID_MEDIA)) else FinishUploadResult(complete = load.finish()))
         }
         Method.GET_MESSAGES -> { val input = call.getMessages!!; room(input.peer_id)?.let { RpcResult(getMessages = GetMessagesResult(input.message_ids.mapNotNull { id -> it.messages[id] }, seq = it.changes.size.toLong())) } }
         Method.READ_MESSAGES -> {
@@ -389,5 +477,8 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
 
     private fun Update.about(): Room? = rooms[chat_open?.chat?.id ?: user_added_to_chat?.chat_id ?: chat_permissions?.chat_id ?: update_read_max_id?.peer_id?.let { peer -> peer.chat?.chat_id ?: rooms.values.find { it.chat.peer_id == peer }?.chat?.id }]
 }
+
+private const val PART = 512 * 1024
+private const val GRAIN = 16 * 1024
 
 fun person(id: Long, name: String) = User(id = id, first_name = name)

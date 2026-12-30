@@ -63,7 +63,7 @@ class LiveTest {
         val hello = ConnectionInit(token = session.token, build_number = device.build, layer = 2, client_version = device.app, os_version = device.os, device_id = device.id, client_type = "android", time_zone = device.timeZone)
         val transport = ChoosingTransport(http, server, session, keys, debug = true, { notes += it }) { System.nanoTime() / 1_000_000 + skipped }
         val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
-        val account = Account(store, Engine(connection, store, { problems += it }), problem = { problems += it })
+        val account = Account(store, Engine(connection, store, { problems += it }), Outbox(java.nio.file.Files.createTempDirectory("outbox").toFile()), problem = { problems += it })
         val job = launch(Dispatchers.Default) { launch { transport.prepare() }; account.run() }
         return Phone(account, conditions, problems) { job.cancelAndJoin(); store.close() }
     }

@@ -32,9 +32,10 @@ class Engine(
     private val thread: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
 ) {
     val link: StateFlow<Link> get() = connection.link
+    val stranger: StateFlow<Boolean> get() = connection.stranger
 
     private val _passing = MutableSharedFlow<Update>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    /** What is true only for a moment and never stored: who is typing, and who is here. */
+    /** What is true only for a moment and never stored: who is typing, and who is here. And what the screens need to hear at once, although it is kept as well or can be asked for: what an agent does, what is pinned, and what came of a button. */
     val passing: SharedFlow<Update> = _passing.asSharedFlow()
 
     /** Works until it is cancelled, or until the server ends the session ([Link.Refused]). */
@@ -48,7 +49,7 @@ class Engine(
                         Connection.Event.Opened -> sync.opened()
                         is Connection.Event.Pushed -> {
                             val (passing, changes) = event.updates.partition { it.update_compose_action != null || it.update_user_status != null }
-                            for (update in passing) _passing.tryEmit(update)
+                            for (update in event.updates) if (update.update_compose_action != null || update.update_user_status != null || update.agent_session_state != null || update.pinned_messages != null || update.message_action_answered != null) _passing.tryEmit(update)
                             if (changes.isNotEmpty()) sync.pushed(changes)
                         }
                         is Connection.Event.Needed -> sync.need(event.chat, event.changed)
@@ -107,9 +108,9 @@ data class Conditions(val network: Long?, val visible: Boolean)
 sealed class CallFailed(message: String) : Exception(message)
 
 /** The server's no. */
-class Refusal(val code: RpcError.Code, message: String, val retryAfterSeconds: Int) : CallFailed(message) {
+class Refusal(val code: RpcError.Code, message: String, val retryAfterSeconds: Int, /** As on the web. It says something also when the server has a reason that this version doesn't know. */ val number: Int = 0) : CallFailed(message) {
     /** The same call can work later. */
-    val passing get() = code == RpcError.Code.RATE_LIMIT || code == RpcError.Code.INTERNAL_ERROR || code == RpcError.Code.UNKNOWN
+    val passing get() = code == RpcError.Code.RATE_LIMIT || code == RpcError.Code.INTERNAL_ERROR || code == RpcError.Code.UNKNOWN && (number !in 400..499 || number == 408 || number == 429)
 }
 
 /** The connection ended before the answer came. The server may have done what was asked. */

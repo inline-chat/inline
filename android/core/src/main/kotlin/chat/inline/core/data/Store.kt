@@ -15,10 +15,10 @@ import chat.inline.protocol.GetChatHistoryResult
 import chat.inline.protocol.GetChatResult
 import chat.inline.protocol.GetChatsResult
 import chat.inline.protocol.GetMessagesResult
+import chat.inline.protocol.InputMedia
 import chat.inline.protocol.InputPeer
 import chat.inline.protocol.InputPeerUser
 import chat.inline.protocol.Message
-import chat.inline.protocol.SendMessageInput
 import chat.inline.protocol.Space
 import chat.inline.protocol.User
 import kotlinx.coroutines.CancellationException
@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -41,6 +42,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.delay
 
 /** A chat as the lists show it. */
 data class Listed(val chat: Chat, val dialog: Dialog, val newest: Message?, val person: User?) {
@@ -237,13 +239,30 @@ class Store(
         true
     }
 
-    internal suspend fun enqueue(chat: Long, date: Long, random: Long, input: SendMessageInput) = write {
-        tables.put(OutgoingRow(random, tables.nextPlace(), chat, date, null, false, input.encode())); commit.chat(chat).outgoing = true
+    /** All of them, or none. */
+    internal suspend fun enqueue(chat: Long, date: Long, letters: List<Letter>) = write {
+        for (letter in letters) tables.put(OutgoingRow(letter.input.random_id!!, tables.nextPlace(), chat, date, null, false, letter.bytes()))
+        commit.chat(chat).outgoing = true
     }
 
     /** The chats with something to send, and the next message in one. */
     internal suspend fun toSend(): List<Long> = whileOpen { tables.toSend() }
-    internal suspend fun toSend(chat: Long): OutgoingRow? = whileOpen { tables.toSend(chat) }
+    /** Null too while its file isn't on the server yet. Those that are shown as one go out together, or others would come between them. */
+    internal suspend fun toSend(chat: Long): OutgoingRow? {
+        val rows = whileOpen { tables.waiting(chat) }; val first = rows.firstOrNull() ?: return null; val group = first.letter().input.grouped_id
+        return first.takeIf { if (group == null) it.letter().ready else rows.map { it.letter() }.filter { it.input.grouped_id == group }.all { it.ready } }
+    }
+
+    /** Those whose file isn't on the server yet, in the order they were written. */
+    internal suspend fun toUpload(): List<OutgoingRow> = whileOpen { tables.waiting() }.filter { !it.letter().ready }
+
+    /** The server has the file, and [media] is how a message names it. */
+    internal suspend fun uploaded(random: Long, media: InputMedia) = write {
+        tables.sending(random)?.let { tables.put(it.with(it.letter().with(media))); commit.chat(it.chat).outgoing = true }
+    }
+
+    /** The numbers of all that isn't here as the server's own yet. */
+    internal suspend fun outgoing(): Set<Long> = whileOpen { tables.outgoing() }.toSet()
 
     /** Nobody threw it away, and it isn't sent. */
     internal suspend fun waits(random: Long): Boolean = whileOpen { tables.sending(random) }?.let { it.message == null && !it.failed } == true
@@ -271,10 +290,20 @@ class Store(
         true
     }
 
+    /** The same messages again, as they are now. False when that doesn't fit what is here. */
+    internal suspend fun renew(asked: Asked, found: GetMessagesResult): Boolean = write {
+        found.seq?.let { if (it < asked.from) return@write false }
+        for (message in found.messages) if (tables.message(asked.chat, message.id) != null) put(message, whole = true, current = true)
+        again(asked); true
+    }
+
     /** Says that there may be something to send: now, and after every change to what is on its way. */
     internal val outgoingChanges: Flow<Unit> = changes { chat(0).outgoing = true }.filter { c -> c.chats.values.any { it.outgoing } }.map { }.conflate()
 
     // ---- for the screens ----
+
+    /** When the database can't be read, such as on a full phone, a screen keeps what it shows and gets the rest once it can. */
+    private fun <T> Flow<T>.again(): Flow<T> = retryWhen { trouble, times -> if (trouble is CancellationException) false else { delay(minOf(1_000 * (times + 1), 30_000)); true } }
 
     /** What changes, and before that a commit that says everything did. */
     private fun changes(all: Commit.() -> Unit) = commits.onSubscription { emit(Commit().also { it.at = at; it.all() }) }
@@ -289,14 +318,14 @@ class Store(
             else for (id in commit.listed) whileOpen { tables.one(id) }.let { if (it?.listed == true) keep(it) else all -= id }
             emit(Seen(commit.at, all.values.map { it.second }.sortedWith(ORDER)))
         }
-    }.flowOn(work).conflate()
+    }.again().flowOn(work).conflate()
 
     /** One chat as in the lists, also if it isn't there. Null while it isn't known. */
-    internal fun chat(id: Long): Flow<Seen<Listed?>> = changes { lists = true }.filter { it.lists || id in it.listed }.map { commit -> Seen(commit.at, whileOpen { tables.one(id) }?.decode()) }.flowOn(work).conflate()
+    internal fun chat(id: Long): Flow<Seen<Listed?>> = changes { lists = true }.filter { it.lists || id in it.listed }.map { commit -> Seen(commit.at, whileOpen { tables.one(id) }?.decode()) }.again().flowOn(work).conflate()
 
-    val spaces: Flow<List<Space>> = changes { lists = true }.filter { it.lists }.conflate().map { whileOpen { tables.allSpaces() }.map { Space.ADAPTER.decode(it.content) } }.distinctUntilChanged().flowOn(work)
+    val spaces: Flow<List<Space>> = changes { lists = true }.filter { it.lists }.conflate().map { whileOpen { tables.allSpaces() }.map { Space.ADAPTER.decode(it.content) } }.again().distinctUntilChanged().flowOn(work)
     /** Whose account this is. */
-    val self: Flow<User?> = changes { lists = true }.filter { it.lists }.conflate().map { whileOpen { tables.account()?.let { tables.user(it.user) } }?.let(User.ADAPTER::decode) }.distinctUntilChanged().flowOn(work)
+    val self: Flow<User?> = changes { lists = true }.filter { it.lists }.conflate().map { whileOpen { tables.account()?.let { tables.user(it.user) } }?.let(User.ADAPTER::decode) }.again().distinctUntilChanged().flowOn(work)
 
     /** The chat with someone, if it is here. */
     internal suspend fun direct(person: Long): Long? = whileOpen { tables.direct(person) }
@@ -325,7 +354,7 @@ class Store(
             else whileOpen { database.withReadTransaction { now = read(chat, limit); outgoing = tables.outgoing(chat).map { it.line(me) } } }
             emit(Seen(commit.at, now!!.copy(lines = outgoing + now!!.lines)))
         }
-    }.flowOn(work)
+    }.again().flowOn(work)
 
     private suspend fun read(chat: Long, limit: Int): Lines {
         val row = tables.chat(chat)
@@ -353,10 +382,4 @@ private fun Lines.merge(changes: Map<Long, Line?>, limit: Int): Lines? {
     }
     while (out.size > limit) { out.removeAt(out.size - 1); more = true }
     return copy(lines = out, more = more)
-}
-
-private fun OutgoingRow.line(me: Long): Line {
-    val input = SendMessageInput.ADAPTER.decode(content)
-    val message = Message(id = 0, from_id = me, chat_id = chat, message = input.message, out_ = true, date = date, reply_to_msg_id = input.reply_to_msg_id)
-    return Line(random, message, if (failed) Sending.Failed else Sending.OnItsWay)
 }
