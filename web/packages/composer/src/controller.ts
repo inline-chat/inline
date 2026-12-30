@@ -337,9 +337,10 @@ export const createComposerController = (options: ComposerOptions) => {
     const current = behind ? behind.doc : doc.peek()
     const unsaved = (!behind && current.revision !== lastSaved && current.revision !== held) || chat.saves.some((save) => save.text === current.text)
     if (sending.peek() || unsaved || newest.synced < synced) return false
-    if (newest.synced === synced && newest.doc.text === current.text) return true
-    const next = { ...newest.doc, revision: Math.max(newest.doc.revision, current.revision + 1), pendingMarks: null }
+    // Not when it is still to be saved: this composer has to do that from now on.
     const stays = newest.saved === newest.doc.revision
+    if (stays && newest.synced === synced && newest.doc.text === current.text) return true
+    const next = { ...newest.doc, revision: Math.max(newest.doc.revision, current.revision + 1), pendingMarks: null }
     ;({ synced, own, from, savedUnseen, returned } = newest)
     if (behind) {
       stash = { doc: next, history: emptyHistory() }

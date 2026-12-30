@@ -117,6 +117,32 @@ describe("one chat in two panes", () => {
     expect(second.doc.peek().text).toBe("one two three")
     expect(row()?.text).toBe("one two three")
   })
+
+  it("keeps what is typed after a message with files, when that pane closes before the answer", async () => {
+    const chatText = createChatText()
+    const first = setup({ chatText, hasAttachments: signal(true) })
+    first.controller.followStored(null)
+    first.controller.insertText("look")
+    first.time.advance(400)
+    first.controller.followStored({ text: "look", revision: 1 })
+    await Promise.resolve()
+    await Promise.resolve()
+    void first.controller.send()
+    first.controller.insertText(" and this")
+    first.time.advance(400)
+    const stored = { text: "look and this", revision: 2 }
+    first.controller.followStored(stored)
+    await Promise.resolve()
+    await Promise.resolve()
+    const second = setup({ chatText, initial: stored })
+    second.controller.followStored(stored)
+    expect(second.controller.doc.peek().text).toBe("and this")
+    first.controller.dispose()
+    await first.settle({ status: "accepted" })
+    second.time.advance(1_000)
+    expect(second.controller.doc.peek().text).toBe("and this")
+    expect([...first.saves, ...second.saves].at(-1)?.text).toBe("and this")
+  })
 })
 
 describe("draft persistence", () => {
