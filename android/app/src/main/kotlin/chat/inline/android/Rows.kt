@@ -194,6 +194,9 @@ private fun written(text: String, marks: List<Mark>): List<Mark> = WEB.findAll(t
     Mark(found.range.first, end, Mark.Kind.Link, text.substring(found.range.first, end)).takeIf { new -> marks.none { (it.kind == Mark.Kind.Link || it.kind == Mark.Kind.Code) && it.start < new.end && new.start < it.end } }
 }.toList()
 
+/** The web pages that it names, in the order they come. */
+internal fun Message.links(): List<String> = marks(this).let { it + written(message.orEmpty(), it) }.sortedBy { it.start }.mapNotNull { it.link?.takeIf(::web) }.distinct()
+
 /** Chinese and Japanese have no spaces around an address. Quotation marks end it, but ’ can be in one. */
 private const val INSIDE = "[^\\s<>\\[\\]{}。、，！？；：「」『』（）“”«»‹›]"
 private val WEB = Regex("(?<![A-Za-z0-9_])https?://$INSIDE*[\\p{L}\\p{N}/]$INSIDE*", RegexOption.IGNORE_CASE)

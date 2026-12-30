@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.inline.core.Account
 import chat.inline.core.Doing
 import chat.inline.core.engine.Link
+import chat.inline.protocol.UpdateComposeAction.ComposeAction
 import chat.inline.ui.Avatar
 import chat.inline.ui.Choice
 import chat.inline.ui.Empty
@@ -52,10 +55,12 @@ import chat.inline.ui.Icon
 import chat.inline.ui.Icons
 import chat.inline.ui.Inline
 import chat.inline.ui.Menu
+import chat.inline.ui.Question
 import chat.inline.ui.RoundButton
 import chat.inline.ui.Screen
 import chat.inline.ui.SearchField
 import chat.inline.ui.SectionTitle
+import chat.inline.ui.Shapes
 import chat.inline.ui.Spinner
 import chat.inline.ui.Swipe
 import chat.inline.ui.SwipeRow
@@ -66,8 +71,10 @@ import chat.inline.ui.Text
 import chat.inline.ui.Tile
 import chat.inline.ui.TitleBar
 import chat.inline.ui.Type
+import chat.inline.ui.floating
 import chat.inline.ui.lineBelow
 import chat.inline.ui.tap
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Every chat, the ones that are kept open, and the search. */
@@ -80,7 +87,7 @@ fun HomeScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
     fun make() {
         if (making) return
         making = true
-        scope.launch { try { inline.attempt { way.go(Place.Chat(create(shown.space?.id))) } } finally { making = false } }
+        scope.launch { try { inline.soon { way.go(Place.Chat(create(shown.space?.id))) } } finally { making = false } }
     }
     Screen(
         bar = { if (tab == SEARCH) SearchField(query, { query = it }, words[R.string.search_hint], words[R.string.clear], asked = asked) else HomeBar(shown, account, { inline.lists.space.value = it }, way) },
@@ -91,11 +98,24 @@ fun HomeScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
         },
     ) { padding ->
         when (tab) {
-            0 -> ChatList(shown.all, Kind.All, all, inline, padding, way) { if (shown.ready) Nothing(Icons.Chats, words[R.string.no_chats], words[R.string.no_chats_under]) }
-            1 -> ChatList(shown.open, Kind.Open, open, inline, padding, way) { if (shown.ready) Nothing(Icons.Open, words[R.string.no_open_chats], words[R.string.no_open_chats_under]) }
-            else -> SearchResults(query, inline, shown.lines, found, padding) { chat, message -> way.go(Place.Chat(chat, message)) }
+            0 -> ChatList(shown.all, Kind.All, all, inline, padding, way) { Nothing(shown, account, Icons.Chats, words[R.string.no_chats], words[R.string.no_chats_under]) }
+            1 -> ChatList(shown.open, Kind.Open, open, inline, padding, way) { Nothing(shown, account, Icons.Open, words[R.string.no_open_chats], words[R.string.no_open_chats_under]) }
+            else -> SearchResults(inline.looking, query, inline, shown.lines, found, padding) { chat, message -> way.go(Place.Chat(chat, message)) }
         }
+        Stranger(core, account, Modifier.padding(top = padding.calculateTopPadding()))
     }
+}
+
+/** The server says again and again that it doesn't know this session. What is here stays readable, and only the person decides to give it up. */
+@Composable
+private fun Stranger(core: Core, account: Account, modifier: Modifier) {
+    val stranger by account.stranger.collectAsStateWithLifecycle(); val words = LocalWords.current; var sure by remember { mutableStateOf(false) }
+    if (!stranger) return
+    Row(modifier.padding(horizontal = 16.dp).fillMaxWidth().floating(Shapes.card).tap(Shapes.card) { sure = true }.padding(horizontal = 16.dp, vertical = 11.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Icon(Icons.Lock, null, size = 21.dp, color = Inline.colors.danger)
+        Column(Modifier.weight(1f)) { Text(words[R.string.stranger], style = Type.name); Text(words[R.string.stranger_under], style = Type.small, color = Inline.colors.quiet) }
+    }
+    if (sure) Question(words[R.string.stranger], words[R.string.sign_out_under], words[R.string.sign_in_again], words[R.string.cancel], onNo = { sure = false }) { sure = false; core.leave() }
 }
 
 private const val SEARCH = 2
@@ -119,12 +139,18 @@ private fun androidx.compose.foundation.layout.RowScope.HomeBar(shown: Shown, ac
 fun ArchiveScreen(inline: Core.State.SignedIn, way: Way) {
     val words = LocalWords.current; val shown by inline.lists.shown.collectAsStateWithLifecycle()
     Screen(bar = { TitleBar(words[R.string.archived_chats], words[R.string.back], way::back) }) { padding ->
-        ChatList(shown.archived, Kind.Archived, rememberLazyListState(), inline, padding, way) { if (shown.ready) Nothing(Icons.Archive, words[R.string.no_archived_chats]) }
+        ChatList(shown.archived, Kind.Archived, rememberLazyListState(), inline, padding, way) { Nothing(shown, inline.account, Icons.Archive, words[R.string.no_archived_chats]) }
     }
 }
 
+/** There is nothing in a list, or nothing yet: right after signing in, the chats are still on their way. */
 @Composable
-private fun Nothing(icon: Icons, title: String, under: String? = null) = Empty(icon, title, Modifier.fillMaxSize(), under)
+private fun Nothing(shown: Shown, account: Account, icon: Icons, title: String, under: String? = null) {
+    if (!shown.ready) return
+    if (shown.known) return Empty(icon, title, Modifier.fillMaxSize(), under)
+    val link by account.link.collectAsStateWithLifecycle(); val words = LocalWords.current; var long by remember { mutableStateOf(false) }; LaunchedEffect(link) { long = false; delay(4_000); long = true }
+    Box(Modifier.fillMaxSize(), Alignment.Center) { if (link == Link.Online || !long) Spinner(size = 26.dp, color = Inline.colors.quiet) else Empty(Icons.Retry, words[if (link == Link.Waiting) R.string.offline else R.string.no_connection]) }
+}
 
 enum class Kind { All, Open, Archived }
 
@@ -176,7 +202,7 @@ private fun ChatEntry(item: Item.Chat, kind: Kind, doing: List<Doing>?, inline: 
 @Composable
 private fun ChatRow(line: ChatLine, doing: List<Doing>?, separate: Boolean, onLong: () -> Unit, onTap: () -> Unit) {
     val words = LocalWords.current; val colors = Inline.colors
-    Row(Modifier.fillMaxWidth().tap(onLong = onLong, onTap = onTap).lineBelow(SIDE + 44.dp + 11.dp, separate).height(64.dp).padding(end = SIDE), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().tap(onLong = onLong, onTap = onTap).lineBelow(SIDE + 44.dp + 11.dp, separate).defaultMinSize(minHeight = 64.dp).padding(end = SIDE, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(SIDE), Alignment.Center) { if (line.unread) Box(Modifier.size(8.dp).background(if (line.muted) colors.faint else colors.accent, CircleShape).semantics { contentDescription = words[R.string.unread] }) }
         Avatar(line.face, 44.dp)
         Column(Modifier.weight(1f).padding(start = 11.dp), Arrangement.spacedBy(1.dp)) {
@@ -185,9 +211,10 @@ private fun ChatRow(line: ChatLine, doing: List<Doing>?, separate: Boolean, onLo
                     Text(line.title, Modifier.weight(1f, fill = false), if (line.unread) bold else Type.name, lines = 1)
                     if (line.muted) Icon(Icons.Mute, words[R.string.muted], size = 13.dp, color = colors.faint)
                 }
+                if (line.meant) Text("@", Modifier.semantics { contentDescription = words[R.string.mentioned] }, Type.small.copy(fontWeight = FontWeight.SemiBold), colors.accent, 1)
                 Text(line.time, style = Type.tiny, color = colors.faint, lines = 1)
             }
-            val under = if (doing != null) AnnotatedString(words[R.string.typing]) else remember(line, colors) {
+            val under = if (doing != null) AnnotatedString(words[if (doing.all { it.action == ComposeAction.WORKING }) R.string.working else R.string.typing]) else remember(line, colors) {
                 buildAnnotatedString {
                     fun before(it: String) = withStyle(SpanStyle(colors.text.copy(alpha = 0.72f), fontWeight = FontWeight.Medium)) { append("$it: ") }
                     if (line.draft != null) { before(words[R.string.draft]); append(line.draft.replace('\n', ' ')) } else { line.sender?.let(::before); append(line.text) }

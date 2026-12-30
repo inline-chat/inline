@@ -64,12 +64,22 @@
     <string name="is_typing">%1$s is typing…</string>
     <plurals name="are_typing"><item quantity="one">%1$d person is typing…</item><item quantity="other">%1$d people are typing…</item></plurals>
 
+    <!-- What a screen reader says of the @ beside a chat -->
+    <string name="mentioned">You were mentioned</string>
+    <string name="stranger">Sign in again</string>
+    <string name="stranger_under">Inline no longer knows this phone. You can still read what’s here.</string>
+    <string name="sign_in_again">Sign in again</string>
+    <string name="signed_out_elsewhere">This phone was signed out from another device.</string>
+
     <!-- Search -->
     <string name="search_hint">Search chats, messages, and people</string>
     <string name="search_empty">Search Inline</string>
     <string name="search_empty_under">Chats, messages, and people.</string>
     <string name="nothing_found">Nothing found</string>
     <string name="show_more">Show more</string>
+    <string name="find_in_chat">Search in this chat</string>
+    <string name="invite_someone">Invite %1$s</string>
+    <string name="invite_under">They get an email, and you can write to them right away.</string>
     <string name="messages">Messages</string>
     <string name="people">People</string>
 
@@ -99,6 +109,18 @@
     <string name="share_to">Send to…</string>
     <string name="copy_link">Copy link</string>
     <string name="select_text">Select text</string>
+    <!-- Several messages at once -->
+    <string name="pick">Select</string>
+    <plurals name="picked"><item quantity="one">%1$d selected</item><item quantity="other">%1$d selected</item></plurals>
+    <plurals name="delete_messages"><item quantity="one">Delete %1$d message?</item><item quantity="other">Delete %1$d messages?</item></plurals>
+    <string name="delete_messages_under">They’re deleted for everyone in this chat.</string>
+    <!-- Emoji under a message -->
+    <string name="reactions">Reactions</string>
+    <string name="more_emoji">More emoji</string>
+    <string name="find_emoji">Find an emoji</string>
+    <string name="to_mention">To the message that mentions you</string>
+    <string name="to_reaction">To the message someone reacted to</string>
+    <string name="mark_all_read">Mark all as read</string>
     <string name="save_to_phone">Save to phone</string>
     <string name="saved">Saved</string>
     <!-- How fast voice messages are played, such as 1.5× -->
@@ -123,6 +145,7 @@
     <string name="pinned_message">Pinned message</string>
     <string name="pin_message">Pin</string>
     <string name="unpin_message">Unpin</string>
+    <string name="unpin_all">Unpin all</string>
     <!-- People to mention. Tapping someone who isn’t in the thread brings them in -->
     <string name="adds_to_thread">Not in this thread yet. Tap to add.</string>
     <!-- Agents -->
@@ -132,6 +155,13 @@
     <string name="stopping">Stopping…</string>
     <string name="stop">Stop</string>
     <string name="action_failed">That action failed.</string>
+    <string name="agent_settings">Agent settings</string>
+    <string name="agent_unreachable">The agent isn’t answering right now.</string>
+    <string name="no_agent_settings">Nothing to set</string>
+    <string name="no_agent_settings_under">The agents in this chat have no settings.</string>
+    <string name="unknown_setting">Update Inline to change this.</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
     <string name="details">Details</string>
     <string name="plan">Plan</string>
     <string name="approved">Approved</string>
@@ -158,7 +188,25 @@
     <string name="replies_begin">Replies</string>
     <plurals name="replies"><item quantity="one">%1$d reply</item><item quantity="other">%1$d replies</item></plurals>
 
+    <!-- What was sent in a chat, by its kind -->
+    <string name="shelf">Media, files, and links</string>
+    <string name="media">Media</string>
+    <string name="links">Links</string>
+    <string name="voices">Voice</string>
+    <string name="no_media">No photos or videos yet</string>
+    <string name="no_files">No files yet</string>
+    <string name="no_links">No links yet</string>
+    <string name="no_voices">No voice messages yet</string>
+    <string name="show_in_chat">Show in chat</string>
+
     <!-- About a chat -->
+    <!-- The name of a space -->
+    <string name="visible_to">Visible to everyone in %1$s</string>
+    <string name="visible_under">Anyone in the space can find and read this thread.</string>
+    <string name="hidden_under">Only people you add can read this thread.</string>
+    <string name="hide_question">Make this thread private?</string>
+    <string name="hide_question_under">Everyone but you loses access until you add them again.</string>
+    <string name="hide_thread">Make private</string>
     <string name="bot">Bot</string>
     <string name="private_thread">Private thread</string>
     <string name="public_thread">Everyone in %1$s</string>
@@ -196,7 +244,19 @@
     <string name="inline_version">Inline %1$s</string>
     <string name="help">Help</string>
     <string name="version">Version</string>
+    <string name="copy_report">Copy a problem report</string>
+    <string name="copy_report_under">Version, phone, and what went wrong lately. None of your messages.</string>
     <string name="username">Username</string>
+    <string name="username_asking">Checking…</string>
+    <string name="username_free">This one is free.</string>
+    <string name="username_taken">Someone else has this one.</string>
+    <string name="username_wrong">Use letters, numbers, and underscores.</string>
+    <string name="bio">About you</string>
+    <string name="bio_hint">A few words, if you like</string>
+    <string name="add_photo">Add a photo</string>
+    <string name="change_photo">Change photo</string>
+    <string name="pick_photo">Choose a photo</string>
+    <string name="remove_photo">Remove photo</string>
     <string name="sign_out">Sign out</string>
     <string name="sign_out_question">Sign out of Inline?</string>
     <string name="sign_out_under">Your chats stay on your other devices. Drafts on this phone are lost.</string>

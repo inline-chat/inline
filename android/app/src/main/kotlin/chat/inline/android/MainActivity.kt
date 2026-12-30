@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -48,16 +49,19 @@ import androidx.lifecycle.lifecycleScope
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
+import chat.inline.core.engine.Link
 import chat.inline.ui.Inline
 import chat.inline.ui.InlineTheme
 import chat.inline.ui.LocalPictures
 import chat.inline.ui.NoticePlace
+import chat.inline.ui.Shapes
 import chat.inline.ui.Spinner
 import chat.inline.ui.TabBarHeight
+import chat.inline.ui.floating
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -112,6 +116,12 @@ sealed interface Place : NavKey {
     data object Archive : Place
     data class Chat(val id: Long, /** To go to in it. */ val message: Long? = null) : Place
     data class Info(val chat: Long) : Place
+    /** Looks for messages in it. */
+    data class Find(val chat: Long) : Place
+    /** The photos, files and links in it. */
+    data class Shelf(val chat: Long) : Place
+    /** How its agent is set. */
+    data class Agent(val chat: Long) : Place
     data class Add(val chat: Long) : Place
     /** Picks a chat for what is forwarded or shared. */
     data object Pick : Place
@@ -123,8 +133,8 @@ sealed interface Place : NavKey {
 
     companion object {
         private val plain = listOf(Home, Archive, Pick, Settings, Me, Look, Devices, Parts)
-        fun text(it: Place) = when (it) { is Chat -> "chat ${it.id}"; is Info -> "info ${it.chat}"; is Add -> "add ${it.chat}"; else -> it.toString() }
-        fun of(text: String): Place? { val id = text.substringAfter(' ', "").toLongOrNull() ?: 0; return when (text.substringBefore(' ')) { "chat" -> Chat(id); "info" -> Info(id); "add" -> Add(id); else -> plain.find { it.toString() == text } } }
+        fun text(it: Place) = when (it) { is Chat -> "chat ${it.id}"; is Info -> "info ${it.chat}"; is Add -> "add ${it.chat}"; is Find -> "find ${it.chat}"; is Shelf -> "shelf ${it.chat}"; is Agent -> "agent ${it.chat}"; else -> it.toString() }
+        fun of(text: String): Place? { val id = text.substringAfter(' ', "").toLongOrNull() ?: 0; return when (text.substringBefore(' ')) { "chat" -> Chat(id); "info" -> Info(id); "add" -> Add(id); "find" -> Find(id); "shelf" -> Shelf(id); "agent" -> Agent(id); else -> plain.find { it.toString() == text } } }
     }
 }
 
@@ -141,7 +151,7 @@ sealed interface Place : NavKey {
     fun without(chat: Long) { places.removeAll { it.chat() == chat }; if (places.isEmpty()) places += Place.Home }
     /** The chat that the page on top is about. */
     val chat: Long? get() = places.lastOrNull()?.chat()
-    private fun Place.chat() = when (this) { is Place.Chat -> this.id; is Place.Info -> this.chat; is Place.Add -> this.chat; else -> null }
+    private fun Place.chat() = when (this) { is Place.Chat -> this.id; is Place.Info -> this.chat; is Place.Add -> this.chat; is Place.Find -> this.chat; is Place.Shelf -> this.chat; is Place.Agent -> this.chat; else -> null }
     /** Back to the lists. */
     fun home() { if (places.size > 1) places.removeRange(1, places.size) }
     companion object { val saver = listSaver<Way, String>({ way -> way.places.map(Place::text) }, { Way(it.mapNotNull(Place::of)) }) }
@@ -158,6 +168,9 @@ private fun Root(core: Core, first: Long?) {
             Core.State.Nameless -> NameScreen(core)
             is Core.State.SignedIn -> Pages(core, now, first)
         }
+        // Someone tapped, and the page has to come from the server first. Mostly it is there before anyone sees this.
+        val waiting by core.waiting.collectAsStateWithLifecycle(); var long by remember { mutableStateOf(false) }; LaunchedEffect(waiting > 0) { long = false; if (waiting > 0) { delay(350); long = true } }
+        if (waiting > 0 && long) Box(Modifier.align(Alignment.Center).size(64.dp).floating(Shapes.card), Alignment.Center) { Spinner(size = 24.dp, color = Inline.colors.quiet) }
         NoticePlace(core.notices, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(horizontal = 16.dp).padding(bottom = TabBarHeight + 22.dp))
     }
 }
@@ -173,7 +186,15 @@ private fun Pages(core: Core, inline: Core.State.SignedIn, first: Long?) {
     // Leaving the chat ends what is started for it, so what is said about it is started for all pages.
     val chat = way.chat; val words = LocalWords.current; val scope = rememberCoroutineScope()
     LaunchedEffect(chat, inline.account) {
-        if (chat != null) inline.account.chat(chat).map { it != null }.distinctUntilChanged().dropWhile { !it }.collectLatest { there -> if (!there) { delay(2_000); scope.launch { core.notices.show(words[R.string.chat_gone]) }; way.without(chat) } }
+        if (chat == null) return@LaunchedEffect
+        fun gone() { scope.launch { core.notices.show(words[R.string.chat_gone]) }; way.without(chat) }
+        var known = false
+        inline.account.chat(chat).map { it != null }.distinctUntilChanged().collectLatest { there ->
+            if (there) { known = true; return@collectLatest }
+            // One that this phone doesn't know is asked for, such as one that a link leads to. After some seconds with a connection there is none.
+            if (known) delay(2_000) else repeat(30) { inline.account.link.first { it == Link.Online }; delay(500) }
+            gone()
+        }
     }
     // Something was shared: once, also when the phone was turned since.
     val asked by core.asked.collectAsStateWithLifecycle(); var answered by rememberSaveable { mutableIntStateOf(0) }
@@ -189,6 +210,9 @@ private fun Pages(core: Core, inline: Core.State.SignedIn, first: Long?) {
             entry<Place.Chat>(clazzContentKey = { "chat ${it.id}" }) { ChatScreen(core, inline, it.id, it.message, way) }
             entry<Place.Info> { InfoScreen(inline, it.chat, way) }
             entry<Place.Add> { AddScreen(inline, it.chat, way) }
+            entry<Place.Find> { FindScreen(inline, it.chat, way) }
+            entry<Place.Shelf> { ShelfScreen(core, inline, it.chat, way) }
+            entry<Place.Agent> { AgentScreen(core, inline, it.chat, way) }
             entry<Place.Pick> { PickScreen(core, inline, way) }
             entry<Place.Settings> { SettingsScreen(core, inline, way) }
             entry<Place.Me> { MeScreen(core, inline, way) }

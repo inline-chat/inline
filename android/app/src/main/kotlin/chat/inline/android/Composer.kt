@@ -1,5 +1,6 @@
 package chat.inline.android
 
+import android.view.KeyEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
@@ -54,11 +55,20 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -198,10 +208,16 @@ internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard com
                     var open by remember { mutableStateOf(false) }
                     Box { Box(Modifier.size(42.dp).tap(CircleShape) { open = true }.semantics { contentDescription = words[R.string.attach] }, Alignment.Center) { Icon(Icons.Plus, null, size = 22.dp, color = colors.quiet) }; Menu(open, { open = false }, attach) }
                 }
-                Box(Modifier.weight(1f).heightIn(max = 230.dp).padding(start = if (writing.editing == null) 0.dp else 16.dp, end = 4.dp, top = 10.dp, bottom = 11.dp), Alignment.CenterStart) {
+                // Held sideways, a phone has little room above the keyboard.
+                val most = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * 0.3f).toDp() }.coerceAtLeast(70.dp)
+                Box(Modifier.weight(1f).heightIn(max = most).padding(start = if (writing.editing == null) 0.dp else 16.dp, end = 4.dp, top = 10.dp, bottom = 11.dp), Alignment.CenterStart) {
                     if (writing.text.isEmpty()) Text(words[R.string.message], color = colors.quiet.copy(alpha = 0.45f), lines = 1)
                     BasicTextField(
-                        writing.value, writing::write, Modifier.fillMaxWidth().focusRequester(focuser).onGloballyPositioned { writing.room = Rect(it.positionInWindow(), it.size.toSize()) }.semantics { contentDescription = words[R.string.message] },
+                        writing.value, writing::write, Modifier.fillMaxWidth().focusRequester(focuser).onPreviewKeyEvent { key ->
+                            // On a real keyboard, Return sends and Shift with it makes a new line. The one on the screen has a button for it.
+                            val real = key.nativeKeyEvent.device?.isVirtual == false && key.nativeKeyEvent.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0; val sends = real && (key.key == Key.Enter || key.key == Key.NumPadEnter) && !key.isShiftPressed && !key.isAltPressed
+                            if (sends && key.type == KeyEventType.KeyDown) send(); sends
+                        }.onGloballyPositioned { writing.room = Rect(it.positionInWindow(), it.size.toSize()) }.semantics { contentDescription = words[R.string.message] },
                         textStyle = Type.body.copy(color = colors.text), cursorBrush = SolidColor(colors.accent), keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     )
                 }
