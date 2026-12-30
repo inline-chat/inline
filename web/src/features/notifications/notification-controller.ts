@@ -478,7 +478,8 @@ export const createNotificationController = (options: NotificationControllerOpti
             const deleted = chat !== undefined && !reached && entry.reached === true
             if (!read && !deleted) continue
             if (options.notifications.available) {
-              if (read) options.notifications.close(tag)
+              // Seeing a reaction reads no message: an unread one of the chat stays on screen.
+              if (read && !entry.reaction) options.notifications.close(tag)
               else options.notifications.withdraw(tag)
             }
             forget(tag)

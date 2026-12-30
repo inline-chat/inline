@@ -5,7 +5,7 @@
 
 import { rowKeyOf, type DialogRow, type MessageActionButton, type MessageRow } from "@inline/core-protocol"
 import { signal } from "@inline/reactive"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { OWNER_WAIT_MS } from "./buttons"
 import { AUTHOR_WAIT_MS, type NotificationSettings } from "./notification-controller"
 import { PROMPT_DISMISSED_KEY } from "./permission"
@@ -629,6 +629,23 @@ describe("reaction notifications", () => {
     expect(c.fake.notifications.openTags()).toEqual([likedTag])
     await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(40), unreadReactionsCount: 0 })] })
     expect(c.fake.notifications.openTags()).toEqual([])
+  })
+
+  it("leaves an unread message of the chat on screen when only the reaction was seen", async () => {
+    const c = setup()
+    c.attach()
+    const { notifications } = c.fake.platform
+    if (!notifications.available) throw new Error("no notifications")
+    // The chat has one notification: closing its newest takes the others with it, withdrawing it shows them again.
+    const close = vi.spyOn(notifications, "close")
+    const withdraw = vi.spyOn(notifications, "withdraw")
+    await c.arrive(6, message(6, 60), team())
+    await c.react([liked])
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(40), unreadReactionsCount: 1 })] })
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(40), unreadReactionsCount: 0 })] })
+    expect(c.fake.notifications.openTags()).toEqual([tag(6, 60)])
+    expect(close).not.toHaveBeenCalled()
+    expect(withdraw.mock.calls).toEqual([[likedTag]])
   })
 
   it("closes when the chat is read further", async () => {
