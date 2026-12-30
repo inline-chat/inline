@@ -132,6 +132,14 @@ describe("sending a command that needs something", () => {
     expect(texts(sent)).toEqual(["/queue  ship"])
   })
 
+  it("saves an edit to it as it stands", () => {
+    const { model, sent } = setup()
+    model.composer.startEdit({ messageId: messageId("5") }, { text: "/que" })
+    model.composer.insertText("ue")
+    model.send()
+    expect(sent.map(({ kind, text }) => [kind, text])).toEqual([["edit", "/queue"]])
+  })
+
   it("also without the space, and sends what is optional or comes with a file", () => {
     const draft = (text: string, options: Partial<ComposerModelOptions> = {}) => setup({ initial: { text, revision: 1 }, ...options })
     const required = draft("/queue")

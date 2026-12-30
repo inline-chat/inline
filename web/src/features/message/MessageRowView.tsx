@@ -488,7 +488,7 @@ function Meta(props: {
           <span
             onPointerEnter={(event) => {
               // Each time: it may have been edited again.
-              event.currentTarget.title = editedNote(props.message, props.times) ?? ""
+              event.currentTarget.title = editedNote(props.message, times()) ?? ""
             }}
             {...stylex.attrs(styles.edited)}
           >
