@@ -787,6 +787,7 @@ const applyUpdate = (
       }
       const nextTitle = update.update.chatInfo.title
       const nextEmoji = update.update.chatInfo.emoji
+      const nextPeriod = update.update.chatInfo.autoDeletePeriod
       db.replace({
         ...existing,
         title: nextTitle ?? existing.title,
@@ -798,6 +799,8 @@ const applyUpdate = (
             : existing.emoji,
         untitled: update.update.chatInfo.untitled ?? existing.untitled,
         ...(update.update.chatInfo.agentContext ? { agent: threadAgent(update.update.chatInfo.agentContext) } : {}),
+        // 0 turns it off.
+        autoDeletePeriod: nextPeriod !== undefined ? nextPeriod || undefined : existing.autoDeletePeriod,
       })
       return "applied"
     }

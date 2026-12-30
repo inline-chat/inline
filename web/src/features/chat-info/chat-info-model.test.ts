@@ -129,10 +129,19 @@ describe("chat info: header and tabs", () => {
     stop()
   })
 
+  it("says when the chat's messages auto-delete", async () => {
+    const { t, m, stop } = await setup(direct)
+    t.core.setChat({ ...direct, autoDeletePeriod: 604_800 })
+    await t.flush()
+    expect(m.header.peek().autoDelete).toBe("Messages auto-delete after 1 week")
+    stop()
+  })
+
   it("shows a direct message with the peer's name and no participants tab, and a bot as a bot", async () => {
     const { m, stop } = await setup(direct)
     expect(m.header.peek()).toMatchObject({ title: "Ada Lovelace", kindLabel: "Direct message", person: { username: "@ada" }, avatar: { kind: "user", userId: uid(2) } })
     expect(m.header.peek().countText).toBeUndefined()
+    expect(m.header.peek().autoDelete).toBeUndefined()
     // The Mac's tabs for a direct message: no Participants, and nothing of its own to edit.
     expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["threads", "media", "files", "voice", "links"])
     expect(m.tabsController.selectedId.peek()).toBe("threads")

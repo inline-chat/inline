@@ -211,6 +211,7 @@ const CALLS: Record<string, (world: World) => Input> = {
   SEND_COMPOSE_ACTION: ({ chat }) => ({ oneofKind: "sendComposeAction", sendComposeAction: { peerId: chatInputPeer(chat("Lunch")), action: UpdateComposeAction_ComposeAction.TYPING } }),
   SEND_MESSAGE: ({ chat }) => ({ oneofKind: "sendMessage", sendMessage: { peerId: chatInputPeer(chat("Lunch")), message: "Hi", randomId: 4n } }),
   SET_AGENT_PARTICIPATION: ({ chat }) => ({ oneofKind: "setAgentParticipation", setAgentParticipation: { peerId: chatInputPeer(chat("Release notes 2.4")), botUserId: AGENT, mode: 0, outputMode: AgentOutputMode.FRIENDLY } }),
+  SET_CHAT_AUTO_DELETE: ({ chat }) => ({ oneofKind: "setChatAutoDelete", setChatAutoDelete: { peerId: chatInputPeer(chat("Launch week")), period: 604_800 } }),
   SET_PROFILE_PHOTO: ({ upload }) => ({ oneofKind: "setProfilePhoto", setProfilePhoto: { fileUniqueId: upload().fileUniqueId } }),
   SET_SPACE_INVITE_LINK_ENABLED: () => ({ oneofKind: "setSpaceInviteLinkEnabled", setSpaceInviteLinkEnabled: { spaceId: NORTHWIND, enabled: true } }),
   SHOW_IN_CHAT_LIST: ({ chat }) => ({ oneofKind: "showInChatList", showInChatList: { peerId: chatInputPeer(chat("Pricing page copy")) } }),
@@ -522,6 +523,20 @@ describe("a thread as a whole", () => {
     const thread = chats(later).find((entry) => entry.title === "Pricing page copy")!
     expect(thread.parentChatId).toBe(chat("Launch week"))
     expect(thread.parentMessageId).toBeUndefined()
+  })
+
+  it("keeps its messages for as long as someone says, across a reload", () => {
+    const world = setup()
+    const { ask, refusal, chat } = world
+    const set = (title: string, period: number) => ({ oneofKind: "setChatAutoDelete" as const, setChatAutoDelete: { peerId: chatInputPeer(chat(title)), period } })
+    const period = (from: World) => chats(from).find((entry) => entry.title === "Launch week")?.autoDeletePeriod
+    expect(refusal(set("Lunch", 86_400))).toBe(RpcError_Code.SPACE_ADMIN_REQUIRED)
+    expect(refusal(set("Launch week", 90))).toBe(RpcError_Code.BAD_REQUEST)
+    const kinds = (updates: Update[]) => updates.map((update) => update.update.oneofKind)
+    expect(kinds(ask(set("Launch week", 86_400)).updates)).toEqual(["chatInfo", "clearChatHistory"])
+    expect(period(world.reload())).toBe(86_400)
+    expect(kinds(ask(set("Launch week", 0)).updates)).toEqual(["chatInfo"])
+    expect(period(world.reload())).toBeUndefined()
   })
 
   it("moves home and into a space with whoever is in it", () => {

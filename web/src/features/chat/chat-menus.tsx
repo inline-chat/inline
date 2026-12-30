@@ -10,6 +10,7 @@ import type { MenuEntry } from "@inline/ui"
 import { toAppUrl } from "@inline/view"
 import { actionHandle, chatTitle, type AccountSession, type ChatModel, type PinnedBarState } from "@inline/view/features"
 import { Show } from "solid-js"
+import { autoDeleteEntry } from "./auto-delete"
 import { ChatExitLauncher } from "./ChatExitDialog"
 import { ClearHistoryLauncher } from "./ClearHistoryDialog"
 import { chatExit, type ChatExit } from "./chat-exit"
@@ -199,6 +200,13 @@ export class ChatMenus {
       ...(clearable || exit ? [{ type: "separator" as const, id: "danger" }] : []),
       ...(clearable
         ? [
+            autoDeleteEntry({
+              session,
+              chatId,
+              current: () => untracked(() => this.#chat())?.autoDeletePeriod ?? 0,
+              ask: (request) => actions.ask(request),
+              toast: (toast) => actions.toast?.(toast),
+            }),
             {
               type: "item" as const,
               id: "clearHistory",

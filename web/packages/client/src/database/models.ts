@@ -237,6 +237,8 @@ export interface Chat extends DbModelBase<DbObjectKind.Chat> {
   number?: number
   canUpdateInfo?: boolean
   pinnedMessageIds?: MessageID[]
+  /** Seconds; absent when auto-delete is off. */
+  autoDeletePeriod?: number
   /**
    * False when a participant grant could not be stored (its user or group is
    * not local), so the roster must be refetched before it is trusted. True

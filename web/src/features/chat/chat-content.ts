@@ -20,7 +20,7 @@
 import type { FormSubmissionValue, MessageRowId, rowKey } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
 import type { Dispose } from "@inline/reactive"
-import type { ToastTone } from "@inline/ui"
+import type { ToastInput } from "@inline/ui"
 import type { Destination, OpenIntent } from "@inline/view"
 import type { ActionHandle } from "@inline/view/features"
 import { createContentEnv, type ContentEnv, type FormAnswers, type MediaSources, type OpenMediaInput, type RowDownloads } from "../content"
@@ -34,12 +34,7 @@ export type ContentVisibility = { attach(container: Element): Dispose; dispose()
 /** The session's media layer as the pane uses it (`CoreMediaSources` fits). */
 export type PaneMediaSources = MediaSources & { createVisibility?(): ContentVisibility }
 
-export type ContentToast = {
-  readonly title: string
-  readonly description?: string
-  readonly tone?: ToastTone
-  readonly action?: { readonly label: string; readonly onAction: () => void }
-}
+export type ContentToast = Pick<ToastInput, "id" | "title" | "description" | "tone" | "duration" | "action">
 
 export type ChatContentOptions = {
   /** The session's rows, for names (`store.peekRow`). */

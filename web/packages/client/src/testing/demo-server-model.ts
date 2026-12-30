@@ -583,14 +583,15 @@ export class DemoServerModel extends ServerModel {
     return live
   }
 
-  /** Someone renames a thread or gives it an emoji (empty takes it away): a chat-bucket `chatInfo`. */
-  setInfo(chatId: bigint, change: DemoChatInfo, exceptSession?: number): void {
+  /** Someone renames a thread, gives it an emoji (empty takes it away) or an auto-delete period (0 turns it off): a chat-bucket `chatInfo`. */
+  setInfo(chatId: bigint, change: DemoChatInfo, exceptSession?: number): Update {
     this.infos.set(chatId, { ...this.infos.get(chatId), ...change })
     const live = this.internals.journal(`chat:${chatId}`, (seq, date) =>
       Update.create({ seq, date: BigInt(date), update: { oneofKind: "chatInfo", chatInfo: { chatId, ...change } } }),
     )
     this.push([live], "durable", exceptSession)
     this.changed(chatId)
+    return live
   }
 
   /** Someone adds a person to a private thread: a chat-bucket `participantAdd`. */
@@ -908,6 +909,7 @@ export class DemoServerModel extends ServerModel {
       id: chat.id,
       title: this.titleOf(chat),
       ...(info?.emoji ? { emoji: info.emoji } : {}),
+      ...(info?.autoDeletePeriod ? { autoDeletePeriod: info.autoDeletePeriod } : {}),
       peerId: peerUserId != null ? userPeer(peerUserId) : chatPeer(chat.id),
       ...(chat.spaceId != null ? { spaceId: chat.spaceId } : {}),
       ...(plan?.isPublic != null ? { isPublic: plan.isPublic } : {}),

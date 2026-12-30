@@ -69,6 +69,8 @@ export class DemoThreadCalls {
       }
       case "clearChatHistory":
         return this.clear(sessionId, input.clearChatHistory)
+      case "setChatAutoDelete":
+        return this.setAutoDelete(sessionId, input.setChatAutoDelete)
       case "moveThread":
         return this.move(sessionId, input.moveThread.chatId, input.moveThread.spaceId)
       case "updateChatVisibility":
@@ -295,6 +297,22 @@ export class DemoThreadCalls {
     model.push([live], "durable", sessionId)
     for (const chatId of chatIds) model.changed(chatId, true)
     return { result: { oneofKind: "clearChatHistory", clearChatHistory: { updates: [live] } } }
+  }
+
+  /** Turned on or shortened, what is older than the period goes at once. */
+  private setAutoDelete(sessionId: number, { peerId, period }: Extract<RpcCall["input"], { oneofKind: "setChatAutoDelete" }>["setChatAutoDelete"]): RpcOutcome {
+    const { model } = this
+    if (period < 0 || period % DAY !== 0 || period > 365 * DAY) return badRequest("period")
+    const chat = model.chatOf(peerId)
+    if (!chat) return noPeer()
+    const plan = model.reachablePlan(chat.id)!
+    if (plan.peerUserId == null && !this.manages(plan)) return plan.spaceId != null ? adminRequired() : notAllowed()
+    const updates = [model.setInfo(chat.id, { autoDeletePeriod: period }, sessionId)]
+    if (period > 0) {
+      const cleared = this.clear(sessionId, { target: { oneofKind: "peerId", peerId: peerId! }, keepLastDays: period / DAY, deleteReplyThreads: false })
+      if ("result" in cleared && cleared.result?.oneofKind === "clearChatHistory") updates.push(...cleared.result.clearChatHistory.updates)
+    }
+    return { result: { oneofKind: "setChatAutoDelete", setChatAutoDelete: { updates } } }
   }
 
   /** A thread and every thread that answers a message in it, however deep. */

@@ -168,6 +168,8 @@ export type ChatRow = {
   number?: number
   /** Messages pinned for everyone, as the server orders them (the newest pin first). */
   pinnedMessageIds?: MessageID[]
+  /** Seconds after which its messages are deleted for everyone. Absent: they are kept. */
+  autoDeletePeriod?: number
   /**
    * The ID of this chat's dialog (`rowKey("dialog", dialogId)`), so a chat
    * maps to its dialog without a second index. Set on every chat row; the
@@ -883,6 +885,12 @@ export type Intent =
    * messages too. Online.
    */
   | { kind: "clearChatHistory"; chatId: ChatID; keepLastDays: number; deleteReplyThreads?: boolean }
+  /**
+   * How long a chat keeps its messages, for everyone: whole days in seconds, up
+   * to a year; 0 keeps them. Turned on or shortened, what is older goes at
+   * once. Who may is as for `clearChatHistory`. Online.
+   */
+  | { kind: "setChatAutoDelete"; chatId: ChatID; period: number }
   /** Forward messages to another chat, with the forward header. */
   | { kind: "forwardMessages"; chatId: ChatID; messageIds: MessageID[]; toChatId: ChatID }
   /** Pin or unpin a message for everyone in the chat. */

@@ -87,6 +87,7 @@ describe("the chat's menu", () => {
       "-",
       "Translate Messages",
       "-",
+      "Auto-Delete",
       "Delete History…",
     ])
     expect(menus.more().find((entry) => entry.type === "checkbox")).toMatchObject({ checked: true })

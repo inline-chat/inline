@@ -96,6 +96,7 @@ function Header(props: { model: ChatInfoModel }) {
       <p {...stylex.attrs(styles.subtitle)}>
         {header().countPending ? null : [header().kindLabel, header().localTime, header().countText].filter(Boolean).join(" · ")}
       </p>
+      <Show when={header().autoDelete}>{(text) => <p {...stylex.attrs(styles.subtitle)}>{text()}</p>}</Show>
     </header>
   )
 }

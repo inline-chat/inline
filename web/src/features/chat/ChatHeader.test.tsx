@@ -97,3 +97,14 @@ it("an agent that waits for you is a way to its question", () => {
   expect(hasButton("Agent is waiting for your answer")).toBe(false)
   expect(document.querySelector('[role="status"]')?.textContent).toBe("Agent is waiting for your answer")
 })
+
+it("the picture says how long the chat keeps its messages, when it deletes them", () => {
+  const badge = () => document.querySelector('[role="img"][aria-label^="Auto-delete"]')
+  expect(badge()).toBeNull()
+  update(() => header.set({ ...base, autoDeletePeriod: 7 * 86_400 }))
+  expect([badge()?.textContent, badge()?.getAttribute("aria-label")]).toEqual(["1w", "Auto-delete after 1 week"])
+  update(() => header.set({ ...base, autoDeletePeriod: 45 * 86_400 }))
+  expect(badge()?.textContent).toBe("45d")
+  update(() => header.set(base))
+  expect(badge()).toBeNull()
+})

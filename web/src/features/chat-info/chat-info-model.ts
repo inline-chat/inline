@@ -19,6 +19,7 @@
  * Framework-free; the view (`ChatInfoPane.tsx`) renders it.
  */
 
+import { autoDeletePeriodLabel } from "@inline/chat-ui"
 import type { ChatRow, DialogRow, Intent, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
 import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
 import {
@@ -83,6 +84,8 @@ export type ChatInfoHeader = {
   /** This device has not answered yet whether it has the list. The view waits for it, so the line appears whole. */
   readonly countPending?: boolean
   readonly avatar: AvatarInput
+  /** "Messages auto-delete after 1 week", when they do. */
+  readonly autoDelete?: string
 }
 
 const personParts = ({ bio, username, email }: UserRow): Pick<ChatInfoHeader, "person"> => {
@@ -267,6 +270,7 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
         ...(user && user.id !== options.viewerId && localTime.text.get() ? { localTime: localTime.text.get()! } : {}),
         ...(isThread.get() && participants.status.get() === "pending" ? { countPending: true } : {}),
         avatar: chatAvatar(chatId, row, user, row?.peerUserId),
+        ...(row?.autoDeletePeriod ? { autoDelete: `Messages auto-delete after ${autoDeletePeriodLabel(row.autoDeletePeriod)}` } : {}),
       }
     },
     { equals: plainEqual },

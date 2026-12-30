@@ -133,7 +133,17 @@ export const upsertUser = (db: Db, user: User) => {
 }
 
 /** The same for a chat: a copy of it is always whole (InlineKit's `Chat(from:)`), and the server has made what it gives a copy of (`createState`). */
-const CLEARABLE_CHAT_FIELDS = ["emoji", "description", "untitled", "spaceId", "parentChatId", "parentMessageId", "createState", "agent"] as const
+const CLEARABLE_CHAT_FIELDS = [
+  "emoji",
+  "description",
+  "untitled",
+  "spaceId",
+  "parentChatId",
+  "parentMessageId",
+  "autoDeletePeriod",
+  "createState",
+  "agent",
+] as const
 
 /**
  * A chat's last message once a copy of the chat is here, and the date of its
@@ -197,6 +207,7 @@ export const upsertChat = (db: Db, chat: Chat) => {
     canUpdateInfo: chat.permissions?.canUpdateInfo,
     pinnedMessageIds: existing?.pinnedMessageIds,
     agent: chat.agentContext && threadAgent(chat.agentContext),
+    autoDeletePeriod: chat.autoDeletePeriod || undefined,
   }
   if (existing) {
     if (chat.lastMsgId != null) db.markHistoryMissing(id, messageId(chat.lastMsgId))

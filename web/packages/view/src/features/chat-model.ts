@@ -123,6 +123,8 @@ export type ChatHeader = {
   readonly parentChatId?: ChatID
   /** Absent for a direct chat, and for a thread that is in no space and answers no message. */
   readonly place?: ChatPlace
+  /** Seconds after which the chat's messages are deleted. Absent: they are kept. */
+  readonly autoDeletePeriod?: number
 }
 
 /** What the timeline controller's `setReadState` takes. */
@@ -371,6 +373,7 @@ export class ChatModel {
           ...(chat?.spaceId ? { spaceId: chat.spaceId } : {}),
           ...(chat?.parentChatId ? { parentChatId: chat.parentChatId } : {}),
           ...(place ? { place } : {}),
+          ...(chat?.autoDeletePeriod ? { autoDeletePeriod: chat.autoDeletePeriod } : {}),
         }
       },
       { equals: plainEqual },

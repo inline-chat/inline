@@ -21,6 +21,7 @@ import { Show } from "solid-js"
 import { connectionText } from "../../app/status"
 import { SidebarAvatar } from "../sidebar/SidebarRow"
 import { TypingLine } from "../typing/TypingLine"
+import { AutoDeleteBadge } from "./AutoDeleteBadge"
 import type { OpenChat } from "./chat-pane-model"
 
 export const subtitleText = (subtitle: ChatSubtitle): string | undefined => {
@@ -68,6 +69,7 @@ export function ChatHeader(props: {
       {/* A second way to what the title opens: pointer only, the title is its control. */}
       <span {...stylex.attrs(styles.picture)} onClick={() => props.onOpenInfo?.()}>
         <SidebarAvatar avatar={header().avatar} title={header().title} compact={false} />
+        <AutoDeleteBadge period={header().autoDeletePeriod} />
       </span>
       <div {...stylex.attrs(styles.header)}>
         {/* The lines follow the interface's direction (start-aligned); only the title's own text picks its direction. */}
@@ -162,7 +164,7 @@ function ActivityLine(props: { chat: OpenChat }) {
 const styles = stylex.create({
   // Mac toolbar title: a 30 pt picture, 8 pt, then the text.
   row: { position: "relative", display: "flex", alignItems: "center", gap: "8px", minInlineSize: 0 },
-  picture: { display: "inline-flex", flexShrink: 0 },
+  picture: { position: "relative", display: "inline-flex", flexShrink: 0 },
   press: { display: { default: "none", "@media (pointer: coarse)": "block" }, position: "absolute", insetBlock: "-6px", insetInline: 0 },
   header: {
     display: "flex",

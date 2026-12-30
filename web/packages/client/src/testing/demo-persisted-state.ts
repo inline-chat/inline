@@ -51,7 +51,7 @@ export type DemoDialogOverrides = {
   translation?: boolean
 }
 
-export type DemoChatInfo = { readonly title?: string; readonly emoji?: string }
+export type DemoChatInfo = { readonly title?: string; readonly emoji?: string; readonly autoDeletePeriod?: number }
 
 /** A thread the account made here: what its plan is made from again after a reload. */
 export type DemoMadeThread = {

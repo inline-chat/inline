@@ -82,6 +82,7 @@ export type AccountActionIntent = Extract<
       | "updateChatInfo"
       | "deleteChat"
       | "clearChatHistory"
+      | "setChatAutoDelete"
       | "forwardMessages"
       | "pinMessage"
       | "removeLinkPreview"
@@ -1040,6 +1041,22 @@ const perform = async (
             // The server's updates say what went: this chat's messages, and reply threads with them.
             if (result?.oneofKind !== "clearChatHistory") throw new Error("invalid")
             applyAnswer(writer, result.clearChatHistory.updates)
+          },
+          { chatId: intent.chatId },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "setChatAutoDelete": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.SET_CHAT_AUTO_DELETE,
+          { oneofKind: "setChatAutoDelete", setChatAutoDelete: { peerId: inputPeerForChat(db, intent.chatId), period: intent.period } },
+          (result, writer) => {
+            // The period, and the messages that went with it.
+            if (result?.oneofKind !== "setChatAutoDelete") throw new Error("invalid")
+            applyAnswer(writer, result.setChatAutoDelete.updates)
           },
           { chatId: intent.chatId },
         ),

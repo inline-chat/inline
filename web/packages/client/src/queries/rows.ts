@@ -121,6 +121,7 @@ export const chatRow = (chat: Chat, lastMessageRowId?: MessageRowId): ChatRow =>
   ...(chat.agent ? { agent: chat.agent } : {}),
   ...(chat.number != null && chat.number > 0 ? { number: chat.number } : {}),
   ...(chat.pinnedMessageIds && chat.pinnedMessageIds.length > 0 ? { pinnedMessageIds: [...chat.pinnedMessageIds] } : {}),
+  ...(chat.autoDeletePeriod ? { autoDeletePeriod: chat.autoDeletePeriod } : {}),
   dialogId: dialogIdForChat(chat),
 })
 
