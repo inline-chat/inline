@@ -25,9 +25,9 @@ use inline_agent_bridge::harness::{
     Acceptance, CatalogScope, Decision, DecisionId, Delivery, DeliveryKind, Envelope, Event,
     EventStream, FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input,
     InputContent, InputDisposition, InputFact, InputId, Interaction, InteractionId,
-    InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode,
-    QuestionForm, RunState, RuntimeHealth, SendError, Session, SettingsChange, SteerPriority,
-    TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
+    InteractionResponse, LiveWork, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin,
+    OutputMode, QuestionForm, RunState, RuntimeHealth, SendError, Session, SettingsChange,
+    SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{
     HostToolResult, InputAttachmentKind, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnContext,
@@ -90,6 +90,7 @@ const NOT_PENDING: &str = "This request is no longer pending.";
 /// a message sent during an answer with the settings of that answer.
 const FROM_NEXT_ANSWER: &str = "Applies to this thread from the next answer at the latest.";
 const NOTHING_RUNNING: &str = "Nothing is running.";
+const STOPPED: &str = "Stopped.";
 /// Trusted instructions for the speak gate's side call.
 const SPEAK_GATE_GUIDE: &str = "You take part in this Inline thread but nobody addressed you. \
 Decide whether a reply from you would clearly help the people here right now. Stay quiet \
@@ -1621,7 +1622,9 @@ impl Actor {
             // A request that waits on no turn (Codex elicitations may name
             // none) is what a stop then ends.
             Control::Stop => match self.stop().await {
-                Some(text) if text == NOTHING_RUNNING && self.cancel_open_cards(actor).await => {
+                Some(text)
+                    if text.starts_with(NOTHING_RUNNING) && self.cancel_open_cards(actor).await =>
+                {
                     None
                 }
                 other => other,
@@ -1775,14 +1778,14 @@ impl Actor {
     /// Inline hears of it afterwards: it may take a minute to answer, and the
     /// agent would work on until then.
     async fn stop(&mut self) -> Option<String> {
-        let Some(session) = self.held_session() else {
-            return Some(match self.drop_waiting() {
-                0 => NOTHING_RUNNING.to_owned(),
-                dropped => super::runtime::held_dropped(dropped),
-            });
-        };
-        let live = session.live_work();
-        if live.turn.is_some() {
+        let session = self.held_session();
+        let live = session
+            .as_ref()
+            .map(|session| session.live_work())
+            .unwrap_or_default();
+        if let Some(session) = &session
+            && live.turn.is_some()
+        {
             self.stopping = true;
             let mut interrupt = session.control(Op::Interrupt {
                 cancel_queued: false,
@@ -1807,16 +1810,68 @@ impl Actor {
             {
                 *last = live.turn;
             }
-        } else if !live.children.is_empty() {
-            // Only background work is left running (a shell or a sub-agent
-            // the turn started): Stop ends that too.
-            if let Err(error) = stop_background(&session, &live.children).await {
-                return Some(format!("Could not stop: {}", error.reason()));
-            }
-        } else {
-            return Some(NOTHING_RUNNING.to_owned());
+            return None;
         }
-        None
+        let ended = match &session {
+            Some(session) => self.stop_behind(session, live).await,
+            None => Ok(Behind::default()),
+        };
+        let ended = match ended {
+            Ok(ended) => ended,
+            Err(error) => return Some(format!("Could not stop: {}", error.reason())),
+        };
+        // With no turn to end, what waits here waits for something else.
+        let dropped = if self.turn.is_none() {
+            self.drop_waiting()
+        } else {
+            0
+        };
+        let mut said = Vec::new();
+        if ended.timer {
+            said.push("Stopped. The timer is off.".to_owned());
+        } else if ended.work && !ended.still.is_empty() {
+            said.push(STOPPED.to_owned());
+        } else if !ended.work && dropped == 0 {
+            said.push(NOTHING_RUNNING.to_owned());
+        }
+        if dropped > 0 {
+            said.push(super::runtime::held_dropped(dropped));
+        }
+        if !ended.still.is_empty() {
+            // Its jobs stay, as they do when Claude is stopped in a terminal.
+            said.push(format!(
+                "Still scheduled: {}. Ask {} to delete it.",
+                ended.still.join(", "),
+                self.agent.agent_name
+            ));
+        }
+        (!said.is_empty()).then(|| said.join(" "))
+    }
+
+    /// Ends what goes on without a turn: background work a turn started, and
+    /// a timer the agent set itself.
+    async fn stop_behind(
+        &mut self,
+        session: &Arc<dyn Session>,
+        live: LiveWork,
+    ) -> Result<Behind, OpError> {
+        let mut ended = Behind {
+            work: !live.children.is_empty(),
+            ..Behind::default()
+        };
+        if ended.work {
+            stop_background(session, &live.children).await?;
+        }
+        if !live.wakeups.is_empty() {
+            let timers = session.control(Op::Interrupt {
+                cancel_queued: false,
+            });
+            timers.await?;
+            ended.still = session.live_work().wakeups;
+            ended.timer = ended.still.len() < live.wakeups.len();
+            self.refresh_wakeups().await;
+        }
+        Ok(ended)
     }
 
     /// Runs what waits here, in order.
@@ -5668,6 +5723,17 @@ async fn end_work(session: &Arc<dyn Session>, by: UserId) -> Result<(), OpError>
         let _ = stop_background(session, &live.children).await;
     }
     Ok(())
+}
+
+/// What Stop found beside a turn.
+#[derive(Default)]
+struct Behind {
+    /// Background work ended.
+    work: bool,
+    /// The agent's own timer is off.
+    timer: bool,
+    /// What it still wakes up for.
+    still: Vec<String>,
 }
 
 /// Ends background work that outlived its turn. OpenCode's own stop ends

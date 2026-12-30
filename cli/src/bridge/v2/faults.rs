@@ -125,6 +125,8 @@ struct FakeSession {
     refuses: std::sync::atomic::AtomicBool,
     /// It has to be opened again before the next input.
     reopen_first: std::sync::atomic::AtomicBool,
+    /// Turns it will start by itself: "scheduled wakeup", or a job's times.
+    wakeups: Mutex<Vec<String>>,
     /// Every operation that reached the session, in order.
     ops: Mutex<Vec<OpKind>>,
     /// What it was asked to review.
@@ -277,6 +279,10 @@ impl Session for FakeSession {
             }
             Op::Interrupt { .. } => {
                 self.stops.lock().unwrap().push("interrupt".to_owned());
+                // As Claude: jobs stay.
+                let mut wakeups = self.wakeups.lock().unwrap();
+                wakeups.retain(|wakeup| wakeup != "scheduled wakeup");
+                drop(wakeups);
                 if let Some(end) = self.slow_stop.lock().unwrap().clone() {
                     return Box::pin(async move {
                         end.acquire().await.unwrap().forget();
@@ -359,6 +365,7 @@ impl Session for FakeSession {
             turn: self.live.lock().unwrap().clone(),
             interactions: self.open.lock().unwrap().clone(),
             children: self.children.lock().unwrap().clone(),
+            wakeups: self.wakeups.lock().unwrap().clone(),
             ..LiveWork::default()
         }
     }
@@ -826,6 +833,7 @@ fn session_fixture_on(
         follow_up: Mutex::new(None),
         refuses: Default::default(),
         reopen_first: Default::default(),
+        wakeups: Default::default(),
         ops: Mutex::new(Vec::new()),
         reviews: Mutex::new(Vec::new()),
         responses: Mutex::new(Vec::new()),

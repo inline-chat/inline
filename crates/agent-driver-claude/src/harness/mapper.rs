@@ -77,6 +77,8 @@ struct Wakeup {
     label: String,
     /// Unix milliseconds after which it no longer counts, fired or not.
     until_ms: i64,
+    /// When it fires, for one that does so once.
+    at_ms: Option<i64>,
 }
 
 /// How long past its time a one-shot wakeup may still fire.
@@ -229,6 +231,7 @@ impl ClaudeMapper {
                         Wakeup {
                             label: "scheduled wakeup".to_owned(),
                             until_ms: at as i64 + WAKEUP_GRACE_MS,
+                            at_ms: Some(at as i64),
                         },
                     );
                 }
@@ -240,6 +243,9 @@ impl ClaudeMapper {
                 let Some(id) = result["id"].as_str() else {
                     return;
                 };
+                let at_ms = (result["recurring"] != true)
+                    .then(|| result["nextFireAt"].as_f64().map(|at| at as i64))
+                    .flatten();
                 let until_ms = if result["recurring"] == true {
                     Some(match result["maxAgeMs"].as_f64().map(|age| age as i64) {
                         // It never expires.
@@ -258,6 +264,7 @@ impl ClaudeMapper {
                         Wakeup {
                             label: label.to_owned(),
                             until_ms,
+                            at_ms,
                         },
                     );
                 }
@@ -531,6 +538,12 @@ impl ClaudeMapper {
     }
 
     fn open_turn(&mut self, id: TurnId, inputs: Vec<InputId>) -> Vec<Event> {
+        // The one a timer was set for: the timer is spent.
+        if inputs.is_empty() {
+            let now = chrono::Utc::now().timestamp_millis();
+            self.wakeups
+                .retain(|_, wakeup| wakeup.at_ms.is_none_or(|at| at > now));
+        }
         self.turn = Some(id.clone());
         self.turn_inputs = inputs.clone();
         for input in &inputs {
@@ -660,6 +673,9 @@ impl ClaudeMapper {
 
     /// The interrupt receipt: cancelled inputs become facts.
     pub fn interrupt_receipt(&mut self, receipt: &InterruptReceipt) -> Vec<Event> {
+        if receipt.cancelled_loop_wakeups.is_some() {
+            self.wakeups.remove(LOOP_WAKEUP);
+        }
         receipt
             .cancelled
             .iter()
@@ -3524,6 +3540,21 @@ mod tests {
             "tool_use_result": result})));
     }
 
+    /// The turn a timer starts is the end of that timer.
+    #[test]
+    fn a_timer_is_spent_once_its_turn_starts() {
+        let mut mapper = running_turn("0d6a7c1e-1111-4a00-8000-000000000002");
+        let now = chrono::Utc::now().timestamp_millis();
+        for (id, at) in [("t1", now - 1_000), ("t2", now + 60_000)] {
+            let once = json!({"id": id, "humanSchedule": id, "nextFireAt": at});
+            scheduled(&mut mapper, id, "CronCreate", json!({}), once);
+        }
+        assert_eq!(mapper.live_wakeups(now), ["t1", "t2"]);
+        mapper.turn = None;
+        mapper.ensure_turn(None);
+        assert_eq!(mapper.live_wakeups(now), ["t2"]);
+    }
+
     #[test]
     fn a_run_claude_scheduled_is_live_work_until_it_has_passed() {
         let mut mapper = running_turn("0d6a7c1e-1111-4a00-8000-000000000001");
@@ -3535,6 +3566,15 @@ mod tests {
         let hour = now + 60 * minute;
         scheduled(&mut mapper, "t1", "ScheduleWakeup", json!({}), wakeup(hour));
         assert_eq!(mapper.live_wakeups(now), ["scheduled wakeup"]);
+        // An older Claude ends the turn and keeps the timer.
+        mapper.interrupt_receipt(&InterruptReceipt::default());
+        assert_eq!(mapper.live_wakeups(now), ["scheduled wakeup"]);
+        let mut stopped = mapper.clone();
+        stopped.interrupt_receipt(&InterruptReceipt {
+            cancelled_loop_wakeups: Some(1),
+            ..InterruptReceipt::default()
+        });
+        assert!(stopped.live_wakeups(now).is_empty());
         assert_eq!(mapper.live_wakeups(hour + minute).len(), 1);
         assert!(mapper.live_wakeups(hour + 5 * minute).is_empty());
         // Zero ends a loop.
