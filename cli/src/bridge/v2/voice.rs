@@ -144,6 +144,9 @@ pub(super) struct Held {
     pub reply_to: Option<i64>,
     /// The Skilled Agent the input runs as, applied once its text is known.
     pub agent_id: Option<i64>,
+    /// The work that asked for it, in another chat.
+    #[serde(default)]
+    pub work: Option<i64>,
 }
 
 impl VoiceHoldRecord {
@@ -380,17 +383,20 @@ impl Runtime {
             required: held.required,
         };
         let id = held.input.id.as_str().to_owned();
+        // Its message is in the other chat: nothing there replies to it.
+        let work = held.work.unwrap_or(hold.chat_id);
+        let message_id = held.work.map_or(hold.message_id, |_| 0);
         let opened = self
-            .ensure_work(hold.chat_id, None)
+            .ensure_work(work, None)
             .await
             .map_err(|error| error.to_string());
         let sent = match opened {
             Ok(()) => self
                 .send_input(
-                    hold.chat_id,
+                    work,
                     held.input,
                     pending,
-                    hold.message_id,
+                    message_id,
                     held.answer_reply,
                     held.reply_to,
                 )

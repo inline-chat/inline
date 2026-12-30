@@ -426,6 +426,35 @@ impl Ledger {
         }
     }
 
+    /// The work that wrote in this chat to ask something: the answer is its.
+    pub(crate) fn asked_in(&self, chat_id: i64) -> rusqlite::Result<Option<i64>> {
+        let work = self.default_value(&format!("thread_asked:{chat_id}"))?;
+        Ok(work.and_then(|work| work.parse().ok()))
+    }
+
+    pub(crate) fn save_asked_in(&self, chat_id: i64, work: i64) -> rusqlite::Result<()> {
+        self.save_default_value(&format!("thread_asked:{chat_id}"), &work.to_string())
+    }
+
+    /// Someone stopped, released or cleared this thread, and the agent was
+    /// given nothing there since.
+    pub(crate) fn halted(&self, chat_id: i64) -> bool {
+        let known = self.default_value(&format!("thread_halted:{chat_id}"));
+        known.is_ok_and(|known| known.is_some())
+    }
+
+    pub(crate) fn set_halted(&self, chat_id: i64, halted: bool) {
+        let key = format!("thread_halted:{chat_id}");
+        let saved = match halted {
+            true => self.save_default_value(&key, "on"),
+            false if self.halted(chat_id) => self.forget_default_value(&key),
+            false => Ok(()),
+        };
+        if let Err(error) = saved {
+            log::warn!(target: "inline::bridge::v2", "chat={chat_id} stop not written down: {error}");
+        }
+    }
+
     /// The work of thread `from`, and its plan mode, goes on in thread `to`.
     pub(crate) fn move_thread_plans(&self, from: i64, to: i64) -> rusqlite::Result<()> {
         if self.thread_plans(from)? {
@@ -534,7 +563,7 @@ impl Ledger {
         known.is_ok_and(|known| known.as_deref() == Some("on"))
     }
 
-    fn forget_default_value(&self, key: &str) -> rusqlite::Result<()> {
+    pub(crate) fn forget_default_value(&self, key: &str) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute("DELETE FROM v2_defaults WHERE key = ?1", params![key])?;
         Ok(())
@@ -732,6 +761,17 @@ impl Ledger {
             params![from, to],
         )?;
         tx.commit()
+    }
+
+    /// The work of another chat took this message.
+    pub(crate) fn save_input_work(&self, input_id: &str, chat_id: i64) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "INSERT INTO v2_input_work (input_id, chat_id) VALUES (?1, ?2)
+                    ON CONFLICT (input_id) DO UPDATE SET chat_id = ?2",
+            params![input_id, chat_id],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn input_work(&self, input_id: &str, physical_chat: i64) -> rusqlite::Result<i64> {

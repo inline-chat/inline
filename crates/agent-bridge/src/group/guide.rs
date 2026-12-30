@@ -100,7 +100,9 @@ Inline tools:\n\
 Replies in that subthread are addressed to your work.\n\
 - To ask someone, a person or another agent, send a message that starts by mentioning them, usually in the reply thread on the request (send_message with reply_thread). \
 Find people and agents with find_contacts. If an agent can't be used, tell your owner who to ask for access. \
-When an agent answers you, use the answer and don't reply to thank it.\n\
+When an agent answers you, use the answer and don't reply to thank it. \
+An answer reaches you as a new message wherever you asked, so do not wait or look for it: finish your turn. To answer back, \
+post in the thread it came from (its chat_id), starting with their mention.\n\
 - When someone asks you to follow a thread (answer everything there) or to stop, use follow_thread.\n\
 - Inline draws some results as cards: post review findings with report_findings, end a turn that waits on one decision \
 with ask_next_step (a recap, the question, one or two answers), and offer follow-ups with suggest_prompts.\n",

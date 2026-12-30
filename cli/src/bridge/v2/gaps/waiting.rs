@@ -397,6 +397,7 @@ async fn what_came_with_a_stopped_message_goes_with_the_next() {
             answer_reply: false,
             reply_to: None,
             agent_id: None,
+            work: None,
         };
         assert!(runtime.hold_voice(9, message, Some(4_000), &held).await);
         if deleted {

@@ -829,6 +829,7 @@ pub(crate) fn spawn(
         consider_lines: HashMap::new(),
         answer_replies: HashMap::new(),
         answer_to: None,
+        asked_by_agent: false,
         unsaved: std::sync::Mutex::new(HashMap::new()),
         uncertain: HashMap::new(),
         outbox,
@@ -1148,6 +1149,8 @@ struct Actor {
     /// The message the next final answer replies to: the latest group input
     /// the harness took.
     answer_to: Option<i64>,
+    /// Another agent asked for that answer, and may wait for it.
+    asked_by_agent: bool,
     /// The lead's task reports waiting for its next input, like Codex's
     /// sub-agent notifications: they never start a turn on their own.
     lead_reports: Vec<super::ledger::LeadEventRecord>,
@@ -1700,6 +1703,7 @@ impl Actor {
         }
         match control {
             Control::StopTask => {
+                self.agent.ledger.set_halted(self.chat_id, true);
                 let refused = self.stop().await;
                 // With no turn to end, the next one's end is not the lead's.
                 self.lead_stops = refused.is_none() && self.stopping;
@@ -1707,19 +1711,26 @@ impl Actor {
             }
             // A request that waits on no turn (Codex elicitations may name
             // none) is what a stop then ends.
-            Control::Stop => match self.stop_and_go_on().await {
-                Some(text)
-                    if text.starts_with(NOTHING_RUNNING) && self.cancel_open_cards(actor).await =>
-                {
-                    None
+            Control::Stop => {
+                self.agent.ledger.set_halted(self.chat_id, true);
+                match self.stop_and_go_on().await {
+                    Some(text)
+                        if text.starts_with(NOTHING_RUNNING)
+                            && self.cancel_open_cards(actor).await =>
+                    {
+                        None
+                    }
+                    other => other,
                 }
-                other => other,
-            },
+            }
             Control::RunWaiting => {
                 self.run_waiting().await;
                 None
             }
-            Control::Release(ReleaseCause::Asked) => self.hand_back(actor).await,
+            Control::Release(ReleaseCause::Asked) => {
+                self.agent.ledger.set_halted(self.chat_id, true);
+                self.hand_back(actor).await
+            }
             Control::Release(cause) => {
                 self.event(HoldEvent::ReleaseRequested { cause }).await;
                 None
@@ -3132,7 +3143,10 @@ impl Actor {
 
     /// Whose message the turn works on.
     fn written_by(&mut self, turn: &TurnId, input: &InputId) {
-        if let Some((_, pending, message_id)) = self.inputs.get(input) {
+        // Written in another chat, or by nobody: 0.
+        if let Some((_, pending, message_id)) = self.inputs.get(input)
+            && *message_id > 0
+        {
             self.turn_origin = Some((turn.clone(), pending.sender, *message_id));
         }
     }
@@ -3568,6 +3582,7 @@ impl Actor {
             return;
         }
         self.held.retain(|held| held != &pending.id);
+        self.agent.ledger.set_halted(self.chat_id, false);
         let carried = self.carried.take();
         // One that waited through a `/clear` leaves what was said behind.
         let cleared_at = self.agent.ledger.cleared_at(self.chat_id);
@@ -3743,8 +3758,11 @@ impl Actor {
                     self.mark(&pending.id, InputState::Accepted);
                 }
                 self.answer_to = self.answer_replies.get(&pending.id).copied();
+                self.asked_by_agent = matches!(&input.origin, Origin::Agent { bot, .. } if bot.0 != self.agent.bot_user_id);
                 // `send_message` with `reply_thread: "current"` anchors here.
-                if let (Some(tools), Some(native)) = (&self.agent.tools, &self.native) {
+                if let (Some(tools), Some(native)) = (&self.agent.tools, &self.native)
+                    && message_id > 0
+                {
                     tools.record_request(native, self.chat_id, message_id);
                     if let Some(envelope) = &input.content.envelope {
                         tools.record_message(native, envelope.clone());
@@ -4165,6 +4183,7 @@ impl Actor {
         if let Err(error) = self.agent.ledger.clear_thread(self.chat_id) {
             return format!("Could not clear: {error}");
         }
+        self.agent.ledger.set_halted(self.chat_id, true);
         self.passive = PassiveBatch::new(self.chat_id);
         self.carried = None;
         if let Ok(mut contexts) = self.agent.context.lock() {
@@ -4697,7 +4716,9 @@ impl Actor {
         self.renderer.set_folder(self.folder());
         let ops = self.renderer.apply(&envelope);
         self.render(ops).await;
-        if self.turn_ended.is_some() {
+        if let Some((_, outcome, _)) = &self.turn_ended {
+            let outcome = *outcome;
+            self.tell_who_asked(outcome).await;
             self.report_to_lead();
         }
         if (envelope.event.is_control() || matches!(envelope.event, Event::Child { .. }))
@@ -4715,6 +4736,35 @@ impl Actor {
         if turn_ended && !self.held.is_empty() {
             self.release_held().await;
         }
+    }
+
+    /// The last turn was refused for usage, and nothing ran since.
+    fn at_limit(&self) -> bool {
+        matches!(self.waiting, Some((proto::AgentWaitingReason::Limit, _)))
+    }
+
+    /// The turn another agent asked for ends without the answer: it hears so,
+    /// or it would wait for one.
+    async fn tell_who_asked(&mut self, outcome: inline_agent_bridge::TurnOutcome) {
+        use inline_agent_bridge::TurnOutcome::{AuthenticationRequired, Completed, Failed};
+        let Some(request) = self.answer_to.filter(|_| self.asked_by_agent) else {
+            return;
+        };
+        let agent = &self.agent.agent_name;
+        let text = match outcome {
+            Completed => {
+                // Answered with a tool, or on purpose not at all.
+                self.asked_by_agent = false;
+                self.answer_to = None;
+                return;
+            }
+            _ if self.at_limit() => format!("{agent} reached its usage limit before it answered."),
+            Failed => format!("{agent} ran into an error before it answered."),
+            AuthenticationRequired => format!("{agent} is signed out, so it did not answer."),
+            _ => format!("{agent} was stopped before it answered."),
+        };
+        self.reply_quietly(request, &text).await;
+        self.asked_by_agent = false;
     }
 
     /// Today's speak-gate checks ran out: the owner hears once, in the DM,
@@ -5590,6 +5640,18 @@ impl Actor {
                 }
                 Err(failure)
             }
+        }
+    }
+
+    /// Without an alert.
+    async fn reply_quietly(&self, message_id: i64, text: &str) {
+        let doc = paragraph(text);
+        if self
+            .send_in_reply(&doc, Some(message_id), None, Notify::Silent)
+            .await
+            .is_none()
+        {
+            log::debug!(target: "inline::bridge::v2", "chat={} quiet reply not sent", self.chat_id);
         }
     }
 
@@ -7275,6 +7337,7 @@ pub(crate) mod recovery_tests {
             consider_lines: HashMap::new(),
             answer_replies: HashMap::new(),
             answer_to: None,
+            asked_by_agent: false,
             unsaved: std::sync::Mutex::new(HashMap::new()),
             uncertain: HashMap::new(),
             outbox,

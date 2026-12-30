@@ -3142,6 +3142,8 @@ struct Threads {
     asks: Option<i64>,
     /// The text and the quoted message of each message the bot sent.
     quotes: Vec<(String, Option<i64>)>,
+    /// Reply thread → the chat it hangs off.
+    above: HashMap<i64, i64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3171,6 +3173,7 @@ fn threads(
         answers: None,
         asks: None,
         quotes: Vec::new(),
+        above: HashMap::new(),
     }));
     let kept = threads.clone();
     backend.handle_rpc(move |_, input| {
@@ -3183,12 +3186,17 @@ fn threads(
         };
         let result = match input {
             proto::rpc_call::Input::GetChat(input) if !threads.away => {
+                let mut above = threads.above.iter();
+                let above = above
+                    .find(|(chat, _)| input.peer_id == Some(api::chat_peer(**chat)))
+                    .map(|(_, above)| *above);
                 let known = known(input.peer_id);
                 threads.read += usize::from(known.is_some());
                 known.map(|(creator, follow)| {
                     proto::rpc_result::Result::GetChat(proto::GetChatResult {
                         chat: Some(proto::Chat {
                             created_by: Some(creator),
+                            parent_chat_id: above,
                             ..Default::default()
                         }),
                         dialog: Some(proto::Dialog {

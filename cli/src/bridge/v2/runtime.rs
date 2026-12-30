@@ -740,6 +740,7 @@ impl Runtime {
         let (lookup_tx, lookup_rx) = mpsc::unbounded_channel();
         if let Some(tools) = &tools {
             tools.set_lead(lead_tx.clone(), config.dm_chat_id);
+            tools.set_ledger(ledger.clone());
         }
         let names = Arc::new(api::Names::new(bot.clone()));
         let access = Arc::new(Access {
@@ -4561,7 +4562,15 @@ impl Runtime {
             // Voice messages waiting for their transcript stop waiting, and
             // files still downloading are dropped with what waits behind them,
             // unless Stop has a turn to end: then they run next.
-            let runs_next = matches!(control, Control::Stop) && self.turn_runs(chat_id);
+            let mut work = chat_id;
+            if matches!(control, Control::Stop)
+                && !self.works.contains_key(&chat_id)
+                && let Some(asked) = self.work_that_asked_in(chat_id)
+            {
+                // Answers written here go to that work, and so does a stop.
+                work = asked;
+            }
+            let runs_next = matches!(control, Control::Stop) && self.turn_runs(work);
             let loads = runs_next && self.loads(chat_id);
             let stopped_voice = if runs_next {
                 0
@@ -4585,8 +4594,8 @@ impl Runtime {
             } else {
                 0
             };
-            let answer = if self.works.contains_key(&chat_id) {
-                self.put(chat_id, |reply| Command::Control {
+            let answer = if self.works.contains_key(&work) {
+                self.put(work, |reply| Command::Control {
                     control,
                     actor: group.author.user_id,
                     reply,
@@ -4624,9 +4633,19 @@ impl Runtime {
             |interaction| format!("widget-{interaction}"),
         );
         let id = input_id(self.config.bot_user_id, chat_id, group.message_id, &kind);
+        let voice = voice::VoiceText::of(message);
+        let asked_from = match widget_call {
+            Some(_) => None,
+            None => self.asked_from(group, required, grants).await?,
+        };
+        let work_chat = asked_from.unwrap_or(chat_id);
         // What follows asks Inline a few things more and starts the agent:
-        // the person sees now that their message is being worked on.
-        if !self.works.contains_key(&chat_id) && self.agent.ledger.get(&id)?.is_none() {
+        // the person sees now that their message is being worked on. Work
+        // elsewhere that gets this answer says so there.
+        if asked_from.is_none()
+            && !self.works.contains_key(&chat_id)
+            && self.agent.ledger.get(&id)?.is_none()
+        {
             let bot = self.agent.bot.clone();
             tokio::spawn(async move {
                 let shown = api::send_working(&bot, chat_id, true);
@@ -4637,24 +4656,25 @@ impl Runtime {
         let mut asked = None;
         // Joining a group thread: the recent conversation comes along as
         // untrusted context (spec §5.3).
-        let context =
-            if group.conversation == Conversation::Group && !self.works.contains_key(&chat_id) {
-                let anchor = self.anchor_context(chat_id).await;
-                with_anchor(self.join_context(group).await, anchor)
-            } else if group.conversation == Conversation::WorkThread
-                && !self.works.contains_key(&chat_id)
-            {
-                let (known, answer) = self.session_asked(chat_id).await.unwrap_or((true, None));
-                asked = answer;
-                // A reply thread someone opened (in the DM, say) starts
-                // from the message it hangs off.
-                match known {
-                    true => None,
-                    false => with_anchor(None, self.anchor_context(chat_id).await),
-                }
-            } else {
-                None
-            };
+        let context = if asked_from.is_some() {
+            None
+        } else if group.conversation == Conversation::Group && !self.works.contains_key(&chat_id) {
+            let anchor = self.anchor_context(chat_id).await;
+            with_anchor(self.join_context(group).await, anchor)
+        } else if group.conversation == Conversation::WorkThread
+            && !self.works.contains_key(&chat_id)
+        {
+            let (known, answer) = self.session_asked(chat_id).await.unwrap_or((true, None));
+            asked = answer;
+            // A reply thread someone opened (in the DM, say) starts
+            // from the message it hangs off.
+            match known {
+                true => None,
+                false => with_anchor(None, self.anchor_context(chat_id).await),
+            }
+        } else {
+            None
+        };
         let input = if forward || skill.is_some() {
             let text = match (&skill, group.command()) {
                 (Some(skill), Some((name, _))) => skills::activation_text(
@@ -4714,13 +4734,13 @@ impl Runtime {
         } else {
             None
         };
-        let voice = voice::VoiceText::of(message);
         let attachments = self.take_content(message, &mut input);
         if let Some(answer) = asked {
             self.looked_up.entry(chat_id).or_insert(Ok(answer));
         }
-        let opened = match self.look_up_for_message(chat_id).await {
-            Ok(()) => self.ensure_work(chat_id, participation.as_ref()).await,
+        let participation = participation.filter(|_| asked_from.is_none());
+        let opened = match self.look_up_for_message(work_chat).await {
+            Ok(()) => self.ensure_work(work_chat, participation.as_ref()).await,
             Err(error) => Err(error.into()),
         };
         if let Err(error) = opened {
@@ -4738,11 +4758,43 @@ impl Runtime {
             }
             return Err(error);
         }
+        let answers = asked_from.is_some() || required == Operation::HandBack;
+        if answers && self.keeps_for_later(work_chat, group, &typed.text).await {
+            self.agent.ledger.set(&id, InputState::Consumed)?;
+            return Ok(());
+        }
         let pending = PendingInput {
             id: input.id.clone(),
             sender: UserId(group.author.user_id),
             required,
         };
+        if asked_from.is_some() {
+            if !attachments.is_empty() {
+                input.content.attachments = attachments;
+            }
+            self.agent.ledger.save_input_work(&id, work_chat)?;
+            if let voice::VoiceText::Awaiting { duration_ms } = voice {
+                let held = voice::Held {
+                    input: input.clone(),
+                    sender: group.author.user_id,
+                    required,
+                    answer_reply: false,
+                    reply_to: None,
+                    agent_id: None,
+                    work: asked_from,
+                };
+                if self
+                    .hold_voice(chat_id, group.message_id, duration_ms, &held)
+                    .await
+                {
+                    return Ok(());
+                }
+            }
+            // Its message is in the other chat: nothing here replies to it.
+            return self
+                .hand_over(work_chat, input, pending, 0, false, None)
+                .await;
+        }
         // An agent's answer to this agent's request is not quoted: quoting
         // would wake it again.
         let answer_reply = matches!(group.conversation, Conversation::Group)
@@ -4769,6 +4821,7 @@ impl Runtime {
                 answer_reply,
                 reply_to,
                 agent_id,
+                work: None,
             };
             if self
                 .hold_voice(chat_id, group.message_id, duration_ms, &held)
@@ -8470,6 +8523,9 @@ mod tests {
 
 #[path = "voice.rs"]
 mod voice;
+
+#[path = "back.rs"]
+mod back;
 pub(super) use voice::is_audio_text;
 
 #[cfg(test)]

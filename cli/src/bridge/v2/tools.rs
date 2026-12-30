@@ -97,6 +97,8 @@ pub(crate) struct Tools {
     follows: Mutex<HashMap<i64, bool>>,
     /// The runtime, which answers the DM lead's tools, and the owner's DM.
     lead: std::sync::OnceLock<(tokio::sync::mpsc::UnboundedSender<LeadRequest>, i64)>,
+    /// Where it is written down which work asked something where.
+    ledger: std::sync::OnceLock<Arc<super::ledger::Ledger>>,
     /// Session → the message (chat, message) that started its latest turn,
     /// for `reply_thread: "current"`.
     requests: Mutex<HashMap<String, (i64, i64)>>,
@@ -116,6 +118,7 @@ impl Tools {
             folders: Mutex::new(HashMap::new()),
             follows: Mutex::new(HashMap::new()),
             lead: std::sync::OnceLock::new(),
+            ledger: std::sync::OnceLock::new(),
             requests: Mutex::new(HashMap::new()),
             messages: Mutex::new(HashMap::new()),
             names: Mutex::new(HashMap::new()),
@@ -179,6 +182,10 @@ impl Tools {
         dm_chat_id: i64,
     ) {
         let _ = self.lead.set((lead, dm_chat_id));
+    }
+
+    pub(crate) fn set_ledger(&self, ledger: Arc<super::ledger::Ledger>) {
+        let _ = self.ledger.set(ledger);
     }
 
     /// This bot's latest follow choice for `chat`, made in this run.
@@ -1121,6 +1128,14 @@ impl Tools {
             .into_iter()
             .filter(|id| *id != self.config.bot_user_id)
             .collect();
+        // Written before the answer can come: that goes to this work.
+        if destination != work.chat
+            && !mentioned.is_empty()
+            && let Some(ledger) = self.ledger.get()
+            && let Err(error) = ledger.save_asked_in(destination, work.chat)
+        {
+            log::warn!(target: "inline::bridge::v2", "chat={destination} question not written down: {error}");
+        }
         let reach = self.reach(&mentioned).await;
         let mut result = json!({"chat_id": destination, "message_id": sent.message_id});
         if anchor.is_some() {

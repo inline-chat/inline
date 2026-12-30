@@ -187,7 +187,8 @@ pub(crate) async fn send_doc_as(
         proto::SendMessageInput {
             peer_id: Some(chat_peer(chat_id)),
             message: Some(doc.text.clone()),
-            reply_to_msg_id: reply_to,
+            // 0: what it answers is in another chat.
+            reply_to_msg_id: reply_to.filter(|message| *message > 0),
             random_id: Some(random_id),
             parse_markdown: Some(doc.markdown),
             entities: doc.message_entities(),
