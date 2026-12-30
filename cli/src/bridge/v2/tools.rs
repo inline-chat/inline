@@ -354,7 +354,7 @@ impl Tools {
             }
         };
         let timeout = match call.tool_name.as_str() {
-            "return_attachment" => RETURN_ATTACHMENT_TIMEOUT,
+            "return_attachment" | "show_picture" => RETURN_ATTACHMENT_TIMEOUT,
             // Answered by the runtime, which bounds its own wait.
             "spawn_thread" | "send_to_thread" | "stop_thread" | "list_tasks" | "wait_tasks"
             | "notify_owner" => LEAD_ANSWER_TIMEOUT + Duration::from_secs(1),
@@ -574,7 +574,12 @@ impl Tools {
                 )
                 .await
             }
-            "return_attachment" => {
+            "return_attachment" | "show_picture" => {
+                let shows = call.tool_name == "show_picture";
+                let mut picture = arguments.clone();
+                if shows {
+                    picture["kind"] = json!("image");
+                }
                 let folder = self
                     .folders
                     .lock()
@@ -582,17 +587,23 @@ impl Tools {
                     .get(work.session.as_str())
                     .cloned()
                     .unwrap_or_else(|| self.config.folder.clone());
-                let roots = [folder.as_path(), self.config.attachments_dir.as_path()];
+                let mut roots = vec![folder.as_path(), self.config.attachments_dir.as_path()];
+                // Where a tool puts a screenshot unless told otherwise.
+                let temporary = std::env::temp_dir();
+                if shows {
+                    roots.extend([temporary.as_path(), std::path::Path::new("/tmp")]);
+                }
                 let seed = return_seed(work.chat, call.turn_id.as_str(), &call.call_id);
                 return_local_file(
                     &self.config.bot,
                     ReturnFile {
                         chat_id: work.chat,
-                        arguments,
+                        arguments: &picture,
                         roots: &roots,
                         attachments: &[],
                         attachment_cache_dir: &self.config.attachments_dir,
                         idempotency_seed: &seed,
+                        silent: shows,
                     },
                 )
                 .await
@@ -1933,6 +1944,10 @@ pub(crate) fn specs() -> Vec<HostToolSpec> {
             "Send a local file from your folder to this work's thread as native Inline media, only when a person asked to receive it. Choose image, video or file from their request.",
         ),
         (
+            "show_picture",
+            "Show what you built: one picture, sent before your answer without an alert. Use it when you changed something people see (a screen, a page, a chart) and have already run it. PNG or JPEG, from your folder or the temporary folder. Not for work nobody can see, and look at the picture first: no secrets or private messages in it.",
+        ),
+        (
             "follow_thread",
             "Check, start or stop following a thread (default: this work's thread), only when a person asked. Following: you answer every message there from people with access. Unfollowed: only mentions and replies to you.",
         ),
@@ -2105,6 +2120,13 @@ fn input_schema(name: &str) -> Value {
                 "confirmed_intent": intent,
             }),
             &["path", "kind", "confirmed_intent"],
+        ),
+        "show_picture" => (
+            json!({
+                "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+                "caption": {"type": "string", "maxLength": 2000},
+            }),
+            &["path"],
         ),
         "follow_thread" => (
             json!({

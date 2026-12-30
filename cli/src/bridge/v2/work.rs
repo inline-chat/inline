@@ -653,7 +653,7 @@ impl CommandSender {
             let _ = finished.await;
         }
     }
-    fn downgrade(&self) -> WeakCommandSender {
+    pub(crate) fn downgrade(&self) -> WeakCommandSender {
         WeakCommandSender(self.0.downgrade())
     }
 }

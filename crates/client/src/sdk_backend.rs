@@ -2831,7 +2831,10 @@ impl ClientBackend for SdkBackend {
                 has_link: None,
                 entities: Some(entities_to_proto(&request.entities)),
                 parse_markdown: Some(false),
-                send_mode: None,
+                send_mode: request
+                    .details
+                    .is_silent
+                    .then_some(proto::MessageSendMode::ModeSilent as i32),
                 actions: None,
                 initial_agent_context: None,
                 source_chat_id: None,

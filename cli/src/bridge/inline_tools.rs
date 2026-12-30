@@ -26,6 +26,8 @@ pub(in crate::bridge) struct ReturnFile<'a> {
     /// Binds upload idempotency to the request (the chat and turn), not the
     /// provider's call ID, so a retried call posts the file once.
     pub idempotency_seed: &'a str,
+    /// Without an alert, for a picture its answer follows.
+    pub silent: bool,
 }
 
 /// [`ReturnFile`], owned by the upload task.
@@ -36,6 +38,7 @@ struct ReturnJob {
     attachments: Vec<inline_agent_bridge::InputAttachment>,
     attachment_cache_dir: PathBuf,
     idempotency_seed: String,
+    silent: bool,
 }
 
 /// Returns going up now, by idempotency key: a retry while the first is
@@ -74,9 +77,15 @@ pub(in crate::bridge) async fn return_local_file(
             .collect(),
         attachments: request.attachments.to_vec(),
         attachment_cache_dir: request.attachment_cache_dir.to_path_buf(),
+        silent: request.silent,
         idempotency_seed: request.idempotency_seed.to_owned(),
     };
-    let notify = chat_notifier(bot.clone(), request.chat_id);
+    let notify = if request.silent {
+        // Nobody asked for it, so nobody hears that it failed.
+        log_notifier(request.chat_id)
+    } else {
+        chat_notifier(bot.clone(), request.chat_id)
+    };
     answer_within(
         RETURN_ATTACHMENT_ANSWER_WAIT,
         upload_returned_file(bot.clone(), job),
@@ -135,6 +144,14 @@ fn chat_notifier(bot: InlineClient, chat_id: i64) -> Notifier {
                 }
             }
             log::warn!(target: "inline::bridge::tool", "phase=return_notice_failed chat={chat_id}");
+        })
+    })
+}
+
+fn log_notifier(chat_id: i64) -> Notifier {
+    Box::new(move |text| {
+        Box::pin(async move {
+            log::warn!(target: "inline::bridge::tool", "phase=silent_return_failed chat={chat_id}: {text}");
         })
     })
 }
@@ -309,7 +326,10 @@ async fn upload_returned_file(bot: InlineClient, request: ReturnJob) -> Returned
         external_id: ExternalId::try_new("agent-tool", format!("return-{idempotency_key}")).ok(),
         random_id: Some(interaction_random_id("return-attachment", &idempotency_key)),
         reply_to_message_id: None,
-        details: Default::default(),
+        details: inline_client::UploadMediaDetails {
+            is_silent: request.silent,
+            ..Default::default()
+        },
     };
     let sent = tokio::time::timeout(
         crate::bridge::runtime::transfer_deadline(size_bytes),

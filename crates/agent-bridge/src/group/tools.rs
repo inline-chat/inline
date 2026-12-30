@@ -85,6 +85,8 @@ pub const TOOL_CATALOG: &[ToolDescriptor] = &[
     write("create_chat", ToolTarget::None, true),
     write("start_subthread", ToolTarget::CurrentWork, false),
     write("return_attachment", ToolTarget::CurrentWork, true),
+    // The agent's own picture of what it built: nobody has to ask for it.
+    write("show_picture", ToolTarget::CurrentWork, false),
     // Follow or unfollow a thread, as people do with /follow.
     write("follow_thread", ToolTarget::Accessible, false),
     // The owner DM's lead session: task subthreads it starts and steers,
@@ -246,6 +248,7 @@ mod tests {
             "start_subthread",
             "return_attachment",
             "request_secret",
+            "show_picture",
             "find_contacts",
         ] {
             assert!(tool(name).is_some(), "{name}");

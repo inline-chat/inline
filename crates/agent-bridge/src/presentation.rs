@@ -141,6 +141,12 @@ pub fn native_tool_activity(
             title: "Asking for a key",
         };
     }
+    if has("show") && has("picture") {
+        return NativeToolActivity {
+            kind: ActivitySemanticKind::Other,
+            title: "Showing a picture",
+        };
+    }
     if has("update") && has("bot") && has("profile") {
         return NativeToolActivity {
             kind: ActivitySemanticKind::Other,
@@ -1294,6 +1300,7 @@ mod tests {
             ("edit_own_message", "Editing an Inline message"),
             ("return_attachment", "Returning an attachment"),
             ("request_secret", "Asking for a key"),
+            ("show_picture", "Showing a picture"),
             ("update_bot_profile", "Updating the bot profile"),
             ("set_presence", "Updating bot presence"),
         ] {

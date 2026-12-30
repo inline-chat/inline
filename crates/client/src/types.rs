@@ -801,6 +801,9 @@ pub struct UploadMediaDetails {
     /// Upload the video as an animation (a GIF): looped and silent.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_animated: bool,
+    /// Send it without an alert.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_silent: bool,
     /// Voice waveform, one byte (0-255) per sample. Inline keeps up to 2048.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waveform: Option<Vec<u8>>,
