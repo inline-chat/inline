@@ -101,7 +101,7 @@ fun madeUpAccount(): PretendServer {
     val server = PretendServer(User(id = 1, first_name = "Robin", last_name = "Vale", username = "robin", email = "robin@example.com"))
     fun one(id: Long, first: String, last: String, name: String, minutesAgo: Long? = null) = User(id = id, first_name = first, last_name = last, username = name, status = UserStatus(if (minutesAgo == 0L) UserStatus.Status.ONLINE else UserStatus.Status.OFFLINE, minutesAgo?.let { LastOnline(now - it * 60) }))
     val sara = one(2, "Sara", "Lind", "sara", 0); val daniel = one(3, "Daniel", "Osei", "daniel", 12); val niloofar = one(4, "Niloofar", "Azad", "niloofar", 0); val kenji = one(5, "Kenji", "Ito", "kenji", 200)
-    val agent = User(id = 6, first_name = "Agent", username = "agent", bot = true); val mia = one(7, "Mia", "Torres", "mia", 1_500); val omar = one(8, "Omar", "Haddad", "omar", 9_000); val lena = one(9, "Lena", "Fischer", "lena", 45)
+    val agent = User(id = 6, first_name = "Agent", username = "agent", bot = true); val mia = one(7, "Mia", "Torres", "", 1_500).copy(username = null); val omar = one(8, "Omar", "Haddad", "omar", 9_000); val lena = one(9, "Lena", "Fischer", "lena", 45)
     listOf(sara, daniel, niloofar, kenji, agent, mia, omar, lena).forEach(server::person)
     server.space(1, "Northwind"); server.space(2, "Side projects")
 

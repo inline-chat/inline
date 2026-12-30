@@ -185,6 +185,7 @@
     <!-- Questions of an agent that are answered all at once -->
     <string name="form_answer">Answer</string>
     <string name="form_send">Submit</string>
+    <string name="form_sent">Sent</string>
     <string name="form_closed">Answered</string>
     <string name="form_your_answer">Your answer</string>
     <string name="form_your_number">A number</string>
