@@ -339,6 +339,16 @@ describe("reaction picker (ReactionOverlayView.swift)", () => {
     expect(row).toHaveLength(QUICK_REACTIONS.length)
   })
 
+  it("opens with all emoji when asked, and with the quick row again the next time", () => {
+    const { controller, chosen } = setup()
+    controller.prepare({ mine: ["❤️"], full: true })
+    expect(controller.mode.peek()).toBe("full")
+    controller.choose("❤️")
+    expect(chosen).toEqual([{ emoji: "❤️", mine: true }])
+    controller.prepare()
+    expect(controller.mode.peek()).toBe("quick")
+  })
+
   it("choosing adds and records, or removes without recording", () => {
     const { controller, chosen, services } = setup()
     controller.prepare({ mine: ["❤️"] })

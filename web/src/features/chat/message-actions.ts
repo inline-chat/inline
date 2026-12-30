@@ -316,6 +316,12 @@ export class MessageActions {
     if (target) this.#options.session.actions.toggleAck(target)
   }
 
+  /** All emoji, for "+" beside the quick reactions in a message's menu. */
+  openFullPicker(rowId: MessageRowId): void {
+    const target = this.#options.session.actions.target(rowId)
+    if (target) this.layers.openPicker(target, undefined, undefined, true)
+  }
+
   /** An emoji clicked in a message's text: only ever adds it. False when it did not. */
   addReaction(rowId: MessageRowId, emoji: string): boolean {
     const target = this.#options.session.actions.target(rowId)

@@ -45,6 +45,7 @@ export class MessageLayers {
   readonly forwardTargets: ReadSignal<readonly MessageTarget[] | undefined> = this.#forwardTargets
   #afterForward: (() => void) | undefined
   #pickerAnchor: Rect | null = null
+  #pickerFull = false
   /** The list holding the open picker's anchor. */
   #anchored: PickerAnchors | undefined
 
@@ -154,9 +155,10 @@ export class MessageLayers {
    * Open the picker for a message: at a quick action's rectangle, else at
    * the row's Add Reaction button or bubble (the chat's list, when one shows
    * it), else at the row. The list keeps the row active while it is open.
-   * A click on the `button` it already stands at closes it.
+   * A click on the `button` it already stands at closes it. `full` opens all
+   * emoji at once, for "+" in the message's menu.
    */
-  openPicker(target: MessageTarget, anchor?: Rect, button?: Element): void {
+  openPicker(target: MessageTarget, anchor?: Rect, button?: Element, full = false): void {
     if (button && this.picker.isOpenFrom(button)) return this.picker.close()
     this.#releaseAnchor()
     const anchors = this.#host.anchorsFor(target.chatId)
@@ -166,8 +168,14 @@ export class MessageLayers {
     this.#anchored = anchors
     // From the menu or a command it stands at the row's Add Reaction button too.
     const at = button ?? (anchor ? null : (anchors?.reactionButton?.(target.rowId) ?? null))
+    this.#pickerFull = full
     this.#pickerTarget.set(target)
     this.picker.open({ button: at })
+  }
+
+  /** The picker opens with all emoji, past its quick row. */
+  get pickerFull(): boolean {
+    return this.#pickerFull
   }
 
   /** A reaction was chosen in the picker. */

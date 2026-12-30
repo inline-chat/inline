@@ -91,6 +91,12 @@ export type MenuOptions = {
   /** Called for every activated entry, after its own handler (for the command registry). */
   onAction?: (entry: MenuEntry) => void
   onOpenChange?: (open: boolean) => void
+  /**
+   * What the view draws above the first item (`MenuContent`'s `header`), with
+   * its own controls. Up from the first item focuses it; keys it does not
+   * take are the menu's. False when it has nothing to focus.
+   */
+  header?: { focus(): boolean }
   document?: Document
 }
 
@@ -235,6 +241,7 @@ export class MenuController {
           placement: "inline-end-start",
           offset: 0,
           onOpenChange: undefined,
+          header: undefined,
         },
         this,
         id,
@@ -418,6 +425,10 @@ export class MenuController {
         this.highlight(navigate(focusables, current, "next", { loop }))
         return true
       case "ArrowUp":
+        if (current !== null && current === navigate(focusables, null, "first") && this.#options.header?.focus()) {
+          this.#highlighted.set(null)
+          return true
+        }
         this.highlight(navigate(focusables, current, "prev", { loop }))
         return true
       case "Home":

@@ -7,6 +7,7 @@
  */
 
 import { LEGACY_ACKNOWLEDGEMENTS, QUICK_REACTION_TONES, QUICK_REACTIONS } from "./data/quick-reactions.generated"
+import type { EmojiServices } from "./services"
 import { applySkinTone, type SkinTone } from "./tone"
 import { compareCodePoints, normalizedEmoji } from "./usage"
 
@@ -186,5 +187,18 @@ export const quickRow = (input: QuickRowInput): QuickReaction[] => {
       removable: !isFromMessage && (input.counts.get(source) ?? 0) > 0,
       mine: input.mine?.has(emoji) ?? false,
     }
+  })
+}
+
+/** The row in the user's tone, by the emoji table once it is here. Tracked. */
+export const quickRowFrom = (
+  { loader, usage }: Pick<EmojiServices, "loader" | "usage">,
+  input: Omit<QuickRowInput, "tone" | "toneTemplate">,
+): QuickReaction[] => {
+  const engine = loader.engine.get()
+  return quickRow({
+    ...input,
+    tone: usage.skinTone.get(),
+    ...(engine ? { toneTemplate: (emoji: string) => engine.lookup(emoji)?.tone } : {}),
   })
 }

@@ -7,6 +7,8 @@ import * as stylex from "@stylexjs/stylex"
 import { attach } from "@inline/reactive/solid"
 import { MenuContent } from "@inline/ui/solid"
 import type { JSX } from "@solidjs/web"
+import { Show } from "solid-js"
+import { MenuReactionsRow } from "../emoji/MenuReactions"
 import type { MessageActionsController } from "./actions"
 
 /**
@@ -14,7 +16,18 @@ import type { MessageActionsController } from "./actions"
  * element the controller's `list` part is attached to or anywhere else.
  */
 export function MessageActionsMenu(props: { controller: MessageActionsController }) {
-  return <MenuContent menu={props.controller.contextMenu.menu} />
+  const menu = () => props.controller.contextMenu.menu
+  return (
+    <MenuContent
+      menu={menu()}
+      header={
+        <Show when={props.controller.menuReactions.get()} keyed>
+          {/* The pointer is on no item then. */}
+          {(reactions) => <MenuReactionsRow reactions={reactions} onPointerEnter={() => menu().highlight(null)} />}
+        </Show>
+      }
+    />
+  )
 }
 
 /**

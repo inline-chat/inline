@@ -15,6 +15,7 @@ import type { MessageRowId } from "@inline/core-protocol"
 import { computed, type ReadSignal, signal } from "@inline/reactive"
 import { ContextMenuController, detectPlatform, type MenuEntry, type Part, type Rect } from "@inline/ui"
 import { ACK_PILL_ATTRIBUTE } from "./acks"
+import { MenuReactions, type MenuReactionsOptions } from "../emoji/menu-reactions"
 import { emojiClicks } from "./emoji-click"
 import { isOnWords } from "./word-at"
 
@@ -97,6 +98,8 @@ export const quickActions = (actions: readonly MessageAction[]): readonly Messag
 
 export type MessageActionsOptions = {
   readonly actionsFor: MessageActionsSource
+  /** The quick reactions at the top of a row's own menu. They take the place of its Add Reaction ("react"). */
+  readonly quickReactions?: MenuReactionsOptions<MessageRowId>
   /** What the menu shows on one of a row's reaction chips instead: who reacted. Empty for the row's own menu. */
   readonly reactionEntries?: (rowId: MessageRowId, emoji: string) => readonly MenuEntry[]
   /** The same on the pill of those who acked. */
@@ -136,6 +139,17 @@ const namedBy = (target: EventTarget | null, attribute: string): string | null =
   return (target as Element).closest(`[${attribute}]`)?.getAttribute(attribute) ?? null
 }
 
+/** What of a row has a menu of its own: a reaction chip, a link preview, the pill of those who acked. */
+type MenuPart = { readonly kind: "reaction"; readonly emoji: string } | { readonly kind: "preview"; readonly key: string } | { readonly kind: "acks" }
+
+const partOf = (target: EventTarget | null): MenuPart | null => {
+  const emoji = namedBy(target, REACTION_CHIP_ATTRIBUTE)
+  if (emoji !== null) return { kind: "reaction", emoji }
+  const key = namedBy(target, LINK_PREVIEW_ATTRIBUTE)
+  if (key !== null) return { kind: "preview", key }
+  return namedBy(target, ACK_PILL_ATTRIBUTE) === null ? null : { kind: "acks" }
+}
+
 /** What has a use for its own clicks, and code, where a double click selects. */
 const OWN_CLICKS =
   'a, button, input, textarea, select, summary, label, audio, video, pre, code, [role="button"], [role="link"], [role="slider"], [contenteditable]:not([contenteditable="false"]), [data-timeline-pin]'
@@ -165,12 +179,8 @@ export class MessageActionsController {
   readonly #hovered = signal<MessageRowId | null>(null)
   readonly #focused = signal<MessageRowId | null>(null)
   readonly #menuRow = signal<MessageRowId | null>(null)
-  /** The reaction chip of that row the menu is open for. */
-  readonly #menuReaction = signal<string | null>(null)
-  /** The menu is open for the pill of those who acked. */
-  readonly #menuAcks = signal(false)
-  /** The link preview of that row the menu is open for. */
-  readonly #menuPreview = signal<string | null>(null)
+  /** The part of that row the menu is open for. */
+  readonly #menuPart = signal<MenuPart | null>(null)
   readonly #picker = signal<ReactionPickerAnchor | null>(null)
   readonly #selecting = signal(false)
   readonly #active = new Map<MessageRowId, ReadSignal<boolean>>()
@@ -188,36 +198,47 @@ export class MessageActionsController {
   readonly pickerAnchor: ReadSignal<ReactionPickerAnchor | null> = this.#picker
   /** The shared row menu. */
   readonly contextMenu: ContextMenuController
+  readonly #menuReactions: MenuReactions<MessageRowId> | undefined
+  /** What the open menu shows on a part of the row that has its own. */
+  readonly #ownEntries: ReadSignal<readonly MenuEntry[]>
+  /** The quick reactions above the open menu's items, when it is a message's own menu and it can be reacted to. */
+  readonly menuReactions: ReadSignal<MenuReactions<MessageRowId> | undefined>
 
   constructor(options: MessageActionsOptions) {
     this.#options = options
+    const { quickReactions } = options
+    this.#menuReactions = quickReactions && new MenuReactions(quickReactions, () => this.contextMenu.menu.close())
+    this.#ownEntries = computed(() => {
+      const rowId = this.#menuRow.get()
+      const part = this.#menuPart.get()
+      if (rowId === null || part === null) return []
+      if (part.kind === "reaction") return options.reactionEntries?.(rowId, part.emoji) ?? []
+      if (part.kind === "preview") return options.previewEntries?.(rowId, part.key) ?? []
+      return options.ackEntries?.(rowId) ?? []
+    })
+    this.menuReactions = computed(() => {
+      const rowId = this.#menuRow.get()
+      if (rowId === null || !this.#menuReactions || this.#ownEntries.get().length > 0) return undefined
+      return options.actionsFor(rowId).some((action) => action.id === "react" && action.enabled) ? this.#menuReactions : undefined
+    })
     this.contextMenu = new ContextMenuController({
       label: options.label ?? "Message actions",
+      header: { focus: () => this.menuReactions.peek()?.focus() ?? false },
       ...(options.document ? { document: options.document } : {}),
       items: () => {
         const rowId = this.#menuRow.get()
         if (rowId === null) return []
-        const emoji = this.#menuReaction.get()
-        const preview = this.#menuPreview.get()
-        const own =
-          emoji !== null
-            ? options.reactionEntries?.(rowId, emoji)
-            : preview !== null
-              ? options.previewEntries?.(rowId, preview)
-              : this.#menuAcks.get()
-                ? options.ackEntries?.(rowId)
-                : undefined
-        return own?.length ? own : menuEntries(options.actionsFor(rowId), rowId)
+        const own = this.#ownEntries.get()
+        if (own.length > 0) return own
+        const actions = options.actionsFor(rowId)
+        return menuEntries(this.menuReactions.get() ? actions.filter((action) => action.id !== "react") : actions, rowId)
       },
       shouldOpen: (event) => {
         if (isLinkOrEditable(event.target)) return false
         const rowId = rowIdOf(event.target)
         if (rowId === null) return false
         if (options.actionsFor(rowId).length === 0) return false
-        this.#menuReaction.set(namedBy(event.target, REACTION_CHIP_ATTRIBUTE))
-        this.#menuPreview.set(namedBy(event.target, LINK_PREVIEW_ATTRIBUTE))
-        this.#menuAcks.set((event.target as Element).closest(`[${ACK_PILL_ATTRIBUTE}]`) !== null)
-        this.#menuRow.set(rowId)
+        this.#setMenu(rowId, partOf(event.target))
         return true
       },
       onOpenChange: (open) => {
@@ -273,11 +294,15 @@ export class MessageActionsController {
     if (options.button && menu.isOpenFrom(options.button)) return menu.close()
     if (this.#options.actionsFor(rowId).length === 0) return
     menu.close({ restoreFocus: false })
-    this.#menuReaction.set(null)
-    this.#menuAcks.set(false)
-    this.#menuPreview.set(null)
-    this.#menuRow.set(rowId)
+    this.#setMenu(rowId, null)
     this.contextMenu.openAt(anchor, { keyboard: options.keyboard ?? false, button: options.button ?? null })
+  }
+
+  /** What the menu opens for. */
+  #setMenu(rowId: MessageRowId, part: MenuPart | null): void {
+    this.#menuPart.set(part)
+    this.#menuRow.set(rowId)
+    if (this.menuReactions.peek()) this.#menuReactions?.prepare(rowId)
   }
 
   /**

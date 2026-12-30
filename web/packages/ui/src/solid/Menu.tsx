@@ -17,22 +17,24 @@ type ItemEntry = Exclude<MenuEntry, { type: "separator" | "label" }>
 /**
  * A menu's content: rendered only while open, in the top layer. Submenus
  * render as siblings of their item, inside this content (no portals).
+ * `header` is drawn above the first item (`MenuOptions.header`).
  */
-export function MenuContent(props: { menu: MenuController }) {
+export function MenuContent(props: { menu: MenuController; header?: JSX.Element }) {
   return (
     <Show when={props.menu.isOpen.get()}>
-      <OpenMenu menu={props.menu} />
+      <OpenMenu menu={props.menu} header={props.header} />
     </Show>
   )
 }
 
-function OpenMenu(props: { menu: MenuController }) {
+function OpenMenu(props: { menu: MenuController; header?: JSX.Element }) {
   const entries = () => props.menu.entries.get()
   // Entries are rebuilt at each open; rows are keyed by id so an item keeps its element (and focus).
   const byId = createMemo(() => new Map(entries().map((entry) => [entry.id, entry])))
   const hasIndicators = () => entries().some((entry) => entry.type === "checkbox" || entry.type === "radio")
   return (
     <div ref={attach(props.menu.content)} popover="manual" {...stylex.attrs(shared.layerReset, shared.menuSurface)}>
+      {props.header}
       <For each={entries().map((entry) => entry.id)}>
         {(id) => (
           <Show when={byId().get(id)}>

@@ -184,6 +184,24 @@ describe("keyboard navigation", () => {
     menu.dispose()
   })
 
+  test("Up from the first item goes to what is drawn above, when it takes focus", () => {
+    let focused = 0
+    let has = true
+    const { menu, trigger } = setup({ header: { focus: () => (has ? ++focused > 0 : false) } })
+    keydown(trigger, "ArrowDown")
+    press("ArrowDown")
+    press("ArrowUp")
+    expect([focused, menu.highlightedId.peek()]).toEqual([0, "cut"])
+    press("ArrowUp")
+    expect([focused, menu.highlightedId.peek()]).toEqual([1, null])
+    press("ArrowDown")
+    expect(menu.highlightedId.peek()).toBe("cut")
+    has = false
+    press("ArrowUp")
+    expect(menu.highlightedId.peek()).toBe("cut")
+    menu.dispose()
+  })
+
   test("loop wraps when asked", () => {
     const { menu, trigger } = setup({ loop: true })
     keydown(trigger, "ArrowUp")

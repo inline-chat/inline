@@ -65,6 +65,7 @@ import { pinnedEntries } from "./chat-menus"
 import { ChatTranslation } from "./chat-translation"
 import { LinkPreviewMenu } from "./link-preview-menu"
 import type { ConfirmRequest } from "./message-actions"
+import { reactionTarget } from "./message-layers"
 import { attachMessageReader } from "./message-reader"
 import type { MessageSelection } from "./message-selection"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
@@ -390,6 +391,12 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
     })
     const controller = new MessageActionsController({
       actionsFor: (rowId) => messageRowActions(actions, rowId),
+      quickReactions: {
+        services: shell.emoji.services,
+        describe: (rowId) => reactionTarget(actions.target(rowId)),
+        choose: (rowId, emoji) => shell.messageActions.toggleReaction(rowId, emoji),
+        more: (rowId) => shell.messageActions.openFullPicker(rowId),
+      },
       reactionEntries: (rowId, emoji) => reactorEntries(messageRow(rowId)?.reactions?.find((reaction) => reaction.emoji === emoji), { ...people, when }),
       ackEntries: (rowId) => ackEntries(messageRow(rowId)?.acks, people),
       previewEntries: (rowId, key) => previewMenu.entries(rowId, key),

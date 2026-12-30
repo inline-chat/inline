@@ -128,7 +128,7 @@ function ReactionPicker(props: { layers: MessageLayers; emoji: EmojiServices }) 
         services: props.emoji,
         popover: props.layers.picker,
         target: props.layers.pickerTarget,
-        describe: (value) => reactionTarget(value as MessageTarget),
+        describe: (value) => ({ ...reactionTarget(value as MessageTarget), full: props.layers.pickerFull }),
         // Toggles; runs while the popover is still open, so `choose` still sees its target.
         onChoose: (emoji) => props.layers.choose(emoji),
       }),
