@@ -1,18 +1,35 @@
 package chat.inline.fixtures
 
 import chat.inline.protocol.AccountSession
+import chat.inline.protocol.AgentRunState
 import chat.inline.protocol.Block
 import chat.inline.protocol.BlockCode
 import chat.inline.protocol.BlockContent
+import chat.inline.protocol.BlockDiff
+import chat.inline.protocol.BlockDisclosure
 import chat.inline.protocol.BlockHeading
 import chat.inline.protocol.BlockList
 import chat.inline.protocol.BlockListItem
+import chat.inline.protocol.BlockStatus
+import chat.inline.protocol.BlockStep
+import chat.inline.protocol.BlockSteps
+import chat.inline.protocol.BlockTable
+import chat.inline.protocol.BlockTableRow
 import chat.inline.protocol.BlockText
 import chat.inline.protocol.Dialog
 import chat.inline.protocol.DialogNotificationSettings
 import chat.inline.protocol.Document
 import chat.inline.protocol.LastOnline
 import chat.inline.protocol.Message
+import chat.inline.protocol.MessageAction
+import chat.inline.protocol.MessageActionCallback
+import chat.inline.protocol.MessageActionConfirm
+import chat.inline.protocol.MessageActionResponseUi
+import chat.inline.protocol.MessageActionRow
+import chat.inline.protocol.MessageActionToast
+import chat.inline.protocol.MessageActions
+import chat.inline.protocol.MessageAttachment
+import chat.inline.protocol.MessageAttachments
 import chat.inline.protocol.MessageDocument
 import chat.inline.protocol.MessageEntities
 import chat.inline.protocol.MessageEntity
@@ -20,11 +37,14 @@ import chat.inline.protocol.MessageMedia
 import chat.inline.protocol.MessagePhoto
 import chat.inline.protocol.MessageReactions
 import chat.inline.protocol.MessageReplies
+import chat.inline.protocol.MessageVoice
 import chat.inline.protocol.Photo
 import chat.inline.protocol.PhotoSize
 import chat.inline.protocol.Reaction
+import chat.inline.protocol.UrlPreview
 import chat.inline.protocol.User
 import chat.inline.protocol.UserStatus
+import chat.inline.protocol.Voice
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -37,6 +57,10 @@ class Written {
     fun text(part: String) = apply { blocks += Block(paragraph = range(part)) }
     fun code(part: String) = apply { blocks += Block(code = BlockCode(range(part), "kotlin")) }
     fun list(vararg parts: String) = apply { blocks += Block(list = BlockList(BlockList.Kind.KIND_ORDERED, 1, parts.map { BlockListItem(listOf(Block(paragraph = range(it)))) })) }
+    fun part(name: String, open: Boolean = false, inside: Written.() -> Unit) = apply { val summary = range(name); val before = blocks.size; inside(); val mine = blocks.subList(before, blocks.size); val children = mine.toList(); mine.clear(); blocks += Block(disclosure = BlockDisclosure(summary = summary, children = children, initially_open = open)) }
+    fun change(path: String, part: String, more: Int, less: Int) = apply { blocks += Block(diff = BlockDiff(path = range(path), text = range(part), additions = more, deletions = less)) }
+    fun table(vararg rows: List<String>) = apply { blocks += Block(table = BlockTable(rows = rows.map { row -> BlockTableRow(row.map(::range)) }, alignments = rows[0].indices.map { if (it == 0) BlockTable.Alignment.ALIGNMENT_LEFT else BlockTable.Alignment.ALIGNMENT_RIGHT })) }
+    fun steps(vararg steps: Pair<String, BlockStatus>) = apply { blocks += Block(steps = BlockSteps(steps.map { (words, status) -> BlockStep(text = range(words), status = status) })) }
     fun whole() = text.toString() to BlockContent(blocks.toList())
 }
 
@@ -45,6 +69,11 @@ const val MADE_UP_PICTURES = "made-up.invalid"
 
 private fun picture(seed: Int, wide: Int, high: Int) = MessageMedia(photo = MessagePhoto(Photo(id = seed.toLong(), sizes = listOf(1, 4).map { by -> PhotoSize(type = if (by == 1) "f" else "c", w = wide / by, h = high / by, cdn_url = "https://$MADE_UP_PICTURES/$seed/${wide / by}x${high / by}.jpg") })))
 private fun marks(text: String, vararg of: Pair<String, MessageEntity.Type>) = MessageEntities(of.map { (part, type) -> MessageEntity(type = type, offset = text.indexOf(part).toLong(), length = part.length.toLong()) })
+
+/** Waves that swell and fade, as a voice does. */
+private val waves = okio.ByteString.of(*ByteArray(96) { i -> (120 + 110 * kotlin.math.sin(i * 0.9) * kotlin.math.sin(i * 0.13)).toInt().coerceIn(0, 255).toByte() })
+/** What the pretend server keeps of the made-up account's files, for whoever plays its other end on the web. */
+@Volatile var madeUpServer: PretendServer? = null; private set
 
 /** An account for trying the app without signing in: threads and people as at work, a very long chat, and an agent whose answers grow. Everyone is made up. */
 fun madeUpAccount(): PretendServer {
@@ -77,7 +106,14 @@ fun madeUpAccount(): PretendServer {
     server.history(10, List(3_000) { if (dice.nextInt(12) == 0) Triple(6L, long.first, long.second) else Triple(people.random(dice), short.random(dice), null) }, now - 3_000 * 200, 200)
     read(10) { it.copy(pinned = true, pinned_order = "a1") }
 
-    server.chat(12, "Agent", with = agent); server.history(12, listOf(Triple(6L, "Ask me something and I'll answer at length.", null)), now - 3_600, 1); read(12) { it.copy(pinned = true, pinned_order = "a2") }
+    server.chat(12, "Agent", with = agent); server.history(12, listOf(Triple(6L, "Ask me something and I'll answer at length.", null)), now - 7_200, 1)
+    val work = Written().part("Worked for 48s") { part("Read 3 files") { text("Drawing.kt, Row.kt, MessageList.kt") }; part("Ran the tests", open = true) { code("bun run android test\n205 tests, all passed") } }.text("The width was rounded twice. Now it's once, and opening a chat is one pass again.")
+        .change("timeline/Drawing.kt", "@@ -41,3 +41,2 @@\n fun widthFor(insets: Insets): Int {\n-    val w = root.width - insets.left\n-    return w - w % 2\n+    return root.width - insets.left", 1, 2).table(listOf("Chat", "Before", "After"), listOf("Launch", "38 ms", "9 ms"), listOf("Design review", "21 ms", "8 ms")).steps("Find where it's measured twice" to BlockStatus.BLOCK_STATUS_DONE, "Measure it again on a slow phone" to BlockStatus.BLOCK_STATUS_RUNNING, "Write it down" to BlockStatus.BLOCK_STATUS_PENDING).whole()
+    say(12, 6, work.first, 40) { it.copy(block_content = work.second) }
+    fun button(id: String, text: String, look: MessageAction.Style = MessageAction.Style.STYLE_DEFAULT, confirm: MessageActionConfirm? = null) = MessageAction(action_id = id, text = text, callback = MessageActionCallback(), style = look, confirm = confirm)
+    say(12, 6, "Shall I put it on main?", 39) { it.copy(actions = MessageActions(listOf(MessageActionRow(listOf(button("yes", "Yes, go ahead", MessageAction.Style.STYLE_PRIMARY), button("no", "Not yet"))), MessageActionRow(listOf(button("drop", "Throw it away", MessageAction.Style.STYLE_DESTRUCTIVE, MessageActionConfirm("Throw it away?", "The change is gone for good."))))))) }
+    server.onPress = { _, action -> MessageActionResponseUi(toast = MessageActionToast(if (action == "yes") "It's on main" else "All right")) }; server.onStop = { server.works(12, 6, AgentRunState.AGENT_RUN_STATE_IDLE) }
+    read(12) { it.copy(pinned = true, pinned_order = "a2") }
 
     server.chat(11, "Sara Lind", with = sara)
     say(11, 2, "I tried the new build on the train. No signal for half the way and nothing got lost 🎉", 190); say(11, 1, "That's the best thing I've heard all week", 186, liked(2L to "❤️"))
@@ -92,7 +128,10 @@ fun madeUpAccount(): PretendServer {
     say(20, 9, "", 60) { it.copy(message = null, media = MessageMedia(document = MessageDocument(Document(id = 5, file_name = "spacing-notes.pdf", mime_type = "application/pdf", size = 2_400_000, cdn_url = "https://$MADE_UP_PICTURES/spacing-notes.pdf")))) }
     val mentions = "Numbers are in there. @robin can you check the dark one? It's at https://inline.chat/docs"; say(20, 9, mentions, 58) { it.copy(entities = marks(mentions, "@robin" to MessageEntity.Type.TYPE_MENTION, "https://inline.chat/docs" to MessageEntity.Type.TYPE_URL)) }
     say(20, 4, "And this is the dark one", 22) { it.copy(media = picture(2, 1080, 1350), reply_to_msg_id = shot, reactions = MessageReactions(listOf(9L to "🔥", 2L to "🔥", 7L to "🔥", 1L to "🔥", 2L to "👀").map { (who, sign) -> Reaction(emoji = sign, user_id = who) })) }
-    read(20, new = 3)
+    val rocks = listOf(5 to (1600 to 1000), 6 to (1000 to 1400), 7 to (1200 to 1200), 8 to (1600 to 900), 9 to (1000 to 1300)); rocks.forEachIndexed { i, (seed, size) -> say(20, 7, "", 21) { it.copy(message = if (i == 0) "The five we could take for the store" else null, grouped_id = 77, media = picture(seed, size.first, size.second)) } }
+    say(20, 7, "", 20) { it.copy(message = null, media = MessageMedia(voice = MessageVoice(Voice(id = 8, duration = 9, size = 90_000, mime_type = "audio/mp4", cdn_url = "https://$MADE_UP_PICTURES/voice.wav", waveform = waves)))) }
+    val page = "I wrote it up: https://inline.chat/docs/android"; say(20, 2, page, 19) { it.copy(entities = marks(page, "https://inline.chat/docs/android" to MessageEntity.Type.TYPE_URL), attachments = MessageAttachments(listOf(MessageAttachment(id = 1, url_preview = UrlPreview(url = "https://inline.chat/docs/android", site_name = "Inline", title = "How the message list is drawn", description = "One view for each row, and nothing in it is measured while you scroll.", photo = picture(11, 1200, 800).photo?.photo))))) }
+    read(20, new = 10); server.pinMessage(20, shot)
     server.chat(40, "Re: Do we still want the name above every group?", space = 1, parent = 20); server.set(40, info = { it.copy(parent_message_id = asked, emoji = "\uD83C\uDFA8") }); server.members[40] = setOf(1, 4, 7, 9)
     say(40, 9, "Yes. It costs one line and answers a question.", 170); say(40, 4, "Only above the first of a group, though", 168); say(40, 9, "That's what the picture shows 👌", 165); read(40, new = 1) { it.copy(open_ = null) }
 
@@ -123,10 +162,10 @@ fun madeUpAccount(): PretendServer {
     val clock = Executors.newSingleThreadScheduledExecutor { Thread(it, "made-up server").apply { isDaemon = true } }
     fun after(millis: Long, work: () -> Unit) { clock.schedule(work, millis, TimeUnit.MILLISECONDS) }
     server.onSent = { chat, text ->
-        if (chat == 12L) after(600) { answer(server, clock) }
+        if (chat == 12L) { server.works(12, 6, AgentRunState.AGENT_RUN_STATE_WORKING); after(600) { answer(server, clock) } }
         if (chat == 11L) { after(700) { server.types(11, 2) }; after(2_600) { server.types(11, 2, on = false); server.post(11, 2, if (text.length < 12) "👍" else "Good, see you there then!") } }
     }
-    return server
+    madeUpServer = server; return server
 }
 
 /** Grows by a few letters ten times a second, as an agent's answer does. */
@@ -138,6 +177,6 @@ private fun answer(server: PretendServer, clock: java.util.concurrent.ScheduledE
     fun upTo(count: Int): Pair<String, BlockContent> { var left = count; val out = Written(); for ((i, part) in parts.withIndex()) { if (left <= 0) break; part.take(left).let { if (i == 3) out.code(it) else out.text(it) }; left -= part.length }; return out.whole() }
     val all = parts.sumOf { it.length }; val first = upTo(7); val id = server.post(12, 6, first.first, first.second).id
     var at = 7; lateinit var step: () -> Unit
-    step = { at += 7; val (text, blocks) = upTo(at); server.edit(12, id, text, blocks); if (at < all) clock.schedule(step, 100, TimeUnit.MILLISECONDS) }
+    step = { at += 7; val (text, blocks) = upTo(at); server.edit(12, id, text, blocks); if (at < all) clock.schedule(step, 100, TimeUnit.MILLISECONDS) else server.works(12, 6, AgentRunState.AGENT_RUN_STATE_IDLE) }
     clock.schedule(step, 100, TimeUnit.MILLISECONDS)
 }

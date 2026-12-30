@@ -101,7 +101,7 @@ class DirectRow(val person: Long, val id: Long)
  * Raise this when an update that older versions of the app passed over is applied from now on. Phones then read the
  * account again once, because the ones they passed over don't come back.
  */
-internal const val UNDERSTANDS = 2
+internal const val UNDERSTANDS = 3
 
 @Dao
 interface Tables {
@@ -173,7 +173,9 @@ interface Tables {
 
     @Query("SELECT * FROM outgoing WHERE chat = :chat ORDER BY place DESC") suspend fun outgoing(chat: Long): List<OutgoingRow>
     @Query("SELECT DISTINCT chat FROM outgoing WHERE NOT failed AND message IS NULL") suspend fun toSend(): List<Long>
-    @Query("SELECT * FROM outgoing WHERE chat = :chat AND NOT failed AND message IS NULL ORDER BY place LIMIT 1") suspend fun toSend(chat: Long): OutgoingRow?
+    @Query("SELECT * FROM outgoing WHERE chat = :chat AND NOT failed AND message IS NULL ORDER BY place") suspend fun waiting(chat: Long): List<OutgoingRow>
+    @Query("SELECT * FROM outgoing WHERE NOT failed AND message IS NULL ORDER BY place") suspend fun waiting(): List<OutgoingRow>
+    @Query("SELECT random FROM outgoing") suspend fun outgoing(): List<Long>
     @Query("SELECT * FROM outgoing WHERE message IS NOT NULL") suspend fun named(): List<OutgoingRow>
     @Query("SELECT COALESCE(MAX(place), 0) + 1 FROM outgoing") suspend fun nextPlace(): Long
     @Query("SELECT * FROM outgoing WHERE random = :random") suspend fun sending(random: Long): OutgoingRow?

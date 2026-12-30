@@ -4,6 +4,7 @@ import chat.inline.core.engine.Bucket
 import chat.inline.protocol.Chat
 import chat.inline.protocol.Dialog
 import chat.inline.protocol.Message
+import chat.inline.protocol.MessageAttachments
 import chat.inline.protocol.MessageReactions
 import chat.inline.protocol.Peer
 import chat.inline.protocol.Space
@@ -142,6 +143,8 @@ internal class Writing(private val tables: Tables, private val me: Long, private
     suspend fun put(dialog: Dialog, at: Long) {
         val chat = dialog.chat_id?.takeIf { it != 0L } ?: chatOf(dialog.peer) ?: return
         val row = tables.dialog(chat); val old = row?.let { Dialog.ADAPTER.decode(it.content) }
+        // Where it is silent about these, they are what they were.
+        val dialog = if (old == null) dialog else dialog.copy(unread_mentions_count = dialog.unread_mentions_count ?: old.unread_mentions_count, unread_reactions_count = dialog.unread_reactions_count ?: old.unread_reactions_count)
         val read = dialog.read_max_id ?: 0; val readHere = old?.read_max_id ?: 0
         val here = maxOf(row?.asOf ?: 0, position(chat) ?: 0)
         when {
@@ -269,9 +272,17 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         update.delete_reaction?.let { old ->
             change(old.chat_id, old.message_id) { it.copy(reactions = MessageReactions(it.reactions?.reactions.orEmpty().filterNot { r -> r.user_id == old.user_id && r.emoji == old.emoji })) }
         }
+        // Such as the preview of a link, which comes after the message. One with nothing in it was taken away.
+        update.message_attachment?.let { new ->
+            val one = new.attachment ?: return@let; val chat = new.chat_id.takeIf { it != 0L } ?: chatOf(new.peer_id) ?: return@let; val empty = one.url_preview == null && one.external_task == null
+            change(chat, new.message_id) { message ->
+                val before = message.attachments?.attachments.orEmpty(); val at = before.indexOfFirst { it.id == one.id }
+                message.copy(attachments = MessageAttachments(if (empty) before.filterNot { it.id == one.id } else if (at >= 0) before.toMutableList().also { it[at] = one } else before + one))
+            }
+        }
     }
 
-    private suspend fun messagesOf(update: Update): Long? = update.new_message?.message?.chat_id ?: update.edit_message?.message?.chat_id ?: update.update_reaction?.reaction?.chat_id ?: update.delete_reaction?.chat_id ?: chatOf(update.delete_messages?.peer_id)
+    private suspend fun messagesOf(update: Update): Long? = update.new_message?.message?.chat_id ?: update.edit_message?.message?.chat_id ?: update.update_reaction?.reaction?.chat_id ?: update.delete_reaction?.chat_id ?: update.message_attachment?.let { new -> new.chat_id.takeIf { it != 0L } ?: chatOf(new.peer_id) } ?: chatOf(update.delete_messages?.peer_id)
     fun restart(chat: Long, at: Long) { for (one in asked) if (one.chat == chat) one.restart(at) }
 
     private suspend fun clear(clear: UpdateClearChatHistory, date: Long?, seq: Long) {

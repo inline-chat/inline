@@ -1,10 +1,12 @@
 package chat.inline.core
 
+import chat.inline.core.data.Letter
 import chat.inline.core.data.Lines
 import chat.inline.core.data.Listed
 import chat.inline.core.data.OutgoingRow
 import chat.inline.core.data.Store
 import chat.inline.core.data.Wish
+import chat.inline.core.data.letter
 import chat.inline.core.data.withWishes
 import chat.inline.core.engine.Bucket
 import chat.inline.core.engine.ConnectionLost
@@ -31,10 +33,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Someone does something in a chat right now. */
 data class Doing(val person: Long, val action: ComposeAction)
@@ -43,10 +48,14 @@ data class Found(val chat: Long, val message: Long, val from: Long, val date: Lo
 /** The people in a chat, and since when each is in it. */
 data class Member(val person: User, val since: Long)
 
+/** The message is so far back that not everything up to it can be shown. */
+class TooFar : Exception("too far back")
+
 /** A signed-in account: what the screens show and do. */
 class Account(
     private val store: Store,
     private val engine: Engine,
+    val outbox: Outbox,
     /** Milliseconds since 1970. */
     private val clock: () -> Long = System::currentTimeMillis,
     private val random: Random = Random.Default,
@@ -54,6 +63,8 @@ class Account(
     private val problem: (Throwable) -> Unit = {},
 ) {
     val link: StateFlow<Link> get() = engine.link
+    /** The server doesn't know this session any more, as it seems. */
+    val stranger: StateFlow<Boolean> get() = engine.stranger
     /** What was done here and isn't confirmed yet. */
     private val wishes = MutableStateFlow(emptyList<Wish>())
     /** Every chat of the person, the pinned ones first and then by what happened last. */
@@ -64,7 +75,7 @@ class Account(
 
     /** Keeps everything level with the server and sends what is waiting, until cancelled or signed out by the server. */
     suspend fun run() = coroutineScope {
-        launch { deliver() }; launch { meet() }; launch { fetch() }; launch { listen() }
+        launch { deliver() }; launch { upload() }; launch { meet() }; launch { fetch() }; launch { listen() }
         launch { store.outgoingChanges.collectLatest { delay(MESSAGE_COMES_BACK); settle() } }
         engine.run()
         coroutineContext.cancelChildren()
@@ -137,8 +148,49 @@ class Account(
         engine.need(chat)
         engine.link.collectLatest { link ->
             if (link != Link.Online) return@collectLatest
-            stubbornly { refresh(chat) }; store.bare(chat).collect { stubbornly { refresh(chat) } }
+            coroutineScope {
+                launch { stubbornly { around(chat) } }; launch { stubbornly { agents(chat) } }
+                stubbornly { refresh(chat) }; store.bare(chat).collect { stubbornly { refresh(chat) } }
+            }
         }
+    }
+
+    private val _pins = MutableStateFlow(emptyMap<Long, List<Long>>())
+    /** The messages that are pinned in a chat, the one that was pinned last first. Of chats that were open since the app started: nothing of it is stored. */
+    val pins: StateFlow<Map<Long, List<Long>>> = _pins.asStateFlow()
+
+    /** What only the chat as a whole tells: what is pinned in it, and whether the person is there. */
+    private suspend fun around(chat: Long) {
+        val found = engine.call(RpcCall(Method.GET_CHAT, getChat = GetChatInput(store.peer(chat)))).getChat ?: return
+        _pins.update { it + (chat to found.pinned_message_ids) }
+        found.user?.let { user -> user.status?.let { status -> _present.update { it + (user.id to status) } } }
+    }
+
+    private val renewed = java.util.concurrent.ConcurrentHashMap<Pair<Long, Long>, Long>()
+    /**
+     * Asks for a message again. The address of a file is good for a week, and then a new one is needed. Once a minute is
+     * enough, and all who want the same share it. Null: nothing new came of it.
+     */
+    suspend fun renew(chat: Long, message: Long): Message? {
+        if (message <= 0) return null
+        val now = clock(); val before = renewed.put(chat to message, now)
+        if (before != null && now - before < 60_000) { renewed[chat to message] = before; delay(1_500); return store.messages(chat, setOf(message))[message] ?: far.value[chat to message] }
+        repeat(3) {
+            val fits = store.asking(chat) { asked ->
+                val found = engine.call(RpcCall(Method.GET_MESSAGES, getMessages = GetMessagesInput(store.peer(chat), listOf(message)))).getMessages ?: return null
+                val one = found.messages.find { it.id == message } ?: return null
+                if (store.renew(asked, found)) { if (chat to message in far.value) far.update { it + (chat to message to one) }; return one }
+                false
+            }
+            if (!fits) delay(500)
+        }
+        return null
+    }
+
+    /** The same for someone's photo. */
+    suspend fun renew(person: Long): User? {
+        val now = clock(); val before = renewed.put(0L to person, now); if (before != null && now - before < 60_000) { renewed[0L to person] = before; return store.users(setOf(person))[person] }
+        val found = engine.call(RpcCall(Method.GET_USERS, getUsers = GetUsersInput(listOf(person)))).getUsers?.users.orEmpty().filter { it.named() }; store.put(found); return found.firstOrNull()
     }
 
     private suspend fun refresh(chat: Long) {
@@ -179,7 +231,9 @@ class Account(
         var last: Long? = null; var still = 0
         while (true) {
             val from = store.heldFrom(chat)
-            if (from != null && from <= message) return if (store.has(chat, message)) store.count(chat, message) else null
+            if (from != null && from <= message) { if (!store.has(chat, message)) return null; return store.count(chat, message).also { if (it > MOST_BACK) throw TooFar() } }
+            // All of them have to be here at once, and so many don't fit.
+            if (from != null && store.count(chat, from) > MOST_BACK) throw TooFar()
             // Nothing new for ten seconds: that says nothing about the message.
             if (from != last) { last = from; still = 0 } else { if (++still > 100) throw ConnectionLost(); delay(100) }
             // Without any, someone else is bringing the newest ones.
@@ -198,7 +252,12 @@ class Account(
 
     private suspend fun listen(): Unit = coroutineScope {
         val ends = HashMap<Pair<Long, Long>, Job>()
+        // What someone did while there was no connection wasn't heard.
+        launch { engine.link.collect { if (it == Link.Online) _present.value = emptyMap() } }
         engine.passing.collect { update ->
+            update.agent_session_state?.agent_session?.let { new -> chatOf(new.peer_id ?: update.agent_session_state!!.bucket_peer_id)?.let { chat -> sessions(chat, listOf(new)) } }
+            update.pinned_messages?.let { new -> chatOf(new.peer_id)?.let { chat -> _pins.update { it + (chat to new.message_ids) } } }
+            update.message_action_answered?.let { new -> answers.update { all -> (all + (new.interaction_id to new)).let { if (it.size > 64) it - it.keys.first() else it } } }
             update.update_user_status?.let { new -> new.status?.let { status -> _present.update { it + (new.user_id to status) } } }
             update.update_compose_action?.let { new ->
                 val chat = new.peer_id?.chat?.chat_id ?: new.peer_id?.user?.user_id?.let { store.direct(it) } ?: return@let; val who = new.user_id
@@ -207,6 +266,38 @@ class Account(
                 if (new.action == ComposeAction.NONE) say(null) else { say(Doing(who, new.action)); ends[chat to who] = launch { delay(STILL_DOING); say(null) } }
             }
         }
+    }
+
+    private suspend fun chatOf(peer: Peer?): Long? = peer?.chat?.chat_id ?: peer?.user?.user_id?.let { store.direct(it) }
+
+    // ---- agents, and the buttons under messages ----
+
+    private val _sessions = MutableStateFlow(emptyMap<Long, List<AgentSession>>())
+    /** What agents do in a chat, as long as it is open. Nothing of this is stored. */
+    val sessions: StateFlow<Map<Long, List<AgentSession>>> = _sessions.asStateFlow()
+
+    /** What was said last wins, also when it comes first. */
+    private fun sessions(chat: Long, new: List<AgentSession>, all: Boolean = false) = _sessions.update { before ->
+        val old = before[chat].orEmpty().associateBy { it.id }; val latest = new.map { one -> old[one.id]?.takeIf { (it.state?.revision ?: 0) > (one.state?.revision ?: 0) } ?: one }; val names = latest.mapTo(HashSet()) { it.id }
+        before + (chat to if (all) latest else old.values.filter { it.id !in names } + latest)
+    }
+
+    private suspend fun agents(chat: Long) = sessions(chat, engine.call(RpcCall(Method.GET_AGENT_SESSION_STATES, getAgentSessionStates = GetAgentSessionStatesInput(store.peer(chat)))).getAgentSessionStates?.sessions.orEmpty(), all = true)
+
+    /** Asks an agent to stop. That it did shows in [sessions]. */
+    suspend fun stop(session: Long) { engine.call(RpcCall(Method.CONTROL_AGENT_SESSION, controlAgentSession = ControlAgentSessionInput(session, AgentSessionControl.AGENT_SESSION_CONTROL_STOP)), again = false) }
+
+    private val answers = MutableStateFlow(emptyMap<Long, UpdateMessageActionAnswered>())
+
+    /**
+     * Presses a button that someone's bot put under a message, and waits for what it says. Null: it has nothing to say, or is
+     * silent for long. Once only: pressed twice it could do twice what it does. The answer can be here before the server says which one it will be.
+     */
+    suspend fun press(chat: Long, message: Long, action: String): MessageActionResponseUi? {
+        val id = engine.call(RpcCall(Method.INVOKE_MESSAGE_ACTION, invokeMessageAction = InvokeMessageActionInput(store.peer(chat), message, action)), again = false).invokeMessageAction?.interaction_id ?: 0
+        if (id == 0L) return null
+        val answer = withTimeoutOrNull(ANSWERS_WITHIN) { answers.first { id in it }.getValue(id) }; answers.update { it - id }
+        return answer?.ui
     }
 
     /** Tells the others in the chat. Whoever calls does so again every few seconds. */
@@ -306,6 +397,8 @@ class Account(
         if (begun() || !empty(chat)) return
         // Someone else can have written in it, and this phone doesn't know yet. Only the server can say that it is empty.
         val there = engine.call(RpcCall(Method.GET_CHAT, getChat = GetChatInput(store.peer(chat))), again = false).getChat?.chat ?: return
+        // Nor is it only ours any more when someone was added on another device.
+        val me = store.self.first()?.id; if (askMembers(chat).any { it.person.id != me }) return
         if ((there.last_msg_id ?: 0L) == 0L && !begun() && empty(chat)) delete(chat)
     }
 
@@ -348,6 +441,17 @@ class Account(
         engine.call(RpcCall(Method.DELETE_MESSAGES, deleteMessages = DeleteMessagesInput(messages.toList(), store.peer(chat)))).deleteMessages!!.updates
     }
 
+    /** Copies messages into another chat, in the order they were written. Once only: the server can't tell a second try from a second wish. */
+    suspend fun forward(chat: Long, messages: Collection<Long>, to: Long) {
+        engine.stored(engine.call(RpcCall(Method.FORWARD_MESSAGES, forwardMessages = ForwardMessagesInput(store.peer(chat), messages.sorted(), store.peer(to))), again = false).forwardMessages!!.updates)
+    }
+
+    /** For everybody in the chat. */
+    suspend fun pinMessage(chat: Long, message: Long, pinned: Boolean) {
+        val updates = engine.call(RpcCall(Method.PIN_MESSAGE, pinMessage = PinMessageInput(store.peer(chat), message, unpin = !pinned))).pinMessage!!.updates
+        updates.firstNotNullOfOrNull { it.pinned_messages }?.let { new -> _pins.update { it + (chat to new.message_ids) } }; engine.stored(updates)
+    }
+
     /** With an emoji, or without the one that is there from the same person. */
     suspend fun react(chat: Long, message: Long, emoji: String, on: Boolean) {
         val me = store.self.first { it != null }!!.id
@@ -379,12 +483,24 @@ class Account(
 
     // ---- sending ----
 
-    /** On screen at once, and sent when there is a connection, also after the app was closed. It isn't lost when the caller goes away. */
-    suspend fun send(chat: Long, text: String, replyTo: Long? = null) = withContext(NonCancellable) {
-        // Above every message ID, so that a line's key is never both.
-        val number = (1L shl 62) + random.nextLong(1L shl 62)
-        store.enqueue(chat, clock() / 1000, number, SendMessageInput(store.peer(chat), text, replyTo, number, parse_markdown = true))
+    /**
+     * On screen at once, and sent when there is a connection, also after the app was closed. It isn't lost when the caller
+     * goes away. Each of [parcels] is a message of its own, and the words go with the first. Photos and videos that are
+     * sent together are shown as one, and so are other files.
+     */
+    suspend fun send(chat: Long, text: String, replyTo: Long? = null, parcels: List<Parcel> = emptyList()) = withContext(NonCancellable) {
+        val peer = store.peer(chat); val now = clock() / 1000; val words = text.ifEmpty { null }
+        if (parcels.isEmpty()) return@withContext number().let { store.enqueue(chat, now, listOf(Letter(SendMessageInput(peer, text, replyTo, it, parse_markdown = true)))) }
+        // What can be looked at first, and then the rest. Each in the order it was picked.
+        val groups = parcels.groupBy { if (it.media.voice != null) 2 else if (it.media.document != null) 1 else 0 }.toSortedMap().flatMap { (kind, all) -> all.chunked(if (kind == 2) 1 else MOST_TOGETHER) }
+        val all = groups.flatMap { some -> val group = if (some.size > 1) random.nextLong(1, Long.MAX_VALUE) else null; some.map { Triple(number(), it, group) } }
+        outbox.take(all.map { (number, parcel) -> number to parcel }) { media ->
+            store.enqueue(chat, now, all.mapIndexed { i, (number, _, group) -> Letter(SendMessageInput(peer, words.takeIf { i == 0 }, replyTo.takeIf { i == 0 }, number, parse_markdown = true, grouped_id = group), media[i]) })
+        }
     }
+
+    /** Above every message ID, so that a line's key is never both. */
+    private fun number() = (1L shl 62) + random.nextLong(1L shl 62)
 
     suspend fun retry(line: Long) = store.failed(line, false)
 
@@ -392,8 +508,37 @@ class Account(
     private suspend fun deliver() = coroutineScope {
         val chats = HashSet<Long>()
         store.outgoingChanges.collect {
-            for (chat in store.toSend()) if (chats.add(chat)) launch { store.outgoingChanges.collect { while (true) deliver(store.toSend(chat) ?: break) } }
+            stubbornly { for (chat in store.toSend()) if (chats.add(chat)) launch { store.outgoingChanges.collect { stubbornly { while (true) deliver(store.toSend(chat) ?: break) } } } }
         }
+    }
+
+    private val _uploads = MutableStateFlow(emptyMap<Long, Float>())
+    /** How much of its file the server has, for the lines that are being brought there: from 0 to 1. */
+    val uploads: StateFlow<Map<Long, Float>> = _uploads.asStateFlow()
+    private val porter = Uploads(engine, outbox.disk, clock, random)
+
+    /** Two at a time, in the order they were written. The messages wait for them. */
+    private suspend fun upload() = coroutineScope {
+        val going = HashMap<Long, Job>(); val room = Semaphore(2)
+        store.outgoingChanges.collect {
+            stubbornly {
+                val rows = store.toUpload(); val there = rows.mapTo(HashSet()) { it.random }
+                going.entries.removeAll { (number, job) -> (number !in there).also { if (it) job.cancel() } }
+                for (row in rows) if (row.random !in going) going[row.random] = launch { room.withPermit { upload(row) } }
+                outbox.tidy { store.outgoing() }
+            }
+        }
+    }
+
+    private suspend fun upload(row: OutgoingRow) {
+        val number = row.random; val media = row.letter().file!!; val file = outbox.file(number); val first = outbox.first(number)
+        try {
+            val here = porter.bring(number, media, file, first) { part -> _uploads.update { it + (number to part) } }
+            val named = here.named() ?: throw NotTaken()
+            outbox.arrived(Arrived(file, first, media, here)); stubbornly { store.uploaded(number, named) }
+        } catch (cancelled: CancellationException) { throw cancelled } catch (trouble: Exception) {
+            problem(trouble); stubbornly { store.failed(number, true) }
+        } finally { _uploads.update { it - number } }
     }
 
     private suspend fun deliver(row: OutgoingRow) {
@@ -404,7 +549,7 @@ class Account(
                 // It can have been thrown away while there was no connection.
                 if (!store.waits(row.random)) return
                 // Sending the same number twice is one message, so a lost answer is no reason to hold back. Each time only after another look above.
-                val updates = engine.call(RpcCall(Method.SEND_MESSAGE, sendMessage = SendMessageInput.ADAPTER.decode(row.content)), again = false).sendMessage?.updates.orEmpty()
+                val updates = engine.call(RpcCall(Method.SEND_MESSAGE, sendMessage = row.letter().input), again = false).sendMessage?.updates.orEmpty()
                 val named = updates.filter { it.update_message_id?.random_id == row.random }
                 if (named.isEmpty()) return stubbornly { store.failed(row.random, true) }
                 store.store(listOf(Step(null, 0, 0, named)))
@@ -423,7 +568,7 @@ class Account(
      * A sent message comes back among the changes of its chat. If it was sent earlier and only the answer got lost, that
      * change can be behind us already, so we ask for the message itself. It can also have been deleted since.
      */
-    private suspend fun settle() {
+    private suspend fun settle() = stubbornly {
         for (row in store.named()) stubbornly {
             while (!store.asking(row.chat) { asked ->
                 val found = try {
@@ -455,5 +600,9 @@ class Account(
         const val MESSAGE_COMES_BACK = 10_000L
         const val STILL_DOING = 6_000L
         const val WAITED_ENOUGH = 30_000L
+        /** The server shows no more as one. */
+        const val MOST_TOGETHER = 10
+        const val MOST_BACK = 2_000
+        const val ANSWERS_WITHIN = 120_000L
     }
 }

@@ -11,6 +11,8 @@ import chat.inline.core.engine.Ledger
 import chat.inline.core.engine.Transport
 import chat.inline.fixtures.PretendServer
 import chat.inline.protocol.ConnectionInit
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -36,6 +38,9 @@ class World(val test: TestScope, seed: Int = 1) {
     private val database = InlineDatabase.open(Room.inMemoryDatabaseBuilder<InlineDatabase>(), dispatcher)
     val conditions = MutableStateFlow(Conditions(network = 1, visible = true))
     val problems = ArrayList<Throwable>()
+    /** Where the app keeps what it still has to send. */
+    val folder: File = Files.createTempDirectory("outbox").toFile()
+    val arrived = ArrayList<Arrived>()
     lateinit var store: Store
     lateinit var account: Account
     private var running: Job? = null
@@ -44,7 +49,7 @@ class World(val test: TestScope, seed: Int = 1) {
     fun start(ledger: (Store) -> Ledger = { it }, transport: Transport = server) {
         store = Store(database)
         val connection = Connection(transport, ConnectionInit(token = "t"), conditions, clock, random)
-        account = Account(store, Engine(connection, ledger(store), { problems += it }, dispatcher), clock, random, { problems += it })
+        account = Account(store, Engine(connection, ledger(store), { problems += it }, dispatcher), Outbox(folder, dispatcher) { arrived += it }, clock, random, { problems += it })
         running = test.backgroundScope.launch(dispatcher) { account.run() }
     }
 
@@ -53,7 +58,7 @@ class World(val test: TestScope, seed: Int = 1) {
 
     suspend fun lines(chat: Long, limit: Int = 50): Lines = account.lines(chat, limit).first()
     suspend fun texts(chat: Long, limit: Int = 50) = lines(chat, limit).lines.map { it.message.message }.reversed()
-    suspend fun close() { kill(); database.close() }
+    suspend fun close() { kill(); database.close(); folder.deleteRecursively() }
 
     companion object { const val START = 1_798_300_000_000L }
 }

@@ -2,6 +2,7 @@ package chat.inline.core
 
 import androidx.room3.Room
 import chat.inline.core.data.InlineDatabase
+import chat.inline.core.data.Letter
 import chat.inline.core.data.Sending
 import chat.inline.core.data.Store
 import chat.inline.core.engine.Bucket
@@ -60,7 +61,7 @@ class StoreTest {
     }
 
     @Test fun `a sent message keeps its key when it comes back later than its number`() = store {
-        enqueue(TEAM, 1, 77, SendMessageInput(message = "x", random_id = 77))
+        enqueue(TEAM, 1, listOf(Letter(SendMessageInput(message = "x", random_id = 77))))
         store(listOf(name(1, 77))); assertEquals(listOf(77L), shown().map { it.key })
         store(listOf(step(new(1, 1, "x")))); assertEquals(listOf(77L to 1L), shown().map { it.key to it.message.id })
         store(listOf(step(new(1, 1), Update(seq = 2, edit_message = UpdateEditMessage(new(null, 1, "y").new_message!!.message))))); assertEquals(listOf(77L to "y"), shown().map { it.key to it.message.message })
@@ -100,9 +101,9 @@ class StoreTest {
 
     @Test fun `an answer about a sent message from before the chat was cleared doesn't count`() = store {
         replaceAccount(person(1, "You"), listOf(page(chat(0, null), 0)), 0, 200)
-        enqueue(TEAM, 1, 77, SendMessageInput(message = "x", random_id = 77)); store(listOf(name(1, 77))); val row = named().single()
+        enqueue(TEAM, 1, listOf(Letter(SendMessageInput(message = "x", random_id = 77)))); store(listOf(name(1, 77))); val row = named().single()
         store(listOf(step(new(1, 1)), step(Update(seq = 2, clear_chat_history = UpdateClearChatHistory(peer_id = peer)))))
-        enqueue(TEAM, 1, 78, SendMessageInput(message = "x", random_id = 78)); store(listOf(name(1, 78)))
+        enqueue(TEAM, 1, listOf(Letter(SendMessageInput(message = "x", random_id = 78)))); store(listOf(name(1, 78)))
         assertFalse(asking(TEAM) { settle(it, row, GetMessagesResult(history(1), seq = 1)) }); assertEquals(listOf<Sending?>(Sending.OnItsWay), shown().map { it.sending })
         assertTrue(asking(TEAM) { settle(it, named().single(), GetMessagesResult(seq = 2)) }); assertEquals(emptyList(), shown())
     }
@@ -176,7 +177,7 @@ class StoreTest {
         store.replaceAccount(person(1, "You"), listOf(page(chat(0, null), 0)), 0, 100)
         val watching = launch { store.lines(TEAM, 50).collect { seen += it.value.lines.map { line -> line.key } } }
         for (yields in 0..40) {
-            val key = 1000L + yields; val id = yields + 1L; store.enqueue(TEAM, 1, key, SendMessageInput(message = "x", random_id = key))
+            val key = 1000L + yields; val id = yields + 1L; store.enqueue(TEAM, 1, listOf(Letter(SendMessageInput(message = "x", random_id = key))))
             launch { store.store(listOf(name(id, key))); store.store(listOf(step(new(id.toInt(), id)))) }; repeat(yields) { kotlinx.coroutines.yield() }; testScheduler.advanceUntilIdle()
         }
         watching.cancel(); store.close()
@@ -206,12 +207,12 @@ class StoreTest {
     }
 
     @Test fun `an edit of a sent message that comes before the message itself isn't lost`() = store {
-        enqueue(TEAM, 1, 77, SendMessageInput(message = "x", random_id = 77)); store(listOf(name(1, 77))); asking(TEAM) { newest(it, asOf(0), 50) }
+        enqueue(TEAM, 1, listOf(Letter(SendMessageInput(message = "x", random_id = 77)))); store(listOf(name(1, 77))); asking(TEAM) { newest(it, asOf(0), 50) }
         asking(TEAM) { store(listOf(step(edited(1, 1, "new")))); assertTrue(settle(it, named().single(), GetMessagesResult(history(1), seq = 0))) }; assertEquals(listOf(77L to "new"), shown().map { it.key to it.message.message })
     }
 
     @Test fun `a message that is sent while the chat is read stays the same line on screen`() = store {
-        enqueue(TEAM, 1, 77, SendMessageInput(message = "x", random_id = 77))
+        enqueue(TEAM, 1, listOf(Letter(SendMessageInput(message = "x", random_id = 77))))
         asking(TEAM) { store(listOf(name(1, 77), step(new(1, 1, "x")))); assertTrue(newest(it, asOf(0), 50)) }; assertEquals(listOf(77L to 1L), shown().map { it.key to it.message.id })
     }
 
