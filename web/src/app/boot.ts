@@ -22,7 +22,7 @@
  */
 
 import { bindDropGuard } from "./drop-guard"
-import { bindLeaveGuard } from "./leave-guard"
+import { bindLeaveGuard, type LeaveGuard } from "./leave-guard"
 import { AuthStore, BrowserAuthSessionPersistence } from "@inline/auth/core"
 import { safeLink } from "@inline/chat-ui"
 import { getApiBaseUrl, getServerUrl } from "@inline/config"
@@ -147,6 +147,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   })
 
   let runtimeRef: AppRuntime<LazySignIn> | undefined
+  let leaveRef: LeaveGuard | undefined
   // The service worker registers after the first paint (it is not needed to
   // paint, and registering competes with it). Its module is loaded then too.
   warmup.add(async () => {
@@ -157,6 +158,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       feed: platform.updates,
       // A send in flight or a composer with text: never reload this tab on its own.
       hasUnsavedWork: () => runtimeRef?.unsavedWork.has() ?? true,
+      onReload: () => leaveRef?.leaving(),
       onError: (error) => log.warn("service worker", { error }),
     })
   })
@@ -337,6 +339,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
   bindDropGuard(window)
   const leave = bindLeaveGuard(window, computed(() => runtime.app.session.get()?.coreResource.get()?.closingStopsUploads === true))
+  leaveRef = leave
   window.addEventListener("appinstalled", () => runtime.askToKeepStorage())
   bindLaunches({
     queue: (window as { launchQueue?: LaunchQueueLike }).launchQueue,
@@ -382,10 +385,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     buildId: BUILD_ID,
     update: platform.updater.state,
     notificationPrompt,
-    applyUpdate: () => {
-      leave.leaving()
-      platform.updater.apply()
-    },
+    applyUpdate: () => platform.updater.apply(),
     reload: () => {
       leave.leaving()
       location.reload()

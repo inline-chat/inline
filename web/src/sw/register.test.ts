@@ -120,6 +120,23 @@ describe("registerServiceWorker", () => {
     expect(reloaded.document).toBe(b2.files["/index.html"])
   })
 
+  it("says that it reloads right before each reload, whoever asked for the update", async () => {
+    const said: number[] = []
+    const { browser, page } = await firstTab({ onReload: () => said.push(page.window.reloadRequests) })
+    const other = startPage(await browser.openWindow("/"), testBuild(1), { onReload: () => said.push(100 + other.window.reloadRequests) })
+    await browser.settle()
+    deploy(browser, testBuild(2))
+    await page.sw.checkForUpdate()
+    await browser.settle()
+    expect(said).toEqual([])
+    page.updater.apply()
+    await browser.settle()
+    expect(said).toEqual([0])
+    // It took over there, so here a reload is all that is left.
+    other.updater.apply()
+    expect(said).toEqual([0, 100])
+  })
+
   it("does nothing on apply unless an update is ready", async () => {
     const { browser, page } = await firstTab()
     page.updater.apply()
