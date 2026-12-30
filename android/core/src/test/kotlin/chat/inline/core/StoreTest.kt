@@ -5,6 +5,7 @@ import chat.inline.core.data.InlineDatabase
 import chat.inline.core.data.Letter
 import chat.inline.core.data.Sending
 import chat.inline.core.data.Store
+import chat.inline.core.data.ruined
 import chat.inline.core.engine.Bucket
 import chat.inline.core.engine.Step
 import chat.inline.core.engine.buckets
@@ -252,5 +253,19 @@ class StoreTest {
         assertEquals(emptySet(), kinds.map { it.name }.toSet() - placed - without, "not placed"); assertEquals(emptySet(), placed intersect without)
         assertEquals(listOf(Bucket.Chat(TEAM)), new(1, 1).buckets { null })
         assertEquals(listOf(Bucket.Chat(TEAM)), Update(delete_messages = UpdateDeleteMessages(listOf(1), Peer(user = PeerUser(BOB)))).buckets { TEAM.takeIf { _ -> it == BOB } })
+    }
+
+    @Test fun `a damaged database is told from trouble that passes`() = runTest {
+        val folder = java.nio.file.Files.createTempDirectory("ruined").toFile(); val file = folder.resolve("account.db"); val dispatcher = StandardTestDispatcher(testScheduler)
+        fun open() = InlineDatabase.open(Room.databaseBuilder<InlineDatabase>(file.path), dispatcher).let { it to Store(it) }
+        suspend fun says() = open().let { (database, store) -> try { store.check(); null } catch (trouble: Exception) { trouble.ruined() } finally { database.close() } }
+        try {
+            assertEquals(null, says()); assertEquals(null, says())
+            // Something else has the same name, or the file was damaged in the middle.
+            val whole = file.readBytes(); file.writeText("This isn't a database, and never was one. ".repeat(200)); assertEquals(true, says())
+            file.writeBytes(whole.also { all -> for (i in 100 until all.size) all[i] = 0x5A }); assertEquals(true, says())
+            assertEquals(false, java.io.IOException("Error code: 13, message: database or disk is full").ruined()); assertEquals(true, RuntimeException("no", java.io.IOException("Error code: 267, message: damaged")).ruined())
+            assertEquals(true, IllegalStateException("A migration from 2 to 1 was required but not found.").ruined()); assertEquals(false, IllegalStateException("closed").ruined())
+        } finally { folder.deleteRecursively() }
     }
 }

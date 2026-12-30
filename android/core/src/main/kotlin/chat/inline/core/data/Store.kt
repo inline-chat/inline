@@ -78,6 +78,8 @@ class Store(
     private val database: InlineDatabase,
     /** Where what the screens watch is put together. */
     private val work: CoroutineContext = EmptyCoroutineContext,
+    /** For the log, and for whoever finds out that the database is [ruined]. */
+    private val problem: (Throwable) -> Unit = {},
 ) : Ledger {
     private val tables = database.tables()
     private val writing = Mutex()
@@ -101,6 +103,9 @@ class Store(
         database.close()
         repeat(MOST_AT_ONCE) { busy.release() }
     }
+
+    /** Opens the database, which otherwise happens with the first thing that is read. Throws when that can't be done. */
+    suspend fun check() { whileOpen { tables.account() } }
 
     /** Everything that touches the database goes through here. A screen can be a moment behind when the account is closed. */
     private suspend fun <T> whileOpen(work: suspend () -> T): T {
@@ -303,7 +308,7 @@ class Store(
     // ---- for the screens ----
 
     /** When the database can't be read, such as on a full phone, a screen keeps what it shows and gets the rest once it can. */
-    private fun <T> Flow<T>.again(): Flow<T> = retryWhen { trouble, times -> if (trouble is CancellationException) false else { delay(minOf(1_000 * (times + 1), 30_000)); true } }
+    private fun <T> Flow<T>.again(): Flow<T> = retryWhen { trouble, times -> if (trouble is CancellationException) false else { problem(trouble); delay(minOf(1_000 * (times + 1), 30_000)); true } }
 
     /** What changes, and before that a commit that says everything did. */
     private fun changes(all: Commit.() -> Unit) = commits.onSubscription { emit(Commit().also { it.at = at; it.all() }) }
@@ -383,3 +388,14 @@ private fun Lines.merge(changes: Map<Long, Line?>, limit: Int): Lines? {
     while (out.size > limit) { out.removeAt(out.size - 1); more = true }
     return copy(lines = out, more = more)
 }
+
+/**
+ * What is on the disk isn't a database of ours, or not any more: it is damaged, or another version of the app made it.
+ * That doesn't pass by itself. A full disk does, and so does one that can't be reached.
+ */
+fun Throwable.ruined(): Boolean = generateSequence(this) { it.cause }.take(5).any { one ->
+    val says = one.message.orEmpty(); val code = Regex("Error code: (\\d+)").find(says)?.groupValues?.get(1)?.toIntOrNull()?.and(0xFF)
+    code == DAMAGED || code == NO_DATABASE || one is IllegalStateException && ("verify the data integrity" in says || "A migration from" in says)
+}
+private const val DAMAGED = 11
+private const val NO_DATABASE = 26

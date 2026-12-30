@@ -35,7 +35,7 @@ class Engine(
     val stranger: StateFlow<Boolean> get() = connection.stranger
 
     private val _passing = MutableSharedFlow<Update>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    /** What is true only for a moment and never stored: who is typing, and who is here. And what the screens need to hear at once, although it is kept as well or can be asked for: what an agent does, what is pinned, and what came of a button. */
+    /** What is true only for a moment and never stored: who is typing, and who is here. And what the screens need to hear at once, although it is kept as well or can be asked for: what an agent does, what is pinned, which messages are meant for the person, and what came of a button. */
     val passing: SharedFlow<Update> = _passing.asSharedFlow()
 
     /** Works until it is cancelled, or until the server ends the session ([Link.Refused]). */
@@ -49,7 +49,7 @@ class Engine(
                         Connection.Event.Opened -> sync.opened()
                         is Connection.Event.Pushed -> {
                             val (passing, changes) = event.updates.partition { it.update_compose_action != null || it.update_user_status != null }
-                            for (update in event.updates) if (update.update_compose_action != null || update.update_user_status != null || update.agent_session_state != null || update.pinned_messages != null || update.message_action_answered != null) _passing.tryEmit(update)
+                            for (update in event.updates) if (update.update_compose_action != null || update.update_user_status != null || update.agent_session_state != null || update.pinned_messages != null || update.message_action_answered != null || update.unread_activity != null) _passing.tryEmit(update)
                             if (changes.isNotEmpty()) sync.pushed(changes)
                         }
                         is Connection.Event.Needed -> sync.need(event.chat, event.changed)
