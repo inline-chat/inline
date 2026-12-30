@@ -37,6 +37,7 @@ import type { UserID } from "@inline/ids"
 import type { ActionHooks, ActionNotice, MessageTarget, SessionActions } from "@inline/view/features"
 import { replaceRange, type DocState } from "@inline/composer"
 import { albumTargets } from "./albums"
+import { answerToast } from "./bot-answer"
 import { type Clip, rowContent, rowsContent, toClip } from "./clipboard"
 import { MessageLayers } from "./message-layers"
 import type { MessageSelection } from "./message-selection"
@@ -70,6 +71,8 @@ export type MessageActionsOptions = {
   }
   /** Write text to the clipboard, and `html` for apps that take formatting. */
   readonly copyText: (text: string, html?: string) => Promise<boolean> | void
+  /** Open a web page outside the app (a bot's answer may be one). */
+  readonly openExternal: (url: string) => void
   /** Show a toast. */
   readonly toast: (input: { id?: string; title: string; description?: string; tone?: ToastTone; duration?: number; action?: { label: string; onAction: () => void } }) => void
   /** The page's origin for message links. Default the app's. */
@@ -275,12 +278,10 @@ export class MessageActions {
       notify: (notice: ActionNotice) =>
         options.toast({ id: `action:${notice.kind}`, title: notice.title, description: notice.text, tone: notice.tone }),
       archived: (undo) => options.toast({ id: "archived", title: "Chat archived", tone: "success", duration: 6000, action: { label: "Undo", onAction: undo } }),
-      answer: (answer: ActionAnswer) =>
-        options.toast(
-          answer.kind === "alert" && answer.title
-            ? { title: answer.title, description: answer.text, tone: "neutral" }
-            : { title: answer.text, tone: "neutral" },
-        ),
+      answer: (answer: ActionAnswer) => {
+        const toast = answerToast(answer, options.openExternal)
+        if (toast) options.toast(toast)
+      },
       ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward(albumTargets(target, options.session.actions)) } : {}),
       select: (target: MessageTarget) => {
         const selection = this.#touchedSelection(target.chatId)

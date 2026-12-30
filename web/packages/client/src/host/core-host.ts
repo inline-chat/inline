@@ -488,6 +488,17 @@ export class CoreHost {
           }
           this.scheduleFlush()
         },
+        onAgentSettingsChange: (chatId, botUserId) => {
+          if (generation !== this.generation) return
+          for (const context of this.contexts) {
+            context.queries.invalidate((query) =>
+              botUserId
+                ? query.kind === "agentSettings" && query.chatId === chatId && query.botUserId === botUserId
+                : query.kind === "chatAgents" && query.chatId === chatId,
+            )
+          }
+          this.scheduleFlush()
+        },
         pageSize: this.pageSize,
         now: this.now,
         facts: { ...this.facts },
@@ -813,6 +824,7 @@ export class CoreHost {
     if (account && query.kind === "spaceMembers") account.retryRoster("space", query.spaceId)
     if (account && query.kind === "userGroups") account.retryRoster("groups", query.spaceId)
     if (account && query.kind === "agentWork") account.agentWork.reopen(query.chatId)
+    if (account && query.kind === "agentSettings") account.agentSettings.refresh(query.chatId, query.botUserId)
     if (account && query.kind === "userSettings") account.ensureSettings()
     if (account && handledQuery(query)) {
       const handle = this.nextHandle++

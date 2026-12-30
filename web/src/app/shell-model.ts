@@ -140,6 +140,7 @@ export type ShellModelOptions = {
   readonly document?: Document
   /** Write text to the clipboard (Copy Text, Copy Message Link). */
   readonly copyText?: (text: string, html?: string) => Promise<boolean> | void
+  readonly openExternal?: (url: string) => void
   /** This page's origin, for message links. Default the app's. */
   readonly origin?: string
   /** Whether reply threads open beside the chat (`preferences.replyThreadsInSidePane`). */
@@ -271,6 +272,7 @@ export class ShellModel {
     this.messageActions = new MessageActions({
       session: this.session,
       copyText: (text, html) => options.copyText?.(text, html),
+      openExternal: (url) => options.openExternal?.(url),
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
       ...(options.origin !== undefined ? { origin: options.origin } : {}),
       open: (destination, intent) => {

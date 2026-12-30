@@ -559,6 +559,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
                     composer={composer.model.composer}
                     focusComposer={() => composer.model.focus()}
                     toast={(toast) => void shell.toasts.show({ duration: 4000, ...toast })}
+                    openExternal={services.openExternal}
                   />
                 }
               />

@@ -58,8 +58,10 @@ import { HostChatMedia } from "./chat-media"
 import { HostRemoteSearch } from "./remote-search"
 import { HistoryPrefetch } from "./prefetch"
 import type {
+  AgentSettingsResource,
   AgentWork,
   CachedMediaUsage,
+  ChatAgentsResource,
   ComposeActionKind,
   ComposeActivity,
   NewReaction,
@@ -90,6 +92,8 @@ import { HostSearch } from "./search"
 import { sendComposeAction } from "../realtime/transactions/send-compose-action"
 import { getMessages } from "../realtime/transactions"
 import { agentOffline, agentSessions } from "./account-actions"
+import { agentRequests } from "./agent-requests"
+import { AgentSettingsStore } from "./agent-settings"
 import { AgentWorkStore } from "./agent-work"
 import { SuggestionStore } from "./suggestions"
 import { inputPeerForChat, type PeerContext } from "./peers"
@@ -193,6 +197,8 @@ export type AccountCoreOptions = {
   onComposeChange?: (chatId: ChatID) => void
   /** What an agent does in this chat changed. */
   onAgentWorkChange?: (chatId: ChatID) => void
+  /** One agent's settings in a chat changed, or, without an agent, which agents it has. */
+  onAgentSettingsChange?: (chatId: ChatID, botUserId?: UserID) => void
   /** A chat's suggested message changed. */
   onSuggestionChange?: (chatId: ChatID) => void
   /** A roster fetch started or ended (`chatParticipants`, `spaceMembers`, `userGroups`). */
@@ -230,6 +236,7 @@ export class AccountCore implements QueryAccount {
   sends: AttachmentCoordinator | undefined
   readonly compose: ComposeActivityStore
   readonly agentWork: AgentWorkStore
+  readonly agentSettings: AgentSettingsStore
   readonly suggestions: SuggestionStore
   /** Local message search, once the replica is open (absent on a memory store). */
   search: HostSearch | undefined
@@ -293,6 +300,7 @@ export class AccountCore implements QueryAccount {
               this.reactions.noteDelivered(updates)
               this.compose.observe(updates)
               this.agentWork.observe(updates)
+              this.agentSettings.observe(updates)
               this.suggestions.observe(updates)
             },
             onStallsChanged: () => {
@@ -340,6 +348,32 @@ export class AccountCore implements QueryAccount {
       ask: (chatId) => options.track(agentSessions(this.realtime, this.db, chatId)),
       askOffline: (botUserId) => options.track(agentOffline(this.realtime, botUserId)),
       onChange: (chatId) => options.onAgentWorkChange?.(chatId),
+      onEnd: (chatId, botUserId) => this.agentSettings.turnEnded(chatId, botUserId),
+    })
+    const { db } = this
+    const save = (change: () => void) => {
+      // What is shown is in memory; a save that comes too late is made again the next time.
+      void options.track(db.commit(change)).catch(() => undefined)
+    }
+    this.agentSettings = new AgentSettingsStore({
+      ...peers,
+      online,
+      now,
+      requests: agentRequests(this.realtime, db),
+      thread: (chatId) => db.get(db.ref(DbObjectKind.Chat, chatId))?.agent,
+      savedChat: (chatId) => db.get(db.ref(DbObjectKind.Chat, chatId))?.agentState,
+      savedAgent: (botUserId) => db.get(db.ref(DbObjectKind.User, botUserId))?.agentState,
+      saveChat: (chatId, agentState) =>
+        save(() => {
+          const chat = db.get(db.ref(DbObjectKind.Chat, chatId))
+          if (chat && JSON.stringify(chat.agentState) !== JSON.stringify(agentState)) db.replace({ ...chat, agentState })
+        }),
+      saveAgent: (botUserId, agentState) =>
+        save(() => {
+          const user = db.get(db.ref(DbObjectKind.User, botUserId))
+          if (user && JSON.stringify(user.agentState) !== JSON.stringify(agentState)) db.replace({ ...user, agentState })
+        }),
+      onChange: (chatId, botUserId) => options.onAgentSettingsChange?.(chatId, botUserId),
     })
     this.suggestions = new SuggestionStore({
       ...peers,
@@ -455,6 +489,7 @@ export class AccountCore implements QueryAccount {
           this.ensureCatalog()
           this.windows.reconnected()
           this.agentWork.reconnected()
+          this.agentSettings.reconnected()
           this.drainWaitingFetches()
           // A new account's name may still be on its way (see followPendingSetup).
           if (this.catalogState === "done") this.followPendingSetup()
@@ -689,6 +724,16 @@ export class AccountCore implements QueryAccount {
   agentWorkIn(chatId: ChatID): readonly AgentWork[] {
     this.agentWork.want(chatId)
     return this.agentWork.work(chatId)
+  }
+
+  agentSettingsIn(chatId: ChatID, botUserId: UserID): AgentSettingsResource {
+    this.agentSettings.want(chatId, botUserId)
+    return this.agentSettings.settings(chatId, botUserId)
+  }
+
+  chatAgentsIn(chatId: ChatID): ChatAgentsResource {
+    this.agentSettings.wantAgents(chatId)
+    return this.agentSettings.chatAgents(chatId)
   }
 
   suggestionIn(chatId: ChatID): string | undefined {
@@ -1324,6 +1369,7 @@ export class AccountCore implements QueryAccount {
     this.reactions.stop()
     this.compose.stop()
     this.agentWork.stop()
+    this.agentSettings.stop()
     this.suggestions.stop()
     this.chatMedia.stop()
     this.remoteSearch.stop()

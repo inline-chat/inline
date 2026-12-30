@@ -42,6 +42,7 @@ const setup = async () => {
   const actions = new MessageActions({
     session,
     copyText: async (text) => (copied.push(text), copies),
+    openExternal: () => {},
     toast: (input) => void toasts.push(input),
     origin: "https://app.test",
   })

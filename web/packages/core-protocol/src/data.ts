@@ -279,6 +279,12 @@ export type AgentWork = {
   /** Its session, for `stopAgent`. */
   sessionId: string
   state: "working" | "waiting" | "stopping"
+  /** What it waits for. */
+  waitingFor?: "approval" | "answer" | "limit" | "setup"
+  /** Whom it waits for, and the message to answer; nobody in particular when empty. */
+  attention?: { userIds: UserID[]; messageId?: MessageID }
+  /** A few words of its own, such as "Limit resets 3:00 PM". */
+  detail?: string
 }
 
 /** The agents at work in one chat, for an `agentWork` subscription. */
@@ -286,6 +292,127 @@ export type AgentWorkResource = {
   kind: "agentWork"
   work: AgentWork[]
 }
+
+/** How an agent presents its work: every step, or only what it has to say. */
+export type AgentOutputMode = "detailed" | "friendly"
+
+/** The agent a thread was made for, with what was chosen for it there. What is left out follows the agent's defaults. */
+export type ThreadAgent = {
+  botUserId: UserID
+  /** One of the bot's own agents, when it has several. */
+  agentId?: string
+  projectId?: string
+  modelId?: string
+  reasoningId?: string
+}
+
+/** One choice of an agent's setting. */
+export type AgentOption = {
+  id: string
+  label: string
+  description?: string
+  disabled?: boolean
+}
+
+/** A model, with the reasoning levels it takes (every one when it names none). */
+export type AgentModelOption = AgentOption & { reasoningIds?: string[]; defaultReasoningId?: string }
+
+/** What an agent can be set to, as its software published it. The defaults apply where nothing is chosen. */
+export type AgentCatalog = {
+  projects?: AgentOption[]
+  defaultProjectId?: string
+  models?: AgentModelOption[]
+  defaultModelId?: string
+  reasoning?: AgentOption[]
+}
+
+export type AgentSettingControl =
+  | { kind: "toggle"; value: boolean }
+  | { kind: "select"; value: string; options: AgentOption[] }
+  | { kind: "info"; text: string; tone?: "success" | "warning" | "error" }
+  /** `opensUrl`: pressing it opens a page outside Inline. */
+  | { kind: "button"; opensUrl?: boolean }
+  /** A folder on the agent's machine, `host`. */
+  | { kind: "folder"; value: string; host: string; options: AgentOption[] }
+
+export type AgentSettingItem = {
+  /** Named by the agent's software; the bridge's own are in `AGENT_SETTING`. */
+  id: string
+  label?: string
+  description?: string
+  disabled?: boolean
+  disabledReason?: string
+  control: AgentSettingControl
+}
+
+export type AgentSettingsSection = {
+  id: string
+  title?: string
+  description?: string
+  items: AgentSettingItem[]
+}
+
+/** The settings Inline's bridge publishes for a chat (`cli/src/bridge/v2/settings.rs`). */
+export const AGENT_SETTING = {
+  model: "agent.model",
+  reasoning: "agent.reasoning",
+  permissions: "agent.permissions",
+  folder: "workspace.folder",
+  project: "workspace.project",
+  usage: "account.usage",
+  /** `account.usage.window:<minutes>:<used %>:<resets at>:<index>` */
+  usageWindow: "account.usage.window",
+  /** `session.context:<used tokens>:<window>` */
+  context: "session.context",
+  compact: "session.compact",
+} as const
+
+/** The value of a select that means "the agent's own default". */
+export const AGENT_DEFAULT_VALUE = "__inline_provider_default__"
+
+/** One agent's settings in one chat, for an `agentSettings` subscription. What was last known shows until the agent answers. */
+export type AgentSettingsResource = {
+  kind: "agentSettings"
+  /** The settings the agent keeps for this chat. Undefined when it published none, or none is known yet. */
+  sections?: AgentSettingsSection[]
+  catalog?: AgentCatalog
+  /** The thread's own agent, with a change that is on its way. */
+  thread?: ThreadAgent
+  /** The items with a change on its way; `sections` has the new value already. */
+  pending: string[]
+  /** The agent is asked. */
+  loading: boolean
+  /** Why the agent's settings could not be had, for a person to read. */
+  problem?: string
+  output: {
+    /** This chat's own choice; undefined follows the default. */
+    chosen?: AgentOutputMode
+    /** The agent's default for every chat; undefined until it is known. */
+    usual?: AgentOutputMode
+    /** The agent takes this setting. */
+    offered: boolean
+  }
+  /** The viewer owns the agent: only they change what a thread runs with. */
+  owner: boolean
+  /** The viewer may change the agent's output here and in general. */
+  manages: boolean
+  /** It says how much of its limits and its context is used, or did before. */
+  reportsUsage: boolean
+  /** The thread's folder can still be chosen: the agent has not started there. */
+  folderOpen: boolean
+  /** An older bridge: its defaults are chosen by name, since a cleared choice does not go back to them. */
+  defaultsByName: boolean
+}
+
+/** The bots of one chat that can be set up there, for a `chatAgents` subscription. */
+export type ChatAgentsResource = {
+  kind: "chatAgents"
+  agents: ChatAgent[]
+  /** The one to show first. */
+  suggested?: UserID
+}
+
+export type ChatAgent = { botUserId: UserID; /** It publishes settings for a chat. */ settings: boolean; /** It takes the output setting. */ output: boolean }
 
 /** One person's emoji on one message. */
 export type NewReaction = {

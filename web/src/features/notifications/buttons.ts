@@ -104,7 +104,9 @@ export class NotificationButtons {
     if (outcome.status === "rejected") return failed()
     if (outcome.status === "uncertain") return notice("Your answer may not have been sent. Open the chat to check.")
     const { answer } = outcome
-    if (answer) notice(answer.kind === "alert" && answer.title ? [answer.title, answer.text].filter(Boolean).join("\n") : answer.text)
+    // A notification cannot open a page of its own accord.
+    if (answer?.kind === "url") notice("There is a page to open. Press the button in the chat.")
+    else if (answer) notice(answer.kind === "alert" && answer.title ? [answer.title, answer.text].filter(Boolean).join("\n") : answer.text)
   }
 
   async #reply(typed: string, chatId: ChatID, messageId: MessageID, failed: (text: string) => void) {

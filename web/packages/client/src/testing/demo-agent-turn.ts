@@ -1,13 +1,16 @@
 /**
  * The demo's agent at work: one turn that runs until somebody stops it, in
- * the chat the account names (`agentAtWork`). Stopping it goes as with a real
+ * the chat the account names (`agentAtWork`). It waits while a question of
+ * its own there has no answer. Stopping it goes as with a real
  * agent: the session says it is stopping, then that it is idle, and the agent
  * suggests what to write next.
  */
 import {
+  AgentAttentionKind,
   AgentRunState,
   AgentSession,
   AgentSessionControl,
+  AgentWaitingReason,
   RpcError_Code,
   Update,
   type RpcCall,
@@ -23,6 +26,10 @@ export type DemoAgentTurnHost = {
   now(): number
   schedule(delayMs: number, run: () => void): void
   push(updates: Update[]): void
+  /** The message in a chat that asks for approval and has no answer yet. */
+  question?(chatId: bigint): bigint | undefined
+  /** Its turn in a chat ends. */
+  ended?(chatId: bigint): void
 }
 
 export class DemoAgentTurn {
@@ -37,9 +44,6 @@ export class DemoAgentTurn {
   /** The agent calls; undefined for every other one. */
   handle(input: RpcCall["input"]): RpcOutcome | undefined {
     switch (input.oneofKind) {
-      case "getAgentRuntime":
-        // The demo's bots have no bridge that could go away.
-        return { result: { oneofKind: "getAgentRuntime", getAgentRuntime: {} } }
       case "getAgentSessionStates": {
         const chatId = inputPeerChatId(input.getAgentSessionStates.peerId)
         const sessions = chatId !== undefined && chatId === this.host.account.agentAtWork ? [this.session(chatId)] : []
@@ -51,9 +55,10 @@ export class DemoAgentTurn {
         if (chatId === undefined || agentSessionId !== AGENT_AT_WORK || op !== AgentSessionControl.STOP) {
           return { error: { code: RpcError_Code.BAD_REQUEST, message: "session" } }
         }
-        if (this.runState === AgentRunState.WORKING) {
+        if (this.runState !== AgentRunState.STOPPING && this.runState !== AgentRunState.IDLE) {
           this.report(chatId, AgentRunState.STOPPING)
           this.host.schedule(1_500, () => {
+            this.host.ended?.(chatId)
             this.report(chatId, AgentRunState.IDLE)
             this.suggest(chatId)
           })
@@ -63,6 +68,11 @@ export class DemoAgentTurn {
       default:
         return undefined
     }
+  }
+
+  /** Its question got an answer: it works on. */
+  answered(chatId: bigint): void {
+    if (chatId === this.host.account.agentAtWork && this.runState === AgentRunState.WORKING) this.report(chatId, AgentRunState.WORKING)
   }
 
   private report(chatId: bigint, runState: AgentRunState) {
@@ -84,11 +94,20 @@ export class DemoAgentTurn {
   }
 
   private session(chatId: bigint): AgentSession {
+    const question = this.runState === AgentRunState.WORKING ? this.host.question?.(chatId) : undefined
+    const waits =
+      question === undefined
+        ? {}
+        : {
+            runState: AgentRunState.WAITING,
+            waitingReason: AgentWaitingReason.APPROVAL,
+            attention: { messageId: question, userIds: [], kind: AgentAttentionKind.APPROVAL },
+          }
     return AgentSession.create({
       id: AGENT_AT_WORK,
       peerId: { type: { oneofKind: "chat", chat: { chatId } } },
       botUserId: this.host.account.agentUserId,
-      state: { runState: this.runState, revision: this.revision, updatedAt: BigInt(this.host.now()), startedAt: this.startedAt },
+      state: { runState: this.runState, revision: this.revision, updatedAt: BigInt(this.host.now()), startedAt: this.startedAt, ...waits },
     })
   }
 }

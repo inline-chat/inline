@@ -33,7 +33,12 @@ export type ContentVisibility = { attach(container: Element): Dispose; dispose()
 /** The session's media layer as the pane uses it (`CoreMediaSources` fits). */
 export type PaneMediaSources = MediaSources & { createVisibility?(): ContentVisibility }
 
-export type ContentToast = { readonly title: string; readonly description?: string; readonly tone?: ToastTone }
+export type ContentToast = {
+  readonly title: string
+  readonly description?: string
+  readonly tone?: ToastTone
+  readonly action?: { readonly label: string; readonly onAction: () => void }
+}
 
 export type ChatContentOptions = {
   /** The session's rows, for names (`store.peekRow`). */

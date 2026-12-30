@@ -18,7 +18,10 @@ import type {
 } from "./content"
 
 import type {
+  AgentOutputMode,
+  AgentSettingsResource,
   AgentWorkResource,
+  ChatAgentsResource,
   AttachmentId,
   AttachmentInfo,
   ChatMediaFilter,
@@ -43,6 +46,7 @@ import type {
   UserSearchRequest,
   SettingsRow,
   UserGroupRow,
+  ThreadAgent,
   UserSettingsPatch,
 } from "./data"
 import type { UnseenDraft } from "./unseen-draft"
@@ -150,6 +154,8 @@ export type ChatRow = {
   lastActivityDate?: number
   /** The user who created the chat. */
   createdBy?: UserID
+  /** The agent the thread was made for. */
+  agent?: ThreadAgent
   /** A thread's number in its space (or among its creator's home threads): `#12` links it. */
   number?: number
   /** Messages pinned for everyone, as the server orders them (the newest pin first). */
@@ -438,6 +444,14 @@ export type QueryDescriptor =
    * when the chat opens and on each connection.
    */
   | { kind: "agentWork"; chatId: ChatID }
+  /**
+   * An agent's settings in a chat (`AgentSettingsResource`; the list carries
+   * its user row). Asked when it opens and on each connection, again when the
+   * agent ends a turn there, and by `refreshAgentSettings`.
+   */
+  | { kind: "agentSettings"; chatId: ChatID; botUserId: UserID }
+  /** The bots of a chat that can be set up there (`ChatAgentsResource`; the list carries their user rows). */
+  | { kind: "chatAgents"; chatId: ChatID }
   /** A bot's suggested next message (`ComposeSuggestionResource`, no list). Live only, never written to the replica. */
   | { kind: "composeSuggestion"; chatId: ChatID }
   /** Local message search, request and answer (`SearchResource`, no list). */
@@ -634,6 +648,8 @@ export type ResourceValue =
   | MediaResource
   | ComposeResource
   | AgentWorkResource
+  | AgentSettingsResource
+  | ChatAgentsResource
   | ComposeSuggestionResource
   | NewReactionsResource
   | SearchResource
@@ -705,6 +721,18 @@ export type Intent =
    * carries the bot's `answer`, as `invokeAction` does.
    */
   | { kind: "stopAgent"; chatId: ChatID; sessionId: string }
+  /** Ask an agent for its settings in a chat again, unless it was asked a moment ago (`force`: also then). */
+  | { kind: "refreshAgentSettings"; chatId: ChatID; botUserId: UserID; force?: boolean }
+  /**
+   * Set one of an agent's settings in a chat, or press a button among them
+   * (no value). It shows at once in `agentSettings` and goes back when the
+   * agent refuses. Needs a connection. `confirmed` carries what it answered.
+   */
+  | { kind: "setAgentSetting"; chatId: ChatID; botUserId: UserID; itemId: string; value?: boolean | string }
+  /** Set what a thread's own agent runs with, whole: what is left out follows the agent's defaults. Its owner only. Online. */
+  | { kind: "setThreadAgent"; chatId: ChatID; agent: ThreadAgent }
+  /** Set how an agent presents its work in a chat (no mode: as everywhere), or, with no chat, everywhere. Online. */
+  | { kind: "setAgentOutput"; botUserId: UserID; chatId?: ChatID; mode?: AgentOutputMode }
   /** Submit a form block (`blocks[].kind === "form"`). Like `invokeAction`. */
   | {
       kind: "submitForm"
@@ -1000,6 +1028,15 @@ export type FormSubmissionValue = {
 export type ActionAnswer =
   | { kind: "toast"; text: string }
   | { kind: "alert"; title?: string; text: string }
+  /** A page to open for the person who pressed, soon after the press; never shown, kept or logged, since it may sign them in. */
+  | {
+      kind: "url"
+      url: string
+      /** The machine it belongs to. */
+      host?: string
+      /** What to say when a page on that machine cannot be opened from here. */
+      unreachable?: string
+    }
 
 /** How long `confirmed` of an `invokeAction`, `submitForm` or `stopAgent` waits for the bot's answer. */
 export const ACTION_ANSWER_TIMEOUT_MS = 10_000
@@ -1070,7 +1107,7 @@ export type IntentResult = {
   reason?: IntentRejection
   /** Row keys this intent's optimistic state is now represented by, if any. */
   rows?: RowKey[]
-  /** For a `confirmed` `invokeAction`, `submitForm` or `stopAgent`: the bot's answer, if it gave one in time. */
+  /** For a `confirmed` `invokeAction`, `submitForm`, `stopAgent` or `setAgentSetting`: the bot's answer, if it gave one in time. */
   answer?: ActionAnswer
   /** For a `confirmed` account action, and an `accepted` `createReplyThread`: what it made or opened. */
   created?: { chatId?: ChatID; spaceId?: SpaceID }

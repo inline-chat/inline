@@ -42,6 +42,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         nextFrame: services.nextFrame,
         document,
         copyText: services.copyText,
+        openExternal: services.openExternal,
         origin: location.origin,
         threadsInSidePane: () => services.preferences.replyThreadsInSidePane.peek(),
         mediaViewerChunk: services.views.mediaViewer,

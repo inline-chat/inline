@@ -21,10 +21,9 @@ import {
   RpcError_Code,
   type AgentSession,
   type InputPeer,
-  type MessageActionResponseUi,
 } from "@inline-chat/protocol/core"
 import { ACTION_ANSWER_TIMEOUT_MS } from "@inline/core-protocol"
-import type { ActionAnswer, BotCommandInfo, BotSummary, ChatTranscript, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
+import type { BotCommandInfo, BotSummary, ChatTranscript, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
 import {
   chatId as toChatId,
   inlineId,
@@ -52,6 +51,8 @@ import { pinMessage } from "../realtime/transactions/pin-message"
 import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
 import { applyAnswer } from "../realtime/updates"
 import { deleteUserGroup, purgeSpace, putOwnUserGroup } from "../realtime/updates/membership"
+import { actionAnswer } from "./action-answer"
+import { AgentRefusal, type AgentSettingsStore } from "./agent-settings"
 import { rejectionReason } from "./errors"
 import { runFolderAction } from "./folder-actions"
 import { dialogForChat, directChatWith, inputPeerForChat } from "./peers"
@@ -107,6 +108,9 @@ export type AccountActionIntent = Extract<
       | "deleteBot"
       | "updateBot"
       | "stopAgent"
+      | "setAgentSetting"
+      | "setThreadAgent"
+      | "setAgentOutput"
   }
 >
 
@@ -115,6 +119,7 @@ export type AccountActionsAccount = {
   readonly db: Db
   readonly auth: AuthStore
   readonly realtime: RealtimeClient
+  readonly agentSettings?: AgentSettingsStore
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
   /** Upload a photo through the media core; resolves with its file unique ID. Absent without a media core. */
@@ -158,6 +163,7 @@ const refusalMessage = (code: number | undefined, message: string | undefined): 
 }
 
 const failure = (tx: TxId, error: unknown): IntentResult => {
+  if (error instanceof AgentRefusal) return { tx, status: "rejected", reason: "server", message: error.message }
   if (error instanceof TransactionFailure) {
     if (error.kind === "not-connected" || error.kind === "stopped") {
       return { tx, status: "rejected", reason: "offline" }
@@ -195,20 +201,6 @@ export const keepOpen = (account: AccountActionsAccount, chatId: ChatID) => {
     .catch(() => {
       // The row still shows as the selected chat's temporary row.
     })
-}
-
-/** What a bot answers to a button, a form or a stop. */
-export const actionAnswer = (ui: MessageActionResponseUi | undefined): ActionAnswer | undefined => {
-  const kind = ui?.kind
-  if (kind?.oneofKind === "toast") return { kind: "toast", text: kind.toast.text }
-  if (kind?.oneofKind === "alert") {
-    return {
-      kind: "alert",
-      text: kind.alert.text,
-      ...(kind.alert.title ? { title: kind.alert.title } : {}),
-    }
-  }
-  return undefined
 }
 
 /** A chat's agent sessions, with what each is doing. */
@@ -540,6 +532,17 @@ const perform = async (
       const answer = actionAnswer(answered?.ui)
       return confirmed(answer ? { answer } : {})
     }
+
+    case "setAgentSetting": {
+      const answer = await account.agentSettings?.set(intent.chatId, intent.botUserId, intent.itemId, intent.value)
+      return confirmed(answer ? { answer } : {})
+    }
+    case "setThreadAgent":
+      await account.agentSettings?.setThread(intent.chatId, intent.agent)
+      return confirmed()
+    case "setAgentOutput":
+      await account.agentSettings?.setOutput(intent.botUserId, intent.mode, intent.chatId)
+      return confirmed()
 
     case "revokeSession": {
       await realtime.execute(

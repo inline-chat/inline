@@ -1,4 +1,5 @@
-import type { Chat, Dialog, Message, Peer, Space, User } from "@inline-chat/protocol/core"
+import type { AgentThreadContext, Chat, Dialog, Message, Peer, Space, User } from "@inline-chat/protocol/core"
+import type { ThreadAgent } from "@inline/core-protocol"
 import {
   chatId,
   compareInlineIds,
@@ -132,7 +133,7 @@ export const upsertUser = (db: Db, user: User) => {
 }
 
 /** The same for a chat: a copy of it is always whole (InlineKit's `Chat(from:)`), and the server has made what it gives a copy of (`createState`). */
-const CLEARABLE_CHAT_FIELDS = ["emoji", "description", "untitled", "spaceId", "parentChatId", "parentMessageId", "createState"] as const
+const CLEARABLE_CHAT_FIELDS = ["emoji", "description", "untitled", "spaceId", "parentChatId", "parentMessageId", "createState", "agent"] as const
 
 /**
  * A chat's last message once a copy of the chat is here, and the date of its
@@ -156,6 +157,15 @@ const lastMessageAfterCopy = (db: Db, id: ChatID, chat: Chat, existing: DbChat |
   // One that is not here yet brings its own date (`upsertMessage`).
   return { lastMsgId: copied, date: copy?.date ?? (copied == null ? undefined : existing?.date) ?? toSafeNumber(chat.date) }
 }
+
+/** The agent a thread was made for, and what was chosen for it. */
+export const threadAgent = ({ botUserId, agentId, configuration }: AgentThreadContext): ThreadAgent => ({
+  botUserId: userId(botUserId),
+  ...(agentId ? { agentId: String(agentId) } : {}),
+  ...(configuration?.projectId ? { projectId: configuration.projectId } : {}),
+  ...(configuration?.modelId ? { modelId: configuration.modelId } : {}),
+  ...(configuration?.reasoningEffortId ? { reasoningId: configuration.reasoningEffortId } : {}),
+})
 
 /**
  * Store a copy of a chat. Its dialog, which the lists go by, is in the same
@@ -186,6 +196,7 @@ export const upsertChat = (db: Db, chat: Chat) => {
     number: chat.number ?? undefined,
     canUpdateInfo: chat.permissions?.canUpdateInfo,
     pinnedMessageIds: existing?.pinnedMessageIds,
+    agent: chat.agentContext && threadAgent(chat.agentContext),
   }
   if (existing) {
     if (chat.lastMsgId != null) db.markHistoryMissing(id, messageId(chat.lastMsgId))

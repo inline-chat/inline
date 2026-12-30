@@ -8,7 +8,9 @@ import {
   rowKeyOf,
   type ChatMediaFilter,
   type ChatRow,
+  type AgentSettingsResource,
   type AgentWork,
+  type ChatAgentsResource,
   type ComposeActivity,
   type CoreResource,
   type QueryDescriptor,
@@ -118,6 +120,10 @@ export type QueryAccount = {
   reactionNotifications?(): boolean | undefined
   /** What agents do in a chat on screen; reading it asks the server once per connection. */
   agentWorkIn?(chatId: ChatID): readonly AgentWork[]
+  /** An agent's settings in a chat on screen; reading them asks the agent once per connection. */
+  agentSettingsIn?(chatId: ChatID, botUserId: UserID): AgentSettingsResource
+  /** The agents of a chat on screen; reading them asks the server once per connection. */
+  chatAgentsIn?(chatId: ChatID): ChatAgentsResource
   suggestionIn?(chatId: ChatID): string | undefined
   /** Live compose activity in one chat or every chat. */
   composeActivities?(chatId?: ChatID): readonly ComposeActivity[]
@@ -365,6 +371,10 @@ export const computeQuery = (
     if (query.kind === "agentWork") {
       return { ...emptyList(), resource: { kind: "agentWork", work: [] } }
     }
+    if (query.kind === "agentSettings") return emptyList()
+    if (query.kind === "chatAgents") {
+      return { ...emptyList(), resource: { kind: "chatAgents", agents: [] } }
+    }
     if (query.kind === "media") {
       return { rows: noRows, deps: emptyDeps(), resource: { kind: "media", state: "absent" } }
     }
@@ -495,6 +505,16 @@ export const computeQuery = (
       const work = (account.agentWorkIn?.(query.chatId) ?? []).slice()
       const keys = work.flatMap(({ botUserId }) => collect.addUser(botUserId) ?? [])
       return collect.result(keys, { kind: "agentWork", work })
+    }
+    case "agentSettings": {
+      // The thread's own agent is in its row.
+      collect.chat(query.chatId)
+      const key = collect.addUser(query.botUserId)
+      return collect.result(key ? [key] : [], account.agentSettingsIn?.(query.chatId, query.botUserId))
+    }
+    case "chatAgents": {
+      const resource = account.chatAgentsIn?.(query.chatId) ?? { kind: "chatAgents", agents: [] }
+      return collect.result(resource.agents.flatMap(({ botUserId }) => collect.addUser(botUserId) ?? []), resource)
     }
     case "media":
     case "searchMessages":

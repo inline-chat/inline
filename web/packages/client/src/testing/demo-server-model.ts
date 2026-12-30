@@ -1,4 +1,5 @@
 import {
+  AgentThreadContext,
   DialogFollowMode,
   GetChatHistoryMode,
   Member_Role,
@@ -23,6 +24,7 @@ import {
   type RpcResult,
   type User,
 } from "@inline-chat/protocol/core"
+import { DemoAgentSettings } from "./demo-agent-settings"
 import { DemoAgentTurn } from "./demo-agent-turn"
 import { excludeLinkPreviews, removeLinkPreview } from "./demo-link-preview"
 import type { DemoAccount, DemoChatPlan } from "./demo-account"
@@ -187,6 +189,9 @@ export class DemoServerModel extends ServerModel {
   private settingsChanged = false
   private nextInteraction = 1n
   private readonly agentTurn: DemoAgentTurn
+  readonly agentSettings: DemoAgentSettings
+  /** The threads made for the agent, with what was chosen there. */
+  private readonly agentThreads = new Map<bigint, AgentThreadContext>()
 
   constructor(account: DemoAccount, options: { now: () => number }) {
     super({ selfUserId: account.selfUserId, now: options.now })
@@ -206,7 +211,39 @@ export class DemoServerModel extends ServerModel {
       now: options.now,
       schedule: (delayMs, run) => this.schedule(delayMs, run),
       push: (updates) => this.push(updates, "hint"),
+      question: (chatId) => {
+        const messages = this.lazy(chatId)
+        return messages?.idsBefore(undefined, 20).find((id) => {
+          const message = this.storedMessage(chatId, id)
+          return message?.fromId === account.agentUserId && extrasOf(message)?.actions?.rows.some((row) => row.actions.some((action) => action.actionId === "approve"))
+        })
+      },
+      ended: (chatId) => this.agentSettings.worked(chatId),
     })
+    this.agentSettings = new DemoAgentSettings({
+      botUserId: account.agentUserId,
+      ownerUserId: account.selfUserId,
+      now: options.now,
+      isIn: (chatId) => this.userForChat.get(chatId) === account.agentUserId || this.isParticipant(chatId, account.agentUserId),
+      bot: () => this.accountCalls.encode(account.agentUserId),
+      push: (updates) => this.push(updates, "hint"),
+      onChange: () => this.onChange?.({ kind: "user" }),
+      setThread: (chatId, context) => {
+        const chat = this.chatFor(chatId)
+        if (!chat || !this.agentThreads.has(chatId)) return badRequest("agent")
+        this.agentThreads.set(chatId, context)
+        const live = this.internals.journal(`chat:${chatId}`, (seq, date) =>
+          Update.create({ seq, date: BigInt(date), update: { oneofKind: "chatInfo", chatInfo: { chatId, agentContext: context } } }),
+        )
+        this.push([live], "durable")
+        this.changed(chatId)
+        return { result: { oneofKind: "updateChatInfo", updateChatInfo: { chat: this.encodeDemoChat(chat) } } }
+      },
+    })
+    if (account.agentAtWork !== undefined) this.agentSettings.started.add(account.agentAtWork)
+    for (const { chatId, modelId } of account.agentThreads ?? []) {
+      this.agentThreads.set(chatId, { botUserId: account.agentUserId, ...(modelId ? { configuration: { modelId } } : {}) })
+    }
     this.users.set(this.selfUserId, { id: this.selfUserId, firstName: (account.self ?? SELF_USER).firstName })
     for (const user of account.users) this.addUser(user.id, user.firstName)
     this.accountCalls = new DemoAccountCalls(this, account.self ?? SELF_USER)
@@ -877,6 +914,7 @@ export class DemoServerModel extends ServerModel {
       ...(plan?.isPublic != null ? { isPublic: plan.isPublic } : {}),
       ...(plan?.parent ? { parentChatId: plan.parent.chatId, ...(plan.orphan ? {} : { parentMessageId: plan.parent.messageId }) } : {}),
       ...(plan?.createdBy != null ? { createdBy: plan.createdBy } : {}),
+      ...(this.agentThreads.has(chat.id) ? { agentContext: this.agentThreads.get(chat.id)! } : {}),
       ...(latest ? { lastMsgId: latest.id } : {}),
       date: chat.createdAt,
       // The server encodes a chat with its bucket's current sequence (`encodeChat.ts`).
@@ -1227,7 +1265,8 @@ export class DemoServerModel extends ServerModel {
         return { result: { oneofKind: "pinMessage", pinMessage: { updates: update ? [update] : [] } } }
       }
       case "updateChatInfo": {
-        const { chatId, title, emoji } = input.updateChatInfo
+        const { chatId, title, emoji, agentContext } = input.updateChatInfo
+        if (agentContext) return this.agentSettings.handle(input)
         const chat = this.chatFor(chatId)
         if (!chat || this.userForChat.has(chatId)) return fail(RpcError_Code.CHAT_ID_INVALID, "chat")
         this.setInfo(chatId, { ...(title !== undefined ? { title } : {}), ...(emoji !== undefined ? { emoji } : {}) }, sessionId)
@@ -1427,7 +1466,7 @@ export class DemoServerModel extends ServerModel {
         return { result: { oneofKind: "searchUsers", searchUsers: { users } } }
       }
       default:
-        return this.agentTurn.handle(input)
+        return this.agentTurn.handle(input) ?? this.agentSettings.handle(input)
     }
   }
 
@@ -1603,6 +1642,7 @@ export class DemoServerModel extends ServerModel {
       else if (choice) {
         const answered = decided(message, `${choice} by ${this.demoUser(this.selfUserId)!.firstName}`)
         this.replaceContent(chat.id, input.messageId, answered.extras, answered.text)
+        this.agentTurn.answered(chat.id)
       }
       this.push(
         [
@@ -1880,6 +1920,7 @@ export class DemoServerModel extends ServerModel {
     const account = this.accountCalls.persisted()
     const spaces = this.spaceCalls.persisted()
     const folders = this.folderCalls.persisted()
+    const agentSettings = this.agentSettings.persisted()
     return {
       version: 2,
       seed: this.account.seed,
@@ -1892,6 +1933,8 @@ export class DemoServerModel extends ServerModel {
       ...(account ? { account } : {}),
       ...(spaces ? { spaces } : {}),
       ...(folders ? { folders } : {}),
+      ...(agentSettings ? { agentSettings } : {}),
+      ...(this.agentThreads.size > 0 ? { agentThreads: Array.from(this.agentThreads, ([id, context]): [string, unknown] => [id.toString(), AgentThreadContext.toJson(context)]) } : {}),
       ...(this.settingsChanged ? { userSettings: UserSettings.toJson(this.userSettings) } : {}),
     }
   }
@@ -1937,6 +1980,8 @@ export class DemoServerModel extends ServerModel {
     if (state.account) this.accountCalls.restore(state.account)
     if (state.spaces) this.spaceCalls.restore(state.spaces)
     if (state.folders) this.folderCalls.restore(state.folders)
+    if (state.agentSettings) this.agentSettings.restore(state.agentSettings)
+    for (const [id, context] of state.agentThreads ?? []) this.agentThreads.set(BigInt(id), AgentThreadContext.fromJson(context as never))
     for (const id of state.dropped ?? []) this.dropChat(BigInt(id))
     for (const saved of state.chats) {
       const chatId = BigInt(saved.id)

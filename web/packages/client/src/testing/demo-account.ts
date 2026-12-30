@@ -105,6 +105,8 @@ export type DemoAccount = {
   readonly self?: Omit<DemoUser, "id">
   /** The chat its agent is at work in, until it is stopped. */
   readonly agentAtWork?: bigint
+  /** The threads made for its agent, with the model chosen there. */
+  readonly agentThreads?: readonly { chatId: bigint; modelId?: string }[]
   readonly users: ReadonlyArray<DemoUser>
   readonly spaces: ReadonlyArray<DemoSpace>
   readonly groups?: ReadonlyArray<DemoGroup>

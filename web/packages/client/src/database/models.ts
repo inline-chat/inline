@@ -110,6 +110,40 @@ export interface User extends DbModelBase<DbObjectKind.User> {
     /** Some part of it is see-through; unset when the server hasn't checked. */
     transparent?: boolean
   }
+
+  /** For an agent: what this device last saw of it, to show before it answers (`agent-settings.ts`). */
+  agentState?: SavedAgent
+}
+
+/** The settings an agent keeps for a chat, as it published them, and their version. */
+export type AgentDocument = { revision: string; sections: AgentSettingsSection[] }
+
+/** How an agent presents its work in one chat, by the server's count of its changes. */
+export type AgentOverride = { mode?: AgentOutputMode; revision: number }
+
+/** What this device last saw of a chat's agents. */
+export type SavedChatAgents = {
+  agents?: ChatAgent[]
+  suggested?: UserID
+  /** By the agent's user ID. `started`: it has worked in this thread. */
+  settings: Record<string, { document?: AgentDocument; chosen?: AgentOverride; started?: boolean }>
+}
+
+/** What this device last saw of an agent that is true in every chat. */
+export type SavedAgent = {
+  catalog?: AgentCatalog
+  /** The user owns it. */
+  owner?: boolean
+  /** The user may change its settings. */
+  manages?: boolean
+  /** How it presents its work where nothing else is chosen, by the server's count of its settings' changes. */
+  usual?: AgentOutputMode
+  settingsRevision?: number
+  /** A bridge runs it, of this version. */
+  runtime?: boolean
+  bridgeVersion?: string
+  /** It has said how much of its limits or context is used. */
+  usage?: boolean
 }
 
 export interface Dialog extends DbModelBase<DbObjectKind.Dialog> {
@@ -209,6 +243,10 @@ export interface Chat extends DbModelBase<DbObjectKind.Chat> {
   participantRosterComplete?: boolean
   /** Owner-local state for a reserved-ID create that has not completed. */
   createState?: "pending" | "failed"
+  /** The agent the thread was made for. */
+  agent?: ThreadAgent
+  /** What this device last saw of the chat's agents, to show before they answer (`agent-settings.ts`). */
+  agentState?: SavedChatAgents
 }
 
 export type MessageKey = `${ChatID}:${MessageID}`
@@ -543,6 +581,7 @@ export interface ReservedChatID
   /** Local milliseconds since Unix epoch, used for FIFO consumption. */
   createdAt: number
 }
+import type { AgentCatalog, AgentOutputMode, AgentSettingsSection, ChatAgent, ThreadAgent } from "@inline/core-protocol"
 import type {
   ChatID,
   DialogID,

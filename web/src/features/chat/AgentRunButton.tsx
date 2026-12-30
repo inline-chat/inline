@@ -16,8 +16,9 @@ import { actionHandle, type AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { composerSideButton } from "../composer/ComposerView"
+import { answerToast } from "./bot-answer"
 import type { ContentToast } from "./chat-content"
-import { answerToast, noticeToast } from "./content-handlers"
+import { noticeToast } from "./content-handlers"
 
 /** The agent Stop is for: the one the draft is for (it mentions it, or answers it), else the first at work. */
 export const agentToStop = (work: readonly AgentWork[], draftFor: readonly UserID[]): AgentWork | undefined =>
@@ -29,6 +30,7 @@ export function AgentRunButton(props: {
   composer: ComposerController
   focusComposer: () => void
   toast: (toast: ContentToast) => void
+  openExternal: (url: string) => void
 }) {
   // The chat's view is keyed by the chat: all of these are fixed for its life.
   const { client, intents } = props.session
@@ -61,7 +63,10 @@ export function AgentRunButton(props: {
     }).outcome
     if (model.asked.peek() === agent.sessionId) model.asked.set(undefined)
     if (outcome.status !== "confirmed") props.toast(noticeToast(outcome.notice))
-    else if (outcome.answer) props.toast(answerToast(outcome.answer))
+    else {
+      const toast = outcome.answer && answerToast(outcome.answer, props.openExternal)
+      if (toast) props.toast(toast)
+    }
   }
   return (
     <Show when={work()}>

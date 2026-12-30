@@ -32,6 +32,7 @@ import {
   applySidecarDialog,
   getDialogId,
   listNewThread,
+  threadAgent,
   upsertChat,
   upsertDialog,
   upsertMessage,
@@ -796,6 +797,7 @@ const applyUpdate = (
               : undefined
             : existing.emoji,
         untitled: update.update.chatInfo.untitled ?? existing.untitled,
+        ...(update.update.chatInfo.agentContext ? { agent: threadAgent(update.update.chatInfo.agentContext) } : {}),
       })
       return "applied"
     }

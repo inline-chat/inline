@@ -4,6 +4,7 @@ import {
   AgentRuntimeStatus,
   AgentSession,
   AgentSessionControl,
+  AgentWaitingReason,
   RpcError_Code,
   type Update,
 } from "@inline-chat/protocol/core"
@@ -124,6 +125,27 @@ describe("what agents do in a chat", () => {
     await push({ id: 1n, chat: 11n, parent: 10n, run: WAITING, revision: 1n, updatedAt: 20n })
     expect(states()).toEqual([])
     expect(states(6)).toEqual(["waiting"])
+  })
+
+  it("says what an agent waits for, whom it asks and where", async () => {
+    const { mh, push, open } = await boot()
+    await open()
+    const waiting = session({ run: WAITING, revision: 2n })
+    Object.assign(waiting.state!, {
+      waitingReason: AgentWaitingReason.APPROVAL,
+      attention: { kind: 1, userIds: [1n], messageId: 40n },
+      detail: "cargo test",
+    })
+    await mh.transport.pushUpdates([
+      { update: { oneofKind: "agentSessionState", agentSessionState: { agentSession: waiting, bucketPeerId: chatPeer(10n) } } } as Update,
+    ])
+    await mh.synced()
+    const work = () => (mh.ui.state.resources.get(5) as AgentWorkResource).work
+    expect(work()).toEqual([
+      { botUserId: "2", sessionId: "1", state: "waiting", waitingFor: "approval", attention: { userIds: ["1"], messageId: "40" }, detail: "cargo test" },
+    ])
+    await push({ run: WORKING, revision: 3n })
+    expect(work()).toEqual([{ botUserId: "2", sessionId: "1", state: "working" }])
   })
 
   it("asks again on a new connection, and lets go of what ended meanwhile", async () => {

@@ -82,7 +82,9 @@ import { runParticipantIntent } from "./participants"
 import { SEND_TX_RECORD, newHostRecordId, writeHostRecord } from "./durable"
 import { runSettingsIntent } from "./settings-intents"
 import { sendOrKeep, type KeptWork } from "./waiting"
-import { actionAnswer, keepOpen, runAccountAction } from "./account-actions"
+import { keepOpen, runAccountAction } from "./account-actions"
+import { actionAnswer } from "./action-answer"
+import type { AgentSettingsStore } from "./agent-settings"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
 import type { MovedThreads } from "./moved-threads"
@@ -114,6 +116,7 @@ export type IntentAccount = {
   readonly sends?: MediaSendIntents
   /** Downloaded media: clear it, limit it, and say what it takes. Absent without a media core. */
   cachedMedia?(change: { clear?: boolean; limitBytes?: number }): Promise<CachedMediaUsage> | undefined
+  readonly agentSettings?: AgentSettingsStore
   dismissSuggestion?(chatId: ChatID): void
   setComposeAction?(chatId: ChatID, action: ComposeActionKind | null): void
 }
@@ -300,6 +303,9 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
       break
     case "composeAction":
       account.setComposeAction?.(intent.chatId, intent.action)
+      break
+    case "refreshAgentSettings":
+      account.agentSettings?.refresh(intent.chatId, intent.botUserId, intent.force)
       break
     case "retrySync":
       account.retrySync()

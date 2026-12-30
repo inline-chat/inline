@@ -19,12 +19,13 @@
  */
 
 import { type ButtonModel, personPhoto, type SafeLink, unavailableActionText, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
-import { rowKey, type ActionAnswer, type ChatRow, type MessageRowId, type UserRow } from "@inline/core-protocol"
+import { rowKey, type ChatRow, type MessageRowId, type UserRow } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import type { Destination } from "@inline/view"
 import type { ActionNotice } from "@inline/view/features"
 import type { ContentHandlers, ContentNames, MediaSources, OpenMediaInput } from "../content"
 import { buttonDisclosure, disclosureText } from "../content/buttons"
+import { answerToast } from "./bot-answer"
 import type { ChatContentOptions, ContentToast } from "./chat-content"
 import { opensEntity } from "./open-entity"
 
@@ -34,12 +35,6 @@ export const noticeToast = (notice: ActionNotice): ContentToast => ({
   description: notice.text,
   tone: notice.tone,
 })
-
-/** A bot's answer as a toast. */
-export const answerToast = (answer: ActionAnswer): ContentToast =>
-  answer.kind === "alert" && answer.title
-    ? { title: answer.title, description: answer.text, tone: "neutral" }
-    : { title: answer.text, tone: "neutral" }
 
 /** The form refused (the form shows its own retry line; the toast says why). */
 export class FormRefused extends Error {}
@@ -194,7 +189,8 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
       }
       const outcome = await handle.outcome
       if (outcome.status === "confirmed") {
-        if (outcome.answer) options.toast?.(answerToast(outcome.answer))
+        const toast = outcome.answer && answerToast(outcome.answer, options.openExternal)
+        if (toast) options.toast?.(toast)
         return
       }
       options.toast?.(noticeToast(outcome.notice))

@@ -46,7 +46,7 @@ const open = async () => {
   const toasts: ContentToast[] = []
   const composer = createComposerController({ send: async () => ({ ok: true }) as never, platform: "mac" } as never)
   mounted = mount(() => (
-    <AgentRunButton session={session} chatId={chatId} composer={composer} focusComposer={() => {}} toast={(toast) => void toasts.push(toast)} />
+    <AgentRunButton session={session} chatId={chatId} composer={composer} focusComposer={() => {}} toast={(toast) => void toasts.push(toast)} openExternal={() => {}} />
   ))
   await settle(t)
   const button = () => mounted!.container.querySelector("button")
