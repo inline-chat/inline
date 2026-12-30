@@ -13,10 +13,11 @@ import type { ChatRow, MediaContent, MediaResource, MessageRow, MessageRowId, Us
 import { rowKey } from "@inline/core-protocol"
 import { userDisplayName } from "@inline/chat-ui"
 import type { ChatID, MessageID } from "@inline/ids"
-import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+import { batch, computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { chatTitle, destinationChatId, type AccountSession } from "@inline/view/features"
 import type { DownloadTarget } from "../chat/download"
 import { displayFileName } from "../content/file-name"
+import type { MediaSource } from "../content/sources"
 import type { VoiceNote, VoicePlayback, VoiceStatus } from "../content/voice-playback"
 
 export type NowPlayingItem = {
@@ -37,6 +38,8 @@ export type NowPlayingOptions = {
   readonly session: AccountSession
   /** Save the message's file. */
   readonly save: (rowId: MessageRowId, media: MediaContent, where: DownloadTarget) => void
+  /** The sound of a message that is on the server. */
+  readonly sound: (media: MediaContent, where: DownloadTarget) => MediaSource | undefined
 }
 
 export class NowPlaying {
@@ -61,7 +64,7 @@ export class NowPlaying {
     this.#stop = [
       effect(() => {
         const note = playback.current.get()
-        this.#item.set(note && untracked(() => this.#describe(note)))
+        this.#item.set(note && untracked(() => this.#describe(note) ?? this.#again(note)))
       }),
       this.#stopWithMessage(),
     ]
@@ -89,7 +92,8 @@ export class NowPlaying {
 
   play(): void {
     const item = this.#item.peek()
-    if (item) this.playback.play(item.note)
+    // At once, so the player does not go and come back with another copy of the sound.
+    if (item) batch(() => this.playback.play(this.#noteOf(item)))
   }
 
   pause(): void {
@@ -97,8 +101,9 @@ export class NowPlaying {
   }
 
   toggle(): void {
-    const item = this.#item.peek()
-    if (item) this.playback.toggle(item.note)
+    const status = untracked(() => this.status())
+    if (status === "playing" || status === "loading") this.pause()
+    else this.play()
   }
 
   seek(fraction: number): void {
@@ -132,6 +137,18 @@ export class NowPlaying {
     for (const stop of this.#stop) stop()
   }
 
+  /** What to play: once a send is through, the server's copy, as the one it was sent from is gone. */
+  #noteOf({ note, media, chatId, messageId }: NowPlayingItem): VoiceNote {
+    const source = note.sending && messageId !== undefined ? this.#options.sound(media, { chatId, messageId }) : undefined
+    return source ? { ...note, source, sending: false } : note
+  }
+
+  /** Another copy of what is shown: its row may be gone by now. */
+  #again(note: VoiceNote): NowPlayingItem | undefined {
+    const item = this.#item.peek()
+    return item && item.rowId === note.key ? { ...item, note } : undefined
+  }
+
   #describe(note: VoiceNote): NowPlayingItem | undefined {
     const { client } = this.#options.session
     const rowId = note.key as MessageRowId
@@ -162,7 +179,7 @@ export class NowPlaying {
       const item = this.#item.get()
       if (!item || item.messageId !== undefined) return
       const row = client.store.row("message", item.rowId).get() as MessageRow | undefined
-      if (row?.messageId !== undefined) this.#item.set({ ...item, messageId: row.messageId })
+      if (row?.messageId !== undefined) this.#item.set({ ...item, messageId: row.messageId, media: row.media ?? item.media })
     })
     const message = computed(() => {
       const item = this.#item.get()

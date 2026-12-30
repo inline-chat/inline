@@ -1,12 +1,12 @@
 import type { MediaResource, MessageRow, Row } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { manualTime, signal } from "@inline/reactive"
+import { effect, manualTime, signal } from "@inline/reactive"
 import { AccountSession } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { coreHarness, microtasks } from "../../app/test-fixtures"
 import { FakeAudio } from "../content/fake-audio"
 import type { MediaSourceState } from "../content/sources"
-import { VoicePlayback } from "../content/voice-playback"
+import { type VoiceNote, VoicePlayback } from "../content/voice-playback"
 import { NowPlaying } from "./now-playing"
 
 const chatId = "5" as ChatID
@@ -55,22 +55,29 @@ const setup = (rows: Row[]) => {
     },
   })
   const saved: unknown[][] = []
-  const player = new NowPlaying({ playback, session, save: (...args) => void saved.push(args) })
+  const asked: unknown[][] = []
+  const server = signal<MediaSourceState>({ status: "ready", url: "blob:server" })
+  const player = new NowPlaying({
+    playback,
+    session,
+    save: (...args) => void saved.push(args),
+    sound: (...args) => (asked.push(args), { state: server, retry: () => {} }),
+  })
   end.push(() => {
     player.dispose()
     playback.dispose()
     session.dispose?.()
   })
   const state = signal<MediaSourceState>({ status: "ready", url: "blob:a" })
-  const play = () => {
-    playback.play({ key: rows.find((row) => row.kind === "message")!.id, source: { state, retry: () => {} }, duration: 12 })
+  const play = (extra: Partial<VoiceNote> = {}) => {
+    playback.play({ key: rows.find((row) => row.kind === "message")!.id, source: { state, retry: () => {} }, duration: 12, ...extra })
     audios.at(-1)!.fire("playing")
   }
   const media = (resource: Partial<MediaResource>) =>
     harness.endpoint.patch({
       resources: [{ sub: harness.sub((query) => query.kind === "media"), value: { kind: "media", ...resource } as MediaResource }],
     })
-  return { harness, session, playback, player, play, media, saved, settle, window }
+  return { harness, session, playback, player, play, media, saved, settle, window, state, asked, audios }
 }
 const says = (player: NowPlaying) => [player.item.peek()?.title, player.item.peek()?.detail]
 
@@ -152,5 +159,29 @@ describe("the small player", () => {
     expect(s.saved).toEqual([["5:1", message().media, { chatId, messageId: "1" }]])
     s.player.showMessage()
     expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId, messageId: "1" })
+  })
+
+  it("goes on with the server's copy of a message that was sent while it played, also when its chat was left", async () => {
+    const s = setup([message({ messageId: undefined, state: "sending" } as Partial<MessageRow>), thread, ...people])
+    await s.settle()
+    s.play({ sending: true })
+    s.harness.list((query) => query.kind === "chatWindow", [message(), thread, ...people])
+    // The send is through: its local copy goes, and what plays goes on.
+    s.state.set({ status: "pending" })
+    await s.settle()
+    s.audios[0]!.at(4)
+    expect(s.player.status()).toBe("playing")
+    s.player.toggle()
+    s.harness.list((query) => query.kind === "chatWindow", [])
+    s.window.unsubscribe()
+    await s.settle()
+    let hidden = false
+    const watch = effect(() => void (hidden ||= !s.player.shown.get()))
+    s.player.toggle()
+    watch()
+    expect(s.asked).toEqual([[message().media, { chatId, messageId: "1" }]])
+    expect([s.audios.at(-1)!.src, s.audios.at(-1)!.currentTime, s.audios.length]).toEqual(["blob:server", 4, 2])
+    s.audios.at(-1)!.fire("playing")
+    expect([s.player.status(), hidden, ...says(s.player)]).toEqual(["playing", false, "Priya Nair", "Launch week"])
   })
 })

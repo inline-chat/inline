@@ -344,6 +344,10 @@ export class ShellModel {
       playback: this.playback,
       session: this.session,
       save: (rowId, media, where) => void this.downloads.start(rowId, media, where),
+      sound: (media, where) => {
+        const file = media.kind === "voice" ? media.voice : media.kind === "document" ? media.document : undefined
+        return file && this.mediaSources.voice(file, { ...where, attachmentId: undefined, clientKey: undefined, state: "sent" })
+      },
     })
     const viewerChunk = options.mediaViewerChunk
     this.mediaViewer = viewerChunk
