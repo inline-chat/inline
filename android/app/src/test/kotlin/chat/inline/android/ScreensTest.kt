@@ -113,7 +113,8 @@ class ScreensTest {
     @Test fun `a command is all that is written`() {
         val writing = Writing(""); fun asked(text: String, at: Int = text.length): String? { writing.write(TextFieldValue(text, TextRange(at))); return writing.commanding }
         assertEquals("", asked("/")); assertEquals("mod", asked("/mod")); assertEquals("mo", asked("/mo ", 3)); assertNull(asked("/model ")); assertNull(asked("see /mod")); assertNull(asked("/mo del", 3)); assertNull(asked("/usr/bin")); assertNull(asked("mod"))
-        asked("/mo"); writing.command("/model"); assertEquals("/model ", writing.text); assertNull(writing.commanding); writing.edit(Message(id = 3, message = "/mo")); assertNull(writing.commanding)
+        asked("/mo"); writing.command(Command("/model", "name", "")); assertEquals("/model ", writing.text); assertNull(writing.commanding); assertFalse(writing.owes())
+        writing.command(Command("/clear", null, "")); assertEquals("/clear ", writing.text); assertTrue(writing.owes()); assertFalse(writing.owes()); writing.edit(Message(id = 3, message = "/mo")); assertNull(writing.commanding)
     }
 
     @Test fun `a message is edited as it would be written`() {

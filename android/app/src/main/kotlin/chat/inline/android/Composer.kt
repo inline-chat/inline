@@ -156,8 +156,13 @@ import kotlinx.coroutines.launch
     }
     /** The beginning of a command to a bot, which is all that is written so far. Null: it is something else. */
     val commanding: String? get() = if (editing == null && value.selection.collapsed && value.text.startsWith('/') && value.text.drop(value.selection.end).isBlank()) COMMAND.matchEntire(value.text.take(value.selection.end))?.groupValues?.get(1) else null
-    /** It isn't sent by itself: many want to know more. */
-    fun command(text: String) { write(TextFieldValue("$text ", TextRange(text.length + 1))) }
+    /** One that takes no more words is sent at once. */
+    fun command(command: Command) { write(TextFieldValue(command.text + " ", TextRange(command.text.length + 1))); if (command.hint == null) due++ else wanted++ }
+    /** Goes up when what is written is to be sent, without anyone having tapped on the button. */
+    var due by mutableIntStateOf(0); private set
+    private var paid = 0
+    /** Once for each time. */
+    internal fun owes(): Boolean { val new = due > paid; paid = due; return new }
     fun edit(message: Message) { if (editing == null) { aside = left(); asideNamed = if (going == null) named else emptyList() }; answering = null; forward = null; editing = message; put(Source.of(message)); wanted++ }
     /** An edit that came to nothing: its words come back, unless something else is being written by now. */
     fun again(message: Message, text: String) { if (editing != null || answering != null || this.text.isNotBlank()) return; val was = wanted; edit(message); put(text); wanted = was; returned = true }
@@ -246,6 +251,7 @@ internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard com
         // Undispatched: it is on its way there before this screen can go away.
         scope.launch(start = CoroutineStart.UNDISPATCHED) { try { send(all); delay(100); clear() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { writing.stay() } }
     }
+    LaunchedEffect(writing.due) { if (writing.owes()) send() }
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Column(Modifier.weight(1f).floating(Shapes.field).onGloballyPositioned { writing.field = it.boundsInWindow() }) {
             val about: Any? = writing.editing ?: writing.answering ?: writing.forward; var last by remember { mutableStateOf(about) }; if (about != null) last = about
@@ -324,7 +330,7 @@ internal fun Mentions(all: List<Mentioned>, words: Words, modifier: Modifier, on
 }
 
 /** Something that a bot in the chat can be told to do. [text] is what is written for that. */
-class Command(val text: String, val hint: String?, val under: String)
+class Command(val text: String, /** What else it wants to know. Null: nothing. */ val hint: String?, val under: String)
 
 /** The commands that begin with what is written after a /, above the field. */
 @Composable
