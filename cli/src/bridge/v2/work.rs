@@ -454,6 +454,9 @@ pub(crate) enum ActionData {
     /// The agent reads the waiting message `m` now, in the turn that runs.
     #[serde(rename = "sn")]
     SendNow { m: i64 },
+    /// The card asks for a key and gets none.
+    #[serde(rename = "sx")]
+    DeclineSecret,
     /// Open native session `s` from this machine in a new thread.
     #[serde(rename = "os")]
     OpenSession { s: String },
@@ -2124,6 +2127,7 @@ impl Actor {
             | ActionData::Plan { .. }
             | ActionData::Task { .. }
             | ActionData::NextStep { .. }
+            | ActionData::DeclineSecret
             | ActionData::OpenSession { .. }
             | ActionData::MoreSessions { .. }
             | ActionData::ContinueIn { .. }

@@ -114,7 +114,8 @@ An answer reaches you as a new message wherever you asked, so do not wait or loo
 post in the thread it came from (its chat_id), starting with their mention.\n\
 - When someone asks you to follow a thread (answer everything there) or to stop, use follow_thread.\n\
 - Inline draws some results as cards: post review findings with report_findings, end a turn that waits on one decision \
-with ask_next_step (a recap, the question, one or two answers), and offer follow-ups with suggest_prompts.\n",
+with ask_next_step (a recap, the question, one or two answers), and offer follow-ups with suggest_prompts.\n\
+- When you need a key, a token or a password, ask your owner with request_secret, never in the chat.\n",
         );
     }
     if facts.inline_tools && facts.lead {

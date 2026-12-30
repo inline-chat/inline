@@ -135,6 +135,12 @@ pub fn native_tool_activity(
             title: "Returning an attachment",
         };
     }
+    if has("request") && has("secret") {
+        return NativeToolActivity {
+            kind: ActivitySemanticKind::Other,
+            title: "Asking for a key",
+        };
+    }
     if has("update") && has("bot") && has("profile") {
         return NativeToolActivity {
             kind: ActivitySemanticKind::Other,
@@ -1204,6 +1210,7 @@ mod tests {
             ("pin_message", "Pinning a message"),
             ("edit_own_message", "Editing an Inline message"),
             ("return_attachment", "Returning an attachment"),
+            ("request_secret", "Asking for a key"),
             ("update_bot_profile", "Updating the bot profile"),
             ("set_presence", "Updating bot presence"),
         ] {

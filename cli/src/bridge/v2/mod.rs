@@ -22,6 +22,7 @@ mod live_render;
 pub(crate) mod missing_folder;
 pub(crate) mod render;
 pub(crate) mod runtime;
+pub(crate) mod secrets;
 pub(crate) mod settings;
 pub(crate) mod skills;
 pub(crate) mod spare;

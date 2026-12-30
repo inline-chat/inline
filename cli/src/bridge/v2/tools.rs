@@ -762,6 +762,20 @@ impl Tools {
                 self.post_block(work, call, &doc, named_buttons(&buttons))
                     .await
             }
+            "request_secret" => {
+                let shared = self.shared(work.chat).await;
+                match super::secrets::card(arguments, &self.config.agent_name, shared) {
+                    Ok(doc) => {
+                        let actions = super::secrets::buttons();
+                        let posted = self.post_block(work, call, &doc, actions).await;
+                        match posted.success {
+                            true => HostToolResult::success(super::secrets::ASKED),
+                            false => posted,
+                        }
+                    }
+                    Err(refused) => refused,
+                }
+            }
             "suggest_prompts" => match blocks::prompts::from_arguments(arguments) {
                 Ok(prompts) => {
                     self.post_block(work, call, &blocks::prompts::card(&prompts), None)
@@ -958,6 +972,36 @@ impl Tools {
                 refusal(text, &error)
                     .unwrap_or_else(|| "Inline could not send the message.".to_owned()),
             ),
+        }
+    }
+
+    /// Whether anyone but the owner may write in this thread. Unknown counts.
+    pub(super) async fn shared(&self, chat: i64) -> bool {
+        let dm = self.lead.get().map(|(_, dm)| *dm);
+        if dm == Some(chat) {
+            return false;
+        }
+        let read = api::get_chat(&self.config.bot, chat).await;
+        let Some(thread) = read.ok().and_then(|read| read.chat) else {
+            return true;
+        };
+        // What hangs off a chat is open to everyone there, and its own list
+        // doesn't name them.
+        let in_dm = thread.parent_chat_id.is_some() && thread.parent_chat_id == dm;
+        if thread.is_public == Some(true) || thread.parent_chat_id.is_some() && !in_dm {
+            return true;
+        }
+        let request = inline_client::ChatParticipantsRequest {
+            chat_id: InlineId::new(chat),
+        };
+        let known = [self.config.owner_user_id, self.config.bot_user_id];
+        match self.config.bot.chat_participants(request).await {
+            Ok(page) if page.participants.is_empty() => !in_dm,
+            Ok(page) => page
+                .participants
+                .iter()
+                .any(|participant| !known.contains(&participant.user_id.get())),
+            Err(_) => true,
         }
     }
 
@@ -1920,6 +1964,10 @@ pub(crate) fn specs() -> Vec<HostToolSpec> {
             "End a turn that needs a decision: a short recap of what you did, the question, and one or two answers as buttons (the first is your recommendation). A press reaches you as your owner's reply. Ask only one question.",
         ),
         (
+            "request_secret",
+            "Ask your owner for a key, a token or a password with a private card, never in the chat. label says what it is, reason why you need it, url the https page where they find it, and fields one name each, written like VERCEL_TOKEN. Returns at once; the answer comes as a message that says in which file on this computer each value is. Sign-in links and codes you can handle yourself do not need it.",
+        ),
+        (
             "suggest_prompts",
             "Suggest up to 4 follow-up prompts as chips under your answer; a tap puts its text in the viewer's composer to edit and send. Give text only when it differs from the label.",
         ),
@@ -2145,6 +2193,28 @@ fn input_schema(name: &str) -> Value {
                 },
             }),
             &["recap", "options"],
+        ),
+        "request_secret" => (
+            json!({
+                "label": {"type": "string", "minLength": 1, "maxLength": 100},
+                "reason": {"type": "string", "minLength": 1, "maxLength": 500},
+                "url": {"type": "string", "minLength": 1, "maxLength": 2000},
+                "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+                            "label": {"type": "string", "minLength": 1, "maxLength": 100},
+                        },
+                        "required": ["name"],
+                    },
+                },
+            }),
+            &["label", "fields"],
         ),
         "suggest_prompts" => (
             json!({

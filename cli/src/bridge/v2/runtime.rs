@@ -534,6 +534,9 @@ pub(crate) struct Runtime {
     lookup_rx: Option<mpsc::UnboundedReceiver<HeldLookup>>,
     /// Changes each time the bot is connected to Inline again.
     connected: watch::Sender<()>,
+    /// Cards that ask for a key and don't show yet what came of it: whether
+    /// they are over, and what they say.
+    secret_cards: HashMap<(i64, i64), (bool, String)>,
     /// A chat a work moved out of → where it went, so cards left behind still
     /// reach it. Messages there never do: the parent may start its own work.
     moved: HashMap<i64, i64>,
@@ -813,6 +816,7 @@ impl Runtime {
             lookup_rx: Some(lookup_rx),
             connected: watch::Sender::new(()),
             moved,
+            secret_cards: HashMap::new(),
             moves: Some(moves),
             lead: Some(lead),
             waiters: Vec::new(),
@@ -1015,7 +1019,11 @@ impl Runtime {
                     }
                     note_slow("connection", started);
                 }
-                _ = heartbeat.tick() => self.beat(true),
+                _ = heartbeat.tick() => {
+                    super::secrets::sweep(&self.secrets_dir(), std::time::SystemTime::now());
+                    self.show_secrets().await;
+                    self.beat(true)
+                }
                 Some((chat, result)) = lookups.recv(),
                     if !crate::bridge::update_activity::global().draining() =>
                 {
@@ -1837,6 +1845,16 @@ impl Runtime {
                         )
                         .await
                     }
+                    Ok(ActionData::DeclineSecret) => {
+                        self.on_secret(
+                            interaction_id.get(),
+                            chat_id.get(),
+                            message_id.get(),
+                            actor_user_id.get(),
+                            None,
+                        )
+                        .await
+                    }
                     Ok(ActionData::NextStep { l }) => {
                         self.on_next_step(
                             interaction_id.get(),
@@ -1893,6 +1911,19 @@ impl Runtime {
                 form_id,
                 values,
             } => {
+                if super::secrets::is_form(form_id) {
+                    let toast = self
+                        .on_secret(
+                            interaction_id.get(),
+                            chat_id.get(),
+                            message_id.get(),
+                            actor_user_id.get(),
+                            Some(values),
+                        )
+                        .await;
+                    self.answer(*interaction_id, toast).await;
+                    return Ok(());
+                }
                 let answer = if is_question_form(form_id) {
                     self.put(chat_id.get(), |reply| Command::Form {
                         message_id: message_id.get(),
@@ -6428,6 +6459,130 @@ impl Runtime {
         None
     }
 
+    fn secrets_dir(&self) -> PathBuf {
+        self.config.ledger_path.with_file_name("secrets")
+    }
+
+    /// The answer to a card that asks for a key: its `values`, or none when
+    /// it was declined. Only the owner's counts: it ends up on their computer.
+    async fn on_secret(
+        &mut self,
+        interaction_id: i64,
+        chat_id: i64,
+        message_id: i64,
+        actor: i64,
+        values: Option<&[inline_client::FormValue]>,
+    ) -> Option<String> {
+        use super::secrets;
+        if actor != self.config.owner_user_id {
+            return Some("Only the owner of this agent can answer this.".to_owned());
+        }
+        let Some(doc) = self.sent_doc(chat_id, message_id).await else {
+            // The app sent its form and won't send it again.
+            let say = (false, secrets::NOT_RECEIVED.to_owned());
+            self.secret_cards.insert((chat_id, message_id), say);
+            return Some(secrets::NOT_RECEIVED.to_owned());
+        };
+        let names = secrets::asked(&doc);
+        if names.is_empty() || !self.agent.claim_decision(chat_id, message_id) {
+            return None;
+        }
+        let saved = match values {
+            None => Vec::new(),
+            Some(values) => match secrets::save(&self.secrets_dir(), &names, values) {
+                Ok(Some(saved)) => saved,
+                failed => {
+                    let problem = match failed {
+                        Err(error) => {
+                            log::warn!(target: "inline::bridge::v2", "chat={chat_id} a secret was not saved: {error}");
+                            secrets::NOT_SAVED
+                        }
+                        Ok(_) => secrets::NOT_RECEIVED,
+                    };
+                    self.ask_secret_again(chat_id, message_id, doc, problem)
+                        .await;
+                    return Some(problem.to_owned());
+                }
+            },
+        };
+        let (told, outcome) = match values {
+            Some(_) => (secrets::told(&saved), "Saved on the computer"),
+            None => (secrets::DECLINED.to_owned(), "Declined"),
+        };
+        // A No gives the agent nothing to do that Stop took away.
+        let refused = if values.is_none() && self.agent.ledger.halted(chat_id) {
+            None
+        } else {
+            self.on_widget_call(interaction_id, chat_id, message_id, actor, &told)
+                .await
+        };
+        if let Some(problem) = refused {
+            secrets::forget(&saved);
+            self.ask_secret_again(chat_id, message_id, doc, &problem)
+                .await;
+            return Some(problem);
+        }
+        self.show_secret(chat_id, message_id, doc, true, outcome)
+            .await;
+        None
+    }
+
+    async fn ask_secret_again(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        doc: super::doc::Doc,
+        why: &str,
+    ) {
+        self.agent.release_decision(chat_id, message_id);
+        self.show_secret(chat_id, message_id, doc, false, why).await;
+    }
+
+    /// Shows on a card that asks for a key what came of it, or `over` false,
+    /// why it asks again. The next heartbeat tries again when Inline can't be
+    /// reached.
+    async fn show_secret(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        doc: super::doc::Doc,
+        over: bool,
+        say: &str,
+    ) {
+        let (doc, actions) = match over {
+            true => (
+                super::secrets::answered(&doc, say),
+                Some(proto::MessageActions::default()),
+            ),
+            false => (super::secrets::asked_again(doc, say), None),
+        };
+        let edited = api::edit_doc(&self.agent.bot, chat_id, message_id, &doc, actions).await;
+        match edited {
+            Err(error) if matches!(error.failure(), api::Failure::Retry(_)) => {
+                let card = (chat_id, message_id);
+                self.secret_cards.insert(card, (over, say.to_owned()));
+            }
+            Err(error) => {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} card edit failed: {error}");
+            }
+            Ok(_) => {}
+        }
+    }
+
+    async fn show_secrets(&mut self) {
+        for ((chat_id, message_id), (over, say)) in std::mem::take(&mut self.secret_cards) {
+            match self.read_doc(chat_id, message_id).await {
+                Ok(Some(doc)) if !super::secrets::asked(&doc).is_empty() => {
+                    self.show_secret(chat_id, message_id, doc, over, &say).await;
+                }
+                Err(error) if matches!(error.failure(), api::Failure::Retry(_)) => {
+                    self.secret_cards.insert((chat_id, message_id), (over, say));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// A decision card a button press may act on: still pending on Inline,
     /// and not being decided by an earlier press whose edit has not landed.
     /// The caller owns the claim and releases it if the action is refused.
@@ -6449,20 +6604,26 @@ impl Runtime {
 
     /// One of this bot's messages as Inline holds it.
     async fn sent_doc(&self, chat_id: i64, message_id: i64) -> Option<super::doc::Doc> {
-        #[cfg(test)]
-        if let Some(doc) = self.cards.get(&(chat_id, message_id)) {
-            return Some(doc.clone());
-        }
-        match api::get_messages(&self.agent.bot, chat_id, vec![message_id]).await {
-            Ok(messages) => messages
-                .iter()
-                .find(|message| message.id == message_id)
-                .map(blocks::message_doc),
-            Err(error) => {
+        self.read_doc(chat_id, message_id)
+            .await
+            .unwrap_or_else(|error| {
                 log::warn!(target: "inline::bridge::v2", "chat={chat_id} reading a card failed: {error}");
                 None
-            }
+            })
+    }
+
+    async fn read_doc(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+    ) -> api::ApiResult<Option<super::doc::Doc>> {
+        #[cfg(test)]
+        if let Some(doc) = self.cards.get(&(chat_id, message_id)) {
+            return Ok(Some(doc.clone()));
         }
+        let messages = api::get_messages(&self.agent.bot, chat_id, vec![message_id]).await?;
+        let message = messages.iter().find(|message| message.id == message_id);
+        Ok(message.map(blocks::message_doc))
     }
 
     /// Edits a claimed card (`doc`, as Inline held it when claimed) to its

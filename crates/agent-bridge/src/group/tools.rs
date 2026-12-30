@@ -104,6 +104,8 @@ pub const TOOL_CATALOG: &[ToolDescriptor] = &[
     write("suggest_thread", ToolTarget::CurrentWork, false),
     write("ask_next_step", ToolTarget::CurrentWork, false),
     write("suggest_prompts", ToolTarget::CurrentWork, false),
+    // A key goes from a private field to a file on this computer.
+    write("request_secret", ToolTarget::CurrentWork, false),
 ];
 
 pub fn tool(name: &str) -> Option<&'static ToolDescriptor> {
@@ -243,6 +245,7 @@ mod tests {
             "create_chat",
             "start_subthread",
             "return_attachment",
+            "request_secret",
             "find_contacts",
         ] {
             assert!(tool(name).is_some(), "{name}");
