@@ -69,7 +69,8 @@ export type AppearanceSettings = {
   /** From one line of message text to the next, as a multiple of the text size. */
   readonly lineHeight: number
   readonly messageFont: MessageFont
-  readonly sidebarItemSize: SidebarItemSize
+  /** Undefined until one is picked: with previews for a finger, compact otherwise. */
+  readonly sidebarItemSize: SidebarItemSize | undefined
   readonly unreadBadgeStyle: UnreadBadgeStyle
   readonly centeredChats: boolean
 }
@@ -82,7 +83,7 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = Object.freeze({
   textSize: undefined,
   lineHeight: DEFAULT_LINE_HEIGHT,
   messageFont: "system",
-  sidebarItemSize: "compact",
+  sidebarItemSize: undefined,
   unreadBadgeStyle: "dot",
   centeredChats: true,
 })

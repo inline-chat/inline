@@ -190,7 +190,7 @@ export class AppearanceController {
     this.textSize = computed(() => this.state.get().textSize ?? this.normalTextSize.get())
     this.lineHeight = field("lineHeight")
     this.messageFont = field("messageFont")
-    this.sidebarItemSize = field("sidebarItemSize")
+    this.sidebarItemSize = computed(() => this.state.get().sidebarItemSize ?? (touch.get() ? "standard" : "compact"))
     this.unreadBadgeStyle = field("unreadBadgeStyle")
     this.centeredChats = field("centeredChats")
     this.resolvedAppearance = computed<Variant>(() => {

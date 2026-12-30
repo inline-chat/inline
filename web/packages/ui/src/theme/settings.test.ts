@@ -20,7 +20,7 @@ describe("parseAppearanceSettings", () => {
       theme: "system",
       textSize: undefined,
       lineHeight: 1.28,
-      sidebarItemSize: "compact",
+      sidebarItemSize: undefined,
       unreadBadgeStyle: "dot",
       centeredChats: true,
     })

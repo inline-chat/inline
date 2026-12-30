@@ -278,6 +278,24 @@ describe("AppearanceController: settings and persistence", () => {
     expect([controller.textSize.get(), root.properties.size]).toEqual([13, 0])
   })
 
+  it("shows the last messages in a phone's list until a size is picked there", () => {
+    const phone = (record?: object) =>
+      new AppearanceController({
+        storage: memoryAppearanceStorage(record ? { [APPEARANCE_STORAGE_KEY]: JSON.stringify(record) } : {}),
+        binding: fakeBinding,
+        matchMedia: fakeMatchMedia(false, true),
+      })
+    const fresh = phone()
+    expect(fresh.sidebarItemSize.get()).toBe("standard")
+    fresh.setTheme("pink")
+    expect(fresh.sidebarItemSize.get()).toBe("standard")
+    fresh.setSidebarItemSize("compact")
+    expect(fresh.sidebarItemSize.get()).toBe("compact")
+    // Earlier records do not tell who picked it, so it stays.
+    expect(phone({ version: 1, theme: "pink", sidebarItemSize: "compact" }).sidebarItemSize.get()).toBe("compact")
+    expect(setup().controller.sidebarItemSize.get()).toBe("compact")
+  })
+
   it("steps from an off-step size to the neighbouring steps", () => {
     const { controller } = setup({ version: 1, textSize: 19 })
     expect(controller.textSize.get()).toBe(19)

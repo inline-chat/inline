@@ -18,9 +18,9 @@ export type RowMetrics = {
   readonly showsPreview: boolean
 }
 
-/** Mac `SidebarItemSize`: compact 30 pt, standard 40 pt. Both are 44 for a finger. */
+/** Mac `SidebarItemSize`: compact 30 pt, standard 40 pt. 44 and 56 for a finger. */
 export const rowMetrics = (density: SidebarDensity, touch = false): RowMetrics => ({
-  rowHeight: touch ? 44 : density === "compact" ? 30 : 40,
+  rowHeight: density === "compact" ? (touch ? 44 : 30) : touch ? 56 : 40,
   showsPreview: density === "standard",
 })
 

@@ -589,7 +589,7 @@ const styles = stylex.create({
     minWidth: 0,
   },
   // The height of its text: a badge beside it does not move the title.
-  previewLine: { gap: "5px", blockSize: "14px" },
+  previewLine: { gap: "5px", blockSize: `calc(${font.sizeSubheadline} * 14 / 11)` },
   title: {
     flexGrow: 1,
     flexShrink: 1,
