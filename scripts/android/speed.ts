@@ -48,7 +48,7 @@ const measure = async (act: () => unknown): Promise<Cost> => {
   const said = shell("dumpsys SurfaceFlinger --timestats -dump; dumpsys SurfaceFlinger --timestats -disable -clear >/dev/null")
   const hz = number(shell("dumpsys display"), /renderFrameRate[= ]+([\d.]+)/)
   // How long each picture stayed, as `8ms=870 16ms=6 …`. Longer than 100 ms, nothing was moving.
-  const window = said.split("layerName = ").slice(1).filter((part) => part.startsWith(app)).toSorted((a, b) => number(b, /totalFrames = (\d+)/) - number(a, /totalFrames = (\d+)/))[0]
+  const window = said.split("layerName = ").slice(1).filter((part) => /* "VRI-" can stand before it. */ part.split("\n")[0]!.includes(`${app}/`)).toSorted((a, b) => number(b, /totalFrames = (\d+)/) - number(a, /totalFrames = (\d+)/))[0]
   const stays = [...(/present2present histogram is as below:\n(.*)/.exec(window ?? "")?.[1] ?? "").matchAll(/(\d+)ms=(\d+)/g)].map((it) => [Number(it[1]), Number(it[2])] as const).filter(([ms]) => ms <= 100)
   const count = (from: number) => stays.reduce((sum, [ms, times]) => sum + (ms > from ? times : 0), 0)
   return { shown: count(-1), late: count(1500 / hz), cpu: spent }
