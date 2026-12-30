@@ -6,6 +6,7 @@
  * nothing on screen may show it.
  */
 
+import { previewText } from "@inline/chat-ui"
 import { prepareOutgoingText } from "@inline/composer"
 import { receivedMessageRowId, type MessageActionButton, type MessageRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
@@ -34,12 +35,14 @@ export type NotificationButtonsOptions = {
   readonly notice: (chatId: ChatID, messageId: MessageID, title: string, body: string) => void
 }
 
+const labelOf = (text: string): string => previewText(text, { maxGraphemes: MAX_LABEL_LENGTH })
+
 /** Those a notification can run: callbacks without a second question. */
 const botButtons = (message: MessageRow, sender: UserRow | undefined): MessageActionButton[] =>
   sender?.bot === true
     ? (message.actions ?? [])
         .flat()
-        .filter(({ action, confirm, actionId, text }) => action.kind === "callback" && !confirm && actionId !== "" && actionId.length <= MAX_ID_LENGTH && text.trim() !== "")
+        .filter(({ action, confirm, actionId, text }) => action.kind === "callback" && !confirm && actionId !== "" && actionId.length <= MAX_ID_LENGTH && labelOf(text) !== "")
     : []
 
 export class NotificationButtons {
@@ -57,7 +60,9 @@ export class NotificationButtons {
   of(message: MessageRow, sender: UserRow | undefined): NotificationAction[] {
     // The web knows no grants but the owner's, who has them all.
     const allowed = botButtons(message, sender).filter(({ requiredGrant }) => !requiredGrant || this.#owned.has(message.fromId))
-    const buttons = new Map(allowed.map(({ actionId, text }) => [actionId, text.trim().slice(0, MAX_LABEL_LENGTH)]))
+    const buttons = new Map<string, string>()
+    // Of two with one ID the first counts, as on the Mac.
+    for (const { actionId, text } of allowed) if (!buttons.has(actionId)) buttons.set(actionId, labelOf(text))
     return [...Array.from(buttons, ([id, label]) => ({ id: `${BOT_PREFIX}${id}`, label })).slice(0, MAX_BOT_BUTTONS), REPLY]
   }
 

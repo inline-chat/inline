@@ -687,10 +687,10 @@ describe("notification buttons", () => {
       button("c", "Site", { action: { kind: "openUrl", url: "https://example.com" } }),
       button("a", "Approve again"),
       button("d", "Later"),
-      button("e", "x".repeat(80)),
+      button("e", "\u{1F680}".repeat(80)),
       button("f", "Fourth"),
     ])
-    expect(labels(c)).toEqual(["Approve again", "Later", "x".repeat(64), "Reply"])
+    expect(labels(c)).toEqual(["Approve", "Later", `${"\u{1F680}".repeat(63)}…`, "Reply"])
   })
 
   it("are only Reply for a person's message", async () => {
