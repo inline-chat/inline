@@ -29,7 +29,17 @@ export class FolderEditor {
   constructor(session: AccountSession, emoji: EmojiServices) {
     this.form = new ActionForm(session)
     this.folder = this.#folder
-    this.dialog = new DialogController({ held: () => this.form.busy.peek(), initialFocus: () => this.field.peek() })
+    this.dialog = new DialogController({
+      held: () => this.form.busy.peek(),
+      initialFocus: () => {
+        const field = this.field.peek()
+        if (!field) return undefined
+        // The first time the view has yet to fill it in: with nothing to choose, typing would go after the old name.
+        field.value = this.title.peek()
+        field.select()
+        return field
+      },
+    })
     this.picker = new ComposerEmojiPicker({ services: emoji, onInsert: (value) => this.emoji.set(value), placement: "bottom-start" })
     this.canSave = computed(() => titleOf(this.title.get()).length > 0)
   }
@@ -50,7 +60,6 @@ export class FolderEditor {
     this.title.set(folder?.title ?? "")
     this.emoji.set(folder?.emoji)
     this.dialog.open()
-    this.field.peek()?.select()
   }
 
   async save(): Promise<void> {
