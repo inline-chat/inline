@@ -48,7 +48,7 @@ export type Capture = {
 }
 
 /** The session's part the capture reads. `AccountSession` fits. */
-export type CaptureSession = Pick<AccountSession, "userId" | "workspace" | "exportProvisional">
+export type CaptureSession = Pick<AccountSession, "userId" | "workspace" | "sidebar" | "exportProvisional">
 
 /** The chat pane keeps its reading place here (`features/chat`, `ChatViewState`). */
 type ChatViewState = { readonly place?: { readonly messageId?: unknown } }
@@ -138,11 +138,13 @@ export const captureBootSnapshot = (session: CaptureSession, options: CaptureOpt
 
   const chatId = focusedChat(session)
   const place = chatId !== undefined ? savedPlace(session, chatId) : undefined
+  /** Of the sidebar's rows, those kept that show. What a closed one before the last of them hides is kept too: it counts what is unread there. */
+  const shown = new Set(session.sidebar.rows.peek().slice(0, sidebarItems))
   let cut: { above: boolean; below: boolean; around?: MessageID } | undefined
   const exported = session.exportProvisional({
     ...(chatId !== undefined ? { chatId } : {}),
     select: (query, keys) => {
-      if (query.kind === "sidebar") return keys.slice(0, sidebarItems)
+      if (query.kind === "sidebar") return keys.slice(0, Math.max(sidebarItems, keys.findLastIndex((key) => shown.has(key)) + 1))
       if (query.kind !== "chatWindow") return keys
       // Rows around the reading place (its message is the first on screen),
       // or the newest rows when the reader was at the end.

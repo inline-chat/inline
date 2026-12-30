@@ -1,4 +1,4 @@
-import { memberRowId, rowKeyOf, type MemberRow, type WindowResource } from "@inline/core-protocol"
+import { memberRowId, rowKey, rowKeyOf, type MemberRow, type WindowResource } from "@inline/core-protocol"
 import type { SpaceID, UserID } from "@inline/ids"
 import { manualTime } from "@inline/reactive"
 import { AccountSession } from "@inline/view/features"
@@ -88,6 +88,22 @@ describe("capturing the boot snapshot", () => {
     expect(capture.snapshot.client.store.lists.find((list) => list.sub === sub)?.keys).toHaveLength(SNAPSHOT_SIDEBAR_ITEMS)
     expect(capture.snapshot.client.store.rows.some((row) => row.kind === "dialog" && row.id === "200")).toBe(false)
     expect(capture.text.length).toBeLessThan(BOOT_SNAPSHOT_BUDGET)
+  })
+
+  it("counts for that the rows that show, and keeps what a closed one hides, and that it does", async () => {
+    const data = account({ chats: 200 })
+    const { session, core, time } = await running(data)
+    const key = (n: number) => rowKey("dialog", String(n))
+    // 97 chats are closed away under the second row.
+    const parents = Object.fromEntries(Array.from({ length: 97 }, (_, i) => [key(i + 3), key(2)]))
+    core.endpoint.patch({ resources: [{ sub: session.sidebar.subscription.sub, value: { kind: "sidebar", parents } }] })
+    session.sidebar.setExpanded(key(2), false)
+    time.frame()
+    const { client } = captureBootSnapshot(session, options)!.snapshot
+    const list = client.store.lists.find(({ resource }) => resource?.kind === "sidebar")!
+    expect(list.resource).toEqual({ kind: "sidebar", parents })
+    expect(list.keys).toHaveLength(SNAPSHOT_SIDEBAR_ITEMS + 97)
+    expect(client.store.rows.some((row) => row.kind === "dialog" && row.id === "157")).toBe(true)
   })
 
   it("drops the chat window first when over the budget, then halves the sidebar", async () => {

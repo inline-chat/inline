@@ -28,7 +28,7 @@ export const BOOT_SNAPSHOT_SHAPE: string = typeof __INLINE_SNAPSHOT_SHAPE__ === 
  */
 export const BOOT_SNAPSHOT_BUDGET = 192 * 1024
 
-/** First sidebar rows kept: more than a tall window shows (about 50 at 1600 px). */
+/** First sidebar rows kept, of those that show: more than a tall window shows (about 50 at 1600 px). */
 export const SNAPSHOT_SIDEBAR_ITEMS = 60
 
 /** Message rows kept around the reading place: more than a tall window shows. */
