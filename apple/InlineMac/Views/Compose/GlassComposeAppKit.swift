@@ -358,19 +358,31 @@ class GlassComposeAppKit: NSView {
     return textEditor
   }()
 
-  private lazy var sendButton: ComposeSendButton = .init(
-    frame: .zero,
-    mode: controlMode,
-    presentation: layout == .accessoryBar ? .accessoryBar : .standard,
-    allowsSendSilently: capabilities.menu.contains(.sendSilently),
-    onSend: { [weak self] in
-      self?.send()
-    },
-    onToggleSendSilently: { [weak self] in
-      guard let self, case .chat = usage else { return }
-      state.toggleSendSilently()
+  private lazy var sendButton: ComposeSendButton = {
+    let button = ComposeSendButton(
+      frame: .zero,
+      mode: controlMode,
+      presentation: layout == .accessoryBar ? .accessoryBar : .standard,
+      allowsSendSilently: capabilities.menu.contains(.sendSilently),
+      onSend: { [weak self] in
+        self?.send()
+      },
+      onToggleSendSilently: { [weak self] in
+        guard let self, case .chat = usage else { return }
+        state.toggleSendSilently()
+      }
+    )
+    button.agentToWaitFor = { [weak self] in
+      guard let self, let agent = AgentQueuedSend.agent(in: peerId), canWait(for: agent) else { return nil }
+      return agent
     }
-  )
+    button.onSendAfterTurn = { [weak self] agent in
+      // Its turn may be over by now. The agent then takes the message at once.
+      guard let self, canWait(for: agent) else { return }
+      send(afterTurnOf: agent)
+    }
+    return button
+  }()
 
   private lazy var silentModeButton: ComposeSilentModeButton = {
     let view = ComposeSilentModeButton(
@@ -2346,11 +2358,11 @@ class GlassComposeAppKit: NSView {
   }
 
   private func updateAgentReplyTarget(_ replyingToMsgId: Int64?) {
-    guard let agentChain else { return }
-    let fromID = replyingToMsgId.flatMap { msgId in
-      composedMessage(msgId, chatId: chatId ?? 0)?.message.fromId
-    }
-    agentChain.updateReply(toUserID: fromID)
+    agentChain?.updateReply(toUserID: replyAuthor(replyingToMsgId))
+  }
+
+  private func replyAuthor(_ replyingToMsgId: Int64?) -> Int64? {
+    replyingToMsgId.flatMap { composedMessage($0, chatId: chatId ?? 0)?.message.fromId }
   }
 
   /// Get compose wrapper height
@@ -2762,8 +2774,26 @@ class GlassComposeAppKit: NSView {
     if updatesHeight { updateHeight(animate: animateHeight) }
   }
 
+  /// Whether this message could wait for `agent`. Not what cannot carry a command: an edit, a forward, an album or a
+  /// voice message.
+  private func canWait(for agent: Int64) -> Bool {
+    guard case .chat = usage, canSend, !voiceViewModel.isActive,
+          state.editingMsgId == nil, state.forwardContext == nil, attachmentItems.count < 2
+    else { return false }
+    let typed = ProcessEntities.fromAttributedString(
+      trimmedAttributedString(textEditor.attributedString),
+      threadLinkSpaceId: chat?.spaceId
+    )
+    let replyTo = replyAuthor(state.replyingToMsgId)
+    return AgentQueuedSend.canWait(typed.text, entities: typed.entities, replyTo: replyTo, for: agent)
+  }
+
   /// Send the message
-  func send(sendMode: MessageSendMode? = nil, interpretInlineCommands: Bool = true) {
+  func send(
+    sendMode: MessageSendMode? = nil,
+    interpretInlineCommands: Bool = true,
+    afterTurnOf agent: Int64? = nil
+  ) {
     guard messageList?.isMessageSelectionActive != true else { return }
     // An input method is still composing; its marked text is not final.
     guard !textEditor.textView.hasMarkedText() else { return }
@@ -2794,10 +2824,8 @@ class GlassComposeAppKit: NSView {
 
     // Extract mention entities from attributed text
     // TODO: replace with `fromAttributedString`
-    let (rawText, entities) = ProcessEntities.fromAttributedString(
-      attributedString,
-      threadLinkSpaceId: chat?.spaceId
-    )
+    let typed = ProcessEntities.fromAttributedString(attributedString, threadLinkSpaceId: chat?.spaceId)
+    let (rawText, entities) = AgentQueuedSend.message(typed.text, entities: typed.entities, for: agent)
 
     let hasText = !rawText.isEmpty
     let hasAttachments = !attachmentItemsSnapshot.isEmpty
@@ -2983,7 +3011,7 @@ class GlassComposeAppKit: NSView {
     // media first). The composer keeps its height until the message shows, then changes it with the list on the send
     // motion.
     var landsWithArrival = false
-    if forwardContext == nil, attachmentItemsSnapshot.isEmpty, hasText,
+    if forwardContext == nil, attachmentItemsSnapshot.isEmpty, hasText, agent == nil,
        animatesEditHeightChanges, let text = textEditor.textGeometryInWindow(), let messageList
     {
       landsWithArrival = messageList.prepareOutgoingArrival(
