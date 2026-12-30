@@ -33,6 +33,7 @@ import chat.inline.core.engine.Link
 import chat.inline.core.engine.Transport
 import chat.inline.core.engine.secure.ChoosingTransport
 import chat.inline.protocol.ConnectionInit
+import chat.inline.protocol.Message
 import chat.inline.ui.Notices
 import java.io.File
 import java.io.IOException
@@ -255,7 +256,7 @@ class Core(private val context: Application) {
         val problem = { trouble: Throwable -> Log.w("Inline", if (BuildConfig.DEBUG) "$trouble" else trouble.javaClass.simpleName); if (name != null && trouble.ruined()) anew(name); Unit }
         val store = Store(InlineDatabase.open(builder, Dispatchers.IO), Dispatchers.Default, problem)
         val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
-        val account = Account(store, Engine(connection, store, problem), Outbox(File(context.filesDir, if (name == null) "outbox-demo" else OUTBOX), arrived = ::arrived, moved = photos::moved), problem = problem)
+        val account = Account(store, Engine(connection, store, problem), Outbox(File(context.filesDir, if (name == null) "outbox-demo" else OUTBOX), arrived = ::arrived, copied = ::copied, moved = photos::moved), problem = problem)
         photos.account = account
         val work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
         work.launch { try { store.check() } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { problem(trouble) } }
@@ -288,6 +289,11 @@ class Core(private val context: Application) {
         here.video?.let { video -> files.keep(video.file_unique_id ?: "video-${video.id}", videoName(video), one.file); val first = one.first; val photo = video.photo; if (first != null && photo != null) photos.keep(photo, first) }
         here.document?.let { files.keep(it.file_unique_id ?: "document-${it.id}", it.file_name, one.file) }
         here.voice?.let { files.keep(it.file_unique_id ?: "voice-${it.id}", VOICE, one.file) }
+    }
+
+    private suspend fun copied(from: Message, to: Message) = withContext(Dispatchers.IO) {
+        fun Message.photo() = media?.photo?.photo ?: media?.video?.video?.photo
+        val old = from.photo(); val new = to.photo(); if (old != null && new != null) photos.copied(old, new)
     }
 
     /** Ends the session and removes everything of the account from the phone. */

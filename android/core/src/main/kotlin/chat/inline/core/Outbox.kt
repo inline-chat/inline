@@ -1,6 +1,7 @@
 package chat.inline.core
 
 import chat.inline.protocol.Document
+import chat.inline.protocol.Message
 import chat.inline.protocol.MessageMedia
 import chat.inline.protocol.Photo
 import chat.inline.protocol.UploadComplete
@@ -31,6 +32,8 @@ class Outbox(
     internal val disk: CoroutineDispatcher = Dispatchers.IO,
     /** Where a file came from, and the address that it has in the message from now on. */
     private val moved: (File, String) -> Unit = { _, _ -> },
+    /** A message went on to another chat. The server has its photo once more, under another name. */
+    internal val copied: suspend (from: Message, to: Message) -> Unit = { _, _ -> },
     /** Before the chat shows the server's own, so that nobody loads what was here all the time. */
     internal val arrived: suspend (Arrived) -> Unit = {},
 ) {

@@ -82,6 +82,7 @@ import chat.inline.core.Account
 import chat.inline.core.TooFar
 import chat.inline.core.data.Listed
 import chat.inline.core.engine.CallFailed
+import chat.inline.core.engine.ConnectionLost
 import chat.inline.core.engine.Link
 import chat.inline.protocol.AgentRunState
 import chat.inline.protocol.DialogFollowMode
@@ -313,12 +314,10 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
                         if (edited == null) {
                             // So that they are there at once, until the large ones are read.
                             for (one in writing.picked) one.preview?.let { small -> one.parcel?.let { core.photos.small(it.first ?: it.file, small) } }
-                            // On a full phone the words stay where they are, and whoever wrote them hears about it.
-                            if (text.isNotEmpty() || out.parcels.isNotEmpty()) try { account.send(chat, text, out.reply, out.parcels, out.mentions, out.silent) } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { inline.lasting.launch { core.notices.show(words[R.string.refused]) }; throw trouble }
+                            // The words come first, as on the iPhone. On a full phone all of it stays where it is, and whoever wrote it hears about it.
+                            try { account.send(chat, text, out.reply, out.parcels, out.mentions, out.silent, out.forward?.let { Account.From(it.from, it.ids) }) } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { inline.lasting.launch { core.notices.show(words[if (trouble is ConnectionLost) R.string.no_connection else R.string.refused]) }; throw trouble }
                             // It is on its way, so it isn't a draft any more, also when Android ends the app right now.
                             inline.drafts.set(chat, "")
-                            // The words come first, as on the iPhone. The server is asked once: twice would be two of each.
-                            out.forward?.let { inline.act { forward(it.from, it.ids, chat) } }
                         }
                         else inline.act { try { edit(chat, edited.id, text, Source.kept(edited, text)) } catch (failed: CallFailed) { withContext(Dispatchers.Main) { writing.again(edited, text) }; throw failed } }
                     }

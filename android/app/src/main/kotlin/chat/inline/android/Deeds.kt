@@ -2,6 +2,7 @@ package chat.inline.android
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -163,7 +164,8 @@ internal fun Message.thing(key: Long): Thing? {
 
     private fun share(file: File, mime: String) {
         val uri = shared(file); val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); send.clipData = ClipData.newRawUri(null, uri)
-        context.startActivity(Intent.createChooser(send, null))
+        // Not to the app itself, which has forwarding for that.
+        context.startActivity(Intent.createChooser(send, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java))))
     }
 
     // ---- photos and videos ----

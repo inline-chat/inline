@@ -87,7 +87,7 @@ class Store(
     /** The number of the last commit. */
     @Volatile internal var at = 0L
         private set
-    @Volatile private var me = 0L
+    @Volatile internal var me = 0L; private set
     @Volatile private var closed = false
     private val busy = Semaphore(MOST_AT_ONCE)
     /** Another number whenever someone is new here or has changed, or nobody turns out to know them. */
@@ -254,10 +254,19 @@ class Store(
 
     /** The chats with something to send, and the next message in one. */
     internal suspend fun toSend(): List<Long> = whileOpen { tables.toSend() }
+    internal val waiting: Flow<Boolean> get() = outgoingChanges.map { toSend().isNotEmpty() }.again().distinctUntilChanged()
     /** Null too while its file isn't on the server yet. Those that are shown as one go out together, or others would come between them. */
     internal suspend fun toSend(chat: Long): OutgoingRow? {
         val rows = whileOpen { tables.waiting(chat) }; val first = rows.firstOrNull() ?: return null; val group = first.letter().input.grouped_id
         return first.takeIf { if (group == null) it.letter().ready else rows.map { it.letter() }.filter { it.input.grouped_id == group }.all { it.ready } }
+    }
+
+    /** Those that go on together and still wait, in their order. */
+    internal suspend fun batch(chat: Long, batch: Long): List<OutgoingRow> = whileOpen { tables.waiting(chat) }.filter { it.letter().onward?.batch == batch }
+    /** The server is about to be asked for these, and their copies come after the message that is the chat's newest now. */
+    internal suspend fun asked(chat: Long, rows: List<OutgoingRow>) = write {
+        val after = maxOf(tables.chat(chat)?.newest ?: 0, tables.outgoing(chat).maxOfOrNull { it.message ?: 0 } ?: 0)
+        for (row in rows) tables.sending(row.random)?.takeIf { it.message == null }?.let { now -> now.letter().let { letter -> letter.onward?.let { tables.put(now.with(Letter(letter.input, letter.file, Onward(it.from, it.copy, it.batch, after)))) } } }
     }
 
     /** Those whose file isn't on the server yet, in the order they were written. */

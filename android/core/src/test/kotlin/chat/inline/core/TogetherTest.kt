@@ -1,5 +1,6 @@
 package chat.inline.core
 
+import chat.inline.core.data.Sending
 import chat.inline.core.engine.CallFailed
 import chat.inline.protocol.AgentRunState
 import chat.inline.protocol.BotChatSettingsDocument
@@ -15,6 +16,7 @@ import chat.inline.protocol.RpcError
 import chat.inline.protocol.SearchMessagesFilter
 import chat.inline.protocol.UrlPreview
 import chat.inline.protocol.UsernameAvailability
+import kotlin.test.assertFalse
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -57,11 +59,49 @@ class TogetherTest {
         account.pinMessage(TEAM, first.id, false); assertEquals(listOf(second.id), account.pins.value[TEAM]); wait(); assertEquals(listOf(second.id), account.pins.value[TEAM])
     }
 
+    private fun World.forwards() = server.calls.count { it == Method.FORWARD_MESSAGES }
+    private suspend fun World.whose(chat: Long) = lines(chat).lines.map { it.message.fwd_from?.from_id }.reversed()
+
     @Test fun `messages go on to another chat once, in the order they were written`() = world {
         server.chat(11, "Other"); val first = server.post(TEAM, BOB, "one"); val second = server.post(TEAM, BOB, "two"); start(); wait()
-        account.forward(TEAM, listOf(second.id, first.id), 11); wait(); assertEquals(listOf("one", "two"), texts(11)); assertEquals(listOf<Long?>(BOB, BOB), lines(11).lines.map { it.message.fwd_from?.from_id })
-        server.refuse = { call -> RpcError.Code.INTERNAL_ERROR.takeIf { call.method == Method.FORWARD_MESSAGES } }; assertFailsWith<CallFailed> { account.forward(TEAM, listOf(first.id), 11) }
-        wait(120); assertEquals(2, server.calls.count { it == Method.FORWARD_MESSAGES }); assertEquals(2, texts(11).size)
+        account.forward(TEAM, listOf(second.id, first.id), 11); wait(); assertEquals(listOf("one", "two"), texts(11)); assertEquals(listOf<Long?>(BOB, BOB), whose(11))
+        // Together, as they were picked.
+        assertEquals(1, forwards()); wait(120); assertEquals(2, texts(11).size); assertTrue(lines(11).lines.all { it.sending == null }); assertTrue(problems.isEmpty(), problems.toString())
+    }
+
+    @Test fun `what goes on waits for a connection, behind the words, also when the app is ended`() = world {
+        server.chat(11, "Other"); val first = server.post(TEAM, BOB, "one"); val second = server.post(TEAM, BOB, "two"); watched(); away()
+        account.send(11, "look", onward = Account.From(TEAM, listOf(first.id, second.id))); wait(90)
+        assertEquals(listOf("look", "one", "two"), texts(11)); assertEquals(listOf(null, BOB, BOB), whose(11)); assertTrue(lines(11).lines.all { it.sending == Sending.OnItsWay }); assertTrue(account.waiting.first())
+        kill(); start(); wait(); assertEquals(listOf("look", "one", "two"), texts(11)); assertEquals(0, forwards())
+        back(); assertEquals(listOf("look", "one", "two"), texts(11)); assertEquals(listOf(null, BOB, BOB), whose(11)); assertTrue(lines(11).lines.all { it.sending == null }); assertFalse(account.waiting.first()); assertEquals(1, forwards())
+    }
+
+    @Test fun `a lost answer does not make a second copy`() = world {
+        server.chat(11, "Other"); val first = server.post(TEAM, BOB, "one"); val second = server.post(TEAM, BOB, "two"); watched()
+        server.later = { if (server.calls.last() != Method.FORWARD_MESSAGES) it() }
+        account.forward(TEAM, listOf(first.id, second.id), 11); wait(1); assertEquals(1, forwards()); away(); server.later = { it() }; back(30)
+        assertEquals(listOf("one", "two"), texts(11)); assertTrue(lines(11).lines.all { it.sending == null }); assertEquals(1, forwards())
+        // The same when the app didn't live to miss it.
+        server.later = { if (server.calls.last() != Method.FORWARD_MESSAGES) it() }; account.forward(TEAM, listOf(second.id), 11); wait(1); kill(); server.later = { it() }; start(); wait(30)
+        assertEquals(listOf("one", "two", "two"), texts(11)); assertTrue(lines(11).lines.all { it.sending == null }); assertEquals(2, forwards())
+    }
+
+    @Test fun `what the server does not take is said, and can be tried again`() = world {
+        server.chat(11, "Other"); val first = server.post(TEAM, BOB, "one"); val second = server.post(TEAM, BOB, "two"); watched()
+        server.refuse = { call -> RpcError.Code.BAD_REQUEST.takeIf { call.method == Method.FORWARD_MESSAGES } }; account.forward(TEAM, listOf(first.id, second.id), 11); account.send(11, "after"); wait()
+        assertEquals(listOf("after"), lines(11).lines.filter { it.sending == null }.map { it.message.message }); assertEquals(2, lines(11).lines.count { it.sending == Sending.Failed })
+        server.refuse = { null }; val failed = lines(11).lines.filter { it.sending == Sending.Failed }.reversed(); account.discard(failed[0].key); account.retry(failed[1].key); wait(30); assertEquals(listOf("after", "two"), texts(11)); assertTrue(lines(11).lines.all { it.sending == null })
+        // The server is in trouble for a while.
+        var times = 0; server.refuse = { call -> RpcError.Code.INTERNAL_ERROR.takeIf { call.method == Method.FORWARD_MESSAGES && ++times < 3 } }; account.forward(TEAM, listOf(first.id), 11); wait(120); assertEquals(listOf("after", "two", "one"), texts(11))
+    }
+
+    @Test fun `one that is deleted meanwhile is left out, and the others go on`() = world {
+        server.chat(11, "Other"); val all = listOf("one", "two", "three").map { server.post(TEAM, BOB, it) }; watched(); away()
+        account.forward(TEAM, all.map { it.id }, 11); wait(); server.delete(TEAM, all[1].id); back(30)
+        assertEquals(listOf("one", "three"), lines(11).lines.filter { it.sending == null }.map { it.message.message }.reversed()); assertEquals(listOf<String?>("two"), lines(11).lines.filter { it.sending == Sending.Failed }.map { it.message.message })
+        // All of them, and there is nothing to go on.
+        server.delete(TEAM, all[0].id); wait(); assertFailsWith<Gone> { account.forward(TEAM, listOf(all[0].id), 11) }
     }
 
     @Test fun `the preview of a link comes after its message, and can go again`() = world {
