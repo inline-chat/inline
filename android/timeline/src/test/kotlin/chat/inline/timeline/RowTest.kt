@@ -25,8 +25,14 @@ class RowTest {
     }
 
     @Test fun `a screen reader can tell the links of a message apart`() {
-        assertEquals(listOf("here, https://a" to "https://a", "here, https://b" to "https://b", "there" to "https://c"), linked("here" to "https://a", "here" to "https://b", "here" to "https://a", "there" to "https://c").links)
-        assertEquals(31, linked(*Array(100) { "$it" to "https://$it" }).links.size)
+        fun links(row: Row) = row.touches.map { (say, spot) -> say to (spot as Spot.Link).to }
+        assertEquals(listOf("here" to "https://a", "here, https://b" to "https://b", "there" to "https://c"), links(linked("here" to "https://a", "here" to "https://b", "here" to "https://a", "there" to "https://c")))
+        assertEquals(31, linked(*Array(100) { "$it" to "https://$it" }).touches.size)
+    }
+
+    @Test fun `a screen reader can do what a finger can`() {
+        val row = Row(1, pieces = listOf(Piece("Working", Piece.Kind.Small, fold = Fold(0, true))), quote = Quote(2, "Sara", "hi", ""), pictures = listOf(Picture("", 1, 1, "Photo", key = 1), Picture("", 1, 1, "Photo", key = 2)), files = listOf(Attached("a.pdf", "1 kB", 3)), cards = listOf(Card("https://a", "A page", null)), buttons = listOf(listOf(Press("yes", "Yes"), Press("no", "No"))), replies = Replies(7, "2 replies"))
+        assertEquals(listOf("Sara: hi", "Photo 1", "Photo 2", "a.pdf", "Working", "A page", "Yes", "No", "2 replies"), row.touches.map { it.first })
     }
 
     @Test fun `nothing but a few emoji stands large`() {
@@ -36,7 +42,7 @@ class RowTest {
     }
 
     @Test fun `a screen reader says all of it, and who wrote it`() {
-        assertEquals("Sara, You: hi, Photo, hello, 👍 2, 10:00", Row(1, pieces = listOf(Piece("hello")), sender = "Sara", quote = Quote(2, "You", "hi", ""), picture = Picture("", 1, 1, "Photo"), reactions = listOf(Reaction("👍", 2, false)), time = "10:00").spoken)
+        assertEquals("Sara, You: hi, Photo, hello, 👍 2, 10:00", Row(1, pieces = listOf(Piece("hello")), sender = "Sara", quote = Quote(2, "You", "hi", ""), pictures = listOf(Picture("", 1, 1, "Photo")), reactions = listOf(Reaction("👍", 2, false)), time = "10:00").spoken)
         assertEquals("hello, 10:00, Failed to send", Row(1, out = true, pieces = listOf(Piece("hello")), time = "10:00", state = Row.State.Failed, unsent = "Failed to send").spoken)
         // The second of several has no name on it.
         assertEquals("Kenji, hello", Row(1, pieces = listOf(Piece("hello")), face = Face.person("Kenji", "", "")).spoken)
