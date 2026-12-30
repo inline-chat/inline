@@ -40,6 +40,8 @@ export function createAudioFile(props: { readonly raw: MediaContent; readonly ct
     position,
     duration,
     outgoing: () => props.ctx.tone === "outgoing",
+    /** Its bytes would not play. */
+    refused: () => player().cannotPlay(props.ctx.rowId, undefined),
     /** It plays, is on its way, paused, or did not play. */
     active: () => status() !== "idle",
     playing: () => status() === "playing" || status() === "loading",

@@ -14,6 +14,7 @@ const playbacks: VoicePlayback[] = []
 const setup = (options: Pick<VoicePlaybackOptions, "storage" | "canPlayType"> = {}) => {
   const audios: FakeAudio[] = []
   const playback = new VoicePlayback({
+    canPlayType: () => "maybe",
     ...options,
     createAudio: () => {
       const audio = new FakeAudio()
@@ -315,7 +316,7 @@ describe("a voice note's row", () => {
     date: 1,
     text: "",
     state: "sent",
-    media: { kind: "voice", voice: { id: "6" as never, duration: 12, size: 1, fileUniqueId: "f" } as never },
+    media: { kind: "voice", voice: { id: "6" as never, duration: 12, size: 1, fileUniqueId: "f", mimeType: "audio/ogg" } as never },
   }
   const button = () => mounted!.container.querySelector<HTMLButtonElement>("button[aria-label*='voice message']")!
 
@@ -340,6 +341,46 @@ describe("a voice note's row", () => {
     expect(mounted!.container.querySelector("[role=slider]")!.getAttribute("aria-valuenow")).toBe("6")
     update(() => button().click())
     expect(audios[0]!.paused).toBe(true)
+  })
+
+  describe("that this browser cannot play", () => {
+    const show = (canPlayType: (type: string) => string, media: Partial<MessageRow> = {}) => {
+      const { playback, audios } = setup({ canPlayType })
+      const { source } = file(ready("blob:a"))
+      const saved: string[] = []
+      const env = createContentEnv({
+        sources: { photo: () => source, video: () => source, voice: () => source },
+        playback,
+        downloads: { progress: () => undefined, start: (rowId) => void saved.push(rowId), cancel: () => {} },
+      })
+      mounted = mount(() => <MessageContent message={{ ...message, ...media }} env={env} />)
+      const labels = () => [...mounted!.container.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))
+      return { playback, audios, saved, labels, row: mounted.container }
+    }
+
+    it("says so and offers the file: by its type, before it is asked to", () => {
+      const asked: string[] = []
+      const { labels, saved, row } = show((type) => (asked.push(type), ""))
+      expect(asked).toEqual(["audio/ogg"])
+      expect(labels()).toEqual(["Download voice message"])
+      expect(row.textContent).toContain("Can’t play here")
+      update(() => row.querySelector("button")!.click())
+      expect(saved).toEqual([message.id])
+    })
+
+    it("and by its bytes; what the network or a broken file did can be tried again", () => {
+      const { playback, audios, labels, row } = show(() => "maybe")
+      update(() => row.querySelector("button")!.click())
+      update(() => audios[0]!.fail(2))
+      expect(labels()).toEqual(["Couldn’t play. Try again"])
+      update(() => row.querySelector("button")!.click())
+      update(() => audios[0]!.fail(3))
+      expect(labels()).toEqual(["Couldn’t play. Try again"])
+      update(() => row.querySelector("button")!.click())
+      update(() => audios[0]!.fail(4))
+      expect([labels(), playback.current.peek()]).toEqual([["Download voice message"], undefined])
+      expect(row.textContent).toContain("Can’t play here")
+    })
   })
 
   it("has the speed while it plays or is paused partway, and the choice is what plays", () => {
@@ -422,6 +463,14 @@ describe("a sound sent as a file", () => {
     expect(row.querySelector("[role=slider]")!.getAttribute("aria-valuenow")).toBe("50")
     press("Pause Site visit.mp3")
     expect(audio.paused).toBe(true)
+  })
+
+  it("is a plain file again, and says why, once its bytes would not play", () => {
+    const { audios, row, press } = show(file(ready("blob:a")).source)
+    press("Play Site visit.mp3")
+    update(() => audios[0]!.fail(4))
+    expect([...row.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual(["Download Site visit.mp3"])
+    expect(row.textContent).toContain("Can’t play here")
   })
 
   it("is a plain file where the browser cannot play its type", () => {

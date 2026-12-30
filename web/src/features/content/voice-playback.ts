@@ -59,6 +59,8 @@ export class VoicePlayback {
   readonly #createAudio: () => HTMLAudioElement
   readonly #canPlayType: (type: string) => string
   readonly #playable = new Map<string, boolean>()
+  /** Whose bytes this browser would not take. */
+  readonly #refused = signal<ReadonlySet<string>>(new Set())
   readonly #track = signal<Track | undefined>(undefined)
   readonly #status = signal<VoiceStatus>("idle")
   readonly #position = signal(0)
@@ -90,6 +92,11 @@ export class VoicePlayback {
     let playable = this.#playable.get(type)
     if (playable === undefined) this.#playable.set(type, (playable = this.#canPlayType(type) !== ""))
     return playable
+  }
+
+  /** Playing it again cannot work: this browser does not take its type, or its bytes. Tracked. */
+  cannotPlay(key: string, type: string | undefined): boolean {
+    return this.#refused.get().has(key) || (type !== undefined && !this.canPlay(type))
   }
 
   setRate(rate: number): void {
@@ -255,7 +262,7 @@ export class VoicePlayback {
         this.#position.set(0)
         this.stop()
       },
-      error: () => this.#status.set("failed"),
+      error: () => this.#onError(track),
     }
     for (const [type, listener] of Object.entries(listeners)) audio.addEventListener(type, listener)
     // Held as a media box holds it, so its file and URL stay while the row is gone.
@@ -283,6 +290,15 @@ export class VoicePlayback {
     // It could not be had: only another click asks again.
     if (state.status === "failed") track.wanted = false
     if (state.status !== "ready" || state.url !== track.url) this.#start(track)
+  }
+
+  #onError(track: Track): void {
+    // 4: a format it does not take. For a link it may also be that the server refused it.
+    if (track.audio.error?.code !== 4 || !track.url?.startsWith("blob:")) return this.#status.set("failed")
+    batch(() => {
+      this.#refused.set(new Set(this.#refused.peek()).add(track.note.key))
+      this.stop()
+    })
   }
 
   /** Play the file, or show how it is coming along. */

@@ -14,11 +14,13 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo, Show } from "solid-js"
+import { voiceType } from "./audio-file"
 import { RetryIcon } from "./icons"
 import { keyedFraction, PlayPause, pointedFraction, SpeedButton } from "./player-controls"
 import type { RowContent } from "./row-content"
 import { constantSource, type MediaOwner, type MediaSource } from "./sources"
-import { Ring } from "./TransferViews"
+import { showsUpload } from "./transfer"
+import { DownloadButton, Ring } from "./TransferViews"
 import type { VoiceNote } from "./voice-playback"
 
 const pendingSource: MediaSource = constantSource({ status: "pending" })
@@ -47,6 +49,8 @@ export function VoiceRow(props: {
   const playing = () => status() === "playing" || status() === "loading"
   const progress = () => (duration() > 0 ? Math.min(1, position() / duration()) : 0)
   const outgoing = () => props.ctx.tone === "outgoing"
+  /** Trying again cannot help: the file can be saved instead. */
+  const unplayable = () => player().cannotPlay(props.ctx.rowId, props.raw.kind === "voice" ? voiceType(props.raw.voice) : undefined)
   const failed = () => status() === "failed" || (status() === "idle" && source().state.get().status === "failed")
   /** How much of it is here, once it was asked for and while it is on its way. */
   const received = () => {
@@ -68,10 +72,23 @@ export function VoiceRow(props: {
       data-media-kind="voice"
       {...sx(styles.row, outgoing() && styles.rowOutgoing, dynamic.size(props.model.width, props.model.height))}
     >
-      <button type="button" aria-label={action()} title={action()} onClick={() => player().toggle(note())} {...stylex.attrs(styles.button)}>
-        <Show when={received()}>{(fraction) => <Ring size={24} fraction={fraction()} track />}</Show>
-        {failed() ? <RetryIcon /> : <PlayPause playing={playing()} size={received() !== undefined ? 9 : 18} />}
-      </button>
+      <Show
+        when={!unplayable()}
+        fallback={
+          <DownloadButton
+            downloads={props.owner && showsUpload(props.owner.state) ? undefined : props.ctx.env.downloads}
+            rowId={props.ctx.rowId}
+            media={props.raw}
+            name="voice message"
+            style={[styles.download, outgoing() && styles.downloadOutgoing]}
+          />
+        }
+      >
+        <button type="button" aria-label={action()} title={action()} onClick={() => player().toggle(note())} {...stylex.attrs(styles.button)}>
+          <Show when={received()}>{(fraction) => <Ring size={24} fraction={fraction()} track />}</Show>
+          {failed() ? <RetryIcon /> : <PlayPause playing={playing()} size={received() !== undefined ? 9 : 18} />}
+        </button>
+      </Show>
       <span
         role="slider"
         tabindex={0}
@@ -91,9 +108,12 @@ export function VoiceRow(props: {
         <Bars bars={props.model.bars} style={[styles.played, status() === "playing" && styles.moving, dynamic.played(progress())]} />
       </span>
       <span {...sx(styles.time, outgoing() && styles.timeOutgoing)}>{time()}</span>
+      <Show when={unplayable()}>
+        <span {...sx(styles.under, styles.unplayable, outgoing() && styles.timeOutgoing)}>Can’t play here</span>
+      </Show>
       {/* Under the time, in room the row has anyway: nothing moves when it comes. */}
       <Show when={status() === "playing" || status() === "paused"}>
-        <SpeedButton playback={player()} style={[styles.speed, outgoing() && styles.timeOutgoing]} />
+        <SpeedButton playback={player()} style={[styles.under, styles.speed, outgoing() && styles.timeOutgoing]} />
       </Show>
     </div>
   )
@@ -159,6 +179,9 @@ const styles = stylex.create({
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
     "::before": { content: "''", position: "absolute", inset: "-6px" },
   },
+  // In the play button's place.
+  download: { inlineSize: "24px", blockSize: "24px", marginInlineStart: "-2px", marginInlineEnd: "8px" },
+  downloadOutgoing: { color: color.onAccent },
   waveform: {
     position: "relative",
     display: "block",
@@ -193,16 +216,9 @@ const styles = stylex.create({
     fontVariantNumeric: "tabular-nums",
     color: color.secondaryLabel,
   },
-  speed: {
-    position: "absolute",
-    insetInlineEnd: "-4px",
-    insetBlockStart: "19px",
-    inlineSize: "auto",
-    blockSize: "14px",
-    paddingInline: "4px",
-    fontSize: font.sizeCaption,
-    lineHeight: 1,
-  },
+  under: { position: "absolute", insetInlineEnd: 0, insetBlockStart: "21px", fontSize: font.sizeCaption, lineHeight: "14px", whiteSpace: "nowrap" },
+  speed: { insetInlineEnd: "-4px", inlineSize: "auto", blockSize: "14px", paddingInline: "4px" },
+  unplayable: { color: color.secondaryLabel },
   timeOutgoing: { color: `color-mix(in srgb, ${color.onAccent} 90%, transparent)` },
 })
 

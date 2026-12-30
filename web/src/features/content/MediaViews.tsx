@@ -519,9 +519,10 @@ export function DocumentRow(props: {
   // While it is being sent, the slot is the upload's.
   const sound = createMemo(() => {
     const type = props.raw.kind === "document" && !upload() ? audioFileType(props.raw.document) : undefined
-    return type !== undefined && props.ctx.env.playback.canPlay(type)
+    return type !== undefined && !props.ctx.env.playback.cannotPlay(props.ctx.rowId, type)
   })
   const audio = createAudioFile(props)
+  const saving = () => props.ctx.env.downloads?.progress(props.ctx.rowId)
   return (
     <div
       ref={[attachCurrent<HTMLDivElement>(() => holdPart(revealed.source())), attachCurrent<HTMLDivElement>(() => audio.row())]}
@@ -569,7 +570,9 @@ export function DocumentRow(props: {
         <span {...sx(styles.fileMeta, outgoing() ? styles.onAccentSecondary : styles.secondary)}>
           <Show
             when={sound() && audio.active()}
-            fallback={downloadSizeText(props.model.sizeText, props.ctx.env.downloads?.progress(props.ctx.rowId), props.ctx.env.layout.locale)}
+            fallback={
+              audio.refused() && !saving() ? "Can’t play here" : downloadSizeText(props.model.sizeText, saving(), props.ctx.env.layout.locale)
+            }
           >
             <AudioFileTime audio={audio} />
           </Show>
