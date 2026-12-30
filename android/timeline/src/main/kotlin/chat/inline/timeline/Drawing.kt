@@ -617,7 +617,7 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
         measured.row.acks?.let { acks -> measured.time?.let { time ->
             val wide = time.withState(measured.row); val end = foot(measured, bubble, wide) + wide; val middle = bubble.bottom - measured.timeUp + time.high / 2f
             // A finger gets more room than there is to see.
-            if (x >= end - wide(acks) - dp(8f) && x <= end + dp(10f) && y >= middle - dp(13f)) return Spot.Ack
+            if (x >= end - wide(acks) - dp(8f) && x <= end + dp(10f) && y >= middle - dp(13f) && (!measured.bare || y <= middle + dp(13f))) return Spot.Ack
         } }
         val left = bubble.left + if (measured.bare) 0f else dp(12f)
         for (part in measured.parts) {

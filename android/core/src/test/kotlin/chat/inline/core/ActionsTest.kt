@@ -5,6 +5,8 @@ import chat.inline.core.engine.ConnectionLost
 import chat.inline.core.engine.Refusal
 import chat.inline.fixtures.person
 import chat.inline.protocol.DialogFollowMode
+import chat.inline.protocol.MessageEntities
+import chat.inline.protocol.MessageEntity
 import chat.inline.protocol.Method
 import chat.inline.protocol.RpcError
 import chat.inline.protocol.User
@@ -49,6 +51,11 @@ class ActionsTest {
         val seen = ArrayList<Boolean>(); test.backgroundScope.launch { account.chats.map { it.single().pinned }.distinctUntilChanged().collect { seen += it } }; wait()
         repeat(20) { i -> account.pin(TEAM, i % 2 == 0); delay(i.toLong()) }; wait()
         assertEquals(List(21) { it % 2 == 1 }, seen)
+    }
+
+    @Test fun `who is mentioned by name still is while an edit is on its way`() = world {
+        val hi = server.post(TEAM, 1, "@Mina Aro look"); start(); wait(); val names = MessageEntities(listOf(MessageEntity(type = MessageEntity.Type.TYPE_MENTION, offset = 0, length = 9, mention = MessageEntity.MessageEntityMention(8))))
+        assertEquals(names, quickly({ account.edit(TEAM, hi.id, "@Mina Aro look now", names) }) { lines(TEAM).lines.single().message.entities }.first)
     }
 
     @Test fun `what the server doesn't want goes back`() = world {

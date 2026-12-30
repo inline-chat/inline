@@ -104,6 +104,18 @@ class ScreensTest {
         writing.type("hi @sa"); writing.mention(User(id = 2, first_name = "Sara", username = "sara")); assertEquals("hi @sara ", writing.text); assertEquals(emptyList(), writing.named)
     }
 
+    @Test fun `names in every script are looked for`() {
+        val writing = Writing(""); fun asked(text: String): String? { writing.write(TextFieldValue(text, TextRange(text.length))); return writing.mentioning }
+        for (name in listOf("रा", "กั", "Jean-L", "O'B", "O’B", "sara.k", "a_1", "")) assertEquals(name, asked("hi @$name")); assertNull(asked("me@home")); assertNull(asked("@a b")); assertNull(asked("@a@b"))
+    }
+
+    @Test fun `who is mentioned is kept with a draft`() {
+        val names = listOf(Named(4, 9, 8), Named(20, 3, 9)); val writing = Writing("ask @Mina Aro about it", names.take(1)); assertEquals(names.take(1), writing.names())
+        writing.edit(Message(id = 3, message = "old")); assertEquals(names.take(1), writing.names()); writing.stop(); writing.go(); assertEquals(emptyList(), writing.names())
+        val kept = Memory(); Drafts(kept).set(5, "a", names); assertEquals(names, Drafts(kept).names(5)); assertEquals(mapOf(5L to "a"), Drafts(kept).all.value); Drafts(kept).set(5, "a", names.take(1)); assertEquals(names.take(1), Drafts(kept).names(5))
+        Drafts(kept).set(5, "a"); assertEquals(emptyList(), Drafts(kept).names(5)); Drafts(kept).set(5, "a", names); Drafts(kept).set(5, " "); assertTrue(kept.all.isEmpty())
+    }
+
     @Test fun `mentions that are gone are gone, and the others move`() {
         val all = listOf(Named(0, 2, 1), Named(5, 2, 2)); val old = "@a or @b!".replace(" or ", "...") // "@a...@b!"
         assertEquals("@a...@b!", old); assertEquals(all, Writing.moved(all, old, "@a...@b!?")); assertEquals(listOf(Named(0, 2, 1), Named(3, 2, 2)), Writing.moved(all, old, "@a.@b!")); assertEquals(listOf(Named(0, 2, 1)), Writing.moved(all, old, "@a...@!"))

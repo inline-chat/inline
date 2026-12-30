@@ -95,7 +95,7 @@ fun SignInScreen(core: Core) {
         Field(email, { email = it }, R.string.your_email, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Done), ContentType.EmailAddress, wrong, true, next)
     }) else Step(waiting, words[R.string.enter_code], words.with(R.string.code_sent, waiting.email), code.length >= DIGITS && (!waiting.needsInvite || invite.isNotBlank()), { core.signIn(waiting, code, invite.trim().ifEmpty { null }) }, { wrong, next ->
         if (waiting.needsInvite) Field(invite, { invite = it }, R.string.invite, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next), null, wrong, true, next)
-        Field(code, { new -> code = new.filter(Char::isDigit).take(DIGITS) }, R.string.code, KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done), ContentType.SmsOtpCode, wrong, !waiting.needsInvite, next)
+        Field(code, { new -> /* Some keyboards have the digits of their language. */ code = new.mapNotNull { it.digitToIntOrNull() }.joinToString("").take(DIGITS) }, R.string.code, KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done), ContentType.SmsOtpCode, wrong, !waiting.needsInvite, next)
         // The last digit sends it.
         LaunchedEffect(code) { if (code.length == DIGITS) next() }
     }) { TextButton(words[R.string.new_code], enabled = !asking) { again(waiting.email) }; TextButton(words[R.string.other_email], onTap = { back() }) }

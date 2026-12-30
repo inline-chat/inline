@@ -292,7 +292,7 @@ class Account(
             update.message_action_answered?.let { new -> answers.update { all -> (all + (new.interaction_id to new)).let { if (it.size > 64) it - it.keys.first() else it } } }
             update.update_user_status?.let { new -> new.status?.let { status -> _present.update { it + (new.user_id to status) } } }
             update.update_compose_action?.let { new ->
-                val chat = new.peer_id?.chat?.chat_id ?: new.peer_id?.user?.user_id?.let { store.direct(it) } ?: return@let; val who = new.user_id
+                val chat = chatOf(new.peer_id) ?: return@let; val who = new.user_id
                 fun say(what: Doing?) = _doing.update { all -> val here = all[chat].orEmpty().filterNot { it.person == who } + listOfNotNull(what); if (here.isEmpty()) all - chat else all + (chat to here) }
                 ends.remove(chat to who)?.cancel()
                 if (new.action == ComposeAction.NONE) say(null) else { say(Doing(who, new.action)); ends[chat to who] = launch { delay(STILL_DOING); say(null) } }
@@ -300,7 +300,8 @@ class Account(
         }
     }
 
-    private suspend fun chatOf(peer: Peer?): Long? = peer?.chat?.chat_id ?: peer?.user?.user_id?.let { store.direct(it) }
+    /** Null: it isn't here, or can't be read now. What comes of that is only that something passing isn't shown. */
+    private suspend fun chatOf(peer: Peer?): Long? = peer?.chat?.chat_id ?: peer?.user?.user_id?.let { try { store.direct(it) } catch (cancelled: CancellationException) { throw cancelled } catch (trouble: Exception) { problem(trouble); null } }
 
     // ---- what is meant for the person ----
 
@@ -372,9 +373,9 @@ class Account(
      * Presses a button that someone's bot put under a message, and waits for what it says. Null: it has nothing to say, or is
      * silent for long. Once only: pressed twice it could do twice what it does. The answer can be here before the server says which one it will be.
      */
-    suspend fun press(chat: Long, message: Long, action: String, /** What was filled in, when it is a form that is sent. */ form: MessageFormSubmission? = null): MessageActionResponseUi? {
+    suspend fun press(chat: Long, message: Long, action: String, /** What was filled in, when it is a form that is sent. */ form: MessageFormSubmission? = null, /** The bot has it. */ taken: () -> Unit = {}): MessageActionResponseUi? {
         val id = engine.call(RpcCall(Method.INVOKE_MESSAGE_ACTION, invokeMessageAction = InvokeMessageActionInput(store.peer(chat), message, action, form)), again = false).invokeMessageAction?.interaction_id ?: 0
-        if (id == 0L) return null
+        taken(); if (id == 0L) return null
         val answer = withTimeoutOrNull(ANSWERS_WITHIN) { answers.first { id in it }.getValue(id) }; answers.update { it - id }
         return answer?.ui
     }
@@ -534,7 +535,7 @@ class Account(
     // ---- what the person does with messages ----
 
     /** [kept]: what isn't in words, such as who is mentioned where in [text]. */
-    suspend fun edit(chat: Long, message: Long, text: String, kept: MessageEntities? = null) = wish(Wish(chat, message = { it.copy(message = text, entities = null, block_content = null) }, messages = setOf(message)), Bucket.Chat(chat)) {
+    suspend fun edit(chat: Long, message: Long, text: String, kept: MessageEntities? = null) = wish(Wish(chat, message = { it.copy(message = text, entities = kept, block_content = null) }, messages = setOf(message)), Bucket.Chat(chat)) {
         engine.call(RpcCall(Method.EDIT_MESSAGE, editMessage = EditMessageInput(message, store.peer(chat), text, entities = kept, parse_markdown = true))).editMessage!!.updates
     }
 
@@ -651,6 +652,9 @@ class Account(
             stubbornly { for (chat in store.toSend()) if (chats.add(chat)) launch { store.outgoingChanges.collect { stubbornly { while (true) deliver(store.toSend(chat) ?: break) } } } }
         }
     }
+
+    /** Whether something that was written isn't sent yet. What failed for good doesn't count. */
+    val waiting: Flow<Boolean> = store.outgoingChanges.map { store.toSend().isNotEmpty() }.distinctUntilChanged()
 
     private val _uploads = MutableStateFlow(emptyMap<Long, Float>())
     /** How much of its file the server has, for the lines that are being brought there: from 0 to 1. */

@@ -106,7 +106,7 @@ enum class Link {
 }
 
 /** What the phone tells the engine. [network] is the current network's own number, or null without one. */
-data class Conditions(val network: Long?, val visible: Boolean)
+data class Conditions(val network: Long?, val visible: Boolean, /** Nobody looks at the app, but something is to be sent. */ val busy: Boolean = false) { val wanted get() = visible || busy }
 
 /** A call that came to nothing. */
 sealed class CallFailed(message: String) : Exception(message)
