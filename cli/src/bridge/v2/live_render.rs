@@ -24,7 +24,7 @@
 //! answer and a one-command turn; `features` a rich-text answer, a
 //! forwarded `/compact`, a turn after a resume, a settings change and a
 //! stop mid-command; `agents` a sub-agent that finishes and one stopped
-//! mid-command. Each mode also writes
+//! mid-command; `persistent` Codex's Persistent mode. Each mode also writes
 //! `<mode>.messages.json`, the messages as Inline would store them (text,
 //! entities and blocks, base64 protobuf), for the iOS chat harness
 //! (`--chatlist-harness --timeline-harness-bridge <file>`) to draw.
@@ -181,7 +181,8 @@ fn async_message() -> Vec<Step> {
 /// Sent as a late steer, stops the turn instead (`/stop`).
 const STOP: &str = "::stop";
 
-/// Sent as a prompt, changes the thread's settings: `effort=… permissions=…`.
+/// Sent as a prompt, changes the thread's settings: `model=… effort=…
+/// permissions=…`.
 const SETTINGS: &str = "::settings ";
 
 /// Sent as a prompt, releases the session and opens it again by its id, as
@@ -209,6 +210,29 @@ fn agents() -> Vec<Step> {
             mode: None,
             prompt: "Reply with only the word OK.".to_owned(),
         },
+    ]
+}
+
+/// Codex's Persistent mode: a message wakes it, a Stop ends its sleep, a plan
+/// is made without it, and it is back after the plan. Run it with every
+/// connected tool off: the model is told to look for more work by itself.
+fn persistent() -> Vec<Step> {
+    let sleeps = "This is a short test. Run `date`, then use your clock sleep tool once to sleep for up to 10 minutes. \
+                  When you wake, do only what my next message says and end your turn at once. Do nothing else and look for no other work.";
+    let step = |mode, prompt: String| Step { mode, prompt };
+    let ok = || "Reply with only the word OK and end your turn.".to_owned();
+    vec![
+        step(
+            None,
+            format!("{SETTINGS}model=gpt-6.3-astra effort=persistent"),
+        ),
+        step(
+            None,
+            format!("{sleeps}\n::steer-late Reply with only the word AWAKE and end your turn."),
+        ),
+        step(None, format!("{sleeps}\n::steer-late {STOP}")),
+        step(Some("plan"), ok()),
+        step(Some("default"), ok()),
     ]
 }
 
@@ -267,6 +291,7 @@ fn steps(provider: &str) -> Vec<Step> {
         Ok("answers") => return answers(),
         Ok("steer") => return steers(),
         Ok("agents") => return agents(),
+        Ok("persistent") => return persistent(),
         _ => {}
     }
     let explore = format!(
@@ -506,10 +531,17 @@ async fn run_turn(
         let batch: Vec<Envelope> = events.lock().unwrap()[seen..].to_vec();
         seen += batch.len();
         for envelope in batch {
+            // A sleep comes after the command that leads to it.
+            let sleeps = std::env::var("INLINE_LIVE_STEPS").is_ok_and(|it| it == "persistent");
             let late = matches!(
                 &envelope.event,
-                Event::Item(item)
-                    if matches!(&item.update, ItemUpdate::Started { body: ItemBody::Command { .. } })
+                Event::Item(item) if match &item.update {
+                    ItemUpdate::Started { body: ItemBody::Command { .. } } => !sleeps,
+                    ItemUpdate::Started { body: ItemBody::Tool { name, .. } } => {
+                        sleeps && name == "sleep"
+                    }
+                    _ => false,
+                }
             );
             if let Event::Turn {
                 turn,
@@ -1073,6 +1105,7 @@ async fn record(
             let outcome = session
                 .control(Op::Settings {
                     change: SettingsChange {
+                        model: value("model"),
                         effort: value("effort"),
                         permission_mode: value("permissions"),
                         ..SettingsChange::default()
