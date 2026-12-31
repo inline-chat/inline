@@ -120,6 +120,8 @@ pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Req
             if let Some(ForkPoint::Turn { turn }) = at {
                 params["lastTurnId"] = json!(turn.as_str());
             }
+            // A long conversation is more than one answer holds.
+            params["excludeTurns"] = json!(true);
             "thread/fork"
         }
     };
