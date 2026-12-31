@@ -33,7 +33,8 @@ export const minimal = stylex.defineConsts({
   actionsFollowUp: "-23px",
 
   // Down: the line of the name
-  nameHeight: "15px",
+  /** 15px of the desktop's 13px letters, 19 of a phone's 16: they are clipped at its edge. */
+  nameHeight: "round(19em / 16, 1px)",
   nameBelow: "2px",
   /** The Mac's letters stand this much lower in that height. */
   nameLower: "1px",
