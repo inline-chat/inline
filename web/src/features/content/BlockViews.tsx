@@ -91,6 +91,7 @@ export function BlockView(props: { block: RichBlock; gap: BlockGap; place: Block
     <div
       data-block={props.block.kind}
       data-block-key={props.block.key}
+      data-claims-width={claimsWidth(props.block) ? "" : undefined}
       {...sx(
         styles.block,
         gapStyles[props.gap],

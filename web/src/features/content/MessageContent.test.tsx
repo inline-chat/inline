@@ -157,6 +157,19 @@ describe("MessageContent", () => {
     expect(box()).toContain("roundedMinimal")
   })
 
+  it("says which blocks take the whole width of a message without a bubble: code and right-to-left text, not words or quotes", () => {
+    const text = "Hello שלום"
+    const paragraph = (offset: number, length: number) => ({ kind: "paragraph", text: { offset, length } })
+    const claims = (...blocks: unknown[]) => {
+      mounted?.unmount()
+      mounted = mount(() => <MessageContent message={row({ text, media: undefined, forward: undefined, replies: undefined, blocks: blocks as never })} env={minimalEnv} />)
+      return mounted.container.querySelector("[data-claims-width]") !== null
+    }
+    expect(claims(paragraph(0, 5), { kind: "quote", children: [paragraph(0, 5)] })).toBe(false)
+    expect(claims({ kind: "quote", children: [{ kind: "code", text: { offset: 0, length: 5 } }] })).toBe(true)
+    expect(claims(paragraph(6, 4))).toBe(true)
+  })
+
   it("draws tables, code and buttons for the page in the minimal style, not for a bubble's sides and gray", () => {
     const text = "sh\nName"
     const message = row({
