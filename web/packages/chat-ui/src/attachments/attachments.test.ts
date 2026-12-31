@@ -1,7 +1,7 @@
 import type { ExternalTaskAttachment, MessageActionButton, MessageActionRows, PhotoInfo, UrlPreviewAttachment } from "@inline/core-protocol"
 import type { InlineID, PhotoID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { buttonRowHeight, buttonRowsModel, buttonsById, grantReason, minimalButtonRowHeight, unavailableActionText } from "./buttons"
+import { buttonRowHeight, buttonRowsModel, buttonsById, grantReason, minimalButtonRowHeight, minimalButtonRowsWidth, unavailableActionText } from "./buttons"
 import { externalTaskHeadline, externalTaskModel } from "./external-task"
 import { attachmentModels } from "./model"
 import { urlPreviewModel } from "./url-preview"
@@ -179,6 +179,7 @@ describe("bot buttons", () => {
     expect(rows[0]!.map((item) => item.subtitle)).toEqual(["on main", undefined])
     expect(rows.map(buttonRowHeight)).toEqual([42, 28])
     expect(rows.map(minimalButtonRowHeight)).toEqual([38, 24])
+    expect([[], [1], [2, 1], [3]].map((rows) => minimalButtonRowsWidth(rows.map((length) => Array(length).fill(0))))).toEqual([180, 180, 224, 338])
   })
 
   it("resolves behaviors and refuses unsafe URLs", () => {

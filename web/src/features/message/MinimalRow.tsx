@@ -257,7 +257,7 @@ const belowGaps = (attachments: MessageRow["attachments"]) =>
 
 /** In whole pixels, as the Mac: with text of 14px a line is one pixel taller, and so is the row. */
 const ROOM = `calc(${chatText.messageLineHeight} + round(down, ${chatText.messageFontSize} * ${minimal.wordsRoom} / 13, 1px))`
-const REACTIONS_WIDTH = `max(${minimal.replyWidth}, 100%)`
+const REACTIONS_WIDTH = `max(min(${minimal.replyWidth}, ${minimal.room}), 100%)`
 
 const HOVER = `light-dark(color-mix(in srgb, ${color.label} 2.5%, transparent), color-mix(in srgb, ${color.label} 5%, transparent))`
 

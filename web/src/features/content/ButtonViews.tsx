@@ -7,7 +7,7 @@
  */
 
 import * as stylex from "@stylexjs/stylex"
-import { buttonRowHeight, minimalButtonRowHeight, type ButtonModel, type ButtonRowsModel } from "@inline/chat-ui"
+import { buttonRowHeight, minimalButtonRowHeight, minimalButtonRowsWidth, type ButtonModel, type ButtonRowsModel } from "@inline/chat-ui"
 import { Progress, sx } from "@inline/ui/solid"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -119,7 +119,7 @@ export function ButtonRows(props: { model: ButtonRowsModel; ctx: RowContent }) {
   const height = (row: readonly ButtonModel[]) => `${(props.ctx.env.layout.minimal ? minimalButtonRowHeight : buttonRowHeight)(row)}px`
   return (
     <Show when={props.model.rows.length > 0}>
-      <div role="group" aria-label="Message actions" {...sx(styles.rows, !!props.ctx.env.layout.minimal && styles.rowsOnPage)}>
+      <div role="group" aria-label="Message actions" {...sx(styles.rows, !!props.ctx.env.layout.minimal && [styles.rowsOnPage, dynamic.leastWidth(`${minimalButtonRowsWidth(props.model.rows)}px`)])}>
         <For each={props.model.rows} keyed={(row) => row.map((button) => button.key).join("|")}>
           {(row) => (
             <div {...sx(styles.row, dynamic.rowHeight(height(row())))}>
@@ -204,7 +204,11 @@ const styles = stylex.create({
   reasonsInCard: { order: 1, flexBasis: "100%" },
 })
 
-const dynamic = stylex.create({ rowHeight: (height: string) => ({ gridAutoRows: `minmax(${height}, auto)` }) })
+const dynamic = stylex.create({
+  rowHeight: (height: string) => ({ gridAutoRows: `minmax(${height}, auto)` }),
+  /** Without a bubble they do not go by the words' width alone. */
+  leastWidth: (width: string) => ({ minInlineSize: `min(${width}, ${minimal.room})` }),
+})
 
 const toneStyles = stylex.create({
   default: {
