@@ -35,6 +35,8 @@ export const minimal = stylex.defineConsts({
   // Down: the line of the name
   nameHeight: "15px",
   nameBelow: "2px",
+  /** The Mac's letters stand this much lower in that height. */
+  nameLower: "1px",
   nameTimeGap: "6px",
   /** The avatar's top, from the name's. */
   avatarBelowName: "2px",
@@ -42,8 +44,8 @@ export const minimal = stylex.defineConsts({
   failedGap: "6px",
   failedTop: "1px",
 
-  // Down: words alone. One line stands in more room than it needs, shared out above and below it; two lines fill it.
-  wordsRoom: "25",
+  // Down: words alone. One line has this much more room, shared out above and below it; two lines fill it.
+  wordsRoom: "8",
   wordsAbove: "3",
   wordsBelow: "5",
   /** A line's odd pixel is under its letters: the room under words is one less. */

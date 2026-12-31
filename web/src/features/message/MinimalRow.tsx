@@ -247,7 +247,8 @@ export function MinimalRow(props: MessageRowViewProps) {
 const belowGaps = (attachments: MessageRow["attachments"]) =>
   !attachments?.length ? styles.belowSummary : attachments.some((attachment) => attachment.kind === "urlPreview") ? styles.belowPreviews : styles.belowTasks
 
-const ROOM = `calc(${chatText.messageFontSize} * ${minimal.wordsRoom} / 13)`
+/** In whole pixels, as the Mac: with text of 14px a line is one pixel taller, and so is the row. */
+const ROOM = `calc(${chatText.messageLineHeight} + round(down, ${chatText.messageFontSize} * ${minimal.wordsRoom} / 13, 1px))`
 const REACTIONS_WIDTH = `max(${minimal.replyWidth}, 100%)`
 
 /** Links and quotes are in the accent colour: the one inside a bubble is made for its gray. */
@@ -306,6 +307,8 @@ const styles = stylex.create({
   clickable: { cursor: "pointer" },
   column: { display: "flex", flexDirection: "column", flexGrow: 1, minInlineSize: 0 },
   head: {
+    position: "relative",
+    insetBlockStart: minimal.nameLower,
     display: "flex",
     alignItems: "center",
     columnGap: minimal.nameTimeGap,
