@@ -1485,7 +1485,10 @@ impl Renderer {
         let pinned_plan = row.parent.is_none()
             && matches!(&row.body, Some(ItemBody::Plan { steps, .. }) if !steps.is_empty());
         let review = row.kind == ItemKind::Review;
-        !(held_message || hidden_reasoning || pinned_plan || review)
+        // Codex can sleep hundreds of times in one turn: the status says it
+        // while it does.
+        let sleep = asleep_ms(row).is_some();
+        !(held_message || hidden_reasoning || pinned_plan || review || sleep)
     }
 
     /// The agent's text between calls: commentary, and Claude's thinking
@@ -1508,6 +1511,15 @@ impl Renderer {
             return "Working".to_owned();
         };
         let mut tops = slot.rows.iter().filter(|row| row.parent.is_none());
+        let mut asleep = tops.clone().filter(|row| row.status == Status::Running);
+        if let Some(ms) = asleep.find_map(asleep_ms) {
+            return match ms / 60_000 {
+                0 => "Sleeping".to_owned(),
+                minutes @ ..60 => format!("Sleeping for up to {minutes} min"),
+                minutes if minutes % 60 == 0 => format!("Sleeping for up to {} h", minutes / 60),
+                minutes => format!("Sleeping for up to {} h {} min", minutes / 60, minutes % 60),
+            };
+        }
         match self.vocabulary {
             Vocabulary::Claude => match tops.next_back() {
                 Some(row)
@@ -2230,6 +2242,20 @@ fn recent_rows(slot: &Slot, count: usize) -> Slot {
 fn update(text: &str) -> RenderOp {
     RenderOp::Update {
         doc: Doc::markdown(text),
+    }
+}
+
+/// How long Codex sleeps at most, for the row of its `clock.sleep`. A message
+/// wakes it.
+fn asleep_ms(row: &Row) -> Option<u64> {
+    match &row.body {
+        Some(ItemBody::Tool {
+            name,
+            server: None,
+            input,
+            ..
+        }) if name == "sleep" => Some(input["duration_ms"].as_u64().unwrap_or(0)),
+        _ => None,
     }
 }
 
@@ -3617,6 +3643,53 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!(!doc.text.contains("holds the lock"), "{}", doc.text);
+    }
+
+    #[test]
+    fn while_codex_sleeps_the_status_says_so_and_no_row_does() {
+        let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Codex, "Codex");
+        let sleep = |ms: u64| ItemBody::Tool {
+            name: "sleep".to_owned(),
+            server: None,
+            input: serde_json::json!({"duration_ms": ms}),
+            output: None,
+            error: None,
+        };
+        run(
+            &mut renderer,
+            vec![
+                (0, turn(TurnPhase::Started { inputs: vec![] })),
+                (1_000, reasoning("r1", "**Watching the checks**")),
+            ],
+        );
+        for (at, minutes, said) in [
+            (2_000, 40, "Sleeping for up to 40 min"),
+            (3_000, 120, "Sleeping for up to 2 h"),
+            (4_000, 90, "Sleeping for up to 1 h 30 min"),
+            (5_000, 0, "Sleeping"),
+        ] {
+            let id = format!("s{at}");
+            let ops = run(
+                &mut renderer,
+                vec![(at, started(&id, sleep(minutes * 60_000)))],
+            );
+            assert!(
+                working_title(&ops).starts_with(&format!("{said} · ")),
+                "{ops:?}"
+            );
+            let ops = run(
+                &mut renderer,
+                vec![(at + 500, completed(&id, sleep(minutes * 60_000), None))],
+            );
+            assert!(
+                working_title(&ops).starts_with("Watching the checks · "),
+                "{ops:?}"
+            );
+            let Some(RenderOp::Progress { doc, .. }) = ops.last() else {
+                panic!("{ops:?}")
+            };
+            assert!(!doc.text.to_lowercase().contains("sleep"), "{}", doc.text);
+        }
     }
 
     #[test]
