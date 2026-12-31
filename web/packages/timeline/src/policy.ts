@@ -215,6 +215,18 @@ export const landingOffset = (input: LandingInput): number | null => {
   return Math.max(0, target)
 }
 
+/** What shows of a message that now ends above the place saved in it: about its last two lines. */
+const SHORTENED_ROW_SHOWS_PX = 40
+
+/**
+ * A place saved in a row (`hold`), for the height the row has now. A long
+ * message gets shorter than that place when the message style, the text size
+ * or the window's width changed since: its end is held instead, or the
+ * reader would land in later messages.
+ */
+export const holdWithinRow = (hold: number, height: number): number =>
+  hold + height > 0 ? hold : Math.min(SHORTENED_ROW_SHOWS_PX, height) - height
+
 /** The offset that keeps a held row `hold` px below the uncovered top, clamped. Mac: `heldOrigin`. */
 export const heldOffset = (input: LandingInput): number =>
   clamp(

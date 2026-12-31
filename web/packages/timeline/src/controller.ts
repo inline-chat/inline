@@ -32,6 +32,7 @@ import {
   decideRead,
   distanceFromBottom,
   heldOffset,
+  holdWithinRow,
   initialWindowSize,
   isIncoming,
   jumpToLatestCount,
@@ -937,7 +938,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
           : lacksRows((rect.top + rect.bottom) / 2, insets.top + uncovered / 2)
       )
         return
-    } else if (lacksRows(rect.top, insets.top + p.offset)) return
+    } else if (lacksRows(rect.top, insets.top + holdWithinRow(p.offset, rect.bottom - rect.top))) return
     placement = null
     if (p.kind === "center") {
       writeOffset(
@@ -957,20 +958,21 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       afterPlaced()
       return
     }
+    const held = holdWithinRow(p.offset, rect.bottom - rect.top)
     const landing = landingOffset({
       offset: g.offset,
       rowTop: rect.top,
       viewportHeight: g.viewportHeight,
       contentHeight: g.contentHeight,
       insetTop: insets.top,
-      hold: p.offset,
+      hold: held,
     })
     if (landing === null || (landing >= g.max - MIN_CORRECTION_PX && renderedAtLatest())) {
       // The rows from there down fit on screen: open at the bottom, holding nothing.
       toBottom()
       setMode("following")
     } else {
-      hold = { key: p.key, offset: p.offset }
+      hold = { key: p.key, offset: held }
       pinned = false
       scrolledAway = true
       writeOffset(landing)
