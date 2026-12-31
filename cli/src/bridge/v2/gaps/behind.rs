@@ -26,3 +26,26 @@ async fn one_stop_also_ends_the_sub_agents() {
     let stops = harness.session.stops.lock().unwrap().clone();
     assert_eq!(stops, ["interrupt", "helper"]);
 }
+
+/// `/clear` would end it without a word.
+#[tokio::test]
+async fn clear_waits_for_a_sub_agent() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    runtime.ensure_work(9, None).await.unwrap();
+    let (_, command) = input(&runtime, 10);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    *harness.session.children.lock().unwrap() = vec![child("helper", ChildKind::Subagent)];
+    finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
+    until(|| *runtime.works[&9].phase.borrow() == WorkPhase::Idle).await;
+    let said = ask(&runtime, SessionOp::Clear).await;
+    assert_eq!(said, "Fault is working. Stop it first, then /clear.");
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+#[tokio::test]
+async fn what_it_still_works_on_holds_an_update() {
+    let (runtime, _harness, _cleanup) = session_fixture(false, true, true);
+    work::recovery_tests::what_goes_on_holds_an_update(runtime.agent.clone()).await;
+}

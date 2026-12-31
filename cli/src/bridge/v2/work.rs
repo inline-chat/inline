@@ -3931,7 +3931,11 @@ impl Actor {
         if let Some(old) = &old {
             let live = old.live_work();
             // Just sent counts too: the agent may not have started on it yet.
-            if self.turn.is_some() || live.turn.is_some() || !live.queued.is_empty() {
+            if self.turn.is_some()
+                || live.turn.is_some()
+                || !live.queued.is_empty()
+                || self.sub_agent_works()
+            {
                 let agent = &self.agent.agent_name;
                 return format!("{agent} is working. Stop it first, then /clear.");
             }
@@ -5474,6 +5478,19 @@ impl Actor {
         true
     }
 
+    /// It answered, and a sub-agent it started goes on. A server it left
+    /// running doesn't count: it can run for days.
+    fn sub_agent_works(&self) -> bool {
+        let mut children = self.live.children.iter();
+        children.any(|child| child.kind == ChildKind::Subagent)
+    }
+
+    /// It set itself a timer. A job that repeats can go on for weeks.
+    fn wakes_itself(&self) -> bool {
+        let timer = |it: &String| it == "scheduled wakeup";
+        self.live.wakeups.iter().any(timer)
+    }
+
     /// Why this work holds a runtime update, if it does. A turn or card
     /// counts only while its session lives: a request that ended with its
     /// process can never be answered, so it must not hold an update. Nor do
@@ -5492,6 +5509,11 @@ impl Actor {
             Some("waiting on an answer")
         } else if live && self.turn.is_some() {
             Some("running a turn")
+        } else if live && self.sub_agent_works() {
+            // Nobody would hear that these ended with the bridge.
+            Some("running a sub-agent")
+        } else if live && self.wakes_itself() {
+            Some("waiting for its timer")
         } else if live && !(self.inputs.is_empty() && self.uncertain.is_empty()) {
             Some("delivering a message")
         } else if !self.outbox.is_empty() || !self.edits.is_empty() {
@@ -7200,6 +7222,31 @@ pub(crate) mod recovery_tests {
         assert_eq!(sent[2].id, answer.id);
         assert_eq!(sent[2].content.text, "Blue");
         assert_eq!(sent[2].delivery, Delivery::Turn);
+    }
+
+    /// A sub-agent at work or a timer would end with the bridge, and nobody
+    /// would hear. A server it left running, or a job that repeats, can go on
+    /// for weeks.
+    pub(crate) async fn what_goes_on_holds_an_update(agent: Arc<Agent>) {
+        use inline_agent_bridge::harness::{ChildId, ChildRef};
+        let mut work = actor(agent);
+        work.event(HoldEvent::AcquireRequested).await;
+        assert!(work.session.is_some());
+        for (kind, wakeup, holds) in [
+            (ChildKind::Subagent, None, Some("running a sub-agent")),
+            (ChildKind::BackgroundTask, None, None),
+            (
+                ChildKind::BackgroundTask,
+                Some("scheduled wakeup"),
+                Some("waiting for its timer"),
+            ),
+            (ChildKind::BackgroundTask, Some("Every hour at :07"), None),
+        ] {
+            let id = ChildId::new("child-1").unwrap();
+            work.live.children = vec![ChildRef { id, kind }];
+            work.live.wakeups = wakeup.map(str::to_owned).into_iter().collect();
+            assert_eq!(work.update_busy_reason(), holds, "{kind:?} {wakeup:?}");
+        }
     }
 
     /// A session that ends with a card up (its process exits or the
