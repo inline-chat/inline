@@ -323,15 +323,17 @@ const styles = stylex.create({
     // Mac `messageListBottomInset` (10) plus whatever overlays the bottom (the composer).
     paddingBlockEnd: `calc(10px + var(--timeline-inset-bottom, 0px))`,
     paddingInline: "var(--timeline-column-inset, 0px)",
+    // What a row raises stays under the day header and the buttons over the list.
+    isolation: "isolate",
   },
   row: {
     position: "relative",
     // Contains the row's own margins, so the row's box is its full height (the host contract: no vertical margins).
     display: "flow-root",
     flexShrink: 0,
-    isolation: "isolate",
-    // Its quick actions stand over the row above, also where that one is raised for its avatar (`sticky.tsx`).
-    zIndex: { default: null, ":has(> [data-active])": 2 },
+    // The quick actions of an active row stand over the row above, also where that one is raised for its avatar
+    // (`sticky.tsx`), and the row itself under that avatar: so they are not held in the row.
+    isolation: { default: "isolate", ":has(> [data-active])": "auto" },
   },
   // Quiet, and in line with the text of a message beside an avatar.
   broken: {
