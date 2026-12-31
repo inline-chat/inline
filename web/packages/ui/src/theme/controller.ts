@@ -152,8 +152,8 @@ export class AppearanceController {
   readonly sidebarItemSize: ReadSignal<SidebarItemSize>
   readonly unreadBadgeStyle: ReadSignal<UnreadBadgeStyle>
   readonly centeredChats: ReadSignal<boolean>
-  /** Whether the sidebar is all there is to see (a phone's chat list). The shell sets it. */
-  readonly sidebarOnly = signal(false)
+  /** What is seen up to the window's edges: the sidebar in a phone's chat list, a photo opened on one. The shell sets it. */
+  readonly filledBy = signal<"window" | "sidebar" | "photo">("window")
   /** The color of what lies under the browser's bar, `#rrggbb`. */
   readonly barColor: ReadSignal<string>
 
@@ -202,7 +202,11 @@ export class AppearanceController {
       if (choice === "system") return this.systemDark.get() ? "dark" : "light"
       return choice
     })
-    this.barColor = computed(() => (this.sidebarOnly.get() ? SIDEBAR_COLORS : CANVAS_COLORS)[this.theme.get()][this.resolvedAppearance.get()])
+    this.barColor = computed(() => {
+      const filledBy = this.filledBy.get()
+      if (filledBy === "photo") return "#000000"
+      return (filledBy === "sidebar" ? SIDEBAR_COLORS : CANVAS_COLORS)[this.theme.get()][this.resolvedAppearance.get()]
+    })
     this.canIncreaseTextSize = computed(() => nextLargerTextSize(this.textSize.get()) !== undefined)
     this.canDecreaseTextSize = computed(() => nextSmallerTextSize(this.textSize.get()) !== undefined)
     this.isDefaultTextSize = computed(() => this.textSize.get() === this.normalTextSize.get())

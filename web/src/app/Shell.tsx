@@ -29,6 +29,7 @@ import { SettingsPage } from "./SettingsPage"
 import { StatusScreen } from "./StatusScreen"
 import { MAIN_PANE, ShellModel, SIDEBAR_PANE } from "./shell-model"
 import { SidebarColumn } from "./SidebarColumn"
+import { touchFirst } from "./touch"
 
 /** The session is the shell's for its life: the gate keys the shell by it (`App.tsx`), so the model is built once. */
 export function Shell(props: { services: AppServices; session: AccountSession }) {
@@ -72,12 +73,14 @@ export function Shell(props: { services: AppServices; session: AccountSession })
     return model
   })
   createModel(() => {
-    const { sidebarOnly } = props.services.appearance
-    const stop = effect(() => sidebarOnly.set(shell.sidebarOnly.get()))
+    const { filledBy } = props.services.appearance
+    // Around a photo it is black for a finger alone (`MediaViewer`).
+    const photo = () => touchFirst.get() && shell.mediaViewer?.viewer.get() !== undefined
+    const stop = effect(() => filledBy.set(photo() ? "photo" : shell.sidebarOnly.get() ? "sidebar" : "window"))
     return {
       dispose() {
         stop()
-        sidebarOnly.set(false)
+        filledBy.set("window")
       },
     }
   })

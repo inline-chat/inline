@@ -278,18 +278,20 @@ describe("AppearanceController: settings and persistence", () => {
     expect([controller.textSize.get(), root.properties.size]).toEqual([13, 0])
   })
 
-  it("knows the color under the browser's bar: the window's, or the sidebar's while that is all there is", () => {
+  it("knows the color under the browser's bar: the window's, the sidebar's while that is all there is, black around a photo", () => {
     const { controller, matchMedia } = setup()
     expect(controller.barColor.get()).toBe("#ffffff")
     controller.setAppearance("dark")
     expect(controller.barColor.get()).toBe(canvasColors("system").dark)
-    controller.sidebarOnly.set(true)
+    controller.filledBy.set("sidebar")
     controller.setTheme("pink")
     expect(controller.barColor.get()).toBe(sidebarColors("pink").dark)
     controller.setAppearance("system")
     expect(controller.barColor.get()).toBe(sidebarColors("pink").light)
     matchMedia.setDark(true)
     expect(controller.barColor.get()).toBe(sidebarColors("pink").dark)
+    controller.filledBy.set("photo")
+    expect(controller.barColor.get()).toBe("#000000")
   })
 
   it("shows the last messages in a phone's list until a size is picked there", () => {
