@@ -26,6 +26,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -160,7 +162,8 @@ class Store(
             val chats = pages.flatMap { it.chats }; val spaces = pages.flatMap { it.spaces }.distinctBy { it.id }
             removeAllBut(chats.mapTo(HashSet()) { it.id }, spaces.mapTo(HashSet()) { it.id })
             // What isn't in these lists, such as a hidden thread, is read again when it is needed.
-            val before = if (tables.account()?.understands == UNDERSTANDS) tables.positions().associate { it.bucket() to it.seq } else emptyMap()
+            val account = tables.account()
+            val before = if (account?.understands == UNDERSTANDS) tables.positions().associate { it.bucket() to it.seq } else emptyMap()
             tables.forgetPositions()
             pages.forEach { page -> page.users.forEach { put(it) } }
             for (space in spaces) { put(space); tables.put(PositionRow(1, space.id, (space.seq ?: 0).toLong())) }
@@ -168,7 +171,7 @@ class Store(
             for (chat in chats) {
                 val at = (chat.seq ?: 0).toLong(); val stored = before[Bucket.Chat(chat.id)] ?: -1; val there = messages[chat.id].orEmpty()
                 // The stored messages are still right if nothing happened in the chat since. If something did, only the newest one is known.
-                if (stored < at) { begin(chat, there); continue }
+                if (stored < at) { begin(chat, there, first = account == null); continue }
                 tables.put(PositionRow(2, chat.id, stored))
                 // One that was read further while the list was on its way stays as it is.
                 if (stored == at) { put(chat); there.forEach { put(it, whole = false) }; commit.chat(chat.id).all = true }
@@ -188,7 +191,7 @@ class Store(
     }
 
     override suspend fun replaceChat(chat: GetChatResult, newest: Message?, justOne: Boolean) = write<Unit> {
-        val now = chat.chat ?: return@write
+        val now = chat.chat ?: return@write; val before = tables.chat(now.id)?.newest
         chat.user?.let { put(it) }; put(now)
         val first = chat.messages.minOfOrNull { it.id }; val from = first ?: newest?.id ?: 0
         replaceMessages(now.id, from, Long.MAX_VALUE, (chat.messages + listOfNotNull(newest)).map { it.unsure() }, whole = true); removeBefore(now.id, from, newest?.id ?: 0)
@@ -197,6 +200,7 @@ class Store(
         commit.chat(now.id).all = true; commit.elsewhere += now.id to 0; restart(now.id, at)
         tables.put(PositionRow(2, now.id, at))
         chat.dialog?.let { put(it.copy(chat_id = now.id), at) }
+        found(now.id, before)
     }
 
     override suspend fun replaceSpace(space: Space) = write { put(space); tables.put(PositionRow(1, space.id, (space.seq ?: 0).toLong())) }
@@ -360,6 +364,11 @@ class Store(
 
     /** Of messages that aren't kept or not kept level: something happened to these. See [Commit.elsewhere]. */
     internal val elsewhere: Flow<Set<Pair<Long, Long>>> = commits.filter { it.elsewhere.isNotEmpty() }.map { it.elsewhere }
+
+    /** See [Commit.fresh]. Whoever takes these may take their time: nobody waits for them. */
+    internal val fresh: Flow<List<Message>> = commits.filter { it.fresh.isNotEmpty() }.map { it.fresh.toList() }.buffer(Channel.UNLIMITED)
+    /** Messages that went, by chat. */
+    internal val removed: Flow<Map<Long, Set<Long>>> = commits.map { it.chats.mapValues { (_, change) -> change.messages.filterValues { line -> line == null }.keys.toSet() }.filterValues { ids -> ids.isNotEmpty() } }.filter { it.isNotEmpty() }.buffer(Channel.UNLIMITED)
 
     internal suspend fun messages(chat: Long, ids: Set<Long>): Map<Long, Message> = whileOpen { tables.messages(chat, ids) }.associate { it.id to Message.ADAPTER.decode(it.content) }
 

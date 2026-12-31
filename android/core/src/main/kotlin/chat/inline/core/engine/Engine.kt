@@ -35,7 +35,7 @@ class Engine(
     val stranger: StateFlow<Boolean> get() = connection.stranger
 
     private val _passing = MutableSharedFlow<Update>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    /** What is true only for a moment and never stored: who is typing, and who is here. And what the screens need to hear at once, although it is kept as well or can be asked for: what an agent does, what is pinned, which messages are meant for the person, and what came of a button. */
+    /** What is true only for a moment and never stored: who is typing, and who is here. And what the screens need to hear at once, although it is kept as well or can be asked for: what an agent does, what is pinned, which messages are meant for the person, who reacted, how the person set things, and what came of a button. */
     val passing: SharedFlow<Update> = _passing.asSharedFlow()
 
     /** Works until it is cancelled, or until the server ends the session ([Link.Refused]). */
@@ -53,7 +53,7 @@ class Engine(
                         Connection.Event.Opened -> sync.opened()
                         is Connection.Event.Pushed -> {
                             val (passing, changes) = event.updates.partition { it.update_compose_action != null || it.update_user_status != null }
-                            for (update in event.updates) if (update.update_compose_action != null || update.update_user_status != null || update.agent_session_state != null || update.pinned_messages != null || update.message_action_answered != null || update.unread_activity != null) _passing.tryEmit(update)
+                            for (update in event.updates) if (update.update_compose_action != null || update.update_user_status != null || update.agent_session_state != null || update.pinned_messages != null || update.message_action_answered != null || update.unread_activity != null || update.update_reaction != null || update.update_user_settings != null) _passing.tryEmit(update)
                             if (changes.isNotEmpty()) sync.pushed(changes)
                         }
                         is Connection.Event.Needed -> sync.need(event.chat, event.changed)
@@ -92,6 +92,9 @@ class Engine(
     /** Someone wants this chat: reads it if it isn't kept level yet, such as one opened from a link. With [changed], also what is new in it: something happened there that we didn't hear of. */
     fun need(chat: Long, changed: Boolean = false) { connection.events.trySend(Connection.Event.Needed(chat, changed)) }
 
+    /** Asks for a sign of life now. The phone was asleep, and a connection can have ended meanwhile without anyone saying so. */
+    fun check() = connection.check()
+
     private companion object { const val START_OVER_AFTER = 30_000L }
 }
 
@@ -106,7 +109,11 @@ enum class Link {
 }
 
 /** What the phone tells the engine. [network] is the current network's own number, or null without one. */
-data class Conditions(val network: Long?, val visible: Boolean, /** Nobody looks at the app, but something is to be sent. */ val busy: Boolean = false) { val wanted get() = visible || busy }
+data class Conditions(val network: Long?, val visible: Boolean, /** Nobody looks at the app, but something is to be sent or brought. */ val busy: Boolean = false, /** Nobody looks at the app, and nothing else would say when something comes. */ val staying: Boolean = false) {
+    val wanted get() = visible || busy || staying
+    /** Someone waits for what the connection brings. */
+    val hurry get() = visible || busy
+}
 
 /** A call that came to nothing. */
 sealed class CallFailed(message: String) : Exception(message)

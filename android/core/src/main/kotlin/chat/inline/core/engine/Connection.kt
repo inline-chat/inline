@@ -118,9 +118,11 @@ class Connection(
     private suspend fun attempt(network: Long): End = coroutineScope {
         val end = CompletableDeferred<End>()
         launch {
-            var left: Long? = null
+            var left: Long? = null; var hurry = conditions.value.hurry
             conditions.collectLatest {
                 if (it.network != network) end.complete(End.NetworkChanged)
+                // Until now it was looked after only now and then.
+                if (it.hurry && !hurry && left == null) checkNow.trySend(Unit); hurry = it.hurry
                 if (it.wanted) {
                     // While the phone sleeps no delay goes on, so one that was left hours ago can seem to be there still.
                     val away = clock() - (left ?: return@collectLatest); left = null
@@ -186,7 +188,7 @@ class Connection(
 
     /** Waits for the next check, then asks for a sign of life. Anything that arrives counts, not only the answer. */
     private suspend fun alive(pipe: Pipe, heard: Heard): Boolean {
-        var hurry = withTimeoutOrNull(PING_EVERY) { checkNow.receive() } != null
+        var hurry = withTimeoutOrNull(if (conditions.value.hurry) PING_EVERY else PING_SELDOM) { checkNow.receive() } != null
         while (true) {
             val before = heard.count
             if (!pipe.send(ClientMessage(id = nextId(), seq = sent.incrementAndGet(), ping = Ping(random.nextLong(Long.MAX_VALUE))))) return false
@@ -243,6 +245,9 @@ class Connection(
         return result
     }
 
+    /** Asks for a sign of life now. */
+    fun check() { checkNow.trySend(Unit) }
+
     /** Seconds since 2025 and a count, always rising, also when the clock goes back. */
     @Synchronized private fun nextId(): Long {
         val now = (clock() / 1000 - 1_735_689_600) shl 32
@@ -253,6 +258,8 @@ class Connection(
     private companion object {
         const val PATIENCE = 10_000L
         const val PING_EVERY = 10_000L
+        /** While nobody looks. Each one wakes the phone's radio. Well within the time after which the server gives up on a silent one. */
+        const val PING_SELDOM = 240_000L
         const val STAY_AFTER_LEAVING = 30_000L
         const val GOOD_CONNECTION = 20_000L
         const val LONG_ANSWER = 30_000L

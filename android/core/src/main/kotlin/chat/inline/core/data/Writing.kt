@@ -27,6 +27,8 @@ class Commit {
     val chats = HashMap<Long, ChatChange>()
     /** Messages that changed or went and aren't stored, by chat. A copy that someone still has is out of date. 0: it can be any of the chat. */
     val elsewhere = HashSet<Pair<Long, Long>>()
+    /** Messages of others that weren't here before and count as unread. Not those that were read as a page of what is older. */
+    val fresh = ArrayList<Message>()
     fun chat(id: Long) = chats.getOrPut(id, ::ChatChange)
 }
 
@@ -137,14 +139,21 @@ internal class Writing(private val tables: Tables, private val me: Long, private
         for (id in tables.spaces()) if (id !in spaces) removeSpace(id)
     }
 
-    /** A chat as the server's list has it: all we know of its [messages] is the newest one. */
-    suspend fun begin(chat: Chat, messages: List<Message>) {
-        val newest = chat.last_msg_id
+    /** A chat as the server's list has it: all we know of its [messages] is the newest one. [first]: nothing was here before, so nothing in it is news. */
+    suspend fun begin(chat: Chat, messages: List<Message>, first: Boolean = false) {
+        val newest = chat.last_msg_id; val before = tables.chat(chat.id)?.newest
         tables.put(PositionRow(2, chat.id, (chat.seq ?: 0).toLong())); put(chat)
         replaceMessages(chat.id, newest ?: 0, Long.MAX_VALUE, messages.map { it.unsure() }, whole = false); newest?.let { removeBefore(chat.id, it) }
         // There can be others after it, such as what was said in a call. The list says nothing of those.
         hold(chat.id) { it.with(newest = newest, heldFrom = null) }
         commit.chat(chat.id).all = true; commit.elsewhere += chat.id to 0; restart(chat.id, (chat.seq ?: 0).toLong())
+        if (!first) found(chat.id, before)
+    }
+
+    /** The chat was read as a whole, and nobody said which of its messages are new. Its newest one is, if it is after the one that was the newest [before]. */
+    suspend fun found(chat: Long, before: Long?) {
+        val newest = tables.chat(chat)?.newest?.takeIf { it > (before ?: 0) } ?: return
+        tables.message(chat, newest)?.let { Message.ADAPTER.decode(it.content) }?.takeIf { it.counts }?.let { commit.fresh += it }
     }
 
     private suspend fun position(chat: Long): Long? = tables.position(2, chat)
@@ -213,13 +222,14 @@ internal class Writing(private val tables: Tables, private val me: Long, private
      * reactions and attachments. With [current] those are right even if the message was edited since, because what
      * changed about them later is made once more after this. Who has seen to it is said only where it is asked for.
      */
-    suspend fun put(message: Message, whole: Boolean, current: Boolean = false) {
+    suspend fun put(message: Message, whole: Boolean, current: Boolean = false, fresh: Boolean = false) {
         val row = tables.message(message.chat_id, message.id); val stored = row?.let { Message.ADAPTER.decode(it.content) }
         // Two answers can cross on their way. The later version stays.
         if (stored != null && (stored.rev ?: 0) > (message.rev ?: 0)) {
             if (current) write(stored.copy(reactions = message.reactions, attachments = message.attachments).with(message.keeping(stored).states).keeping(null), row.random, row)
             return
         }
+        if (fresh && row == null && message.counts) commit.fresh += message
         val sentAs = tables.sentAs(message.chat_id, message.id)
         if (sentAs != null) { tables.removeOutgoing(sentAs); commit.chat(message.chat_id).outgoing = true }
         write((if (whole || stored == null) message else message.copy(reactions = stored.reactions, attachments = stored.attachments)).keeping(stored), row?.random ?: sentAs, row)
@@ -280,7 +290,7 @@ internal class Writing(private val tables: Tables, private val me: Long, private
 
     /** What a change does to a message as such. Done twice it is the same as once. */
     private suspend fun change(update: Update, whole: Boolean) {
-        update.new_message?.message?.let { put(it, whole) }
+        update.new_message?.message?.let { put(it, whole, fresh = true) }
         update.edit_message?.message?.let { if (tables.message(it.chat_id, it.id) != null) put(it, whole) else commit.elsewhere += it.chat_id to it.id }
         update.update_reaction?.reaction?.let { new ->
             change(new.chat_id, new.message_id) { it.copy(reactions = MessageReactions((it.reactions?.reactions.orEmpty().filterNot { old -> old.user_id == new.user_id && old.emoji == new.emoji }) + new)) }
