@@ -119,7 +119,8 @@ const holdToOpen = (event: TouchEvent): void => {
   const finish = (end: Event) => {
     cancel()
     if (opened && end.type === "touchend" && end.cancelable) end.preventDefault()
-    suppress("")
+    // A picture keeps it, having nothing to select: Safari drops the tap on one whose style changes as the finger lifts.
+    if (target.localName !== "img") suppress("")
     disposeAll(disposers)
   }
   const disposers = [

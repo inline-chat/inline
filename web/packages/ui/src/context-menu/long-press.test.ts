@@ -115,6 +115,15 @@ describe("a long press on iPhone and iPad", () => {
     expect(onLink).toHaveBeenCalledWith("-webkit-touch-callout", "none")
   })
 
+  test("a picture keeps them off: Safari drops the tap on one whose style changes as the finger lifts", () => {
+    const picture = h("img", {})
+    row.append(picture)
+    const set = vi.spyOn(picture.style, "setProperty")
+    down(picture)
+    touch(picture, "touchend")
+    expect(set.mock.calls).toEqual([["-webkit-touch-callout", "none"], ["-webkit-user-select", "none"]])
+  })
+
   test("a region that declines leaves the touch to the browser", () => {
     open = false
     down(row)
