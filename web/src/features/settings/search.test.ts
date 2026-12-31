@@ -86,6 +86,11 @@ describe("search", () => {
     for (const words of ["turn on notifications", "turn off notifications", "disable notifications", "notifications blocked"]) expect(ids(words)).toEqual(["showNotifications"])
   })
 
+  it("finds the message style by what it looks like", () => {
+    for (const words of ["message style", "bubbles", "minimal", "compact messages"]) expect(ids(words)[0], words).toBe("messageStyle")
+    expect(ids("layout")).toEqual(expect.arrayContaining(["messageStyle", "centeredChats"]))
+  })
+
   it("names the pages that have results, in list order", () => {
     const results = searchSettings("badge", index)
     expect(pagesWithResults(results, SETTINGS_PAGES)).toEqual(["appearance", "notifications"])
