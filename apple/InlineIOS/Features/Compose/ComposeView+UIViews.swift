@@ -1,3 +1,4 @@
+import InlineKit
 import InlineProtocol
 import UIKit
 
@@ -231,7 +232,7 @@ extension ComposeView {
     let afterTurn = UIDeferredMenuElement.uncached { [weak self] done in
       guard let self, let agent = agentToWaitFor() else { return done([]) }
       done([UIAction(
-        title: String(localized: "Send after this turn"),
+        title: AgentQueuedSend.title(for: agent),
         image: UIImage(systemName: "clock"),
         handler: { [weak self] _ in self?.sendMessage(afterTurnOf: agent) }
       )])
