@@ -13,6 +13,8 @@ export const minimal = stylex.defineConsts({
   avatarGap: "8px",
   /** The text's widest, unless the list is a centered column (`--message-widest` in `TimelineView`). */
   widest: "var(--message-widest, 600px)",
+  /** The text's room in this pane, without the centered column. */
+  room: "calc(100cqi - 90px)",
   /** What your own message leaves free at the end, for the sign of its sending. */
   signRoom: "18px",
   /** From the hover box to the row's sides, and its corners. */
@@ -57,7 +59,7 @@ export const minimal = stylex.defineConsts({
   replyGap: "4px",
   replyHeight: "40px",
   /** A reply's line is this wide at least, where there is room. */
-  replyWidth: "min(260px, 100cqi - 90px)",
+  replyWidth: "260px",
   pictureGap: "4px",
   fileGap: "8px",
   pictureOverWords: "10px",
