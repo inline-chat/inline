@@ -6,7 +6,7 @@
  * fetched.
  *
  * Query parameters set the starting state for screenshots:
- *   lab-content.html?appearance=dark&theme=pink&dir=rtl&own=1 (own: every row is the viewer's own message)
+ *   lab-content.html?appearance=dark&theme=pink&dir=rtl&own=1&style=minimal (own: every row is the viewer's own message)
  *
  * Controls for automation: `globalThis.__contentLabControl`.
  */
@@ -48,6 +48,8 @@ if (startAppearance === "light" || startAppearance === "dark" || startAppearance
 const startTheme = params.get("theme")
 if (startTheme && (THEME_IDS as readonly string[]).includes(startTheme)) appearance.setTheme(startTheme as ThemeId)
 document.documentElement.dir = params.get("dir") === "rtl" ? "rtl" : "ltr"
+
+const minimal = params.get("style") === "minimal"
 
 const lab = new ContentLab({ own: params.get("own") === "1" })
 const times = createMessageTimes(createTimeFormatter())
@@ -94,10 +96,12 @@ Object.assign(globalThis, {
 // Rows
 
 const contexts = new WeakMap<ContentEnv, MessageRowContext>()
-const contextFor = (env: ContentEnv): MessageRowContext => {
-  let context = contexts.get(env)
+const contextFor = (given: ContentEnv): MessageRowContext => {
+  let context = contexts.get(given)
   if (!context) {
+    const env = minimal ? { ...given, layout: { ...given.layout, minimal } } : given
     context = {
+      minimal,
       times,
       isDM: false,
       handlers: env.handlers,
@@ -111,7 +115,7 @@ const contextFor = (env: ContentEnv): MessageRowContext => {
         (row) => planContent(row, lab.album(row.id)),
       ),
     }
-    contexts.set(env, context)
+    contexts.set(given, context)
   }
   return context
 }
@@ -120,7 +124,7 @@ function LabRow(props: { rowId: MessageRowId; title: string; reply?: ReplyPresen
   // The sender of the row's first version, built once per row (rows keep their ID).
   const sender = createMemo(() => {
     const initial = lab.row(props.rowId).peek()
-    const user = initial && !initial.out ? userById.get(initial.fromId) : undefined
+    const user = initial && (minimal || !initial.out) ? userById.get(initial.fromId) : undefined
     return user ? presentSender(user) : undefined
   })
   const via = createMemo(() => {

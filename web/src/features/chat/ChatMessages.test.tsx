@@ -54,7 +54,7 @@ afterEach(() => {
   expect(reports).toEqual([])
 })
 
-const renderItem = (extra: Pick<Partial<Parameters<typeof createRenderItem>[0]>, "content" | "translation"> = {}) =>
+const renderItem = (extra: Pick<Partial<Parameters<typeof createRenderItem>[0]>, "content" | "translation" | "minimal"> = {}) =>
   createRenderItem({
     ...extra,
     store: new ViewStore(),
@@ -77,6 +77,17 @@ describe("createRenderItem", () => {
     expect(element?.textContent).toContain("Hello, edited")
     update(() => item.set(messageItem("Hello, edited", false)))
     expect(mounted.container.querySelector("[data-message-row]")).toBe(element)
+  })
+
+  it("draws your own message without a bubble in the minimal style, nearer to a day row above it", () => {
+    const item = signal<TimelineItem>({ ...messageItem("Hello"), row: { ...row("Hello"), out: true } })
+    const render = renderItem({ minimal: true })
+    mounted = mount(() => render(() => item.get()))
+    const classes = () => mounted!.container.querySelector("[data-message-row]")!.className.split(" ")
+    expect(mounted.container.querySelector(".bubble, .outgoing")).toBeNull()
+    expect(classes()).toContain("rowFirst")
+    update(() => item.set({ ...messageItem("Hello"), startsDay: true }))
+    expect(classes()).toContain("rowFirstOfDay")
   })
 
   const photo = (id: string) => ({ kind: "photo", photo: { id, sizes: [{ type: "f", width: 1200, height: 800 }] } })

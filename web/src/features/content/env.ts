@@ -97,6 +97,8 @@ export type ContentNames = {
 export type ContentLayout = {
   /** Width for the content in CSS px (default 420, the bubble maximum). */
   readonly availableWidth?: number
+  /** For the minimal message style: no bubble around it, whoever sent it. */
+  readonly minimal?: boolean
   readonly locale?: string
 }
 

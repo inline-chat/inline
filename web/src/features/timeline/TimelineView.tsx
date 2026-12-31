@@ -273,7 +273,8 @@ const CHAT_COLUMN_WIDTH = "850px"
 
 const styles = stylex.create({
   // The space beside the column. Each use resolves the percentage against its own containing block, all as wide as the list.
-  centered: { "--timeline-column-inset": `max(0px, (100% - ${CHAT_COLUMN_WIDTH}) / 2)` },
+  // In it the minimal message style lets words go as wide as they can (`message/minimal.stylex.ts`), as the Mac does.
+  centered: { "--timeline-column-inset": `max(0px, (100% - ${CHAT_COLUMN_WIDTH}) / 2)`, "--message-widest": "100%" },
   root: {
     position: "relative",
     isolation: "isolate",
