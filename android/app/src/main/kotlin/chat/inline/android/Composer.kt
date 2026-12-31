@@ -238,10 +238,14 @@ data class Named(val from: Int, val length: Int, val person: Long)
 @Composable
 internal fun rememberWriting(chat: Long, inline: Core.State.SignedIn): Writing {
     val all = inline.writing
-    return rememberSaveable(chat, saver = Writing.saver { all[chat] }) { all[chat]?.apply { anew() } ?: Writing(inline.drafts.all.value[chat] ?: "", inline.drafts.names(chat)) }.also { new ->
-        // What lies on the disk comes a moment later, and only once.
-        if (all.put(chat, new) !== new) inline.lasting.launch { val (voice, files) = withContext(Dispatchers.IO) { inline.drafts.voice(chat, inline.core.recorder.folder) to inline.drafts.files(chat, inline.core.attach) }; if (new.spoken == null) new.spoken = voice; new.picked.addAll(0, files); new.whole = true }
+    val writing = rememberSaveable(chat, saver = Writing.saver { all[chat] }) { all[chat]?.apply { anew() } ?: Writing(inline.drafts.all.value[chat] ?: "", inline.drafts.names(chat)) }.also { all[chat] = it }
+    // What lies on the disk comes a moment later, and only once.
+    LaunchedEffect(writing) {
+        if (writing.whole) return@LaunchedEffect
+        val (voice, files) = withContext(Dispatchers.IO) { inline.drafts.voice(chat, inline.core.recorder.folder) to inline.drafts.files(chat, inline.core.attach) }
+        if (!writing.whole) { writing.whole = true; if (writing.spoken == null) writing.spoken = voice; writing.picked.addAll(0, files) }
     }
+    return writing
 }
 
 /** Milliseconds between two taps that are one double tap. */

@@ -149,11 +149,11 @@
     <string name="thread_not_found">You don’t have a thread with that name.</string>
     <!-- Data and storage -->
     <string name="data">Data and storage</string>
-    <string name="loads">Load files by themselves</string>
+    <string name="loads">Automatic download</string>
     <string name="loads_always">On every network</string>
     <string name="loads_free">Only on Wi-Fi</string>
     <string name="loads_never">Never</string>
-    <string name="loads_under">Videos up to 25 MB, and files up to 10 MB. On mobile data it’s less, and hardly anything abroad. Photos always load, and voice messages do unless you choose Never.</string>
+    <string name="loads_under">Videos up to 25 MB, and files up to 10 MB. Less on mobile data, and almost nothing when roaming. Photos always load, and voice messages do unless you choose Never.</string>
     <string name="stored">Photos and files</string>
     <string name="stored_under">They load again from Inline when you look at them.</string>
     <string name="clear_stored">Clear</string>
@@ -166,6 +166,8 @@
     <string name="join_under">Everyone in it can see that you’re there.</string>
     <string name="join">Join</string>
     <string name="joined">You’re in %1$s now.</string>
+    <!-- A link to a space that is gone, isn't open to everyone, or whose invitation is over. -->
+    <string name="join_refused">This link doesn’t let you in. Ask for a new one.</string>
     <!-- Spaces -->
     <string name="space">Space</string>
     <string name="about_space">About this space</string>

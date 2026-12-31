@@ -5,6 +5,7 @@ import chat.inline.core.Push
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -46,4 +47,10 @@ class TalksTest {
         said(1); talks.put(talks[1]!!); talks.keepOnly(emptySet()); assertEquals(listOf("m1"), shown(), "Android didn't say yet that it is there"); now += 3_000; talks.keepOnly(emptySet()); said(2); assertEquals(listOf("m2"), shown())
         val old = Talks.Talk(4).apply { words += Talks.Word(7, 2, "Bob", "m7", now); newest = 7 }; talks.restore(old); assertNull(said(7, chat = 4)); said(8, chat = 4); assertEquals(listOf("m7", "m8"), shown(4))
     }
+
+    @Test fun `what comes after an answer goes away when it is read elsewhere`() {
+        said(1); talks.answered(1, "yes", 5); now += 6_000; said(2); said(3)
+        assertFalse(talks.read(1, 1)); assertTrue(talks.read(1, 3)); assertNull(talks[1])
+    }
+    @Test fun `what was read in the app isn't told when its push comes late`() { talks.looking = 1; talks.looking = null; talks.read(1, 4); assertNull(said(4)); assertNotNull(said(5)) }
 }

@@ -20,6 +20,7 @@ import chat.inline.core.Parcel
 import chat.inline.protocol.MessageMedia
 import chat.inline.protocol.MessageVoice
 import chat.inline.protocol.Voice
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,8 +80,8 @@ class Recorder(private val context: Context, private val work: CoroutineScope, /
         if (_live.value != null) return null
         hush(); audio.requestAudioFocus(alone); val live = Live(into, done); _live.value = live
         live.clock = work.launch(Dispatchers.Main) {
-            val began = try { withContext(order) { begin(live) } } catch (trouble: Exception) {
-                if (trouble !is IOException && trouble !is RuntimeException || !isActive) throw trouble
+            val began = try { withContext(order) { begin(live) } } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) {
+                // Also when it was ended meanwhile: nobody waits for this then.
                 Log.w("Inline", "recording: ${trouble.javaClass.simpleName}"); if (_live.value === live) { over(); failed() }; return@launch
             }
             while (isActive) {

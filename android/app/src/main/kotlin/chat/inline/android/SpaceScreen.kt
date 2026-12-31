@@ -22,6 +22,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -74,8 +76,9 @@ fun SpaceScreen(inline: Core.State.SignedIn, space: Long, way: Way) {
                 Avatar(one.face(), 92.dp, Modifier.padding(top = 4.dp, bottom = 12.dp)); Text(one.name, Modifier.padding(horizontal = 24.dp).semantics { heading() }, Type.title.copy(fontSize = 22.sp), align = TextAlign.Center, lines = 3)
                 Text(listOfNotNull(one.handle?.ifBlank { null }?.takeIf { one.is_public == true }?.let { "@$it" }, mates?.let { words.count(R.plurals.members, it.size) }).joinToString(" · ").ifEmpty { words[R.string.space] }, style = Type.small, color = Inline.colors.quiet)
             } }
-            item { Card(Modifier.padding(bottom = 18.dp)) {
-                val address = one.handle?.ifBlank { null }?.takeIf { one.is_public == true }?.let { "https://inline.chat/s/$it" }
+            // Into one that isn't public, only those who look after it can invite.
+            val invites = one.is_public == true || role == Role.OWNER || role == Role.ADMIN; val address = one.handle?.ifBlank { null }?.takeIf { one.is_public == true }?.let { "https://inline.chat/s/$it" }
+            if (invites) item { Card(Modifier.padding(bottom = 18.dp)) {
                 CardRow(words[R.string.invite_people], icon = { Icon(Icons.Plus, null, color = Inline.colors.accent) }, color = Inline.colors.accent, last = address == null, onTap = { way.go(Place.Invite(space)) })
                 if (address != null) CardRow(words[R.string.copy_link], icon = { Icon(Icons.Link, null, color = Inline.colors.accent) }, last = true, onTap = { copy(context, address); if (android.os.Build.VERSION.SDK_INT < 33) inline.act { inline.core.notices.show(words[R.string.copied]) } })
             } }
@@ -101,10 +104,12 @@ fun SpaceScreen(inline: Core.State.SignedIn, space: Long, way: Way) {
 fun NewSpaceScreen(inline: Core.State.SignedIn, way: Way) {
     val words = LocalWords.current; val scope = rememberCoroutineScope(); var name by rememberSaveable { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }
     fun make() { val title = name.trim(); if (title.isEmpty() || busy) return; busy = true; scope.launch { try { inline.soon { val made = createSpace(title); inline.lists.space.value = made.id; way.home(); way.go(Place.Invite(made.id)) } } finally { busy = false } } }
+    // Nothing else can be done here first. Not again when the page is turned, with the name in it.
+    val focuser = remember { FocusRequester() }; LaunchedEffect(Unit) { if (name.isEmpty()) focuser.requestFocus() }
     Screen(background = Inline.colors.ground, bar = { TitleBar(words[R.string.new_space], words[R.string.back], way::back) }) { room ->
         Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(room).padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
             Avatar(Face.space(name.trim().ifEmpty { " " }, null), 92.dp, Modifier.padding(top = 4.dp))
-            FormField(name, { name = it.take(100) }, words[R.string.space_name], Modifier.fillMaxWidth(), keyboard = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Done), onDone = { make() })
+            FormField(name, { name = it.take(100) }, words[R.string.space_name], Modifier.focusRequester(focuser), keyboard = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Done), onDone = { make() })
             Text(words[R.string.new_space_under], style = Type.small, color = Inline.colors.quiet, align = TextAlign.Center)
             MainButton(words[R.string.create], Modifier.fillMaxWidth(), enabled = name.isNotBlank(), busy = busy) { make() }
         }

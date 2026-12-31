@@ -1,5 +1,6 @@
 package chat.inline.android
 
+import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import android.util.Log
@@ -62,10 +63,11 @@ class Google(private val context: Application) {
         // Google may have given the phone another number since. It tells the service below.
         try { FirebaseMessaging.getInstance().register() } catch (trouble: RuntimeException) { Log.w("Inline", "push: ${trouble.javaClass.simpleName}") }
         // Some phones have Google's app and it doesn't answer.
-        launch { account.link.first { it == Link.Online }; delay(PATIENCE); if (installation.value == null) _way.value = Way.Off }
+        launch { account.link.first { it == Link.Online }; delay(PATIENCE); if (installation.value == null) { kept.edit { putBoolean("refused", true) }; _way.value = Way.Off } }
         installation.filterNotNull().collectLatest { now ->
             val told = "$now ${key.name}"
-            while (kept.getString("told", null) != told || System.currentTimeMillis() - kept.getLong("when", 0) !in 0..MONTH) {
+            // Now and then also without a reason: the server forgets a phone that Google called gone, and nobody tells the phone.
+            while (kept.getString("told", null) != told || System.currentTimeMillis() - kept.getLong("when", 0) !in 0..DAY) {
                 account.link.first { it == Link.Online }
                 try { account.register(now, key); kept.edit { putString("told", told); putLong("when", System.currentTimeMillis()); remove("refused") } } catch (no: CallFailed) {
                     // It can't, or it doesn't know how yet. The next start of the app asks again.
@@ -83,10 +85,11 @@ class Google(private val context: Application) {
     /** The account leaves, and nothing may come for it any more. The server stops by itself when the session ends. */
     fun leave() { if (project.size != 4 || kept.all.isEmpty()) return; kept.edit { clear() }; installation.value = null; _way.value = Way.Asking; try { FirebaseMessaging.getInstance().unregister() } catch (trouble: RuntimeException) { Log.w("Inline", "push: ${trouble.javaClass.simpleName}") } }
 
-    private companion object { const val DAY = 24 * 3_600_000L; const val MONTH = 30 * DAY; const val PATIENCE = 60_000L }
+    private companion object { const val DAY = 24 * 3_600_000L; const val PATIENCE = 60_000L }
 }
 
-/** Google starts this when something comes, also when the app isn't running. */
+/** Google starts this when something comes, also when the app isn't running. The phone's number there is its installation, and not the older token. */
+@SuppressLint("MissingFirebaseInstanceTokenRefresh")
 class FromGoogle : FirebaseMessagingService() {
     private val core get() = (application as InlineApp).core
     override fun onRegistered(id: String) = core.google.registered(id)

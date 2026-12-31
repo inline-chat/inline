@@ -132,7 +132,11 @@ class Attach(private val context: Context) {
             var made = false
             try { made = studio.withPermit { val job = currentCoroutineContext()[Job]!!; Shrink(original, to, if (one.how == Picked.How.Camera) Shrink.Camera else Shrink.Other, { job.isActive }) { part -> if (part - (one.part ?: -1f) > 0.01f) one.part = part }.run() != null }; if (made) file = to } finally { if (!made) to.delete(); one.part = null }
         }
-        return try { made(one, file, words) } finally { if (file != original) original.delete() }
+        if (file == original) return made(one, original, words)
+        // Whoever asked takes the original away once something else goes in its place.
+        var ready: Parcel? = null
+        try { ready = made(one, file, words) } finally { if (ready == null) file.delete() }
+        return ready ?: made(one, original, words)
     }
 
     /** A picture of it for the one who picked it. */

@@ -76,6 +76,12 @@ class TogetherTest {
         assertEquals(1, forwards()); wait(120); assertEquals(2, texts(11).size); assertTrue(lines(11).lines.all { it.sending == null }); assertTrue(problems.isEmpty(), problems.toString())
     }
 
+    @Test fun `they go to several chats, or to none when they can't be had`() = world {
+        for (chat in 11L..13) server.chat(chat, "Other $chat"); val one = server.post(TEAM, BOB, "one"); start(); wait()
+        account.forward(TEAM, listOf(one.id), listOf(11, 12)); wait(); assertEquals(listOf("one"), texts(11)); assertEquals(listOf("one"), texts(12)); assertEquals(2, forwards())
+        assertFailsWith<Gone> { account.forward(TEAM, listOf(9_999), listOf(12, 13)) }; wait(); assertEquals(listOf("one"), texts(12)); assertEquals(emptyList<String>(), texts(13))
+    }
+
     @Test fun `what goes on waits for a connection, behind the words, also when the app is ended`() = world {
         server.chat(11, "Other"); val first = server.post(TEAM, BOB, "one"); val second = server.post(TEAM, BOB, "two"); watched(); away()
         account.send(11, "look", onward = Account.From(TEAM, listOf(first.id, second.id))); wait(90)

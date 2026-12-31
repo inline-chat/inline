@@ -76,7 +76,8 @@ class Bell(private val context: Application, private val scope: CoroutineScope, 
 
     /** The person looks at this chat, so nothing has to be said of it. */
     @Synchronized fun looking(chat: Long) { restore(); talks.looking = chat; forget(chat) }
-    @Synchronized fun left(chat: Long) { if (talks.looking == chat) talks.looking = null }
+    /** They have read it [upTo] a message, whose push can still be on its way. */
+    @Synchronized fun left(chat: Long, upTo: Long) { if (talks.looking == chat) talks.looking = null; if (upTo > 0) talks.read(chat, upTo) }
     @Synchronized fun forget(chat: Long) { talks.forget(chat); late.remove(chat); active()?.forEach { if (it.tag == tag(chat) || it.tag == toldTag(chat)) manager.cancel(it.tag, it.id) }; around() }
     /** Up to where chats were read, here or on another device. */
     @Synchronized fun read(upTo: Map<Long, Long>) { restore(); for ((chat, message) in upTo) if (talks.read(chat, message)) show(chat, null) }
@@ -105,7 +106,7 @@ class Bell(private val context: Application, private val scope: CoroutineScope, 
     /** What a notification of ours says. */
     private fun old(it: Notification): Talks.Talk? {
         val about = it.extras.getBundle(OURS) ?: return null; val talk = Talks.Talk(about.getLong("chat"))
-        talk.title = about.getString("title"); talk.emoji = about.getString("emoji"); talk.urgent = about.getBoolean("urgent"); talk.loud = about.getBoolean("loud"); talk.answered = about.getBoolean("answered"); talk.newest = about.getLong("newest")
+        talk.title = about.getString("title"); talk.emoji = about.getString("emoji"); talk.urgent = about.getBoolean("urgent"); talk.loud = about.getBoolean("loud"); talk.answered = about.getLong("answered"); talk.newest = about.getLong("newest")
         @Suppress("DEPRECATION") val all = Notification.MessagingStyle.Message.getMessagesFromBundleArray(it.extras.getParcelableArray(Notification.EXTRA_MESSAGES))
         all.mapTo(talk.words) { word -> Talks.Word(word.extras.getLong("id"), word.extras.getLong("from"), word.senderPerson?.name?.toString().orEmpty(), word.text?.toString().orEmpty(), word.timestamp) }
         return talk.takeIf { it.chat != 0L && it.words.isNotEmpty() }
@@ -154,7 +155,7 @@ class Bell(private val context: Application, private val scope: CoroutineScope, 
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(hidden(talk.words.count { it.message > 0 }))
             .addAction(Notification.Action.Builder(null, words[R.string.reply], doing(Answers.REPLY, talk, open = true)).addRemoteInput(RemoteInput.Builder(Answers.TEXT).setLabel(words[R.string.message]).build()).setAllowGeneratedReplies(true).setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY).build())
             .addAction(Notification.Action.Builder(null, words[R.string.mark_as_read], doing(Answers.READ, talk, open = false)).setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ).build())
-            .addExtras(Bundle().apply { putBundle(OURS, Bundle().apply { putLong("chat", talk.chat); putString("title", talk.title); putString("emoji", talk.emoji); putBoolean("urgent", talk.urgent); putBoolean("loud", talk.loud); putBoolean("answered", talk.answered); putLong("newest", talk.newest) }) }).build()
+            .addExtras(Bundle().apply { putBundle(OURS, Bundle().apply { putLong("chat", talk.chat); putString("title", talk.title); putString("emoji", talk.emoji); putBoolean("urgent", talk.urgent); putBoolean("loud", talk.loud); putLong("answered", talk.answered); putLong("newest", talk.newest) }) }).build()
     }
 
     private fun hidden(count: Int) = Notification.Builder(context, channel(LOUD)).setSmallIcon(R.drawable.notification).setColor(COLOR).setContentTitle(words.value[R.string.app_name]).setContentText(words.value.count(R.plurals.new_messages_count, count)).build()

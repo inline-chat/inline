@@ -164,7 +164,7 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
     LaunchedEffect(chat) { account.watch(chat) }
 
     val list = remember(chat) { TimelineState() }; var seen by remember(chat) { mutableLongStateOf(0) }; var visible by remember { mutableStateOf(false) }
-    LifecycleResumeEffect(chat) { visible = true; core.bell.looking(chat); onPauseOrDispose { visible = false; core.bell.left(chat) } }
+    LifecycleResumeEffect(chat) { visible = true; core.bell.looking(chat); onPauseOrDispose { visible = false; core.bell.left(chat, listed?.dialog?.read_max_id ?: 0) } }
     val known = listed != null; val dialog by rememberUpdatedState(listed?.dialog)
     LaunchedEffect(visible, link, known) {
         if (!visible || !known || link != Link.Online) return@LaunchedEffect
@@ -332,7 +332,8 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
                             // The words come first, as on the iPhone. On a full phone all of it stays where it is, and whoever wrote it hears about it.
                             try { account.send(chat, text, out.reply, out.parcels, out.mentions, out.silent, out.forward?.let { Account.From(it.from, it.ids) }) } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { inline.lasting.launch { /* The page can be gone by now, and it left these words out of the draft. */ yield(); inline.drafts.set(chat, writing.draft(), writing.names()); core.notices.show(words[if (trouble is ConnectionLost) R.string.no_connection else R.string.refused]) }; throw trouble }
                             // It is on its way, so it isn't a draft any more, also when Android ends the app right now.
-                            inline.drafts.set(chat, ""); inline.drafts.files(chat, emptyList())
+                            // A voice message goes alone, and leaves what else is there.
+                            if (out.parcels.none { it.media.voice != null }) { inline.drafts.set(chat, ""); inline.drafts.files(chat, emptyList()) }
                         }
                         else inline.act { try { edit(chat, edited.id, text, Source.kept(edited, text)) } catch (failed: CallFailed) { withContext(Dispatchers.Main) { writing.again(edited, text) }; throw failed } }
                     }
@@ -480,7 +481,7 @@ private fun choices(
             if (here) add(Choice(words[if (row.acks?.mine == true) R.string.unack else R.string.ack], Icons.Check, onTap = ack))
             if (here && chat?.chat?.parent_message_id == null) add(Choice(words[R.string.reply_in_thread], Icons.Thread) { thread(message) })
             if (here) add(Choice(words[R.string.forward], Icons.Forward) { core.handed = Handed(forward = Forward(chat?.id ?: message.chat_id, row.ids, words.preview(message))); way.go(Place.Pick) })
-            message.fwd_from?.takeIf { (it.from_message_id) != 0L && it.from_peer_id != null }?.let { from -> add(Choice(words[R.string.show_original], Icons.Next) { deeds.original(from) }) }
+            if (message.fwd_from?.from_peer_id != null) add(Choice(words[R.string.show_original], Icons.Next) { deeds.original(message) })
             copy?.let(::add)
             text?.let { add(Choice(words[R.string.select_text], Icons.Select) { select(it) }) }
             message.links().firstOrNull()?.let { add(Choice(words[R.string.copy_link], Icons.Link) { copy(context, it) }) }
