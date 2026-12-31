@@ -581,6 +581,29 @@ pub(crate) fn unlink_local_files(markdown: &str) -> String {
     out
 }
 
+/// The target of a link, and where the bracket that closes it is. A path can
+/// have brackets of its own, `/app/(group)/page.tsx`, and spaces within `<…>`.
+fn link_target(after: &str) -> Option<(&str, usize)> {
+    if let Some(inner) = after.strip_prefix('<') {
+        let end = inner
+            .find('>')
+            .filter(|end| inner[end + 1..].starts_with(')'))?;
+        let url = &inner[..end];
+        return (!url.contains('\n')).then_some((url, end + 2));
+    }
+    let mut open = 0;
+    for (at, character) in after.char_indices() {
+        match character {
+            '(' => open += 1,
+            ')' if open == 0 => return Some((&after[..at], at)),
+            ')' => open -= 1,
+            it if it.is_whitespace() => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `[label](https://…)` at the start of `rest`: the label, the URL and the
 /// bytes used. Web and mail links keep their URL. A link to a local file
 /// (`file://…` or a path, as agents cite the files they touched) is just its
@@ -593,9 +616,8 @@ fn link(rest: &str) -> Option<(&str, Option<&str>, usize)> {
         return None;
     }
     let after = &rest[close + 2..];
-    let end = after.find(')')?;
-    let url = &after[..end];
-    if url.is_empty() || url.contains(char::is_whitespace) {
+    let (url, end) = link_target(after)?;
+    if url.is_empty() {
         return None;
     }
     let used = close + 2 + end + 1;
@@ -694,6 +716,21 @@ mod tests {
              ```md\n[kept](file:///repo/a.md)\n```\n\
              [mail](mailto:a@b.c) [other](javascript:alert)"
         );
+    }
+
+    #[test]
+    fn a_link_ends_where_its_brackets_do() {
+        for answer in [
+            "In [page.tsx](/repo/app/(group)/page.tsx:12).",
+            "In [page.tsx](</repo/my app/page.tsx>).",
+        ] {
+            assert_eq!(inline(answer).text, "In page.tsx.");
+            assert_eq!(unlink_local_files(answer), "In page.tsx.");
+        }
+        // One that never ends is no link.
+        for answer in ["[a](/b (c", "[a](<b c", "[a](<b> c)"] {
+            assert_eq!(inline(answer).text, answer);
+        }
     }
 
     #[test]
