@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::bridge::v2::sign_in::Program;
-use inline_agent_bridge::TurnOutcome::{AuthenticationRequired, Completed};
+use inline_agent_bridge::TurnOutcome::{AuthenticationRequired, Completed, Interrupted};
 use inline_client::{FormFieldValue, FormValue};
 
 const GOES_ON: &str = "You were signed out and are signed in again.";
@@ -466,6 +466,47 @@ async fn a_turn_from_before_the_sign_in_goes_on_after_it() {
     assert!(texts(&bridge.harness)[2].starts_with(GOES_ON));
     assert_eq!(opened_modes(&bridge.harness).len(), opened + 1);
     assert_eq!(bridge.saying(OUT), None);
+}
+
+/// The same turn, with a message that waited for it. That one runs first, and
+/// whoever stops it, lets the thread go or is signed out again there has the
+/// refused turn stopped, let go or waiting too.
+#[tokio::test]
+async fn what_ends_the_next_turn_also_ends_the_refused_one() {
+    for ends in ["/stop", "/release", "signed out"] {
+        let bridge = signed_out(Program::Claude, CLAUDE, 9).await;
+        let card = bridge.says(OUT).await;
+        bridge.press(card, 1);
+        until(|| bridge.form(card).is_some()).await;
+        let again = typed(9, 801, "try again");
+        bridge.backend.push_event_batch(vec![again]);
+        until(|| texts(&bridge.harness).len() == 2).await;
+        turn_started(&bridge.harness, &input_id(2, 9, 801, "direct"));
+        let next = queued(802, "next", 1);
+        bridge.backend.push_event_batch(vec![next]);
+        until(|| state_of(&bridge.ledger, 802) == Some(InputState::Pending)).await;
+        bridge.submit(card, 1, "right#one");
+        until(|| bridge.ledger.signed_out(9).unwrap().is_none()).await;
+        *bridge.harness.session.last_words.lock().unwrap() = Some("Bye".to_owned());
+        finish(&bridge.harness, AuthenticationRequired);
+        until(|| texts(&bridge.harness).len() == 3).await;
+        assert_eq!(texts(&bridge.harness)[2], "next");
+        turn_started(&bridge.harness, &input_id(2, 9, 802, "direct"));
+        if ends == "signed out" {
+            finish(&bridge.harness, AuthenticationRequired);
+            until(|| bridge.ledger.signed_out(9).unwrap().is_some()).await;
+        } else if ends == "/stop" {
+            bridge.backend.push_event_batch(vec![command(803, ends)]);
+            until(|| !bridge.harness.session.stops.lock().unwrap().is_empty()).await;
+            finish(&bridge.harness, Interrupted);
+        } else {
+            *bridge.harness.session.last_words.lock().unwrap() = Some("Bye".to_owned());
+            bridge.backend.push_event_batch(vec![command(803, ends)]);
+            bridge.says("is released").await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(texts(&bridge.harness).len(), 3, "{ends}");
+    }
 }
 
 /// Stopped, it doesn't go on by itself, and the next message has the new

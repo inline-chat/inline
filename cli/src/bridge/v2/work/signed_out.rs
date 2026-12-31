@@ -57,6 +57,8 @@ impl Actor {
             return;
         };
         self.renderer.limit_told();
+        // The next sign-in goes on with that turn too.
+        self.refused_before = None;
         let here = self.chat_id == self.agent.dm_chat_id;
         let before = self.signed_out.take();
         let line = match &before {
@@ -248,6 +250,10 @@ impl Actor {
 
     /// Stop while it waits for the sign-in, whatever runs meanwhile.
     pub(super) fn stop_waiting_for_sign_in(&mut self) -> Option<String> {
+        // Signed in by now, it only waits for the turn that runs.
+        if let Some(refused) = &mut self.refused_before {
+            refused.stopped = true;
+        }
         let mut signed_out = self.signed_out.clone().filter(|it| !it.stopped)?;
         signed_out.stopped = true;
         self.save_signed_out(Some(signed_out));
@@ -269,6 +275,7 @@ impl Actor {
     /// The thread starts over or is let go: nothing goes on here after the
     /// sign-in.
     pub(super) async fn forget_signed_out(&mut self) {
+        self.refused_before = None;
         let Some(signed_out) = self.signed_out.take() else {
             return;
         };
