@@ -3,7 +3,8 @@
  * `searchAllMessages`), as request and answer like local search
  * (`search.ts`): subscribing runs it, the `remoteSearch` resource carries the
  * answer, and a replaced or released request never delivers. Its calls end
- * with it, so none is sent again on the next connection.
+ * with it, so none is sent again on the next connection. Names of chats are
+ * asked for any search: they end with the connection only.
  *
  * Read only: nothing is written to the replica. Message hits carry their
  * text and ranges (computed here with the local search's matcher, so they
@@ -61,7 +62,7 @@ type Running = {
 const ALL_MESSAGES_HITS = 20
 /** An all-chats search ends after this, with what it found. */
 const ALL_MESSAGES_LIMIT_MS = 30_000
-/** Chats that are not on this device: how many a search asks the names of, and how long it waits for them. */
+/** Chats that are not on this device: how many names are asked for at a time, and how long a search waits for them. */
 const CHAT_NAMES = 8
 const CHAT_NAMES_WAIT_MS = 1_500
 
@@ -297,22 +298,22 @@ export class HostRemoteSearch {
     })
   }
 
-  /** Ask for the names of the chats that are not on this device. One that takes too long is there for the next search. */
+  /** Ask for the names of the chats that are not on this device. One that takes too long, or longer than its search, is there for the next. */
   private async nameChats(chats: ReadonlyMap<ChatID, Peer | undefined>, running: Running) {
     if (!running.live) return
     const unknown = [...chats].filter(
       ([chatId, peer]) => !this.namedChats.has(chatId) && !chatOfHit(this.options.view, chatId, personOf(peer)),
     )
     if (unknown.length === 0) return
-    const names = unknown.slice(0, CHAT_NAMES).map(([chatId, peer]) => this.naming.get(chatId) ?? this.nameChat(chatId, peer))
-    for (const { call } of names) running.calls.add(call)
+    const names = unknown.flatMap(
+      ([chatId, peer]) => this.naming.get(chatId) ?? (this.naming.size < CHAT_NAMES ? this.nameChat(chatId, peer) : []),
+    )
     let timer: ReturnType<typeof setTimeout> | undefined
     const enough = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, CHAT_NAMES_WAIT_MS)
     })
     await Promise.race([Promise.all(names.map(({ done }) => done)), enough])
     clearTimeout(timer)
-    for (const { call } of names) running.calls.delete(call)
   }
 
   private nameChat(chatId: ChatID, peer: Peer | undefined) {

@@ -212,6 +212,34 @@ describe("searchAllMessages", () => {
     expect(hitsOf(mh).map((hit) => hit.chatTitle)).toEqual(["Old plans"])
   })
 
+  it("asks for a name once however often the search changes meanwhile, and another tab's search has it too", async () => {
+    const mh = await bootOld()
+    for (let id = 30n; id < 50n; id += 1n) mh.model.addChat({ id, title: `Plan ${id}`, participants: [2n] })
+    const found = (from: bigint) => Array.from({ length: 8 }, (_, at) => wireHit(from + BigInt(at), 1n))
+    pages(mh, [{ hits: found(30n) }])
+    mh.endpoint.takes = (input) => (input.oneofKind === "getChat" ? 400 : 0)
+    const before = count(mh, Method.GET_CHAT)
+    ask(mh, "umbrella", 6)
+    for (const query of ["umb", "umbre", "umbrel", "umbrella"]) {
+      ask(mh, query)
+      await mh.time.advance(90)
+    }
+    mh.ui.post({ kind: "unsubscribe", sub: 5 })
+    await mh.until(() => done(mh, 6), "the other tab", 1_000)
+    expect(hitsOf(mh, 6).map((hit) => hit.chatTitle)).toEqual(Array.from({ length: 8 }, (_, at) => `Plan ${30 + at}`))
+    expect(count(mh, Method.GET_CHAT)).toBe(before + 8)
+
+    // Never more than 8 at a time, so that messages have room.
+    let asked = 0
+    mh.endpoint.takes = (input) => (input.oneofKind === "getChat" ? ((asked += 1), 600_000) : 0)
+    for (const from of [38n, 42n]) {
+      pages(mh, [{ hits: found(from) }])
+      ask(mh, `umbrella ${from}`)
+      await mh.time.advance(100)
+    }
+    expect(asked).toBe(8)
+  })
+
   it("names a direct chat after the person, without a sender", async () => {
     const mh = await bootOld()
     const hit = wireHit(50n, 4n)
