@@ -23,7 +23,7 @@ import { rowKey, type ChatRow, type DialogRow, type RowKey, type SpaceRow, type 
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type Clock, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
 import { detectOS, type CommandRegistry, type Destination, type OpenIntent, type OS, type ScopeId } from "@inline/view"
-import { destinationChatId, threadPicture, type AccountSession, type ThreadPicture } from "@inline/view/features"
+import { destinationChatId, isOnline, threadPicture, type AccountSession, type ThreadPicture } from "@inline/view/features"
 import {
   QuickSearchModel,
   UsageStore,
@@ -273,10 +273,10 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     }),
   )
 
-  const connected = computed(() => session.coreResource.get()?.connection === "connected")
+  const online = computed(() => isOnline(session.coreResource.get()?.connection))
   disposers.push(
     effect(() => {
-      if (connected.get()) untracked(() => model.askServerAgain())
+      if (online.get()) untracked(() => model.askServerAgain())
     }),
   )
 

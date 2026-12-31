@@ -550,6 +550,29 @@ describe("wireQuickSearch", () => {
     s.quickSearch.dispose()
   })
 
+  it("asks as soon as the connection is open, not once all that was missed is in, and no second time then", async () => {
+    let asked = 0
+    const s = setup({ allMessages: { search: () => (asked++, Promise.reject(new Error("offline"))) } })
+    const connection = async (state: CoreResource["connection"]) => {
+      const [sub] = [...s.live()].find(([, query]) => query.kind === "core")!
+      s.endpoint.patch({ resources: [{ sub, value: { kind: "core", phase: "ready", connection: state } as CoreResource }] })
+      await s.flush()
+      s.time.advance(0)
+      await microtasks()
+    }
+    await connection("connecting")
+    s.quickSearch.open()
+    s.quickSearch.model.setQuery("rollout")
+    s.time.advance(250)
+    await microtasks()
+    expect(asked).toBe(1)
+    await connection("updating")
+    expect(asked).toBe(2)
+    await connection("connected")
+    expect(asked).toBe(2)
+    s.quickSearch.dispose()
+  })
+
   it("reads a person's photo from the rows and clears usage on request", async () => {
     const s = setup()
     const data = standardData()
