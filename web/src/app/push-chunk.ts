@@ -32,9 +32,16 @@ export const parseServerKey = (text: string): Uint8Array<ArrayBuffer> | undefine
   return key[0] === 4 ? key : undefined
 }
 
+/** Turning notifications off waits its turn behind this. */
+const SERVER_KEY_MS = 10_000
+
 /** Undefined from a server that sends no pushes. */
-const fetchServerKey = async (): Promise<Uint8Array<ArrayBuffer> | undefined> => {
-  const response = await fetch(`${getServerUrl()}/.well-known/inline-web-push-key`, { cache: "no-store", credentials: "omit" })
+export const fetchServerKey = async (): Promise<Uint8Array<ArrayBuffer> | undefined> => {
+  const response = await fetch(`${getServerUrl()}/.well-known/inline-web-push-key`, {
+    cache: "no-store",
+    credentials: "omit",
+    signal: AbortSignal.timeout(SERVER_KEY_MS),
+  })
   return response.ok ? parseServerKey((await response.text()).trim()) : undefined
 }
 
