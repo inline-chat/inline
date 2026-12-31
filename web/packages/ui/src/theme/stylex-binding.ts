@@ -94,8 +94,8 @@ export const themeScopeClassName = (theme: ThemeId, appearance: Appearance): str
  * The browser's bar in the app's own color, which can differ from the
  * system's: one `theme-color` before the page's two, which follow the system
  * and are for the time before a color is known. `boot.js` adds it for a saved
- * appearance. (Safari has not read it since version 26: it takes the color of
- * what lies under its bars.)
+ * appearance. Safari has not read it since version 26: around the page and
+ * under its bars it draws the document's own background, so that gets the same.
  */
 const colorBrowserBar = (doc: Document, controller: AppearanceController): (() => void) =>
   effect(() => {
@@ -107,6 +107,7 @@ const colorBrowserBar = (doc: Document, controller: AppearanceController): (() =
       doc.head.prepend(tag)
     }
     tag.content = color
+    doc.documentElement.style.backgroundColor = color
   })
 
 /**
