@@ -109,8 +109,10 @@ function ToastView(props: { toast: Toast; queue: ToastQueue }) {
             size="small"
             style={styles.toastAction}
             onClick={() => {
-              action().onAction()
+              const { onAction } = action()
+              // First: the action may say what it did under the same ID.
               props.queue.dismiss(props.toast.id)
+              onAction()
             }}
           >
             {action().label}
