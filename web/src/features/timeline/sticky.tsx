@@ -347,7 +347,7 @@ export function StickyLayer(props: { surface: TimelineSurface; render: ((section
   return (
     <div
       ref={[attach(sticky.part), attachCurrent(placeNewRows)]}
-      aria-hidden="true" 
+      aria-hidden="true"
       {...sx(styles.sticky, sticky.raised.get() ? styles.raised : styles.faded)}
     >
       <Show when={props.render ? sticky.section.get() : null}>{(section) => props.render!(section)}</Show>

@@ -1,10 +1,11 @@
 import * as stylex from "@stylexjs/stylex"
 
 /**
- * Every measure of the minimal message style, at 13px text (Mac
+ * The measures of the minimal message style, at 13px text (Mac
  * `MessageSizeCalculator.calculateMinimalSizeInternal` and
- * `MinimalMessageView`). The Mac's spacing is about to change: change it here
- * and nowhere else.
+ * `MinimalMessageView`). Those that code reckons with are there too:
+ * `widest` in `ChatPane.tsx`, `islandGap` in chat-ui's `media/mosaic.ts`, and
+ * the buttons' height in its `attachments/buttons.ts`.
  */
 export const minimal = stylex.defineConsts({
   // Across
