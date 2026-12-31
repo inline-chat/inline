@@ -52,7 +52,7 @@ class Bell(private val context: Application, private val scope: CoroutineScope, 
     @Synchronized fun heard(push: Push, at: Long) {
         restore()
         when (push) {
-            is Push.Said -> { push.before.forEach { heard(it, at) }; val ring = talks.said(push, at) ?: return; push.face?.let { url -> faces.getOrPut(push.from) { Face.person(push.name, null, null, photo = SpacePhoto(url, url)) } }; show(push.chat, ring); know(push.chat, push.from) }
+            is Push.Said -> { push.before.forEach { heard(it, at) }; val ring = talks.said(push, at) ?: return; push.face?.let { url -> faces.getOrPut(push.from) { Face.person(push.name, null, null, photo = SpacePhoto(url, url)) } }; talks.dropped.forEach { late.remove(it); manager.cancel(tag(it), CHAT) }; talks.dropped.clear(); show(push.chat, ring); know(push.chat, push.from) }
             is Push.Told -> told(push, at)
             is Push.Read -> if (talks.read(push.chat, push.upTo)) show(push.chat, null)
             is Push.Deleted -> if (talks.deleted(push.chat, push.messages)) show(push.chat, null)

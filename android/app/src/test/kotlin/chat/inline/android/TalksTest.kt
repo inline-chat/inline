@@ -32,6 +32,10 @@ class TalksTest {
         assertNull(said(2)); assertNull(said(3)); talks.read(8, 4); assertNull(said(4, chat = 8)); assertEquals(Ring.Aloud, said(5, chat = 8)); talks.deleted(8, listOf(6L)); assertNull(said(6, chat = 8))
     }
 
+    @Test fun `with too many chats the oldest one is named, so that it is taken off the screen`() {
+        for (chat in 1L..Talks.MOST) said(1, chat = chat); assertTrue(talks.dropped.isEmpty()); said(1, chat = 99); assertEquals(setOf(1L), talks.dropped.toSet()); assertNull(talks[1]); assertNotNull(talks[2])
+    }
+
     @Test fun `the chat on screen says nothing`() {
         talks.looking = 1; assertNull(said(1)); assertEquals(Ring.Aloud, said(1, chat = 2)); talks.looking = null; assertNull(said(1), "it was seen"); assertEquals(Ring.Aloud, said(2))
     }

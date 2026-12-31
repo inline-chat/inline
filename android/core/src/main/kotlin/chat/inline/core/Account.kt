@@ -664,6 +664,12 @@ class Account(
         val made = engine.call(RpcCall(Method.INVITE_TO_SPACE, inviteToSpace = InviteToSpaceInput(space_id = space, role = SpaceMemberRole(member = SpaceMemberOptions(can_access_public_chats = true)), user_id = person, email = email)), again = false).inviteToSpace!!
         store.put(listOfNotNull(made.user?.copy(min = true)))
     }
+    /** An address that lets whoever has it into a space, and up to when. */
+    class Invitation(val address: String, val until: Long?)
+    /** Only those who look after the space may know. Null: there is none. */
+    suspend fun invitation(space: Long): Invitation? = engine.call(RpcCall(Method.GET_SPACE_INVITE_LINK, getSpaceInviteLink = GetSpaceInviteLinkInput(space))).getSpaceInviteLink!!.link?.let { Invitation(it.url, it.expires_at) }
+    /** Turns it on or off. After that, one that was given to someone before leads nowhere. */
+    suspend fun invitation(space: Long, on: Boolean): Invitation? = engine.call(RpcCall(Method.SET_SPACE_INVITE_LINK_ENABLED, setSpaceInviteLinkEnabled = SetSpaceInviteLinkEnabledInput(space, on))).setSpaceInviteLinkEnabled!!.link?.let { Invitation(it.url, it.expires_at) }
     /** Its chats go with it, and what is in them. */
     suspend fun leaveSpace(space: Long) { engine.call(RpcCall(Method.LEAVE_SPACE, leaveSpace = LeaveSpaceInput(space))); left(space) }
     /** For everybody. */
@@ -824,6 +830,8 @@ class Account(
 
     /** Whether something that was written isn't sent yet. What failed for good doesn't count. */
     val waiting: Flow<Boolean> get() = store.waiting
+    /** The chats with something in them that couldn't be sent, and waits for the person. */
+    val stuck: Flow<Set<Long>> get() = store.stuck
 
     private val _uploads = MutableStateFlow(emptyMap<Long, Float>())
     /** How much of its file the server has, for the lines that are being brought there: from 0 to 1. */

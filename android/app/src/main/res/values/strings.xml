@@ -176,6 +176,11 @@
     <string name="space_name">Name of the space</string>
     <string name="create">Create</string>
     <string name="invite_people">Invite people</string>
+    <!-- A switch: whether there is a link that lets people into the space. -->
+    <string name="invite_link">Invite link</string>
+    <string name="invite_link_under">Anyone with the link can join.</string>
+    <!-- %1$s: a date, such as "January 7". -->
+    <string name="invite_link_until">Anyone with the link can join until %1$s.</string>
     <string name="owner">Owner</string>
     <string name="admin">Admin</string>
     <string name="leave">Leave</string>

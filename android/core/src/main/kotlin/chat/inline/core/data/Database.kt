@@ -175,6 +175,7 @@ interface Tables {
 
     @Query("SELECT * FROM outgoing WHERE chat = :chat ORDER BY place DESC") suspend fun outgoing(chat: Long): List<OutgoingRow>
     @Query("SELECT DISTINCT chat FROM outgoing WHERE NOT failed AND message IS NULL") suspend fun toSend(): List<Long>
+    @Query("SELECT DISTINCT chat FROM outgoing WHERE failed") suspend fun stuck(): List<Long>
     @Query("SELECT * FROM outgoing WHERE chat = :chat AND NOT failed AND message IS NULL ORDER BY place") suspend fun waiting(chat: Long): List<OutgoingRow>
     @Query("SELECT * FROM outgoing WHERE NOT failed AND message IS NULL ORDER BY place") suspend fun waiting(): List<OutgoingRow>
     @Query("SELECT random FROM outgoing") suspend fun outgoing(): List<Long>

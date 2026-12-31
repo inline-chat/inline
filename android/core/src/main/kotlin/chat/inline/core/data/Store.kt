@@ -259,6 +259,7 @@ class Store(
     /** The chats with something to send, and the next message in one. */
     internal suspend fun toSend(): List<Long> = whileOpen { tables.toSend() }
     internal val waiting: Flow<Boolean> get() = outgoingChanges.map { toSend().isNotEmpty() }.again().distinctUntilChanged()
+    internal val stuck: Flow<Set<Long>> get() = outgoingChanges.map { whileOpen { tables.stuck() }.toSet() }.again().distinctUntilChanged()
     /** Null too while its file isn't on the server yet. Those that are shown as one go out together, or others would come between them. */
     internal suspend fun toSend(chat: Long): OutgoingRow? {
         val rows = whileOpen { tables.waiting(chat) }; val first = rows.firstOrNull() ?: return null; val group = first.letter().input.grouped_id

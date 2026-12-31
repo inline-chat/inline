@@ -233,10 +233,14 @@ class Core(private val context: Application) {
     private fun busy(on: Boolean) = synchronized(todo) { busies += if (on) 1 else -1; val now = busies > 0; conditions.update { it.copy(busy = now) } }
 
     /** Connects, and is done when everything that needs the server is done. False: something is left. */
-    suspend fun finish(): Boolean { busy(true); try { return coroutineScope { val all = async { bringAndRead() }; waits.first { !it }; all.await() } } finally { busy(false) } }
+    suspend fun finish(): Boolean { busy(true); try {
+        // The person can answer another notification while this is going on, and no second job is asked for then.
+        while (true) { val all = bringAndRead(); waits.first { !it }; if (!all) return false; if (todo.value.nothing) return true }
+        @Suppress("UNREACHABLE_CODE") return true
+    } finally { busy(false) } }
     private val finishing = Mutex()
     private suspend fun bringAndRead(): Boolean = finishing.withLock {
-        if (!remembered) { remembered = true; val old = withContext(Dispatchers.IO) { unsaid.all }.entries.associate { it.key.toLong() to it.value as Long }; todo.update { it.copy(read = old + it.read) } }
+        if (!remembered) { remembered = true; val old = withContext(Dispatchers.IO) { unsaid.all }; todo.update { it.copy(read = old.entries.mapNotNull { (chat, upTo) -> chat.toLongOrNull()?.let { id -> id to upTo as Long } }.toMap() + it.read, missed = it.missed || MISSED in old) } }
         while (true) {
             val now = todo.value; if (now.nothing) return true
             val account = (state.first { it != State.Starting } as? State.SignedIn)?.account ?: run { todo.value = Todo(); return true }
@@ -244,11 +248,12 @@ class Core(private val context: Application) {
             suspend fun all(what: Map<Long, Long>, act: suspend (Long, Long) -> Unit) = withTimeoutOrNull(SOON) { what.all { (chat, message) -> try { act(chat, message); true } catch (no: CallFailed) { no is Refusal && !no.passing } } } == true
             val there = all(now.bring) { chat, message -> account.bring(chat, message) }; val read = all(now.read) { chat, message -> account.read(chat, message) }
             // What came meanwhile is told by the app's own connection, for once.
-            if (now.missed) withTimeoutOrNull(SOON) { account.link.first { it == Link.Online }; delay(CATCH_UP) }
+            val heard = !now.missed || withTimeoutOrNull(SOON) { account.link.first { it == Link.Online }; delay(CATCH_UP); true } == true
             // What couldn't be brought comes with the next connection anyway.
-            todo.update { new -> Todo(new.bring.filter { now.bring[it.key] != it.value }, if (read) new.read.filter { now.read[it.key] != it.value } else new.read) }
+            todo.update { new -> Todo(new.bring.filter { now.bring[it.key] != it.value }, if (read) new.read.filter { now.read[it.key] != it.value } else new.read, new.missed && !heard) }
+            if (now.missed && heard) unsaid.edit { remove(MISSED) }
             if (read) unsaid.edit { for ((chat, upTo) in now.read) if (unsaid.getLong("$chat", 0) <= upTo) remove("$chat") }
-            if (!there || !read) return read
+            if (!there || !read || !heard) return read && heard
         }
         @Suppress("UNREACHABLE_CODE") true
     }
@@ -264,7 +269,7 @@ class Core(private val context: Application) {
             // They signed out while it was opened.
             if (turn != leaves) { bell.clear(); return }
             if (push != null && push !is Push.Said) return
-        } else todo.update { it.copy(missed = true) }
+        } else { todo.update { it.copy(missed = true) }; unsaid.edit(now = true) { putBoolean(MISSED, true) } }
         Later.ask(context)
     }
 
@@ -295,10 +300,12 @@ class Core(private val context: Application) {
     /** The phone was started or the app replaced, or it is time to look at the connection ([beat]). */
     fun awake(beat: Boolean, done: () -> Unit) { scope.launch { try { withTimeoutOrNull(if (beat) LOOK else SHORT) {
         lookAgain(); val account = (state.first { it != State.Starting } as? State.SignedIn)?.account ?: return@withTimeoutOrNull
-        if (!beat) { if (standing.first()) Standby.start(context); return@withTimeoutOrNull }
+        // Android forgets with a restart what it was asked to do.
+        if (!beat) { Later.ask(context); if (standing.first()) Standby.start(context); return@withTimeoutOrNull }
         if (!conditions.value.staying) return@withTimeoutOrNull
         // The phone sleeps again as soon as this is over, so what came gets a moment to be shown.
-        Standby.beat(context); account.checked(); account.link.first { it == Link.Online }; delay(2_500)
+        Standby.beat(context); if (conditions.value.network == null) return@withTimeoutOrNull
+        account.checked(); account.link.first { it == Link.Online }; delay(2_500)
     } } finally { done() } } }
 
     /** One change of account at a time. It is finished also when the screen that asked for it is gone. */
@@ -434,7 +441,7 @@ class Core(private val context: Application) {
     /** What is here of accounts. [but]: except of this person, who had one here before. */
     private fun removeData(but: Long? = null) {
         val all = context.databaseList()
-        if (but == null || all.none { it == "account-$but.db" }) { photos.clear(); files.clear(); attach.clear(); File(context.filesDir, OUTBOX).deleteRecursively(); recorder.folder.deleteRecursively() }
+        if (but == null || all.none { it == "account-$but.db" }) { unsaid.edit { clear() }; photos.clear(); files.clear(); attach.clear(); File(context.filesDir, OUTBOX).deleteRecursively(); recorder.folder.deleteRecursively() }
         // With the files SQLite and Room keep beside them.
         for (name in all) if (name.startsWith("account-") && !name.startsWith("account-$but.db")) context.getDatabasePath(name).delete()
         for (file in File(context.dataDir, "shared_prefs").list().orEmpty()) file.removeSuffix(".xml").let { if (it.startsWith(DRAFTS) && it != "$DRAFTS-$but" && it != DEMO_DRAFTS) context.deleteSharedPreferences(it) }
@@ -464,5 +471,5 @@ class Core(private val context: Application) {
     /** The phone's language or its clock is another one now. */
     fun reword() { val new = Words(context); if (new.times != words.value.times || new.locale != words.value.locale) words.value = new }
 
-    private companion object { const val LAYER = 2; /** For a look at the connection, and for a new one if that was dead. */ const val LOOK = 25_000L; /** To hear what came while the phone was off. */ const val CATCH_UP = 6_000L; const val DRAFTS = "drafts"; const val DEMO_DRAFTS = "drafts-demo"; const val OUTBOX = "outbox"; /** Milliseconds without a connection. */ const val PATIENCE = 5_000L; /** For all that a push asks to bring. */ const val SOON = 25_000L; /** A receiver has about ten seconds. */ const val SHORT = 8_000L }
+    private companion object { const val LAYER = 2; /** Beside the chats that were read. */ const val MISSED = "missed"; /** For a look at the connection, and for a new one if that was dead. */ const val LOOK = 25_000L; /** To hear what came while the phone was off. */ const val CATCH_UP = 6_000L; const val DRAFTS = "drafts"; const val DEMO_DRAFTS = "drafts-demo"; const val OUTBOX = "outbox"; /** Milliseconds without a connection. */ const val PATIENCE = 5_000L; /** For all that a push asks to bring. */ const val SOON = 25_000L; /** A receiver has about ten seconds. */ const val SHORT = 8_000L }
 }

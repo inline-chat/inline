@@ -117,8 +117,8 @@ class AccountTest {
 
     @Test fun `a refused message can be tried again`() = world {
         start(); wait(); server.refuse = { if (it.method == Method.SEND_MESSAGE) RpcError.Code.BAD_REQUEST else null }
-        account.send(TEAM, "no"); wait(); assertEquals(Sending.Failed, lines(TEAM).lines.single().sending)
-        server.refuse = { null }; account.retry(lines(TEAM).lines.single().key); wait(); assertNull(lines(TEAM).lines.single().sending)
+        assertEquals(emptySet(), account.stuck.first()); account.send(TEAM, "no"); wait(); assertEquals(Sending.Failed, lines(TEAM).lines.single().sending); assertEquals(setOf(TEAM), account.stuck.first())
+        server.refuse = { null }; account.retry(lines(TEAM).lines.single().key); wait(); assertNull(lines(TEAM).lines.single().sending); assertEquals(emptySet(), account.stuck.first())
     }
 
     @Test fun `reading a chat clears its number here too`() = world {

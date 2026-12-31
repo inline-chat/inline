@@ -52,9 +52,11 @@ import chat.inline.ui.Question
 import chat.inline.ui.RoundButton
 import chat.inline.ui.Screen
 import chat.inline.ui.Spinner
+import chat.inline.ui.SwitchRow
 import chat.inline.ui.Text
 import chat.inline.ui.TitleBar
 import chat.inline.ui.Type
+import java.time.LocalDate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -67,7 +69,10 @@ fun SpaceScreen(inline: Core.State.SignedIn, space: Long, way: Way) {
     // It is asked for each time someone looks: nobody says it when it changes.
     LaunchedEffect(space, link, one == null) { if (one != null && link == Link.Online) failed = !quietly { mates = account.mates(space) } }
     LaunchedEffect(shown.known, one == null) { if (shown.known && one == null) way.back() }
-    val role = mates?.find { it.person.id == me?.id }?.role; val maker = one?.creator == true
+    val role = mates?.find { it.person.id == me?.id }?.role; val maker = one?.creator == true; val leads = role == Role.OWNER || role == Role.ADMIN
+    // The server tells only those who look after it whether there is a link into it.
+    var known by remember(space) { mutableStateOf(false) }; var invitation by remember(space) { mutableStateOf<Account.Invitation?>(null) }
+    LaunchedEffect(space, leads, link) { if (leads && link == Link.Online) quietly { invitation = account.invitation(space); known = true } }
     Screen(background = Inline.colors.ground, bar = { TitleBar("", words[R.string.back], way::back) {
         if (one != null) Box { RoundButton(Icons.More, words[R.string.more]) { more = true }; Menu(more, { more = false }, listOf(Choice(words[if (maker) R.string.delete_space else R.string.leave_space], if (maker) Icons.Trash else Icons.Leave, danger = true) { going = true })) }
     } }) { room ->
@@ -77,10 +82,11 @@ fun SpaceScreen(inline: Core.State.SignedIn, space: Long, way: Way) {
                 Text(listOfNotNull(one.handle?.ifBlank { null }?.takeIf { one.is_public == true }?.let { "@$it" }, mates?.let { words.count(R.plurals.members, it.size) }).joinToString(" · ").ifEmpty { words[R.string.space] }, style = Type.small, color = Inline.colors.quiet)
             } }
             // Into one that isn't public, only those who look after it can invite.
-            val invites = one.is_public == true || role == Role.OWNER || role == Role.ADMIN; val address = one.handle?.ifBlank { null }?.takeIf { one.is_public == true }?.let { "https://inline.chat/s/$it" }
-            if (invites) item { Card(Modifier.padding(bottom = 18.dp)) {
-                CardRow(words[R.string.invite_people], icon = { Icon(Icons.Plus, null, color = Inline.colors.accent) }, color = Inline.colors.accent, last = address == null, onTap = { way.go(Place.Invite(space)) })
-                if (address != null) CardRow(words[R.string.copy_link], icon = { Icon(Icons.Link, null, color = Inline.colors.accent) }, last = true, onTap = { copy(context, address); if (android.os.Build.VERSION.SDK_INT < 33) inline.act { inline.core.notices.show(words[R.string.copied]) } })
+            val address = invitation
+            if (one.is_public == true || leads) item { Card(Modifier.padding(bottom = 18.dp)) {
+                CardRow(words[R.string.invite_people], icon = { Icon(Icons.Plus, null, color = Inline.colors.accent) }, color = Inline.colors.accent, last = !(leads && known), onTap = { way.go(Place.Invite(space)) })
+                if (leads && known) SwitchRow(words[R.string.invite_link], address != null, icon = { Icon(Icons.Link, null, color = Inline.colors.accent) }, under = address?.until?.let { words.with(R.string.invite_link_until, words.times.day(words.times.date(it), LocalDate.now())) } ?: words[R.string.invite_link_under], last = address == null, lines = 2) { on -> inline.act { invitation = invitation(space, on) } }
+                if (address != null) CardRow(words[R.string.copy_link], icon = { Icon(Icons.Copy, null, color = Inline.colors.accent) }, last = true, onTap = { copy(context, address.address); if (android.os.Build.VERSION.SDK_INT < 33) inline.act { inline.core.notices.show(words[R.string.copied]) } })
             } }
             val all = mates
             if (all == null) item { Box(Modifier.fillMaxWidth().padding(18.dp), Alignment.Center) { if (failed || link != Link.Online) Text(words[R.string.no_connection], style = Type.small, color = Inline.colors.quiet) else Spinner(color = Inline.colors.quiet) } }
