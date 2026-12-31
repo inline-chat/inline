@@ -1003,6 +1003,7 @@ pub fn sanitize_visible_text(value: &str) -> String {
 static PRIVATE_VALUES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
 /// A shorter one, such as a code, is also part of other text.
 const MIN_PRIVATE_VALUE: usize = 8;
+const REDACTED: &str = "[redacted]";
 /// Fewer bytes of one say nothing, and end other words too.
 const MIN_BEGUN_VALUE: usize = 4;
 
@@ -1021,16 +1022,21 @@ pub fn keep_private(value: &str) {
     }
 }
 
-/// Text that still grows, without the start of a value at its end.
+/// Text that still grows, without the start of a value at its end. A whole one
+/// counts as such: some end as they start, and would lose only their end.
 pub fn hide_begun_private_value(mut text: String) -> String {
     let values = PRIVATE_VALUES.read().unwrap_or_else(|it| it.into_inner());
     let begun = |value: &String| {
-        let starts = value.char_indices().map(|(at, _)| at).rev();
-        let mut starts = starts.take_while(|at| *at >= MIN_BEGUN_VALUE);
-        starts.find(|at| text.ends_with(&value[..*at]))
+        let starts = value.char_indices().map(|(at, _)| at).chain([value.len()]);
+        let mut starts = starts.rev().take_while(|at| *at >= MIN_BEGUN_VALUE);
+        let length = starts.find(|at| text.ends_with(&value[..*at]))?;
+        Some((length, length == value.len()))
     };
-    if let Some(length) = values.iter().filter_map(begun).max() {
+    if let Some((length, whole)) = values.iter().filter_map(begun).max() {
         text.truncate(text.len() - length);
+        if whole {
+            text.push_str(REDACTED);
+        }
     }
     text
 }
@@ -1039,7 +1045,7 @@ pub fn hide_private_values(mut text: String) -> String {
     let values = PRIVATE_VALUES.read().unwrap_or_else(|it| it.into_inner());
     for value in values.iter() {
         if text.contains(value) {
-            text = text.replace(value, "[redacted]");
+            text = text.replace(value, REDACTED);
         }
     }
     text
@@ -1054,6 +1060,7 @@ mod tests {
         keep_private("q7Tz-private-9Lm\n");
         keep_private("q7Tz-private-9Lm-longer");
         keep_private("493817");
+        keep_private("-----BEGIN KEY-----\nabcdef\n-----END KEY-----");
         for (text, shows) in [
             ("KEY is q7Tz-private-9Lm.", "KEY is [redacted]."),
             ("q7Tz-private-9Lm-longer", "[redacted]"),
@@ -1064,6 +1071,12 @@ mod tests {
         for (text, shows) in [
             ("KEY is q7Tz-pri", "KEY is "),
             ("KEY is q7T", "KEY is q7T"),
+            ("KEY is q7Tz-private-9Lm", "KEY is [redacted]"),
+            (
+                "-----BEGIN KEY-----\nabcdef\n-----END KEY-----",
+                "[redacted]",
+            ),
+            ("-----BEGIN KEY-----\nabcdef\n-----END KEY---", ""),
             ("q7Tz-private-9Lm-lon", ""),
             ("q7Tz-pri and on", "q7Tz-pri and on"),
         ] {
