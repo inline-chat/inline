@@ -149,3 +149,39 @@ async fn send_now_is_offered_only_where_it_works() {
         assert!(buttons.unwrap_or_default().is_empty(), "{words}");
     }
 }
+
+/// The Skilled Agent someone picked is looked up for a message that waits too.
+#[tokio::test]
+async fn a_message_that_waits_is_for_the_skilled_agent_it_names() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend.clone());
+    let store = inline_client::SqliteStore::open_in_memory().unwrap();
+    // Nowhere to look it up, which is said once per message.
+    let nowhere = BotAgentResolver::new(String::new(), String::new());
+    let mut runtime = runtime.with_agent_profiles(nowhere, store);
+    connect(&runtime).await;
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    let ClientEvent::MessageStored { mut message } = queued(801, "@Reviewer look", 1) else {
+        unreachable!()
+    };
+    let mut mention = message.metadata.entities[0].clone();
+    mention.kind = "TYPE_MENTION".into();
+    (mention.offset, mention.length) = (7, 9);
+    mention.user_id = Some(InlineId::new(2));
+    mention.agent_id = Some(InlineId::new(77));
+    message.metadata.entities.push(mention);
+    runtime.on_message(&message).await.unwrap();
+    until(|| texts(&harness).len() == 1).await;
+    until(|| {
+        posted
+            .lock()
+            .unwrap()
+            .containing("Skilled Agent is unavailable")
+            == 1
+    })
+    .await;
+    cleanup
+        .tasks
+        .extend(runtime.works.drain().map(|(_, work)| work.task));
+}

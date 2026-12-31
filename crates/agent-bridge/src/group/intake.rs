@@ -33,13 +33,12 @@ pub enum WorkPhase {
 /// theirs; other commands are admitted by their handler with their own
 /// operation, after this check.
 pub fn required_operation(message: &GroupMessage, work: WorkPhase) -> Operation {
-    match message.command().map(|(name, _)| name) {
-        Some("queue") => Operation::Queue,
-        Some("stop") => Operation::Stop,
-        _ => match work {
-            WorkPhase::None | WorkPhase::Idle => Operation::StartWork,
-            WorkPhase::Running => Operation::Steer,
-        },
+    match (message.command().map(|(name, _)| name), work) {
+        (Some("stop"), _) => Operation::Stop,
+        // With no turn to wait for, `/queue` starts the work too.
+        (_, WorkPhase::None | WorkPhase::Idle) => Operation::StartWork,
+        (Some("queue"), WorkPhase::Running) => Operation::Queue,
+        (_, WorkPhase::Running) => Operation::Steer,
     }
 }
 
@@ -1016,7 +1015,8 @@ mod tests {
             f.work = work;
             matches!(decide_intake(f), IntakeDecision::Act { .. })
         };
-        // Starting work needs INVOKE; steering and queueing need STEER.
+        // Starting work needs INVOKE, also with `/queue`; steering a turn and
+        // waiting for one need STEER.
         assert!(act(invoke_only, WorkPhase::None, &base));
         assert!(act(invoke_only, WorkPhase::Idle, &base));
         assert!(!act(invoke_only, WorkPhase::Running, &base));
@@ -1024,9 +1024,11 @@ mod tests {
         assert!(act(steer_only, WorkPhase::Running, &base));
         let queued = command(base.clone(), "queue", None);
         assert_eq!(
-            required_operation(&queued, WorkPhase::Idle),
+            required_operation(&queued, WorkPhase::Running),
             Operation::Queue
         );
+        assert!(act(invoke_only, WorkPhase::Idle, &queued));
+        assert!(!act(steer_only, WorkPhase::Idle, &queued));
         assert!(!act(invoke_only, WorkPhase::Running, &queued));
         assert!(act(steer_only, WorkPhase::Running, &queued));
         // Approve or configure grants alone never start or steer work.

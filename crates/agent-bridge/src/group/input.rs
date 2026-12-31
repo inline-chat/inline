@@ -10,7 +10,6 @@
 use super::context::PassiveContext;
 use super::envelope::{GroupMessage, MessageEntity, envelope_of, origin_of};
 use super::intake::IntakeDecision;
-use super::permissions::Operation;
 use crate::TurnContext;
 use crate::TurnId;
 use crate::harness::{ChatId, Delivery, Input, InputContent, InputId, Origin, SteerPriority};
@@ -27,13 +26,14 @@ pub fn direct_input(
     running_turn: Option<&TurnId>,
     context: Option<TurnContext>,
 ) -> Option<Input> {
-    let IntakeDecision::Act { required, .. } = decision else {
+    if !matches!(decision, IntakeDecision::Act { .. }) {
         return None;
-    };
-    let delivery = match (required, message.command()) {
-        (Operation::Queue, _) => Delivery::Queue,
-        (_, Some(_)) => return None,
-        _ => match running_turn {
+    }
+    let delivery = match message.command() {
+        // Also with no turn to wait for: it runs at once then.
+        Some(("queue", _)) => Delivery::Queue,
+        Some(_) => return None,
+        None => match running_turn {
             Some(turn) => Delivery::Steer {
                 expected_turn: turn.clone(),
                 priority: SteerPriority::Next,
@@ -101,6 +101,7 @@ fn without_commands(message: &GroupMessage) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::permissions::Operation;
     use super::*;
     use crate::group::envelope::{Author, AuthorKind, Conversation, Mention, SentVia};
     use crate::group::intake::DirectReason;
@@ -173,10 +174,11 @@ mod tests {
             name: "queue".into(),
             target_user_id: None,
         });
-        let input =
-            direct_input(&act(Operation::Queue), &queued, 7, id(), None, None).expect("input");
-        assert_eq!(input.delivery, Delivery::Queue);
-        assert_eq!(input.content.text, "@claude  and the docs");
+        for required in [Operation::Queue, Operation::StartWork] {
+            let input = direct_input(&act(required), &queued, 7, id(), None, None).expect("input");
+            assert_eq!(input.delivery, Delivery::Queue);
+            assert_eq!(input.content.text, "@claude  and the docs");
+        }
 
         let mut status = message("@claude /status");
         status.entities.push(MessageEntity::Command {

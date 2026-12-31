@@ -1378,7 +1378,7 @@ impl Runtime {
     async fn revise(&mut self, message: &MessageRecord, mut input: Input) -> rusqlite::Result<()> {
         let chat_id = message.chat_id.get();
         self.take_content(message, &mut input);
-        if super::intake::command_name(message).is_none() {
+        if super::intake::command_name(message).is_none_or(|name| name == "queue") {
             let Ok(agent_id) = self.agent_profile(message, chat_id).await else {
                 return Ok(());
             };
@@ -4702,7 +4702,8 @@ impl Runtime {
             }
             return Ok(());
         }
-        let agent_id = if group.command().is_none() {
+        // A message that waits is for the same agent as one that doesn't.
+        let agent_id = if group.command().is_none_or(|(name, _)| name == "queue") {
             match self.agent_profile(message, chat_id).await {
                 Ok(agent_id) => agent_id,
                 Err(()) => {
