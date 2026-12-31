@@ -1,0 +1,32 @@
+name: Retry Lost Runners
+
+# Starts Mac jobs again that GitHub never found a machine for. See the script.
+on:
+  workflow_run:
+    workflows: [Apple Validation, CLI Update Qualification]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    name: Start lost jobs again
+    if: >-
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # Re-run failed jobs.
+      checks: read # Read why a job was cancelled.
+      contents: read
+    steps:
+      # Trusted scripts from the default branch, never the run's own code.
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - run: node scripts/ci/retry-lost-runners.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

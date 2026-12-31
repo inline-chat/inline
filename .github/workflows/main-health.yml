@@ -26,6 +26,7 @@ on:
 
 permissions:
   actions: read
+  checks: read # Tell a missing Mac from a real failure.
   contents: read
 
 concurrency:
