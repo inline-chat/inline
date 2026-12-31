@@ -11615,6 +11615,17 @@ export interface ExpoAndroidNotificationMethod {
     expoPushToken: string;
 }
 /**
+ * @generated from protobuf message FcmNotificationMethod
+ */
+export interface FcmNotificationMethod {
+    /**
+     * Firebase installation ID of this app install, once it is registered with FCM.
+     *
+     * @generated from protobuf field: string installation_id = 1;
+     */
+    installationId: string;
+}
+/**
  * @generated from protobuf message PushNotificationMethod
  */
 export interface PushNotificationMethod {
@@ -11639,6 +11650,12 @@ export interface PushNotificationMethod {
          * @generated from protobuf field: ExpoAndroidNotificationMethod expo_android = 3;
          */
         expoAndroid: ExpoAndroidNotificationMethod;
+    } | {
+        oneofKind: "fcm";
+        /**
+         * @generated from protobuf field: FcmNotificationMethod fcm = 4;
+         */
+        fcm: FcmNotificationMethod;
     } | {
         oneofKind: undefined;
     };
@@ -20146,7 +20163,14 @@ export enum PushNotificationProvider {
     /**
      * @generated from protobuf enum value: PUSH_NOTIFICATION_PROVIDER_EXPO_ANDROID = 2;
      */
-    EXPO_ANDROID = 2
+    EXPO_ANDROID = 2,
+    /**
+     * Firebase Cloud Messaging, for the native Android app. Requires a push
+     * content encryption key: everything in these pushes is encrypted.
+     *
+     * @generated from protobuf enum value: PUSH_NOTIFICATION_PROVIDER_FCM = 3;
+     */
+    FCM = 3
 }
 /**
  * @generated from protobuf enum DeleteDialogFolderDisposition
@@ -48759,12 +48783,60 @@ class ExpoAndroidNotificationMethod$Type extends MessageType<ExpoAndroidNotifica
  */
 export const ExpoAndroidNotificationMethod = new ExpoAndroidNotificationMethod$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class FcmNotificationMethod$Type extends MessageType<FcmNotificationMethod> {
+    constructor() {
+        super("FcmNotificationMethod", [
+            { no: 1, name: "installation_id", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<FcmNotificationMethod>): FcmNotificationMethod {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.installationId = "";
+        if (value !== undefined)
+            reflectionMergePartial<FcmNotificationMethod>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: FcmNotificationMethod): FcmNotificationMethod {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string installation_id */ 1:
+                    message.installationId = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: FcmNotificationMethod, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string installation_id = 1; */
+        if (message.installationId !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.installationId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message FcmNotificationMethod
+ */
+export const FcmNotificationMethod = new FcmNotificationMethod$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class PushNotificationMethod$Type extends MessageType<PushNotificationMethod> {
     constructor() {
         super("PushNotificationMethod", [
             { no: 1, name: "provider", kind: "enum", T: () => ["PushNotificationProvider", PushNotificationProvider, "PUSH_NOTIFICATION_PROVIDER_"] },
             { no: 2, name: "apns", kind: "message", oneof: "method", T: () => ApnsNotificationMethod },
-            { no: 3, name: "expo_android", kind: "message", oneof: "method", T: () => ExpoAndroidNotificationMethod }
+            { no: 3, name: "expo_android", kind: "message", oneof: "method", T: () => ExpoAndroidNotificationMethod },
+            { no: 4, name: "fcm", kind: "message", oneof: "method", T: () => FcmNotificationMethod }
         ]);
     }
     create(value?: PartialMessage<PushNotificationMethod>): PushNotificationMethod {
@@ -48795,6 +48867,12 @@ class PushNotificationMethod$Type extends MessageType<PushNotificationMethod> {
                         expoAndroid: ExpoAndroidNotificationMethod.internalBinaryRead(reader, reader.uint32(), options, (message.method as any).expoAndroid)
                     };
                     break;
+                case /* FcmNotificationMethod fcm */ 4:
+                    message.method = {
+                        oneofKind: "fcm",
+                        fcm: FcmNotificationMethod.internalBinaryRead(reader, reader.uint32(), options, (message.method as any).fcm)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -48816,6 +48894,9 @@ class PushNotificationMethod$Type extends MessageType<PushNotificationMethod> {
         /* ExpoAndroidNotificationMethod expo_android = 3; */
         if (message.method.oneofKind === "expoAndroid")
             ExpoAndroidNotificationMethod.internalBinaryWrite(message.method.expoAndroid, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* FcmNotificationMethod fcm = 4; */
+        if (message.method.oneofKind === "fcm")
+            FcmNotificationMethod.internalBinaryWrite(message.method.fcm, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
