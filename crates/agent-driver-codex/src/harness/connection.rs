@@ -14,7 +14,7 @@ use inline_agent_bridge::harness::{
     InputReceipt, LiveWork, ModeId, Op, OpError, OpOutcome, OpenError, OpenMode, OpenSpec,
     QueueEntryId, QueueOp, QueuedInput, ReleaseOutcome, Released, RunState, RuntimeHealth,
     RuntimeInfo, SendError, Session, SessionKey, SessionPage, SessionQuery, SessionSummary,
-    SetupReason, TurnPhase, UnavailableMcpServer, WaitingOn,
+    SettingsScope, SetupReason, TurnPhase, UnavailableMcpServer, WaitingOn,
 };
 use inline_agent_bridge::{
     DriverError, DriverFuture, DriverModelOption, DriverSettingOption, HostToolCall,
@@ -358,6 +358,9 @@ impl CodexHarness {
                 inner
             }
         };
+        // Codex remembers the plan mode and takes the level it is opened with.
+        let plans_persistently = settings.mode.as_deref() == Some("plan")
+            && settings.effort.as_deref() == Some(PERSISTENT);
         *inner.model.lock().expect("model poisoned") =
             settings.model.as_ref().map(|model| model.value.clone());
         *inner.effort.lock().expect("effort poisoned") = settings.effort.clone();
@@ -370,6 +373,12 @@ impl CodexHarness {
         inner.restore_open_snapshot(&response, response_sequence);
         inner.finish_open(response_sequence);
         let session: Arc<dyn Session> = Arc::new(CodexSession { inner, connection });
+        if plans_persistently && let Ok(mode) = ModeId::new("plan") {
+            session
+                .control(Op::Mode { mode })
+                .await
+                .map_err(|error| OpenError::Driver(DriverError::Protocol(error.reason())))?;
+        }
         Ok(session)
     }
 
@@ -791,6 +800,20 @@ fn level_in_mode(
         "plan" => (level, kept),
         _ => (kept.or(level), None),
     }
+}
+
+/// The bridge sends all of a thread's settings with each change, also during a
+/// plan. Persistent mode stays out of that and is kept for after it.
+fn level_in_settings(op: &mut Op, mode: Option<&str>) -> Option<String> {
+    let Op::Settings {
+        change,
+        scope: SettingsScope::Thread,
+    } = op
+    else {
+        return None;
+    };
+    let plans = mode == Some("plan");
+    change.effort.take_if(|level| plans && level == PERSISTENT)
 }
 
 impl HarnessDriver for CodexHarness {
@@ -1912,8 +1935,11 @@ impl Session for CodexSession {
             let effort = self.inner.effort.lock().expect("effort poisoned").clone();
             let mode = self.inner.mode.lock().expect("mode poisoned").clone();
             let kept = self.inner.after_plan.lock().expect("plan poisoned").clone();
+            let mut op = op;
+            let later = level_in_settings(&mut op, mode.as_deref());
             let (effort, after_plan) = match &op {
                 Op::Mode { mode } => level_in_mode(mode.as_str(), effort, kept),
+                _ if later.is_some() => (effort, later),
                 // Someone picked another: that one stays.
                 Op::Settings { change, .. } if change.effort.is_some() => (effort, None),
                 _ => (effort, kept),
@@ -3594,6 +3620,7 @@ done
 
     #[test]
     fn a_plan_is_not_made_in_persistent_mode() {
+        use inline_agent_bridge::harness::SettingsChange;
         let level = |level: &str| Some(level.to_owned());
         let (plan, kept) = level_in_mode("plan", level("persistent"), None);
         assert_eq!((&plan, &kept), (&None, &level("persistent")));
@@ -3604,6 +3631,24 @@ done
         assert_eq!(back, (level("persistent"), None));
         let high = level_in_mode("plan", level("high"), None);
         assert_eq!(high, (level("high"), None));
+        // Another setting changes meanwhile, and the level comes along.
+        for (mode, picked, sent, kept) in [
+            ("plan", "persistent", None, level("persistent")),
+            ("plan", "high", level("high"), None),
+            ("default", "persistent", level("persistent"), None),
+        ] {
+            let change = SettingsChange {
+                effort: level(picked),
+                ..SettingsChange::default()
+            };
+            let scope = SettingsScope::Thread;
+            let mut op = Op::Settings { change, scope };
+            assert_eq!(level_in_settings(&mut op, Some(mode)), kept, "{mode}");
+            let Op::Settings { change, .. } = op else {
+                panic!("{op:?}")
+            };
+            assert_eq!(change.effort, sent, "{mode} {picked}");
+        }
     }
 
     #[test]
