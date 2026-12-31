@@ -64,7 +64,8 @@ host file, such as a sign-in code), `wait`, `waitGone`, `assertNo`, `if`/`then`/
 `home`, `sleep`, `shot`, `tree` (accessibility dump). Add `in: "springboard"` to act on banners,
 alerts and the home screen. A query matches an identifier or label exactly, then a label that
 contains the text, so prefer full labels ("Send" also matches "Send Nudge"). `tap` takes `exact: true`
-to leave out the second kind.
+to leave out the second kind. `at: [x, y]` taps a point, for what has no element; with `duration` it
+holds and with `to: [x, y]` it drags.
 
 ## Dev outbox (server)
 

@@ -79,6 +79,18 @@ final class StepRunner: XCTestCase {
       let offset = step["offset"] as? [Double] ?? [0, 0]
       element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         .withOffset(CGVector(dx: offset[0], dy: offset[1])).press(forDuration: step["duration"] as? Double ?? 1.5)
+    } else if let at = step["at"] as? [Double], at.count == 2 {
+      // A point on the screen, for what has no element, such as a gap or a web page's own content.
+      let origin = target.coordinate(withNormalizedOffset: .zero)
+      let start = origin.withOffset(CGVector(dx: at[0], dy: at[1]))
+      let hold = step["duration"] as? Double ?? 0
+      if let to = step["to"] as? [Double], to.count == 2 {
+        start.press(forDuration: max(hold, 0.05), thenDragTo: origin.withOffset(CGVector(dx: to[0], dy: to[1])))
+      } else if hold > 0 {
+        start.press(forDuration: hold)
+      } else {
+        start.tap()
+      }
     } else if let text = step["swipe"] as? String {
       let element = try find(text, in: target, timeout: timeout)
       switch step["direction"] as? String ?? "left" {

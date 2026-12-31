@@ -126,6 +126,7 @@ export type DriverStep =
   | { activate: string }
   | { tap: string; exact?: true; timeout?: number; index?: number; in?: "springboard" }
   | { press: string; offset?: [number, number]; duration?: number; timeout?: number; index?: number; in?: "springboard" }
+  | { at: [x: number, y: number]; duration?: number; to?: [x: number, y: number]; in?: "springboard" }
   | { swipe: string; direction?: "left" | "right" | "up" | "down"; timeout?: number; in?: "springboard" }
   | { tapIfPresent: string; timeout?: number; in?: "springboard" }
   | { type: string; into?: string; in?: "springboard" }
