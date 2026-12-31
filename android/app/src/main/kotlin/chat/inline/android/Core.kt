@@ -17,7 +17,9 @@ import chat.inline.core.Account
 import chat.inline.core.Arrived
 import chat.inline.core.CodeSent
 import chat.inline.core.Device
+import chat.inline.core.News
 import chat.inline.core.Outbox
+import chat.inline.core.Push
 import chat.inline.core.Session
 import chat.inline.core.SignIn
 import chat.inline.core.SignInFailed
@@ -30,6 +32,7 @@ import chat.inline.core.engine.Connection
 import chat.inline.core.engine.ConnectionLost
 import chat.inline.core.engine.Engine
 import chat.inline.core.engine.Link
+import chat.inline.core.engine.Refusal
 import chat.inline.core.engine.Transport
 import chat.inline.core.engine.secure.ChoosingTransport
 import chat.inline.protocol.ConnectionInit
@@ -48,9 +51,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
@@ -131,9 +137,20 @@ class Core(private val context: Application) {
     val photos = Photos({ context.cacheDir }, { http }, scope)
     val files = Files({ context.cacheDir }, { http }, scope)
     val sound = Sound(context, scope) { words.value.length(it) }
+    val recorder = Recorder(context, scope) { sound.stop() }
     val attach = Attach(context)
+    val loads = Loads(context) { settings }
+    /** Bytes that can be had from the server again. */
+    fun stored(): Long = photos.size() + files.size()
+    fun clearStored(done: () -> Unit) { scope.launch(Dispatchers.IO) { photos.clear(); files.clear(); photos.back.update { it + 1 }; withContext(Dispatchers.Main) { done() } } }
     val emoji = Emoji(context)
     val report = Report(context)
+    val google = Google(context)
+    val bell = Bell(context, scope, words, photos) { id -> (state.value as? State.SignedIn)?.account?.takeIf { session != null }?.users(setOf(id))?.get(id) }
+    /** A page that someone asked for outside of the app: they tapped a notification. It is opened once. */
+    val going = MutableStateFlow<Place?>(null)
+    /** A link that someone tapped, in the app or outside of it. Without an account it waits until there is one. */
+    val door = MutableStateFlow<Door?>(null)
     /** What goes to a chat that is still to be picked. */
     @Volatile var handed: Handed? = null
     /** Goes up when another app shares something. */
@@ -162,6 +179,10 @@ class Core(private val context: Application) {
     enum class Twice { Ack, Reply, Heart, ThumbsUp, Emoji, Nothing }
     val twice by lazy { MutableStateFlow(Twice.entries.find { it.name == settings.getString("twice", null) } ?: Twice.Ack) }
     fun twice(new: Twice) { twice.value = new; settings.edit { putString("twice", new.name) } }
+    /** Someone is signed in, and it isn't the made-up account. */
+    val real get() = session != null
+    /** Whether to ask now if the app may notify. */
+    fun mayAsk(): Boolean { val times = settings.getInt("asked", 0); val now = System.currentTimeMillis(); if (times >= 2 || times == 1 && now - settings.getLong("askedAt", 0) < 7 * 86_400_000L) return false; settings.edit { putInt("asked", times + 1); putLong("askedAt", now) }; return true }
     /** Numbers alone don't say how they are read, so it starts with a sign that does. */
     val version = "\u200E${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     private val secrets by lazy { Secrets(context) }
@@ -184,22 +205,92 @@ class Core(private val context: Application) {
     private lateinit var starting: Job
 
     fun start() {
+        // A push can be what started the app, and is given to it right after this.
+        google.start()
         watchPhone()
         scope.launch(Dispatchers.IO) { attach.tidy() }
         scope.launch { http }
         starting = scope.launch {
             val kept = try { patiently(read = secrets::session) } catch (_: IOException) { Log.w("Inline", "the session can't be read"); null }
             // Signing out can have been cut short.
-            if (secrets.isEmpty) removeData()
+            if (secrets.isEmpty) { removeData(); bell.clear(); google.leave() }
             if (kept != null) enter(kept) else _state.value = State.SignedOut
         }
         scope.launch { conditions.map { it.network != null }.distinctUntilChanged().collect { if (it) endSessions() } }
+        scope.launch { bell.prepare(); lookAgain(); state.first { it != State.Starting }; standing.collect { if (it) Standby.start(context) else Standby.stop(context) } }
     }
 
     /** Something that was written waits to be sent. */
     @OptIn(ExperimentalCoroutinesApi::class) private val waits = state.flatMapLatest { now -> when (now) { State.Starting -> emptyFlow(); is State.SignedIn -> now.account.waiting; else -> flowOf(false) } }
-    /** Connects without anyone looking at the app, and is done when all of it is sent. */
-    suspend fun sendWaiting() { conditions.update { it.copy(busy = true) }; try { waits.first { !it } } finally { conditions.update { it.copy(busy = false) } } }
+
+    // ---- while nobody looks at the app ----
+
+    /** What the person was told of and isn't here yet, and what they said they have read. By chat, up to which message. */
+    private data class Todo(val bring: Map<Long, Long> = emptyMap(), val read: Map<Long, Long> = emptyMap()) { val nothing get() = bring.isEmpty() && read.isEmpty() }
+    private val todo = MutableStateFlow(Todo()); private var busies = 0
+    private fun busy(on: Boolean) = synchronized(todo) { busies += if (on) 1 else -1; val now = busies > 0; conditions.update { it.copy(busy = now) } }
+
+    /** Connects, and is done when everything that needs the server is done. False: something is left. */
+    suspend fun finish(): Boolean { busy(true); try { return coroutineScope { val all = async { bringAndRead() }; waits.first { !it }; all.await() } } finally { busy(false) } }
+    private val finishing = Mutex()
+    private suspend fun bringAndRead(): Boolean = finishing.withLock {
+        while (true) {
+            val now = todo.value; if (now.nothing) return true
+            val account = (state.first { it != State.Starting } as? State.SignedIn)?.account ?: run { todo.value = Todo(); return true }
+            // A chat can be gone meanwhile, and then there is nothing to do for it.
+            suspend fun all(what: Map<Long, Long>, act: suspend (Long, Long) -> Unit) = withTimeoutOrNull(SOON) { what.all { (chat, message) -> try { act(chat, message); true } catch (no: CallFailed) { no is Refusal && !no.passing } } } == true
+            val there = all(now.bring) { chat, message -> account.bring(chat, message) }; val read = all(now.read) { chat, message -> account.read(chat, message) }
+            // What couldn't be brought comes with the next connection anyway.
+            todo.update { new -> Todo(new.bring.filter { now.bring[it.key] != it.value }, if (read) new.read.filter { now.read[it.key] != it.value } else new.read) }
+            if (!there || !read) return read
+        }
+        @Suppress("UNREACHABLE_CODE") true
+    }
+
+    /** Google woke the app, with something that the server encrypted for it. Null: with nothing, since so much came. On a thread of Google's. */
+    fun woken(with: Map<String, String>?, at: Long) {
+        val mine = try { secrets.push() } catch (_: IOException) { null } ?: return
+        if (with != null) {
+            // For someone who was signed in here before.
+            if (with["recipientUserId"] != "${mine.first}") return
+            val push = with["encryptedContent"]?.let(mine.second::open)
+            when (push) { null -> google.doubt(); is Push.Said -> { bell.heard(push, if (at > 0) at else System.currentTimeMillis()); todo.update { it.copy(bring = it.bring + (push.chat to maxOf(push.message, it.bring[push.chat] ?: 0))) } }; else -> { bell.heard(push, if (at > 0) at else System.currentTimeMillis()); return } }
+        }
+        Later.ask(context)
+    }
+
+    /** What someone did in a notification: they wrote this, or have read the chat [upTo] a message. [done]: Android may stop the app from then on. */
+    fun answer(chat: Long, upTo: Long, text: String?, done: () -> Unit) { scope.launch {
+        try {
+            val kept = withTimeoutOrNull(SHORT) {
+                val account = (state.first { it != State.Starting } as? State.SignedIn)?.account ?: return@withTimeoutOrNull false
+                if (text != null) { try { account.send(chat, text) } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { return@withTimeoutOrNull false }; bell.answered(chat, text) } else bell.forget(chat)
+                if (upTo > 0) todo.update { it.copy(read = it.read + (chat to maxOf(upTo, it.read[chat] ?: 0))) }; true
+            }
+            if (kept != true && text != null) bell.lost(chat)
+            Later.ask(context)
+            // It doesn't have to wait for Android if the app is connected.
+            scope.launch { bringAndRead() }
+        } finally { done() }
+    } }
+
+    /** On phones that Google can't wake, the app stays connected by itself, as long as it may show something and the person didn't turn it off. */
+    val standby by lazy { MutableStateFlow(settings.getBoolean("standby", true)) }
+    fun standby(on: Boolean) { standby.value = on; settings.edit { putBoolean("standby", on) } }
+    private val allowed = MutableStateFlow(false)
+    /** The person may have changed it in the phone's settings. */
+    fun lookAgain() { allowed.value = bell.allowed }
+    private val standing by lazy { combine(state, google.way, standby, allowed) { now, way, on, allowed -> now is State.SignedIn && session != null && way == Google.Way.Off && on && allowed }.distinctUntilChanged() }
+    fun staying(on: Boolean) = conditions.update { it.copy(staying = on) }
+
+    /** The phone was started or the app replaced, or it is time to look at the connection ([beat]). */
+    fun awake(beat: Boolean, done: () -> Unit) { scope.launch { try { withTimeoutOrNull(SHORT) {
+        lookAgain(); val account = (state.first { it != State.Starting } as? State.SignedIn)?.account ?: return@withTimeoutOrNull
+        if (!beat) { if (standing.first()) Standby.start(context); return@withTimeoutOrNull }
+        if (!conditions.value.staying) return@withTimeoutOrNull
+        // The phone sleeps again as soon as this is over, so what came gets a moment to be shown.
+        Standby.beat(context); account.check(); delay(500); account.link.first { it == Link.Online }; delay(2_500)
+    } } finally { done() } } }
 
     /** One change of account at a time. It is finished also when the screen that asked for it is gone. */
     private suspend fun <T> change(work: suspend () -> T): T = scope.async { starting.join(); changing.withLock { work() } }.await()
@@ -265,12 +356,23 @@ class Core(private val context: Application) {
             if (account.link.value == Link.Refused) scope.launch { change { if (open?.account === account) { leave(toEnd = false); scope.launch { notices.show(words.value[R.string.signed_out_elsewhere]) } } } }
         }
         work.launch { beside() }
+        if (name != null) {
+            work.launch { val key = try { patiently { secrets.push(make = true) } } catch (_: IOException) { null }; if (key != null) google.run(account, key.second) else Log.w("Inline", "push: no key") }
+            // One of both tells, never the two of them: the server's rules can be newer than this app's.
+            work.launch { account.news.collect { new -> if (new is News.Gone || google.way.value != Google.Way.On && fresh(new)) bell.heard(new, words.value) } }
+            // Read on another device, or here.
+            work.launch { bell.shown.collectLatest { some -> if (some.isNotEmpty()) account.chats.collect { all -> bell.read(all.filter { it.id in some }.associate { it.id to (it.dialog.read_max_id ?: 0) }) } } }
+        }
         // What couldn't be had without a connection is asked for again.
         work.launch { account.link.collect { if (it == Link.Online) photos.back.update { count -> count + 1 } } }
         open = Open(account, store, work)
         val drafts = Drafts(context.getSharedPreferences(if (name == null) DEMO_DRAFTS else "$DRAFTS-${session?.user}", Context.MODE_PRIVATE))
+        scope.launch(Dispatchers.IO) { recorder.tidy(drafts.voices()); attach.tidy(drafts.files()) }
         _state.value = State.SignedIn(account, Lists(account, drafts.all, words, work), drafts, work, this)
     }
+
+    /** Whoever opens the app in the morning sees what came in the night, and nothing rings for it. */
+    private fun fresh(new: News) = new !is News.Said || System.currentTimeMillis() / 1000 - new.message.date < if (conditions.value.visible) 120 else 86_400
 
     private var renewed = false
     /** What the phone has of the account can't be used any more, so all of it is brought from the server again. What wasn't sent yet is lost with it. Once is enough: if that doesn't help, nothing here does. */
@@ -310,8 +412,9 @@ class Core(private val context: Application) {
         val old = open; val real = session != null
         // First, so that it stays out even if the phone goes off right after.
         if (real) secrets.forget(toEnd)
-        open = null; session = null; photos.account = null; handed = null; given.value = null; scope.launch(Dispatchers.Main) { sound.stop() }
+        open = null; session = null; photos.account = null; handed = null; given.value = null; going.value = null; todo.value = Todo(); scope.launch(Dispatchers.Main) { sound.stop(); recorder.drop() }
         _state.value = State.SignedOut
+        if (real) { bell.clear(); google.leave() }
         old?.let { it.work.coroutineContext.job.cancelAndJoin(); it.store.close() }
         if (real) { removeData(); scope.launch { endSessions() } }
     }
@@ -319,7 +422,7 @@ class Core(private val context: Application) {
     /** What is here of accounts. [but]: except of this person, who had one here before. */
     private fun removeData(but: Long? = null) {
         val all = context.databaseList()
-        if (but == null || all.none { it == "account-$but.db" }) { photos.clear(); files.clear(); attach.clear(); File(context.filesDir, OUTBOX).deleteRecursively() }
+        if (but == null || all.none { it == "account-$but.db" }) { photos.clear(); files.clear(); attach.clear(); File(context.filesDir, OUTBOX).deleteRecursively(); recorder.folder.deleteRecursively() }
         // With the files SQLite and Room keep beside them.
         for (name in all) if (name.startsWith("account-") && !name.startsWith("account-$but.db")) context.getDatabasePath(name).delete()
         for (file in File(context.dataDir, "shared_prefs").list().orEmpty()) file.removeSuffix(".xml").let { if (it.startsWith(DRAFTS) && it != "$DRAFTS-$but" && it != DEMO_DRAFTS) context.deleteSharedPreferences(it) }
@@ -335,7 +438,7 @@ class Core(private val context: Application) {
         })
         context.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             private var shown = 0
-            override fun onActivityStarted(activity: Activity) { shown++; reword(); conditions.update { it.copy(visible = true) } }
+            override fun onActivityStarted(activity: Activity) { shown++; reword(); lookAgain(); scope.launch { if (standing.first()) Standby.start(context) }; conditions.update { it.copy(visible = true) } }
             // One that is only turned is back at once.
             override fun onActivityStopped(activity: Activity) { shown--; if (shown == 0 && !activity.isChangingConfigurations) { conditions.update { it.copy(visible = false) }; scope.launch { if (session != null && waits.first()) Later.ask(context) } } }
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
@@ -349,5 +452,5 @@ class Core(private val context: Application) {
     /** The phone's language or its clock is another one now. */
     fun reword() { val new = Words(context); if (new.times != words.value.times || new.locale != words.value.locale) words.value = new }
 
-    private companion object { const val LAYER = 2; const val DRAFTS = "drafts"; const val DEMO_DRAFTS = "drafts-demo"; const val OUTBOX = "outbox"; /** Milliseconds without a connection. */ const val PATIENCE = 5_000L }
+    private companion object { const val LAYER = 2; const val DRAFTS = "drafts"; const val DEMO_DRAFTS = "drafts-demo"; const val OUTBOX = "outbox"; /** Milliseconds without a connection. */ const val PATIENCE = 5_000L; /** For all that a push asks to bring. */ const val SOON = 25_000L; /** A receiver has about ten seconds. */ const val SHORT = 8_000L }
 }

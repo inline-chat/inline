@@ -164,7 +164,7 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
     LaunchedEffect(chat) { account.watch(chat) }
 
     val list = remember(chat) { TimelineState() }; var seen by remember(chat) { mutableLongStateOf(0) }; var visible by remember { mutableStateOf(false) }
-    LifecycleResumeEffect(chat) { visible = true; onPauseOrDispose { visible = false } }
+    LifecycleResumeEffect(chat) { visible = true; core.bell.looking(chat); onPauseOrDispose { visible = false; core.bell.left(chat) } }
     val known = listed != null; val dialog by rememberUpdatedState(listed?.dialog)
     LaunchedEffect(visible, link, known) {
         if (!visible || !known || link != Link.Online) return@LaunchedEffect
@@ -186,6 +186,16 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
             // Not one of the keys above: saying that something was seen changes it, and would end this halfway.
             val open = snapshotFlow { meant?.let { it.mentions + it.reactions }.orEmpty() }.first { it.isNotEmpty() }.toHashSet()
             delay(300); val here = list.inSight().filter { it in open }; if (here.isNotEmpty()) delay(if (quietly { account.saw(chat, here) }) 1_000 else 15_000)
+        }
+    }
+
+    // What is small enough for the network comes by itself once someone sees it, one after the other.
+    LaunchedEffect(chat, visible, link) {
+        if (!visible || link != Link.Online) return@LaunchedEffect; val done = HashSet<String>()
+        while (true) {
+            val some = snapshotFlow { page.value?.things.orEmpty().filter { it.id !in done && it.message.id > 0 } }.first { it.isNotEmpty() }
+            val here = list.inSight(); val next = some.lastOrNull { it.message.id in here }; if (next == null) { delay(500); continue }
+            done += next.id; if (!core.files.stopped(next.id) && core.loads.may(next) && withContext(Dispatchers.IO) { deeds.here(next) } == null) deeds.file(next)
         }
     }
 
@@ -227,11 +237,12 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
         one.work = inline.lasting.launch {
             val parcel = try { core.attach.prepare(one, words) } catch (trouble: NotSent) { writing.picked.remove(one); launch { core.notices.show(if (one.name.isEmpty()) words[trouble.say] else words.with(R.string.not_attached, one.name, words[trouble.say])) }; return@launch }
             // It can have been left out while it was made ready.
-            if (one in writing.picked) one.parcel = parcel else withContext(Dispatchers.IO) { parcel.file.delete(); parcel.first?.delete() }
+            if (one in writing.picked) { one.parcel = parcel; if (writing.whole) inline.drafts.files(chat, writing.picked) } else withContext(Dispatchers.IO) { parcel.file.delete(); parcel.first?.delete() }
         }
     }
     val attach = attachments(core, words, ::pick)
     LaunchedEffect(chat) { core.given(chat) { what -> what.forward?.let(writing::forward); if (what.text.isNotEmpty()) writing.add(what.text); what.files.forEach { pick(it, Picked.How.Look) } } }
+    LaunchedEffect(chat) { snapshotFlow { writing.whole to writing.picked.filter { it.parcel != null } }.collect { (whole, files) -> if (whole) inline.drafts.files(chat, files) } }
     LifecycleStartEffect(chat) { onStopOrDispose { inline.drafts.set(chat, writing.draft(), writing.names()) } }
     LaunchedEffect(chat) { snapshotFlow { writing.draft() to writing.names() }.collectLatest { (text, names) -> delay(1_000); inline.drafts.set(chat, text, names) } }
     LaunchedEffect(chat) {
@@ -239,10 +250,12 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
         snapshotFlow { writing.text }.drop(1).collect { text ->
             if (account.link.value != Link.Online || writing.editing != null) return@collect
             val now = System.nanoTime() / 1_000_000
-            if (text.isNotBlank() && writing.touched) { if (now - last > 3_000) { last = now; quietly { account.typing(chat, true) } } } else if (last != 0L) { last = 0; quietly { account.typing(chat, false) } }
+            if (text.isNotBlank() && writing.touched) { if (now - last > 3_000) { last = now; quietly { account.typing(chat, ComposeAction.TYPING) } } } else if (last != 0L) { last = 0; quietly { account.typing(chat, ComposeAction.NONE) } }
         }
     }
-    fun leave() { val begun = writing.begun; way.back(); if (!begun) inline.act { quietly { tidy(chat) { inline.drafts.all.value[chat] != null } } } }
+    val speaks = core.recorder.live?.into === writing
+    LaunchedEffect(speaks) { if (speaks) try { while (true) { quietly { account.typing(chat, ComposeAction.RECORDING_VOICE) }; delay(3_000) } } finally { inline.act { quietly { typing(chat, ComposeAction.NONE) } } } }
+    fun leave() { val begun = writing.begun || core.recorder.live?.into === writing; way.back(); if (!begun) inline.act { quietly { tidy(chat) { inline.drafts.all.value[chat] != null } } } }
     // One that was made and not used goes again.
     val unused = listed?.let { it.chat.untitled == true && it.newest == null } == true
     BackHandler(unused) { leave() }
@@ -310,7 +323,8 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
                     Mentions(mentions, words, Modifier.padding(bottom = 2.dp)) { one -> writing.mention(one.person); if (!one.inside) inline.act { add(chat, one.person.id); askMembers(chat) } }
                     Commands(commands, Modifier.padding(bottom = 2.dp)) { writing.command(it) }
                     val stopping = if (busy.isEmpty()) null else Stopping(busy.all { it.state?.run_state == AgentRunState.AGENT_RUN_STATE_STOPPING }) { busy.forEach { one -> inline.act { stop(one.id) } } }
-                    Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused, stopping, attach, inline.lasting) { out ->
+                    val speech = remember(chat) { Speech(core.recorder, core.sound, core.notices) { inline.drafts.voice(chat, it) } }
+                    Composer(writing, Modifier.onSizeChanged { high = it.height }, focus = unused, stopping, speech, attach, inline.lasting) { out ->
                         val edited = out.edited; val text = out.text
                         if (edited == null) {
                             // So that they are there at once, until the large ones are read.
@@ -318,7 +332,7 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
                             // The words come first, as on the iPhone. On a full phone all of it stays where it is, and whoever wrote it hears about it.
                             try { account.send(chat, text, out.reply, out.parcels, out.mentions, out.silent, out.forward?.let { Account.From(it.from, it.ids) }) } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { inline.lasting.launch { /* The page can be gone by now, and it left these words out of the draft. */ yield(); inline.drafts.set(chat, writing.draft(), writing.names()); core.notices.show(words[if (trouble is ConnectionLost) R.string.no_connection else R.string.refused]) }; throw trouble }
                             // It is on its way, so it isn't a draft any more, also when Android ends the app right now.
-                            inline.drafts.set(chat, "")
+                            inline.drafts.set(chat, ""); inline.drafts.files(chat, emptyList())
                         }
                         else inline.act { try { edit(chat, edited.id, text, Source.kept(edited, text)) } catch (failed: CallFailed) { withContext(Dispatchers.Main) { writing.again(edited, text) }; throw failed } }
                     }
@@ -403,6 +417,7 @@ private fun under(inline: Core.State.SignedIn, chat: Long, listed: Listed, link:
     if (AgentRunState.AGENT_RUN_STATE_WORKING in states) return words[R.string.working] to true
     if (AgentRunState.AGENT_RUN_STATE_WAITING in states) return words[R.string.waits_for_you] to true
     if (here.isNotEmpty() && here.all { it.action == ComposeAction.WORKING }) return (if (listed.person == null && here.size == 1) names[here[0].person]?.let { words.with(R.string.is_working, it.first_name?.trim()?.ifEmpty { null } ?: words.name(it)) } else null).let { it ?: words[R.string.working] } to true
+    if (here.isNotEmpty() && here.all { it.action == ComposeAction.RECORDING_VOICE }) return (if (listed.person == null && here.size == 1) names[here[0].person]?.let { words.with(R.string.is_recording, it.first_name?.trim()?.ifEmpty { null } ?: words.name(it)) } else null).let { it ?: words[R.string.recording] } to true
     if (here.isNotEmpty()) return (if (listed.person != null) words[R.string.typing] else if (here.size == 1) names[here[0].person]?.let { words.with(R.string.is_typing, it.first_name?.trim()?.ifEmpty { null } ?: words.name(it)) } ?: words[R.string.typing] else words.count(R.plurals.are_typing, here.size)) to true
     // Where it belongs: a thread under a message to that chat, and any other to its space.
     val place by remember(listed.chat.parent_chat_id, listed.chat.space_id) { inline.lists.shown.map { shown -> listed.chat.parent_chat_id?.let { parent -> shown.lines.find { it.id == parent }?.title } ?: shown.spaces.find { it.id == listed.chat.space_id }?.name }.distinctUntilChanged() }.collectAsStateWithLifecycle(null)
@@ -465,6 +480,7 @@ private fun choices(
             if (here) add(Choice(words[if (row.acks?.mine == true) R.string.unack else R.string.ack], Icons.Check, onTap = ack))
             if (here && chat?.chat?.parent_message_id == null) add(Choice(words[R.string.reply_in_thread], Icons.Thread) { thread(message) })
             if (here) add(Choice(words[R.string.forward], Icons.Forward) { core.handed = Handed(forward = Forward(chat?.id ?: message.chat_id, row.ids, words.preview(message))); way.go(Place.Pick) })
+            message.fwd_from?.takeIf { (it.from_message_id) != 0L && it.from_peer_id != null }?.let { from -> add(Choice(words[R.string.show_original], Icons.Next) { deeds.original(from) }) }
             copy?.let(::add)
             text?.let { add(Choice(words[R.string.select_text], Icons.Select) { select(it) }) }
             message.links().firstOrNull()?.let { add(Choice(words[R.string.copy_link], Icons.Link) { copy(context, it) }) }

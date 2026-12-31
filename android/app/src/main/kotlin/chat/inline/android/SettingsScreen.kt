@@ -76,7 +76,9 @@ fun SettingsScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
     Cards(words[R.string.settings], way::back) {
         me?.let { user -> Card { FaceRow(user.face(), words.name(user), under = user.email ?: user.username?.let { "@$it" }, size = 52.dp, onTap = { way.go(Place.Me) }) { Icon(Icons.Next, null, size = 18.dp, color = Inline.colors.faint) } } }
         Card {
+            CardRow(words[R.string.notifications], icon = { IconTile(Icons.Bell, Tile.Red) }, more = true, onTap = { way.go(Place.Notify) })
             CardRow(words[R.string.look], icon = { IconTile(Icons.Look, Tile.Indigo) }, value = words[look(dark)], more = true, onTap = { way.go(Place.Look) })
+            CardRow(words[R.string.data], icon = { IconTile(Icons.Save, Tile.Green) }, more = true, onTap = { way.go(Place.Data) })
             CardRow(words[R.string.devices], icon = { IconTile(Icons.Device, Tile.Blue) }, more = true, last = true, onTap = { way.go(Place.Devices) })
         }
         Card {

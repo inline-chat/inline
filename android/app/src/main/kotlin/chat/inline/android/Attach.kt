@@ -34,7 +34,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -47,6 +49,8 @@ import kotlinx.coroutines.withContext
     var name by mutableStateOf(""); var under by mutableStateOf(""); var preview by mutableStateOf<Bitmap?>(null); var video by mutableStateOf(false)
     /** Null while it is made ready. */
     var parcel by mutableStateOf<Parcel?>(null)
+    /** How much of that is done, for a video. Null: nobody can say. */
+    var part by mutableStateOf<Float?>(null)
     /** What makes it ready. It ends when someone leaves this out. */
     internal var work: Job? = null
 }
@@ -59,9 +63,12 @@ class NotSent(val say: Int) : IOException()
  * is left. Photos are drawn anew, which makes them smaller and leaves behind where and with what they were taken.
  */
 class Attach(private val context: Context) {
-    private val folder = File(context.cacheDir, "outgoing")
+    // Not with what Android clears when it wants room: a photo can wait here for days until its message is sent.
+    private val folder = File(context.filesDir, "picked")
     /** Ten photos at once are more than a phone has room for. Two are read at a time, and copied is as many as there are. */
     private val doors = Semaphore(2)
+    /** The phone has one or two of what makes videos small. */
+    private val studio = Semaphore(1)
     private fun new(end: String = "") = File(folder.apply { mkdirs() }, UUID.randomUUID().toString() + end)
     /** Where the camera app puts its picture. */
     fun camera(): File = File(File(context.cacheDir, "camera").apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
@@ -118,7 +125,26 @@ class Attach(private val context: Context) {
     private fun Bitmap.small(): Bitmap { val by = min(1f, 400f / min(width, height)); return if (by == 1f) this else Bitmap.createScaledBitmap(this, max(1, (width * by).roundToInt()), max(1, (height * by).roundToInt()), true) }
 
     /** Null: the phone can't read it, so it goes as a file. */
-    private suspend fun video(one: Picked, file: File, words: Words): Parcel? {
+    private suspend fun video(one: Picked, original: File, words: Words): Parcel? {
+        // What is seen of it comes first, and making it small takes a while.
+        var file = original; quick(one, original, words)
+        new(".mp4").let { to ->
+            var made = false
+            try { made = studio.withPermit { val job = currentCoroutineContext()[Job]!!; Shrink(original, to, if (one.how == Picked.How.Camera) Shrink.Camera else Shrink.Other, { job.isActive }) { part -> if (part - (one.part ?: -1f) > 0.01f) one.part = part }.run() != null }; if (made) file = to } finally { if (!made) to.delete(); one.part = null }
+        }
+        return try { made(one, file, words) } finally { if (file != original) original.delete() }
+    }
+
+    /** A picture of it for the one who picked it. */
+    private suspend fun quick(one: Picked, file: File, words: Words) {
+        val about = MediaMetadataRetriever()
+        try {
+            about.setDataSource(file.path); val length = about.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0; val frame = doors.withPermit { about.getScaledFrameAtTime(min(1_000L, length.toLong()) * 1_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 640) } ?: return
+            withContext(Dispatchers.Main) { one.video = true; one.preview = frame.small(); one.under = words.length((length + 500) / 1000) }
+        } catch (_: RuntimeException) {} finally { about.release() }
+    }
+
+    private suspend fun made(one: Picked, file: File, words: Words): Parcel? {
         val about = MediaMetadataRetriever()
         try {
             about.setDataSource(file.path); fun number(key: Int) = about.extractMetadata(key)?.toIntOrNull() ?: 0
@@ -146,10 +172,19 @@ class Attach(private val context: Context) {
         } catch (_: OperationCanceledException) { ensureActive(); throw IOException() } finally { stop.cancel(); if (!done) to.delete() }
     }
 
-    /** What nobody sent the last time. */
+    /** What nobody sent the last time, and no chat keeps. */
+    fun tidy(kept: Set<String>) { val old = System.currentTimeMillis() - 3_600_000; folder.listFiles().orEmpty().forEach { if (it.name !in kept && it.lastModified() < old) it.delete() } }
+    /** One that waited in a chat since the last time. Null: it is gone. */
+    fun again(how: Picked.How, name: String, under: String, video: Boolean, file: String, first: String?, media: MessageMedia): Picked? {
+        val parcel = Parcel(File(folder, file).takeIf { it.isFile } ?: return null, media, first?.let { File(folder, it) }?.takeIf { it.isFile })
+        return Picked(Uri.EMPTY, how).also { one ->
+            one.name = name; one.under = under; one.video = video; one.parcel = parcel
+            if (media.photo != null || parcel.first != null) one.preview = try { ImageDecoder.decodeBitmap(ImageDecoder.createSource(parcel.first ?: parcel.file)) { decoder, info, _ -> val by = min(1f, 400f / min(info.size.width, info.size.height)); decoder.setTargetSize(max(1, (info.size.width * by).roundToInt()), max(1, (info.size.height * by).roundToInt())); decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE } } catch (_: IOException) { null } catch (_: RuntimeException) { null }
+        }
+    }
     fun tidy() { val old = System.currentTimeMillis() - 24 * 3_600_000; for (name in FOLDERS) File(context.cacheDir, name).listFiles().orEmpty().forEach { if (it.lastModified() < old) it.delete() } }
     /** All of it: someone signs out. */
-    fun clear() { for (name in FOLDERS) File(context.cacheDir, name).deleteRecursively() }
+    fun clear() { for (name in FOLDERS) File(context.cacheDir, name).deleteRecursively(); folder.deleteRecursively() }
 
-    private companion object { val FOLDERS = listOf("outgoing", "camera", "shared"); const val MOST = 500_000_000L; /** Pixels. */ const val FACE = 640 }
+    private companion object { val FOLDERS = listOf(/* What older versions left. */ "outgoing", "camera", "shared"); const val MOST = 500_000_000L; /** Pixels. */ const val FACE = 640 }
 }

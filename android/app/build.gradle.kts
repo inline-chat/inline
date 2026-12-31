@@ -11,6 +11,9 @@ android {
         versionCode = providers.gradleProperty("inline.build").getOrElse("1").toInt()
         versionName = "0.1.0"
         buildConfigField("String", "COMMIT", "\"${providers.gradleProperty("inline.commit").getOrElse("")}\"")
+        // Google's project for push, a different app in it for each build type: "project application key sender". They are in every APK
+        // and open nothing by themselves. Without one the app stays connected by itself instead. `-Pinline.push=…` tries another one.
+        buildConfigField("String", "PUSH", "\"${providers.gradleProperty("inline.push").getOrElse("")}\"")
         // 32-bit phones too: cheap ones still ship that way.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -65,6 +68,8 @@ dependencies {
     implementation(libs.navigation3.ui)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.coroutines.android)
+    // Without what counts and measures. The rest is what Google's push service needs.
+    implementation(libs.firebase.messaging) { exclude(group = "com.google.firebase", module = "firebase-core"); exclude(group = "com.google.firebase", module = "firebase-analytics"); exclude(group = "com.google.firebase", module = "firebase-measurement-connector") }
 
     debugImplementation(testFixtures(project(":core")))
     "demoImplementation"(testFixtures(project(":core")))
