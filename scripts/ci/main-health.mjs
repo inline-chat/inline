@@ -2,6 +2,7 @@
 // again, and once a day lists any main workflow that is still red. Transitions only,
 // so a red streak costs one message plus a daily reminder.
 import { readFileSync } from "node:fs"
+import { lostRunnerDecision } from "./retry-lost-runners.mjs"
 
 /** Workflows whose main runs count. Keep in sync with main-health.yml (a policy test checks it). */
 export const watchedWorkflows = [
@@ -18,6 +19,9 @@ export const watchedWorkflows = [
   "OpenClaw stable compatibility",
   "TLS Posture",
 ]
+
+/** Workflows that retry-lost-runners.yml watches (a policy test checks it). */
+export const retriedWorkflows = ["Apple Validation", "CLI Update Qualification"]
 
 const decisive = new Set(["success", "failure", "timed_out", "startup_failure"])
 
@@ -109,6 +113,11 @@ async function onWorkflowRun() {
   const decision = decide(run, await mainRuns(run.workflow_id))
   if (!decision) return console.log(`${run.name} ${run.conclusion} on ${run.head_branch} (${run.event}): no change`)
   if (decision.kind === "green") return post(formatGreen(run, decision.redSince))
+  // Only a missing Mac: retry-lost-runners.yml starts it again, and its last attempt posts.
+  if (retriedWorkflows.includes(run.name)) {
+    const lost = await lostRunnerDecision(run, github).catch((error) => ({ retry: false, reason: error.message }))
+    if (lost.retry) return console.log(`${run.name}: ${lost.reason}; it is being retried, nothing to post`)
+  }
   const jobs = (await github(`/actions/runs/${run.id}/jobs?per_page=100`)).jobs
   await post(formatRed(run, jobs.filter((job) => decisive.has(job.conclusion) && job.conclusion !== "success").map((job) => job.name)))
 }
