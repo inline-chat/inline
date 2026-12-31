@@ -63,12 +63,14 @@ alpha() {
   [ -f "$ALPHA/alpha.jks" ] || die "no key at $ALPHA. Take the one that the last alpha was signed with, or, if there was none yet: bun run android alpha key"
   # Whoever reads a crash report later has to find the code that was in it.
   [ -z "$(git -C "$ROOT" status --porcelain -- android proto)" ] || die "commit what is changed in android/ first"
-  local build commit last out tools apk
+  local build commit last out tools apk push=()
+  # The project for Google's push service, "project application key sender". It is in every APK, but not in the code, which is public.
+  if [ -f "$ALPHA/push" ]; then push=("-Pinline.push=$(<"$ALPHA/push")"); else echo "no $ALPHA/push: this one stays connected by itself instead of being woken by Google"; fi
   build=$(git -C "$ROOT" rev-list --count HEAD); commit=$(git -C "$ROOT" rev-parse --short=9 HEAD)
   # A phone takes only a higher number than the one it has, and another branch, or commits put together, can count fewer.
   last=$(ls "$ALPHA/builds" 2>/dev/null | sed 's/-.*//' | sort -n | tail -1 || true); [ "$build" -gt "${last:-0}" ] || build=$((last + 1))
   out="$ALPHA/builds/$build-$commit"; tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-  in_line "$ROOT/android/gradlew" -p "$ROOT/android" --console=plain -q :app:assembleAlpha "-Pinline.build=$build" "-Pinline.commit=$commit" "$@"
+  in_line "$ROOT/android/gradlew" -p "$ROOT/android" --console=plain -q :app:assembleAlpha "-Pinline.build=$build" "-Pinline.commit=$commit" ${push[@]+"${push[@]}"} "$@"
   # It can wait long for its turn, and others work in the same folder.
   [ "$(git -C "$ROOT" rev-parse --short=9 HEAD)" = "$commit" ] && [ -z "$(git -C "$ROOT" status --porcelain -- android proto)" ] || die "the code changed while it was built. Start this again"
   mkdir -p "$out"; apk="$out/Inline-Alpha-0.1.0-$build.apk"

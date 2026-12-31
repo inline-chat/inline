@@ -30,7 +30,7 @@ From the repository root, `bun run android <command>`:
 | `emulator`, `stop` | Starts the virtual phone without a window; stops it and Gradle. |
 | `shot <file.png>`, `log` | A picture of the screen; the app's log. |
 
-`bun run android run -Pinline.server=https://…` builds the debug app for another server. `-Pinline.push="project application key sender"` gives it a project for Google's push service. `-Pinline.beside=x` makes an app of its own beside the one that is there, and `INLINE_BESIDE=x` does the same for `speed`.
+`bun run android run -Pinline.server=https://…` builds the debug app for another server. `-Pinline.push="project application key sender"` gives it a project for Google's push service. `alpha` takes the four values from `~/.config/inline/android-alpha/push`. `-Pinline.beside=x` makes an app of its own beside the one that is there, and `INLINE_BESIDE=x` does the same for `speed`.
 
 The debug app has two made-up languages, which show what isn't ready for real ones: `en-XA` is long, `ar-XB` goes from right to left. `adb shell cmd locale set-app-locales chat.inline.android.debug --locales ar-XB` turns one on, and the same without a language turns it off.
 
