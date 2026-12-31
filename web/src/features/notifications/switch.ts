@@ -12,7 +12,7 @@ import { computed, signal, type ReadSignal, type Signal } from "@inline/reactive
 
 export const NOTIFICATIONS_STORAGE_KEY = "inline.notifications"
 
-export type PermissionState = NotificationPermissionState | "unavailable"
+export type PermissionState = NotificationPermissionState | "unavailable" | "needsHomeScreen"
 
 export type NotificationSwitchOptions = {
   readonly notifications: Capability<Notifications>
@@ -22,6 +22,8 @@ export type NotificationSwitchOptions = {
   readonly storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">
   /** The browser can tell of messages with no Inline tab open (`push.ts`). */
   readonly whenClosed?: boolean
+  /** An iPhone or iPad where Inline is not on the Home Screen: only there do they allow notifications. */
+  readonly needsHomeScreen?: boolean
 }
 
 export class NotificationSwitch {
@@ -29,7 +31,7 @@ export class NotificationSwitch {
   /** The user ID that turned it on. */
   readonly #owner: Signal<string | null>
 
-  /** `unavailable` where the page has no notifications. */
+  /** `unavailable` or `needsHomeScreen` where the page has no notifications. */
   readonly permission: ReadSignal<PermissionState>
   readonly whenClosed: boolean
   /** The signed-in person turned it on. While false, no message or reaction notifies. */
@@ -43,7 +45,7 @@ export class NotificationSwitch {
   constructor(options: NotificationSwitchOptions) {
     this.#options = options
     const { notifications } = options
-    this.permission = notifications.available ? notifications.permission : signal<PermissionState>("unavailable")
+    this.permission = notifications.available ? notifications.permission : signal<PermissionState>(options.needsHomeScreen ? "needsHomeScreen" : "unavailable")
     this.whenClosed = options.whenClosed === true
     this.#owner = signal(this.#stored(null))
   }

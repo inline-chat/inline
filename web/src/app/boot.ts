@@ -79,6 +79,9 @@ const notifyOrigin = (): string => {
   }
 }
 
+/** Whether the page runs as an app of its own, from the Home Screen or the Dock. */
+const isInstalled = (): boolean => matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true
+
 const isExternalLink = (url: string): boolean => {
   const link = safeLink(url)
   return link !== undefined && link.kind !== "app"
@@ -334,6 +337,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     account: computed(() => runtime.app.session.get()?.userId),
     ...(browserStorage ? { storage: browserStorage } : {}),
     whenClosed: pushes,
+    needsHomeScreen: platform.info.os === "ios" && !isInstalled(),
   })
   window.addEventListener("storage", (event) => notificationSwitch.storageChanged(event))
   if (pushes && workerNotifier) {

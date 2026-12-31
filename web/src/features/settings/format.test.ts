@@ -102,6 +102,7 @@ describe("copy", () => {
     // The two promises: with a tab open, and without.
     expect(permissionCopy("granted", false).detail).toMatch(/while Inline is open in a tab/)
     expect(permissionCopy("granted", true).detail).toMatch(/also when Inline is not open/)
+    expect(permissionCopy("needsHomeScreen", false).detail).toMatch(/Add to Home Screen/)
   })
 
   it("describes updates", () => {

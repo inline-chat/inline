@@ -160,6 +160,11 @@ export const permissionCopy = (state: PermissionState, whenClosed: boolean): Per
       }
     case "unavailable":
       return { status: "Not available", detail: "This browser cannot show notifications." }
+    case "needsHomeScreen":
+      return {
+        status: "Not available",
+        detail: "On iPhone and iPad, notifications need Inline on the Home Screen. Tap Share, then Add to Home Screen, and open Inline from there.",
+      }
   }
 }
 
