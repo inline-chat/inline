@@ -284,8 +284,9 @@ const styles = stylex.create({
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
     outlineOffset: "-2px",
   },
-  // For the header of a code block, which has to hide what scrolls behind it (`content/BlockViews.tsx`).
-  rowActive: { "--row-fill": HOVER },
+  // The fill is for the header of a code block, which has to hide what scrolls behind it (`content/BlockViews.tsx`).
+  // Not isolated: its quick actions stand over the row above (`TimelineView`).
+  rowActive: { "--row-fill": HOVER, isolation: "auto" },
   rowFirst: { paddingBlockStart: `calc(${minimal.runGap} + ${minimal.rowAbove})` },
   rowFirstOfDay: { paddingBlockStart: `calc(${minimal.dayGap} + ${minimal.rowAbove})` },
   hover: {
