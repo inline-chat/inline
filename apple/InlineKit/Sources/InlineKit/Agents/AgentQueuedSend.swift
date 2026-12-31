@@ -9,8 +9,9 @@ public enum AgentQueuedSend {
 
   /// The agent a message in this chat can wait for. None while nobody works,
   /// none with two at work, as the person would have to say which, and none
-  /// that this person may not send into its turn or that has no `/queue`.
-  /// What isn't loaded yet counts as allowed; the bridge decides.
+  /// that this person may not send into its turn or that isn't known to have
+  /// `/queue`: Inline refuses a command its bot doesn't have. Rights that
+  /// aren't loaded yet count as given; the bridge decides.
   @MainActor
   public static func agent(
     in peer: Peer,
@@ -18,17 +19,39 @@ public enum AgentQueuedSend {
     access: (Int64) -> AgentGrantAccess? = { AgentGrantStore.shared.access(botUserID: $0) },
     commands: PeerBotCommandsStore = .shared
   ) -> Int64? {
+    guard let agent = agentAtWork(in: peer, store: store),
+          access(agent)?.satisfies(.steer) ?? true,
+          commands.offers(String(command.dropFirst()), from: agent, in: peer)
+    else { return nil }
+    return agent
+  }
+
+  @MainActor
+  private static func agentAtWork(in peer: Peer, store: AgentWorkStateStore) -> Int64? {
     let atWork = store.states(peer: peer).filter { state in
       switch state.runState {
       case .working, .waiting(.approval), .waiting(.question), .waiting(.dialog): true
       default: false
       }
     }
-    guard atWork.count == 1, let agent = atWork.first?.key.botUserID,
-          access(agent)?.satisfies(.steer) ?? true,
-          commands.offers(String(command.dropFirst()), from: agent, in: peer) ?? true
-    else { return nil }
-    return agent
+    return atWork.count == 1 ? atWork[0].key.botUserID : nil
+  }
+
+  /// Calls `then` once `agent(in:)` can answer: at once when nobody works or the commands of this
+  /// chat's bots are here, otherwise after they were fetched.
+  @MainActor
+  public static func whenKnown(
+    in peer: Peer,
+    store: AgentWorkStateStore = .shared,
+    commands: PeerBotCommandsStore = .shared,
+    load: @escaping @MainActor (Peer) async -> Void = { await PeerBotCommandsViewModel(peer: $0).ensureLoaded() },
+    then: @escaping @MainActor () -> Void
+  ) {
+    guard agentAtWork(in: peer, store: store) != nil, !commands.isLoaded(for: peer) else { return then() }
+    Task {
+      await load(peer)
+      then()
+    }
   }
 
   /// The menu item, by the agent's name.

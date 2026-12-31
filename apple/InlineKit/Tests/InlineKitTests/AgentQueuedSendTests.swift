@@ -23,10 +23,23 @@ struct AgentQueuedSendTests {
     }
   }
 
+  private static func commands(_ names: [String]) -> PeerBotCommandsStore {
+    let store = PeerBotCommandsStore()
+    let groups = [Int64(9), 10].map { bot in
+      InlineProtocol.PeerBotCommands.with {
+        $0.bot.id = bot
+        $0.commands = names.map { name in .with { $0.command = name } }
+      }
+    }
+    store.store(groups, for: peer, at: .now)
+    return store
+  }
+
   @Test("only while one agent is at work")
   func agent() {
     let store = AgentWorkStateStore()
-    let agent = { AgentQueuedSend.agent(in: Self.peer, store: store, access: { _ in nil }, commands: .init()) }
+    let commands = Self.commands(["queue"])
+    let agent = { AgentQueuedSend.agent(in: Self.peer, store: store, access: { _ in nil }, commands: commands) }
     #expect(agent() == nil)
     store.apply(Self.state(.working))
     #expect(agent() == 9)
@@ -48,20 +61,41 @@ struct AgentQueuedSendTests {
     let access = { (operations: Set<InlineProtocol.AgentGrantOperation>) in
       AgentGrantAccess(botUserID: 9, ownerUserID: 1, viewerUserID: 42, operations: operations, revision: 1)
     }
-    let commands = { (names: [String]) in
-      let store = PeerBotCommandsStore()
-      store.store([.with {
-        $0.bot.id = 9
-        $0.commands = names.map { name in .with { $0.command = name } }
-      }], for: Self.peer, at: .now)
-      return store
-    }
-    let agent = {
-      AgentQueuedSend.agent(in: Self.peer, store: store, access: { _ in access($0) }, commands: commands($1))
+    let agent = { (grants: Set<InlineProtocol.AgentGrantOperation>, names: [String]) in
+      AgentQueuedSend.agent(
+        in: Self.peer, store: store, access: { _ in access(grants) }, commands: Self.commands(names)
+      )
     }
     #expect(agent([.invoke, .steer], ["queue", "stop"]) == 9)
     #expect(agent([.invoke], ["queue"]) == nil)
     #expect(agent([.steer], ["help"]) == nil)
+  }
+
+  /// Inline refuses a command its bot doesn't have, so a guess would fail in front of the person.
+  @Test("nothing is offered on a guess, and the commands are fetched first")
+  func whenKnown() async {
+    let store = AgentWorkStateStore()
+    let commands = PeerBotCommandsStore()
+    var fetches = 0
+    let ask = {
+      await withCheckedContinuation { (done: CheckedContinuation<Int64?, Never>) in
+        AgentQueuedSend.whenKnown(in: Self.peer, store: store, commands: commands, load: { peer in
+          fetches += 1
+          commands.store([.with { $0.bot.id = 9; $0.commands = [.with { $0.command = "queue" }] }], for: peer, at: .now)
+        }, then: {
+          done.resume(returning: AgentQueuedSend.agent(
+            in: Self.peer, store: store, access: { _ in nil }, commands: commands
+          ))
+        })
+      }
+    }
+    #expect(await ask() == nil && fetches == 0)
+    store.apply(Self.state(.working))
+    #expect(AgentQueuedSend.agent(in: Self.peer, store: store, access: { _ in nil }, commands: commands) == nil)
+    #expect(await ask() == 9 && fetches == 1)
+    #expect(await ask() == 9 && fetches == 1)
+    commands.store([], for: Self.peer, at: .now)
+    #expect(await ask() == nil && fetches == 1)
   }
 
   @Test("a command, a message for somebody else and an empty one can't wait")
