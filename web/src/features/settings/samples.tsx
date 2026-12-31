@@ -127,10 +127,11 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     columnGap: minimal.nameTimeGap,
+    fontSize: font.sizeBody,
     blockSize: minimal.nameHeight,
     marginBlockEnd: minimal.nameBelow,
   },
-  minimalName: { fontSize: font.sizeBody, fontWeight: font.weightMedium, lineHeight: minimal.nameHeight },
+  minimalName: { fontWeight: font.weightMedium, lineHeight: minimal.nameHeight },
   minimalTime: { position: "relative", insetBlockStart: "1px", fontSize: "10px", fontVariantNumeric: "tabular-nums", color: color.tertiaryLabel },
   // One line stands in as much room as in a chat.
   minimalWords: {
