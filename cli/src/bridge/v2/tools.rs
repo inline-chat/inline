@@ -33,12 +33,13 @@ use super::doc::Doc;
 use super::lead::{LeadRequest, SendMode, SpawnTask};
 use super::limits;
 use super::render::ActionStyle;
+use super::show_files::{MAX_FILES, PAGE_HEIGHT, Places, show_files};
 use super::work::{ActionData, Command, named_buttons};
 use crate::bridge::helpers::interaction_random_id;
 use crate::bridge::inline_tools::{
-    HOST_TOOL_EXECUTION_TIMEOUT, RETURN_ATTACHMENT_TIMEOUT, ReturnFile, bool_arg, bounded_limit,
-    bounded_tool_result, json_value_result, positive_i64, project_proto_messages,
-    return_local_file, string_arg, valid_tool_call_id, validate_tool_arguments,
+    HOST_TOOL_EXECUTION_TIMEOUT, RETURN_ATTACHMENT_TIMEOUT, bool_arg, bounded_limit,
+    bounded_tool_result, json_value_result, positive_i64, project_proto_messages, string_arg,
+    valid_tool_call_id, validate_tool_arguments,
 };
 
 /// How long a tool that acts through the work (subthread, status) waits for
@@ -298,6 +299,9 @@ impl Tools {
     }
 
     async fn execute(&self, mut call: HostToolCall) -> HostToolResult {
+        if call.tool_name == "return_attachment" {
+            call = as_show_files(call);
+        }
         if !valid_tool_call_id(&call.call_id) {
             return HostToolResult::failure("Inline tool call identity is invalid.");
         }
@@ -354,7 +358,7 @@ impl Tools {
             }
         };
         let timeout = match call.tool_name.as_str() {
-            "return_attachment" | "show_picture" => RETURN_ATTACHMENT_TIMEOUT,
+            "show_files" => RETURN_ATTACHMENT_TIMEOUT,
             // Answered by the runtime, which bounds its own wait.
             "spawn_thread" | "send_to_thread" | "stop_thread" | "list_tasks" | "wait_tasks"
             | "notify_owner" => LEAD_ANSWER_TIMEOUT + Duration::from_secs(1),
@@ -574,12 +578,7 @@ impl Tools {
                 )
                 .await
             }
-            "return_attachment" | "show_picture" => {
-                let shows = call.tool_name == "show_picture";
-                let mut picture = arguments.clone();
-                if shows {
-                    picture["kind"] = json!("image");
-                }
+            "show_files" => {
                 let folder = self
                     .folders
                     .lock()
@@ -587,26 +586,13 @@ impl Tools {
                     .get(work.session.as_str())
                     .cloned()
                     .unwrap_or_else(|| self.config.folder.clone());
-                let mut roots = vec![folder.as_path(), self.config.attachments_dir.as_path()];
-                // Where a tool puts a screenshot unless told otherwise.
-                let temporary = std::env::temp_dir();
-                if shows {
-                    roots.extend([temporary.as_path(), std::path::Path::new("/tmp")]);
-                }
+                let places = Places {
+                    folder,
+                    attachments: self.config.attachments_dir.clone(),
+                    temporary: vec![std::env::temp_dir(), PathBuf::from("/tmp")],
+                };
                 let seed = return_seed(work.chat, call.turn_id.as_str(), &call.call_id);
-                return_local_file(
-                    &self.config.bot,
-                    ReturnFile {
-                        chat_id: work.chat,
-                        arguments: &picture,
-                        roots: &roots,
-                        attachments: &[],
-                        attachment_cache_dir: &self.config.attachments_dir,
-                        idempotency_seed: &seed,
-                        silent: shows,
-                    },
-                )
-                .await
+                show_files(&self.config.bot, work.chat, places, arguments, &seed).await
             }
             "get_related_threads" => self.related_threads(chat).await,
             "notify_owner" => {
@@ -1940,12 +1926,8 @@ pub(crate) fn specs() -> Vec<HostToolSpec> {
             "Move this work into a new subthread of its thread, for long, multi-step or approval-heavy work. The thread keeps a status card linking to it; replies in the subthread reach this work.",
         ),
         (
-            "return_attachment",
-            "Send a local file from your folder to this work's thread as native Inline media, only when a person asked to receive it. Choose image, video or file from their request.",
-        ),
-        (
-            "show_picture",
-            "Show what you built: one picture, sent before your answer without an alert. Use it when you changed something people see (a screen, a page, a chart) and have already run it. PNG or JPEG, from your folder or the temporary folder. Not for work nobody can see, and look at the picture first: no secrets or private messages in it.",
+            "show_files",
+            "Put pictures, videos, files or HTML pages in this work's thread, before your answer and without an alert. Inline shows a PNG or JPEG as a photo, a video as a video and a .html page drawn in the chat (one file up to 256 KiB, the rules of a widget), and anything else as a file. From your folder; pictures, videos and pages also from the temporary folder. Look at a picture first: no secrets or private messages in it.",
         ),
         (
             "follow_thread",
@@ -2111,22 +2093,21 @@ fn input_schema(name: &str) -> Value {
             }),
             &["title"],
         ),
-        "return_attachment" => (
+        "show_files" => (
             json!({
-                "path": {"type": "string", "minLength": 1, "maxLength": 4096},
-                "kind": {"type": "string", "enum": ["image", "video", "file"]},
-                "file_name": {"type": "string", "minLength": 1, "maxLength": 240},
+                "paths": {
+                    "type": "array", "minItems": 1, "maxItems": MAX_FILES,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 4096},
+                },
                 "caption": {"type": "string", "maxLength": 2000},
-                "confirmed_intent": intent,
+                "title": {"type": "string", "maxLength": 200, "description": "A page's title; its own <title> otherwise."},
+                "height": {
+                    "type": "integer", "minimum": PAGE_HEIGHT.start(), "maximum": PAGE_HEIGHT.end(),
+                    "description": "A page's height in CSS px at about 640px wide.",
+                },
+                "as_file": {"type": "boolean", "description": "Send a picture, video or page as a plain file."},
             }),
-            &["path", "kind", "confirmed_intent"],
-        ),
-        "show_picture" => (
-            json!({
-                "path": {"type": "string", "minLength": 1, "maxLength": 4096},
-                "caption": {"type": "string", "maxLength": 2000},
-            }),
-            &["path"],
+            &["paths"],
         ),
         "follow_thread" => (
             json!({
@@ -2270,7 +2251,7 @@ fn input_schema(name: &str) -> Value {
 }
 
 /// Only the agent and this computer read those, and they have to stay right.
-const NOT_SHOWN: [&str; 3] = ["path", "project", "query"];
+const NOT_SHOWN: [&str; 3] = ["paths", "project", "query"];
 
 /// What the agent writes with a tool holds no key someone gave it.
 fn hide_private_arguments(arguments: &mut Value) {
@@ -2290,6 +2271,18 @@ fn hide_private(value: &mut Value) {
         Value::Object(values) => values.values_mut().for_each(hide_private),
         _ => {}
     }
+}
+
+/// Codex threads that began with an older bridge have that tool.
+fn as_show_files(mut call: HostToolCall) -> HostToolCall {
+    let old = &call.arguments;
+    call.arguments = json!({
+        "paths": [old["path"]],
+        "caption": old["caption"].as_str().unwrap_or_default(),
+        "as_file": old["kind"] == "file",
+    });
+    call.tool_name = "show_files".to_owned();
+    call
 }
 
 /// What a returned file's upload is bound to. A real turn binds it, so a
@@ -2317,13 +2310,13 @@ mod tests {
     fn a_given_key_is_hidden_only_where_people_read() {
         inline_agent_bridge::keep_private("postgres-Qx71");
         let mut arguments = json!({
-            "path": "postgres-Qx71/shot.png",
+            "paths": ["postgres-Qx71/shot.png"],
             "caption": "postgres-Qx71",
             "options": ["use postgres-Qx71"],
         });
         hide_private_arguments(&mut arguments);
         let shown = json!({
-            "path": "postgres-Qx71/shot.png",
+            "paths": ["postgres-Qx71/shot.png"],
             "caption": "[redacted]",
             "options": ["use [redacted]"],
         });

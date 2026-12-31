@@ -13,7 +13,9 @@ const RETURN_ATTACHMENT_ANSWER_WAIT: Duration = Duration::from_secs(15);
 const MAX_RETURN_ATTACHMENT_BYTES: u64 = crate::attachments::MAX_ATTACHMENT_BYTES;
 const MAX_VIDEO_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
 
-/// A local file an agent returns to a conversation as native Inline media.
+/// A local file an agent shows in a conversation as native Inline media, or
+/// as a plain file where Inline can't take it as that kind. Without an alert:
+/// the agent's answer follows.
 pub(in crate::bridge) struct ReturnFile<'a> {
     pub chat_id: i64,
     pub arguments: &'a serde_json::Value,
@@ -26,8 +28,26 @@ pub(in crate::bridge) struct ReturnFile<'a> {
     /// Binds upload idempotency to the request (the chat and turn), not the
     /// provider's call ID, so a retried call posts the file once.
     pub idempotency_seed: &'a str,
-    /// Without an alert, for a picture its answer follows.
-    pub silent: bool,
+}
+
+impl ReturnFile<'_> {
+    fn job(&self) -> ReturnJob {
+        ReturnJob {
+            chat_id: self.chat_id,
+            arguments: self.arguments.clone(),
+            roots: self.roots.iter().map(|root| root.to_path_buf()).collect(),
+            attachments: self.attachments.to_vec(),
+            attachment_cache_dir: self.attachment_cache_dir.to_path_buf(),
+            idempotency_seed: self.idempotency_seed.to_owned(),
+        }
+    }
+
+    pub(in crate::bridge) fn upload(
+        &self,
+        bot: &InlineClient,
+    ) -> impl Future<Output = Returned> + Send + 'static {
+        upload_returned_file(bot.clone(), self.job())
+    }
 }
 
 /// [`ReturnFile`], owned by the upload task.
@@ -38,7 +58,6 @@ struct ReturnJob {
     attachments: Vec<inline_agent_bridge::InputAttachment>,
     attachment_cache_dir: PathBuf,
     idempotency_seed: String,
-    silent: bool,
 }
 
 /// Returns going up now, by idempotency key: a retry while the first is
@@ -59,57 +78,52 @@ impl Drop for InFlight {
     }
 }
 
-/// Validates and uploads a returned file (`path`, `kind`, `file_name`,
-/// `caption` arguments). The caller checks intent and authorization. The
-/// answer comes within [`RETURN_ATTACHMENT_ANSWER_WAIT`]; a larger upload
-/// finishes in the background, and says so in the chat if it fails.
-pub(in crate::bridge) async fn return_local_file(
+/// Sends several one after another, so they stay in order. One that fails
+/// keeps none of the others back. The answer comes within
+/// [`RETURN_ATTACHMENT_ANSWER_WAIT`]; a larger upload finishes in the
+/// background, and says so in the chat if it fails.
+pub(in crate::bridge) async fn return_files(
     bot: &InlineClient,
-    request: ReturnFile<'_>,
+    chat_id: i64,
+    sends: Vec<futures_util::future::BoxFuture<'static, Returned>>,
 ) -> HostToolResult {
-    let job = ReturnJob {
-        chat_id: request.chat_id,
-        arguments: request.arguments.clone(),
-        roots: request
-            .roots
-            .iter()
-            .map(|root| root.to_path_buf())
-            .collect(),
-        attachments: request.attachments.to_vec(),
-        attachment_cache_dir: request.attachment_cache_dir.to_path_buf(),
-        silent: request.silent,
-        idempotency_seed: request.idempotency_seed.to_owned(),
+    let all = async move {
+        let (mut said, mut notices, mut success) = (Vec::new(), Vec::new(), true);
+        for send in sends {
+            let sent = send.await;
+            success &= sent.result.success;
+            said.push(sent.result.content);
+            notices.extend(sent.late_notice);
+        }
+        let content = said.join("\n");
+        Returned {
+            result: match success {
+                true => HostToolResult::success(content),
+                false => HostToolResult::failure(content),
+            },
+            late_notice: (!notices.is_empty()).then(|| notices.join("\n")),
+        }
     };
-    let notify = if request.silent {
-        // Nobody asked for it, so nobody hears that it failed.
-        log_notifier(request.chat_id)
-    } else {
-        chat_notifier(bot.clone(), request.chat_id)
-    };
-    answer_within(
-        RETURN_ATTACHMENT_ANSWER_WAIT,
-        upload_returned_file(bot.clone(), job),
-        notify,
-    )
-    .await
+    let notify = chat_notifier(bot.clone(), chat_id);
+    answer_within(RETURN_ATTACHMENT_ANSWER_WAIT, all, notify).await
 }
 
 /// A return's outcome: the tool's answer, and what the chat is told if the
 /// tool had already answered that the file was on its way.
-struct Returned {
-    result: HostToolResult,
+pub(in crate::bridge) struct Returned {
+    pub result: HostToolResult,
     late_notice: Option<String>,
 }
 
 impl Returned {
-    fn done(result: HostToolResult) -> Self {
+    pub(in crate::bridge) fn done(result: HostToolResult) -> Self {
         Self {
             result,
             late_notice: None,
         }
     }
 
-    fn failed(message: impl Into<String>, file_name: &str) -> Self {
+    pub(in crate::bridge) fn failed(message: impl Into<String>, file_name: &str) -> Self {
         Self {
             result: HostToolResult::failure(message),
             late_notice: Some(format!("Inline could not upload {file_name}.")),
@@ -148,14 +162,6 @@ fn chat_notifier(bot: InlineClient, chat_id: i64) -> Notifier {
     })
 }
 
-fn log_notifier(chat_id: i64) -> Notifier {
-    Box::new(move |text| {
-        Box::pin(async move {
-            log::warn!(target: "inline::bridge::tool", "phase=silent_return_failed chat={chat_id}: {text}");
-        })
-    })
-}
-
 /// Runs `work` in its own task and answers with its result if it ends within
 /// `wait`; otherwise it goes on and the answer says the file is on its way.
 /// The task holds an update lease until it ends, and any failure after that
@@ -189,7 +195,7 @@ where
                 return result;
             }
             HostToolResult::success(
-                "The file is still uploading to the current Inline conversation and will appear there when it finishes. Do not call return_attachment again for it, and do not return the local path to the user.",
+                "It is still uploading to the current Inline conversation and will appear there when it finishes. Do not send it again, and do not return the local path to the user.",
             )
         }
     }
@@ -246,8 +252,9 @@ async fn upload_returned_file(bot: InlineClient, request: ReturnJob) -> Returned
                 .and_then(safe_file_name)
         })
         .unwrap_or_else(|| "agent-file".to_string());
-    let mime_type = mime_guess::from_path(&path)
-        .first_raw()
+    // A picture's name can say another kind than it is.
+    let mime_type = picture_type(&bytes)
+        .or_else(|| mime_guess::from_path(&path).first_raw())
         .unwrap_or("application/octet-stream")
         .to_string();
     let Some(media_kind) = string_arg(&request.arguments, "kind", 16)
@@ -259,7 +266,7 @@ async fn upload_returned_file(bot: InlineClient, request: ReturnJob) -> Returned
             &shown_name,
         );
     };
-    let media_kind = media_kind.for_mime_type(&mime_type);
+    let mut media_kind = media_kind.for_mime_type(&mime_type);
     if !media_kind.accepts_mime_type(&mime_type) {
         let message = match media_kind {
             ReturnAttachmentKind::Image => {
@@ -281,11 +288,12 @@ async fn upload_returned_file(bot: InlineClient, request: ReturnJob) -> Returned
             .unwrap_or_else(|error| error.into_inner());
         if !in_flight.insert(idempotency_key.clone()) {
             return Returned::done(HostToolResult::success(format!(
-                "{file_name} is already uploading to the current Inline conversation and will appear there when it finishes. Do not call return_attachment again for it."
+                "{file_name} is already uploading to the current Inline conversation and will appear there when it finishes. Do not send it again."
             )));
         }
         InFlight(idempotency_key.clone())
     };
+    let mut note = String::new();
     let (video_metadata, video_thumbnail) = if media_kind == ReturnAttachmentKind::Video {
         let metadata = inbound_video_metadata(
             &request.attachments,
@@ -294,19 +302,23 @@ async fn upload_returned_file(bot: InlineClient, request: ReturnJob) -> Returned
             &request.attachment_cache_dir,
         )
         .or(probe_video_metadata(&path).await);
-        let Some(metadata) = metadata else {
-            return Returned::failed(
-                "Inline could not verify this video's width, height, and duration, so it was not uploaded as a video. Install ffprobe or return the original attached video.",
-                &file_name,
-            );
+        let thumbnail = match metadata {
+            Some(_) => generate_video_thumbnail(&path).await,
+            None => None,
         };
-        let Some(thumbnail) = generate_video_thumbnail(&path).await else {
-            return Returned::failed(
-                "Inline could not generate a safe thumbnail for this video, so it was not uploaded. Install ffmpeg or return the video as a file.",
-                &file_name,
-            );
-        };
-        (Some(metadata), Some(thumbnail))
+        match (metadata, thumbnail) {
+            (Some(metadata), Some(thumbnail)) => (Some(metadata), Some(thumbnail)),
+            (metadata, _) => {
+                let needs = if metadata.is_none() {
+                    "ffprobe"
+                } else {
+                    "ffmpeg"
+                };
+                note = format!(" It can play in the chat once {needs} is installed here.");
+                media_kind = ReturnAttachmentKind::File;
+                (None, None)
+            }
+        }
     } else {
         (None, None)
     };
@@ -327,7 +339,7 @@ async fn upload_returned_file(bot: InlineClient, request: ReturnJob) -> Returned
         random_id: Some(interaction_random_id("return-attachment", &idempotency_key)),
         reply_to_message_id: None,
         details: inline_client::UploadMediaDetails {
-            is_silent: request.silent,
+            is_silent: true,
             ..Default::default()
         },
     };
@@ -338,7 +350,7 @@ async fn upload_returned_file(bot: InlineClient, request: ReturnJob) -> Returned
     .await;
     match sent {
         Ok(Ok(_)) => Returned::done(HostToolResult::success(format!(
-            "Uploaded {file_name} to the current Inline conversation as {}. Do not return the local path to the user.",
+            "{file_name} is in the chat as {}.{note}",
             media_kind.result_label()
         ))),
         // The client keeps sending past this wait, so the file may still
@@ -347,7 +359,7 @@ async fn upload_returned_file(bot: InlineClient, request: ReturnJob) -> Returned
             log::warn!(target: "inline::bridge::tool", "phase=return_attachment_slow chat={}", request.chat_id);
             Returned {
                 result: HostToolResult::failure(format!(
-                    "Uploading {file_name} is taking longer than expected; it may still appear in the conversation. Do not call return_attachment again for it."
+                    "Uploading {file_name} is taking longer than expected; it may still appear in the conversation. Do not send it again."
                 )),
                 late_notice: Some(format!(
                     "{file_name} is taking longer than expected to upload. It may still appear here."
@@ -417,7 +429,7 @@ pub(in crate::bridge) fn bool_arg(arguments: &serde_json::Value, key: &str) -> b
     arguments.get(key).and_then(serde_json::Value::as_bool) == Some(true)
 }
 
-fn local_file_argument(value: &str) -> Result<PathBuf, &'static str> {
+pub(in crate::bridge) fn local_file_argument(value: &str) -> Result<PathBuf, &'static str> {
     let path = if value.starts_with("file:") {
         let url = url::Url::parse(value).map_err(|_| "The local file URL is invalid.")?;
         if url.scheme() != "file" {
@@ -433,7 +445,7 @@ fn local_file_argument(value: &str) -> Result<PathBuf, &'static str> {
         .ok_or("The returned file path must be absolute.")
 }
 
-fn validated_return_attachment_path(
+pub(in crate::bridge) fn validated_return_attachment_path(
     requested_path: &Path,
     allowed_roots: &[&Path],
 ) -> Result<(PathBuf, u64), &'static str> {
@@ -459,6 +471,17 @@ fn validated_return_attachment_path(
         return Err("The local file must be between 1 byte and 500 MB.");
     }
     Ok((canonical, metadata.len()))
+}
+
+/// The kinds of picture Inline shows, by how the file begins.
+pub(in crate::bridge) fn picture_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else {
+        None
+    }
 }
 
 fn inbound_attachment_file_name(

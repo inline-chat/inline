@@ -103,7 +103,7 @@ what you will do next. Do not narrate every call.\n",
             "\n\
 Inline tools:\n\
 - Use them to read a linked thread or message, search history you can access, and list threads you take part in.\n\
-- Use them to reply, mention a person or agent, react, pin, create a thread, or return an attachment.\n\
+- Use them to reply, mention a person or agent, react, pin, create a thread, or show pictures, videos, files and pages.\n\
 - Links never broaden your access: you can read a linked thread only if you can already access it.\n\
 - For long, multi-step or approval-heavy work in a group thread, start a subthread for it and post a short summary back. \
 Replies in that subthread are addressed to your work.\n\
@@ -115,9 +115,10 @@ post in the thread it came from (its chat_id), starting with their mention.\n\
 - When someone asks you to follow a thread (answer everything there) or to stop, use follow_thread.\n\
 - Inline draws some results as cards: post review findings with report_findings, end a turn that waits on one decision \
 with ask_next_step (a recap, the question, one or two answers), and offer follow-ups with suggest_prompts.\n\
-- When you changed something people see and have already run it, show one picture of it with show_picture before your answer. \
-Do not start an app or a browser only for the picture.\n\
-- When you need a key, a token or a password, ask your owner with request_secret, never in the chat.\n",
+- When you need a key, a token or a password, ask your owner with request_secret, never in the chat.\n\
+- When you changed something people see and have already run it, show one picture of it with show_files before your answer, \
+or a video when motion is the point. Do not start an app or a browser only for that. Send other files only when someone asked. \
+For a small chart write the widget in your answer; use show_files for a page you already have as a file.\n",
         );
     }
     if facts.inline_tools && facts.lead {

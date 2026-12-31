@@ -252,7 +252,7 @@ The bot-authenticated catalog is `TOOL_CATALOG` in
   `list_pins`, `get_related_threads`, `find_contacts`.
 - Write: `send_message`, `add_reaction`, `remove_reaction`, `pin_message`,
   `unpin_message`, `edit_own_message`, `create_chat`, `start_subthread`,
-  `return_attachment`, `follow_thread`, `notify_owner`.
+  `show_files`, `follow_thread`, `notify_owner`.
 - Owner DM lead: `spawn_thread`, `send_to_thread`, `stop_thread`,
   `list_tasks`, `wait_tasks`, `suggest_thread`.
 - Cards: `report_findings`, `ask_next_step`, `suggest_prompts`.
@@ -302,9 +302,16 @@ input.
   30 s without data, 500 MB limit, `bridge/runtime/content.rs`) into a private
   cache and passed to the provider as local files. Names, captions and contents
   are untrusted.
-- `return_attachment` uploads a regular file from the workspace or the inbound
-  cache (500 MB) as an Inline image, video or file. Videos need `ffprobe`
-  metadata and an `ffmpeg` thumbnail or fail closed (`bridge/inline_tools.rs`).
+- `show_files` puts 1 to 10 files in the thread before the agent's answer,
+  without an alert (`bridge/v2/show_files.rs`). A PNG or JPEG up to 40 MB goes
+  as a photo, an `.mp4` as a video (without `ffprobe` and `ffmpeg` as a file),
+  a `.html` page up to 256 KiB as a message widget, the rest as files, other
+  videos too; 500 MB in all. Files come from the workspace or the inbound
+  cache; pictures, videos and pages also from the temporary folder. Hidden
+  files, `.env` files and the bridge's own files are refused, and then none of
+  the call's files is sent.
+  `return_attachment`, its older form, is still answered for Codex threads that
+  began with it.
 - Message widgets: one `<iframe title id height>` block per message renders as
   sandboxed HTML. A widget's `inline.action(name, payload)` (payload up to
   4 KiB) arrives as `[Widget call] …` input from the clicking viewer under the
