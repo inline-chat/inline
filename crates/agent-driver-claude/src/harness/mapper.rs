@@ -2545,6 +2545,10 @@ fn rate_limit(info: &Value) -> Vec<Event> {
         Some("allowed" | "allowed_warning")
     ) || info["isUsingOverage"] == true
         || info["overageInUse"] == true;
+    // Only paying ends these, whatever time they name.
+    let unpaid = info["errorCode"] == "credits_required"
+        || info["rateLimitType"] == "overage" && info["overageDisabledReason"].is_string();
+    let resets_at = resets_at.filter(|_| !unpaid);
     if info["status"] == "rejected" && !overage {
         events.push(Event::State {
             state: RunState::Waiting {
@@ -3977,6 +3981,32 @@ mod tests {
             changes[0].diff.as_deref(),
             Some("@@ -1,1 +1,1 @@\n-old\n+new\n")
         );
+    }
+
+    /// A time next to a missing payment is not one to wait for.
+    #[test]
+    fn credits_that_ran_out_name_no_reset() {
+        let limit = |mut info: Value| {
+            info["status"] = json!("rejected");
+            info["resetsAt"] = json!(1793369400);
+            rate_limit(&info).into_iter().find_map(|event| match event {
+                Event::State {
+                    state:
+                        RunState::Waiting {
+                            on: WaitingOn::Limit { resets_at },
+                        },
+                } => Some(resets_at),
+                _ => None,
+            })
+        };
+        let credits = json!({"rateLimitType": "five_hour", "errorCode": "credits_required"});
+        assert_eq!(limit(credits), Some(None));
+        let spent = json!({"rateLimitType": "overage", "overageDisabledReason": "out_of_credits"});
+        assert_eq!(limit(spent), Some(None));
+        // Extra usage that is off changes nothing about the plan's own window.
+        let plan =
+            json!({"rateLimitType": "five_hour", "overageDisabledReason": "org_level_disabled"});
+        assert_eq!(limit(plan), Some(Some(1793369400)));
     }
 
     #[test]

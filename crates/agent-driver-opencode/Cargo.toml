@@ -14,6 +14,7 @@ categories = ["development-tools"]
 
 [dependencies]
 base64 = "0.22.1"
+chrono = "0.4"
 futures-util.workspace = true
 inline-agent-bridge = { version = "0.7.26", path = "../agent-bridge" }
 inline-agent-driver-acp = { version = "0.7.26", path = "../agent-driver-acp" }

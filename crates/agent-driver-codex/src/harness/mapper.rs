@@ -404,6 +404,8 @@ impl CodexMapper {
                     events.push(child_update(child, ChildStatus::Running, None, params));
                 } else {
                     self.active_turn = Some(turn.clone());
+                    // A refusal by a limit names its time again.
+                    self.limit_resets_at = None;
                     events.push(Event::Turn {
                         turn,
                         phase: TurnPhase::Started { inputs: Vec::new() },
@@ -556,9 +558,13 @@ impl CodexMapper {
             }
             "account/rateLimits/updated" => {
                 let limits = normalize_usage_limits(params);
+                // Credits that ran out and a cap the workspace set need
+                // someone to act, whatever the windows say.
+                let pays = string(params.pointer("/rateLimits/rateLimitReachedType"))
+                    .is_some_and(|why| why.starts_with("workspace_"));
                 self.limit_resets_at = limits
                     .iter()
-                    .filter(|window| window.used_percent >= 100)
+                    .filter(|window| window.used_percent >= 100 && !pays)
                     .filter_map(|window| window.resets_at)
                     .max();
                 if !limits.is_empty() {
@@ -734,7 +740,7 @@ impl CodexMapper {
                     && params
                         .pointer("/error/codexErrorInfo")
                         .and_then(Value::as_str)
-                        == Some("usageLimitExceeded") => {}
+                        .is_some_and(is_usage_limit) => {}
             "error" => {
                 let mut event = notice(NoticeLevel::Error, method, params);
                 if let Event::Notice(notice) = &mut event {
@@ -871,12 +877,14 @@ impl CodexMapper {
         };
         // Out of usage: the work waits on the limit until it resets.
         // `rateLimitExceeded` is only a busy moment, and trying again works.
-        if parent.is_none() && error_info == Some("usageLimitExceeded") {
+        if parent.is_none() && error_info.is_some_and(is_usage_limit) {
+            // A spending cap is raised or paid, not waited for.
+            let resets_at = self
+                .limit_resets_at
+                .filter(|_| error_info == Some("usageLimitExceeded"));
             events.push(Event::State {
                 state: RunState::Waiting {
-                    on: WaitingOn::Limit {
-                        resets_at: self.limit_resets_at,
-                    },
+                    on: WaitingOn::Limit { resets_at },
                 },
             });
         }
@@ -2087,6 +2095,18 @@ fn item_status(status: Option<&Value>) -> ItemStatus {
     }
 }
 
+/// What Codex itself counts as used up (`CodexErr::is_usage_limit`).
+fn is_usage_limit(info: &str) -> bool {
+    matches!(
+        info,
+        "usageLimitExceeded"
+            | "apiKeySpendLimitExceeded"
+            | "projectSpendLimitExceeded"
+            | "organizationSpendLimitExceeded"
+            | "gatewaySpendLimitExceeded"
+    )
+}
+
 fn child_refs(item: &Value) -> Vec<ChildRef> {
     let mut threads: Vec<String> = Vec::new();
     match item.get("type").and_then(Value::as_str) {
@@ -3226,6 +3246,63 @@ mod tests {
                 }
             }
         )));
+        // A spending cap is used up too, and waiting doesn't raise it.
+        for cap in [
+            "apiKeySpendLimitExceeded",
+            "projectSpendLimitExceeded",
+            "organizationSpendLimitExceeded",
+            "gatewaySpendLimitExceeded",
+        ] {
+            let mapped = mapper.notification(
+                "turn/completed",
+                &json!({"threadId": "thread-1", "turn": {"id": cap, "status": "failed",
+                    "error": {"message": "No.", "codexErrorInfo": cap}}}),
+            );
+            assert!(mapped.events.iter().any(|event| matches!(
+                event,
+                Event::State {
+                    state: RunState::Waiting {
+                        on: WaitingOn::Limit { resets_at: None }
+                    }
+                }
+            )));
+        }
+        // An empty API account is refused without a word on the windows, and
+        // used-up credits don't come back with them.
+        let refused_after = |update: Option<Value>| {
+            let mut mapper = CodexMapper::new("thread-1");
+            let full = json!({"limitId": "codex",
+                "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1_800_000_000}});
+            mapper.notification("account/rateLimits/updated", &json!({"rateLimits": full}));
+            mapper.notification(
+                "turn/started",
+                &json!({"threadId": "thread-1", "turn": {"id": "turn-1"}}),
+            );
+            if let Some(more) = update {
+                let mut limits = full.clone();
+                limits["rateLimitReachedType"] = more;
+                mapper.notification("account/rateLimits/updated", &json!({"rateLimits": limits}));
+            }
+            let ended = mapper.notification(
+                "turn/completed",
+                &json!({"threadId": "thread-1", "turn": {"id": "turn-1", "status": "failed",
+                    "error": {"message": "No.", "codexErrorInfo": "usageLimitExceeded"}}}),
+            );
+            ended.events.into_iter().find_map(|event| match event {
+                Event::State {
+                    state:
+                        RunState::Waiting {
+                            on: WaitingOn::Limit { resets_at },
+                        },
+                } => Some(resets_at),
+                _ => None,
+            })
+        };
+        assert_eq!(refused_after(None), Some(None));
+        let credits = json!("workspace_member_credits_depleted");
+        assert_eq!(refused_after(Some(credits)), Some(None));
+        let plan = json!("rate_limit_reached");
+        assert_eq!(refused_after(Some(plan)), Some(Some(1_800_000_000)));
         // Codex reports the error first; the limit is told once.
         let error = |thread: &str| {
             json!({"threadId": thread, "turnId": "turn-1", "willRetry": false,

@@ -6148,7 +6148,8 @@ fn limit_notice(agent_name: &str, resets_at: Option<i64>, now: i64) -> String {
             }
         }
         Some(_) => " It can work again now.".to_owned(),
-        None => " It can work again when the limit resets.".to_owned(),
+        // Not every limit resets by itself: some want a payment.
+        None => String::new(),
     };
     format!("{agent_name} reached its usage limit.{when}")
 }
@@ -6992,7 +6993,7 @@ mod tests {
         );
         assert_eq!(
             limit_notice("Codex", None, 1_000),
-            "Codex reached its usage limit. It can work again when the limit resets."
+            "Codex reached its usage limit."
         );
     }
 }
