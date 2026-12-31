@@ -1322,7 +1322,7 @@ impl Runtime {
                 }
                 continue;
             }
-            self.cancel_voice_hold(&record.input_id);
+            self.cancel_voice_hold(&record.input_id).await;
             let work = self.agent.ledger.input_work(&record.input_id, chat_id)?;
             // At once: its work may still be busy opening the session.
             if self.agent.ledger.withdraw(&record.input_id)?
@@ -1869,8 +1869,8 @@ impl Runtime {
                 if let (Some(chat), Ok(Control::Stop)) = (chat, control)
                     && self.access.may_stop(actor_user_id.get()).await
                 {
-                    self.cancel_voice_holds(chat);
-                    self.cancel_downloads(chat);
+                    self.cancel_voice_holds(chat).await;
+                    self.cancel_downloads(chat).await;
                 }
                 let answer = match (chat, control) {
                     (_, Err(answer)) => Err(answer.to_owned()),
@@ -4341,14 +4341,14 @@ impl Runtime {
             // Voice messages waiting for their transcript stop waiting, and
             // files still downloading are dropped with what waits behind them.
             let stopped_voice = if matches!(control, Control::Stop) {
-                self.cancel_voice_holds(chat_id)
+                self.cancel_voice_holds(chat_id).await
             } else {
                 0
             };
             let stopped_downloads = if matches!(control, Control::Stop | Control::Release(_))
                 && grants.permits(Operation::Stop)
             {
-                self.cancel_downloads(chat_id)
+                self.cancel_downloads(chat_id).await
             } else {
                 0
             };
@@ -4607,15 +4607,31 @@ impl Runtime {
 
     /// Drops a chat's input still waiting on a download (`/stop`,
     /// `/release`), returning how many messages it held.
-    fn cancel_downloads(&mut self, chat_id: i64) -> usize {
+    async fn cancel_downloads(&mut self, chat_id: i64) -> usize {
         let Some(queue) = self.downloads.remove(&chat_id) else {
             return 0;
         };
         let dropped = queue.cancel();
-        for id in &dropped {
-            let _ = self.agent.ledger.set(id, InputState::Discarded);
+        let count = dropped.len();
+        for (input, message_id) in dropped {
+            let _ = self
+                .agent
+                .ledger
+                .set(input.id.as_str(), InputState::Discarded);
+            self.drop_input(chat_id, input, message_id).await;
         }
-        dropped.len()
+        count
+    }
+
+    /// Input that never reached its work: what came with it goes with the
+    /// thread's next.
+    async fn drop_input(&self, chat_id: i64, input: Input, message_id: i64) {
+        if input.content.context.is_some()
+            && let Some(work) = self.works.get(&chat_id)
+        {
+            let input = Box::new(input);
+            let _ = work.tx.send(Command::Dropped { input, message_id }).await;
+        }
     }
 
     /// Hands recorded input to the thread's work.
@@ -7579,8 +7595,8 @@ async fn reply_once(
 /// input's files, then hands it to the work, in the order it came.
 struct DownloadQueue {
     tx: mpsc::UnboundedSender<QueuedInput>,
-    /// Input pushed and not yet handed to its work, by input ID.
-    waiting: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Input pushed and not yet handed to its work, with its message.
+    waiting: Arc<std::sync::Mutex<Vec<(Input, i64)>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -7597,7 +7613,7 @@ struct QueuedInput {
 impl DownloadQueue {
     fn spawn(chat_id: i64, agent: Arc<Agent>, dir: PathBuf, agent_name: String) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<QueuedInput>();
-        let waiting = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let waiting = Arc::new(std::sync::Mutex::new(Vec::<(Input, i64)>::new()));
         let left = waiting.clone();
         let task = tokio::spawn(async move {
             while let Some(queued) = rx.recv().await {
@@ -7616,7 +7632,7 @@ impl DownloadQueue {
                         &dir,
                     )
                     .await;
-                let id = input.id.as_str().to_owned();
+                let id = input.id.clone();
                 let command = Command::Input {
                     input: Box::new(input),
                     pending,
@@ -7629,9 +7645,9 @@ impl DownloadQueue {
                 // send, so a cancel never discards input the work has.
                 left.lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .retain(|waiting| *waiting != id);
+                    .retain(|(waiting, _)| waiting.id != id);
                 if sent.is_err() {
-                    let _ = agent.ledger.set(&id, InputState::Failed);
+                    let _ = agent.ledger.set(id.as_str(), InputState::Failed);
                     reply_as(
                         &agent,
                         chat_id,
@@ -7658,7 +7674,7 @@ impl DownloadQueue {
 
     /// Queues input behind what is already waiting; false if the task ended.
     fn push(&self, input: QueuedInput) -> bool {
-        let id = input.input.id.as_str().to_owned();
+        let queued = (input.input.clone(), input.message_id);
         let mut waiting = self
             .waiting
             .lock()
@@ -7666,13 +7682,13 @@ impl DownloadQueue {
         if self.tx.send(input).is_err() {
             return false;
         }
-        waiting.push(id);
+        waiting.push(queued);
         true
     }
 
-    /// Stops the downloads and drops the input still waiting, returning its
-    /// IDs. Its leases go with it.
-    fn cancel(self) -> Vec<String> {
+    /// Stops the downloads and drops the input still waiting, returning it.
+    /// Its leases go with it.
+    fn cancel(self) -> Vec<(Input, i64)> {
         self.task.abort();
         std::mem::take(
             &mut *self

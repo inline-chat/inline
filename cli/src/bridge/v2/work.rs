@@ -30,7 +30,8 @@ use inline_agent_bridge::harness::{
     TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{
-    HostToolResult, InputAttachmentKind, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId,
+    HostToolResult, InputAttachmentKind, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnContext,
+    TurnId,
 };
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
 use inline_protocol::proto;
@@ -427,6 +428,12 @@ pub(crate) enum Command {
     /// The message of an input that waits here was deleted, or is not for the
     /// agent any more: it does not run. The ledger has it dropped already.
     Withdraw(InputId),
+    /// An input that never came here, dropped while its voice was written
+    /// down or its files downloaded.
+    Dropped {
+        input: Box<Input>,
+        message_id: i64,
+    },
     /// A message the agent observes without a turn; batched until the next
     /// native boundary.
     Passive {
@@ -732,7 +739,8 @@ pub(crate) fn spawn(
             .labeled_key(format!("chat {chat_id}")),
         started_ms: now_ms(),
         passive: PassiveBatch::new(chat_id),
-        said_before: None,
+        refused_in: None,
+        carried: None,
         takes_place_of: None,
         title: None,
         rename_pending: false,
@@ -989,9 +997,13 @@ struct Actor {
     started_ms: u64,
     /// Messages observed since the agent last took input (spec §5.1).
     passive: PassiveBatch,
-    /// What this thread said before, for a new session whose predecessor is
-    /// gone. It goes with the first input.
-    said_before: Option<String>,
+    /// The turn that took nothing in, as a review: who writes during it hears
+    /// that the message waits.
+    refused_in: Option<TurnId>,
+    /// What goes in front of the next input: what this thread said before, for
+    /// a new session whose predecessor is gone, and what a message that was
+    /// deleted would have told the agent.
+    carried: Option<TurnContext>,
     /// What Inline calls the session that is gone, until the new one has its
     /// first input. Saved only then: a session that never got what the thread
     /// said before is not one to go on in after a restart.
@@ -1138,6 +1150,12 @@ impl Actor {
         if let Command::Input { input, .. } = &mut command
             && !self.agent.as_it_reads_now(input)
         {
+            if let Command::Input {
+                input, message_id, ..
+            } = command
+            {
+                self.carry(*input, message_id);
+            }
             return;
         }
         match command {
@@ -1200,6 +1218,7 @@ impl Actor {
                     self.report().await;
                 }
             }
+            Command::Dropped { input, message_id } => self.carry(*input, message_id),
             Command::Passive { message } => self.passive.push(message),
             Command::Control {
                 control,
@@ -1560,9 +1579,24 @@ impl Actor {
 
     fn forget_input(&mut self, id: &InputId) {
         self.held.retain(|held| held != id);
-        self.inputs.remove(id);
+        if let Some((input, _, message_id)) = self.inputs.remove(id) {
+            self.carry(input, message_id);
+        }
         self.answer_replies.remove(id);
         self.agent.revision(id);
+    }
+
+    /// What a dropped message had with it, such as what the thread said before
+    /// the agent joined, goes with the next one.
+    fn carry(&mut self, dropped: Input, message_id: i64) {
+        let cleared_at = self.agent.ledger.cleared_at(self.chat_id);
+        if message_id <= cleared_at.unwrap_or_default() {
+            return;
+        }
+        let earlier = std::mem::replace(&mut self.carried, dropped.content.context);
+        if let Some(earlier) = earlier {
+            put_in_front(earlier, &mut self.carried);
+        }
     }
 
     /// An edit counts while its message waits; the agent has read any other as
@@ -1590,7 +1624,9 @@ impl Actor {
     fn drop_waiting(&mut self) -> usize {
         let waiting = std::mem::take(&mut self.held);
         for id in &waiting {
-            self.inputs.remove(id);
+            if let Some((input, _, message_id)) = self.inputs.remove(id) {
+                self.carry(input, message_id);
+            }
             self.mark(id, InputState::Discarded);
         }
         waiting.len()
@@ -2546,7 +2582,10 @@ impl Actor {
             },
             ContextBudget::bytes(READ_AGAIN_BYTES),
         );
-        self.said_before = Some(said.text);
+        self.carried = Some(TurnContext {
+            instructions: READ_AGAIN.to_owned(),
+            conversation: said.text,
+        });
         self.notice("The old session is gone, so I read this thread again and continue here.")
             .await;
     }
@@ -3076,8 +3115,9 @@ impl Actor {
             });
         let waits = self.runs_after_turn(&session, &input.delivery);
         if behind || waits || !allowed {
-            self.hold_input(&pending.id, message_id, false, waits && !queued)
-                .await;
+            let refused = self.refused_in.is_some() && self.refused_in == live_turn(&session);
+            let note = !queued && (waits || (behind && refused));
+            self.hold_input(&pending.id, message_id, false, note).await;
             if behind {
                 Box::pin(self.release_held()).await;
             }
@@ -3111,9 +3151,7 @@ impl Actor {
         }
         let was_held = self.held.contains(&pending.id);
         self.held.retain(|held| held != &pending.id);
-        // A session that takes the place of one that is gone first learns
-        // what this thread said before.
-        let said_before = self.said_before.take();
+        let carried = self.carried.take();
         // One that waited through a `/clear` leaves what was said behind.
         let cleared_at = self.agent.ledger.cleared_at(self.chat_id);
         if (1..=cleared_at.unwrap_or_default()).contains(&message_id)
@@ -3121,24 +3159,8 @@ impl Actor {
         {
             context.conversation.clear();
         }
-        if let Some(said) = &said_before {
-            let context =
-                input
-                    .content
-                    .context
-                    .get_or_insert_with(|| inline_agent_bridge::TurnContext {
-                        instructions: String::new(),
-                        conversation: String::new(),
-                    });
-            for (kept, first) in [
-                (&mut context.instructions, READ_AGAIN),
-                (&mut context.conversation, said.as_str()),
-            ] {
-                if !kept.is_empty() {
-                    kept.insert_str(0, "\n\n");
-                }
-                kept.insert_str(0, first);
-            }
+        if let Some(carried) = &carried {
+            put_in_front(carried.clone(), &mut input.content.context);
         }
         // What the thread said since the agent last took input travels with
         // it as untrusted context, kept apart from the author's words. Every
@@ -3203,7 +3225,7 @@ impl Actor {
         // is never sent.
         if !self.mark(&pending.id, InputState::Sent) {
             self.return_reports(reports);
-            self.said_before = said_before;
+            self.carried = carried;
             self.inputs.remove(&pending.id);
             self.reply(
                 message_id,
@@ -3245,6 +3267,7 @@ impl Actor {
                 if self.drop_taken_back(&pending.id).await {
                     return;
                 }
+                self.refused_in = live_turn(&session);
                 self.hold_input(&pending.id, message_id, true, !was_held && !queued)
                     .await;
                 return;
@@ -3339,7 +3362,7 @@ impl Actor {
                 .await;
             }
             Err(error) => {
-                self.said_before = said_before;
+                self.carried = carried;
                 self.inputs.remove(&pending.id);
                 self.mark(&pending.id, InputState::Failed);
                 self.reply(
@@ -3642,7 +3665,7 @@ impl Actor {
             return format!("Could not clear: {error}");
         }
         self.passive = PassiveBatch::new(self.chat_id);
-        self.said_before = None;
+        self.carried = None;
         if let Ok(mut contexts) = self.agent.context.lock() {
             contexts.remove(&self.chat_id);
         }
@@ -5429,6 +5452,25 @@ async fn sleep_until(due: Option<tokio::time::Instant>) {
     }
 }
 
+/// Puts what the agent is to know first before what comes with an input.
+fn put_in_front(first: TurnContext, context: &mut Option<TurnContext>) {
+    let Some(context) = context else {
+        *context = Some(first);
+        return;
+    };
+    for (kept, first) in [
+        (&mut context.instructions, first.instructions),
+        (&mut context.conversation, first.conversation),
+    ] {
+        if kept.is_empty() {
+            *kept = first;
+        } else if !first.is_empty() && !kept.contains(&first) {
+            kept.insert_str(0, "\n\n");
+            kept.insert_str(0, &first);
+        }
+    }
+}
+
 fn live_turn(session: &Arc<dyn Session>) -> Option<TurnId> {
     session.live_work().turn
 }
@@ -6535,7 +6577,8 @@ pub(crate) mod recovery_tests {
                 .labeled_key(format!("chat {chat_id}")),
             started_ms: now_ms(),
             passive: PassiveBatch::new(chat_id),
-            said_before: None,
+            refused_in: None,
+            carried: None,
             takes_place_of: None,
             title: None,
             rename_pending: false,

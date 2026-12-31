@@ -146,12 +146,18 @@ async fn what_a_turn_cannot_take_waits_here_and_runs_after_a_stop() {
     backend.push_event_batch(vec![typed(9, 801, "and the tests")]);
     until(|| state_of(&ledger, 801) == Some(InputState::Pending)).await;
     assert_eq!(texts(&harness).len(), 1);
-    // Its sender sees that it waits.
+    // Its sender sees that it waits, and so does who writes next.
     until(|| posted.lock().unwrap().containing("Queued: ") == 1).await;
-    backend.push_event_batch(vec![command(802, "/stop")]);
+    backend.push_event_batch(vec![queued(802, "later", 1), typed(9, 803, "and the docs")]);
+    until(|| posted.lock().unwrap().containing("Queued: ") == 2).await;
+    assert_eq!(state_of(&ledger, 802), Some(InputState::Pending));
+    backend.push_event_batch(vec![command(804, "/stop")]);
     until(|| harness.session.stops.lock().unwrap().len() == 1).await;
+    harness.session.takes_nothing.store(false, Ordering::SeqCst);
     finish(&harness, Interrupted);
-    until(|| texts(&harness) == ["start", "and the tests"]).await;
+    until(|| texts(&harness).len() == 3).await;
+    assert_eq!(texts(&harness), ["start", "and the tests", "and the docs"]);
+    assert_eq!(posted.lock().unwrap().containing("Queued: "), 2);
 }
 
 /// A waiting message edited into a command is that command, once.
@@ -305,4 +311,112 @@ async fn one_the_agent_gives_back_unread_runs_as_it_reads_now() {
             assert_eq!(state_of(&ledger, 801), Some(InputState::Discarded));
         }
     }
+}
+
+/// Only the first message of a thread tells the agent what was said there
+/// before: without it, the next one does.
+#[tokio::test]
+async fn what_came_with_a_deleted_message_goes_with_the_next() {
+    for steers in [true, false] {
+        let (runtime, harness, mut cleanup) = session_fixture(false, true, steers);
+        let tx = spawn_work(&runtime, &mut cleanup);
+        let with = |mut command: Command, said: &str| {
+            let Command::Input { input, .. } = &mut command else {
+                unreachable!()
+            };
+            input.content.context = Some(inline_agent_bridge::TurnContext {
+                instructions: String::new(),
+                conversation: said.to_owned(),
+            });
+            command
+        };
+        // One is deleted before the agent is there, one while it waits.
+        let (gone, dropped) = input(&runtime, 810);
+        assert!(runtime.agent.ledger.withdraw(&gone).unwrap());
+        tx.send(with(dropped, "Said before.")).await.unwrap();
+        let (_, runs) = input(&runtime, 811);
+        tx.send(runs).await.unwrap();
+        until(|| contexts(&harness).len() == 1).await;
+        assert_eq!(contexts(&harness)[0], "Said before.");
+        let (gone, waits) = input(&runtime, 812);
+        let mut waits = with(waits, "Said since.");
+        if let Command::Input { input, .. } = &mut waits {
+            input.delivery = Delivery::Queue;
+        }
+        tx.send(waits).await.unwrap();
+        until(|| state(&runtime, &gone) == Some(InputState::Pending)).await;
+        assert!(runtime.agent.ledger.withdraw(&gone).unwrap());
+        let id = InputId::new(gone).unwrap();
+        tx.send(Command::Withdraw(id)).await.unwrap();
+        finish(&harness, Completed);
+        let (_, runs) = input(&runtime, 813);
+        tx.send(with(runs, "And this.")).await.unwrap();
+        until(|| contexts(&harness).len() == 2).await;
+        assert_eq!(contexts(&harness)[1], "Said since.\n\nAnd this.");
+    }
+}
+
+/// The same for one that waited for its session, its transcript or its files
+/// when it was stopped or deleted.
+#[tokio::test]
+async fn what_came_with_a_stopped_message_goes_with_the_next() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    harness.elsewhere.store(true, Ordering::SeqCst);
+    runtime.ensure_work(9, None).await.unwrap();
+    let with = |runtime: &Runtime, message: i64, said: &str| {
+        let (id, mut command) = input(runtime, message);
+        let Command::Input { input, .. } = &mut command else {
+            unreachable!()
+        };
+        input.content.context = Some(inline_agent_bridge::TurnContext {
+            instructions: String::new(),
+            conversation: said.to_owned(),
+        });
+        let input = (**input).clone();
+        (id, command, input)
+    };
+    let (waits, command, _) = with(&runtime, 810, "Said before.");
+    let tx = runtime.works[&9].tx.clone();
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &waits) == Some(InputState::Pending)).await;
+    let (reply, stopped) = oneshot::channel();
+    let stop = Command::Control {
+        control: Control::Stop,
+        actor: 1,
+        reply,
+    };
+    tx.send(stop).await.unwrap();
+    stopped.await.unwrap();
+    for (message, said, deleted) in [(811, "Said since.", true), (812, "Then this.", false)] {
+        let (id, _, input) = with(&runtime, message, said);
+        let held = voice::Held {
+            input,
+            sender: 1,
+            required: Operation::StartWork,
+            answer_reply: false,
+            reply_to: None,
+            agent_id: None,
+        };
+        assert!(runtime.hold_voice(9, message, Some(4_000), &held).await);
+        if deleted {
+            runtime.withdraw(9, message).await.unwrap();
+        } else {
+            assert_eq!(runtime.cancel_voice_holds(9).await, 1);
+        }
+        assert_eq!(state(&runtime, &id), Some(InputState::Discarded));
+    }
+    let (_, _, file) = with(&runtime, 813, "And this.");
+    let downloads = DownloadQueue {
+        tx: mpsc::unbounded_channel().0,
+        waiting: Arc::new(Mutex::new(vec![(file, 813)])),
+        task: tokio::spawn(std::future::pending()),
+    };
+    runtime.downloads.insert(9, downloads);
+    assert_eq!(runtime.cancel_downloads(9).await, 1);
+    harness.elsewhere.store(false, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 814).await, InputState::Accepted);
+    let together = "Said before.\n\nSaid since.\n\nThen this.\n\nAnd this.";
+    assert_eq!(contexts(&harness), [together]);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
