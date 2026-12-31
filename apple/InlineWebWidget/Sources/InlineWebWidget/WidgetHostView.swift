@@ -131,7 +131,8 @@ public final class WidgetHostView: NSView {
     // The expand icon sits right after the title, as Claude's does.
     let expandWidth: CGFloat = expandButton.isHidden ? 0 : 20
     let titleMax = max(0, width - buttonWidth - expandWidth - 12)
-    let titleWidth = min(titleMax, ceil(titleLabel.intrinsicContentSize.width))
+    // Its intrinsic width leaves out the field's own padding, and would cut the title.
+    let titleWidth = min(titleMax, ceil(titleLabel.cell?.cellSize.width ?? 0))
     titleLabel.frame = NSRect(x: 2, y: 4, width: titleWidth, height: 16)
     expandButton.frame = NSRect(x: titleLabel.frame.maxX + 2, y: 2, width: expandWidth, height: 20)
     let content = NSRect(x: 0, y: Self.headerHeight, width: width, height: max(0, bounds.height - Self.headerHeight))
