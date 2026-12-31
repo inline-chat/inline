@@ -3540,6 +3540,7 @@ impl Actor {
         }
         match result {
             Ok(receipt) => {
+                self.update_busy.progressed();
                 // A bare write, or input that joins or follows a running turn,
                 // stays Sent until the agent shows reading it: it is lost
                 // with that turn or that process.
@@ -4402,7 +4403,14 @@ impl Actor {
                         Some((turn.clone(), pending.sender, *message_id))
                     });
                     self.turn_started = Some(now_ms() as i64 / 1000);
-                    self.update_busy.progressed();
+                    // While an update waits, a turn that Claude's own timer
+                    // starts is no news: a loop would put it off for ever.
+                    if self.agent.vocabulary != Vocabulary::Claude
+                        || !inputs.is_empty()
+                        || !self.update_busy.update_waits()
+                    {
+                        self.update_busy.progressed();
+                    }
                     // Running again: whatever limit it waited on has reset. A
                     // sub-agent may still have a card open.
                     self.waiting = self.next_card();
@@ -5487,8 +5495,18 @@ impl Actor {
         let Some(session) = self.held_session() else {
             return false;
         };
-        if session.live_work().turn.is_none() {
-            return false;
+        let live = session.live_work();
+        if live.turn.is_none() {
+            // Between turns: a sub-agent or a timer would go on by itself.
+            if !(self.sub_agent_works() || self.wakes_itself()) {
+                return false;
+            }
+            let ended = self.stop_behind(&session, live).await;
+            let ended = ended.is_ok_and(|ended| ended.work || ended.timer);
+            if ended {
+                self.stopped_for_update().await;
+            }
+            return ended;
         }
         let card = self
             .waiting
@@ -5509,14 +5527,17 @@ impl Actor {
                 )
                 .await;
             }
-            _ => {
-                self.notice(&format!(
-                    "Stopped: this turn went a day without progress, and a bridge update was waiting on it. Send a message to pick up where {agent} left off."
-                ))
-                .await;
-            }
+            _ => self.stopped_for_update().await,
         }
         true
+    }
+
+    async fn stopped_for_update(&mut self) {
+        let agent = &self.agent.agent_name;
+        let text = format!(
+            "Stopped: a bridge update waited over a day for this thread. Send a message to pick up where {agent} left off."
+        );
+        self.notice(&text).await;
     }
 
     /// It answered, and a sub-agent it started goes on. A server it left
@@ -7289,6 +7310,33 @@ pub(crate) mod recovery_tests {
             work.live.wakeups = wakeup.map(str::to_owned).into_iter().collect();
             assert_eq!(work.update_busy_reason(), holds, "{kind:?} {wakeup:?}");
         }
+
+        // A loop's turns count until an update waits. Then its day is up like
+        // any other day, unless somebody writes.
+        work.live.wakeups = vec!["scheduled wakeup".to_owned()];
+        work.publish_phase();
+        let activity = work.update_busy.activity();
+        for (inputs, overdue) in [(vec![], false), (vec![], true), (vec!["a-message"], false)] {
+            work.update_busy.backdate(Duration::from_secs(24 * 60 * 60));
+            let inputs = inputs.into_iter().map(|id| InputId::new(id).unwrap());
+            let started = Event::Turn {
+                turn: TurnId::new("turn-1").unwrap(),
+                phase: TurnPhase::Started {
+                    inputs: inputs.collect(),
+                },
+            };
+            work.envelope(envelope(&work, 100, started)).await;
+            assert!(!activity.prepare());
+            assert_eq!(work.update_busy.wrap_up_requested(), overdue);
+        }
+
+        // Between turns there is none to stop, and the timer ends all the same.
+        work.turn = None;
+        work.update_busy.backdate(Duration::from_secs(24 * 60 * 60));
+        assert!(!activity.prepare());
+        assert!(work.wrap_up_for_update().await);
+        assert!(!work.wakes_itself());
+        assert!(!work.wrap_up_for_update().await);
     }
 
     /// A session that ends with a card up (its process exits or the

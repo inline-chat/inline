@@ -46,6 +46,7 @@ async fn clear_waits_for_a_sub_agent() {
 
 #[tokio::test]
 async fn what_it_still_works_on_holds_an_update() {
-    let (runtime, _harness, _cleanup) = session_fixture(false, true, true);
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    *harness.session.wakeups.lock().unwrap() = vec!["scheduled wakeup".to_owned()];
     work::recovery_tests::what_goes_on_holds_an_update(runtime.agent.clone()).await;
 }
