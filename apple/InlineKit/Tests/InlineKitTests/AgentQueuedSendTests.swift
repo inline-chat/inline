@@ -94,8 +94,11 @@ struct AgentQueuedSendTests {
     #expect(AgentQueuedSend.agent(in: Self.peer, store: store, access: { _ in nil }, commands: commands) == nil)
     #expect(await ask() == 9 && fetches == 1)
     #expect(await ask() == 9 && fetches == 1)
-    commands.store([], for: Self.peer, at: .now)
-    #expect(await ask() == nil && fetches == 1)
+    // It joined after they were fetched.
+    commands.store([.with { $0.bot.id = 10 }], for: Self.peer, at: .now)
+    #expect(await ask() == 9 && fetches == 2)
+    commands.store([.with { $0.bot.id = 9 }], for: Self.peer, at: .now)
+    #expect(await ask() == nil && fetches == 2)
   }
 
   @Test("a command, a message for somebody else and an empty one can't wait")

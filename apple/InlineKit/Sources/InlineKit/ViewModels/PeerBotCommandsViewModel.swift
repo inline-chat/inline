@@ -504,8 +504,9 @@ public final class PeerBotCommandsStore {
     return entry
   }
 
-  func isLoaded(for peer: Peer) -> Bool {
-    entries[peer] != nil
+  /// Whether this bot's commands here are known. It may have joined after they were fetched.
+  func knows(_ botUserID: Int64, in peer: Peer) -> Bool {
+    entries[peer]?.groups.contains { $0.bot.id == botUserID } ?? false
   }
 
   /// Whether this bot is known to have the command here.

@@ -37,17 +37,17 @@ public enum AgentQueuedSend {
     return atWork.count == 1 ? atWork[0].key.botUserID : nil
   }
 
-  /// Calls `then` once `agent(in:)` can answer: at once when nobody works or the commands of this
-  /// chat's bots are here, otherwise after they were fetched.
+  /// Calls `then` once `agent(in:)` can answer: at once when nobody works or the commands of the
+  /// agent at work are here, otherwise after they were fetched.
   @MainActor
   public static func whenKnown(
     in peer: Peer,
     store: AgentWorkStateStore = .shared,
     commands: PeerBotCommandsStore = .shared,
-    load: @escaping @MainActor (Peer) async -> Void = { await PeerBotCommandsViewModel(peer: $0).ensureLoaded() },
+    load: @escaping @MainActor (Peer) async -> Void = { await PeerBotCommandsViewModel(peer: $0).refresh() },
     then: @escaping @MainActor () -> Void
   ) {
-    guard agentAtWork(in: peer, store: store) != nil, !commands.isLoaded(for: peer) else { return then() }
+    guard let agent = agentAtWork(in: peer, store: store), !commands.knows(agent, in: peer) else { return then() }
     Task {
       await load(peer)
       then()
