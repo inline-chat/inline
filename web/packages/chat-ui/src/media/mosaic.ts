@@ -173,11 +173,11 @@ export const isAlbumMedia = (row: Pick<MessageRow, "media">): boolean => row.med
 // The minimal message style
 
 /** Between an album's pictures where each stands alone (Mac `AlbumMosaic.islands`). */
-export const ISLAND_SPACING = 6
+const ISLAND_SPACING = 6
 /** How tall they are: the most, and the least before there are more lines of them. */
 const ISLAND_HEIGHT = { most: 120, least: 72, step: 8 } as const
 /** Their widths, for a height of 1. */
-export const ISLAND_WIDTHS = { least: 0.6, most: 1.8 } as const
+const ISLAND_WIDTHS = { least: 0.6, most: 1.8 } as const
 
 const islandRatio = (ratio: number): number => (Number.isFinite(ratio) && ratio > 0 ? Math.min(Math.max(ratio, 0.25), 4) : 1)
 

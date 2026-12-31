@@ -162,7 +162,7 @@ export class SwipeReply {
   }
 }
 
-/** The sender's avatar belongs to the last message of a group, and stands beside another while that one is out of sight (`timeline/sticky.tsx`). */
+/** The sender's avatar belongs to one message of a group (the last, or the first in the minimal style), and stands beside another while that one is out of sight (`timeline/sticky.tsx`). */
 const pinsBeside = (list: HTMLElement, row: HTMLElement, box: DOMRect): HTMLElement[] =>
   Array.from(list.querySelectorAll<HTMLElement>(`[${PIN_ATTRIBUTE}]`)).filter((pin) => {
     if (row.contains(pin)) return false
