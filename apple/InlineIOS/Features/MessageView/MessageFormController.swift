@@ -296,7 +296,7 @@ final class MessageFormFieldEditor: UIViewController, UITextFieldDelegate, UITex
     super.viewDidLoad()
     view.backgroundColor = .systemGroupedBackground
     navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
-      self?.dismiss(animated: true)
+      self?.close()
     })
     let done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.finish() })
     done.style = .done
@@ -333,6 +333,10 @@ final class MessageFormFieldEditor: UIViewController, UITextFieldDelegate, UITex
         field.textContentType = .password
         field.autocorrectionType = .no
         field.autocapitalizationType = .none
+        // Cancel and Done empty it, a swipe down would not.
+        field.addAction(UIAction { [weak self] _ in
+          self?.isModalInPresentation = self?.field.hasText == true
+        }, for: .editingChanged)
       case let .number(minimum, _, integer):
         // The number pads have no minus key.
         let allowsNegative = (minimum ?? -1) < 0
@@ -410,6 +414,12 @@ final class MessageFormFieldEditor: UIViewController, UITextFieldDelegate, UITex
       }
     }
     onDone(text)
+    close()
+  }
+
+  private func close() {
+    // iOS offers to save a password that is still in its field.
+    if case .secret = kind { field.text = nil }
     dismiss(animated: true)
   }
 
