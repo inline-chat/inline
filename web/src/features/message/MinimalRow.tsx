@@ -45,7 +45,8 @@ export function MinimalRow(props: MessageRowViewProps) {
   const via = () => (props.lastInGroup && failed() === undefined ? props.via : undefined)
   /** These take the whole width: right-to-left words start at its end. */
   const fills = () => blocks() !== null || layout().textDir === "rtl"
-  const ackInFooter = () => acks().acks !== undefined && !hasReactions() && (via() !== undefined || fills() || outside() !== null)
+  /** On a line of its own: under buttons, or where no line ends before the row does. Else it stands beside the last line. */
+  const ackInFooter = () => acks().acks !== undefined && (outside() !== null || (!hasReactions() && (via() !== undefined || fills())))
   const ackInLine = () => acks().acks !== undefined && !ackInFooter()
 
   const Ack = () => (
@@ -191,7 +192,7 @@ export function MinimalRow(props: MessageRowViewProps) {
                   shown={reactions()}
                   bubble="none"
                   context={props.context}
-                  style={[styles.reactions, acks().acks !== undefined && styles.reactionsBesideAck]}
+                  style={[styles.reactions, ackInLine() && styles.reactionsBesideAck]}
                 />
               </Show>
               <Show when={outside() !== null}>
