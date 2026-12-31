@@ -57,12 +57,10 @@ const structuredTarget = (entity: MessageEntity): number | null => {
   return target
 }
 
-/** The same commands, naming no bot: the one they were for may not even be in this chat. */
-export const withoutBotCommandTargets = (entities: MessageEntities | undefined): MessageEntities | undefined =>
+/** The text without its commands: a bot runs one that names nobody when it is alone with a person. */
+export const withoutBotCommands = (entities: MessageEntities | undefined): MessageEntities | undefined =>
   entities && {
-    entities: entities.entities.map((entity) =>
-      entity.entity.oneofKind === "botCommand" ? { ...entity, entity: { oneofKind: undefined } } : entity,
-    ),
+    entities: entities.entities.filter((entity) => entity.type !== MessageEntity_Type.BOT_COMMAND),
   }
 
 /**

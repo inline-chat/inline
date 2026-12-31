@@ -44,7 +44,7 @@ import { getChatById } from "@in/server/modules/subthreads"
 import { recordMessageActivity, type ActivityChanges } from "@in/server/modules/activityItems"
 import { resolveThreadTitleLinks } from "@in/server/modules/message/resolveThreadTitleLinks"
 import { resolveGroupMentions } from "@in/server/modules/message/resolveGroupMentions"
-import { resolveBotCommandTargets, withoutBotCommandTargets } from "@in/server/modules/message/resolveBotCommandTargets"
+import { resolveBotCommandTargets, withoutBotCommands } from "@in/server/modules/message/resolveBotCommandTargets"
 import { ModelError } from "@in/server/db/models/_errors"
 import {
   encodeAgentThreadContext,
@@ -286,7 +286,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
       context,
     })
     if (text && input.isForward) {
-      entities = withoutBotCommandTargets(entities)
+      entities = withoutBotCommands(entities)
     } else if (text) {
       entities = await resolveBotCommandTargets({
         text,

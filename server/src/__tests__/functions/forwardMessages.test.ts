@@ -317,7 +317,7 @@ describe("forwardMessages DM -> private thread", () => {
       )
       const forwarded = await MessageModel.getMessage(messageIds[0]!, scenario.destinationThreadId)
       expect(forwarded.text).toBe("/queue run the tests")
-      expect(forwarded.entities?.entities.map((it) => it.entity.oneofKind)).toEqual([undefined])
+      expect(forwarded.entities?.entities ?? []).toEqual([])
     }
   })
 
