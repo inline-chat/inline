@@ -34,14 +34,14 @@ This thread is a side question:\n\
 - You have a copy of the conversation so far. The work in it goes on without you in the thread it came from: \
 do not go on with it here.\n\
 - Answer the question from what you know and by reading. Do not change files or anything else, \
-unless the person asks for that here.\n\
+unless the person asks for that here. Do not start sub-agents for it, or ask for more access.\n\
 - If your copy does not have what the question needs, say so.\n";
 
 /// For a harness that can wake itself: Claude Code has timers and a monitor.
 pub const WATCHING: &str = "\n\
 Watching:\n\
-- If someone asks you to watch checks, a pull request or anything else that takes a while, use your own monitor or timer, \
-say that you are watching and for what, and end your turn. Write again when it is decided, not at every look. \
+- If someone asks you to watch checks, a pull request or anything else that takes a while, use your own monitor or timer \
+(a monitor ends after 30 minutes at most, so use a timer for longer), say that you are watching and for what, and end your turn. Write again when it is decided, not at every look. \
 Do not wait inside a turn, and do not start watching unasked.\n";
 
 pub fn trusted_guide(facts: GuideFacts) -> String {
