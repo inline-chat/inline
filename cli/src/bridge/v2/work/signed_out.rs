@@ -160,7 +160,8 @@ impl Actor {
         self.let_go().await;
         let (chat, message, id) = self.goes_on_as(&signed_out);
         // Written down until its input is, for a bridge that stops here.
-        self.go_on(id, chat, message, signed_out.by, GO_ON, signed_out.directed)
+        let directed = signed_out.directed;
+        self.go_on(id, chat, message, signed_out.by, GO_ON, directed, true)
             .await;
         self.no_longer_signed_out().await;
         self.report().await;

@@ -1938,7 +1938,7 @@ pub(crate) fn specs() -> Vec<HostToolSpec> {
         ),
         (
             "spawn_thread",
-            "Owner's DM only: start a task in a new subthread of the DM, with its own session. It starts fresh with your brief as its first message (context \"fork\" starts it from a copy of this conversation instead), inheriting your model, reasoning and project unless you set them. Returns at once. Your owner sees its answer in the subthread; you receive its status and answer with your next message, without being woken.",
+            "Owner's DM only: start a task in a new subthread of the DM, with its own session. It starts fresh with your brief as its first message (context \"fork\" starts it from a copy of this conversation instead), inheriting your model, reasoning and project unless you set them. Returns at once. Your owner sees its answer in the subthread. Once all your tasks are over you go on by yourself, with their results.",
         ),
         (
             "send_to_thread",

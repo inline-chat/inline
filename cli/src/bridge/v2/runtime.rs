@@ -50,7 +50,7 @@ use super::lead::{
     CUT_OFF, DIRECTED, LeadRequest, MAX_RUNNING_TASKS, SendMode, SpawnTask, TASK_INSTRUCTIONS,
     TaskReport, TaskState, card_text, note_text, report_event_id, report_text,
 };
-use super::ledger::{Begin, ChildRecord, InputState, LeadEventRecord, Ledger, input_id};
+use super::ledger::{Awaited, Begin, ChildRecord, InputState, LeadEventRecord, Ledger, input_id};
 use super::missing_folder;
 use super::render::{ActionStyle, Vocabulary, is_question_form};
 use super::settings;
@@ -548,6 +548,8 @@ pub(crate) struct Runtime {
     waiters: Vec<(Vec<i64>, oneshot::Sender<HostToolResult>)>,
     /// What tasks' cards are to say whose last edit did not get through.
     unshown_tasks: HashMap<i64, String>,
+    /// The lead should go on after its tasks, and its thread didn't open.
+    lead_left: bool,
     /// Threads with work that goes on later, which could not be opened yet.
     not_recovered: HashSet<i64>,
     /// Tasks their lead stopped and gave nothing to do since.
@@ -828,6 +830,7 @@ impl Runtime {
             lead: Some(lead),
             waiters: Vec::new(),
             unshown_tasks: HashMap::new(),
+            lead_left: false,
             not_recovered: HashSet::new(),
             lead_stopped: HashSet::new(),
             recent_spawns: HashMap::new(),
@@ -1021,6 +1024,9 @@ impl Runtime {
                     let started = Instant::now();
                     self.keep_connected().await;
                     self.settle_task_cards().await;
+                    if self.lead_left {
+                        self.go_on_after_tasks().await;
+                    }
                     self.open_what_goes_on().await;
                     super::sign_in::SignIn::tidy(&self.agent).await;
                     self.catch_up_idle_imports();
@@ -1298,6 +1304,27 @@ impl Runtime {
         downloads.is_some_and(DownloadQueue::busy) || self.waits_for_voice(chat_id)
     }
 
+    /// What Stop and `/release` end besides the turn of `work`. Voice messages
+    /// waiting for their transcript stop waiting, and files still downloading
+    /// are dropped with what waits behind them, unless Stop has a turn to end:
+    /// then they run next.
+    async fn stop_what_waits(&mut self, chat: i64, work: i64, control: Control) -> AlsoStopped {
+        let stops = matches!(control, Control::Stop);
+        let runs_next = stops && self.turn_runs(work);
+        let mut also = AlsoStopped {
+            loads: runs_next && self.loads(chat),
+            ..AlsoStopped::default()
+        };
+        if !runs_next {
+            if stops {
+                also.voice = self.cancel_voice_holds(chat).await;
+            }
+            also.downloads = self.cancel_downloads(chat).await;
+        }
+        also.held = self.cancel_held(chat).await;
+        also
+    }
+
     /// Drops a chat's messages still waiting for its work (`/stop`,
     /// `/release`), returning how many there were.
     async fn cancel_held(&mut self, chat_id: i64) -> usize {
@@ -1507,6 +1534,8 @@ impl Runtime {
         let held = self.saved_voice_holds();
         // Written but unconfirmed: the thread's session settles them when it
         // opens, by what it shows it already consumed.
+        let reports = self.task_reports(self.config.dm_chat_id);
+        let tasks_over = super::lead::tasks_over_id(self.config.bot_user_id, &reports);
         let mut uncertain: HashMap<i64, Vec<(InputId, i64, i64)>> = HashMap::new();
         let mut left: HashMap<i64, Vec<i64>> = HashMap::new();
         for record in unresolved {
@@ -1529,6 +1558,11 @@ impl Runtime {
             }
             // Never written, so it never ran: its message is taken again.
             let (chat_id, message_id) = (record.chat_id, record.message_id);
+            // A lead that was about to go on does so below.
+            if record.input_id == tasks_over {
+                let _ = self.agent.ledger.forget(&tasks_over, &tasks_over);
+                continue;
+            }
             if record.input_id == input_id(self.config.bot_user_id, chat_id, message_id, "direct") {
                 left.entry(chat_id).or_default().push(message_id);
                 continue;
@@ -1631,6 +1665,7 @@ impl Runtime {
         for lead in leads {
             self.deliver_lead_events(lead).await;
         }
+        self.go_on_after_tasks().await;
         self.resume_voice_holds().await;
         let _ = self.agent.ledger.prune(LEDGER_RETENTION_SECS);
     }
@@ -1976,28 +2011,38 @@ impl Runtime {
                     .find(|(_, work)| work.agent_session_id() == Some(agent_session_id.get()))
                     .map(|(chat, _)| *chat);
                 let control = app_control(*op);
-                // Only someone who may stop the work stops its voice holds;
+                let actor = actor_user_id.get();
+                // Only someone who may stop the work stops what waits for it;
                 // the work checks its own controls.
-                if let (Some(chat), Ok(Control::Stop)) = (chat, control)
-                    && !self.turn_runs(chat)
-                    && self.access.may_stop(actor_user_id.get()).await
-                {
-                    self.cancel_voice_holds(chat).await;
-                    self.cancel_downloads(chat).await;
-                }
+                let stops = match (chat, control) {
+                    (Some(chat), Ok(Control::Stop)) if self.access.may_stop(actor).await => {
+                        Some(chat)
+                    }
+                    _ => None,
+                };
+                let mut also = match stops {
+                    Some(chat) => self.stop_what_waits(chat, chat, Control::Stop).await,
+                    None => AlsoStopped::default(),
+                };
                 let answer = match (chat, control) {
                     (_, Err(answer)) => Err(answer.to_owned()),
                     (Some(chat), Ok(control)) => {
                         self.put(chat, |reply| Command::Control {
                             control,
-                            actor: actor_user_id.get(),
+                            actor,
                             reply,
                         })
                         .await
                     }
                     (None, _) => Err("This work is not running on its machine.".to_owned()),
                 };
-                self.tell_presser(chat_id.get(), *interaction_id, answer);
+                if stops == Some(self.config.dm_chat_id) {
+                    also.tasks = self.stop_tasks(self.config.dm_chat_id, actor).await;
+                }
+                let interaction = *interaction_id;
+                self.tell(chat_id.get(), answer, move |agent, toast| async move {
+                    answer_action(&agent, interaction, also.told_with(toast)).await;
+                });
                 Ok(())
             }
             // The agent's own work thread (a subthread: `/new` or
@@ -2322,12 +2367,16 @@ impl Runtime {
             "{} stopped answering other agents here after {limit} agent messages in a row. A message from a person resets this.",
             self.config.agent_name
         );
+        self.loop_notice(chat_id, &text).await;
+    }
+
+    async fn loop_notice(&self, chat_id: i64, text: &str) {
         let actions = button_rows(&[("Allow more", ActionData::ExtendLoop, ActionStyle::Default)]);
         if let Err(error) = api::send_doc(
             &self.agent.bot,
             chat_id,
             None,
-            &paragraph(&text),
+            &paragraph(text),
             actions,
             Notify::Normal,
         )
@@ -2382,10 +2431,18 @@ impl Runtime {
         }
         let scope = self.loop_scope(chat_id).await;
         self.loop_guards.extend(scope, DEFAULT_LOOP_CAP_HOPS);
-        let text = format!(
-            "{} answers other agents here again, for {DEFAULT_LOOP_CAP_HOPS} more agent messages.",
-            self.config.agent_name
-        );
+        let agent = &self.config.agent_name;
+        let goes_on = chat_id == self.config.dm_chat_id && self.agent.ledger.tasks_over(chat_id);
+        let text = if goes_on {
+            format!("{agent} may go on by itself {DEFAULT_LOOP_CAP_HOPS} more times here.")
+        } else {
+            format!(
+                "{agent} answers other agents here again, for {DEFAULT_LOOP_CAP_HOPS} more agent messages."
+            )
+        };
+        if goes_on {
+            self.go_on_after_tasks().await;
+        }
         let _ = api::edit_doc(
             &self.agent.bot,
             chat_id,
@@ -3879,6 +3936,8 @@ impl Runtime {
 
     /// A work moved into a subthread: it is that chat's work from now on.
     fn moved_work(&mut self, from: i64, to: i64) {
+        // The DM's next session knows nothing of the tasks this one started.
+        self.agent.ledger.await_no_tasks(from);
         if let Err(error) = self.agent.ledger.move_thread(from, to) {
             log::warn!(target: "inline::bridge::v2", "cannot persist moved work: {error}");
         }
@@ -4642,9 +4701,6 @@ impl Runtime {
             return Ok(());
         }
         if let Some(control) = control {
-            // Voice messages waiting for their transcript stop waiting, and
-            // files still downloading are dropped with what waits behind them,
-            // unless Stop has a turn to end: then they run next.
             let mut work = chat_id;
             if matches!(control, Control::Stop)
                 && !self.works.contains_key(&chat_id)
@@ -4655,29 +4711,11 @@ impl Runtime {
                 // Answers written here go to that work, and so does a stop.
                 work = asked;
             }
-            let runs_next = matches!(control, Control::Stop) && self.turn_runs(work);
-            let loads = runs_next && self.loads(chat_id);
-            let stopped_voice = if runs_next {
-                0
-            } else if matches!(control, Control::Stop) {
-                self.cancel_voice_holds(chat_id).await
-            } else {
-                0
-            };
-            let stopped_downloads = if !runs_next
-                && matches!(control, Control::Stop | Control::Release(_))
-                && grants.permits(Operation::Stop)
-            {
-                self.cancel_downloads(chat_id).await
-            } else {
-                0
-            };
-            let stopped_held = if matches!(control, Control::Stop | Control::Release(_))
-                && grants.permits(Operation::Stop)
-            {
-                self.cancel_held(chat_id).await
-            } else {
-                0
+            let mut also = match control {
+                Control::Stop | Control::Release(_) if grants.permits(Operation::Stop) => {
+                    self.stop_what_waits(chat_id, work, control).await
+                }
+                _ => AlsoStopped::default(),
             };
             let answer = if self.works.contains_key(&work) {
                 self.put(work, |reply| Command::Control {
@@ -4691,19 +4729,9 @@ impl Runtime {
             };
             // /stop in the DM also stops the lead's running tasks, after its own
             // turn: each can take a moment to answer.
-            let stopped_tasks =
-                if chat_id == self.config.dm_chat_id && matches!(control, Control::Stop) {
-                    self.stop_tasks(chat_id, group.author.user_id).await
-                } else {
-                    0
-                };
-            let also = AlsoStopped {
-                voice: stopped_voice,
-                downloads: stopped_downloads,
-                held: stopped_held,
-                tasks: stopped_tasks,
-                loads,
-            };
+            if chat_id == self.config.dm_chat_id && matches!(control, Control::Stop) {
+                also.tasks = self.stop_tasks(chat_id, group.author.user_id).await;
+            }
             let message_id = group.message_id;
             self.tell(chat_id, answer, move |agent, toast| async move {
                 if let Some(text) = also.told_with(toast) {
@@ -6799,7 +6827,7 @@ impl Runtime {
                 if let Err(error) = self.lead_only(caller) {
                     let _ = reply.send(HostToolResult::failure(error));
                 } else if let Some(result) = self.wait_now(caller, &targets) {
-                    let _ = reply.send(result);
+                    self.tell_waiter(caller, reply, result).await;
                 } else {
                     self.waiters.retain(|(_, reply)| !reply.is_closed());
                     self.waiters.push((targets, reply));
@@ -6930,10 +6958,27 @@ impl Runtime {
             // One its lead stopped to give it something else goes on with that.
             TaskState::Stopped { by_lead: true } if !self.lead_stopped.contains(&child_chat_id) => {
             }
-            TaskState::Stopped { .. } => self.set_task_status(child_chat_id, "stopped").await,
-            TaskState::Refused => self.set_task_status(child_chat_id, "failed").await,
+            TaskState::Stopped { by_lead } => {
+                self.set_task_status(child_chat_id, "stopped").await;
+                self.stopped_task(child_chat_id, &child, by_lead).await;
+            }
+            TaskState::Refused => {
+                self.set_task_status(child_chat_id, "failed").await;
+                let ledger = &self.agent.ledger;
+                if ledger.awaited(child_chat_id) == Some(Awaited::Works) {
+                    self.tell_lead(child_chat_id, &child, super::lead::REFUSED)
+                        .await;
+                    let ledger = &self.agent.ledger;
+                    ledger.set_awaited(child_chat_id, Some(Awaited::Over));
+                    self.go_on_after_tasks().await;
+                }
+            }
+            // It goes on where it left off, and so does whoever waits for it.
+            TaskState::CutOff => self.set_task_status(child_chat_id, CUT_OFF).await,
             TaskState::Running { directed: true } if status != DIRECTED => {
                 self.set_task_status(child_chat_id, DIRECTED).await;
+                let ledger = &self.agent.ledger;
+                ledger.set_awaited(child_chat_id, Some(Awaited::Works));
             }
             TaskState::Running { .. } => {
                 self.show_task_status(child_chat_id, &child, DIRECTED).await;
@@ -6941,21 +6986,111 @@ impl Runtime {
             TaskState::Waits(why) => self.show_task_status(child_chat_id, &child, why).await,
             TaskState::Idle => self.show_task_status(child_chat_id, &child, status).await,
         }
-        if matches!(state, TaskState::Stopped { .. } | TaskState::Refused) {
-            self.answer_waiters();
+        if matches!(
+            state,
+            TaskState::Stopped { .. } | TaskState::Refused | TaskState::CutOff
+        ) {
+            self.answer_waiters().await;
+        }
+    }
+
+    /// A stopped task is over without a result. A lead that stopped it itself
+    /// goes on without it. One a person stopped is only told: a Stop starts
+    /// nothing, so when nothing else runs the lead waits for them.
+    async fn stopped_task(&mut self, child_chat_id: i64, child: &ChildRecord, by_lead: bool) {
+        let ledger = &self.agent.ledger;
+        if ledger.awaited(child_chat_id) != Some(Awaited::Works) {
+            return;
+        }
+        ledger.set_awaited(child_chat_id, None);
+        if by_lead {
+            self.go_on_after_tasks().await;
+            return;
+        }
+        if ledger.tasks_over(child.lead_chat_id) {
+            ledger.await_no_tasks(child.lead_chat_id);
+        }
+        self.tell_lead(child_chat_id, child, super::lead::STOPPED_BY_OWNER)
+            .await;
+    }
+
+    /// The lead reads how a task ended that has no report of its own.
+    async fn tell_lead(&mut self, child_chat_id: i64, child: &ChildRecord, how: &str) {
+        let event = LeadEventRecord {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            lead_chat_id: child.lead_chat_id,
+            child_chat_id,
+            text: super::lead::ended_text(&child.title, child_chat_id, how),
+        };
+        if let Err(error) = self.agent.ledger.add_lead_event(&event) {
+            log::warn!(target: "inline::bridge::v2", "cannot keep how a task ended: {error}");
+        }
+        self.deliver_lead_events(child.lead_chat_id).await;
+    }
+
+    /// Once all the tasks the lead waits for are over it goes on by itself,
+    /// as often as agents may answer each other without a person.
+    async fn go_on_after_tasks(&mut self) {
+        let lead = self.config.dm_chat_id;
+        self.lead_left = false;
+        if !self.agent.ledger.tasks_over(lead) {
+            return;
+        }
+        if let Err(error) = self.ensure_work(lead, None).await {
+            log::warn!(target: "inline::bridge::v2", "lead={lead} cannot go on: {error}");
+            self.lead_left = true;
+            return;
+        }
+        let scope = self.loop_scope(lead).await;
+        if let LoopVerdict::CapReached {
+            limit,
+            notify_owners,
+            ..
+        } = self.loop_guards.record(scope, true)
+        {
+            if notify_owners {
+                let text = format!(
+                    "{} went on by itself {limit} times in a row here. It waits for you now.",
+                    self.config.agent_name
+                );
+                self.loop_notice(lead, &text).await;
+            }
+            return;
+        }
+        if let Some(work) = self.works.get(&lead) {
+            let _ = work.tx.send(Command::TasksOver).await;
         }
     }
 
     /// A task ended without an answer: a lead that waits for it goes on.
-    fn answer_waiters(&mut self) {
+    async fn answer_waiters(&mut self) {
         let lead = self.config.dm_chat_id;
         for (targets, reply) in std::mem::take(&mut self.waiters) {
             match self.wait_now(lead, &targets) {
-                Some(result) => {
-                    let _ = reply.send(result);
-                }
+                Some(result) => self.tell_waiter(lead, reply, result).await,
                 None => self.waiters.push((targets, reply)),
             }
+        }
+    }
+
+    /// Answers a `wait_tasks` call. The results in it don't come again.
+    async fn tell_waiter(
+        &mut self,
+        lead: i64,
+        reply: oneshot::Sender<HostToolResult>,
+        (result, told): (HostToolResult, Vec<LeadEventRecord>),
+    ) {
+        if reply.send(result).is_err() || told.is_empty() {
+            return;
+        }
+        let tasks: Vec<i64> = told.iter().map(|event| event.child_chat_id).collect();
+        self.agent.ledger.heard_from_tasks(lead, &tasks, false);
+        for event in &told {
+            let _ = self.agent.ledger.remove_lead_event(&event.event_id);
+        }
+        let heard = told.into_iter().map(|event| event.event_id).collect();
+        if let Some(work) = self.works.get(&lead) {
+            let _ = work.tx.send(Command::LeadHeard(heard)).await;
         }
     }
 
@@ -7235,6 +7370,7 @@ impl Runtime {
                 "The task's thread {child} was created but its brief was not delivered: {error}"
             ));
         }
+        self.agent.ledger.set_awaited(child, Some(Awaited::Works));
         Ok(spawned(child, &task.title, false))
     }
 
@@ -7378,6 +7514,7 @@ impl Runtime {
         }
         self.lead_stopped.remove(&target);
         self.set_task_status(target, DIRECTED).await;
+        self.agent.ledger.set_awaited(target, Some(Awaited::Works));
         Ok(HostToolResult::success(
             json!({
                 "chat_id": target,
@@ -7432,13 +7569,22 @@ impl Runtime {
 
     /// `wait_tasks` answered at once: a named task already finished, or
     /// nothing is running to wait for.
-    fn wait_now(&self, lead: i64, targets: &[i64]) -> Option<HostToolResult> {
+    fn wait_now(
+        &self,
+        lead: i64,
+        targets: &[i64],
+    ) -> Option<(HostToolResult, Vec<LeadEventRecord>)> {
         let children = self.agent.ledger.children(lead).unwrap_or_default();
         let running = |chat: i64| {
             children
                 .iter()
                 .any(|(child, record)| *child == chat && record.status.as_deref() == Some(DIRECTED))
         };
+        // What they said and the lead hasn't read yet.
+        let mut told = self.task_reports(lead);
+        told.retain(|event| {
+            targets.contains(&event.child_chat_id) && !running(event.child_chat_id)
+        });
         let finished: Vec<Value> = targets
             .iter()
             .filter(|chat| !running(**chat))
@@ -7447,17 +7593,27 @@ impl Runtime {
                     .iter()
                     .find(|(child, _)| child == chat)
                     .map(|(child, record)| {
-                        json!({
+                        let mut finished = json!({
                             "chat_id": child,
                             "title": record.title,
                             "status": record.status,
-                            "note": "Finished earlier; read its thread with get_messages for the answer.",
-                        })
+                        });
+                        let said: Vec<&str> = told
+                            .iter()
+                            .filter(|event| event.child_chat_id == *child)
+                            .map(|event| event.text.as_str())
+                            .collect();
+                        if said.is_empty() {
+                            finished["note"] = json!("Finished earlier; read its thread with get_messages for the answer.");
+                        } else {
+                            finished["report"] = json!(said.join("\n\n"));
+                        }
+                        finished
                     })
             })
             .collect();
         if !finished.is_empty() {
-            return Some(json_result(&json!({"finished": finished})));
+            return Some((json_result(&json!({"finished": finished})), told));
         }
         let any_running = if targets.is_empty() {
             children.iter().any(|(chat, _)| running(*chat))
@@ -7465,10 +7621,11 @@ impl Runtime {
             targets.iter().any(|chat| running(*chat))
         };
         (!any_running).then(|| {
-            json_result(&json!({
+            let none = json!({
                 "finished": [],
                 "note": "None of those tasks is running.",
-            }))
+            });
+            (json_result(&none), Vec::new())
         })
     }
 
@@ -7489,6 +7646,7 @@ impl Runtime {
 
     /// `/stop` in the DM: the lead's running tasks stop too.
     async fn stop_tasks(&mut self, lead: i64, actor: i64) -> usize {
+        self.agent.ledger.await_no_tasks(lead);
         let children = self.agent.ledger.children(lead).unwrap_or_default();
         let mut stopped = 0;
         for (chat, _) in children {
@@ -7638,6 +7796,10 @@ impl Runtime {
                     "answer": report.answer,
                 }]});
                 if reply.send(json_result(&finished)).is_ok() {
+                    if report.over() {
+                        self.agent.ledger.set_awaited(report.child_chat_id, None);
+                        self.go_on_after_tasks().await;
+                    }
                     return;
                 }
             }
@@ -7660,20 +7822,25 @@ impl Runtime {
         if let Err(error) = self.agent.ledger.add_lead_event(&event) {
             log::warn!(target: "inline::bridge::v2", "cannot keep task report: {error}");
         }
+        let ledger = &self.agent.ledger;
+        if report.over() && ledger.awaited(report.child_chat_id) == Some(Awaited::Works) {
+            ledger.set_awaited(report.child_chat_id, Some(Awaited::Over));
+        }
         self.deliver_lead_events(child.lead_chat_id).await;
+        self.go_on_after_tasks().await;
+    }
+
+    /// What tasks reported and their lead hasn't read yet, oldest first.
+    fn task_reports(&self, lead: i64) -> Vec<LeadEventRecord> {
+        let mut reports = self.agent.ledger.lead_events().unwrap_or_default();
+        reports.retain(|event| event.lead_chat_id == lead);
+        reports
     }
 
     /// The lead's work takes its pending reports; it runs them between its
     /// own turns.
     async fn deliver_lead_events(&mut self, lead: i64) {
-        let events: Vec<LeadEventRecord> = self
-            .agent
-            .ledger
-            .lead_events()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|event| event.lead_chat_id == lead)
-            .collect();
+        let events = self.task_reports(lead);
         if events.is_empty() {
             return;
         }
@@ -7698,7 +7865,7 @@ fn spawned(child: i64, title: &str, again: bool) -> HostToolResult {
         "chat_id": child,
         "link": format!("inline://chat?id={child}"),
         "title": title,
-        "note": "The task runs in its own session. Your owner sees its answer in the subthread and on your card; you receive it with your next message.",
+        "note": "The task runs in its own session. Your owner sees its answer in the subthread and on your card. Once all your tasks are over you go on by yourself, with their results.",
     });
     if again {
         result["already_started"] = json!(true);
@@ -8256,6 +8423,7 @@ async fn answer_action(agent: &Agent, interaction_id: InlineId, toast: Option<St
 }
 
 /// What a control ended besides the turn.
+#[derive(Default)]
 struct AlsoStopped {
     voice: usize,
     downloads: usize,

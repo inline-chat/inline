@@ -569,6 +569,11 @@ pub(crate) enum Command {
     /// The DM lead's tasks reported; they run as one turn between the
     /// lead's own turns.
     LeadReports(Vec<super::ledger::LeadEventRecord>),
+    /// The lead has these in its running turn already.
+    LeadHeard(Vec<String>),
+    /// All the tasks the lead waits for are over: it goes on once nothing
+    /// else runs or waits here.
+    TasksOver,
 }
 
 /// What an edit changes in an input.
@@ -674,6 +679,25 @@ pub(crate) struct WorkHandle {
 }
 
 impl WorkHandle {
+    /// A work with a turn that ends as soon as it is asked to.
+    #[cfg(test)]
+    pub(crate) fn running(asked: mpsc::UnboundedSender<Control>) -> Self {
+        let mut work = Self::silent();
+        let (tx, mut rx) = mpsc::channel::<AdmittedCommand>(64);
+        let (phase_tx, phase) = watch::channel(WorkPhase::Running);
+        (work.tx, work.phase) = (CommandSender(tx), phase);
+        work.task = tokio::spawn(async move {
+            while let Some(AdmittedCommand { command, .. }) = rx.recv().await {
+                if let Command::Control { control, reply, .. } = command {
+                    let _ = asked.send(control);
+                    phase_tx.send_replace(WorkPhase::Idle);
+                    let _ = reply.send(None);
+                }
+            }
+        });
+        work
+    }
+
     /// A work that takes commands and never answers, like one stuck opening
     /// its session.
     #[cfg(test)]
@@ -862,6 +886,8 @@ pub(crate) fn spawn(
         turn_origin: None,
         untold_guide: None,
         lead_reports: Vec::new(),
+        tasks_over: false,
+        cut_off: false,
         turn_ended: None,
         task_state: TaskState::Idle,
         lead_stops: false,
@@ -1190,8 +1216,12 @@ struct Actor {
     /// Another agent asked for that answer, and may wait for it.
     asked_by_agent: bool,
     /// The lead's task reports waiting for its next input, like Codex's
-    /// sub-agent notifications: they never start a turn on their own.
+    /// sub-agent notifications: one alone starts no turn.
     lead_reports: Vec<super::ledger::LeadEventRecord>,
+    /// All the tasks it waits for are over, and it hasn't gone on yet.
+    tasks_over: bool,
+    /// An update of the bridge ended the turn, not a person.
+    cut_off: bool,
     /// What this task's card last heard.
     task_state: TaskState,
     /// The lead stopped the turn that is ending.
@@ -1295,6 +1325,7 @@ impl Actor {
             if self.held.is_empty() {
                 self.renew().await;
             }
+            self.go_on_after_tasks().await;
             self.publish_phase();
             self.show_waiting().await;
             self.sync_working().await;
@@ -1479,6 +1510,7 @@ impl Actor {
             Command::Finish(done) => {
                 // Held input keeps its ledger record: the next start runs it.
                 self.held.clear();
+                self.tasks_over = false;
                 self.finish_output().await;
                 // The agent is still at work until the bridge exits; nothing
                 // could end a message that shows more of it.
@@ -1489,6 +1521,12 @@ impl Actor {
             Command::Tool { tool, reply } => {
                 let result = self.work_tool(tool).await;
                 let _ = reply.send(result);
+            }
+            Command::TasksOver => self.tasks_over = true,
+            Command::LeadHeard(reports) => {
+                self.lead_reports
+                    .retain(|held| !reports.contains(&held.event_id));
+                self.taken_reports.extend(reports);
             }
             Command::LeadReports(reports) => {
                 for report in reports {
@@ -1559,6 +1597,7 @@ impl Actor {
         };
         let answer = self.final_text.take();
         let lead_stopped = std::mem::take(&mut self.lead_stops);
+        let cut_off = std::mem::take(&mut self.cut_off);
         if !self.is_task() {
             return;
         }
@@ -1568,8 +1607,11 @@ impl Actor {
         // anything else this turn had to show.
         if outcome == inline_agent_bridge::TurnOutcome::Interrupted {
             // A turn that began meanwhile is told again after it.
-            self.task_state = TaskState::Stopped {
-                by_lead: lead_stopped,
+            self.task_state = match cut_off {
+                true => TaskState::CutOff,
+                false => TaskState::Stopped {
+                    by_lead: lead_stopped,
+                },
             };
             self.send_task_state(self.task_state);
             return;
@@ -1585,12 +1627,24 @@ impl Actor {
                 answer: directed.then_some(answer).flatten(),
                 at_limit,
                 directed,
+                more: self.goes_on_itself()
+                    || self.inputs.keys().any(|input| self.is_lead_input(input)),
             }));
         // The card says that now. What still waits after the turn, such as a
         // sub-agent's request, is told again.
         if !at_limit {
             self.task_state = TaskState::Idle;
         }
+    }
+
+    /// Claude Code starts a turn itself once its sub-agent is done or its
+    /// timer rings.
+    fn goes_on_itself(&self) -> bool {
+        let live = match &self.session {
+            Some(session) if self.agent.vocabulary == Vocabulary::Claude => session.live_work(),
+            _ => return false,
+        };
+        works_behind(&live) || has_timer(&live)
     }
 
     /// Whether this is a thread the DM's lead started for a task.
@@ -3704,7 +3758,8 @@ impl Actor {
         }
         // The lead's task reports travel with its next input, as Codex adds a
         // sub-agent's result to its parent without starting a turn.
-        let reports = if self.chat_id == self.agent.dm_chat_id {
+        let leads = self.chat_id == self.agent.dm_chat_id;
+        let reports = if leads {
             std::mem::take(&mut self.lead_reports)
         } else {
             Vec::new()
@@ -3800,6 +3855,12 @@ impl Actor {
         if matches!(&result, Ok(_) | Err(SendError::Unknown(_))) {
             for report in &reports {
                 let _ = self.agent.ledger.remove_lead_event(&report.event_id);
+            }
+            if leads {
+                let tasks: Vec<i64> = reports.iter().map(|it| it.child_chat_id).collect();
+                let person = !matches!(input.origin, Origin::Scheduled);
+                let ledger = &self.agent.ledger;
+                ledger.heard_from_tasks(self.chat_id, &tasks, person);
             }
             // Sent again if the agent never read it, with what it carried.
             if let Some((kept, _, _)) = self.inputs.get_mut(&pending.id) {
@@ -4703,10 +4764,12 @@ impl Actor {
                     ..
                 } => {
                     self.rendering_turn = Some(turn.clone());
+                    // One the agent started itself goes on with that too.
                     let directed = self.directed_turns.remove(turn)
                         | inputs_consumed
                             .iter()
-                            .any(|input| self.is_lead_input(input));
+                            .any(|input| self.is_lead_input(input))
+                        | (inputs_consumed.is_empty() && self.turn_sender.is_none());
                     for input in inputs_consumed {
                         self.lead_inputs.remove(input);
                     }
@@ -5806,7 +5869,7 @@ impl Actor {
         match api::send_doc(
             &self.agent.bot,
             chat_id,
-            Some(message_id),
+            Some(message_id).filter(|message| *message > 0),
             &paragraph(text),
             None,
             Notify::Normal,
@@ -5872,6 +5935,7 @@ impl Actor {
             log::warn!(target: "inline::bridge::v2", "chat={} cannot stop a stuck turn for an update: {error}", self.chat_id);
             return false;
         }
+        self.cut_off = self.stopping;
         let agent = &self.agent.agent_name;
         match card {
             Some(card) if card > 0 => {
@@ -5899,14 +5963,12 @@ impl Actor {
     /// It answered, and a sub-agent it started goes on. A server it left
     /// running doesn't count: it can run for days.
     fn sub_agent_works(&self) -> bool {
-        let mut children = self.live.children.iter();
-        children.any(|child| child.kind == ChildKind::Subagent)
+        works_behind(&self.live)
     }
 
     /// It set itself a timer. A job that repeats can go on for weeks.
     fn wakes_itself(&self) -> bool {
-        let timer = |it: &String| it == "scheduled wakeup";
-        self.live.wakeups.iter().any(timer)
+        has_timer(&self.live)
     }
 
     /// Why this work holds a runtime update, if it does. A turn or card
@@ -6338,6 +6400,16 @@ fn an_undo_names_the_files_it_put_back() {
         let undone = inline_agent_bridge::harness::OpOutcome::Accepted { native };
         assert_eq!(undid(&undone), says);
     }
+}
+
+fn works_behind(live: &LiveWork) -> bool {
+    let mut children = live.children.iter();
+    children.any(|child| child.kind == ChildKind::Subagent)
+}
+
+fn has_timer(live: &LiveWork) -> bool {
+    let timer = |it: &String| it == "scheduled wakeup";
+    live.wakeups.iter().any(timer)
 }
 
 /// Whether this delivery goes out while a turn runs. A direct message joins
@@ -7462,6 +7534,8 @@ pub(crate) mod recovery_tests {
             turn_origin: None,
             untold_guide: None,
             lead_reports: Vec::new(),
+            tasks_over: false,
+            cut_off: false,
             turn_ended: None,
             task_state: TaskState::Idle,
             lead_stops: false,

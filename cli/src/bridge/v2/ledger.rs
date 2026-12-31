@@ -510,6 +510,8 @@ impl Ledger {
         self.save_default_value(&cleared_at_key(chat_id), &last)?;
         self.forget_default_value(&undo_point_key(chat_id))?;
         self.forget_default_value(&format!("thread_aside:{chat_id}"))?;
+        // What starts now knows nothing of them.
+        self.await_no_tasks(chat_id);
         self.save_default_value(&starts_empty_key(chat_id), "on")
     }
 
@@ -928,6 +930,73 @@ impl Ledger {
             .collect()
     }
 
+    /// A lead waits for this task, or stops waiting for it.
+    pub(crate) fn set_awaited(&self, child_chat_id: i64, awaited: Option<Awaited>) {
+        let key = format!("{TASK_AWAITED}{child_chat_id}");
+        let saved = match awaited {
+            Some(Awaited::Works) => self.save_default_value(&key, "works"),
+            Some(Awaited::Over) => self.save_default_value(&key, "over"),
+            None => self.forget_default_value(&key),
+        };
+        if let Err(error) = saved {
+            log::warn!(target: "inline::bridge::v2", "chat={child_chat_id} task not written down: {error}");
+        }
+    }
+
+    pub(crate) fn awaited(&self, child_chat_id: i64) -> Option<Awaited> {
+        let known = self.default_value(&format!("{TASK_AWAITED}{child_chat_id}"));
+        known.ok()?.map(|known| Awaited::saved(&known))
+    }
+
+    /// The tasks this lead waits for: (thread, status, whether it is over).
+    fn awaited_tasks(
+        &self,
+        lead_chat_id: i64,
+    ) -> rusqlite::Result<Vec<(i64, Option<String>, Awaited)>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let mut statement = connection.prepare(
+            "SELECT child_chat_id, status, value FROM v2_children
+             JOIN v2_defaults ON key = ?2 || child_chat_id WHERE lead_chat_id = ?1",
+        )?;
+        statement
+            .query_map(params![lead_chat_id, TASK_AWAITED], |row| {
+                let awaited: String = row.get(2)?;
+                Ok((row.get(0)?, row.get(1)?, Awaited::saved(&awaited)))
+            })?
+            .collect()
+    }
+
+    /// Whether every task this lead waits for is over, and it hasn't heard
+    /// from them all. Never after someone stopped it.
+    pub(crate) fn tasks_over(&self, lead_chat_id: i64) -> bool {
+        let tasks = self.awaited_tasks(lead_chat_id).unwrap_or_default();
+        !tasks.is_empty()
+            && tasks.iter().all(|(_, _, it)| *it == Awaited::Over)
+            && !self.halted(lead_chat_id)
+    }
+
+    /// The lead goes on with the next message, not by itself: what its tasks
+    /// report goes with that.
+    pub(crate) fn await_no_tasks(&self, lead_chat_id: i64) {
+        for (child, _, _) in self.awaited_tasks(lead_chat_id).unwrap_or_default() {
+            self.set_awaited(child, None);
+        }
+    }
+
+    /// The lead heard from `tasks`. With a person's message it also stops
+    /// waiting for those that do nothing until someone writes to them.
+    pub(crate) fn heard_from_tasks(&self, lead_chat_id: i64, tasks: &[i64], person: bool) {
+        for (child, status, awaited) in self.awaited_tasks(lead_chat_id).unwrap_or_default() {
+            let done = match awaited {
+                Awaited::Over => tasks.contains(&child),
+                Awaited::Works => person && status.as_deref() != Some(super::lead::DIRECTED),
+            };
+            if done {
+                self.set_awaited(child, None);
+            }
+        }
+    }
+
     /// A task goes on in another thread.
     pub(crate) fn move_child(&self, from: i64, to: i64) -> rusqlite::Result<()> {
         {
@@ -936,6 +1005,10 @@ impl Ledger {
                 "UPDATE OR REPLACE v2_children SET child_chat_id = ?2 WHERE child_chat_id = ?1",
                 params![from, to],
             )?;
+        }
+        if let Some(awaited) = self.awaited(from) {
+            self.set_awaited(from, None);
+            self.set_awaited(to, Some(awaited));
         }
         let shows = self.task_card(from)?;
         self.save_task_card(from, None)?;
@@ -1216,6 +1289,26 @@ impl Ledger {
         )
     }
 }
+
+/// A task its lead waits for, before it goes on by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Awaited {
+    /// What the lead gave it is not over.
+    Works,
+    /// It is, and the lead hasn't heard yet.
+    Over,
+}
+
+impl Awaited {
+    fn saved(saved: &str) -> Self {
+        match saved {
+            "over" => Self::Over,
+            _ => Self::Works,
+        }
+    }
+}
+
+const TASK_AWAITED: &str = "task_awaited:";
 
 /// A task subthread and the lead it reports to.
 #[derive(Clone, Debug, PartialEq, Eq)]

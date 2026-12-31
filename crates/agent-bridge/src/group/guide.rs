@@ -129,8 +129,9 @@ threads to look at, and what done looks like. A task starts fresh and sees only 
 \"fork\", which copies this conversation up to your last finished turn.\n\
 - A task inherits your model, reasoning and project unless you choose others for it. Give independent pieces their own tasks; \
 never start two tasks on the same files, and do not redo work a task is doing.\n\
-- Your owner sees a task's answer in its subthread and its status on your card in the DM. You are not woken when it ends: its \
-status and answer reach you with your owner's next message.\n\
+- Your owner sees a task's answer in its subthread and its status on your card in the DM. Once all the tasks you started are \
+over you go on by yourself, with their results; what is finished when your owner writes first comes with that message. \
+A task that waits for your owner or for a usage limit is not over.\n\
 - list_tasks shows your tasks and their state. send_to_thread steers one like a message typed there (mode \"queue\" waits \
 for its current turn, mode \"note\" adds context without starting a turn; interrupt stops its turn first). stop_thread stops \
 one. Read a task's thread with get_messages.\n\

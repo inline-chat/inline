@@ -282,8 +282,12 @@ reasoning, permissions and project unless set. At most five tasks run at once
 (`MAX_RUNNING_TASKS`). `send_to_thread` delivers like a typed message
 (`mode: "steer"`), or `"queue"`, `"note"`, with optional `interrupt`.
 `wait_tasks` waits up to 15 seconds. A task's answer reaches the lead with its
-next input without starting a turn, and pending reports survive restarts.
-`/stop` in the DM also stops running tasks. DM subthreads need no mention.
+next input, and pending reports survive restarts. Once all the tasks it waits
+for are over the lead goes on by itself, in one turn with their results. A task
+that waits for a person or a usage limit, or was cut off, isn't over; a failed
+or stopped one is. After a Stop, `/release` or `/clear` the lead waits for the
+owner, and after 50 such turns in a row too. `/stop` in the DM, and its Stop
+button, also stop running tasks. DM subthreads need no mention.
 
 ### Context in other threads (bridge v2)
 

@@ -6734,7 +6734,7 @@ fn context_of(input: &Input) -> String {
 }
 
 #[tokio::test]
-async fn task_reports_never_start_a_turn_and_ride_with_the_next_input() {
+async fn a_task_report_alone_starts_no_turn_and_rides_with_the_next_input() {
     let (runtime, harness, mut cleanup) = fixture(false);
     let tx = spawn_work(&runtime, &mut cleanup);
     let reports = vec![
@@ -6751,7 +6751,7 @@ async fn task_reports_never_start_a_turn_and_ride_with_the_next_input() {
     assert_eq!(
         harness.session.sends.load(Ordering::SeqCst),
         0,
-        "a task report does not wake the lead"
+        "a task report alone does not wake the lead"
     );
     // The owner's next message carries them, as context.
     let (_, command) = input(&runtime, 120);
@@ -6889,7 +6889,9 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     assert!(seen.iter().all(|turn| turn == "turn-after-restart") && !seen.is_empty());
     // The owner talking to the task in its subthread leaves the lead only a
     // note, without the answer.
-    harness.session.hub.emit(completed("turn-1", &[]));
+    let owners = input_id(2, 10, 7, "direct");
+    runtime.agent.ledger.begin(&owners, 10, 7, 1).unwrap();
+    harness.session.hub.emit(completed("turn-1", &[&owners]));
     let mut notes = Vec::new();
     while let Some(report) = next_report(&mut lead, 300).await {
         notes.push(report);
@@ -6899,6 +6901,17 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
         notes
             .iter()
             .all(|note| !note.directed && note.answer.is_none() && note.turn == "turn-1")
+    );
+    // One nobody wrote for, as after a timer, goes on with the lead's.
+    harness.session.hub.emit(completed("turn-2", &[]));
+    let mut own = Vec::new();
+    while let Some(report) = next_report(&mut lead, 300).await {
+        own.push(report);
+    }
+    assert!(!own.is_empty());
+    assert!(
+        own.iter()
+            .all(|report| report.directed && report.turn == "turn-2")
     );
     // A directed turn that was stopped is not reported either.
     let stopped = input_id(2, 10, 6, "lead");
@@ -6930,7 +6943,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     .unwrap();
     until(|| harness.session.sends.load(Ordering::SeqCst) == 2).await;
     harness.session.hub.emit(Event::Turn {
-        turn: TurnId::new("turn-1").unwrap(),
+        turn: TurnId::new("turn-3").unwrap(),
         phase: inline_agent_bridge::harness::TurnPhase::Completed {
             outcome: inline_agent_bridge::TurnOutcome::Interrupted,
             inputs_consumed: vec![InputId::new(stopped).unwrap()],
@@ -7058,6 +7071,7 @@ async fn a_waiting_lead_takes_a_finished_task_in_its_turn() {
             answer: Some("All green.".to_owned()),
             at_limit: false,
             directed: true,
+            more: false,
         }))
         .await;
     let finished = waited(&answer.await.unwrap());

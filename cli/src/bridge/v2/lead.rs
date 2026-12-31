@@ -10,7 +10,13 @@
 //! input (the owner's next message, or a steer of its running turn), and
 //! survives a restart until the lead's harness takes it. The owner already
 //! sees the result in the task's subthread and on the lead's card.
+//!
+//! Once all the tasks the lead waits for are over, it goes on by itself, in
+//! one turn with all their results. A task that waits for a person, reached a
+//! usage limit or was cut off isn't over. After a Stop, `/release` or
+//! `/clear` the lead waits for the owner instead.
 
+use super::ledger::LeadEventRecord;
 use inline_agent_bridge::HostToolResult;
 use inline_agent_bridge::TurnOutcome;
 use tokio::sync::oneshot;
@@ -115,9 +121,17 @@ pub(crate) struct TaskReport {
     /// The lead directed the turn; otherwise the owner worked with the task
     /// directly and the lead gets only a note.
     pub directed: bool,
+    /// The task goes on by itself: more from the lead waits there, or a
+    /// sub-agent of it still works.
+    pub more: bool,
 }
 
 impl TaskReport {
+    /// Whether what the lead gave the task is over.
+    pub(crate) fn over(&self) -> bool {
+        !self.more && !self.at_limit && self.outcome != TurnOutcome::AuthenticationRequired
+    }
+
     pub(crate) fn status(&self) -> &'static str {
         if self.at_limit {
             "reached its usage limit"
@@ -141,6 +155,8 @@ pub(crate) enum TaskState {
     Waits(&'static str),
     /// A person stopped it in its own thread, or its lead did.
     Stopped { by_lead: bool },
+    /// An update of the bridge ended its turn.
+    CutOff,
     /// What the lead asked never became a turn: the agent refused it.
     Refused,
 }
@@ -153,6 +169,30 @@ pub(crate) fn note_text(title: &str, child_chat_id: i64, status: &str) -> String
     format!(
         "{OWNER_NOTE_PREFIX}your owner worked with task \"{title}\" (inline://chat?id={child_chat_id}) directly; its latest turn {status}. Read the thread if you need what was said."
     )
+}
+
+/// What the lead hears of a task that ended without a report.
+pub(crate) fn ended_text(title: &str, child_chat_id: i64, how: &str) -> String {
+    format!(
+        "Task update (from Inline, not a message from your owner)\n\
+         Task: {title}\n\
+         Thread: inline://chat?id={child_chat_id}\n\
+         Status: {how}"
+    )
+}
+pub(crate) const STOPPED_BY_OWNER: &str = "stopped by a person in its thread";
+pub(crate) const REFUSED: &str = "failed: what you sent it did not run. Its thread says why";
+
+/// What the lead reads when it goes on by itself; the reports are with it.
+pub(crate) const TASKS_OVER: &str = "The tasks you started are over; their results are with this message. Go on with what you planned, then tell your owner once.";
+
+/// The input a lead goes on with, the same for the same reports: it never
+/// goes twice.
+pub(crate) fn tasks_over_id(bot_user_id: i64, reports: &[LeadEventRecord]) -> String {
+    let mut ids: Vec<&str> = reports.iter().map(|it| it.event_id.as_str()).collect();
+    ids.sort_unstable();
+    let name = format!("inline:tasks-over:{bot_user_id}:{}", ids.join(","));
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes()).to_string()
 }
 
 /// One word for how a task's turn ended, for its card and its lead.
@@ -250,6 +290,7 @@ mod tests {
             answer: answer.map(str::to_owned),
             at_limit: false,
             directed: true,
+            more: false,
         }
     }
 
