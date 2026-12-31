@@ -122,15 +122,19 @@ export class PushSync {
     onActive(true)
   }
 
-  /** The local end comes first and is enough: the push service then refuses what the server sends, which forgets the address. */
+  /**
+   * The local end is enough: the push service then refuses what the server sends, which forgets the address. The worker
+   * hears of it first: from then on it shows nothing, also when the browser fails to end the subscription.
+   */
   async #turnOff(manager: PushManagerLike): Promise<void> {
     const { worker, unregister, onActive, onError } = this.#options
     this.#registered = undefined
     onActive(false)
+    const wasOn = await worker.hasPushUser()
+    if (wasOn) await worker.setPushUser(undefined).catch(onError)
     const subscription = await manager.getSubscription()
-    await subscription?.unsubscribe()
-    if (await worker.hasPushUser()) await worker.setPushUser(undefined).catch(onError)
-    if (!subscription) return
+    await subscription?.unsubscribe().catch(onError)
+    if (!wasOn && !subscription) return
     await worker.clearLeftBehind()
     await unregister()
   }

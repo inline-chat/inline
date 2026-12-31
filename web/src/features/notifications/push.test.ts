@@ -159,6 +159,21 @@ describe("web push for this browser", () => {
     expect([browser.push.subscription, browser.notifications.size, await page.worker.hasPushUser(), page.active.at(-1)]).toEqual([null, 0, false, false])
   })
 
+  it("off: where the browser cannot end the subscription, pushes still show nothing and the server is told", async () => {
+    const { browser, calls, tab, push } = await setup()
+    const page = await tab()
+    await page.choice.turnOn()
+    await page.settle()
+    const { subscription } = browser.push
+    browser.push.subscription = { ...subscription!, unsubscribe: () => Promise.reject(new Error("synthetic")) }
+    calls.length = 0
+    page.choice.turnOff()
+    await page.settle()
+    await push("51")
+    expect(browser.notifications.size).toBe(0)
+    expect(calls).toEqual(["unregister"])
+  })
+
   it("the last of quick changes stays, with two tabs", async () => {
     const { browser, tab } = await setup()
     const page = await tab()
