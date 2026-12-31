@@ -150,6 +150,27 @@ describe("Log", () => {
     })
   })
 
+  it("keeps the file and position of a stack's lines, without addresses and without what was said", () => {
+    const stacks = (message: string, stack: string) => {
+      const error = new Error(message)
+      error.stack = stack
+      return (sanitizeLogFields({ error }).error as { stack?: string }).stack
+    }
+    expect(stacks("no file /Users/a/b.pdf\n    at the office", "Error: no file /Users/a/b.pdf\n    at the office\n    at draw (https://app.inline.chat/assets/index-AbCdEf12.js:3:23)\n    at https://app.inline.chat/c/12:1:2")).toBe(
+      "    at draw (index-AbCdEf12.js:3:23)\n    at [redacted-url]",
+    )
+    expect(stacks("private", "draw@https://app.inline.chat/assets/index-AbCdEf12.js:3:22\nforEach@[native code]\nmodule code@http://localhost:8001/src/main.tsx?t=17:5:28")).toBe(
+      "draw @index-AbCdEf12.js:3:22\nforEach @[native code]\nmodule code @main.tsx:5:28",
+    )
+    // The message was changed after the error was made.
+    expect(stacks("other", "Error: Alice said hi\nto bob@example.com\n    at chrome-extension://abc/content.js:1:2")).toBe("    at chrome-extension://abc/content.js:1:2")
+  })
+
+  it("says what is inside an AggregateError", () => {
+    const { error } = sanitizeLogFields({ error: new AggregateError([new TypeError("one")], "both") })
+    expect(error).toMatchObject({ name: "AggregateError", errors: [{ name: "TypeError", message: "one" }] })
+  })
+
   it("stores an immutable JSON-safe snapshot", () => {
     const buffer = new LogRingBuffer()
     const mutable = { nested: { state: "before" }, seq: 7n }

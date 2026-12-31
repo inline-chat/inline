@@ -47,3 +47,10 @@ export const isDamaged = (error: unknown, depth = 0): boolean => {
   const primary = typeof resultCode === "number" ? resultCode & 0xff : undefined
   return primary === SQLITE_CORRUPT || primary === SQLITE_NOTADB || isDamaged(cause, depth + 1)
 }
+
+/** SQLite's result code, wherever it is in an error's causes. */
+export const sqliteCode = (error: unknown, depth = 0): number | undefined => {
+  if (error == null || typeof error !== "object" || depth > 8) return undefined
+  const { resultCode, cause } = error as { resultCode?: unknown; cause?: unknown }
+  return typeof resultCode === "number" ? resultCode : sqliteCode(cause, depth + 1)
+}

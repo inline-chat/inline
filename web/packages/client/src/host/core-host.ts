@@ -47,7 +47,7 @@ import {
   type HostStorage,
 } from "./account-core"
 import { handledQuery } from "../queries/compute"
-import { isDamaged } from "../database/sqlite/errors"
+import { isDamaged, sqliteCode } from "../database/sqlite/errors"
 import { hasErrorNamed } from "./errors"
 import { runIntent } from "./intents"
 import {
@@ -575,16 +575,20 @@ export class CoreHost {
     } catch (error) {
       if (generation !== this.generation) return
       const outdated = error instanceof OutdatedReplicaError
-      this.log.error("session.start.failed", { outdated, error })
+      const damaged = isDamaged(error)
+      // Another window still holds the files. They are intact.
+      const busy =
+        hasErrorNamed(error, "InlineSqliteUnavailableError") && (error as { reason?: unknown }).reason === "opfs-busy"
+      const code = sqliteCode(error)
+      this.log.error("session.start.failed", { outdated, damaged, busy, ...(code === undefined ? {} : { code }), error })
       this.unopenedStorage = storage
       this.phase = outdated ? "outdated" : "failed"
       this.failure = outdated
         ? undefined
-        : hasErrorNamed(error, "InlineSqliteUnavailableError") &&
-            (error as { reason?: unknown }).reason === "opfs-busy"
+        : busy
           ? "Another window is still using this account's storage"
           : "The local database could not be opened"
-      if (isDamaged(error)) this.damaged = session
+      if (damaged) this.damaged = session
       this.setSubscriptionsReady(true)
       this.recomputeAll = true
       this.coreChanged()
