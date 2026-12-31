@@ -8,7 +8,7 @@
  * left to browser tests.
  */
 import { afterEach, describe, expect, it } from "vitest"
-import { createDomHost, DEFAULT_KEY_ATTRIBUTE, type DomHost } from "./dom-host"
+import { createDomHost, type DomHostOptions, DEFAULT_KEY_ATTRIBUTE, type DomHost } from "./dom-host"
 import type { HostEvent } from "./host"
 import { createFakeHost } from "./testing/fake-host"
 
@@ -29,12 +29,12 @@ const row = (key: string) => {
   return element
 }
 
-const setup = (keys: string[] = []) => {
+const setup = (keys: string[] = [], options: DomHostOptions = {}) => {
   const time = createFakeHost()
   const container = document.createElement("div")
   for (const key of keys) container.append(row(key))
   document.body.append(container)
-  const host = createDomHost(container, { clock: time.clock, frames: time.frames })
+  const host = createDomHost(container, { clock: time.clock, frames: time.frames, ...options })
   hosts.push(host)
   const events: HostEvent[] = []
   host.subscribe((event) => events.push(event))
@@ -354,7 +354,7 @@ describe("dom host: scrolling and time", () => {
 })
 
 describe("dom host: the viewport's edges", () => {
-  it("says how far the top edge moved when a bar came above the list, and nothing when the bottom edge moved", () => {
+  const edges = (options: DomHostOptions, run: (at: (top: number, height: number, width?: number) => HostEvent | undefined) => void) => {
     let report: (entries: { target: Element }[]) => void = () => {}
     const observer = globalThis.ResizeObserver
     globalThis.ResizeObserver = class {
@@ -366,19 +366,53 @@ describe("dom host: the viewport's edges", () => {
       disconnect() {}
     } as unknown as typeof ResizeObserver
     try {
-      const { container, events } = setup()
-      const at = (top: number, height: number) => {
+      const { container, events } = setup([], options)
+      run((top, height, width = 390) => {
         stubRect(container, top, height)
         Object.defineProperty(container, "clientHeight", { value: height, configurable: true })
+        Object.defineProperty(container, "clientWidth", { value: width, configurable: true })
         report([{ target: container }])
         return events.at(-1)
-      }
+      })
+    } finally {
+      globalThis.ResizeObserver = observer
+    }
+  }
+
+  it("says how far the top edge moved when a bar came above the list, and nothing when the bottom edge moved", () => {
+    edges({}, (at) => {
       expect(at(46, 600)).toEqual({ kind: "viewport" })
       expect(at(82, 564)).toEqual({ kind: "viewport", shift: 36 })
       expect(at(82, 540)).toEqual({ kind: "viewport" })
       expect(at(46, 576)).toEqual({ kind: "viewport", shift: -36 })
-    } finally {
-      globalThis.ResizeObserver = observer
+    })
+  })
+
+  it("tells it before a scroll, which may be the browser cutting the offset of a list that got taller", () => {
+    const { container, events } = setup([], { hangsFromBottom: () => true })
+    const size = (height: number) => {
+      stubRect(container, 46, height)
+      Object.defineProperty(container, "clientHeight", { value: height, configurable: true })
     }
+    size(300)
+    container.dispatchEvent(new Event("scroll"))
+    expect(events).toEqual([{ kind: "scroll" }])
+    size(600)
+    container.dispatchEvent(new Event("scroll"))
+    container.dispatchEvent(new Event("scroll"))
+    expect(events.slice(1)).toEqual([{ kind: "viewport", shift: -300 }, { kind: "scroll" }, { kind: "scroll" }])
+  })
+
+  it("on a touch device the messages go with the bottom edge: up with the keyboard, down when it goes", () => {
+    edges({ hangsFromBottom: () => true }, (at) => {
+      expect(at(46, 600)).toEqual({ kind: "viewport" })
+      expect(at(46, 300)).toEqual({ kind: "viewport", shift: 300 })
+      expect(at(82, 264)).toEqual({ kind: "viewport", shift: 36 })
+      // Out of sight and back, the keyboard gone in the meantime.
+      expect(at(0, 0)).toEqual({ kind: "viewport" })
+      expect(at(82, 564)).toEqual({ kind: "viewport", shift: -300 })
+      // The phone was turned: every row wraps anew, so there is no distance to keep.
+      expect(at(46, 260, 800)).toEqual({ kind: "viewport" })
+    })
   })
 })

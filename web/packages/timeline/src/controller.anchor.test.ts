@@ -118,6 +118,25 @@ describe("compensation: zero net drift of the anchored row", () => {
     expect(Math.abs(h.top(reading) - before)).toBeLessThan(BUDGET)
   })
 
+  it("on a phone's keyboard coming and going: what was read stays above the composer, also near the end", () => {
+    for (const up of [2000, 120]) {
+      const h = readingInHistory()
+      h.scroll(h.fake.host.contentHeight() - h.fake.host.viewportHeight() - up - h.fake.host.scrollOffset())
+      h.advance(400)
+      const reading = h.reading()
+      // Measured from the viewport's bottom edge, which is what moves.
+      const before = h.top(reading) - 600
+      h.fake.resizeViewport(300, 300)
+      h.frame()
+      expect(Math.abs(h.top(reading) - 300 - before)).toBeLessThan(BUDGET)
+      // The offset is past the end of a list this tall: the browser cuts it before anybody hears of it.
+      h.fake.resizeViewport(600, -300)
+      h.frame()
+      h.frame()
+      expect(Math.abs(h.top(reading) - 600 - before)).toBeLessThan(BUDGET)
+    }
+  })
+
   it("on a width change: every row above re-wraps and the viewport changes", () => {
     const h = readingInHistory()
     const reading = h.reading()

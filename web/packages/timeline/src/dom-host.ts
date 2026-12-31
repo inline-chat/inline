@@ -54,6 +54,11 @@ export type DomHostOptions = {
   insets?: () => Insets
   clock?: Clock
   frames?: FrameSource
+  /**
+   * The messages go with the viewport's bottom edge, as in the phone apps: up with the on-screen keyboard, down when
+   * it goes. By default they stay where they are.
+   */
+  hangsFromBottom?: () => boolean
   /** Whether a gesture undoes a position set while it lasts. By default as this browser does; needs `content`. */
   gestureOwnsOffset?: boolean
 }
@@ -113,8 +118,20 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
     return { nextOrder, nextByKey }
   }
 
-  /** The viewport on screen when its size was last reported. */
-  let lastBox: { readonly top: number; readonly bottom: number } | undefined
+  /** The viewport on screen when its size was last reported, and not while it was hidden. */
+  let lastBox: { readonly top: number; readonly bottom: number; readonly width: number } | undefined
+  /** How far the messages have to scroll to stay where they belong now that the viewport's edges moved. */
+  const edgeShift = (): number => {
+    const box = { ...viewportBox(), width: container.clientWidth }
+    if (box.bottom <= box.top) return 0
+    const last = lastBox
+    lastBox = box
+    // Another width wraps every row anew.
+    if (!last || last.width !== box.width) return 0
+    if (options.hangsFromBottom?.()) return last.bottom - last.top - (box.bottom - box.top)
+    return Math.abs(box.bottom - last.bottom) < 1 ? box.top - last.top : 0
+  }
+  const emitViewport = (shift = edgeShift()) => emit({ kind: "viewport", ...(shift !== 0 ? { shift } : {}) })
   const ResizeObserverClass = view?.ResizeObserver ?? globalThis.ResizeObserver
   const resizeObserver =
     typeof ResizeObserverClass === "function"
@@ -134,12 +151,7 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
           }
           // Row sizes first, so the viewport event sees a settled size cache.
           if (rows.length) emit({ kind: "resize", rows })
-          if (viewportChanged) {
-            const box = viewportBox()
-            const shift = lastBox && Math.abs(box.bottom - lastBox.bottom) < 1 ? box.top - lastBox.top : 0
-            lastBox = box
-            emit({ kind: "viewport", ...(shift !== 0 ? { shift } : {}) })
-          }
+          if (viewportChanged) emitViewport()
         })
       : undefined
 
@@ -318,6 +330,9 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
 
   const onScroll = () => {
     offset.scrolled()
+    // The browser cuts an offset past the end of a list that got taller, and may say so before the observer runs.
+    const shift = edgeShift()
+    if (shift !== 0) emitViewport(shift)
     if (pointerDown && !pointerInputSent) {
       pointerInputSent = true
       emit({ kind: "input", source: "scrollbar", held: true })

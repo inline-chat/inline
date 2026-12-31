@@ -270,6 +270,13 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
     timers = timers.filter((timer) => !timer.cancelled)
   }
 
+  const emitViewport = () => {
+    const shift = viewportShift
+    viewportPending = false
+    viewportShift = undefined
+    emit({ kind: "viewport", ...(shift ? { shift } : {}) })
+  }
+
   const frame = () => {
     now += frameMs
     runTimers()
@@ -283,6 +290,8 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
     }
     if (scrollPending) {
       scrollPending = false
+      // As the DOM host does: an edge that moved is told before the scroll it caused.
+      if (viewportShift) emitViewport()
       emit({ kind: "scroll" })
     }
     const callbacks = frameCallbacks
@@ -294,11 +303,7 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
       pendingSizes = new Map()
       emit({ kind: "resize", rows: batch })
     }
-    if (viewportPending) {
-      viewportPending = false
-      emit({ kind: "viewport", ...(viewportShift ? { shift: viewportShift } : {}) })
-      viewportShift = undefined
-    }
+    if (viewportPending) emitViewport()
     if (clampPending) {
       clampPending = false
       scrollPending = true
