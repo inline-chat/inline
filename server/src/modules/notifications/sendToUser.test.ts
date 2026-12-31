@@ -1,3 +1,4 @@
+import { messageDeletedPayloads } from "./sendMessageDeleted"
 import { describe, expect, it } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import {
@@ -323,6 +324,13 @@ describe("sendToUser payloads for Google's push service", () => {
     const deleted = build({ payload: { kind: "message_deleted", threadId: "chat_7", messageIds: ["18", "19"] } })!
     expect(open(deleted)).toEqual({ kind: "message_deleted", threadId: "chat_7", messageIds: ["18", "19"] })
     expect(build({ payload: { kind: "message_deleted", threadId: "chat_7", messageIds: [] } })).toBeUndefined()
+  })
+
+  it("takes as many deletions as go to a phone at once", () => {
+    const ids = Array.from({ length: 2_000 }, (_, index) => String(2_147_483_647 - index))
+    const all = messageDeletedPayloads("chat_2147483647", ids).map((payload) => build({ recipientUserId: 2_147_483_647, payload })!)
+    for (const one of all) expect(size(one.data)).toBeLessThanOrEqual(4_096)
+    expect(all.flatMap((one) => (open(one) as { messageIds?: string[] }).messageIds ?? [])).toEqual(ids)
   })
 
   it("leaves out what matters least when it is too much for one push", () => {

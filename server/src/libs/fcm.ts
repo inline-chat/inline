@@ -21,7 +21,7 @@ export type FcmMessage = {
 
 export type FcmResult =
   | { status: "sent" }
-  /** The app is gone from the phone, or it was never registered with our project. It won't work again. */
+  /** The app is gone from the phone. It won't work again. */
   | { status: "gone"; reason: string }
   | { status: "failed"; reason: string; httpStatus?: number }
 
@@ -32,8 +32,8 @@ const REQUEST_TIMEOUT_MS = 10_000
 /** Google asks to wait at least this long after an overload that names no time, and a minute after too many requests. */
 const DEFAULT_RETRY_MS = 10_000
 const DEFAULT_QUOTA_RETRY_MS = 60_000
-/** A push that is later than this is better missed: a restarting server waits for these. */
-const LONGEST_RETRY_MS = 30_000
+/** For all attempts together. A push that is later than this is better missed: a restarting server waits for these. */
+const LONGEST_MS = 20_000
 const ATTEMPTS = 3
 
 /** The key file as Google gives it, as JSON or as base64 of that. */
@@ -59,11 +59,14 @@ type FcmErrorBody = {
   }
 }
 
-/** What the answer says about the phone. Anything about our key, our project or Google's load is never the phone's fault. */
+/**
+ * What the answer says about the phone. Anything about our key, our project or Google's load is never the phone's fault:
+ * SENDER_ID_MISMATCH means that we send with the key of another project than the app was built for.
+ */
 export const classifyFcmFailure = (httpStatus: number, body: FcmErrorBody | undefined): FcmResult => {
   const details = body?.error?.details ?? []
   const reason = details.find((detail) => detail.errorCode)?.errorCode ?? body?.error?.status ?? `HTTP_${httpStatus}`
-  if (reason === "UNREGISTERED" || reason === "SENDER_ID_MISMATCH") return { status: "gone", reason }
+  if (reason === "UNREGISTERED") return { status: "gone", reason }
   // The same code stands for any wrong field. Only a wrong ID says so by its name.
   const wrong = details.flatMap((detail) => detail.fieldViolations ?? []).map((violation) => violation.field)
   if (reason === "INVALID_ARGUMENT" && wrong.length > 0 && wrong.every((field) => field === "message.fid" || field === "message.token")) {
@@ -90,6 +93,7 @@ export class FcmClient {
   /** Never throws: a push that can't be sent is an answer like any other. */
   async send(message: FcmMessage): Promise<FcmResult> {
     let last: FcmResult = { status: "failed", reason: "NOT_TRIED" }
+    const until = this.now() + LONGEST_MS
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
       let retryAfterMs: number | undefined
       try {
@@ -100,7 +104,7 @@ export class FcmClient {
             method: "POST",
             headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
             body: JSON.stringify({ message }),
-            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+            signal: AbortSignal.timeout(Math.max(1, Math.min(REQUEST_TIMEOUT_MS, until - this.now()))),
           },
         )
         if (response.ok) {
@@ -124,9 +128,10 @@ export class FcmClient {
         if (error instanceof FcmAccessError && !error.passing) return last
         retryAfterMs = 1_000 * attempt
       }
-      if (attempt === ATTEMPTS || retryAfterMs > LONGEST_RETRY_MS) return last
       // Spread out, so that what failed together isn't tried again together.
-      if (retryAfterMs > 0) await this.sleep(retryAfterMs * (1 + Math.random() * 0.2))
+      const wait = retryAfterMs * (1 + Math.random() * 0.2)
+      if (attempt === ATTEMPTS || this.now() + wait >= until) return last
+      if (wait > 0) await this.sleep(wait)
     }
     return last
   }

@@ -90,15 +90,19 @@ describe("FCM transport", () => {
   })
 
   it("waits as long as Google says, and gives up in the end", async () => {
-    const busy = google([{ status: 429, body: failure("QUOTA_EXCEEDED"), headers: { "retry-after": "7" } }, { status: 503, body: failure("UNAVAILABLE") }])
+    const busy = google([{ status: 429, body: failure("QUOTA_EXCEEDED"), headers: { "retry-after": "7" } }])
     expect(await busy.client.send(message)).toEqual({ status: "sent" })
-    expect(busy.waits).toHaveLength(2)
+    expect(busy.waits).toHaveLength(1)
     expect(busy.waits[0]).toBeWithin(7_000, 8_401)
-    expect(busy.waits[1]).toBeWithin(20_000, 24_001)
 
+    const restarting = google([{ status: 503, body: failure("UNAVAILABLE") }])
+    expect(await restarting.client.send(message)).toEqual({ status: "sent" })
+    expect(restarting.waits[0]).toBeWithin(10_000, 12_001)
+
+    // All of it together takes no longer than a restarting server has.
     const down = google(Array.from({ length: 5 }, () => ({ status: 500, body: failure("INTERNAL") })))
     expect(await down.client.send(message)).toEqual({ status: "failed", reason: "INTERNAL", httpStatus: 500 })
-    expect(down.pushed).toHaveLength(3)
+    expect(down.pushed).toHaveLength(2)
 
     const quota = google([{ status: 429, body: failure("QUOTA_EXCEEDED") }])
     expect(await quota.client.send(message)).toMatchObject({ status: "failed", reason: "QUOTA_EXCEEDED" })
@@ -127,7 +131,7 @@ describe("what a refusal says about the phone", () => {
   const violation = (field: string) => ({ "@type": "type.googleapis.com/google.rpc.BadRequest", fieldViolations: [{ field }] })
   it("gives up a phone only when it is gone", () => {
     expect(classifyFcmFailure(404, failure("UNREGISTERED"))).toEqual({ status: "gone", reason: "UNREGISTERED" })
-    expect(classifyFcmFailure(403, failure("SENDER_ID_MISMATCH"))).toEqual({ status: "gone", reason: "SENDER_ID_MISMATCH" })
+    expect(classifyFcmFailure(403, failure("SENDER_ID_MISMATCH"))).toEqual({ status: "failed", reason: "SENDER_ID_MISMATCH", httpStatus: 403 })
     expect(classifyFcmFailure(400, failure("INVALID_ARGUMENT", [violation("message.token")]))).toMatchObject({ status: "gone" })
     expect(classifyFcmFailure(400, failure("INVALID_ARGUMENT", [violation("message.fid")]))).toMatchObject({ status: "gone" })
     expect(classifyFcmFailure(400, failure("INVALID_ARGUMENT", [violation("message.data")]))).toMatchObject({ status: "failed" })
