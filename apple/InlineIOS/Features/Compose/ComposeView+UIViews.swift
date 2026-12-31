@@ -230,12 +230,15 @@ extension ComposeView {
     )
     // Asked each time it opens: whether an agent works changes while the button shows.
     let afterTurn = UIDeferredMenuElement.uncached { [weak self] done in
-      guard let self, let agent = agentToWaitFor() else { return done([]) }
-      done([UIAction(
-        title: AgentQueuedSend.title(for: agent),
-        image: UIImage(systemName: "clock"),
-        handler: { [weak self] _ in self?.sendMessage(afterTurnOf: agent) }
-      )])
+      guard let peerId = self?.peerId else { return done([]) }
+      AgentQueuedSend.whenKnown(in: peerId) {
+        guard let self, let agent = self.agentToWaitFor() else { return done([]) }
+        done([UIAction(
+          title: AgentQueuedSend.title(for: agent),
+          image: UIImage(systemName: "clock"),
+          handler: { [weak self] _ in self?.sendMessage(afterTurnOf: agent) }
+        )])
+      }
     }
     button.menu = UIMenu(children: [silentAction, afterTurn])
     button.showsMenuAsPrimaryAction = false
