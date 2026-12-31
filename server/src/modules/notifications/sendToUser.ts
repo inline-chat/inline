@@ -1,5 +1,6 @@
 import { SessionsModel, type PushSession } from "@in/server/db/models/sessions"
 import { getApnProvider } from "@in/server/libs/apn"
+import { getFcmClient, type FcmMessage } from "@in/server/libs/fcm"
 import { isSuppressedApnFailure, summarizeApnFailure } from "@in/server/libs/apnFailures"
 import {
   getExpoPushClient,
@@ -20,6 +21,9 @@ import {
   PUSH_CONTENT_ALERT_VERSION,
   PUSH_CONTENT_ALGORITHM,
   PUSH_CONTENT_VERSION,
+  type EncryptedAlertPushContent,
+  type EncryptedAndroidPushContent,
+  type EncryptedSendMessagePushContent,
 } from "@in/server/modules/notifications/pushContentEncryption"
 import { UserSettingsNotificationsMode } from "@in/server/db/models/userSettings/types"
 import { normalizeGlobalNotificationMode } from "./notificationSettingsCompat"
@@ -27,6 +31,7 @@ import { resolveEffectiveNotificationMode } from "./dialogNotificationSettings"
 import { getInheritedDialogNotificationSettings } from "./inheritedDialogNotificationSettings"
 import { getAppBadgeCount } from "./appBadge"
 import { devOutboxDeliversToApns, devOutboxDir, recordDevPush } from "@in/server/modules/devOutbox/devOutbox"
+import { isTest } from "@in/server/env"
 
 type AlertPushPayload = {
   kind: "alert"
@@ -199,6 +204,43 @@ const normalizeNotificationPayload = (payload: PushToUserPayload): PushToUserPay
   return payload
 }
 
+const messagePushContent = (
+  payload: SendMessagePushPayload,
+  syncOps: NotificationSyncOps | undefined,
+): EncryptedSendMessagePushContent => ({
+  kind: "send_message",
+  sender: {
+    id: payload.senderUserId,
+    displayName: payload.senderDisplayName,
+    profilePhotoUrl: payload.senderProfilePhotoUrl,
+    hasProfilePhoto: payload.senderHasProfilePhoto,
+  },
+  title: payload.title,
+  body: payload.body,
+  subtitle: payload.subtitle,
+  threadId: payload.threadId,
+  messageId: payload.messageId,
+  isThread: payload.isThread ?? false,
+  isReplyThread: payload.isReplyThread ?? false,
+  threadEmoji: payload.threadEmoji,
+  photoUrl: payload.photoUrl,
+  ...(payload.titleLoc ? { titleLoc: payload.titleLoc } : {}),
+  ...(payload.bodyLoc ? { bodyLoc: payload.bodyLoc } : {}),
+  ...(syncOps ? { sync: syncOps } : {}),
+})
+
+const alertPushContent = (payload: AlertPushPayload): EncryptedAlertPushContent => ({
+  kind: "alert",
+  title: payload.title,
+  body: payload.body,
+  subtitle: payload.subtitle,
+  threadId: payload.threadId,
+  isThread: payload.isThread ?? false,
+  isReplyThread: payload.isReplyThread ?? false,
+  ...(payload.titleLoc ? { titleLoc: payload.titleLoc } : {}),
+  ...(payload.bodyLoc ? { bodyLoc: payload.bodyLoc } : {}),
+})
+
 type PushContentSession = Pick<
   PushSession,
   | "pushContentKeyPublic"
@@ -306,27 +348,7 @@ export const buildApnNotification = ({
         encryptedContent = encrypt({
           recipientPublicKey: session.pushContentKeyPublic,
           recipientKeyId: session.pushContentKeyId ?? undefined,
-          content: {
-            kind: "send_message",
-            sender: {
-              id: payload.senderUserId,
-              displayName: payload.senderDisplayName,
-              profilePhotoUrl: payload.senderProfilePhotoUrl,
-              hasProfilePhoto: payload.senderHasProfilePhoto,
-            },
-            title: payload.title,
-            body: payload.body,
-            subtitle: payload.subtitle,
-            threadId: payload.threadId,
-            messageId: payload.messageId,
-            isThread: payload.isThread ?? false,
-            isReplyThread: payload.isReplyThread ?? false,
-            threadEmoji: payload.threadEmoji,
-            photoUrl: payload.photoUrl,
-            ...(payload.titleLoc ? { titleLoc: payload.titleLoc } : {}),
-            ...(payload.bodyLoc ? { bodyLoc: payload.bodyLoc } : {}),
-            ...(syncOps ? { sync: syncOps } : {}),
-          },
+          content: messagePushContent(payload, syncOps),
         })
       } catch (error) {
         onEncryptionError?.(error)
@@ -378,17 +400,7 @@ export const buildApnNotification = ({
         encryptedContent = encrypt({
           recipientPublicKey: session.pushContentKeyPublic,
           recipientKeyId: session.pushContentKeyId ?? undefined,
-          content: {
-            kind: "alert",
-            title: payload.title,
-            body: payload.body,
-            subtitle: payload.subtitle,
-            threadId: payload.threadId,
-            isThread: payload.isThread ?? false,
-            isReplyThread: payload.isReplyThread ?? false,
-            ...(payload.titleLoc ? { titleLoc: payload.titleLoc } : {}),
-            ...(payload.bodyLoc ? { bodyLoc: payload.bodyLoc } : {}),
-          },
+          content: alertPushContent(payload),
         })
       } catch (error) {
         onEncryptionError?.(error)
@@ -500,9 +512,9 @@ export const preparePushNotificationToUser = async (
       }
     }
 
-    const hasApnsSession = userSessions.some((session) => session.pushNotificationProvider !== "expo_android")
+    const hasApnsSession = userSessions.some((session) => session.pushNotificationProvider === "apns")
     let syncOps: NotificationSyncOps | undefined
-    if (hasApnsSession) {
+    if (hasApnsSession || userSessions.some((session) => session.pushNotificationProvider === "fcm")) {
       try {
         if (payload.kind === "messages_read") {
           await notificationSyncOpsTracker.recordRead(userId, payload.threadId, payload.readUpToMessageId)
@@ -530,6 +542,11 @@ export const preparePushNotificationToUser = async (
     for (const session of userSessions) {
       if (session.pushNotificationProvider === "expo_android") {
         submissions.push(...prepareExpoPush({ session, payload, silent, userId }))
+        continue
+      }
+      if (session.pushNotificationProvider === "fcm") {
+        const submission = prepareFcmPush({ session, payload, silent, userId, syncOps })
+        if (submission) submissions.push(submission)
         continue
       }
 
@@ -733,6 +750,134 @@ export async function alertAllowedByNotificationSettings(
   } catch (error) {
     log.warn("Alert notification settings unavailable; delivering", { error, userId })
     return true
+  }
+}
+
+/**
+ * Google passes these on and can't read them: all of it is encrypted for this one install, also
+ * who wrote and in which chat. The app opens it and shows the notification itself.
+ */
+export const buildFcmMessage = ({
+  session,
+  fid,
+  recipientUserId,
+  payload,
+  silent,
+  syncOps,
+  encrypt = encryptSendMessagePushContent,
+}: {
+  session: PushContentSession
+  fid: string
+  recipientUserId: number
+  payload: PushToUserPayload
+  silent: boolean
+  syncOps?: NotificationSyncOps
+  encrypt?: typeof encryptSendMessagePushContent
+}): FcmMessage | undefined => {
+  if (!sessionSupportsEncryptedPushContent(session)) return undefined
+  payload = normalizeNotificationPayload(payload)
+
+  const seal = (content: EncryptedAndroidPushContent): Record<string, string> => ({
+    // Another account can have been signed in on the phone since.
+    recipientUserId: String(recipientUserId),
+    encryptedContent: JSON.stringify(
+      encrypt({
+        recipientPublicKey: session.pushContentKeyPublic,
+        recipientKeyId: session.pushContentKeyId ?? undefined,
+        content,
+      }),
+    ),
+  })
+  const fits = (data: Record<string, string>) =>
+    Object.entries(data).reduce((sum, [key, value]) => sum + Buffer.byteLength(key) + Buffer.byteLength(value), 0) <= 4_096
+  const ttl = `${visiblePushLifetimeSeconds}s`
+
+  if (payload.kind === "message_deleted" || payload.kind === "messages_read") {
+    if (payload.kind === "message_deleted" ? payload.messageIds.length === 0 : !payload.readUpToMessageId) return undefined
+    const data = seal(payload)
+    // Nobody sees these, so a sleeping phone may get them when it wakes up.
+    return fits(data) ? { fid, data, android: { priority: "NORMAL", ttl } } : undefined
+  }
+
+  const urgent = payload.kind === "send_message" && payload.isUrgentNudge === true
+  const delivery = { ...(silent && !urgent ? { silent: true } : {}), ...(urgent ? { urgent: true } : {}) }
+  // What can be missed goes first when there is too much of it, and then the end of the text.
+  const contents: EncryptedAndroidPushContent[] =
+    payload.kind === "alert"
+      ? [{ ...alertPushContent(payload), ...delivery }]
+      : [
+          { ...messagePushContent(payload, syncOps), ...delivery },
+          { ...messagePushContent(payload, undefined), ...delivery },
+          { ...messagePushContent({ ...payload, photoUrl: undefined }, undefined), ...delivery },
+          {
+            ...messagePushContent({ ...payload, photoUrl: undefined, senderProfilePhotoUrl: undefined }, undefined),
+            ...delivery,
+            body: notificationBodyText(payload.body, 240),
+          },
+        ]
+  for (const content of contents) {
+    const data = seal(content)
+    if (fits(data)) return { fid, data, android: { priority: "HIGH", ttl } }
+  }
+  return undefined
+}
+
+const fcmTokenRejections = new ApnTokenRejectionGuard()
+
+/** Whether pushes for Android can leave this server. One that can't send them doesn't register a phone either. */
+export const canSendFcm = (): boolean => isTest || devOutboxDir() !== undefined || getFcmClient() !== undefined
+
+function prepareFcmPush({
+  session,
+  payload,
+  silent,
+  userId,
+  syncOps,
+}: {
+  session: PushSession
+  payload: PushToUserPayload
+  silent: boolean
+  userId: number
+  syncOps?: NotificationSyncOps
+}): PreparedPushSubmission | undefined {
+  const about = { userId, sessionId: session.id, threadId: payload.threadId }
+  const fid = session.applePushToken
+  let message: FcmMessage | undefined
+  try {
+    message = buildFcmMessage({ session, fid, recipientUserId: userId, payload, silent, syncOps })
+  } catch (error) {
+    log.error("Failed to encrypt push content", { error, ...about })
+  }
+  if (!message) return undefined
+
+  const outbox = devOutboxDir()
+  const client = getFcmClient()
+  if (!client && !outbox) {
+    log.error("No key for Google's push service", about)
+    return undefined
+  }
+
+  const send = async (message: FcmMessage) => {
+    if (outbox) recordDevPush({ userId, sessionId: session.id, token: fid, headers: message.android, payload: message.data }, outbox)
+    if (!client) return
+    const result = await client.send(message)
+    if (result.status === "sent") {
+      fcmTokenRejections.record("delivered")
+      log.debug("Push notification sent successfully", about)
+    } else if (result.status === "failed") {
+      log.warn("Failed to send push notification", { reason: result.reason, httpStatus: result.httpStatus, ...about })
+    } else if (!fcmTokenRejections.record("rejected")) {
+      log.error("Google knows none of the phones; keeping their registrations (check the Firebase project)", { reason: result.reason, ...about })
+    } else {
+      const released = await SessionsModel.releaseRejectedPushToken(session.id, fid)
+      log.debug("Failed to send push notification (expected)", { reason: result.reason, released, ...about })
+    }
+  }
+  return () => {
+    applicationBackgroundWork.track(
+      send(message).catch((error: unknown) => log.error("Error sending push notification", { error, ...about })),
+    )
+    return Promise.resolve()
   }
 }
 

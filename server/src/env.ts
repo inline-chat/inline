@@ -85,6 +85,8 @@ export const PRELUDE_API_TOKEN = process.env["PRELUDE_API_TOKEN"] as string
 // OPTIONAL
 export const IPINFO_TOKEN = process.env["IPINFO_TOKEN"]
 export const OPENAI_API_KEY = process.env["OPENAI_API_KEY"]
+/** Key file of the Firebase service account that sends pushes to Android, as JSON or base64 of it. */
+export const FCM_SERVICE_ACCOUNT = process.env["FCM_SERVICE_ACCOUNT"]
 export const INLINE_ALERTS_BOT_TOKEN = process.env["INLINE_ALERTS_BOT_TOKEN"]
 export const INLINE_ALERTS_CHAT_ID = process.env["INLINE_ALERTS_CHAT_ID"]
 export const ADMIN_PUBLIC_API_ORIGIN = process.env["ADMIN_PUBLIC_API_ORIGIN"]

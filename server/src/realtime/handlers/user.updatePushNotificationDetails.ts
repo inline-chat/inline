@@ -8,6 +8,8 @@ import type { HandlerContext } from "@in/server/realtime/types"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { updatePushNotificationDetails as updatePushNotificationDetailsFunction } from "@in/server/functions/user.updatePushNotificationDetails"
 import type { SessionPushNotificationProvider } from "@in/server/db/models/sessions"
+import { PUSH_CONTENT_ALERT_VERSION } from "@in/server/modules/notifications/pushContentEncryption"
+import { canSendFcm } from "@in/server/modules/notifications/sendToUser"
 
 export const updatePushNotificationDetailsHandler = async (
   input: RegisterDeviceInput,
@@ -27,6 +29,15 @@ export const updatePushNotificationDetailsHandler = async (
     } else if (provider === PushNotificationProvider.EXPO_ANDROID && method.oneofKind === "expoAndroid") {
       pushToken = method.expoAndroid.expoPushToken.trim()
       pushNotificationProvider = "expo_android"
+    } else if (provider === PushNotificationProvider.FCM && method.oneofKind === "fcm") {
+      // Without a key we could only say that something came, and Android shows nothing by itself.
+      if (!input.pushContentEncryptionKey || (input.pushContentVersion ?? 0) < PUSH_CONTENT_ALERT_VERSION) {
+        throw RealtimeRpcError.BadRequest()
+      }
+      // The app looks for another way when a server can't do this, so it has to hear of it.
+      if (!canSendFcm()) throw RealtimeRpcError.BadRequest()
+      pushToken = method.fcm.installationId.trim()
+      pushNotificationProvider = "fcm"
     } else {
       throw RealtimeRpcError.BadRequest()
     }

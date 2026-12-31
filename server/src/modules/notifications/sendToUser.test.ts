@@ -7,6 +7,8 @@ import {
   PUSH_CONTENT_ALGORITHM,
   PUSH_CONTENT_VERSION,
   type EncryptedAlertPushContent,
+  type EncryptedAndroidPushContent,
+  type EncryptedPushContentEnvelope,
 } from "./pushContentEncryption"
 import { maxNotificationNameBytes, messageNotificationBody, notificationText } from "./messagePreview"
 import {
@@ -14,6 +16,7 @@ import {
   buildApnBadgeNotification,
   buildApnNotification,
   buildExpoPushMessage,
+  buildFcmMessage,
   shouldClearApplePushTokenForFailures,
   shouldPlayNotificationSound,
   uniquePushSessions,
@@ -265,6 +268,85 @@ describe("sendToUser alert payloads", () => {
     })!
     expect(notification.collapseId).toBe("chat_7:19")
     expect(notification.expiry).toBe(1_000 + 24 * 60 * 60)
+  })
+})
+
+describe("sendToUser payloads for Google's push service", () => {
+  const recipient = generateKeyPairSync("x25519")
+  const session = {
+    pushContentKeyPublic: recipient.publicKey.export({ format: "der", type: "spki" }).subarray(-32),
+    pushContentKeyId: "x25519:0011223344556677",
+    pushContentVersion: PUSH_CONTENT_ALERT_VERSION,
+    pushContentKeyAlgorithm: PUSH_CONTENT_ALGORITHM,
+  }
+  const secret = "synthetic-private-content"
+  const message = {
+    kind: "send_message" as const, senderUserId: 42, senderDisplayName: `Alex ${secret}`, threadId: "chat_7", messageId: "19",
+    title: secret, body: `${secret} body`, isThread: true, photoUrl: `https://media.inline.chat/${secret}`,
+  }
+  const build = (input: Partial<Parameters<typeof buildFcmMessage>[0]> = {}) =>
+    buildFcmMessage({ session, fid: "device", recipientUserId: 12, payload: message, silent: false, ...input })
+  const open = (built: ReturnType<typeof build>) =>
+    decryptSendMessagePushContentForTests<EncryptedAndroidPushContent>({
+      privateKey: recipient.privateKey,
+      envelope: JSON.parse(built!.data["encryptedContent"]!) as EncryptedPushContentEnvelope,
+    })
+  const size = (data: Record<string, string>) =>
+    Object.entries(data).reduce((sum, [key, value]) => sum + Buffer.byteLength(key) + Buffer.byteLength(value), 0)
+
+  it("shows Google only who it is for, and wakes the phone", () => {
+    const built = build({ syncOps: { read: [{ threadId: "chat_5", upTo: "3" }], deleted: [] } })!
+    expect(Object.keys(built)).toEqual(["fid", "data", "android"])
+    expect(Object.keys(built.data).toSorted()).toEqual(["encryptedContent", "recipientUserId"])
+    expect(built.data["recipientUserId"]).toBe("12")
+    expect(built.android).toEqual({ priority: "HIGH", ttl: "86400s" })
+    expect(JSON.stringify(built)).not.toContain(secret)
+    expect(JSON.stringify(built)).not.toContain("chat_7")
+    expect(open(built)).toMatchObject({
+      kind: "send_message", threadId: "chat_7", messageId: "19", title: secret, body: `${secret} body`, isThread: true,
+      photoUrl: message.photoUrl, sync: { read: [{ threadId: "chat_5", upTo: "3" }] },
+    })
+  })
+
+  it("says what should be heard", () => {
+    expect(open(build())).not.toHaveProperty("silent")
+    expect(open(build({ silent: true }))).toMatchObject({ silent: true })
+    const nudge = open(build({ silent: true, payload: { ...message, isUrgentNudge: true } }))
+    expect(nudge).toMatchObject({ urgent: true })
+    expect(nudge).not.toHaveProperty("silent")
+  })
+
+  it("tells of reads and deletions without waking a sleeping phone", () => {
+    const read = build({ payload: { kind: "messages_read", threadId: "chat_7", readUpToMessageId: "19" } })!
+    expect(read.android.priority).toBe("NORMAL")
+    expect(open(read)).toEqual({ kind: "messages_read", threadId: "chat_7", readUpToMessageId: "19" })
+    const deleted = build({ payload: { kind: "message_deleted", threadId: "chat_7", messageIds: ["18", "19"] } })!
+    expect(open(deleted)).toEqual({ kind: "message_deleted", threadId: "chat_7", messageIds: ["18", "19"] })
+    expect(build({ payload: { kind: "message_deleted", threadId: "chat_7", messageIds: [] } })).toBeUndefined()
+  })
+
+  it("leaves out what matters least when it is too much for one push", () => {
+    const deleted = [{ threadId: "chat_5", ids: Array.from({ length: 400 }, (_, id) => String(100_000 + id)) }]
+    const withoutSync = build({ syncOps: { read: [], deleted } })!
+    expect(size(withoutSync.data)).toBeLessThanOrEqual(4_096)
+    expect(open(withoutSync)).not.toHaveProperty("sync")
+    expect(open(withoutSync)).toMatchObject({ photoUrl: message.photoUrl })
+
+    const withoutPhoto = build({ payload: { ...message, photoUrl: "https://example.com/" + "a".repeat(4_000) } })!
+    expect(open(withoutPhoto)).toMatchObject({ body: `${secret} body` })
+    expect(open(withoutPhoto)).not.toHaveProperty("photoUrl")
+
+    const name = "😀".repeat(256)
+    const longest = build({
+      payload: { ...message, title: name, senderDisplayName: name, body: "😀".repeat(1_000), subtitle: name,
+        senderProfilePhotoUrl: "https://example.com/" + "a".repeat(600), photoUrl: "https://example.com/" + "a".repeat(900) },
+    })!
+    expect(size(longest.data)).toBeLessThanOrEqual(4_096)
+    expect(open(longest)).toMatchObject({ kind: "send_message", messageId: "19" })
+  })
+
+  it("sends nothing that can't be encrypted", () => {
+    expect(build({ session: unencryptedSession })).toBeUndefined()
   })
 })
 
