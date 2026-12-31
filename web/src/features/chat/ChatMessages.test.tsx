@@ -32,6 +32,7 @@ const messageItem = (text: string, lastInGroup = true): MessageItem => ({
   row: row(text),
   dayKey: "2023-11-14",
   firstInGroup: true,
+  startsDay: false,
   lastInGroup,
 })
 
