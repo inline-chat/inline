@@ -76,6 +76,8 @@ export const envelopeOf = (fault: Fault, place: FaultPlace, context: ReportConte
     // Sentry reads the browser and the system from it.
     request: { headers: { "User-Agent": context.userAgent } },
     tags: { place, ...fault.fields },
+    // Without it Sentry adds the city it guesses from the connection, also where it stores no IP address.
+    user: { geo: {} },
     // The innermost cause first. A line without an error is an error of its own name.
     exception: { values: (fault.errors.length > 0 ? fault.errors : [{ type: "Error", frames: [] }]).map(exception).toReversed() },
     // Faults with a name are one issue wherever they were noticed; the others go by their stack.

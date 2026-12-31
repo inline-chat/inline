@@ -57,6 +57,7 @@ describe("reports of errors", () => {
       environment: "alpha",
       request: { headers: { "User-Agent": "Test/1" } },
       tags: { place: "page" },
+      user: { geo: {} },
       exception: { values: [{ type: "TypeError", value: "uncaught error", stacktrace: { frames: [frame("shell-Zz12_-Yx.js", 5, 27), frame("index-AbCdEf12.js", 3, 23)] } }] },
       sdk: { name: "inline.javascript.web", version: "1.0.0", settings: { infer_ip: "never" } },
     })
