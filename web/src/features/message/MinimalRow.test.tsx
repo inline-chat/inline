@@ -76,13 +76,20 @@ describe("a message in the minimal style", () => {
     expect(words("time")).toEqual(["12:00"])
     expect(styled("gutter")[0]?.textContent).toBe("M")
     expect(mounted!.container.querySelector("[data-message-bubble]")?.className).not.toMatch(/bubble|outgoing/)
-    expect(words("unseen")).toEqual([])
+    expect(words("unseen")).toEqual(["Sent"])
   })
 
-  it("keeps the time of a later message, and that one was edited, for a screen reader alone", () => {
-    show(message({ editDate: 1_700_000_100 }), { firstInGroup: false })
+  it("keeps the time of a later message, and that it was edited and sent, for a screen reader alone", () => {
+    show(message({ editDate: 1_700_000_100, out: false }), { firstInGroup: false })
     expect([...words("name"), ...words("time"), styled("gutter")[0]?.textContent]).toEqual([""])
     expect(words("unseen")).toEqual(["edited, 12:00"])
+    show(message({ editDate: 1_700_000_100 }), { firstInGroup: false })
+    expect(words("unseen")).toEqual(["edited, 12:00, Sent"])
+    // The sign says it for one on its way, and the word in its place for one that failed.
+    for (const state of ["sending", "failed"] as const) {
+      show(message({ state }))
+      expect(words("unseen")).toEqual([])
+    }
   })
 
   it("says a message failed in place of its time, or in the avatar's column", () => {

@@ -32,6 +32,10 @@ export function MinimalRow(props: MessageRowViewProps) {
   const failed = () => state()?.insteadOfTime
   const sign = createMemo((previous?: StatePresentation) => nextSign(previous, state()))
   const time = () => props.context.times.time(props.message.date)
+  const unseen = () =>
+    [props.message.editDate !== undefined && "edited", !props.firstInGroup && time(), !sign() && failed() === undefined && state()?.label]
+      .filter(Boolean)
+      .join(", ")
 
   const hasWords = () => hasText() || blocks() !== null
   /** Words, and at most reactions and buttons under them. */
@@ -115,12 +119,8 @@ export function MinimalRow(props: MessageRowViewProps) {
             </span>
           </div>
         </Show>
-        {/* What the row does not show: the time of a later message, and that it was edited (the menu says that). */}
-        <Show when={!props.firstInGroup || props.message.editDate !== undefined}>
-          <span {...stylex.attrs(styles.unseen)}>
-            {[props.message.editDate !== undefined && "edited", !props.firstInGroup && time()].filter(Boolean).join(", ")}
-          </span>
-        </Show>
+        {/* What the row does not show: that it was edited, the time of a later message, and that your own was sent. */}
+        <Show when={unseen()}>{(words) => <span {...stylex.attrs(styles.unseen)}>{words()}</span>}</Show>
         <div {...sx(end(), wordsAlone() && !underWords() && styles.room)}>
           <div {...stylex.attrs(styles.line)}>
             <Show when={props.firstInGroup ? undefined : failed()}>
