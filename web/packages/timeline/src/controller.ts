@@ -156,6 +156,8 @@ export interface TimelineController {
   scrollPage(direction: "up" | "down"): void
   /** The user sent a message from this chat's composer. */
   userSent(): void
+  /** The view draws every row anew (another message style): one the reader is inside is about to get another height. */
+  rowsRedrawn(): void
   /** The connection to the server was lost. */
   connectionLost(): void
   /** The chat is being left: capture its reading place. */
@@ -299,6 +301,8 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
   let cancelIdle: (() => void) | undefined
 
   let hold: { key: ItemKey; offset: number } | null = null
+  /** The reader's row while the rows are drawn anew: its height until then, and how much of it is above the list's top. */
+  let redrawn: { key: ItemKey; height: number; above: number } | null = null
   let animation: Animation | null = null
   let jump: PendingJump | null = null
   /**
@@ -1210,8 +1214,33 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
   }
 
   const onResize = (rows: readonly RowSize[]) => {
-    const anchor = survivingAnchor(anchorKeys(), domIndex)
-    reconcile(resizeDelta(rows, domIndex, anchor, sizes))
+    const anchor = redrawn?.key ?? survivingAnchor(anchorKeys(), domIndex)
+    let delta = resizeDelta(rows, domIndex, anchor, sizes)
+    if (redrawn) {
+      const { key, height, above } = redrawn
+      redrawn = null
+      const moved = (above * (sizes.get(key) ?? height)) / height - above
+      if (hold) hold = hold.key === key ? { key, offset: hold.offset - moved } : hold
+      else {
+        delta += moved
+        anchors = anchors.map((other) => (other.key === key ? { key, offset: other.offset - moved } : other))
+      }
+    }
+    reconcile(delta)
+  }
+
+  /**
+   * A row that grows keeps the reader's place by its top, as text is added at its end. Drawn anew, what is above
+   * them in it changes too: they stay as far into it, in proportion.
+   */
+  const rowsRedrawn = () => {
+    const key = hold?.key ?? survivingAnchor(anchorKeys(), domIndex)
+    const offset = hold?.offset ?? (anchors.find((anchor) => anchor.key === key)?.offset ?? 0) - host.insets().top
+    const height = key === undefined ? undefined : sizes.get(key)
+    if (key === undefined || !height) return
+    redrawn = { key, height, above: Math.max(0, -offset) }
+    // The new heights are reported in the next frame. Later ones are of rows that grow.
+    frames.request(() => frames.request(() => (redrawn = null)))
   }
 
   // -------------------------------------------------------------------------
@@ -1299,6 +1328,8 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     // Without an input first it is the reader's too (middle-button autoscroll, a browser's own keys, an assistive
     // tool, find in page), unless the browser only clamped a list that got shorter.
     const clamped = !userScrolling && offset < lastOffset && atExactBottom(geometry().distance)
+    // The list got shorter around the reader: `onResize` puts them back.
+    if (clamped && redrawn) return
     if (!clamped) userScrolling = true
     acceptMove(offset, !clamped)
   }
@@ -1893,6 +1924,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       }
       if (!(mode.peek() === "following" && renderedAtLatest())) jumpToLatest()
     }),
+    rowsRedrawn: guard(rowsRedrawn),
     connectionLost: guard(() => {
       if (unreadFetch) fallbackToLatest()
     }),
