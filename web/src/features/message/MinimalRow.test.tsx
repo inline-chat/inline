@@ -6,6 +6,8 @@ import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { MessageActionsController } from "./actions"
+import { ACK_PILL_ATTRIBUTE } from "./acks"
+import { slottedContent } from "./content-slots"
 import { type MessageRowContext, MessageRowSignalView } from "./MessageRowView"
 import type { SenderPresentation } from "./presentation"
 
@@ -64,6 +66,7 @@ const show = (first: MessageRow, place: Place = {}) => {
 const styled = (name: string) => Array.from(mounted!.container.querySelectorAll("*")).filter((element) => element.classList.contains(name))
 const words = (name: string) => styled(name).map((element) => element.textContent)
 const glyph = () => mounted!.container.querySelector("[data-glyph]")?.getAttribute("data-glyph")
+const ackPill = () => mounted!.container.querySelector(`[${ACK_PILL_ATTRIBUTE}]`)
 const pill = () => mounted!.container.querySelector("[aria-pressed]")
 
 describe("a message in the minimal style", () => {
@@ -145,6 +148,17 @@ describe("a message in the minimal style", () => {
     // The words did not move.
     expect(styled("contentFills")).toHaveLength(1)
     expect(styled("footer")[0]?.contains(pill())).toBe(true)
+  })
+
+  it("puts who acked it under a bot's buttons, never beside or over them", () => {
+    const content = slottedContent((_message, slot) => <i class={slot} />)
+    const actions = [[{ actionId: "a", text: "Go", style: "default", action: { kind: "callback" } }]] as never
+    const reactions = [{ emoji: "👍", count: 1, mine: false }] as never
+    const at = () => ["lineEnd", "footer"].map((name) => styled(name)[0]?.contains(ackPill()) ?? false)
+    show(message({ acks, actions, reactions }), { context: { ...base, content } })
+    expect(at()).toEqual([false, true])
+    show(message({ acks, reactions }), { context: { ...base, content } })
+    expect(at()).toEqual([true, false])
   })
 
   it("names what sent it under the last of a run, on the line of who acked it", () => {
