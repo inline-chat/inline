@@ -105,18 +105,20 @@ describe("a sender's avatar at the top of a run (minimal style)", () => {
     if (unreadAt !== undefined) items.splice(unreadAt, 0, { key: "unread", kind: "unread", dayKey: "d1", firstInGroup: false, lastInGroup: false })
     const pins = new Map<string, HTMLElement>()
     const rows = new Map<string, HTMLElement>()
+    const putPin = (key: string, index: number) => {
+      const pin = document.createElement("span")
+      pin.setAttribute(PIN_ATTRIBUTE, "top")
+      box(pin, () => index * 100 + 11 - offset, 30)
+      pins.set(key, pin)
+      rows.get(key)!.replaceChildren(pin)
+      return pin
+    }
     for (const [index, item] of items.entries()) {
       const row = document.createElement("div")
       row.dataset.timelineKey = item.key
       box(row, () => index * 100 - offset, 100)
       rows.set(item.key, row)
-      if (item.firstInGroup) {
-        const pin = document.createElement("span")
-        pin.setAttribute(PIN_ATTRIBUTE, "top")
-        box(pin, () => index * 100 + 11 - offset, 30)
-        pins.set(item.key, pin)
-        row.append(pin)
-      }
+      if (item.firstInGroup) putPin(item.key, index)
       content.append(row)
     }
     const isHidden = signal(hidden)
@@ -142,7 +144,13 @@ describe("a sender's avatar at the top of a run (minimal style)", () => {
       scroller.dispatchEvent(new Event("scroll"))
       draw()
     }
-    return { scrollTo, draw, stop, reveal: () => isHidden.set(false), top: (key: string) => pins.get(key)!.getBoundingClientRect().top, row: (key: string) => rows.get(key)! }
+    /** The row's content made again. */
+    const redrawn = (key: string) => {
+      const pin = putPin(key, items.findIndex((item) => item.key === key))
+      chrome.schedule()
+      return pin
+    }
+    return { scrollTo, draw, stop, redrawn, reveal: () => isHidden.set(false), top: (key: string) => pins.get(key)!.getBoundingClientRect().top, row: (key: string) => rows.get(key)! }
   }
 
   it("is held under the list's top while its run is there, and leaves with the run's end", () => {
@@ -172,6 +180,15 @@ describe("a sender's avatar at the top of a run (minimal style)", () => {
     stop()
     expect(row("1.0").style.zIndex).toBe("")
     expect(row("1.0").querySelector<HTMLElement>("span")!.style.transform).toBe("")
+  })
+
+  it("still stands over the later rows when its row is drawn anew, with another avatar", () => {
+    const { scrollTo, draw, row, redrawn } = setup([4, 6])
+    scrollTo(150)
+    const pin = redrawn("0.0")
+    draw()
+    expect(pin.getBoundingClientRect().top).toBe(8)
+    expect(row("0.0").style.zIndex).toBe("1")
   })
 
   it("is held through an unread line inside its run", () => {
