@@ -565,7 +565,8 @@ final class RichBlockDiffNodeView: RichBlockRenderableView {
     let buttonsWidth = buttonWidth * 2
     openButton.frame = CGRect(x: bounds.width - inset - buttonWidth + 4, y: floor((header - 20) / 2), width: buttonWidth, height: 20)
     copyButton.frame = openButton.frame.offsetBy(dx: -buttonWidth, dy: 0)
-    let countsWidth = countsField.isHidden ? 0 : ceil(countsField.intrinsicContentSize.width)
+    // Its intrinsic width leaves out the field's own padding, and the second count would wrap away.
+    let countsWidth = countsField.isHidden ? 0 : ceil(countsField.cell?.cellSize.width ?? 0)
     countsField.frame = CGRect(
       x: bounds.width - inset - buttonsWidth - countsWidth - (buttonsWidth > 0 ? 4 : 0),
       y: floor((header - countsField.intrinsicContentSize.height) / 2),

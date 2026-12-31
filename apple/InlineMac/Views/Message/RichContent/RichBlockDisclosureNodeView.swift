@@ -19,6 +19,8 @@ final class RichBlockDisclosureNodeView: RichBlockRenderableView {
     return view
   }()
   private let metaSurface = RichBlockTextSurface(frame: .zero)
+  /// How much lower the meta's smaller text starts, to stand on the title's line.
+  private var metaDrop: CGFloat = 0
   /// "2m 12s" after a working row's summary, ticking once a second.
   private let elapsedLabel: NSTextField = {
     let label = NSTextField(labelWithString: "")
@@ -116,7 +118,7 @@ final class RichBlockDisclosureNodeView: RichBlockRenderableView {
     }
     shimmer.apply(color: .white)
     decoration = text.disclosure
-    applyDecoration(context: context)
+    applyDecoration(title: attributed, context: context)
     let statusName = decoration?.status.map { ", \($0.accessibilityName)" } ?? ""
     summaryAccessibilityLabel = attributed.string + statusName
     applyElapsed(context: context)
@@ -205,7 +207,7 @@ final class RichBlockDisclosureNodeView: RichBlockRenderableView {
     }
   }
 
-  private func applyDecoration(context: RichBlockRenderContext) {
+  private func applyDecoration(title: NSAttributedString, context: RichBlockRenderContext) {
     let glyphStatus: RichBlockStatus? = switch decoration?.status {
     case .waiting?, .cancelled?: decoration?.status
     default: nil
@@ -218,8 +220,13 @@ final class RichBlockDisclosureNodeView: RichBlockRenderableView {
       statusIcon.isHidden = true
     }
     if let meta = decoration?.meta {
+      let text = context.text(meta, role: .footer, isRTL: false, color: context.palette.tertiary)
+      let ascender = { (text: NSAttributedString) -> CGFloat in
+        text.length == 0 ? 0 : (text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.ascender ?? 0
+      }
+      metaDrop = max(0, (ascender(title) - ascender(text)).rounded())
       metaSurface.apply(
-        text: context.text(meta, role: .footer, isRTL: false, color: context.palette.tertiary),
+        text: text,
         linkColor: context.palette.link,
         singleLine: true,
         onEntityClick: context.interactions.onTextEntityClick
@@ -292,14 +299,14 @@ final class RichBlockDisclosureNodeView: RichBlockRenderableView {
         statusIcon.frame = CGRect(x: x, y: floor((bounds.height - glyphSide) / 2), width: glyphSide, height: glyphSide)
         x -= 4
       }
-      metaSurface.frame = CGRect(x: x - metaWidth, y: 0, width: metaWidth, height: bounds.height)
+      metaSurface.frame = CGRect(x: x - metaWidth, y: metaDrop, width: metaWidth, height: bounds.height - metaDrop)
     } else {
       var x = edge + gap
       if !statusIcon.isHidden {
         statusIcon.frame = CGRect(x: x, y: floor((bounds.height - glyphSide) / 2), width: glyphSide, height: glyphSide)
         x += glyphSide + 4
       }
-      metaSurface.frame = CGRect(x: x, y: 0, width: metaWidth, height: bounds.height)
+      metaSurface.frame = CGRect(x: x, y: metaDrop, width: metaWidth, height: bounds.height - metaDrop)
     }
   }
 
