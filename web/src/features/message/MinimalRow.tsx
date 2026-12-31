@@ -89,7 +89,7 @@ export function MinimalRow(props: MessageRowViewProps) {
       data-state={props.message.state}
       data-active={active() ? "" : undefined}
       role="article"
-      {...sx(links, styles.row, props.firstInGroup && (props.startsDay ? styles.rowFirstOfDay : styles.rowFirst), rowFlash(props.highlight))}
+      {...sx(links, styles.row, props.firstInGroup && (props.startsDay ? styles.rowFirstOfDay : styles.rowFirst), rowFlash(props.highlight), active() && styles.rowActive)}
     >
       <Show when={active()}>
         <span aria-hidden="true" {...sx(styles.hover, props.firstInGroup && (props.startsDay ? styles.hoverFirstOfDay : styles.hoverFirst))} />
@@ -255,6 +255,8 @@ const belowGaps = (attachments: MessageRow["attachments"]) =>
 const ROOM = `calc(${chatText.messageLineHeight} + round(down, ${chatText.messageFontSize} * ${minimal.wordsRoom} / 13, 1px))`
 const REACTIONS_WIDTH = `max(${minimal.replyWidth}, 100%)`
 
+const HOVER = `light-dark(color-mix(in srgb, ${color.label} 2.5%, transparent), color-mix(in srgb, ${color.label} 5%, transparent))`
+
 /** Links and quotes are in the accent colour: the one inside a bubble is made for its gray. */
 const links = stylex.createTheme(themeColor, {
   secondaryBubbleLink: { default: color.accent, "@media (forced-colors: active)": "LinkText" },
@@ -282,6 +284,8 @@ const styles = stylex.create({
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
     outlineOffset: "-2px",
   },
+  // For the header of a code block, which has to hide what scrolls behind it (`content/BlockViews.tsx`).
+  rowActive: { "--row-fill": HOVER },
   rowFirst: { paddingBlockStart: `calc(${minimal.runGap} + ${minimal.rowAbove})` },
   rowFirstOfDay: { paddingBlockStart: `calc(${minimal.dayGap} + ${minimal.rowAbove})` },
   hover: {
@@ -291,7 +295,7 @@ const styles = stylex.create({
     insetBlockStart: 0,
     insetBlockEnd: minimal.rowBelow,
     borderRadius: minimal.hoverRadius,
-    backgroundColor: `light-dark(color-mix(in srgb, ${color.label} 2.5%, transparent), color-mix(in srgb, ${color.label} 5%, transparent))`,
+    backgroundColor: HOVER,
     pointerEvents: "none",
   },
   hoverFirst: { insetBlockStart: minimal.runGap },
