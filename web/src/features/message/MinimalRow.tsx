@@ -40,7 +40,6 @@ export function MinimalRow(props: MessageRowViewProps) {
   const hasWords = () => hasText() || blocks() !== null
   /** Words, and at most reactions and buttons under them. */
   const wordsAlone = () => hasWords() && !hasReply() && !unsupported() && forward() === null && picture() === null && file() === null && below() === null
-  const underWords = () => hasReactions() || outside() !== null
   /** What it leaves free at its end is as much as its first part has above it. */
   const end = () =>
     forward() !== null ? styles.endForward : hasReply() ? styles.endReply : picture() !== null ? hasWords() && !props.firstInGroup ? null : styles.endPicture : file() !== null ? styles.endFile : null
@@ -121,7 +120,12 @@ export function MinimalRow(props: MessageRowViewProps) {
         </Show>
         {/* What the row does not show: that it was edited, the time of a later message, and that your own was sent. */}
         <Show when={unseen()}>{(words) => <span {...stylex.attrs(styles.unseen)}>{words()}</span>}</Show>
-        <div {...sx(end(), wordsAlone() && !underWords() && styles.room)}>
+        <div
+          {...sx(
+            end(),
+            wordsAlone() && outside() === null && (hasReactions() ? styles.reactedRoom : [styles.room, styles.roomOfWords]),
+          )}
+        >
           <div {...stylex.attrs(styles.line)}>
             <Show when={props.firstInGroup ? undefined : failed()}>
               {(word) => <span {...stylex.attrs(styles.failed, styles.failedBefore)}>{word()}</span>}
@@ -165,7 +169,13 @@ export function MinimalRow(props: MessageRowViewProps) {
                 <div
                   {...sx(
                     styles.words,
-                    wordsAlone() ? underWords() && styles.room : (hasReactions() || props.message.attachments !== undefined) && styles.wordsBeforeParts,
+                    wordsAlone()
+                      ? hasReactions()
+                        ? [styles.room, styles.roomOverReactions]
+                        : outside() !== null && [styles.room, styles.roomOverButtons]
+                      : hasReactions() || props.message.attachments !== undefined
+                        ? styles.wordsBeforeParts
+                        : styles.wordsAfterParts,
                   )}
                 >
                   <Show when={hasText() ? text() : null} fallback={blocks()}>
@@ -250,7 +260,7 @@ const belowGaps = (attachments: MessageRow["attachments"]) =>
   !attachments?.length ? styles.belowSummary : attachments.some((attachment) => attachment.kind === "urlPreview") ? styles.belowPreviews : styles.belowTasks
 
 /** In whole pixels, as the Mac: with text of 14px a line is one pixel taller, and so is the row. */
-const ROOM = `calc(${chatText.messageLineHeight} + round(down, ${chatText.messageFontSize} * ${minimal.wordsRoom} / 13, 1px))`
+const room = (below: string) => `calc(${chatText.messageLineHeight} + round(down, ${chatText.messageFontSize} * (${minimal.wordsAbove} + ${below}) / 13, 1px))`
 const REACTIONS_WIDTH = `max(min(${minimal.replyWidth}, ${minimal.room}), 100%)`
 
 const HOVER = `light-dark(color-mix(in srgb, ${color.label} 2.5%, transparent), color-mix(in srgb, ${color.label} 5%, transparent))`
@@ -365,11 +375,13 @@ const styles = stylex.create({
   room: {
     display: "flex",
     flexDirection: "column",
-    minBlockSize: ROOM,
-    marginBlockEnd: minimal.wordsTrim,
     "::before": { content: "''", flexGrow: minimal.wordsAbove },
-    "::after": { content: "''", flexGrow: minimal.wordsBelow },
+    "::after": { content: "''" },
   },
+  roomOfWords: { minBlockSize: room(minimal.wordsBelow), "::after": { flexGrow: minimal.wordsBelow } },
+  roomOverButtons: { minBlockSize: room(minimal.overButtonsBelow), "::after": { flexGrow: minimal.overButtonsBelow } },
+  roomOverReactions: { minBlockSize: room(minimal.overReactionsBelow), "::after": { flexGrow: minimal.overReactionsBelow } },
+  reactedRoom: { minBlockSize: `calc(${chatText.messageLineHeight} + ${minimal.reactedRoom})` },
   // The row's whole width: the text has an end, its Ack does not.
   line: {
     position: "relative",
@@ -402,6 +414,7 @@ const styles = stylex.create({
   fileLast: { marginBlockEnd: minimal.fileGap },
   unsupported: { marginBlock: 0, fontStyle: "italic", color: color.secondaryLabel },
   words: { minInlineSize: 0 },
+  wordsAfterParts: { marginBlockEnd: minimal.wordsAfterParts },
   wordsBeforeParts: { marginBlockEnd: minimal.wordsBeforeParts },
   below: { minInlineSize: 0, maxInlineSize: `min(${minimal.previewsWidest}, 100%)` },
   // They are as wide as they get, whatever the words above are. The width is asked for, not held: a narrow pane has less.

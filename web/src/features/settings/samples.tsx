@@ -137,7 +137,7 @@ const styles = stylex.create({
   minimalWords: {
     display: "flex",
     alignItems: "center",
-    minBlockSize: `calc(${chatText.messageLineHeight} + ${minimal.wordsRoom} * 1px)`,
+    minBlockSize: `calc(${chatText.messageLineHeight} + (${minimal.wordsAbove} + ${minimal.wordsBelow}) * 1px)`,
     margin: 0,
     fontFamily: chatText.messageFontFamily,
     fontSize: chatText.messageFontSize,
