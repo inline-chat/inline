@@ -3233,6 +3233,7 @@ done
     #[cfg(unix)]
     #[tokio::test]
     async fn a_stop_leaves_the_command_of_an_earlier_answer_running() {
+        use futures_util::StreamExt as _;
         let dir = tempfile::tempdir().expect("temporary directory");
         // The first turn ends by itself and leaves its command running.
         let after = r#"[ -f "$0.terminal" ] && : > "$0.second"
@@ -3240,12 +3241,27 @@ done
       [ -f "$0.second" ] || printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"completed"}}}'"#;
         let harness = steering_app_server(dir.path(), after);
         let session = harness.open(start_spec(dir.path())).await.expect("open");
-        for id in ["in-1", "in-2"] {
-            session
-                .send(owner_input(id, "hello", Delivery::Turn))
-                .await
-                .expect("send");
-            children_reach(&session, 1).await;
+        // Both turns have one ID here: the end of the first, told late, would
+        // end the second.
+        let mut events = session.events();
+        session
+            .send(owner_input("in-1", "hello", Delivery::Turn))
+            .await
+            .expect("send");
+        while !matches!(
+            events.next().await.expect("event").event,
+            Event::Turn {
+                phase: TurnPhase::Completed { .. },
+                ..
+            }
+        ) {}
+        children_reach(&session, 1).await;
+        session
+            .send(owner_input("in-2", "hello", Delivery::Turn))
+            .await
+            .expect("send");
+        while session.live_work().turn.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         session
             .control(Op::Interrupt {
