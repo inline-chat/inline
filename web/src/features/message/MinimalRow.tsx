@@ -138,7 +138,7 @@ export function MinimalRow(props: MessageRowViewProps) {
             <Show when={props.firstInGroup ? undefined : failed()}>
               {(word) => <span {...stylex.attrs(styles.failed, styles.failedBefore)}>{word()}</span>}
             </Show>
-            <div data-message-bubble="" {...sx(styles.content, props.message.out && styles.contentOwn, fills() && styles.contentFills)}>
+            <div data-message-bubble={fills() ? "wide" : ""} {...sx(styles.content, props.message.out && styles.contentOwn, fills() && styles.contentFills)}>
               <Show when={forward() !== null}>
                 <div {...stylex.attrs(styles.forward)}>{forward()}</div>
               </Show>

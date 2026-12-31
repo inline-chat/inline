@@ -5,7 +5,7 @@ import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { MessageActionsController } from "./actions"
+import { MessageActionsController } from "./actions"
 import { type MessageRowContext, MessageRowSignalView } from "./MessageRowView"
 import type { SenderPresentation } from "./presentation"
 
@@ -118,6 +118,17 @@ describe("a message in the minimal style", () => {
   it("has its avatar held at the top of its run", () => {
     show(message())
     expect(mounted!.container.querySelector('[data-timeline-pin="top"]')?.textContent).toBe("M")
+  })
+
+  it("lets a reaction picker stand at the words of a message that takes the whole width", () => {
+    show(message({ text: "שלום" }))
+    const controller = new MessageActionsController({ actionsFor: () => [] })
+    const detach = controller.list.attach(mounted!.container as HTMLElement)
+    vi.spyOn(mounted!.container.querySelector("[data-message-bubble]")!, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 100, 700, 60))
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(710, 102, 40, 18))
+    expect(controller.reactionAnchor("7:1")).toEqual({ x: 710, y: 100, width: 40, height: 60 })
+    detach()
+    controller.dispose()
   })
 
   it("puts who acked it at the end of the last line, after the sign of an edit on its way", () => {
