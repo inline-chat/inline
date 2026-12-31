@@ -234,16 +234,23 @@ const steps: Step[] = [
     await dark.waitFor({ timeout: 60_000 })
     if ((await dark.getAttribute("aria-checked")) !== "true" && !(await dark.isChecked().catch(() => false))) throw new Error("The theme is not dark any more")
   }],
-  ["a phone shows one chat, goes back to the list and into another", async (page, { bubble, row, composer }) => {
-    await page.setViewportSize({ width: 390, height: 780 })
-    await page.goto(`${base}${LAUNCH}`)
+  ["a phone shows one chat, goes back to the list and into another, and Back does as its arrow does", async (_page, _act, context) => {
+    // A tab of its own, small from the start: one that was wide goes back through what it showed then.
+    const phone = await context.newPage()
+    const { bubble, row, composer } = actions(phone)
+    await phone.setViewportSize({ width: 390, height: 780 })
+    await phone.goto(`${base}${LAUNCH}`)
     await bubble("from the train").waitFor({ timeout: 60_000 })
-    const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+    const wide = await phone.evaluate(() => document.documentElement.scrollWidth - innerWidth)
     if (wide > 0) throw new Error(`The page is ${wide} px wider than the screen`)
-    await page.getByRole("button", { name: "Back to Chats" }).click({ timeout: PATIENCE })
+    await phone.getByRole("button", { name: "Back to Chats" }).click({ timeout: PATIENCE })
     await row("Ava Chen").click({ timeout: PATIENCE })
-    await page.waitForURL((url) => url.pathname.startsWith("/c/") && !url.pathname.endsWith("/1001"), { timeout: PATIENCE })
+    await phone.waitForURL((url) => url.pathname.startsWith("/c/") && !url.pathname.endsWith("/1001"), { timeout: PATIENCE })
     await composer.waitFor({ timeout: PATIENCE })
+    await phone.goBack()
+    await row("Ava Chen").waitFor({ timeout: PATIENCE })
+    if (await composer.isVisible()) throw new Error("Back did not go to the list")
+    await phone.close()
   }],
 ]
 
