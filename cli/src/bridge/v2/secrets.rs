@@ -16,6 +16,8 @@ use super::work::{ActionData, named_buttons};
 
 const FORM: &str = "secret";
 const MAX_FIELDS: usize = 5;
+/// Only where no form shows, such as an old app: a reply would be in the chat.
+const ELSEWHERE: &str = "Open this in Inline on iPhone, Mac or the web. Don't reply with the key.";
 /// How long a saved value stays.
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -63,6 +65,8 @@ pub(crate) fn card(arguments: &Value, agent: &str, shared: bool) -> Result<Doc, 
     };
     let mut builder = DocBuilder::new();
     builder.heading(&label, 3);
+    builder.push_raw(ELSEWHERE);
+    builder.newline();
     if let Some(reason) = text(arguments, "reason", 500) {
         builder.paragraph(&reason);
     }
@@ -224,6 +228,7 @@ fn write_private(folder: &Path, value: &str) -> std::io::Result<PathBuf> {
             log::warn!(target: "inline::bridge::v2", "Time Machine may keep saved secrets");
         }
     }
+    inline_agent_bridge::keep_private(value);
     let written = options
         .open(&path)
         .and_then(|mut file| file.write_all(value.as_bytes()));
@@ -237,6 +242,15 @@ fn write_private(folder: &Path, value: &str) -> std::io::Result<PathBuf> {
 pub(crate) fn forget(saved: &[(String, PathBuf)]) {
     for (_, path) in saved {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The values that are here are kept out of the chat after a new start too.
+pub(crate) fn keep_private(folder: &Path) {
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if let Ok(value) = std::fs::read_to_string(file.path()) {
+            inline_agent_bridge::keep_private(&value);
+        }
     }
 }
 

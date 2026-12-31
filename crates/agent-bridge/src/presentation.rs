@@ -996,12 +996,58 @@ pub fn sanitize_visible_text(value: &str) -> String {
             _ => output.push(character),
         }
     }
-    output
+    hide_private_values(output)
+}
+
+/// What people typed into a private field, on this computer.
+static PRIVATE_VALUES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+/// A shorter one, such as a code, is also part of other text.
+const MIN_PRIVATE_VALUE: usize = 8;
+
+/// From now on `value` shows as `[redacted]` in whatever agents write, run or
+/// read here.
+pub fn keep_private(value: &str) {
+    let value = value.trim();
+    if value.chars().count() < MIN_PRIVATE_VALUE {
+        return;
+    }
+    let mut values = PRIVATE_VALUES.write().unwrap_or_else(|it| it.into_inner());
+    if !values.iter().any(|known| known == value) {
+        values.push(value.to_owned());
+        // One can be the start of another.
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    }
+}
+
+pub fn hide_private_values(mut text: String) -> String {
+    let values = PRIVATE_VALUES.read().unwrap_or_else(|it| it.into_inner());
+    for value in values.iter() {
+        if text.contains(value) {
+            text = text.replace(value, "[redacted]");
+        }
+    }
+    text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_from_a_private_field_never_shows() {
+        keep_private("q7Tz-private-9Lm\n");
+        keep_private("q7Tz-private-9Lm-longer");
+        keep_private("493817");
+        for (text, shows) in [
+            ("KEY is q7Tz-private-9Lm.", "KEY is [redacted]."),
+            ("q7Tz-private-9Lm-longer", "[redacted]"),
+            ("order 493817", "order 493817"),
+        ] {
+            assert_eq!(sanitize_visible_text(text), shows);
+        }
+        let output = sanitize_shared_output("ok\nq7Tz-private-9Lm\n").unwrap();
+        assert!(!output.contains("q7Tz"), "{output}");
+    }
 
     #[test]
     fn credential_naming_styles_are_scrubbed_in_commands_and_diagnostics() {

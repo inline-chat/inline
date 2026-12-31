@@ -297,7 +297,7 @@ impl Tools {
             .remove(session.as_str());
     }
 
-    async fn execute(&self, call: HostToolCall) -> HostToolResult {
+    async fn execute(&self, mut call: HostToolCall) -> HostToolResult {
         if !valid_tool_call_id(&call.call_id) {
             return HostToolResult::failure("Inline tool call identity is invalid.");
         }
@@ -316,6 +316,7 @@ impl Tools {
         if validate_tool_arguments(&call.arguments, &spec.input_schema).is_err() {
             return HostToolResult::failure("Inline tool arguments do not match the tool schema.");
         }
+        hide_private(&mut call.arguments);
         let session = self.key(&call.session_id);
         let target = match tool_target(&call) {
             Ok(target) => target,
@@ -2251,6 +2252,18 @@ fn input_schema(name: &str) -> Value {
 /// server, and OpenCode outside a turn, name every call's turn "mcp"; those
 /// calls are each their own request (no proxy cuts them off to retry), so
 /// the call ID binds them and the same file can be sent again later.
+/// What the agent writes with a tool holds no key someone gave it.
+fn hide_private(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            *text = inline_agent_bridge::hide_private_values(std::mem::take(text));
+        }
+        Value::Array(values) => values.iter_mut().for_each(hide_private),
+        Value::Object(values) => values.values_mut().for_each(hide_private),
+        _ => {}
+    }
+}
+
 fn return_seed(chat_id: i64, turn_id: &str, call_id: &str) -> String {
     if turn_id == "mcp" {
         format!("{chat_id}:call:{call_id}")

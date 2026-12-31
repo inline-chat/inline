@@ -966,6 +966,7 @@ impl Runtime {
             self.config.bot_user_id,
             voice::now_ms(),
         ));
+        super::secrets::keep_private(&self.secrets_dir());
         self.recover().await;
         let mut catalogs = self.catalog_rx.take().expect("run once");
         self.first_catalog().await;

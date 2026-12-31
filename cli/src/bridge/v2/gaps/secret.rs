@@ -53,6 +53,13 @@ fn saved_files(runtime: &Runtime) -> Vec<std::path::PathBuf> {
 fn the_card_says_who_can_read_the_key_and_only_the_owner_fills_it_in() {
     let card = secrets::card(&wants(), "Claude", false).unwrap();
     assert!(card.text.starts_with("Vercel token"), "{}", card.text);
+    // Only for an app that draws no form.
+    let reason = match &card.blocks[1].kind {
+        Some(Kind::Paragraph(text)) => text.offset as usize,
+        other => panic!("{other:?}"),
+    };
+    let between: String = card.text.chars().take(reason).collect();
+    assert!(between.contains("Don't reply with the key."), "{between}");
     for part in ["To deploy the preview.", "Open vercel.com", "for 24 hours."] {
         assert!(card.text.contains(part), "{}", card.text);
     }
@@ -113,6 +120,13 @@ async fn a_key_goes_into_a_private_file_and_nowhere_else() {
             .any(|edit| edit.contains("Saved on the computer"))
     })
     .await;
+    // An agent that writes it down, or a command that prints it, shows none.
+    harness
+        .session
+        .hub
+        .emit(said("m1", &format!("I used {KEY}.")));
+    finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
+    until(|| posted.lock().unwrap().containing("I used [redacted].") > 0).await;
     // Not in the chat, not in what the agent reads, not in the bridge's file.
     let seen = posted.lock().unwrap();
     let mut said = seen.edits.iter().chain(seen.messages.values());
