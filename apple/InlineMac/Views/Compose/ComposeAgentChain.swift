@@ -82,6 +82,8 @@ struct ComposeAgentChainBar: View {
             // A level that isn't known has no word to show, only its glyph.
             systemImage: model.reasoningLevelTitle == nil ? "brain" : nil,
             showsTitle: model.reasoningLevelTitle != nil,
+            apartID: AgentPersistentMode.reasoningID,
+            tint: model.isPersistent ? .indigo : nil,
             select: model.selectReasoning
           )
         }

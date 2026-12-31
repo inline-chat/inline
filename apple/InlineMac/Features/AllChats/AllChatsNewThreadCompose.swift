@@ -1727,6 +1727,8 @@ private struct AllChatsComposeAccessoryView: View {
         tooltipPlacement: tooltipPlacement,
         systemImage: model.reasoningLevelTitle == nil ? "brain" : nil,
         showsTitle: model.reasoningLevelTitle != nil,
+        apartID: AgentPersistentMode.reasoningID,
+        tint: model.effectiveReasoningID == AgentPersistentMode.reasoningID ? .indigo : nil,
         select: model.selectReasoning
       )
     }
@@ -1788,6 +1790,10 @@ struct AgentConfigurationMenu: View {
   var systemImage: String?
   /// Off for a glyph alone, such as a reasoning level that isn't known.
   var showsTitle = true
+  /// The option that is no further step of the ones above it.
+  var apartID: String?
+  /// The title's colour, when what is picked should stand out.
+  var tint: Color?
   let select: (String?) -> Void
 
   var body: some View {
@@ -1797,10 +1803,11 @@ struct AgentConfigurationMenu: View {
         if !options.isEmpty { Divider() }
       }
       ForEach(options) { option in
+        if let apartID, option.id == apartID { Divider() }
         AgentMenuRow(title: option.label, isSelected: selection == option.id) { select(option.id) }
       }
     } label: {
-      AllChatsComposePillLabel(title: showsTitle ? title : nil, systemImage: systemImage)
+      AllChatsComposePillLabel(title: showsTitle ? title : nil, systemImage: systemImage, tint: tint)
     }
     .menuStyle(.button)
     .buttonStyle(.plain)
@@ -1900,6 +1907,7 @@ struct AgentMenuRow: View {
 struct AllChatsComposePillLabel: View {
   let title: String?
   var systemImage: String?
+  var tint: Color?
   @State private var isHovering = false
 
   var body: some View {
@@ -1914,7 +1922,7 @@ struct AllChatsComposePillLabel: View {
       }
     }
       .font(.system(size: 11.5, weight: .medium))
-      .foregroundStyle(.secondary)
+      .foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
       .lineLimit(1)
       .truncationMode(.tail)
       .padding(.horizontal, 8)
