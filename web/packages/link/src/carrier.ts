@@ -366,6 +366,9 @@ export interface WorkerLike extends PortLike {
   terminate(): void
 }
 
+/** How long a page must outlive a worker that did not load for that to be a fault. */
+const NOT_LOADED_MS = 1000
+
 const ERROR_NAME = /^(?:Uncaught )?((?:Eval|Range|Reference|Syntax|Type|URI|Aggregate|QuotaExceeded|Abort)?Error)(?=:|$)/
 
 /**
@@ -396,7 +399,10 @@ export const workerCore = (createWorker: () => WorkerLike, options: Pick<Connect
   const handle = connectCarrier(port, { ...options, onClosed: () => worker.terminate() })
   worker.addEventListener("error", (event) => {
     // Its own log ends with it, so this line is all that is left.
-    log.error("core crashed", { error: crashOf(event) })
+    const crashed = () => log.error("core crashed", { error: crashOf(event) })
+    if ((event as Partial<ErrorEvent>).filename) crashed()
+    // Safari says this of a worker still loading when the page is left, just before `pagehide`. Then the timer never runs.
+    else setTimeout(crashed, NOT_LOADED_MS)
     handle.fail("worker error")
   })
   return handle

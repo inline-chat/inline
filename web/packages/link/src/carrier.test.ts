@@ -3,7 +3,7 @@ import type { PortLike } from "@inline/link"
 import { connectCarrier, postFault, serveCore, workerCore, type WorkerLike } from "@inline/link"
 import { FakeCore, FakeDurable, RecordingUi } from "@inline/link/testing"
 import { Log, LogRingBuffer } from "@inline/log"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 type ChatId = Extract<Intent, { kind: "sendText" }>["chatId"]
 const chat = "11" as ChatId
@@ -73,10 +73,28 @@ describe("worker carrier", () => {
     })
     expect(run({ message: "RangeError: boom", filename, lineno: 1, colno: 53 })).toMatchObject({ fields: { error: { name: "RangeError" } } })
     expect(run({ message: "Uncaught Alice: hi", filename, lineno: 1, colno: 1 })).toMatchObject({ fields: { error: { name: "Error" } } })
-    // A worker that never loaded: a plain event.
-    const gone = run({})
-    expect(gone).toMatchObject({ event: "core crashed", fields: { error: { name: "Error", message: "The worker did not load" } } })
-    expect(JSON.stringify(gone)).not.toContain("stack")
+  })
+
+  it("says that a worker did not load only while the page stays: Safari says it of every page that is left meanwhile", () => {
+    vi.useFakeTimers()
+    try {
+      const worker = Object.assign(new EventTarget(), { postMessage: () => {}, terminate: () => {} }) as unknown as WorkerLike & EventTarget
+      const logs = new LogRingBuffer(10)
+      const exits: string[] = []
+      workerCore(() => worker, { log: new Log("Link", { sink: false, recordSinks: [logs] }) })().onExit((reason) => exits.push(reason))
+      // A plain event, without a place.
+      worker.dispatchEvent(new Event("error"))
+      expect(exits).toEqual(["worker error"])
+      const crashes = () => logs.snapshot().filter((record) => record.event === "core crashed")
+      // `pagehide` follows within some milliseconds, and a page that is left runs no timers.
+      vi.advanceTimersByTime(100)
+      expect(crashes()).toEqual([])
+      vi.advanceTimersByTime(1000)
+      expect(crashes()).toMatchObject([{ fields: { error: { name: "Error", message: "The worker did not load" } } }])
+      expect(JSON.stringify(crashes())).not.toContain("stack")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("round-trips commands and patches in order across a real port", async () => {
